@@ -1,0 +1,407 @@
+use foundry_proto::state::{SessionState, TerminalState};
+
+use super::{
+    CONFIG_DIFFERS, Gate, GateStep, Kind, Log, SESSION_ENDED, attempts, can_take_a_message, gone,
+    interrupted_since_failing, process_ended, resumed,
+};
+use crate::factory::config;
+use crate::factory::gate::{self, GateResult};
+use crate::factory::github::{CheckState, CheckStatus, PullRequest, TrackerError};
+use crate::factory::ledger::events::Event;
+use crate::factory::ledger::steps::Step;
+use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
+use crate::factory::messages::{
+    self, BODY_LIMIT, CommandFailure, FailedCheck, GateFailure, Message, prepare_output_tail,
+};
+use crate::factory::runs::progress::Seen;
+use crate::factory::runs::{ActionPayload, RunError, SendPayload, Stop, apply_actions, resume};
+use crate::factory::text::sanitize;
+use crate::sessions::factory::BODY_PATH;
+
+impl Gate<'_, '_> {
+    pub(super) fn fail_attempt(
+        &self,
+        attempt: u32,
+        kind: Kind,
+        pull: Option<PullRequest>,
+        turn: Option<u64>,
+    ) -> Result<GateStep, RunError> {
+        let (seen, log) = self.fresh()?;
+        let pull = match pull {
+            Some(pull) => pull,
+            None => self
+                .ctx
+                .tracker()?
+                .pull_request(self.ctx.repo(), self.pr)?
+                .ok_or_else(gone)?,
+        };
+        if let Some(step) = self.back_to_draft(&pull)? {
+            return Ok(step);
+        }
+        let since = attempt - log.base_attempt;
+        if u64::from(since) > self.retries() {
+            let note = self.config_note(&seen, &log, attempt, kind, &pull)?;
+            let (code, mut stop) = self.used_up(&seen, &log, attempt, kind, since)?;
+            if note {
+                stop.reason = format!("{}. {CONFIG_DIFFERS}", stop.reason);
+            }
+            return self.stuck(code, stop);
+        }
+        self.send_back(attempt, kind, turn)
+    }
+
+    fn used_up(
+        &self,
+        seen: &Seen,
+        log: &Log,
+        attempt: u32,
+        kind: Kind,
+        since: u32,
+    ) -> Result<(&'static str, Stop), RunError> {
+        let failed_after = format!("the gate failed after {}", attempts(since));
+        match kind {
+            Kind::Command => {
+                let (failure, how) = self.command_failure(log, attempt)?;
+                let text = messages::failure_text(&failure);
+                Ok((
+                    "gate-retries-used-up",
+                    Stop {
+                        reason: format!(
+                            "{failed_after}: {} failed ({how})",
+                            gate::command_code(&failure.command)
+                        ),
+                        detail: Some(format!("{failed_after}\n\n{}", prepare_output_tail(&text))),
+                        ..Stop::default()
+                    },
+                ))
+            }
+            Kind::Conflict => {
+                let base = self.base(seen).to_owned();
+                let text = messages::merge_conflict_text(&base, &[]);
+                Ok((
+                    "gate-retries-used-up",
+                    Stop {
+                        reason: format!(
+                            "{failed_after}: the branch conflicts with the base branch {}",
+                            sanitize(&base, false)
+                        ),
+                        detail: Some(format!("{failed_after}\n\n{}", prepare_output_tail(&text))),
+                        ..Stop::default()
+                    },
+                ))
+            }
+            Kind::Checks => {
+                let failed = seen.checks_failed.clone().ok_or_else(|| {
+                    RunError::Invalid("the failed checks are not on record".into())
+                })?;
+                let list = self.failed_checks(log.is_ci(attempt), &failed.sha, &failed.failed)?;
+                let text = messages::checks_failure_text(&failed.sha, &list);
+                let prepared = prepare_output_tail(&text);
+                Ok((
+                    "checks-retries-used-up",
+                    Stop {
+                        reason: format!("the required checks failed after {}", attempts(since)),
+                        session_text: (!prepared.is_empty()).then_some(prepared),
+                        ..Stop::default()
+                    },
+                ))
+            }
+        }
+    }
+
+    fn command_failure(
+        &self,
+        log: &Log,
+        attempt: u32,
+    ) -> Result<(CommandFailure, String), RunError> {
+        let req = log
+            .reqs
+            .iter()
+            .rev()
+            .find(|req| req.attempt == attempt && req.ended.is_some())
+            .ok_or_else(|| RunError::Invalid("the gate's verdict is not on record".into()))?;
+        let (code, tail) = req.ended.clone().unwrap_or_default();
+        match self.read_tail(code, &tail)? {
+            (
+                GateResult::Failed {
+                    command,
+                    how,
+                    output,
+                },
+                commands,
+            ) => Ok((
+                CommandFailure {
+                    command: command.unwrap_or_else(|| commands.join(" && ")),
+                    ended: gate::ended(code),
+                    output,
+                    truncated: false,
+                },
+                how,
+            )),
+            _ => Err(RunError::Invalid("the gate did not fail".into())),
+        }
+    }
+
+    pub(super) fn read_tail(
+        &self,
+        code: i32,
+        tail: &str,
+    ) -> Result<(GateResult, Vec<String>), RunError> {
+        let hide = |text: &str| {
+            let hidden = self.ctx.hide(text);
+            if hidden == crate::secrets::HIDDEN_UNREADABLE && text != hidden {
+                return Err(RunError::Invalid(
+                    "the gate's verdict waits: the secret store could not be read".into(),
+                ));
+            }
+            Ok(hidden)
+        };
+        let commands = self
+            .commands()
+            .iter()
+            .map(|command| hide(command))
+            .collect::<Result<Vec<_>, _>>()?;
+        let tail = hide(tail)?;
+        let result = gate::result(TerminalState::Exited, Some(code), &tail, &commands);
+        Ok((result, commands))
+    }
+
+    pub(super) fn failed_checks(
+        &self,
+        ci: bool,
+        sha: &str,
+        recorded: &[CheckStatus],
+    ) -> Result<Vec<FailedCheck>, RunError> {
+        let names: Vec<String> = recorded.iter().map(|check| check.name.clone()).collect();
+        let live = match self.read_checks(ci, sha, &names) {
+            Ok(live) => live,
+            Err(RunError::Tracker(_)) => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        Ok(recorded
+            .iter()
+            .map(|check| {
+                let now = live
+                    .iter()
+                    .find(|live| live.name == check.name && live.state == CheckState::Failed);
+                let shown = now.unwrap_or(check);
+                FailedCheck {
+                    name: shown.name.clone(),
+                    conclusion: shown.conclusion.clone(),
+                    url: shown.url.clone(),
+                }
+            })
+            .collect())
+    }
+
+    fn config_note(
+        &self,
+        seen: &Seen,
+        log: &Log,
+        attempt: u32,
+        kind: Kind,
+        pull: &PullRequest,
+    ) -> Result<bool, RunError> {
+        let sha = match kind {
+            Kind::Command => log
+                .reqs
+                .iter()
+                .rev()
+                .find(|req| req.attempt == attempt)
+                .map(|req| req.sha.clone())
+                .unwrap_or_else(|| pull.head_sha.to_lowercase()),
+            Kind::Checks => seen
+                .checks_failed
+                .as_ref()
+                .map_or_else(|| pull.head_sha.to_lowercase(), |failed| failed.sha.clone()),
+            Kind::Conflict => pull.head_sha.to_lowercase(),
+        };
+        let tracker = self.ctx.tracker()?;
+        let repo = self.ctx.repo();
+        let default = tracker.default_branch(repo)?;
+        let tip = tracker.branch_tip(repo, &default)?;
+        let default_text = tracker.file_at(repo, config::PATH, &tip)?;
+        let at_head = match tracker.file_at(repo, config::PATH, &sha) {
+            Ok(text) => Some(text),
+            Err(TrackerError::NotFound { .. }) => None,
+            Err(error) => return Err(error.into()),
+        };
+        Ok(gate::config_differs(&default_text, at_head.as_deref()))
+    }
+
+    pub(super) fn failure_message(
+        &self,
+        seen: &Seen,
+        log: &Log,
+        attempt: u32,
+        kind: Kind,
+        pull: &PullRequest,
+        room: Option<usize>,
+    ) -> Result<Message, RunError> {
+        let note = self.config_note(seen, log, attempt, kind, pull)?;
+        let room = match room {
+            Some(room) if note => room.saturating_sub(CONFIG_DIFFERS.len() + 2),
+            Some(room) => room,
+            None => BODY_LIMIT,
+        };
+        let message = match kind {
+            Kind::Command => {
+                let (failure, _) = self.command_failure(log, attempt)?;
+                messages::gate_failed_within(&GateFailure::Command(failure), BODY_PATH, room)
+            }
+            Kind::Conflict => messages::gate_failed_within(
+                &GateFailure::Conflict {
+                    base: self.base(seen).to_owned(),
+                    paths: vec![],
+                },
+                BODY_PATH,
+                room,
+            ),
+            Kind::Checks => {
+                let failed = seen.checks_failed.clone().ok_or_else(|| {
+                    RunError::Invalid("the failed checks are not on record".into())
+                })?;
+                let list = self.failed_checks(log.is_ci(attempt), &failed.sha, &failed.failed)?;
+                messages::check_failed(&failed.sha, &list, BODY_PATH)
+            }
+        };
+        if note {
+            return Ok(Message::new(
+                message.line,
+                format!("{}\n\n{CONFIG_DIFFERS}", message.body.unwrap_or_default()),
+            ));
+        }
+        Ok(message)
+    }
+
+    pub(super) fn taken_before_the_end(
+        &self,
+        attempt: u32,
+        turn: u32,
+    ) -> Result<GateStep, RunError> {
+        self.record(
+            Event::GateSentBack {
+                attempt,
+                run_ordinal: turn,
+            },
+            "gate-failed",
+            attempt,
+        )?;
+        Ok(GateStep::SentBack { attempt })
+    }
+
+    fn owed_to_ended(&self, attempt: u32, state: SessionState) -> Result<GateStep, RunError> {
+        let events = self.ctx.ledger.read(self.run)?;
+        if interrupted_since_failing(&events, attempt) {
+            return Ok(GateStep::NotReady);
+        }
+        let what = if state == SessionState::Finished {
+            "finished"
+        } else {
+            "failed"
+        };
+        let step = resume::gate_failure_owed(self.ctx, self.run, attempt, what)?;
+        resumed(attempt, step)
+    }
+
+    pub(super) fn owed_after_a_send(
+        &self,
+        attempt: u32,
+        sent_under: u32,
+    ) -> Result<GateStep, RunError> {
+        let events = self.ctx.ledger.read(self.run)?;
+        if interrupted_since_failing(&events, attempt) {
+            return Ok(GateStep::NotReady);
+        }
+        match resume::gate_failure_owed_after_a_send(self.ctx, self.run, attempt)? {
+            None => self.taken_before_the_end(attempt, sent_under),
+            Some(step) => resumed(attempt, step),
+        }
+    }
+
+    pub(super) fn send_back(
+        &self,
+        attempt: u32,
+        kind: Kind,
+        turn: Option<u64>,
+    ) -> Result<GateStep, RunError> {
+        let (seen, log) = self.fresh()?;
+        if log.session_done() {
+            return self.stuck("session-ended", Stop::new(SESSION_ENDED));
+        }
+        let state = self.ctx.view.session_state(self.session);
+        if let Some(state) = state.filter(|state| process_ended(*state)) {
+            if !log.failing.contains_key(&attempt) {
+                self.write(
+                    &Step::GateFailing {
+                        attempt,
+                        kind: kind.name().to_owned(),
+                    },
+                    "gate-failing",
+                    Some(attempt),
+                )?;
+            }
+            return self.owed_to_ended(attempt, state);
+        }
+        if !state.is_some_and(can_take_a_message) {
+            return Ok(GateStep::NotReady);
+        }
+        let ordinal = match seen.sending {
+            Some(sending) if sending.attempt == attempt => sending.run_ordinal,
+            _ => {
+                let turn = turn.ok_or_else(|| {
+                    RunError::Invalid("the session has no turn to send under".into())
+                })?;
+                u32::try_from(turn).unwrap_or(u32::MAX)
+            }
+        };
+        let pull = self
+            .ctx
+            .tracker()?
+            .pull_request(self.ctx.repo(), self.pr)?
+            .ok_or_else(gone)?;
+        let message = self.failure_message(&seen, &log, attempt, kind, &pull, None)?;
+        let sending = seen
+            .sending
+            .is_some_and(|sending| sending.attempt == attempt && sending.run_ordinal == ordinal);
+        if !sending {
+            self.write(
+                &Step::GateFailing {
+                    attempt,
+                    kind: kind.name().to_owned(),
+                },
+                "gate-failing",
+                Some(attempt),
+            )?;
+            self.write(
+                &Step::GateSending { attempt, ordinal },
+                "gate-sending",
+                Some(attempt),
+            )?;
+        }
+        let (seen, _) = self.fresh()?;
+        let mut at = self.at(&seen);
+        let (_, actions) = transition(
+            State::Building,
+            &LifecycleEvent::GateFailed {
+                output: message.body.clone().unwrap_or_default(),
+            },
+        )?;
+        apply_actions(
+            self.ctx,
+            self.issue,
+            &mut at,
+            &actions,
+            &self.cause("gate-failed"),
+            &ActionPayload {
+                send: Some(SendPayload {
+                    message,
+                    attempt,
+                    run_ordinal: ordinal,
+                }),
+                ..ActionPayload::default()
+            },
+        )?;
+        Ok(GateStep::SentBack { attempt })
+    }
+}

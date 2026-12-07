@@ -27,6 +27,12 @@ pub struct Hold {
     pub eligible: Eligible,
 }
 
+impl Hold {
+    pub fn newest(&self) -> Option<u32> {
+        self.counted.iter().map(|c| c.run.attempt()).max()
+    }
+}
+
 pub fn hold(
     endings: &[Option<Ending>],
     stuck_rounds: u64,
@@ -78,7 +84,7 @@ fn render(exit_ms: u64) -> Eligible {
         return Eligible::Never;
     };
     match jiff::Timestamp::from_second(seconds) {
-        Ok(at) => Eligible::At(at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
+        Ok(at) => Eligible::At(at.strftime(UTC).to_string()),
         Err(_) => Eligible::Never,
     }
 }
@@ -92,6 +98,56 @@ pub fn reason(hold: &Hold, stuck_rounds: u64, window_hours: u64) -> String {
         "held: {} stuck endings in the last {window_hours} hours (cap {stuck_rounds}); {when}",
         hold.counted.len()
     )
+}
+
+const UTC: &str = "%Y-%m-%dT%H:%M:%SZ";
+
+const MARKER: &str = "foundry:held";
+const OPENING: &str = "The factory is holding this issue:";
+
+pub fn comment(hold: &Hold, stuck_rounds: u64, window_hours: u64) -> String {
+    let n = hold.counted.len();
+    let (when, fix) = match &hold.eligible {
+        Eligible::At(t) => (
+            format!("that happens at {t} (UTC)"),
+            format!(" If you fix the cause, it can be claimed again from {t}."),
+        ),
+        Eligible::Never => ("it does not age out".to_string(), String::new()),
+    };
+    let mut text = format!(
+        "{OPENING} its runs have ended stuck {n} times in the last \
+         {window_hours} hours, and this project's `stuck_rounds` is {stuck_rounds}. It will not be \
+         claimed until fewer than {stuck_rounds} of those endings are inside the window; under the \
+         present settings {when}. Setting `factory:ready` does not release it.{fix} To act sooner, \
+         close the issue, take the work over by hand, set `stuck_rounds` to 0, raise it past the \
+         count, or shorten `stuck_window_hours`.\n\n"
+    );
+    let mut counted: Vec<&Counted> = hold.counted.iter().collect();
+    counted.sort_by_key(|c| c.run.attempt());
+    for c in counted {
+        let at = c.ms.and_then(wedge_time);
+        text.push_str(&format!(
+            "- attempt {}, {}\n",
+            c.run.attempt(),
+            at.as_deref().unwrap_or("time unknown"),
+        ));
+    }
+    text.push_str(&format!(
+        "\n<!-- {MARKER} {} -->",
+        hold.newest().unwrap_or_default()
+    ));
+    text
+}
+
+fn wedge_time(ms: u64) -> Option<String> {
+    let ms = i64::try_from(ms).ok()?;
+    let at = jiff::Timestamp::from_millisecond(ms).ok()?;
+    Some(at.strftime(UTC).to_string())
+}
+
+pub fn marked(body: &str, attempt: u32) -> bool {
+    let line = format!("<!-- {MARKER} {attempt} -->");
+    body.trim_start().starts_with(OPENING) && body.lines().any(|l| l.trim() == line)
 }
 
 #[cfg(test)]
@@ -304,5 +360,159 @@ mod tests {
         let endings = [stuck_at(1, NOW - 24 * HOUR + 1)];
         let h = hold(&endings, 1, 24, NOW).unwrap();
         assert_eq!(h.eligible, Eligible::At("2027-01-15T08:00:01Z".to_string()));
+    }
+
+    #[test]
+    fn the_hold_comment_explains_the_hold_lists_each_wedge_and_ends_with_its_marker() {
+        let endings = [stuck(1, 5 * HOUR), stuck(2, 3 * HOUR), stuck(3, HOUR)];
+        let h = hold(&endings, 3, 24, NOW).unwrap();
+        let t = render(NOW - 5 * HOUR + 24 * HOUR);
+        assert_eq!(
+            comment(&h, 3, 24),
+            format!(
+                "The factory is holding this issue: its runs have ended stuck 3 times in the last 24 hours, \
+                 and this project's `stuck_rounds` is 3. It will not be claimed until fewer than 3 of those \
+                 endings are inside the window; under the present settings that happens at {t} (UTC). \
+                 Setting `factory:ready` does not release it. If you fix the cause, it can be claimed again \
+                 from {t}. To act sooner, close the issue, take the work over by hand, set `stuck_rounds` \
+                 to 0, raise it past the count, or shorten `stuck_window_hours`.\n\
+                 \n\
+                 - attempt 1, {}\n\
+                 - attempt 2, {}\n\
+                 - attempt 3, {}\n\
+                 \n\
+                 <!-- foundry:held 3 -->",
+                render(NOW - 5 * HOUR),
+                render(NOW - 3 * HOUR),
+                render(NOW - HOUR),
+            )
+        );
+    }
+
+    #[test]
+    fn with_no_t_the_comment_does_not_age_out_and_drops_the_fix_sentence() {
+        let endings = [ending(1, RunOutcome::Stuck, None), stuck(2, HOUR)];
+        let h = hold(&endings, 1, 24, NOW).unwrap();
+        let text = comment(&h, 1, 24);
+        assert!(
+            text.starts_with(
+                "The factory is holding this issue: its runs have ended stuck 2 times in the last 24 hours, \
+                 and this project's `stuck_rounds` is 1. It will not be claimed until fewer than 1 of those \
+                 endings are inside the window; under the present settings it does not age out. \
+                 Setting `factory:ready` does not release it. To act sooner, close the issue, take the work \
+                 over by hand, set `stuck_rounds` to 0, raise it past the count, or shorten \
+                 `stuck_window_hours`.\n\n"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("If you fix the cause"), "{text}");
+        assert!(!text.contains("happens at"), "{text}");
+    }
+
+    #[test]
+    fn the_comment_lists_wedges_in_attempt_order_with_unread_times_and_no_reasons() {
+        let endings = [
+            stuck(4, 3 * HOUR),
+            stuck(2, HOUR),
+            ending(1, RunOutcome::Stuck, None),
+            stuck(3, 2 * HOUR),
+        ];
+        let h = hold(&endings, 4, 24, NOW).unwrap();
+        let text = comment(&h, 4, 24);
+        let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("- ")).collect();
+        assert_eq!(
+            lines,
+            [
+                "- attempt 1, time unknown".to_string(),
+                format!("- attempt 2, {}", render(NOW - HOUR)),
+                format!("- attempt 3, {}", render(NOW - 2 * HOUR)),
+                format!("- attempt 4, {}", render(NOW - 3 * HOUR)),
+            ]
+        );
+        assert!(text.ends_with("\n\n<!-- foundry:held 4 -->"), "{text}");
+    }
+
+    #[test]
+    fn a_wedge_time_out_of_the_formatters_range_reads_time_unknown() {
+        let endings = [stuck_at(1, u64::MAX)];
+        let h = hold(&endings, 1, 24, NOW).unwrap();
+        assert!(
+            comment(&h, 1, 24).contains("- attempt 1, time unknown\n"),
+            "{}",
+            comment(&h, 1, 24)
+        );
+    }
+
+    #[test]
+    fn the_newest_counted_attempt_is_the_highest_not_the_latest_in_time() {
+        let endings = [stuck(1, HOUR), stuck(7, 5 * HOUR), stuck(3, 3 * HOUR)];
+        let h = hold(&endings, 3, 24, NOW).unwrap();
+        assert_eq!(h.newest(), Some(7));
+        assert!(comment(&h, 3, 24).ends_with("<!-- foundry:held 7 -->"));
+    }
+
+    fn holding(rest: &str) -> String {
+        format!("The factory is holding this issue: text.\n\n{rest}")
+    }
+
+    #[test]
+    fn the_marker_matches_its_attempt_as_a_whole_token() {
+        assert!(marked(&holding("<!-- foundry:held 3 -->"), 3));
+        assert!(marked(
+            &holding("<!-- foundry:held 3 -->\n\n<!-- foundry -->"),
+            3
+        ));
+        assert!(!marked(&holding("<!-- foundry:held 30 -->"), 3));
+        assert!(!marked(&holding("<!-- foundry:held 3 -->"), 30));
+        assert!(!marked(&holding("<!-- foundry:held 13 -->"), 3));
+        assert!(!marked(&holding("<!-- foundry:held3 -->"), 3));
+        assert!(!marked(&holding("held 3"), 3));
+        assert!(!marked("", 3));
+        assert!(marked(
+            &holding("<!-- foundry:held 30 -->\n<!-- foundry:held 3 -->"),
+            3
+        ));
+    }
+
+    #[test]
+    fn the_marker_counts_only_as_a_line_of_its_own() {
+        assert!(marked(
+            "The factory is holding this issue: text.\r\n\r\n<!-- foundry:held 3 -->\r\n",
+            3
+        ));
+        assert!(marked(&holding("  <!-- foundry:held 3 -->  \n"), 3));
+        assert!(!marked(
+            &holding("- attempt 2, time unknown: expected foundry:held 3 in the body"),
+            3
+        ));
+        assert!(!marked(
+            &holding("- attempt 2, time unknown: saw <!-- foundry:held 3 --> in a reply"),
+            3
+        ));
+        assert!(!marked(&holding("foundry:held 3"), 3));
+        assert!(!marked(&holding("<!-- foundry:held 3 --> and more"), 3));
+    }
+
+    #[test]
+    fn the_marker_counts_only_in_a_comment_that_opens_as_the_hold_comment() {
+        assert!(!marked("text\n\n<!-- foundry:held 3 -->", 3));
+        assert!(!marked(
+            "The factory stopped this run: stuck.\n\n```text\n<!-- foundry:held 3 -->\n```",
+            3
+        ));
+        assert!(!marked(
+            "The run ended stuck.\n\nThe factory is holding this issue: text.\n\n<!-- foundry:held 3 -->",
+            3
+        ));
+    }
+
+    #[test]
+    fn the_comment_survives_the_hiding_a_posted_comment_goes_through() {
+        let endings = [stuck(1, 5 * HOUR), stuck(2, 3 * HOUR), stuck(3, HOUR)];
+        let h = hold(&endings, 3, 24, NOW).unwrap();
+        let text = comment(&h, 3, 24);
+        let posted = crate::factory::text::for_comment(&text);
+        assert_eq!(posted, text);
+        assert!(marked(&posted, 3));
     }
 }

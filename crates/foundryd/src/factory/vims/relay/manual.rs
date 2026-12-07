@@ -1,1 +1,2482 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
 
+use crate::factory::vims::Refusal;
+use foundry_proto::factory::{FactoryBody, FactoryRecord, ManualWorkspace, Power, SessionTask};
+use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
+use foundry_proto::messages::HOST_SESSIONS_SINCE;
+use foundry_proto::settings::{Project, SharedSettings};
+use serde::Deserialize;
+use uuid::Uuid;
+
+use super::keys::{self, WorkspaceStep};
+use super::owner::Plan;
+use super::schedule::READ_EVERY;
+use super::scripts::{self, Kind, Launch};
+use super::{POLL, Relay, UNSIZED_VCPU, hook, lock};
+use crate::factory::text::{for_comment, sanitize, tail};
+use crate::factory::vims::admission::{Admitted, AskKind, RoomAsk};
+use crate::factory::vims::worker::GIT;
+use crate::factory::vims::{
+    Egress, Exec, OpState, Operation, PRECONDITION_FAILED, Vims, VimsError, rules,
+};
+use crate::placement::{Outcome, Queue, Want, vims_reason};
+use crate::store::Applied;
+use crate::workspaces::{branch_refused, safe_branch};
+
+const REFUSED_WAIT: Duration = Duration::from_secs(30);
+const FAILURE_CHARS: usize = 2000;
+const MOST_ATTEMPTS: u32 = 5;
+const NO_ASKER: &str = "no acting coordinator can be asked for room on Vims";
+const NO_TOKEN: &str = "this machine holds no Vims token, so it cannot start a task on Vims";
+const BASE_REF: &str = "refs/foundry/base";
+const FETCH_SCRIPT: &str =
+    "# foundry:manual-fetch\nset -e\nGIT fetch --quiet --no-tags -- origin \"$1\"";
+const BRANCH_SCRIPT: &str = "# foundry:manual-branch\nset -e\nGIT branch --quiet --no-track -- \"$1\" BASE\nGIT switch --quiet -- \"$1\"";
+const CONFIG_SCRIPT: &str = "# foundry:manual-config\ncat .dw/config.yml 2>/dev/null\nexit 0";
+const PROVISION_SCRIPT: &str = "# foundry:manual-provision\nfor command do\n  printf '$ %s\\n' \"$command\"\n  /bin/sh -c \"$command\" || { code=$?; printf 'setup failed: %s exited %s\\n' \"$command\" \"$code\"; exit \"$code\"; }\ndone\nprintf 'setup passed\\n'";
+
+#[derive(Clone, Debug)]
+pub struct Start {
+    pub project: ProjectId,
+    pub base: String,
+    pub name: String,
+    pub model: String,
+    pub prompt: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused {
+    pub why: String,
+    pub field: Option<&'static str>,
+}
+
+impl Refused {
+    fn of(why: impl Into<String>, field: Option<&'static str>) -> Self {
+        Self {
+            why: why.into(),
+            field,
+        }
+    }
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Begun {
+    Going { workspace: WorkspaceId },
+    Waiting { request: Uuid, reasons: Vec<String> },
+}
+
+pub fn refused(
+    held: &SharedSettings,
+    me: MachineId,
+    protocols: &BTreeMap<MachineId, u16>,
+    holds_vims: bool,
+    start: &Start,
+) -> Result<(Project, String), Refused> {
+    let Some(project) = held.projects.iter().find(|p| p.id == start.project) else {
+        return Err(Refused::of(
+            format!("project {} is not in the shared settings", start.project),
+            Some("project"),
+        ));
+    };
+    if let Some((machine, speaks)) = held.behind(me, protocols, HOST_SESSIONS_SINCE) {
+        let name = held
+            .machines
+            .iter()
+            .find(|m| m.id == machine)
+            .map_or_else(|| machine.to_string(), |m| m.name.clone());
+        let why = match speaks {
+            Some(speaks) => format!(
+                "no task starts on Vims while {name} speaks protocol {speaks}, below \
+                 HOST_SESSIONS_SINCE"
+            ),
+            None => format!(
+                "no task starts on Vims while the protocol of {name} is not known, so it may be \
+                 below HOST_SESSIONS_SINCE"
+            ),
+        };
+        return Err(Refused::of(why, None));
+    }
+    if !rules::allowed(held, &project.repo) {
+        return Err(Refused::of(
+            format!(
+                "the owner of {} is not in host:vims.owners, so its tasks do not start on Vims",
+                project.repo
+            ),
+            Some("project"),
+        ));
+    }
+    let template = held
+        .project_host
+        .get(&project.id)
+        .and_then(|host| match &host.options {
+            foundry_proto::factory::HostOptions::Vims(options) => options.template(),
+        })
+        .map(str::to_owned);
+    let Some(template) = template else {
+        return Err(Refused::of(
+            format!(
+                "{} has no Vims template in its host setting, so its tasks do not start on Vims",
+                project.name
+            ),
+            Some("project"),
+        ));
+    };
+    if !holds_vims {
+        return Err(Refused::of(NO_TOKEN, None));
+    }
+    if branch_refused(&safe_branch(&start.name)) {
+        return Err(Refused::of(
+            format!("{:?} does not make a plain branch name", start.name),
+            Some("name"),
+        ));
+    }
+    if !start.base.is_empty() && branch_refused(&start.base) {
+        return Err(Refused::of(
+            format!("{:?} is not a plain branch name", start.base),
+            Some("base"),
+        ));
+    }
+    Ok((project.clone(), template))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Room,
+    Create,
+    Fetch,
+    Branch,
+    Provision,
+    Launch,
+}
+
+enum Heard {
+    Op(Operation),
+    Made(String),
+    Refused(Refusal),
+    Unknown(String),
+    Waiting,
+}
+
+enum Called {
+    Op(Operation),
+    Refused(String),
+    Gave(String),
+    Waiting,
+}
+
+enum Ran {
+    Exited { code: i32, output: String },
+    Ended(String),
+    Waiting,
+}
+
+#[derive(Deserialize)]
+struct Config {
+    factory: Option<Factory>,
+}
+
+#[derive(Deserialize)]
+struct Factory {
+    #[serde(default)]
+    provision: Vec<String>,
+}
+
+pub struct Manual {
+    relay: Arc<Relay>,
+    queue: Arc<Queue>,
+    start: Start,
+    project: Project,
+    record: ManualWorkspace,
+    path: String,
+    stage: Stage,
+    request: Option<Uuid>,
+    attempts: HashMap<String, u32>,
+    held_until: Option<Duration>,
+    inflight: HashMap<String, Option<String>>,
+    commands: Option<Vec<String>>,
+    config_op: Option<String>,
+    trouble: HashMap<String, u32>,
+    warned: HashSet<String>,
+    unwritten: bool,
+    done: bool,
+}
+
+impl Relay {
+    pub fn start_manual(
+        self: &Arc<Self>,
+        queue: &Arc<Queue>,
+        start: Start,
+    ) -> Result<(Begun, Manual), Refused> {
+        let vims = (self.vims)();
+        let (held, protocols) = self.fleet()?;
+        let (project, template) = refused(&held, self.me, &protocols, vims.is_some(), &start)?;
+        let vims = vims.ok_or_else(|| Refused::of(NO_TOKEN, None))?;
+        let repo = crate::factory::github_repo(&project.repo).unwrap_or_default();
+        let (source, path, vcpu) = self.build_template(&*vims, &template, &repo)?;
+        let record = ManualWorkspace {
+            workspace: keys::new_workspace(),
+            owner: self.me,
+            vims_id: None,
+            name: start.name.clone(),
+            project: project.id,
+            branch: safe_branch(&start.name),
+            source,
+            vcpu: Some(vcpu),
+            power: Power::Unknown,
+            created: None,
+            setup_failed: false,
+            removal_asked: false,
+            removed: false,
+        };
+        let mut manual = Manual {
+            relay: self.clone(),
+            queue: queue.clone(),
+            start,
+            project,
+            record: record.clone(),
+            path,
+            stage: Stage::Room,
+            request: None,
+            attempts: HashMap::new(),
+            held_until: None,
+            inflight: HashMap::new(),
+            commands: None,
+            config_op: None,
+            trouble: HashMap::new(),
+            warned: HashSet::new(),
+            unwritten: true,
+            done: false,
+        };
+        if !manual.write(|_| {}) {
+            return Err(Refused::of(
+                "the workspace could not be recorded, so nothing was started",
+                None,
+            ));
+        }
+        let begun = match manual.ask_room() {
+            Some(_) => {
+                let reasons = manual
+                    .request
+                    .and_then(|id| queue.list().into_iter().find(|listed| listed.id == id))
+                    .map(|listed| listed.reasons)
+                    .unwrap_or_default();
+                Begun::Waiting {
+                    request: manual.request.unwrap_or_default(),
+                    reasons,
+                }
+            }
+            None => Begun::Going {
+                workspace: record.workspace,
+            },
+        };
+        Ok((begun, manual))
+    }
+
+    fn fleet(&self) -> Result<(SharedSettings, BTreeMap<MachineId, u16>), Refused> {
+        let store = lock(&self.store);
+        let unread = |error: &dyn fmt::Display| {
+            Refused::of(
+                format!(
+                    "the machine list could not be read: {}",
+                    self.failure(&error.to_string())
+                ),
+                None,
+            )
+        };
+        let held = store.settings().map_err(|error| unread(&error))?;
+        let mut protocols = BTreeMap::new();
+        for machine in held.machines.iter().filter(|m| m.id != self.me) {
+            let caught = store
+                .factory_catch_up(machine.id)
+                .map_err(|error| unread(&error))?;
+            if let Some(speaks) = caught.spoke {
+                protocols.insert(machine.id, speaks);
+            }
+        }
+        Ok((held, protocols))
+    }
+
+    fn build_template(
+        &self,
+        vims: &dyn Vims,
+        name: &str,
+        repo: &str,
+    ) -> Result<(String, String, u32), Refused> {
+        let template = vims.template(name).map_err(|error| {
+            Refused::of(
+                format!(
+                    "the Vims template {name} could not be read: {}",
+                    self.failure(&error.to_string())
+                ),
+                None,
+            )
+        })?;
+        if template.retired {
+            return Err(Refused::of(
+                format!("the Vims template {name} is retired"),
+                Some("project"),
+            ));
+        }
+        let Some(source) = template.source_key.clone() else {
+            return Err(Refused::of(
+                format!("the Vims template {name} gives no source key"),
+                Some("project"),
+            ));
+        };
+        let Some(path) = rules::repo_source(&template, repo)
+            .map(|source| source.path.trim_start_matches('/').to_owned())
+        else {
+            return Err(Refused::of(
+                format!("the Vims template {name} has no source for {repo}"),
+                Some("project"),
+            ));
+        };
+        Ok((source, path, template.vcpu.unwrap_or(UNSIZED_VCPU)))
+    }
+
+    fn failure(&self, text: &str) -> String {
+        let hidden = for_comment(&(self.hide)(&sanitize(text.trim(), true)));
+        tail(&hidden, FAILURE_CHARS).to_owned()
+    }
+}
+
+pub(crate) fn refusal_state(operation: &Operation) -> bool {
+    matches!(&operation.state, OpState::Other(state) if state == "refused" || state == "rejected")
+}
+
+pub(crate) fn taken(found: Vec<Operation>) -> Vec<Operation> {
+    found
+        .into_iter()
+        .filter(|operation| !operation.id.starts_with("wsp_"))
+        .collect()
+}
+
+impl Manual {
+    pub fn workspace(&self) -> WorkspaceId {
+        self.record.workspace
+    }
+
+    pub fn step(&mut self) -> bool {
+        if self.done {
+            return true;
+        }
+        if self.unwritten && !self.write(|_| {}) {
+            return false;
+        }
+        if self
+            .held_until
+            .is_some_and(|until| self.relay.clock.now() < until)
+        {
+            return false;
+        }
+        let Some(vims) = (self.relay.vims)() else {
+            return false;
+        };
+        match self.stage {
+            Stage::Room => {
+                self.ask_room();
+            }
+            Stage::Create => self.create(&*vims),
+            Stage::Fetch => self.fetch(&*vims),
+            Stage::Branch => self.branch(&*vims),
+            Stage::Provision => self.provision(&*vims),
+            Stage::Launch => self.launch(),
+        }
+        self.done
+    }
+
+    fn key(&self, step: &WorkspaceStep) -> String {
+        keys::workspace_key(self.record.workspace, step, self.attempt(step))
+    }
+
+    fn attempt(&self, step: &WorkspaceStep) -> u32 {
+        self.attempts.get(&step.to_string()).copied().unwrap_or(1)
+    }
+
+    fn vcpu(&self) -> u32 {
+        self.record.vcpu.unwrap_or(UNSIZED_VCPU)
+    }
+
+    fn want(&self) -> Want {
+        Want {
+            project: self.start.project,
+            base: self.start.base.clone(),
+            name: self.start.name.clone(),
+            model: self.start.model.clone(),
+            prompt: self.start.prompt.clone(),
+        }
+    }
+
+    fn hold(&mut self) {
+        self.held_until = Some(self.relay.clock.now() + REFUSED_WAIT);
+    }
+
+    fn cancelled(&mut self) {
+        self.write(|record| record.removed = true);
+        self.request = None;
+        self.done = true;
+    }
+
+    fn ask_room(&mut self) -> Option<String> {
+        if self.request.is_some_and(|id| !self.queue.holds(id)) {
+            self.cancelled();
+            return None;
+        }
+        let ask = RoomAsk {
+            key: self.key(&WorkspaceStep::Create),
+            kind: AskKind::ManualCreate,
+            vcpu: self.vcpu(),
+        };
+        let admitted = match &self.relay.asker {
+            Some(asker) => asker.ask(ask),
+            None => Admitted::Waiting(NO_ASKER.to_owned()),
+        };
+        match admitted {
+            Admitted::Granted => {
+                if let Some(id) = self.request
+                    && self.queue.begin(id).is_none()
+                {
+                    self.cancelled();
+                    return None;
+                }
+                self.stage = Stage::Create;
+                None
+            }
+            Admitted::Waiting(reason) => {
+                let reason = self.relay.failure(&reason);
+                self.park(&reason);
+                Some(reason)
+            }
+        }
+    }
+
+    fn park(&mut self, reason: &str) {
+        match self.request {
+            Some(id) if self.queue.holds(id) => self.queue.reword_vims(id, reason),
+            _ => self.request = Some(self.queue.wait_on_vims(self.want(), reason)),
+        }
+    }
+
+    fn turned_back(&mut self, reason: &str) {
+        let reason = self.relay.failure(reason);
+        match self.request {
+            Some(id) if self.queue.holds(id) => {
+                self.queue
+                    .finish(id, Outcome::Wait(Some(vec![vims_reason(&reason)])));
+            }
+            _ => self.request = Some(self.queue.wait_on_vims(self.want(), &reason)),
+        }
+        self.stage = Stage::Room;
+    }
+
+    fn bump(&mut self, step: &WorkspaceStep) {
+        let next = self.attempt(step) + 1;
+        self.attempts.insert(step.to_string(), next);
+        self.hold();
+    }
+
+    fn note_trouble(&mut self, name: &str, why: &str) -> Option<String> {
+        let count = {
+            let count = self.trouble.entry(name.to_owned()).or_insert(0);
+            *count += 1;
+            *count
+        };
+        let why = self.relay.failure(why);
+        tracing::warn!(
+            "relay: {name} of manual workspace {} could not be read: {why}",
+            self.record.workspace
+        );
+        self.hold();
+        (count >= MOST_ATTEMPTS).then_some(why)
+    }
+
+    fn trouble(&mut self, step: &WorkspaceStep, why: &str) -> Called {
+        match self.note_trouble(&step.to_string(), why) {
+            Some(why) => Called::Gave(why),
+            None => Called::Waiting,
+        }
+    }
+
+    fn called(
+        &mut self,
+        vims: &dyn Vims,
+        step: &WorkspaceStep,
+        send: impl Fn(&str) -> Result<Operation, VimsError>,
+    ) -> Called {
+        let key = self.key(step);
+        match self.reach(vims, step, &key, send) {
+            Called::Op(operation) => {
+                if refusal_state(&operation) {
+                    self.inflight.remove(&key);
+                    self.bump(step);
+                    Called::Refused(Self::ended_text(&operation))
+                } else {
+                    Called::Op(operation)
+                }
+            }
+            other => other,
+        }
+    }
+
+    fn reach(
+        &mut self,
+        vims: &dyn Vims,
+        step: &WorkspaceStep,
+        key: &str,
+        send: impl Fn(&str) -> Result<Operation, VimsError>,
+    ) -> Called {
+        match self.inflight.get(key).cloned() {
+            Some(Some(id)) => {
+                return match vims.operation(&id) {
+                    Ok(operation) => {
+                        self.trouble.remove(&step.to_string());
+                        Called::Op(operation)
+                    }
+                    Err(error) => self.trouble(step, &error.to_string()),
+                };
+            }
+            Some(None) => match vims.operations_by_key(key) {
+                Ok(found) => match taken(found).pop() {
+                    Some(operation) => return Called::Op(operation),
+                    None => {
+                        self.inflight.remove(key);
+                    }
+                },
+                Err(error) => return self.trouble(step, &error.to_string()),
+            },
+            None => {}
+        }
+        match send(key) {
+            Ok(operation) => Called::Op(operation),
+            Err(VimsError::Refused { refusal, .. }) => {
+                let reason = if refusal.code == PRECONDITION_FAILED {
+                    format!("the workspace is not running: {refusal}")
+                } else {
+                    refusal.to_string()
+                };
+                self.bump(step);
+                Called::Refused(reason)
+            }
+            Err(VimsError::Timeout { .. } | VimsError::Unknown { .. }) => {
+                self.inflight.insert(key.to_owned(), None);
+                Called::Waiting
+            }
+            Err(VimsError::NotRun { .. }) => {
+                self.hold();
+                Called::Waiting
+            }
+        }
+    }
+
+    fn waits_on(&mut self, operation: &Operation) -> bool {
+        match &operation.state {
+            OpState::Running => true,
+            OpState::Other(state) if !refusal_state(operation) => {
+                if self.warned.insert(operation.id.clone()) {
+                    tracing::warn!(
+                        "relay: Vims reports operation {} of manual workspace {} as {state:?}, \
+                         a state this build does not know; it waits for it",
+                        operation.id,
+                        self.record.workspace
+                    );
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn running(&mut self, step: &WorkspaceStep, operation: &Operation) -> bool {
+        let going = self.waits_on(operation);
+        if going {
+            let key = self.key(step);
+            self.inflight.insert(key, Some(operation.id.clone()));
+        }
+        going
+    }
+
+    fn ended_text(operation: &Operation) -> String {
+        let reason = [operation.error.clone(), operation.error_message.clone()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(": ");
+        if reason.is_empty() {
+            format!("Vims ended the operation as {:?}", operation.state)
+        } else {
+            reason
+        }
+    }
+
+    fn create_answer(&mut self, vims: &dyn Vims, key: &str) -> Heard {
+        match self.inflight.get(key).cloned() {
+            Some(Some(id)) => {
+                return match vims.operation(&id) {
+                    Ok(operation) => Heard::Op(operation),
+                    Err(error) => Heard::Unknown(error.to_string()),
+                };
+            }
+            Some(None) => match vims.operations_by_key(key) {
+                Err(error) => return Heard::Unknown(error.to_string()),
+                Ok(found) => {
+                    if let Some(operation) = taken(found.clone()).pop() {
+                        return Heard::Op(operation);
+                    }
+                    if let Some(made) = found.iter().find(|entry| entry.id.starts_with("wsp_")) {
+                        return Heard::Made(made.id.clone());
+                    }
+                    self.inflight.remove(key);
+                }
+            },
+            None => {}
+        }
+        let source = self.record.source.clone();
+        match vims.new_workspace(&source, Egress::Open, key) {
+            Ok(operation) => Heard::Op(operation),
+            Err(VimsError::Refused { refusal, .. }) => Heard::Refused(refusal),
+            Err(VimsError::Timeout { .. } | VimsError::Unknown { .. }) => {
+                self.inflight.insert(key.to_owned(), None);
+                Heard::Waiting
+            }
+            Err(VimsError::NotRun { .. }) => {
+                self.hold();
+                Heard::Waiting
+            }
+        }
+    }
+
+    fn name_workspace(&mut self, made: String) {
+        if self.record.vims_id.is_none() {
+            self.write(|record| {
+                record.vims_id = Some(made);
+                record.power = Power::Running;
+                record.created = Some(jiff::Timestamp::now().to_string());
+            });
+        }
+    }
+
+    fn created(&mut self) {
+        if let Some(id) = self.request.take() {
+            self.queue.finish(id, Outcome::Placed);
+        }
+        self.stage = Stage::Fetch;
+    }
+
+    fn unknown_create(&mut self, why: &str) {
+        let why = self.relay.failure(why);
+        tracing::warn!(
+            "relay: Vims has not said whether manual workspace {} was made: {why}",
+            self.record.workspace
+        );
+        self.hold();
+        let reason = format!("Vims has not said whether the workspace was made: {why}");
+        match self.request {
+            Some(id) if self.queue.holds(id) => self.queue.reword_vims(id, &reason),
+            _ => self.request = Some(self.queue.wait_on_vims(self.want(), &reason)),
+        }
+    }
+
+    fn create_refused(&mut self, refusal: &Refusal) {
+        let reason = refusal.to_string();
+        if refusal.limit.is_some() {
+            self.bump(&WorkspaceStep::Create);
+            self.turned_back(&reason);
+        } else {
+            self.abandon_create(&reason);
+        }
+    }
+
+    fn create(&mut self, vims: &dyn Vims) {
+        let key = self.key(&WorkspaceStep::Create);
+        let operation = match self.create_answer(vims, &key) {
+            Heard::Op(operation) => operation,
+            Heard::Made(id) => {
+                self.name_workspace(id);
+                self.inflight.remove(&key);
+                self.created();
+                return;
+            }
+            Heard::Refused(refusal) => {
+                self.create_refused(&refusal);
+                return;
+            }
+            Heard::Unknown(why) => {
+                self.unknown_create(&why);
+                return;
+            }
+            Heard::Waiting => return,
+        };
+        if refusal_state(&operation) {
+            self.inflight.remove(&key);
+            self.create_refused(&Refusal::new(
+                operation.error.clone().unwrap_or_default(),
+                operation.error_message.clone().unwrap_or_default(),
+            ));
+            return;
+        }
+        if let Some(made) = operation.workspace.clone() {
+            self.name_workspace(made);
+        }
+        if self.waits_on(&operation) {
+            self.inflight.insert(key, Some(operation.id));
+            return;
+        }
+        if self.record.vims_id.is_none() {
+            match vims.operations_by_key(&key) {
+                Ok(found) => {
+                    if let Some(made) = found.iter().find(|entry| entry.id.starts_with("wsp_")) {
+                        self.name_workspace(made.id.clone());
+                    }
+                }
+                Err(error) => {
+                    self.inflight.insert(key, Some(operation.id));
+                    self.unknown_create(&error.to_string());
+                    return;
+                }
+            }
+        }
+        match (&operation.state, self.record.vims_id.is_some()) {
+            (OpState::Finished, true) => {
+                self.inflight.remove(&key);
+                self.created();
+            }
+            (OpState::Finished, false) => {
+                self.inflight.insert(key, Some(operation.id));
+                self.unknown_create("Vims ended the create without naming a workspace");
+            }
+            _ => {
+                self.inflight.remove(&key);
+                self.abandon_create(&Self::ended_text(&operation));
+            }
+        }
+    }
+
+    fn report(&mut self, text: &str) {
+        let text = self.relay.failure(text);
+        match self.request.take() {
+            Some(id) if self.queue.holds(id) => self.queue.finish(id, Outcome::Failed(text)),
+            _ => {
+                self.queue.fail_on_vims(self.want(), text);
+            }
+        }
+    }
+
+    fn abandon_create(&mut self, why: &str) {
+        let unnamed = self.record.vims_id.is_none();
+        tracing::warn!(
+            "relay: the create of manual workspace {} failed and its start ends: {}",
+            self.record.workspace,
+            self.relay.failure(why)
+        );
+        self.write(|record| {
+            if unnamed {
+                record.removed = true;
+            } else {
+                record.setup_failed = true;
+            }
+        });
+        self.report(&format!("the workspace could not be made: {why}"));
+        self.done = true;
+    }
+
+    fn exec_of(
+        &self,
+        name: &str,
+        script: &str,
+        args: Vec<String>,
+        seconds: u64,
+        no_wait: bool,
+    ) -> Exec {
+        let mut argv = vec![
+            "bash".to_owned(),
+            "-lc".to_owned(),
+            script.to_owned(),
+            format!("foundry-manual-{name}"),
+        ];
+        argv.extend(args);
+        Exec {
+            cwd: Some(self.path.clone()),
+            timeout_seconds: Some(seconds),
+            no_wait,
+            argv,
+            stdin: Vec::new(),
+        }
+    }
+
+    fn ran(&mut self, vims: &dyn Vims, step: &WorkspaceStep, exec: &Exec) -> Ran {
+        let Some(id) = self.record.vims_id.clone() else {
+            return Ran::Waiting;
+        };
+        let operation = match self.called(vims, step, |key| vims.exec(&id, exec, key)) {
+            Called::Op(operation) => operation,
+            Called::Refused(reason) => {
+                tracing::warn!(
+                    "relay: a step of manual workspace {} was refused: {}",
+                    self.record.workspace,
+                    self.relay.failure(&reason)
+                );
+                return if self.attempt(step) > MOST_ATTEMPTS {
+                    Ran::Ended(reason)
+                } else {
+                    Ran::Waiting
+                };
+            }
+            Called::Gave(why) => return Ran::Ended(why),
+            Called::Waiting => return Ran::Waiting,
+        };
+        if self.running(step, &operation) {
+            return Ran::Waiting;
+        }
+        let key = self.key(step);
+        let (OpState::Finished, Some(code)) = (&operation.state, operation.exit_code) else {
+            self.inflight.remove(&key);
+            self.trouble.remove(&step.to_string());
+            return Ran::Ended(Self::ended_text(&operation));
+        };
+        match vims.operation_logs(&operation.id) {
+            Ok(output) => {
+                self.inflight.remove(&key);
+                self.trouble.remove(&format!("{step} logs"));
+                Ran::Exited {
+                    code,
+                    output: self.relay.failure(&output),
+                }
+            }
+            Err(error) => {
+                self.inflight.insert(key, Some(operation.id));
+                match self.note_trouble(&format!("{step} logs"), &error.to_string()) {
+                    Some(why) => Ran::Ended(why),
+                    None => Ran::Waiting,
+                }
+            }
+        }
+    }
+
+    fn provision_failed(&mut self, step: &str, output: &str) {
+        tracing::warn!(
+            "relay: {step} of manual workspace {} failed: {}",
+            self.record.workspace,
+            self.relay.failure(output)
+        );
+        self.write(|record| record.setup_failed = true);
+        self.stage = Stage::Launch;
+    }
+
+    fn abandoned(&mut self, step: &str, why: &str) {
+        tracing::warn!(
+            "relay: {step} of manual workspace {} failed and its start ends: {}",
+            self.record.workspace,
+            self.relay.failure(why)
+        );
+        self.write(|record| record.setup_failed = true);
+        self.report(&format!("{step} failed: {why}"));
+        self.done = true;
+    }
+
+    fn fetch(&mut self, vims: &dyn Vims) {
+        let refspec = if self.start.base.is_empty() {
+            format!("+HEAD:{BASE_REF}")
+        } else {
+            format!("+refs/heads/{}:{BASE_REF}", self.start.base)
+        };
+        let script = FETCH_SCRIPT.replace("GIT", GIT);
+        let exec = self.exec_of("fetch", &script, vec![refspec], 600, true);
+        match self.ran(vims, &WorkspaceStep::Fetch, &exec) {
+            Ran::Exited { code: 0, .. } => self.stage = Stage::Branch,
+            Ran::Exited { output: why, .. } | Ran::Ended(why) => self.abandoned("the fetch", &why),
+            Ran::Waiting => {}
+        }
+    }
+
+    fn branch(&mut self, vims: &dyn Vims) {
+        let script = BRANCH_SCRIPT.replace("GIT", GIT).replace("BASE", BASE_REF);
+        let exec = self.exec_of(
+            "branch",
+            &script,
+            vec![self.record.branch.clone()],
+            120,
+            true,
+        );
+        match self.ran(vims, &WorkspaceStep::Branch, &exec) {
+            Ran::Exited { code: 0, .. } => self.stage = Stage::Provision,
+            Ran::Exited { output: why, .. } | Ran::Ended(why) => {
+                self.abandoned("making the branch", &why);
+            }
+            Ran::Waiting => {}
+        }
+    }
+
+    fn config_trouble(&mut self, name: &str, why: &str) -> Option<Result<Vec<String>, String>> {
+        self.note_trouble(name, why)
+            .map(|why| Err(format!("the configuration could not be read: {why}")))
+    }
+
+    fn read_config(&mut self, vims: &dyn Vims) -> Option<Result<Vec<String>, String>> {
+        let id = self.record.vims_id.clone()?;
+        let looked = match self.config_op.clone() {
+            Some(op) => vims.operation(&op),
+            None => vims.run(
+                &id,
+                &self.exec_of("config", CONFIG_SCRIPT, Vec::new(), 60, false),
+            ),
+        };
+        let operation = match looked {
+            Ok(operation) => operation,
+            Err(error) => return self.config_trouble("config", &error.to_string()),
+        };
+        self.trouble.remove("config");
+        if self.waits_on(&operation) {
+            self.config_op = Some(operation.id);
+            return None;
+        }
+        self.config_op = None;
+        let (OpState::Finished, Some(0)) = (&operation.state, operation.exit_code) else {
+            return Some(Err(format!(
+                "the configuration could not be read: {}",
+                self.relay.failure(&Self::ended_text(&operation))
+            )));
+        };
+        let text = match vims.operation_logs(&operation.id) {
+            Ok(text) => text,
+            Err(error) => return self.config_trouble("config logs", &error.to_string()),
+        };
+        self.trouble.remove("config logs");
+        if text.trim().is_empty() {
+            return Some(Ok(Vec::new()));
+        }
+        Some(match serde_yaml_ng::from_str::<Config>(&text) {
+            Ok(Config {
+                factory: Some(Factory { provision }),
+            }) => Ok(provision),
+            Ok(_) => Ok(Vec::new()),
+            Err(error) => Err(format!(
+                ".dw/config.yml could not be read: {}",
+                self.relay.failure(&error.to_string())
+            )),
+        })
+    }
+
+    fn provision(&mut self, vims: &dyn Vims) {
+        if self.commands.is_none() {
+            match self.read_config(vims) {
+                None => {}
+                Some(Ok(commands)) => self.commands = Some(commands),
+                Some(Err(why)) => self.provision_failed("reading the configuration", &why),
+            }
+            return;
+        }
+        let commands = self.commands.clone().unwrap_or_default();
+        if commands.is_empty() {
+            self.stage = Stage::Launch;
+            return;
+        }
+        let exec = self.exec_of("provision", PROVISION_SCRIPT, commands, 3600, true);
+        match self.ran(vims, &WorkspaceStep::Provision, &exec) {
+            Ran::Exited { code: 0, .. } => self.stage = Stage::Launch,
+            Ran::Exited { output: why, .. } | Ran::Ended(why) => {
+                self.provision_failed("provision", &why);
+            }
+            Ran::Waiting => {}
+        }
+    }
+
+    fn launch(&mut self) {
+        let Some(vims_id) = self.record.vims_id.clone() else {
+            return;
+        };
+        let workspace = self.record.workspace;
+        let session = keys::session_of(workspace);
+        let repo = crate::factory::github_repo(&self.project.repo).unwrap_or_default();
+        let hooks =
+            hook::settings(&Kind::Manual, &scripts::session_dir(session), &repo).to_string();
+        self.relay.own(Plan {
+            session,
+            workspace,
+            vims: vims_id,
+            project: self.project.id,
+            task: SessionTask::Manual,
+            generation: 1,
+            vcpu: self.vcpu(),
+            power: Power::Running,
+            launch: Some(Launch {
+                checkout: format!("/{}", self.path),
+                model: self.start.model.clone(),
+                resume: None,
+                kind: Kind::Manual,
+                hooks,
+            }),
+            prompt: self.start.prompt.clone(),
+        });
+        self.done = true;
+    }
+
+    fn write(&mut self, change: impl FnOnce(&mut ManualWorkspace)) -> bool {
+        let mut next = self.record.clone();
+        change(&mut next);
+        let me = self.relay.me;
+        let stored = {
+            let mut store = lock(&self.relay.store);
+            store.own_next_factory_version().and_then(|version| {
+                store.apply_factory(
+                    &FactoryRecord {
+                        owner: me,
+                        version,
+                        body: FactoryBody::ManualWorkspace(next.clone()),
+                    },
+                    me,
+                )
+            })
+        };
+        let written = matches!(stored, Ok(Applied::Stored));
+        if !written {
+            tracing::warn!(
+                "relay: the record of manual workspace {} was not stored: {stored:?}",
+                self.record.workspace
+            );
+        }
+        self.record = next;
+        self.unwritten = !written;
+        written
+    }
+}
+
+pub async fn drive(mut manual: Manual) {
+    loop {
+        let clock = manual.relay.clock.clone();
+        let began = clock.now();
+        let stepped = tokio::task::spawn_blocking(move || {
+            let done = manual.step();
+            (manual, done)
+        })
+        .await;
+        match stepped {
+            Ok((_, true)) => return,
+            Ok((back, false)) => manual = back,
+            Err(error) => {
+                tracing::warn!("relay: a manual workspace's start failed: {error}");
+                return;
+            }
+        }
+        while clock.now().saturating_sub(began) < READ_EVERY {
+            tokio::time::sleep(POLL).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    use bytes::Bytes;
+    use foundry_proto::factory::{
+        HostKind, HostOptions, HostSettings, ManualWorkspace, ProjectHost, VimsOptions,
+        VimsSettings,
+    };
+    use foundry_proto::hex::Hex;
+    use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
+    use foundry_proto::messages::HOST_SESSIONS_SINCE;
+    use foundry_proto::settings::{Machine, Project, SharedSettings};
+    use serde_json::json;
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::clock::FakeClock;
+    use crate::factory::vims::admission::{Asker, Carry, RoomAsk};
+    use crate::factory::vims::fake::real;
+    use crate::factory::vims::relay::keys::{self, WorkspaceStep};
+    use crate::factory::vims::relay::schedule::READ_EVERY;
+    use crate::factory::vims::relay::{Client, Relay};
+    use crate::factory::vims::{Call, FakeVims, Reply, Vims};
+    use crate::placement::Queue;
+    use crate::store::Store;
+    use crate::sync::call::{Answer, CallError};
+
+    const MADE: &str = "wsp_made";
+    const REPO: &str = "https://github.com/original-solutions/foundry";
+    const START: &str = r#"{"hook_event_name":"SessionStart","session_id":"cc-1"}"#;
+    const FULL: &str = "Vims is full: 8 of 8 vCPU in use";
+    const PROMPT: &str = "fix the flaky test";
+
+    fn hide() -> crate::factory::ledger::Hide {
+        Arc::new(|text: &str| text.replace("gw-key-old-0123", "***"))
+    }
+
+    fn me() -> MachineId {
+        MachineId(Uuid::from_u128(0x3ac0_0000_0000_4000_8000_0000_0000_0001))
+    }
+
+    fn peer() -> MachineId {
+        MachineId(Uuid::from_u128(0x3ac0_0000_0000_4000_8000_0000_0000_0002))
+    }
+
+    fn project() -> ProjectId {
+        ProjectId(Uuid::from_u128(5))
+    }
+
+    fn machine(id: MachineId, name: &str) -> Machine {
+        Machine {
+            id,
+            name: name.into(),
+            address: "a".into(),
+            key: Hex::default(),
+        }
+    }
+
+    fn settings(owners: &[&str], template: &str) -> SharedSettings {
+        let mut settings = SharedSettings {
+            seq: 1,
+            machines: vec![machine(me(), "here")],
+            projects: vec![Project {
+                id: project(),
+                name: "foundry".into(),
+                repo: REPO.into(),
+            }],
+            ..SharedSettings::default()
+        };
+        settings.host.insert(
+            HostKind::Vims,
+            HostSettings::Vims(VimsSettings {
+                owners: owners.iter().map(|owner| (*owner).to_owned()).collect(),
+                ..VimsSettings::default()
+            }),
+        );
+        settings.project_host.insert(
+            project(),
+            ProjectHost {
+                on: false,
+                paused: false,
+                login: String::new(),
+                options: HostOptions::Vims(VimsOptions {
+                    template: template.into(),
+                    gate_template: String::new(),
+                }),
+            },
+        );
+        settings
+    }
+
+    fn ready() -> SharedSettings {
+        settings(&["original-solutions"], "portal")
+    }
+
+    fn typed(name: &str, base: &str) -> Start {
+        Start {
+            project: project(),
+            base: base.into(),
+            name: name.into(),
+            model: "claude-opus-5-5".into(),
+            prompt: Some(PROMPT.into()),
+        }
+    }
+
+    fn start() -> Start {
+        typed("fix the flaky test", "")
+    }
+
+    fn op(id: &str, code: i32) -> String {
+        json!({"id": id, "status": "succeeded", "exitCode": code}).to_string()
+    }
+
+    struct Room {
+        granted: Mutex<bool>,
+        asked: Mutex<Vec<RoomAsk>>,
+    }
+
+    impl Carry for Room {
+        fn carry(&self, body: &[u8]) -> Result<Answer, CallError> {
+            self.asked
+                .lock()
+                .unwrap()
+                .push(serde_json::from_slice(body).unwrap());
+            let reply = if *self.granted.lock().unwrap() {
+                json!({"granted": true})
+            } else {
+                json!({"granted": false, "reason": FULL})
+            };
+            Ok(Answer {
+                status: 200,
+                body: Bytes::from(reply.to_string()),
+            })
+        }
+    }
+
+    struct Rig {
+        _dir: tempfile::TempDir,
+        vims: Arc<FakeVims>,
+        store: Arc<Mutex<Store>>,
+        clock: Arc<FakeClock>,
+        room: Arc<Room>,
+        relay: Arc<Relay>,
+        queue: Arc<Queue>,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let vims = Arc::new(FakeVims::new());
+            let client: Arc<dyn Vims> = vims.clone();
+            Self::with(vims, Box::new(move || Some(client.clone())), ready())
+        }
+
+        fn with(vims: Arc<FakeVims>, client: Client, held: SharedSettings) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(Mutex::new(Store::open(dir.path().join("a.db")).unwrap()));
+            assert!(store.lock().unwrap().apply_settings(held).unwrap());
+            let clock = Arc::new(FakeClock::new());
+            let room = Arc::new(Room {
+                granted: Mutex::new(true),
+                asked: Mutex::default(),
+            });
+            let relay = Arc::new(Relay::new(
+                me(),
+                store.clone(),
+                dir.path().join("relay"),
+                clock.clone(),
+                client,
+                Some(Asker::new(room.clone())),
+                hide(),
+            ));
+            Self {
+                _dir: dir,
+                vims,
+                store,
+                clock,
+                room,
+                relay,
+                queue: Arc::new(Queue::new(me())),
+            }
+        }
+
+        fn script(&self, config: &str, provision: i32) {
+            self.vims.on(
+                "templates show",
+                Reply::ok(real::template(
+                    "portal",
+                    Some("golden:abc"),
+                    &[("original-solutions/foundry", "/workspace/foundry")],
+                    Some(4),
+                )),
+            );
+            self.vims.workspace(MADE);
+            self.vims.on(
+                "new",
+                Reply::ok(
+                    json!({"id": "op_new", "status": "succeeded", "workspaceId": MADE}).to_string(),
+                ),
+            );
+            for (step, id, code, logs) in [
+                ("fetch", "op_fetch", 0, "fetched"),
+                ("branch", "op_branch", 0, "switched"),
+                ("config", "op_config", 0, config),
+                ("provision", "op_provision", provision, "setup output"),
+            ] {
+                self.vims.when(
+                    "exec",
+                    &format!("foundry-manual-{step}"),
+                    Reply::ok(op(id, code)),
+                );
+                self.vims.when("operation logs", id, Reply::ok(logs));
+            }
+        }
+
+        fn grant(&self, granted: bool) {
+            *self.room.granted.lock().unwrap() = granted;
+        }
+
+        fn begin(&self, start: Start) -> Result<(Begun, Manual), Refused> {
+            self.relay.start_manual(&self.queue, start)
+        }
+
+        fn finish(&self, manual: &mut Manual) {
+            for _ in 0..200 {
+                if manual.step() {
+                    return;
+                }
+                self.clock.advance(READ_EVERY);
+            }
+            panic!("the start never ended: {:?}", self.vims.calls());
+        }
+
+        fn records(&self) -> Vec<ManualWorkspace> {
+            self.store.lock().unwrap().manual_workspaces().unwrap()
+        }
+
+        fn calls(&self, command: &str) -> Vec<Call> {
+            self.vims
+                .calls()
+                .into_iter()
+                .filter(|call| call.command() == command)
+                .collect()
+        }
+
+        fn execs(&self, step: &str) -> Vec<Call> {
+            let name = format!("foundry-{step}");
+            self.calls("exec")
+                .into_iter()
+                .filter(|call| call.argv().contains(&name))
+                .collect()
+        }
+
+        fn ready_and_started(&self) -> (WorkspaceId, Manual) {
+            self.script("", 0);
+            let (begun, manual) = self.begin(start()).unwrap();
+            let Begun::Going { workspace } = begun else {
+                panic!("{begun:?}");
+            };
+            (workspace, manual)
+        }
+    }
+
+    mod refusals {
+        use super::*;
+
+        fn protocols(pairs: &[(MachineId, u16)]) -> BTreeMap<MachineId, u16> {
+            pairs.iter().copied().collect()
+        }
+
+        fn check(held: &SharedSettings, holds: bool, start: &Start) -> Result<(), Refused> {
+            refused(held, me(), &protocols(&[]), holds, start).map(|_| ())
+        }
+
+        #[test]
+        fn an_unknown_project_is_refused() {
+            let other = Start {
+                project: ProjectId(Uuid::from_u128(99)),
+                ..start()
+            };
+            let why = check(&ready(), true, &other).unwrap_err();
+            assert!(why.why.contains("project"), "{why:?}");
+            assert_eq!(why.field, Some("project"));
+        }
+
+        #[test]
+        fn a_machine_below_the_floor_or_with_no_known_protocol_refuses_the_whole_fleet() {
+            let mut held = ready();
+            held.machines.push(machine(peer(), "old-mini"));
+            let none = refused(&held, me(), &protocols(&[]), true, &start()).unwrap_err();
+            assert!(none.why.contains("old-mini"), "{none:?}");
+            assert!(none.why.contains("HOST_SESSIONS_SINCE"), "{none:?}");
+
+            let below = protocols(&[(peer(), HOST_SESSIONS_SINCE - 1)]);
+            let old = refused(&held, me(), &below, true, &start()).unwrap_err();
+            assert!(old.why.contains("old-mini"), "{old:?}");
+            assert!(
+                old.why.contains(&(HOST_SESSIONS_SINCE - 1).to_string()),
+                "{old:?}"
+            );
+            assert!(old.why.contains("HOST_SESSIONS_SINCE"), "{old:?}");
+
+            let level = protocols(&[(peer(), HOST_SESSIONS_SINCE)]);
+            assert!(refused(&held, me(), &level, true, &start()).is_ok());
+        }
+
+        #[test]
+        fn an_owner_outside_host_vims_owners_is_refused() {
+            let held = settings(&["someone-else"], "portal");
+            let why = check(&held, true, &start()).unwrap_err();
+            assert!(why.why.contains("host:vims.owners"), "{why:?}");
+            assert_eq!(why.field, Some("project"));
+            assert!(check(&settings(&["Original-Solutions"], "portal"), true, &start()).is_ok());
+        }
+
+        #[test]
+        fn a_project_with_no_template_is_refused() {
+            let held = settings(&["original-solutions"], "  ");
+            let why = check(&held, true, &start()).unwrap_err();
+            assert!(why.why.contains("template"), "{why:?}");
+            assert_eq!(why.field, Some("project"));
+            let mut bare = ready();
+            bare.project_host.clear();
+            assert!(check(&bare, true, &start()).is_err());
+        }
+
+        #[test]
+        fn a_machine_with_no_vims_token_is_refused() {
+            let why = check(&ready(), false, &start()).unwrap_err();
+            assert!(why.why.contains("Vims token"), "{why:?}");
+        }
+
+        #[test]
+        fn a_name_or_a_base_git_would_read_as_a_flag_is_refused() {
+            assert!(
+                check(&ready(), true, &typed("fix", "-x"))
+                    .unwrap_err()
+                    .field
+                    == Some("base")
+            );
+            assert!(check(&ready(), true, &typed("fix", "a..b")).is_err());
+            assert!(check(&ready(), true, &typed("fix", "release/1.2")).is_ok());
+            assert!(check(&ready(), true, &typed("fix it", "main")).is_ok());
+        }
+
+        #[test]
+        fn start_reads_the_protocols_the_links_noted_and_the_token_of_the_relay() {
+            let mut held = ready();
+            held.machines.push(machine(peer(), "old-mini"));
+            let vims = Arc::new(FakeVims::new());
+            let client: Arc<dyn Vims> = vims.clone();
+            let rig = Rig::with(vims, Box::new(move || Some(client.clone())), held.clone());
+            let why = rig.begin(start()).err().unwrap();
+            assert!(why.why.contains("old-mini"), "{why:?}");
+            assert!(rig.records().is_empty());
+            assert!(rig.vims.calls().is_empty());
+
+            let vims = Arc::new(FakeVims::new());
+            let rig = Rig::with(vims, Box::new(|| None), ready());
+            let why = rig.begin(start()).err().unwrap();
+            assert!(why.why.contains("Vims token"), "{why:?}");
+            assert!(rig.records().is_empty());
+        }
+
+        #[test]
+        fn a_retired_template_or_one_without_a_source_is_refused_before_anything_is_written() {
+            for (answer, word) in [
+                (
+                    real::retired(&real::template(
+                        "portal",
+                        Some("golden:abc"),
+                        &[("original-solutions/foundry", "/w")],
+                        Some(4),
+                    )),
+                    "retired",
+                ),
+                (
+                    real::template(
+                        "portal",
+                        None,
+                        &[("original-solutions/foundry", "/w")],
+                        Some(4),
+                    ),
+                    "source key",
+                ),
+                (
+                    real::template(
+                        "portal",
+                        Some("golden:abc"),
+                        &[("other/repo", "/w")],
+                        Some(4),
+                    ),
+                    "no source for",
+                ),
+            ] {
+                let rig = Rig::new();
+                rig.vims.on("templates show", Reply::ok(answer));
+                let why = rig.begin(start()).err().unwrap();
+                assert!(why.why.contains(word), "{why:?}");
+                assert!(rig.records().is_empty());
+                assert!(rig.calls("new").is_empty());
+            }
+        }
+    }
+
+    mod starts {
+        use super::*;
+
+        #[test]
+        fn a_create_that_waits_for_room_is_recorded_first_and_starts_when_room_comes() {
+            let rig = Rig::new();
+            rig.script("factory:\n  provision:\n    - make setup\n", 0);
+            rig.grant(false);
+
+            let (begun, mut manual) = rig.begin(start()).unwrap();
+            let Begun::Waiting { request, reasons } = begun else {
+                panic!("{begun:?}");
+            };
+            assert_eq!(reasons, [format!("Vims: {FULL}")]);
+            let records = rig.records();
+            assert_eq!(records.len(), 1);
+            let record = &records[0];
+            assert_eq!(record.owner, me());
+            assert_eq!(record.vims_id, None);
+            assert_eq!(record.name, "fix the flaky test");
+            assert_eq!(record.branch, "fix-the-flaky-test");
+            assert_eq!(record.project, project());
+            assert_eq!(record.source, "golden:abc");
+            assert_eq!(record.vcpu, Some(4));
+            assert!(!record.setup_failed && !record.removed);
+            assert!(rig.calls("new").is_empty());
+            assert!(rig.calls("exec").is_empty());
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].id, request);
+            assert_eq!(listed[0].reasons, [format!("Vims: {FULL}")]);
+
+            assert!(!manual.step());
+            assert!(rig.calls("new").is_empty());
+            assert!(rig.room.asked.lock().unwrap().len() >= 2);
+
+            rig.grant(true);
+            rig.finish(&mut manual);
+
+            let workspace = record.workspace;
+            let key = |step: WorkspaceStep| keys::workspace_key(workspace, &step, 1);
+            assert_eq!(
+                rig.calls("new")[0].key(),
+                Some(key(WorkspaceStep::Create).as_str())
+            );
+            for (step, name) in [
+                (WorkspaceStep::Fetch, "fetch"),
+                (WorkspaceStep::Branch, "branch"),
+                (WorkspaceStep::Provision, "provision"),
+            ] {
+                let sent = rig.execs(&format!("manual-{name}"));
+                assert_eq!(sent.len(), 1, "{name}");
+                assert_eq!(sent[0].key(), Some(key(step).as_str()));
+            }
+            let calls = rig.vims.calls();
+            let at = |needle: &str| {
+                calls
+                    .iter()
+                    .position(|call| call.argv().iter().any(|arg| arg.contains(needle)))
+                    .unwrap()
+            };
+            assert!(at("golden:abc") < at("foundry-manual-fetch"));
+            assert!(at("foundry-manual-fetch") < at("foundry-manual-branch"));
+            assert!(at("foundry-manual-branch") < at("foundry-manual-config"));
+            assert!(at("foundry-manual-config") < at("foundry-manual-provision"));
+            let record = rig.records().remove(0);
+            assert_eq!(record.vims_id.as_deref(), Some(MADE));
+            assert!(!record.setup_failed);
+            assert!(rig.queue.list().is_empty());
+            assert!(rig.relay.owns(keys::session_of(workspace)));
+        }
+
+        #[test]
+        fn a_request_cancelled_while_it_waits_marks_the_record_removed_and_makes_nothing() {
+            let rig = Rig::new();
+            rig.script("", 0);
+            rig.grant(false);
+            let (begun, mut manual) = rig.begin(start()).unwrap();
+            let Begun::Waiting { request, .. } = begun else {
+                panic!("{begun:?}");
+            };
+            rig.queue.cancel(request).unwrap();
+            rig.grant(true);
+            rig.finish(&mut manual);
+            assert!(rig.records()[0].removed);
+            assert!(rig.calls("new").is_empty());
+            assert!(!rig.relay.owns(keys::session_of(rig.records()[0].workspace)));
+        }
+
+        #[test]
+        fn a_create_vims_refuses_waits_thirty_seconds_and_asks_again_with_vimss_reason() {
+            let rig = Rig::new();
+            rig.vims.on(
+                "new",
+                Reply::refused("CREDIT_EXHAUSTED", "out of credit gw-key-old-0123"),
+            );
+            rig.script("", 0);
+            let (begun, mut manual) = rig.begin(start()).unwrap();
+            assert!(matches!(begun, Begun::Going { .. }));
+            assert!(!manual.step());
+            assert_eq!(rig.calls("new").len(), 1);
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1);
+            assert!(listed[0].reasons[0].starts_with("Vims: "), "{listed:?}");
+            assert!(listed[0].reasons[0].contains("out of credit"), "{listed:?}");
+            assert!(
+                !listed[0].reasons[0].contains("gw-key-old-0123"),
+                "{listed:?}"
+            );
+            assert_eq!(listed[0].error, None);
+
+            assert!(!manual.step());
+            assert_eq!(rig.calls("new").len(), 1, "nothing is sent inside the wait");
+            rig.clock.advance(std::time::Duration::from_secs(30));
+            rig.finish(&mut manual);
+            let new = rig.calls("new");
+            assert_eq!(new.len(), 2);
+            let workspace = rig.records()[0].workspace;
+            assert_eq!(
+                new[1].key(),
+                Some(keys::workspace_key(workspace, &WorkspaceStep::Create, 2).as_str())
+            );
+            assert!(rig.queue.list().is_empty());
+            assert_eq!(rig.records()[0].vims_id.as_deref(), Some(MADE));
+        }
+
+        #[test]
+        fn a_failed_provision_marks_the_record_and_the_workspace_is_still_launched() {
+            let rig = Rig::new();
+            rig.script(
+                "factory:\n  provision:\n    - make setup\n    - make more\n",
+                1,
+            );
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.finish(&mut manual);
+
+            let record = rig.records().remove(0);
+            assert!(record.setup_failed, "{record:?}");
+            assert_eq!(record.vims_id.as_deref(), Some(MADE));
+            assert!(!record.removed);
+            assert!(rig.relay.owns(keys::session_of(record.workspace)));
+            let provision = rig.execs("manual-provision");
+            assert_eq!(provision.len(), 1);
+            let argv = provision[0].argv();
+            assert!(argv.contains(&"make setup".to_owned()), "{argv:?}");
+            assert!(argv.contains(&"make more".to_owned()), "{argv:?}");
+        }
+
+        #[test]
+        fn a_workspace_with_no_provision_commands_runs_none() {
+            let rig = Rig::new();
+            rig.script("factory:\n  gate: []\n", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.finish(&mut manual);
+            assert!(rig.execs("manual-provision").is_empty());
+            assert!(!rig.records()[0].setup_failed);
+        }
+
+        #[test]
+        fn a_config_that_does_not_parse_marks_the_record_and_the_workspace_is_launched() {
+            let rig = Rig::new();
+            rig.script("factory: [unclosed", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.finish(&mut manual);
+            assert!(rig.records()[0].setup_failed);
+            assert!(rig.execs("manual-provision").is_empty());
+            assert!(rig.relay.owns(keys::session_of(rig.records()[0].workspace)));
+        }
+
+        #[test]
+        fn the_first_prompt_reaches_the_workspace_on_standard_input_and_in_no_argument() {
+            let rig = Rig::new();
+            let (workspace, mut manual) = rig.ready_and_started();
+            rig.finish(&mut manual);
+            let session = keys::session_of(workspace);
+
+            for _ in 0..4 {
+                rig.clock.advance(READ_EVERY);
+                rig.relay.tick();
+            }
+            assert!(
+                rig.execs("relay-prompt").is_empty(),
+                "not before SessionStart"
+            );
+            rig.vims.append(MADE, session, START);
+            for _ in 0..4 {
+                rig.clock.advance(READ_EVERY);
+                rig.relay.tick();
+            }
+
+            let prompts = rig.execs("relay-prompt");
+            assert_eq!(prompts.len(), 1, "{:?}", rig.vims.calls());
+            assert_eq!(prompts[0].stdin(), PROMPT.as_bytes());
+            for call in rig.vims.calls() {
+                assert!(
+                    !call.argv().iter().any(|arg| arg.contains(PROMPT)),
+                    "{call:?}"
+                );
+            }
+            let launches = rig.execs("relay-launch");
+            assert_eq!(launches.len(), 1);
+            assert!(
+                launches[0]
+                    .argv()
+                    .contains(&"/workspace/foundry".to_owned())
+            );
+            assert!(launches[0].argv().contains(&"claude-opus-5-5".to_owned()));
+        }
+
+        #[test]
+        fn a_lost_answer_to_the_create_is_looked_up_by_its_key_and_makes_one_workspace() {
+            let rig = Rig::new();
+            rig.script("", 0);
+            rig.vims.lose("golden:abc");
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.finish(&mut manual);
+            assert_eq!(rig.calls("new").len(), 1);
+            assert_eq!(rig.records()[0].vims_id.as_deref(), Some(MADE));
+        }
+    }
+
+    mod review {
+        use super::*;
+        use crate::placement::Phase;
+
+        const CONFIG: &str = "factory:\n  provision:\n    - make setup\n";
+
+        fn session(rig: &Rig) -> foundry_proto::ids::SessionId {
+            keys::session_of(rig.records()[0].workspace)
+        }
+
+        fn ended(id: &str, state: &str, workspace: Option<&str>) -> Reply {
+            let mut body = json!({"id": id, "status": state});
+            if let Some(workspace) = workspace {
+                body["workspaceId"] = json!(workspace);
+            }
+            Reply::ok(body.to_string())
+        }
+
+        #[test]
+        fn a_create_that_ended_failed_naming_a_workspace_keeps_it_and_is_never_sent_again() {
+            let rig = Rig::new();
+            rig.vims.on("new", ended("op_new", "failed", Some("wsp_x")));
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.finish(&mut manual);
+            let record = rig.records().remove(0);
+            assert_eq!(record.vims_id.as_deref(), Some("wsp_x"));
+            assert!(record.setup_failed);
+            assert_eq!(rig.calls("new").len(), 1);
+            assert!(rig.relay.standing(session(&rig)).is_none());
+        }
+
+        #[test]
+        fn a_create_that_finished_naming_no_workspace_is_never_sent_again() {
+            let rig = Rig::new();
+            rig.vims.on("new", ended("op_new", "succeeded", None));
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            for _ in 0..6 {
+                assert!(!manual.step());
+                rig.clock.advance(std::time::Duration::from_secs(31));
+            }
+            let record = rig.records().remove(0);
+            assert_eq!(record.vims_id, None);
+            assert!(!record.removed);
+            assert_eq!(rig.calls("new").len(), 1);
+            assert!(rig.relay.standing(session(&rig)).is_none());
+        }
+
+        #[test]
+        fn a_provision_that_ended_with_no_exit_code_is_run_once_and_the_session_still_launches() {
+            let rig = Rig::new();
+            rig.vims.when(
+                "exec",
+                "foundry-manual-provision",
+                ended("op_prov", "failed", None),
+            );
+            rig.script(CONFIG, 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.finish(&mut manual);
+            assert_eq!(rig.execs("manual-provision").len(), 1);
+            assert!(rig.records()[0].setup_failed);
+            assert!(rig.relay.owns(session(&rig)));
+        }
+
+        #[test]
+        fn a_fetch_or_a_branch_that_exits_non_zero_ends_the_start_with_no_launch() {
+            for (step, later) in [("fetch", "manual-branch"), ("branch", "manual-provision")] {
+                let rig = Rig::new();
+                rig.vims.when(
+                    "exec",
+                    &format!("foundry-manual-{step}"),
+                    Reply::ok(op("op_bad", 1)),
+                );
+                rig.vims
+                    .when("operation logs", "op_bad", Reply::ok("fatal"));
+                rig.script(CONFIG, 0);
+                let (_, mut manual) = rig.begin(start()).unwrap();
+                rig.finish(&mut manual);
+                assert!(rig.records()[0].setup_failed, "{step}");
+                assert!(rig.execs(later).is_empty(), "{step}");
+                assert!(rig.relay.standing(session(&rig)).is_none(), "{step}");
+            }
+        }
+
+        #[test]
+        fn a_create_whose_key_lists_a_refused_operation_is_sent_again_under_the_next_attempt() {
+            let rig = Rig::new();
+            rig.vims.on(
+                "new",
+                Reply::ok(
+                    json!({"id": "op_r", "status": "refused", "error": {"code": "CREDIT_EXHAUSTED", "message": "no"}})
+                        .to_string(),
+                ),
+            );
+            rig.vims.lose("golden:abc");
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            assert!(!manual.step());
+            assert!(!manual.step());
+            assert_eq!(rig.queue.list().len(), 1);
+            rig.finish(&mut manual);
+            let workspace = rig.records()[0].workspace;
+            let new = rig.calls("new");
+            assert_eq!(new.len(), 2);
+            assert_eq!(
+                new[1].key(),
+                Some(keys::workspace_key(workspace, &WorkspaceStep::Create, 2).as_str())
+            );
+            assert_eq!(rig.records()[0].vims_id.as_deref(), Some(MADE));
+        }
+
+        #[test]
+        fn a_provision_refused_past_the_cap_marks_the_record_and_launches() {
+            let rig = Rig::new();
+            for _ in 0..MOST_ATTEMPTS + 2 {
+                rig.vims.when(
+                    "exec",
+                    "foundry-manual-provision",
+                    Reply::refused("QUOTA_EXCEEDED", "busy"),
+                );
+            }
+            rig.script(CONFIG, 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.finish(&mut manual);
+            assert_eq!(rig.execs("manual-provision").len(), MOST_ATTEMPTS as usize);
+            assert!(rig.records()[0].setup_failed);
+            assert!(rig.relay.owns(session(&rig)));
+        }
+
+        #[test]
+        fn the_fleet_at_the_floor_starts_and_one_below_it_is_refused_naming_its_protocol() {
+            let mut held = ready();
+            held.machines.push(machine(peer(), "old-mini"));
+            let vims = Arc::new(FakeVims::new());
+            let client: Arc<dyn Vims> = vims.clone();
+            let rig = Rig::with(vims, Box::new(move || Some(client.clone())), held);
+            rig.script("", 0);
+            let below = HOST_SESSIONS_SINCE - 1;
+            rig.store
+                .lock()
+                .unwrap()
+                .note_factory_link(peer(), below)
+                .unwrap();
+            let why = rig.begin(start()).err().unwrap();
+            assert!(why.why.contains(&below.to_string()), "{why:?}");
+            assert!(rig.records().is_empty());
+            rig.store
+                .lock()
+                .unwrap()
+                .note_factory_link(peer(), HOST_SESSIONS_SINCE)
+                .unwrap();
+            assert!(rig.begin(start()).is_ok());
+            assert_eq!(rig.records().len(), 1);
+        }
+
+        #[test]
+        fn the_fetch_names_the_base_and_the_branch_the_typed_name() {
+            for (base, refspec) in [
+                ("release/1.2", "+refs/heads/release/1.2:refs/foundry/base"),
+                ("", "+HEAD:refs/foundry/base"),
+            ] {
+                let rig = Rig::new();
+                rig.script("", 0);
+                let (_, mut manual) = rig.begin(typed("fix the flaky test", base)).unwrap();
+                rig.finish(&mut manual);
+                assert!(
+                    rig.execs("manual-fetch")[0]
+                        .argv()
+                        .contains(&refspec.to_owned())
+                );
+                assert!(
+                    rig.execs("manual-branch")[0]
+                        .argv()
+                        .contains(&"fix-the-flaky-test".to_owned())
+                );
+            }
+        }
+
+        #[test]
+        fn a_name_that_is_not_a_plain_branch_once_made_safe_is_refused_on_the_name() {
+            let why = refused(
+                &ready(),
+                me(),
+                &BTreeMap::new(),
+                true,
+                &typed("caf\u{e9}", ""),
+            )
+            .unwrap_err();
+            assert_eq!(why.field, Some("name"));
+        }
+
+        #[test]
+        fn a_refused_create_after_a_grant_leaves_the_one_request_waiting_under_its_id() {
+            let rig = Rig::new();
+            rig.grant(false);
+            rig.vims
+                .on("new", Reply::refused("CREDIT_EXHAUSTED", "no credit"));
+            rig.script("", 0);
+            let (begun, mut manual) = rig.begin(start()).unwrap();
+            let Begun::Waiting { request, .. } = begun else {
+                panic!("{begun:?}");
+            };
+            rig.grant(true);
+            assert!(!manual.step());
+            assert!(!manual.step());
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].id, request);
+            assert_eq!(listed[0].state, Phase::Waiting);
+            assert!(listed[0].reasons[0].contains("no credit"), "{listed:?}");
+        }
+
+        #[test]
+        fn a_cancelled_request_is_never_asked_for_again() {
+            let rig = Rig::new();
+            rig.script("", 0);
+            rig.grant(false);
+            let (begun, mut manual) = rig.begin(start()).unwrap();
+            let Begun::Waiting { request, .. } = begun else {
+                panic!("{begun:?}");
+            };
+            rig.queue.cancel(request).unwrap();
+            let asked = rig.room.asked.lock().unwrap().len();
+            rig.grant(true);
+            rig.finish(&mut manual);
+            assert_eq!(rig.room.asked.lock().unwrap().len(), asked);
+        }
+    }
+
+    mod cycle_two {
+        use super::*;
+        use crate::placement::Phase;
+
+        const CONFIG: &str = "factory:\n  provision:\n    - make setup\n";
+
+        fn session(rig: &Rig) -> foundry_proto::ids::SessionId {
+            keys::session_of(rig.records()[0].workspace)
+        }
+
+        fn status(id: &str, state: &str, extra: serde_json::Value) -> Reply {
+            let mut body = json!({"id": id, "status": state});
+            if let serde_json::Value::Object(extra) = extra {
+                for (key, value) in extra {
+                    body[key] = value;
+                }
+            }
+            Reply::ok(body.to_string())
+        }
+
+        #[test]
+        fn a_create_in_a_state_this_build_does_not_know_is_waited_for_and_sent_once() {
+            let rig = Rig::new();
+            rig.vims
+                .on("new", status("op_new", "provisioning", json!({})));
+            rig.vims.on(
+                "operation show",
+                status("op_new", "succeeded", json!({"workspaceId": MADE})),
+            );
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.finish(&mut manual);
+            assert_eq!(rig.calls("new").len(), 1);
+            assert_eq!(rig.execs("manual-fetch").len(), 1);
+            assert!(rig.relay.owns(session(&rig)));
+            assert_eq!(rig.records()[0].vims_id.as_deref(), Some(MADE));
+        }
+
+        #[test]
+        fn a_provision_in_an_unknown_state_is_waited_for_and_launches_when_it_finished() {
+            let rig = Rig::new();
+            rig.vims.when(
+                "exec",
+                "foundry-manual-provision",
+                status("op_p", "provisioning", json!({})),
+            );
+            rig.vims.when(
+                "operation show",
+                "op_p",
+                status("op_p", "succeeded", json!({"exitCode": 0})),
+            );
+            rig.vims.when("operation logs", "op_p", Reply::ok("done"));
+            rig.script(CONFIG, 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            for _ in 0..4 {
+                manual.step();
+                rig.clock.advance(READ_EVERY);
+                if !rig.execs("manual-provision").is_empty() {
+                    break;
+                }
+            }
+            assert!(!rig.relay.owns(session(&rig)));
+            rig.finish(&mut manual);
+            assert_eq!(rig.execs("manual-provision").len(), 1);
+            assert!(!rig.records()[0].setup_failed);
+            assert!(rig.relay.owns(session(&rig)));
+        }
+
+        #[test]
+        fn a_config_read_in_an_unknown_state_is_waited_for_and_its_provision_runs() {
+            let rig = Rig::new();
+            rig.vims.when(
+                "exec",
+                "foundry-manual-config",
+                status("op_cfg", "provisioning", json!({})),
+            );
+            rig.vims.when(
+                "operation show",
+                "op_cfg",
+                status("op_cfg", "succeeded", json!({"exitCode": 0})),
+            );
+            rig.vims.when("operation logs", "op_cfg", Reply::ok(CONFIG));
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.finish(&mut manual);
+            assert_eq!(rig.execs("manual-provision").len(), 1);
+            assert!(!rig.records()[0].setup_failed);
+        }
+
+        #[test]
+        fn a_fetch_that_exits_128_on_a_start_that_went_ahead_lists_one_failed_request() {
+            let rig = Rig::new();
+            rig.vims
+                .when("exec", "foundry-manual-fetch", Reply::ok(op("op_bad", 128)));
+            rig.vims
+                .when("operation logs", "op_bad", Reply::ok("fatal: no remote"));
+            rig.script(CONFIG, 0);
+            let (begun, mut manual) = rig.begin(start()).unwrap();
+            assert!(matches!(begun, Begun::Going { .. }));
+            rig.finish(&mut manual);
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].state, Phase::Failed);
+            assert!(
+                listed[0]
+                    .error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("fatal: no remote")),
+                "{listed:?}"
+            );
+            assert!(rig.records()[0].setup_failed);
+            assert!(rig.relay.standing(session(&rig)).is_none());
+        }
+
+        #[test]
+        fn a_create_that_ended_failed_is_never_listed_placed_first() {
+            let rig = Rig::new();
+            rig.grant(false);
+            rig.vims.on("new", status("op_new", "failed", json!({})));
+            rig.script("", 0);
+            let (begun, mut manual) = rig.begin(start()).unwrap();
+            let Begun::Waiting { request, .. } = begun else {
+                panic!("{begun:?}");
+            };
+            rig.grant(true);
+            assert!(!manual.step());
+            assert!(manual.step());
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].id, request);
+            assert_eq!(listed[0].state, Phase::Failed);
+            assert!(rig.records()[0].removed);
+        }
+
+        #[test]
+        fn an_exec_whose_operation_cannot_be_read_ends_its_step_after_the_most_attempts() {
+            let rig = Rig::new();
+            rig.vims.when(
+                "exec",
+                "foundry-manual-provision",
+                status("op_p", "running", json!({})),
+            );
+            rig.script(CONFIG, 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            for _ in 0..200 {
+                if manual.step() {
+                    break;
+                }
+                rig.clock.advance(std::time::Duration::from_secs(31));
+            }
+            assert_eq!(rig.execs("manual-provision").len(), 1);
+            assert!(rig.records()[0].setup_failed);
+            assert!(rig.relay.owns(session(&rig)));
+            let shows = rig
+                .calls("operation show")
+                .into_iter()
+                .filter(|call| call.argv().contains(&"op_p".to_owned()))
+                .count();
+            assert_eq!(shows, MOST_ATTEMPTS as usize);
+        }
+
+        #[test]
+        fn a_config_that_cannot_be_read_the_most_times_marks_the_record_and_launches() {
+            let rig = Rig::new();
+            for _ in 0..MOST_ATTEMPTS {
+                rig.vims
+                    .when("exec", "foundry-manual-config", Reply::ok(op("op_cfg", 0)));
+            }
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            for _ in 0..200 {
+                if manual.step() {
+                    break;
+                }
+                rig.clock.advance(std::time::Duration::from_secs(31));
+            }
+            assert_eq!(rig.execs("manual-config").len(), MOST_ATTEMPTS as usize);
+            assert!(rig.records()[0].setup_failed);
+            assert!(rig.relay.owns(session(&rig)));
+        }
+
+        #[test]
+        fn a_config_read_that_fails_fewer_times_than_the_most_then_succeeds_is_not_a_failure() {
+            let rig = Rig::new();
+            for _ in 0..MOST_ATTEMPTS {
+                rig.vims
+                    .when("exec", "foundry-manual-config", Reply::ok(op("op_cfg", 0)));
+            }
+            for _ in 0..MOST_ATTEMPTS - 1 {
+                rig.vims
+                    .when("operation logs", "op_cfg", Reply::exit(1, "", "boom"));
+            }
+            rig.vims.when("operation logs", "op_cfg", Reply::ok(CONFIG));
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            for _ in 0..200 {
+                if manual.step() {
+                    break;
+                }
+                rig.clock.advance(std::time::Duration::from_secs(31));
+            }
+            assert!(!rig.records()[0].setup_failed);
+            assert_eq!(rig.execs("manual-provision").len(), 1);
+        }
+
+        #[test]
+        fn a_lost_create_whose_key_lists_a_workspace_entry_beside_its_operation_is_read() {
+            let rig = Rig::new();
+            rig.vims.lose("golden:abc");
+            rig.vims.when(
+                "operation list",
+                "/create/1",
+                Reply::ok(
+                    json!([
+                        {"id": "op_new", "status": "succeeded", "workspaceId": MADE},
+                        {"id": "wsp_made", "status": "ready"}
+                    ])
+                    .to_string(),
+                ),
+            );
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.finish(&mut manual);
+            assert_eq!(rig.records()[0].vims_id.as_deref(), Some(MADE));
+            assert_eq!(rig.execs("manual-fetch").len(), 1);
+            assert!(rig.relay.owns(session(&rig)));
+        }
+    }
+
+    mod cycle_three {
+        use super::*;
+        use crate::placement::Phase;
+        use std::time::Duration;
+
+        const CONFIG: &str = "factory:\n  provision:\n    - make setup\n";
+
+        fn status(id: &str, state: &str) -> Reply {
+            Reply::ok(json!({"id": id, "status": state}).to_string())
+        }
+
+        fn run_for(rig: &Rig, manual: &mut Manual, steps: usize) {
+            for _ in 0..steps {
+                if manual.step() {
+                    return;
+                }
+                rig.clock.advance(Duration::from_secs(31));
+            }
+        }
+
+        fn waiting_with_a_reason(rig: &Rig) {
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            assert_ne!(listed[0].state, Phase::Failed);
+            assert!(
+                listed[0].reasons[0].contains("Vims has not said"),
+                "{listed:?}"
+            );
+            assert!(!rig.records()[0].removed);
+            assert_eq!(rig.calls("new").len(), 1);
+        }
+
+        #[test]
+        fn a_lost_create_whose_key_lookup_errors_every_time_is_never_given_up_on() {
+            let rig = Rig::new();
+            rig.grant(false);
+            rig.vims.lose("golden:abc");
+            for _ in 0..140 {
+                rig.vims
+                    .when("operation list", "/create/1", Reply::exit(1, "", "boom"));
+            }
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.grant(true);
+            run_for(&rig, &mut manual, 100);
+            waiting_with_a_reason(&rig);
+            let lookups = rig
+                .calls("operation list")
+                .into_iter()
+                .filter(|call| call.argv().iter().any(|arg| arg.contains("/create/1")))
+                .count();
+            assert!(lookups > 32, "{lookups}");
+        }
+
+        #[test]
+        fn a_running_create_whose_operation_cannot_be_read_is_never_given_up_on() {
+            let rig = Rig::new();
+            rig.grant(false);
+            rig.vims.on("new", status("op_new", "running"));
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.grant(true);
+            run_for(&rig, &mut manual, 100);
+            waiting_with_a_reason(&rig);
+            let lookups = rig.calls("operation show").len();
+            assert!(lookups > 32, "{lookups}");
+        }
+
+        #[test]
+        fn a_create_that_succeeded_naming_none_but_whose_key_lists_a_workspace_goes_on() {
+            let rig = Rig::new();
+            rig.vims.on("new", status("op_new", "succeeded"));
+            rig.vims.when(
+                "operation list",
+                "/create/1",
+                Reply::ok(
+                    json!([
+                        {"id": "op_new", "status": "succeeded"},
+                        {"id": "wsp_made", "status": "ready"}
+                    ])
+                    .to_string(),
+                ),
+            );
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.finish(&mut manual);
+            assert_eq!(rig.records()[0].vims_id.as_deref(), Some(MADE));
+            assert_eq!(rig.execs("manual-fetch").len(), 1);
+            assert!(rig.relay.owns(keys::session_of(rig.records()[0].workspace)));
+        }
+
+        #[test]
+        fn a_create_that_succeeded_naming_none_and_listing_none_stays_unknown() {
+            let rig = Rig::new();
+            rig.grant(false);
+            rig.vims.on("new", status("op_new", "succeeded"));
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.grant(true);
+            run_for(&rig, &mut manual, 8);
+            waiting_with_a_reason(&rig);
+        }
+
+        #[test]
+        fn a_create_refused_for_a_limit_waits_with_no_end() {
+            let rig = Rig::new();
+            for _ in 0..80 {
+                rig.vims
+                    .on("new", Reply::refused("CREDIT_EXHAUSTED", "no credit"));
+            }
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            run_for(&rig, &mut manual, 100);
+            assert!(rig.calls("new").len() > 32, "{}", rig.calls("new").len());
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1);
+            assert_ne!(listed[0].state, Phase::Failed);
+            assert!(listed[0].reasons[0].starts_with("Vims: "), "{listed:?}");
+            assert!(!rig.records()[0].removed);
+        }
+
+        #[test]
+        fn a_create_refused_for_any_other_reason_ends_after_one_call_with_the_record_removed() {
+            let rig = Rig::new();
+            rig.vims
+                .on("new", Reply::refused("INVALID_ARGUMENT", "bad source"));
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            run_for(&rig, &mut manual, 6);
+            assert_eq!(rig.calls("new").len(), 1);
+            assert!(rig.records()[0].removed);
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].state, Phase::Failed);
+            assert!(
+                listed[0]
+                    .error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("bad source"))
+            );
+        }
+
+        #[test]
+        fn a_refused_operation_found_by_key_with_a_limit_code_waits_and_one_without_ends() {
+            for (code, ends) in [("CREDIT_EXHAUSTED", false), ("INVALID_ARGUMENT", true)] {
+                let rig = Rig::new();
+                rig.vims.on(
+                    "new",
+                    Reply::ok(
+                        json!({"id": "op_r", "status": "refused",
+                               "error": {"code": code, "message": "no"}})
+                        .to_string(),
+                    ),
+                );
+                rig.script("", 0);
+                let (_, mut manual) = rig.begin(start()).unwrap();
+                run_for(&rig, &mut manual, 4);
+                assert_eq!(rig.records()[0].removed, ends, "{code}");
+            }
+        }
+
+        #[test]
+        fn a_finished_provision_whose_logs_cannot_be_read_ends_the_step_after_the_most_attempts() {
+            let rig = Rig::new();
+            for _ in 0..MOST_ATTEMPTS + 2 {
+                rig.vims
+                    .when("operation logs", "op_provision", Reply::exit(1, "", "boom"));
+                rig.vims.when(
+                    "operation show",
+                    "op_provision",
+                    Reply::ok(op("op_provision", 0)),
+                );
+            }
+            rig.script(CONFIG, 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            run_for(&rig, &mut manual, 100);
+            let reads = rig
+                .calls("operation logs")
+                .into_iter()
+                .filter(|call| call.argv().contains(&"op_provision".to_owned()))
+                .count();
+            assert_eq!(reads, MOST_ATTEMPTS as usize);
+            assert!(rig.records()[0].setup_failed);
+            assert!(rig.relay.owns(keys::session_of(rig.records()[0].workspace)));
+        }
+
+        #[test]
+        fn a_finished_fetch_whose_logs_cannot_be_read_ends_the_start_with_its_request_failed() {
+            let rig = Rig::new();
+            for _ in 0..MOST_ATTEMPTS + 2 {
+                rig.vims
+                    .when("operation logs", "op_fetch", Reply::exit(1, "", "boom"));
+                rig.vims
+                    .when("operation show", "op_fetch", Reply::ok(op("op_fetch", 0)));
+            }
+            rig.script(CONFIG, 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            run_for(&rig, &mut manual, 100);
+            let reads = rig
+                .calls("operation logs")
+                .into_iter()
+                .filter(|call| call.argv().contains(&"op_fetch".to_owned()))
+                .count();
+            assert_eq!(reads, MOST_ATTEMPTS as usize);
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].state, Phase::Failed);
+            assert!(rig.execs("manual-branch").is_empty());
+        }
+    }
+
+    mod cycle_four {
+        use super::*;
+        use crate::placement::Phase;
+        use std::time::Duration;
+
+        const CONFIG: &str = "factory:\n  provision:\n    - make setup\n";
+
+        fn status(id: &str, state: &str) -> Reply {
+            Reply::ok(json!({"id": id, "status": state}).to_string())
+        }
+
+        fn run_for(rig: &Rig, manual: &mut Manual, steps: usize) {
+            for _ in 0..steps {
+                if manual.step() {
+                    return;
+                }
+                rig.clock.advance(Duration::from_secs(31));
+            }
+        }
+
+        #[test]
+        fn a_running_provision_whose_reads_fail_only_every_other_time_is_not_ended() {
+            let rig = Rig::new();
+            rig.vims.when(
+                "exec",
+                "foundry-manual-provision",
+                status("op_p", "running"),
+            );
+            for _ in 0..2 * MOST_ATTEMPTS {
+                rig.vims
+                    .when("operation show", "op_p", Reply::exit(1, "", "boom"));
+                rig.vims
+                    .when("operation show", "op_p", status("op_p", "running"));
+            }
+            rig.vims
+                .when("operation show", "op_p", Reply::ok(op("op_p", 0)));
+            rig.vims.when("operation logs", "op_p", Reply::ok("done"));
+            rig.script(CONFIG, 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            run_for(&rig, &mut manual, 200);
+            assert_eq!(rig.execs("manual-provision").len(), 1);
+            assert!(!rig.records()[0].setup_failed);
+            assert!(rig.relay.owns(keys::session_of(rig.records()[0].workspace)));
+        }
+
+        #[test]
+        fn a_start_that_went_ahead_and_cannot_learn_the_outcome_lists_one_waiting_request() {
+            let rig = Rig::new();
+            rig.vims.lose("golden:abc");
+            for _ in 0..140 {
+                rig.vims
+                    .when("operation list", "/create/1", Reply::exit(1, "", "boom"));
+            }
+            rig.script("", 0);
+            let (begun, mut manual) = rig.begin(start()).unwrap();
+            assert!(matches!(begun, Begun::Going { .. }));
+            run_for(&rig, &mut manual, 100);
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            assert_ne!(listed[0].state, Phase::Failed);
+            assert!(listed[0].reasons[0].contains("Vims has not said"));
+            assert!(!rig.records()[0].removed);
+        }
+
+        #[test]
+        fn a_failed_or_cancelled_create_whose_key_lists_a_workspace_keeps_the_record() {
+            for state in ["failed", "cancelled"] {
+                let rig = Rig::new();
+                rig.vims.on("new", status("op_new", state));
+                rig.vims.when(
+                    "operation list",
+                    "/create/1",
+                    Reply::ok(
+                        json!([
+                            {"id": "op_new", "status": state},
+                            {"id": "wsp_made", "status": "ready"}
+                        ])
+                        .to_string(),
+                    ),
+                );
+                rig.script("", 0);
+                let (_, mut manual) = rig.begin(start()).unwrap();
+                rig.finish(&mut manual);
+                let record = rig.records().remove(0);
+                assert!(!record.removed, "{state}");
+                assert_eq!(record.vims_id.as_deref(), Some(MADE), "{state}");
+                assert!(record.setup_failed, "{state}");
+            }
+        }
+
+        #[test]
+        fn a_failed_create_whose_key_lookup_errors_every_time_is_not_removed() {
+            let rig = Rig::new();
+            rig.grant(false);
+            rig.vims.on("new", status("op_new", "failed"));
+            for _ in 0..40 {
+                rig.vims
+                    .when("operation list", "/create/1", Reply::exit(1, "", "boom"));
+            }
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.grant(true);
+            run_for(&rig, &mut manual, 20);
+            assert!(!rig.records()[0].removed);
+            assert_eq!(rig.calls("new").len(), 1);
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1);
+            assert_ne!(listed[0].state, Phase::Failed);
+        }
+    }
+}

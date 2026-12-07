@@ -13,11 +13,6 @@ const KNOWN_CYCLES: &[(&str, &str, &str)] = &[
         "the api serves the factory's routes, and the factory's worker calls run through them",
     ),
     (
-        "api",
-        "placement",
-        "the api serves placement's routes, and placement makes and starts through the api",
-    ),
-    (
         "factory",
         "sessions",
         "the factory starts sessions, and sessions reads factory messages and result lines, as the P2 plan places sessions/factory.rs",
@@ -47,10 +42,6 @@ const API_IMPORTERS: &[(&str, &str)] = &[
         "factory/mod.rs",
         "the factory hands the api's handle to its fleet",
     ),
-    (
-        "placement.rs",
-        "placement makes and starts through the api's create and start",
-    ),
 ];
 
 const SECRETS_REACHES: &[&str] = &["base64", "home", "update"];
@@ -78,6 +69,11 @@ fn the_known_two_module_cycles_are_the_only_ones() {
 }
 
 const CUT_EDGES: &[(&str, &str, &str)] = &[
+    (
+        "api",
+        "placement",
+        "the api serves the placement routes and is placement's Makes port, so placement makes and starts without naming the api",
+    ),
     (
         "api",
         "schedule",
