@@ -76,6 +76,17 @@ fn host_session_rank(host: &HostSession) -> (u64, bool, std::cmp::Reverse<Machin
     )
 }
 
+fn host_session_columns(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, String)> {
+    Ok((row.get(0)?, row.get(1)?))
+}
+
+fn host_session_of(id: &str, json: &str) -> Result<HostSession, StoreError> {
+    match decode_row("host_session", id, json)? {
+        FactoryBody::HostSession(host) => Ok(host),
+        other => Err(wrong_kind_of("host_session", id, &other)),
+    }
+}
+
 fn host_session_writer(id: &str) -> &str {
     id.splitn(3, '/').nth(2).unwrap_or_default()
 }
@@ -666,17 +677,18 @@ impl Store {
 
     pub fn host_sessions(&self) -> Result<Vec<HostSession>, StoreError> {
         let every = char::MAX.to_string();
-        self.newest_host_sessions("", &every, |_| false)
+        self.newest_host_sessions("", &every)
     }
 
     pub fn newest_host_session(
         &self,
         session: SessionId,
     ) -> Result<Option<HostSession>, StoreError> {
+        let (from, to) = range(&session.to_string());
         Ok(self
-            .newest_host_session_generation(session, |_| false)?
+            .newest_host_sessions(&from, &to)?
             .into_iter()
-            .next())
+            .find(|host| host.session == session))
     }
 
     pub fn newest_host_session_generation(
@@ -685,77 +697,52 @@ impl Store {
         skip: impl Fn(&HostSession) -> bool,
     ) -> Result<Vec<HostSession>, StoreError> {
         let (from, to) = range(&session.to_string());
-        let mut generations = self.newest_host_session_generations(&from, &to, skip)?;
-        Ok(generations.remove(&session).unwrap_or_default())
+        let mut query = self.host_session_query()?;
+        let mut rows = query
+            .query_map(params![from, to], host_session_columns)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        loop {
+            let top = highest_generations(rows.iter().cloned().map(Ok), host_session_slot)?;
+            if top.is_empty() {
+                return Ok(Vec::new());
+            }
+            rows.retain(|(id, _)| !top.iter().any(|(picked, _)| picked == id));
+            let mut kept = Vec::new();
+            for (id, json) in top {
+                let host = host_session_of(&id, &json)?;
+                if host.session == session && !skip(&host) {
+                    kept.push(host);
+                }
+            }
+            if !kept.is_empty() {
+                kept.sort_by_key(|host| std::cmp::Reverse(host_session_rank(host)));
+                return Ok(kept);
+            }
+        }
     }
 
-    fn newest_host_sessions(
-        &self,
-        from: &str,
-        to: &str,
-        skip: impl Fn(&HostSession) -> bool,
-    ) -> Result<Vec<HostSession>, StoreError> {
-        Ok(self
-            .newest_host_session_generations(from, to, skip)?
-            .into_values()
-            .filter_map(|ranked| ranked.into_iter().next())
-            .collect())
+    fn newest_host_sessions(&self, from: &str, to: &str) -> Result<Vec<HostSession>, StoreError> {
+        let mut query = self.host_session_query()?;
+        let rows = query.query_map(params![from, to], host_session_columns)?;
+        let picked = highest_generations(rows, host_session_slot)?;
+        let mut newest: BTreeMap<SessionId, HostSession> = BTreeMap::new();
+        for (id, json) in picked {
+            let host = host_session_of(&id, &json)?;
+            match newest.get(&host.session) {
+                Some(held) if host_session_rank(held) >= host_session_rank(&host) => {}
+                _ => {
+                    newest.insert(host.session, host);
+                }
+            }
+        }
+        Ok(newest.into_values().collect())
     }
 
-    fn newest_host_session_generations(
-        &self,
-        from: &str,
-        to: &str,
-        skip: impl Fn(&HostSession) -> bool,
-    ) -> Result<BTreeMap<SessionId, Vec<HostSession>>, StoreError> {
-        let mut query = self.conn.prepare_cached(
+    fn host_session_query(&self) -> rusqlite::Result<rusqlite::CachedStatement<'_>> {
+        self.conn.prepare_cached(
             "SELECT id, record FROM factory_records
              WHERE kind = 'host_session' AND id >= ?1 AND id < ?2",
-        )?;
-        let rows = query.query_map(params![from, to], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
-        let mut slots: BTreeMap<String, BTreeMap<u64, Vec<(String, String)>>> = BTreeMap::new();
-        for row in rows {
-            let (id, json) = row?;
-            if let Some((slot, generation)) = host_session_slot(&id) {
-                slots
-                    .entry(slot.to_owned())
-                    .or_default()
-                    .entry(generation)
-                    .or_default()
-                    .push((id, json));
-            }
-        }
-        let mut newest: BTreeMap<SessionId, Vec<HostSession>> = BTreeMap::new();
-        for generations in slots.into_values() {
-            for rows in generations.into_values().rev() {
-                let mut kept: BTreeMap<SessionId, Vec<HostSession>> = BTreeMap::new();
-                for (id, json) in rows {
-                    let host = match decode_row("host_session", &id, &json)? {
-                        FactoryBody::HostSession(host) => host,
-                        other => return Err(wrong_kind_of("host_session", &id, &other)),
-                    };
-                    if !skip(&host) {
-                        kept.entry(host.session).or_default().push(host);
-                    }
-                }
-                if kept.is_empty() {
-                    continue;
-                }
-                for (session, mut ranked) in kept {
-                    ranked.sort_by_key(|host| std::cmp::Reverse(host_session_rank(host)));
-                    let outranks = |held: &[HostSession]| {
-                        held.first().map(host_session_rank) >= ranked.first().map(host_session_rank)
-                    };
-                    if !newest.get(&session).is_some_and(|held| outranks(held)) {
-                        newest.insert(session, ranked);
-                    }
-                }
-                break;
-            }
-        }
-        Ok(newest)
+        )
     }
 
     pub fn live_manual_host_sessions(
