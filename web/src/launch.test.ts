@@ -1,7 +1,8 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { json } from "./test-utils";
-import { makeWorkspace, SessionNotStarted, whereOf, withPaths } from "./launch";
+import { makeWorkspace, SessionNotStarted, vimsOffered, whereOf, withPaths } from "./launch";
+import { settings } from "./test-fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -24,6 +25,7 @@ describe("whereOf", () => {
     expect(whereOf(undefined)).toEqual({ on: "here" });
     expect(whereOf("choose")).toEqual({ on: "choose" });
     expect(whereOf("m2")).toEqual({ on: "machine", machine: "m2" });
+    expect(whereOf("vims")).toEqual({ on: "vims" });
   });
 });
 
@@ -138,5 +140,41 @@ describe("makeWorkspace with files", () => {
     );
     await makeWorkspace(input, new QueryClient());
     expect(bodies).toEqual([{ model: "opus", prompt: "Look at this" }]);
+  });
+});
+
+describe("makeWorkspace on Vims", () => {
+  it("sends machine vims with the model and prompt, and starts no session itself", async () => {
+    const calls: { url: string; body: unknown }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit = {}) => {
+        calls.push({ url, body: init.body ? JSON.parse(String(init.body)) : undefined });
+        return json(201, { id: "w1", warning: "slow template" });
+      }),
+    );
+    const done = await makeWorkspace({ project: "p1", base: "main", name: "a", model: "opus", prompt: "go", where: { on: "vims" } }, new QueryClient());
+    expect(calls).toEqual([{ url: "/api/workspaces", body: { project: "p1", base: "main", name: "a", machine: "vims", model: "opus", prompt: "go" } }]);
+    expect(done).toEqual({ session: null, warning: "slow template" });
+  });
+});
+
+describe("vimsOffered", () => {
+  const project = { id: "p1", name: "demo", repo: "https://github.com/o/demo" };
+  const host = { kind: "vims" as const, owners: ["O"], login: "", vcpu_limit: 8 };
+  const withHost = (template: string, owners = ["O"]) =>
+    settings({ host: { vims: { ...host, owners } }, project_host: { p1: { kind: "vims", on: false, paused: false, login: "", template, gate_template: "" } } });
+  const held = (vims: boolean | null) => ({ logins: [], skill: false, default: false, gateway: false, vims });
+
+  it("is true only when the machine holds the vims token, the project has a template and its owner is listed", () => {
+    expect(vimsOffered(project, withHost("tpl"), held(true))).toBe(true);
+    expect(vimsOffered(project, withHost("tpl"), held(false))).toBe(false);
+    expect(vimsOffered(project, withHost("tpl"), held(null))).toBe(false);
+    expect(vimsOffered(project, withHost("tpl"), undefined)).toBe(false);
+    expect(vimsOffered(project, withHost(""), held(true))).toBe(false);
+    expect(vimsOffered(project, withHost("tpl", ["other"]), held(true))).toBe(false);
+    expect(vimsOffered(project, settings(), held(true))).toBe(false);
+    expect(vimsOffered(project, undefined, held(true))).toBe(false);
+    expect(vimsOffered({ ...project, repo: "/tmp/demo.git" }, withHost("tpl"), held(true))).toBe(false);
   });
 });

@@ -585,3 +585,56 @@ describe("Composer attachments", () => {
     expect(screen.queryByRole("list", { name: "Attached files" })).toBeNull();
   });
 });
+
+describe("Composer on Vims", () => {
+  const shop = { id: "p1", name: "shop", repo: "https://github.com/o/shop" };
+  const held = (vims: boolean | null) => ({ logins: [], skill: false, default: false, gateway: false, vims });
+  const shared = (template: string, owners = ["o"]) =>
+    settings({
+      projects: [shop],
+      host: { vims: { kind: "vims", owners, login: "", vcpu_limit: 8 } },
+      project_host: { p1: { kind: "vims", on: false, paused: false, login: "", template, gate_template: "" } },
+    });
+  function OnVims({ shown, has }: { shown: ReturnType<typeof settings>; has: ReturnType<typeof held> | undefined }) {
+    const launch = useCreateWorkspace();
+    return <Composer mode="page" id="task" projects={[shop]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" settings={shown} held={has} />;
+  }
+  const machine = () => screen.queryByRole("combobox", { name: "Machine" });
+
+  it("offers on: Vims when the machine holds the token, the project has a template and its owner is listed, even with no other machine", async () => {
+    mockFetch();
+    await renderApp(<OnVims shown={shared("tpl")} has={held(true)} />);
+    const select = await screen.findByRole("combobox", { name: "Machine" });
+    expect(within(select).getByRole("option", { name: "Vims" })).toBeDefined();
+  });
+
+  it("offers no Vims without the vims token, without a template, or when the owner is not listed", async () => {
+    mockFetch();
+    for (const [shown, has] of [
+      [shared("tpl"), held(false)],
+      [shared("tpl"), held(null)],
+      [shared("tpl"), undefined],
+      [shared(""), held(true)],
+      [shared("tpl", ["x"]), held(true)],
+    ] as const) {
+      const view = await renderApp(<OnVims shown={shown} has={has} />);
+      await waitFor(() => expect(screen.getByText("on this machine")).toBeDefined());
+      expect(machine()).toBeNull();
+      view.unmount();
+    }
+  });
+
+  it("creates the workspace with machine vims, the model and the prompt, and starts no session", async () => {
+    const calls = mockFetch(json(201, { id: "w9" }));
+    await renderApp(<OnVims shown={shared("tpl")} has={held(true)} />);
+    fireEvent.change(await screen.findByRole("combobox", { name: "Machine" }), { target: { value: "vims" } });
+    fireEvent.change(taskBox(), { target: { value: "Fix it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0));
+    expect(calls[0].url).toBe("/api/workspaces");
+    expect(calls[0].body).toMatchObject({ project: "p1", machine: "vims", prompt: "Fix it" });
+    expect((calls[0].body as { model: string }).model).not.toBe("");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(calls).toHaveLength(1);
+  });
+});

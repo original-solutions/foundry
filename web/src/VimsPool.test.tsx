@@ -1,6 +1,6 @@
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import type { FactoryStatus, LiveRun, RunHost, SharedSettings, ToRemove } from "./api";
+import type { FactoryStatus, LiveRun, ManualWorkspace, RunHost, SharedSettings, ToRemove } from "./api";
 import { factoryStatus, liveRun, settings } from "./test-fixtures";
 import { VimsPool } from "./VimsPool";
 
@@ -229,5 +229,42 @@ describe("VimsPool", () => {
   it("shows no card before the factory statuses are known", () => {
     render(<VimsPool statuses={undefined} settings={vimsOn(8)} now={NOW} />);
     expect(screen.queryByRole("article", { name: "Vims" })).toBeNull();
+  });
+});
+
+describe("VimsPool manual workspaces", () => {
+  const manual = (name: string, extra: Partial<ManualWorkspace> = {}): ManualWorkspace => ({
+    workspace: `w-${name}`,
+    owner: "m1",
+    name,
+    project: "p1",
+    branch: "tom/x",
+    source: "tpl",
+    power: "running",
+    vcpu: 2,
+    created: "2026-12-04T09:00:00Z",
+    ...extra,
+  });
+
+  it("lists each manual workspace with its power, project, role, vCPU and age, and counts the running ones in use", () => {
+    render(<VimsPool statuses={status("p1", [])} settings={vimsOn(8)} now={NOW} manual={[manual("foundry-manual-ab12"), manual("foundry-manual-cd34", { power: "asleep", vcpu: 4 })]} />);
+    const [first, second] = rows();
+    expect(within(first).getByText("foundry-manual-ab12")).toBeDefined();
+    expect(within(first).getByText("running")).toBeDefined();
+    expect(within(first).getByText("manual")).toBeDefined();
+    expect(within(first).getByText("2 vCPU")).toBeDefined();
+    expect(within(first).getByText("made 3 h ago")).toBeDefined();
+    expect(within(second).getByText("asleep")).toBeDefined();
+    expect(within(pool()).getByText("2 of 8 vCPU in use")).toBeDefined();
+  });
+
+  it("leaves out a removed manual workspace", () => {
+    render(<VimsPool statuses={status("p1", [])} settings={vimsOn(8)} now={NOW} manual={[manual("foundry-manual-ab12", { removed: true })]} />);
+    expect(within(pool()).getByText("No workspaces on Vims")).toBeDefined();
+  });
+
+  it("shows the card for manual workspaces even with no project switched on", () => {
+    render(<VimsPool statuses={undefined} settings={settings({ host: { vims: { kind: "vims", owners: ["o"], login: "", vcpu_limit: 8 } } })} now={NOW} manual={[manual("foundry-manual-ab12")]} />);
+    expect(within(rows()[0]).getByText("foundry-manual-ab12")).toBeDefined();
   });
 });
