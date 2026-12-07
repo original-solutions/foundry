@@ -741,6 +741,36 @@ describe("NewTask repeat", () => {
     await waitFor(() => expect(button(dialog, "Schedule").disabled).toBe(true));
   });
 
+  it("drops the answer to a schedule sent when Repeat is changed, so the same schedule can be sent again", async () => {
+    inZone("Australia/Brisbane");
+    const calls = mockFetch(json(201, { id: "s9", next: TUE_9AM_BRISBANE }));
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Bump the deps" } });
+    choose(dialog, "day");
+    fireEvent.click(button(dialog, "Schedule"));
+    expect((await within(dialog).findByRole("status")).textContent).toContain("Scheduled. Next run Tue 1 Dec, 09:00.");
+
+    choose(dialog, "");
+    choose(dialog, "day");
+    expect(within(dialog).queryByRole("status")).toBeNull();
+    expect(button(dialog, "Schedule").disabled).toBe(false);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("drops a refusal when Repeat is changed", async () => {
+    mockFetch(json(409, { error: "refused" }));
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Bump the deps" } });
+    choose(dialog, "day");
+    fireEvent.click(button(dialog, "Schedule"));
+    expect((await within(dialog).findByRole("alert")).textContent).toBe("refused");
+
+    choose(dialog, "weekday");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+  });
+
   it("says only Scheduled when the daemon gives no next run", async () => {
     inZone("UTC");
     mockFetch(json(201, { id: "s9", next: null }));
