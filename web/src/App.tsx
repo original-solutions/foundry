@@ -1,4 +1,3 @@
-import { useQuery } from "@tanstack/react-query";
 import { createRootRoute, createRoute, createRouter, Link, useNavigate, useParams, useRouterState, useSearch } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Board, lensOf } from "./Board";
@@ -24,11 +23,8 @@ import { touched, withoutTab } from "./tabs";
 import { TerminalHeader } from "./TerminalHeader";
 import { TerminalPane } from "./TerminalPane";
 import { TerminalActions } from "./TerminalMenu";
-import { fleet, locate, needsYouIn, rows, terminalRunning, withFactory } from "./fleet";
+import { locate, needsYouIn, rows, terminalRunning } from "./fleet";
 import { useSettingsKey, useShortcut } from "./shortcut";
-import { useBriefs } from "./useBriefs";
-import { machineQuery } from "./api";
-import { useFleet } from "./useFleet";
 import { Announcer, useAlerts } from "./AlertsBell";
 import { KeySheet, useHelpKey } from "./KeySheet";
 import { Away } from "./Away";
@@ -36,7 +32,7 @@ import { Toasts } from "./Toasts";
 import { onPlace, TopBar } from "./TopBar";
 import { PhoneNav } from "./PhoneNav";
 import { MachinesPage } from "./Machines";
-import { useMemory } from "./memory";
+import { FleetViewProvider, useFleetView } from "./FleetView";
 import { MD, useMediaQuery } from "./media";
 import { FleetAlerts, useFleetAlerts, type FleetAlertsSummary } from "./attention/AttentionList";
 import { WaitingList } from "./placement/WaitingList";
@@ -46,20 +42,11 @@ import { SplitEnded } from "./SplitTasks";
 import { SettingsPage } from "./SettingsPage";
 
 function Layout() {
-  const { state: sent, connected, samples, link } = useFleet();
-  const memory = useMemory(sent, link.lostAt === undefined);
-  const remembering = !sent.synced && memory !== undefined;
-  const state = remembering ? { records: memory.records, settings: memory.settings, synced: true, held: {}, capabilities: {} } : sent;
+  const { sent, state, connected, samples, link, memory, remembering, stale, here, machines } = useFleetView();
   const { terminalId } = useParams({ strict: false });
   const onMachines = useRouterState({ select: (s) => onPlace("/machines", s.location.pathname) });
   const onFactory = useRouterState({ select: (s) => onPlace("/factory", s.location.pathname) });
   const onSettings = useRouterState({ select: (s) => s.location.pathname.startsWith("/settings") });
-  const briefs = useBriefs(state.records);
-  const { data: here } = useQuery(machineQuery);
-  const machines = useMemo(
-    () => withFactory(fleet(state.records, state.settings, briefs, state.online, here, { status: state.status, acting: state.acting }), state.factory, state.settings.project_factory),
-    [state.records, state.settings, briefs, state.online, here, state.status, state.acting, state.factory],
-  );
   const keyboards = useMemo(() => ({ sessions: state.hostSessions, factory: state.factory }), [state.hostSessions, state.factory]);
   const projectFaces = useMemo(() => faces(state.settings.projects), [state.settings.projects]);
   const narrow = useNarrow();
@@ -208,7 +195,6 @@ function Layout() {
   });
 
   if (!state.synced && link.lostAt !== undefined) return <Unreachable link={link} />;
-  const stale = link.lostAt !== undefined || remembering;
   const frozen = { "data-fleet": true, "data-stale": stale || undefined };
   const workspaces = machines.flatMap((m) => m.workspaces);
   const firstRun = !terminalId && !onMachines && !onFactory && !onSettings && state.synced && ((workspaces.length === 0 && !(state.hostWorkspaces ?? []).some((w) => !w.removed) && !Object.values(state.factory ?? {}).some((status) => status.runs.length > 0)) || launch.create.isPending || (launch.made && launch.create.isError));
@@ -394,7 +380,7 @@ function Layout() {
               <KeySheet open={keysOpen} onOpenChange={setKeysOpen} />
               <Announcer spoken={spoken} />
               <div className="pointer-events-none fixed inset-x-2 top-14 z-40 flex flex-col gap-2 md:inset-x-auto md:right-4 md:w-[24rem]">
-                <LinkBanner link={link} remembered={remembering ? memory.at : undefined} />
+                <LinkBanner link={link} remembered={remembering ? memory?.at : undefined} />
                 {notify.notify.away && <Away records={sent.records} synced={sent.synced} machines={machines} onOpen={show} onShown={setCaughtUp} />}
                 {taskWarning && (
                   <div
@@ -428,7 +414,9 @@ const rootRoute = createRootRoute({
   validateSearch: rootSearch,
   component: () => (
     <ComposerDraftsProvider>
-      <Layout />
+      <FleetViewProvider>
+        <Layout />
+      </FleetViewProvider>
     </ComposerDraftsProvider>
   ),
 });

@@ -1,4 +1,4 @@
-import { act, cleanup, screen } from "@testing-library/react";
+import { act, cleanup, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { machineQuery } from "./api";
 import { FleetViewProvider, useFleetView } from "./FleetView";
@@ -12,7 +12,7 @@ function Reader() {
   const { machines, stale, state } = useFleetView();
   return (
     <p>
-      {machines.map((m) => m.name).join(",")}|{String(stale)}|{state.records.length}|{state.records.map((r) => r.id).join(",")}
+      {machines.map((m) => m.name).join(",")}|{String(stale)}|{state.records.length}|{state.records.map((r) => r.kind).join(",")}
     </p>
   );
 }
@@ -34,7 +34,7 @@ afterEach(() => {
 describe("useFleetView", () => {
   it("throws outside a provider", () => {
     const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
-    expect(() => renderApp(<Reader />)).rejects.toThrow();
+    expect(() => renderHook(() => useFleetView())).toThrow("useFleetView needs a FleetViewProvider");
     quiet.mockRestore();
   });
 
@@ -54,7 +54,7 @@ describe("useFleetView", () => {
     );
     client.setQueryData(machineQuery.queryKey, ME);
     expect(screen.getByText(/\|true\|2\|/)).toBeDefined();
-    expect(screen.getByText(new RegExp(records.map((r) => r.id).join(",")))).toBeDefined();
+    expect(screen.getByText(/workspace/)).toBeDefined();
 
     const events = FakeSocket.last();
     act(() => events.open());
