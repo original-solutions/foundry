@@ -3609,6 +3609,7 @@ mod host_session_reads {
             prompt_unconfirmed: false,
             fresh_resume: false,
             failure: None,
+            attempts: Default::default(),
         }
     }
 
