@@ -9644,6 +9644,47 @@ mod review_stage {
     }
 
     #[test]
+    fn a_review_that_could_not_run_after_saving_its_round_acts_on_that_round() {
+        let (mut rig, run, hub) = on();
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+        let open_tail = round_tail(11, "open", 1, (1, 0), "");
+        assert_eq!(
+            reviewed(&mut rig, &run, 1, 2, 11, &open_tail),
+            GateStep::SentBack { attempt: 1 }
+        );
+        assert!(has_step(&rig, &run, "review-saved 2 open 1 3 "));
+        assert_eq!(sends(&rig), vec![sent(1, found(1, (1, 0)))]);
+        assert!(!has_step(&rig, &run, "review-could-not-run "));
+
+        let (mut rig, run, hub2) = on();
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+        let done_tail = round_tail(11, "done", 1, (0, 0), "");
+        assert_eq!(
+            reviewed(&mut rig, &run, 1, 2, 11, &done_tail),
+            GateStep::Passed { pr: 12 }
+        );
+        assert!(has_step(&rig, &run, "review-saved 2 done 1 5 "));
+        assert!(!hub2.lock().pulls[&12].draft);
+        assert!(hub.lock().pulls[&12].draft);
+    }
+
+    #[test]
+    fn a_review_whose_code_disagrees_with_its_tail_could_not_run_and_the_pr_stays_draft() {
+        for code in [10, 11] {
+            let (mut rig, run, hub) = on();
+            assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+            assert_eq!(
+                reviewed(&mut rig, &run, 1, 2, code, &passing(1)),
+                GateStep::BackingOff { passes_left: 1 }
+            );
+            assert!(has_step(&rig, &run, "review-could-not-run 1 2 1 1 "));
+            assert!(!has_step(&rig, &run, "review-saved "));
+            assert!(hub.lock().pulls[&12].draft);
+            assert!(sends(&rig).is_empty());
+        }
+    }
+
+    #[test]
     fn a_finding_settled_during_the_run_is_a_state_changed_under_it() {
         let (mut rig, run, hub) = on();
         assert_eq!(

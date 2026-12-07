@@ -289,6 +289,21 @@ impl Gate<'_, '_> {
                 .is_some_and(|file| file.exit == i64::from(code))
         });
         let findings = file.as_ref().map_or(&[][..], |file| &file.findings[..]);
+        let outcome = outcome.map(|outcome| match outcome {
+            Outcome::CouldNotRun { saved: Some(saved) }
+                if saved.head.eq_ignore_ascii_case(&req.sha) =>
+            {
+                match saved.status.as_str() {
+                    "done" if saved.score == "5" => Outcome::Pass(saved),
+                    "open" => Outcome::Findings {
+                        saved,
+                        findings: findings.to_vec(),
+                    },
+                    _ => Outcome::CouldNotRun { saved: Some(saved) },
+                }
+            }
+            outcome => outcome,
+        });
         match outcome {
             Some(Outcome::Pass(saved)) => {
                 self.save_round(&log, &req, &saved)?;
@@ -324,7 +339,15 @@ impl Gate<'_, '_> {
                     None => self.send_back(req.attempt, Kind::Review, turn),
                 }
             }
-            Some(Outcome::CouldNotRun { .. } | Outcome::HeadMoved { .. }) | None => {
+            Some(Outcome::CouldNotRun { saved }) => {
+                if let Some(saved) = saved.filter(|saved| saved.head.eq_ignore_ascii_case(&req.sha))
+                {
+                    self.save_round(&log, &req, &saved)?;
+                }
+                let reason = format!("the review round exited {code}");
+                self.review_could_not_run(&log, req.attempt, req.k, &reason, None)
+            }
+            Some(Outcome::HeadMoved { .. }) | None => {
                 let reason = format!("the review round exited {code}");
                 self.review_could_not_run(&log, req.attempt, req.k, &reason, None)
             }
