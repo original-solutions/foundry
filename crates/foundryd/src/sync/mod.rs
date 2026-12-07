@@ -58,7 +58,8 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::store::{Store, StoreError};
-use crate::terminals::{Relayed, TerminalError, Terminals};
+pub use crate::terminals::RelaySessions;
+use crate::terminals::Terminals;
 
 pub mod call;
 pub mod factory;
@@ -117,21 +118,6 @@ impl Conn {
                 recv: b_recv,
             },
         )
-    }
-}
-
-pub trait RelaySessions: Send + Sync + 'static {
-    fn owns(&self, session: foundry_proto::ids::SessionId) -> bool;
-
-    fn terminal(
-        self: Arc<Self>,
-        terminals: Arc<Terminals>,
-        session: foundry_proto::ids::SessionId,
-    ) -> BoxFuture<'static, Result<Relayed, TerminalError>> {
-        let _ = (terminals, session);
-        Box::pin(futures::future::ready(Err(TerminalError::Unknown(
-            foundry_proto::ids::TerminalId(uuid::Uuid::nil()),
-        ))))
     }
 }
 

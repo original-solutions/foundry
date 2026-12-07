@@ -28,6 +28,7 @@ use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Terminal};
 use foundry_proto::state::TerminalState;
 use futures::StreamExt as _;
+use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
@@ -35,7 +36,6 @@ use tokio::net::UnixStream;
 use tokio::task::AbortHandle;
 
 use crate::store::{Store, StoreError};
-use crate::sync::RelaySessions;
 
 /// How long the watcher waits before it attaches again to a holder that dropped it, and the
 /// most it waits after repeated failures.
@@ -118,6 +118,21 @@ pub struct Relayed {
     pub snapshot: Snapshot,
     pub output: Output,
     pub typed: tokio::sync::mpsc::Sender<Typed>,
+}
+
+pub trait RelaySessions: Send + Sync + 'static {
+    fn owns(&self, session: SessionId) -> bool;
+
+    fn terminal(
+        self: Arc<Self>,
+        terminals: Arc<Terminals>,
+        session: SessionId,
+    ) -> BoxFuture<'static, Result<Relayed, TerminalError>> {
+        let _ = (terminals, session);
+        Box::pin(futures::future::ready(Err(TerminalError::Unknown(
+            TerminalId(uuid::Uuid::nil()),
+        ))))
+    }
 }
 
 pub struct Open {
@@ -3221,7 +3236,6 @@ mod tests {
 
     mod relay_terminal {
         use super::*;
-        use crate::sync::RelaySessions;
         use foundry_proto::ids::SessionId;
         use futures::future::BoxFuture;
 
