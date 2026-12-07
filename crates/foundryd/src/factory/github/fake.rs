@@ -324,3 +324,622 @@ mod tests {
         assert_eq!(hiding.label_writes("o/r"), 1);
     }
 }
+
+#[cfg(test)]
+mod fake_tracker_as_gh {
+    use std::sync::Arc;
+
+    use super::FakeTracker;
+    use crate::factory::github::{Answer, Gh, Hiding, Tracker};
+
+    fn args(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|part| part.to_string()).collect()
+    }
+
+    #[test]
+    fn a_fake_tracker_is_the_raw_gh_seam() {
+        let fake = FakeTracker::answering([Answer::ok("raw")]);
+        let gh: &dyn Gh = &fake;
+        assert_eq!(gh.gh(&args(&["api", "user"])).unwrap(), "raw");
+        assert_eq!(fake.calls(), vec![args(&["api", "user"])]);
+    }
+
+    #[test]
+    fn a_fake_tracker_reads_typed_through_the_gh_it_scripts() {
+        let fake = FakeTracker::new();
+        fake.on(
+            ["api", "repos/o/r"],
+            Answer::ok("{\"default_branch\":\"trunk\"}"),
+        );
+        let tracker: &dyn Tracker = &fake;
+        assert_eq!(tracker.default_branch("o/r").unwrap(), "trunk");
+    }
+
+    #[test]
+    fn a_hiding_tracker_forwards_typed_reads_to_the_tracker_it_wraps() {
+        let fake = Arc::new(FakeTracker::new());
+        fake.on(
+            ["api", "repos/o/r"],
+            Answer::ok("{\"default_branch\":\"trunk\"}"),
+        );
+        let hiding = Hiding::new(fake.clone(), Arc::new(|text: &str| text.to_string()));
+        assert_eq!(hiding.default_branch("o/r").unwrap(), "trunk");
+        assert_eq!(fake.calls(), vec![args(&["api", "repos/o/r"])]);
+    }
+}
+
+#[cfg(test)]
+mod fake_github {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use foundry_proto::factory::{RunId, TurnMode};
+    use foundry_proto::ids::MachineId;
+
+    use super::{FakeGitHub, FakeIssue, FakePull, Op};
+    use crate::factory::github::{
+        Activity, Blocker, ChangedFile, CheckState, CheckStatus, Claim, Commenting,
+        FactoryIdentity, Feedback, FeedbackKind, Hiding, MARKER, OtherKind, Retried, STATUS_MARKER,
+        Tracker, TrackerError, newest_claim,
+    };
+    use crate::factory::lifecycle::State;
+    use crate::factory::lifecycle::approval::{Approval, Refusal, TextCheck};
+    use crate::factory::worker::Target;
+
+    const REPO: &str = "o/r";
+    const LOGIN: &str = "foundry-bot";
+    const TIP: &str = "0123456789abcdef0123456789abcdef01234567";
+    const HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
+
+    fn identity() -> FactoryIdentity {
+        FactoryIdentity {
+            logins: vec![LOGIN.into()],
+            bot: None,
+        }
+    }
+
+    fn hub() -> FakeGitHub {
+        let hub = FakeGitHub::new(LOGIN);
+        hub.add_repo(REPO, "main");
+        hub
+    }
+
+    fn labelled(title: &str, labels: &[&str]) -> FakeIssue {
+        FakeIssue {
+            title: title.into(),
+            labels: labels.iter().map(|label| label.to_string()).collect(),
+            ..FakeIssue::default()
+        }
+    }
+
+    fn failed(message: &str) -> TrackerError {
+        TrackerError::Other {
+            kind: OtherKind::Failed,
+            message: message.into(),
+        }
+    }
+
+    fn is_not_found(error: &TrackerError) -> bool {
+        matches!(error, TrackerError::NotFound { .. })
+    }
+
+    fn instructors() -> Vec<String> {
+        vec!["alice".into()]
+    }
+
+    #[test]
+    fn a_repo_answers_its_default_branch_its_tips_and_its_files() {
+        let hub = hub();
+        hub.set_tip(REPO, "main", TIP);
+        hub.put_file(REPO, ".dw/config.yml", TIP, "factory: {}\n");
+        assert_eq!(hub.default_branch(REPO).unwrap(), "main");
+        assert_eq!(hub.branch_tip(REPO, "main").unwrap(), TIP);
+        assert_eq!(
+            hub.file_at(REPO, ".dw/config.yml", TIP).unwrap(),
+            "factory: {}\n"
+        );
+        assert!(is_not_found(&hub.branch_tip(REPO, "other").unwrap_err()));
+        assert!(is_not_found(
+            &hub.file_at(REPO, ".dw/config.yml", HEAD).unwrap_err()
+        ));
+        assert!(is_not_found(&hub.default_branch("o/none").unwrap_err()));
+    }
+
+    #[test]
+    fn issues_are_listed_by_their_state_label_and_read_whole() {
+        let hub = hub();
+        hub.put_issue(REPO, 1, labelled("ready one", &["factory:ready", "bug"]));
+        hub.put_issue(REPO, 2, labelled("building", &["factory:building"]));
+        hub.put_issue(REPO, 3, labelled("plain", &["bug"]));
+        hub.put_issue(
+            REPO,
+            4,
+            FakeIssue {
+                closed: true,
+                ..labelled("closed", &["factory:ready"])
+            },
+        );
+        let ready = hub.list_issues(REPO, State::Ready).unwrap();
+        assert_eq!(
+            ready.items.iter().map(|i| i.number).collect::<Vec<_>>(),
+            [1]
+        );
+        assert!(!ready.cut);
+        let snapshot = hub.snapshot(REPO, Duration::from_secs(9)).unwrap();
+        assert_eq!(snapshot.read_at, Duration::from_secs(9));
+        assert_eq!(
+            snapshot.issues.iter().map(|i| i.number).collect::<Vec<_>>(),
+            [1, 2]
+        );
+        let one = hub.issue(REPO, 1).unwrap();
+        assert_eq!(one.title, "ready one");
+        assert_eq!(one.state, Some(State::Ready));
+        assert!(!one.closed);
+        assert!(is_not_found(&hub.issue(REPO, 99).unwrap_err()));
+        let labels = hub.issue_labels(REPO, &[2, 4, 99]).unwrap();
+        assert_eq!(labels.keys().copied().collect::<Vec<_>>(), [2, 4]);
+        assert!(labels[&4].closed);
+        assert_eq!(labels[&2].labels, ["factory:building"]);
+    }
+
+    #[test]
+    fn set_state_moves_the_factory_label_and_counts_one_label_write() {
+        let hub = hub();
+        hub.put_issue(REPO, 6, labelled("t", &["factory:ready", "bug"]));
+        hub.set_state(REPO, 6, State::Building).unwrap();
+        assert_eq!(
+            hub.issue(REPO, 6).unwrap().labels,
+            ["bug", "factory:building"]
+        );
+        assert_eq!(hub.label_writes(REPO), 1);
+        hub.set_state(REPO, 6, State::Building).unwrap();
+        assert_eq!(hub.label_writes(REPO), 1);
+        let snapshot = hub.snapshot(REPO, Duration::ZERO).unwrap();
+        assert_eq!(snapshot.label_writes, 1);
+    }
+
+    #[test]
+    fn a_stuck_issue_is_retried_only_when_its_text_is_as_approved() {
+        let hub = hub();
+        hub.set_tip(REPO, "main", TIP);
+        hub.put_file(
+            REPO,
+            ".dw/config.yml",
+            TIP,
+            "factory:\n  instructors: [alice]\n  gate: [\"true\"]\n",
+        );
+        hub.put_issue(REPO, 1, labelled("stuck", &["factory:stuck"]));
+        hub.put_issue(REPO, 2, labelled("ready", &["factory:ready"]));
+        hub.put_issue(
+            REPO,
+            3,
+            FakeIssue {
+                text_check: TextCheck::Changed,
+                ..labelled("edited", &["factory:stuck"])
+            },
+        );
+        assert_eq!(
+            hub.retry_stuck(REPO, 1, "2026-01-01T00:00:00Z").unwrap(),
+            Retried::Ready
+        );
+        assert_eq!(hub.issue(REPO, 1).unwrap().state, Some(State::Ready));
+        assert_eq!(
+            hub.retry_stuck(REPO, 2, "2026-01-01T00:00:00Z").unwrap(),
+            Retried::NotStuck
+        );
+        assert_eq!(
+            hub.retry_stuck(REPO, 3, "2026-01-01T00:00:00Z").unwrap(),
+            Retried::TextNotApproved
+        );
+        assert_eq!(hub.issue(REPO, 3).unwrap().state, Some(State::Stuck));
+    }
+
+    #[test]
+    fn a_stuck_issue_in_a_repo_with_no_config_names_no_instructors() {
+        let hub = hub();
+        hub.set_tip(REPO, "main", TIP);
+        hub.put_issue(REPO, 1, labelled("stuck", &["factory:stuck"]));
+        assert!(matches!(
+            hub.retry_stuck(REPO, 1, "2026-01-01T00:00:00Z").unwrap(),
+            Retried::NoInstructors(_)
+        ));
+        assert_eq!(hub.issue(REPO, 1).unwrap().state, Some(State::Stuck));
+    }
+
+    #[test]
+    fn assign_and_unassign_change_the_assignees() {
+        let hub = hub();
+        hub.put_issue(REPO, 6, labelled("t", &[]));
+        hub.assign(REPO, 6, LOGIN).unwrap();
+        assert_eq!(hub.issue(REPO, 6).unwrap().assignees, [LOGIN]);
+        hub.unassign(REPO, 6, LOGIN).unwrap();
+        assert!(hub.issue(REPO, 6).unwrap().assignees.is_empty());
+        assert_eq!(hub.label_writes(REPO), 0);
+    }
+
+    #[test]
+    fn the_judged_reads_answer_what_the_issue_was_given() {
+        let hub = hub();
+        let approved = Approval::Approved {
+            labeled_at: "2026-01-01T00:00:00Z".into(),
+            labeled_by: "alice".into(),
+        };
+        let activity = Activity {
+            comments: vec![],
+            body_edit: None,
+            dropped: vec![],
+        };
+        let blocker = Blocker {
+            repo: REPO.into(),
+            number: 2,
+        };
+        hub.put_issue(
+            REPO,
+            1,
+            FakeIssue {
+                approval: approved.clone(),
+                text_check: TextCheck::Unjudged,
+                text_edited: true,
+                blocked_by: vec![blocker.clone()],
+                activity: activity.clone(),
+                ..labelled("t", &["factory:ready"])
+            },
+        );
+        hub.put_issue(REPO, 2, labelled("blocker", &[]));
+        hub.put_issue(REPO, 5, labelled("t", &[]));
+        assert_eq!(
+            hub.approval(REPO, 1, &instructors(), None).unwrap(),
+            approved
+        );
+        assert_eq!(
+            hub.claimed_approval(REPO, 1, &identity(), &instructors())
+                .unwrap(),
+            approved
+        );
+        assert_eq!(
+            hub.approval(REPO, 5, &instructors(), None).unwrap(),
+            Approval::Refused(Refusal::LabelNotFound)
+        );
+        assert_eq!(
+            hub.text_check(REPO, 1, "2026-01-01T00:00:00Z", &instructors(), None)
+                .unwrap(),
+            TextCheck::Unjudged
+        );
+        assert!(
+            hub.text_edited_since(REPO, 1, "2026-01-01T00:00:00Z")
+                .unwrap()
+        );
+        assert!(
+            !hub.text_edited_since(REPO, 5, "2026-01-01T00:00:00Z")
+                .unwrap()
+        );
+        assert_eq!(hub.open_blockers(REPO, 1).unwrap(), [blocker]);
+        assert_eq!(
+            hub.activity_since(REPO, 1, "2026-01-01T00:00:00Z", &instructors())
+                .unwrap(),
+            activity
+        );
+    }
+
+    #[test]
+    fn a_closed_blocker_no_longer_blocks() {
+        let hub = hub();
+        hub.put_issue(
+            REPO,
+            1,
+            FakeIssue {
+                blocked_by: vec![Blocker {
+                    repo: REPO.into(),
+                    number: 2,
+                }],
+                ..labelled("t", &[])
+            },
+        );
+        hub.put_issue(
+            REPO,
+            2,
+            FakeIssue {
+                closed: true,
+                ..labelled("done", &[])
+            },
+        );
+        assert!(hub.open_blockers(REPO, 1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_text_blockers_are_the_open_issues_the_depends_on_section_names() {
+        let hub = hub();
+        hub.put_issue(REPO, 7, labelled("open", &[]));
+        hub.put_issue(
+            REPO,
+            8,
+            FakeIssue {
+                closed: true,
+                ..labelled("closed", &[])
+            },
+        );
+        let body = "Text.\n\n## Depends on\n\n- #7\n- #8\n";
+        assert_eq!(
+            hub.text_blockers(REPO, 1, body).unwrap(),
+            [Blocker {
+                repo: REPO.into(),
+                number: 7
+            }]
+        );
+        assert!(is_not_found(
+            &hub.text_blockers(REPO, 1, "## Depends on\n- #99\n")
+                .unwrap_err()
+        ));
+    }
+
+    #[test]
+    fn a_posted_comment_is_hidden_marked_and_listed_as_the_logins_own() {
+        let hub = FakeGitHub::new(LOGIN)
+            .with_hider(Arc::new(|text: &str| text.replace("secret", "[hidden]")));
+        hub.add_repo(REPO, "main");
+        hub.put_issue(REPO, 6, labelled("t", &[]));
+        hub.add_comment(REPO, 6, Some("alice"), "a question");
+        hub.post_comment(REPO, 6, "the secret is out").unwrap();
+        let comments = hub.issue_comments(REPO, 6).unwrap();
+        assert_eq!(comments.len(), 2);
+        assert_eq!(comments[0].author.as_deref(), Some("alice"));
+        assert_eq!(comments[1].author.as_deref(), Some(LOGIN));
+        assert_eq!(comments[1].body, format!("the [hidden] is out\n\n{MARKER}"));
+        assert!(comments[0].id < comments[1].id);
+        assert!(!comments[1].created_at.is_empty());
+    }
+
+    #[test]
+    fn newest_own_is_the_newest_marked_comment_of_the_factory() {
+        let hub = hub();
+        hub.put_issue(REPO, 6, labelled("t", &[]));
+        hub.post_comment(REPO, 6, "first").unwrap();
+        hub.post_comment(REPO, 6, "second").unwrap();
+        hub.add_comment(REPO, 6, Some(LOGIN), "unmarked, by hand");
+        hub.add_comment(REPO, 6, Some("alice"), &format!("copied\n\n{MARKER}"));
+        let own = hub.newest_own(REPO, 6, &identity()).unwrap().unwrap();
+        assert_eq!(own.body, format!("second\n\n{MARKER}"));
+        assert!(!own.created_at.is_empty());
+        hub.put_issue(REPO, 7, labelled("t", &[]));
+        assert!(hub.newest_own(REPO, 7, &identity()).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_status_comment_is_posted_once_and_then_edited_in_place() {
+        let hub = hub();
+        hub.put_issue(REPO, 6, labelled("t", &[]));
+        hub.upsert_status_comment(REPO, 6, &identity(), "building")
+            .unwrap();
+        hub.upsert_status_comment(REPO, 6, &identity(), "stuck")
+            .unwrap();
+        let comments = hub.issue_comments(REPO, 6).unwrap();
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].body, format!("stuck\n\n{STATUS_MARKER}"));
+    }
+
+    #[test]
+    fn a_claim_is_posted_so_newest_claim_reads_it_back() {
+        let hub = hub();
+        hub.put_issue(REPO, 6, labelled("t", &[]));
+        let run = RunId::new(REPO, 6, 1).unwrap();
+        let target = Target::Machine(MachineId(
+            "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0".parse().unwrap(),
+        ));
+        hub.post_claim(REPO, 6, &run, &target, TurnMode::Headless)
+            .unwrap();
+        let comments = hub.issue_comments(REPO, 6).unwrap();
+        assert_eq!(
+            newest_claim(&comments, &identity()),
+            Some(Claim::Foundry {
+                run,
+                target,
+                mode: TurnMode::Headless
+            })
+        );
+    }
+
+    #[test]
+    fn a_pull_request_comment_is_kept_on_the_pull_request() {
+        let hub = hub();
+        hub.put_pull(REPO, FakePull::new(7, "fac/6-1", HEAD));
+        hub.comment_on_pr(REPO, 7, "review this").unwrap();
+        assert_eq!(
+            hub.pr_comments(REPO, 7),
+            [format!("review this\n\n{MARKER}")]
+        );
+    }
+
+    #[test]
+    fn pull_requests_are_read_by_number_by_head_and_by_the_issue_they_close() {
+        let hub = hub();
+        hub.put_pull(
+            REPO,
+            FakePull {
+                closes: vec![6],
+                files: vec![ChangedFile {
+                    filename: "src/a.rs".into(),
+                    previous_filename: None,
+                }],
+                ..FakePull::new(7, "fac/6-1", HEAD)
+            },
+        );
+        let mut closed = FakePull::new(8, "fac/6-1", HEAD);
+        closed.pull.open = false;
+        closed.closes = vec![6];
+        hub.put_pull(REPO, closed);
+        let pull = hub.pull_request(REPO, 7).unwrap().unwrap();
+        assert_eq!(pull.head_ref, "fac/6-1");
+        assert_eq!(pull.head_sha, HEAD);
+        assert!(hub.pull_request(REPO, 99).unwrap().is_none());
+        let on_head = hub.open_pull_requests_on_head(REPO, "fac/6-1").unwrap();
+        assert_eq!(on_head.iter().map(|p| p.number).collect::<Vec<_>>(), [7]);
+        assert_eq!(on_head[0].url, "https://github.com/o/r/pull/7");
+        let closing = hub.open_pull_requests_closing(REPO, 6).unwrap();
+        assert_eq!(closing.iter().map(|p| p.number).collect::<Vec<_>>(), [7]);
+        let files = hub.pull_request_files(REPO, 7).unwrap();
+        assert!(files.complete);
+        assert_eq!(files.files[0].filename, "src/a.rs");
+    }
+
+    #[test]
+    fn a_pull_request_goes_ready_and_back_to_draft() {
+        let hub = hub();
+        hub.put_pull(REPO, FakePull::new(7, "fac/6-1", HEAD));
+        assert!(hub.pull_request(REPO, 7).unwrap().unwrap().is_draft);
+        hub.mark_pr_ready(REPO, 7).unwrap();
+        assert!(!hub.pull_request(REPO, 7).unwrap().unwrap().is_draft);
+        hub.mark_pr_ready(REPO, 7).unwrap();
+        hub.mark_pr_draft(REPO, 7).unwrap();
+        assert!(hub.pull_request(REPO, 7).unwrap().unwrap().is_draft);
+        assert!(is_not_found(&hub.mark_pr_ready(REPO, 99).unwrap_err()));
+    }
+
+    #[test]
+    fn checks_answer_each_name_asked_in_order_and_missing_when_never_run() {
+        let hub = hub();
+        let passed = CheckStatus {
+            name: "check".into(),
+            state: CheckState::Passed,
+            conclusion: "success".into(),
+            url: None,
+        };
+        hub.put_checks(REPO, HEAD, vec![passed.clone()]);
+        hub.put_actions_checks(
+            REPO,
+            HEAD,
+            vec![CheckStatus {
+                state: CheckState::Failed,
+                conclusion: "neutral".into(),
+                ..passed.clone()
+            }],
+        );
+        let names = vec!["lint".to_string(), "check".to_string()];
+        let read = hub.checks(REPO, HEAD, &names).unwrap();
+        assert_eq!(read[0].name, "lint");
+        assert_eq!(read[0].state, CheckState::Missing);
+        assert_eq!(read[1], passed);
+        let actions = hub.actions_checks(REPO, HEAD, &names).unwrap();
+        assert_eq!(actions[1].state, CheckState::Failed);
+    }
+
+    #[test]
+    fn pr_feedback_is_the_instructors_feedback_after_since() {
+        let hub = hub();
+        let feedback = |id: &str, author: &str, at: &str| Feedback {
+            id: id.into(),
+            author: author.into(),
+            kind: FeedbackKind::PrComment,
+            created_at: at.into(),
+            body: "fix it".into(),
+            inline: vec![],
+            inline_unread: 0,
+        };
+        hub.put_pull(
+            REPO,
+            FakePull {
+                feedback: vec![
+                    feedback("pr-comment:1", "alice", "2026-01-01T00:00:00Z"),
+                    feedback("pr-comment:2", "alice", "2026-01-02T00:00:00Z"),
+                    feedback("pr-comment:3", "mallory", "2026-01-03T00:00:00Z"),
+                ],
+                ..FakePull::new(7, "fac/6-1", HEAD)
+            },
+        );
+        let read = hub
+            .pr_feedback(
+                REPO,
+                7,
+                "2026-01-01T00:00:00Z",
+                "2025-12-01T00:00:00Z",
+                &instructors(),
+            )
+            .unwrap();
+        assert_eq!(
+            read.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            ["pr-comment:2"]
+        );
+    }
+
+    #[test]
+    fn the_factory_labels_the_repo_lacks_are_created_in_lifecycle_order() {
+        let hub = hub();
+        hub.create_label(REPO, "factory:ready", "0e8a16", "Approved for the factory.")
+            .unwrap();
+        assert!(
+            hub.create_label(REPO, "factory:ready", "0e8a16", "again")
+                .is_err()
+        );
+        let created = hub.ensure_labels(REPO).unwrap();
+        let expected: Vec<State> = State::ALL
+            .into_iter()
+            .filter(|state| *state != State::Ready)
+            .collect();
+        assert_eq!(created, expected);
+        assert_eq!(hub.label_names(REPO).unwrap().len(), State::ALL.len());
+        assert!(hub.ensure_labels(REPO).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_injected_error_fails_the_next_call_of_its_operation_alone() {
+        let hub = hub();
+        hub.put_issue(REPO, 6, labelled("t", &["factory:ready"]));
+        hub.fail(Op::Issue, failed("injected"));
+        assert_eq!(hub.issue(REPO, 6).unwrap_err(), failed("injected"));
+        assert_eq!(hub.issue(REPO, 6).unwrap().number, 6);
+        hub.fail(
+            Op::SetState,
+            TrackerError::Timeout {
+                command: "gh issue edit".into(),
+                seconds: 30,
+            },
+        );
+        assert!(matches!(
+            hub.set_state(REPO, 6, State::Building).unwrap_err(),
+            TrackerError::Timeout { .. }
+        ));
+        assert_eq!(hub.issue(REPO, 6).unwrap().state, Some(State::Ready));
+        assert_eq!(hub.label_writes(REPO), 0);
+    }
+
+    #[test]
+    fn an_injected_error_on_a_post_leaves_no_comment() {
+        let hub = hub();
+        hub.put_issue(REPO, 6, labelled("t", &[]));
+        hub.fail(Op::PostComment, failed("refused"));
+        assert_eq!(
+            hub.post_comment(REPO, 6, "x").unwrap_err(),
+            failed("refused")
+        );
+        assert!(hub.issue_comments(REPO, 6).unwrap().is_empty());
+        hub.post_comment(REPO, 6, "x").unwrap();
+        assert_eq!(hub.issue_comments(REPO, 6).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_fake_github_is_a_commenting_tracker_hiding_can_wrap() {
+        let hub = Arc::new(hub());
+        hub.put_issue(REPO, 6, labelled("t", &[]));
+        let shared: Arc<dyn Commenting> = hub.clone();
+        shared.post_comment(REPO, 6, "direct").unwrap();
+        let hiding = Hiding::new(
+            hub.clone(),
+            Arc::new(|text: &str| text.replace("direct", "wrapped")),
+        );
+        hiding.post_comment(REPO, 6, "direct").unwrap();
+        hiding.set_state(REPO, 6, State::Building).unwrap();
+        let bodies: Vec<String> = hub
+            .issue_comments(REPO, 6)
+            .unwrap()
+            .into_iter()
+            .map(|comment| comment.body)
+            .collect();
+        assert_eq!(
+            bodies,
+            [
+                format!("direct\n\n{MARKER}"),
+                format!("wrapped\n\n{MARKER}")
+            ]
+        );
+        assert_eq!(hiding.label_writes(REPO), 1);
+    }
+}
