@@ -221,6 +221,23 @@ impl Owner {
         }
     }
 
+    pub fn gone(&self) -> bool {
+        self.standing == Standing::Owned
+            && self.session.state == SessionState::Failed
+            && matches!(self.stage(), Some(Stage::Ended { failure: None, .. }))
+    }
+
+    pub fn relaunch(&mut self, launch: Launch) -> bool {
+        if !self.gone() {
+            return false;
+        }
+        self.plan.launch = Some(launch);
+        self.reach(Stage::Unlaunched);
+        self.schedule = Schedule::new();
+        self.schedule.owe();
+        true
+    }
+
     pub fn ready_to_end(&self) -> bool {
         self.need == (Need::End { captured: true })
     }

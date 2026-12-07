@@ -233,7 +233,10 @@ impl VimsWorker<'_> {
                 })
                 .unwrap_or(false)
         };
-        if relay.owns(session) && queued(relay) {
+        let gone = relay
+            .with(session, |owner, _| owner.gone())
+            .unwrap_or(false);
+        if relay.owns(session) && queued(relay) && !gone {
             return Ok(session);
         }
         let vims = self.client()?;
@@ -268,7 +271,16 @@ impl VimsWorker<'_> {
         let Some((line, body)) = self.hidden_launch(line, body) else {
             return Err(WorkerError::Failed(UNREADABLE.into()));
         };
-        if !relay.owns(session) {
+        let launch = Launch {
+            checkout,
+            model,
+            resume: None,
+            kind,
+            hooks,
+        };
+        if gone {
+            relay.with(session, |owner, _| owner.relaunch(launch));
+        } else if !relay.owns(session) {
             relay.own(Plan {
                 session,
                 workspace: workspace_id(run, entry.role),
@@ -278,13 +290,7 @@ impl VimsWorker<'_> {
                 generation,
                 vcpu: entry.vcpu.unwrap_or(UNSIZED_VCPU),
                 power: Power::Running,
-                launch: Some(Launch {
-                    checkout,
-                    model,
-                    resume: None,
-                    kind,
-                    hooks,
-                }),
+                launch: Some(launch),
                 prompt: None,
             });
         }
