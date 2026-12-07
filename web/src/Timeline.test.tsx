@@ -4,10 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { trailQuery, type AnyRecord, type Mark, type SessionState } from "./api";
 import { fleet, withFactory } from "./fleet";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
-import { RETRY_EVERY } from "./poll";
+import { GONE_KEPT, RETRY_EVERY } from "./poll";
 import { STEPS_EVERY } from "./StepsPanel";
 import { json } from "./test-utils";
-import { GONE_KEPT, Timeline, useRereadOnChange } from "./Timeline";
+import { Timeline, useRereadOnChange } from "./Timeline";
 
 const MIN = 60_000;
 let now = 0;

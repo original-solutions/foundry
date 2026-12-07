@@ -10,10 +10,10 @@ import { addsSteps, words, type Glyph } from "./labels";
 import { topFiles } from "./lanes";
 import { MD, useMediaQuery } from "./media";
 import { Now } from "./Now";
-import { BOARD_BUSY_EVERY, pollEvery } from "./poll";
+import { BOARD_BUSY_EVERY, pollEvery, readAgainOnlyOnChange } from "./poll";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { StepRow, STEPS_EVERY, useNow } from "./StepsPanel";
-import { readAgainOnlyOnChange, useRereadOnChange } from "./Timeline";
+import { useRereadOnChange } from "./Timeline";
 import { bars, heading } from "./spans";
 import { agoText, tally, took } from "./trail";
 

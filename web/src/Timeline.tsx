@@ -1,10 +1,10 @@
-import { useQueries, useQueryClient, type Query, type QueryClient, type QueryKey } from "@tanstack/react-query";
+import { useQueries, useQueryClient, type Query } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { trailQuery } from "./api";
 import { rows, type MachineView } from "./fleet";
 import { addsSteps, busy, plural, type Glyph } from "./labels";
 import { Named } from "./Now";
-import { gone, pollEvery } from "./poll";
+import { pollEvery, readAgainOnlyOnChange } from "./poll";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { STEPS_EVERY, useNow } from "./StepsPanel";
 import { bars, heading, layers, placed, RANGES, sum, ticks, waits, type Bar, type Wait } from "./spans";
@@ -159,21 +159,6 @@ export function Timeline({ machines, onSteps }: { machines: MachineView[]; onSte
       )}
     </section>
   );
-}
-
-export const GONE_KEPT = 60 * 60_000;
-
-const notGone = (query: { state: { error: Error | null } }) => !gone(query.state.error);
-
-export function readAgainOnlyOnChange(client: QueryClient, queryKey: QueryKey) {
-  const ended = gone(client.getQueryState(queryKey)?.error);
-  return {
-    retryOnMount: !ended,
-    refetchOnMount: notGone,
-    refetchOnWindowFocus: notGone,
-    refetchOnReconnect: notGone,
-    ...(ended && { gcTime: GONE_KEPT }),
-  };
 }
 
 const seen = new WeakMap<Query, string>();

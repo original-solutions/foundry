@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, trailQuery, type Mark } from "./api";
 import { buttonShape, pressed } from "./Modal";
 import { addsSteps, busy, type Glyph } from "./labels";
-import { pollEvery } from "./poll";
+import { pollEvery, readAgainOnlyOnChange } from "./poll";
 import { StateGlyph } from "./StateGlyph";
 import { StepsFiles, type Lens } from "./StepsFiles";
 import { readStored, store } from "./storage";
@@ -83,6 +83,7 @@ function Trail({ session, lens, onFile }: { session: Extract<StepsOf, { kind: "s
   const client = useQueryClient();
   const { data, error, isPending } = useQuery({
     ...trailQuery(session.id),
+    ...readAgainOnlyOnChange(client, trailQuery(session.id).queryKey),
     refetchInterval: pollEvery(STEPS_EVERY, addsSteps.includes(session.glyph)),
     retry: false,
   });

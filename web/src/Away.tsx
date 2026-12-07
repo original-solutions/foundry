@@ -5,10 +5,10 @@ import { AWAY_MS, keepLeft, leaving, moved, since, takeLeft, type Left, type Mov
 import type { MachineView } from "./fleet";
 import { addsSteps, plural } from "./labels";
 import { Named, Now } from "./Now";
-import { pollEvery } from "./poll";
+import { pollEvery, readAgainOnlyOnChange } from "./poll";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { STEPS_EVERY } from "./StepsPanel";
-import { readAgainOnlyOnChange, useRereadOnChange } from "./Timeline";
+import { useRereadOnChange } from "./Timeline";
 import { ago, tally } from "./trail";
 
 export function Away({

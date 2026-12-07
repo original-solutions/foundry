@@ -1,3 +1,4 @@
+import { focusManager, onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -268,6 +269,50 @@ describe("StepsPanel reading again", () => {
     await watch(working);
     await wait(60_000);
     expect(reads).toBe(1);
+  });
+
+  it.each([404, 400])("reads a session whose machine answers %i again only when its state changes, not when the panel opens again, the window takes focus or the network comes back", async (status) => {
+    answer = () => json(status, { error: "no session here" });
+    reads = 0;
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        reads += 1;
+        return answer();
+      }),
+    );
+    const stuck: StepsOf = { ...session, glyph: "stuck", label: "Stuck" };
+    function Reopened() {
+      const [shown, setShown] = useState(true);
+      const [of, setOf] = useState(session);
+      return (
+        <>
+          <button type="button" onClick={() => setShown((s) => !s)}>
+            toggle
+          </button>
+          <button type="button" onClick={() => setOf(stuck)}>
+            change state
+          </button>
+          {shown && <StepsPanel of={of} onClose={() => {}} />}
+        </>
+      );
+    }
+    await renderApp(<Reopened />);
+    await waitFor(() => expect(reads).toBe(1));
+    fireEvent.click(screen.getByRole("button", { name: "toggle" }));
+    fireEvent.click(screen.getByRole("button", { name: "toggle" }));
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
+    });
+    await wait(STEPS_EVERY + 100);
+    expect(reads).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: "change state" }));
+    await waitFor(() => expect(reads).toBe(2));
+    focusManager.setFocused(undefined);
   });
 
   it("stops reading a session whose machine runs an older Foundry", async () => {
