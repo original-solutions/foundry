@@ -3501,13 +3501,14 @@ describe("App", () => {
 });
 
 describe("App with a manual Vims workspace", () => {
-  it("shows the board and its relay card instead of the first-run page, offers Vims in New task, and lists the workspace in the Vims card", async () => {
-    mockActions();
-    const shared = settings({
+  const vimsSettings = () =>
+    settings({
       projects: [{ id: "p1", name: "demo", repo: "https://github.com/o/demo" }],
       host: { vims: { kind: "vims", owners: ["o"], login: "", vcpu_limit: 8 } },
       project_host: { p1: { kind: "vims", on: false, paused: false, login: "", template: "tpl", gate_template: "" } },
     });
+  async function mountVims() {
+    mockActions();
     const fresh = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ["/"] }) });
     await fresh.load();
     const client = new QueryClient();
@@ -3520,7 +3521,11 @@ describe("App with a manual Vims workspace", () => {
     const events = sockets("/api/events").at(-1)!;
     const send = (message: UiMessage) => act(() => events.deliver(JSON.stringify(message)));
     act(() => events.open());
-    send({ type: "state", protocol: 1, records: [sample(ME, 1)], settings: shared, held: { [ME]: { logins: [], skill: false, default: null, gateway: null, vims: true } } });
+    send({ type: "state", protocol: 1, records: [sample(ME, 1)], settings: vimsSettings(), held: { [ME]: { logins: [], skill: false, default: null, gateway: null, vims: true } } });
+    return { fresh, send };
+  }
+  it("shows the board and its relay card instead of the first-run page, offers Vims in New task, and lists the workspace in the Vims card", async () => {
+    const { fresh, send } = await mountVims();
     const relay: HostSession = {
       session: "sv1",
       generation: 1,
@@ -3539,7 +3544,7 @@ describe("App with a manual Vims workspace", () => {
       type: "host_records",
       protocol: 1,
       sessions: [relay],
-      workspaces: [{ workspace: "wv1", owner: ME, name: "foundry-manual-ab12", project: "p1", branch: "tom/relay", source: "tpl", power: "running", vcpu: 2 }],
+      workspaces: [{ workspace: "wv1", owner: ME, name: "foundry-manual-ab12", vims_id: "wsp_9f3a", project: "p1", branch: "tom/relay", source: "tpl", power: "running", vcpu: 2 }],
     });
     const card = await screen.findByRole("article", { name: "foundry-manual-ab12" });
     expect(within(screen.getByRole("region", { name: "Working" })).getByRole("article", { name: "foundry-manual-ab12" })).toBe(card);
@@ -3551,5 +3556,24 @@ describe("App with a manual Vims workspace", () => {
     const pool = await screen.findByRole("article", { name: "Vims" });
     expect(within(within(pool).getByRole("list", { name: "Vims workspaces" })).getByText("foundry-manual-ab12")).toBeDefined();
     expect(within(pool).getByText("1 workspace · 1 session")).toBeDefined();
+  });
+
+  it("offers Vims in the machine select of the New task dialog the top bar opens", async () => {
+    const { send } = await mountVims();
+    send({ type: "host_records", protocol: 1, sessions: [], workspaces: [{ workspace: "wv1", owner: ME, name: "foundry-manual-ab12", vims_id: "wsp_9f3a", project: "p1", branch: "tom/relay", source: "tpl", power: "running", vcpu: 2 }] });
+    await screen.findByRole("textbox", { name: "New task" });
+    fireEvent.click(screen.getAllByRole("button", { name: "New task" })[0]);
+    const dialog = await screen.findByRole("dialog", { name: "New task" });
+    const select = await within(dialog).findByRole("combobox", { name: "Machine" });
+    expect(within(select).getByRole("option", { name: "Vims" })).toBeDefined();
+  });
+
+  it("offers Vims in the machine select of the Launchpad when there are no workspaces at all", async () => {
+    const { send } = await mountVims();
+    send({ type: "host_records", protocol: 1, sessions: [], workspaces: [] });
+    await screen.findByLabelText("What should Claude work on?");
+    expect(screen.queryByRole("dialog", { name: "New task" })).toBeNull();
+    const select = await screen.findByRole("combobox", { name: "Machine" });
+    expect(within(select).getByRole("option", { name: "Vims" })).toBeDefined();
   });
 });
