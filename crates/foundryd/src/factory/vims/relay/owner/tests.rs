@@ -4020,6 +4020,43 @@ mod first_fence {
     }
 
     #[test]
+    fn a_restarted_owner_whose_failed_fence_s_output_cannot_be_read_writes_nothing_until_it_can() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        for _ in 0..2 {
+            rig.vims.when(
+                "operation logs",
+                "op_found_fence",
+                Reply::refused("not_found", "the operation has expired"),
+            );
+        }
+        fence_found(&rig, session, a(), 1);
+        let mut owner = restarted(plan(session, 1));
+
+        rig.ticks(&mut owner, a(), 2);
+
+        assert_eq!(
+            rig.record(session),
+            None,
+            "nothing is written without the output"
+        );
+        assert_eq!(rig.writes(a()), 0);
+        assert_ne!(owner.standing(), Standing::Elsewhere);
+
+        rig.ticks(&mut owner, a(), 3);
+
+        let record = rig
+            .record(session)
+            .expect("the failure is written once it is read");
+        assert_eq!(record.owner, a());
+        assert_eq!(record.state, SessionState::Failed);
+        failure_of(&record);
+        assert_eq!(rig.writes(a()), 1, "written once");
+        assert!(rig.execs("fence").is_empty(), "the fence is not sent again");
+        assert!(rig.execs("launch").is_empty());
+    }
+
+    #[test]
     fn a_restarted_owner_whose_first_fence_failure_is_written_writes_it_no_more() {
         let rig = Rig::new();
         let session = SessionId::random();
