@@ -442,6 +442,12 @@ describe("Take over and Hand back", () => {
     await waitFor(() => expect(posts).toEqual(["/api/sessions/s1/take-over", "/api/sessions/s1/hand-back"]));
   });
 
+  it("offers Take over on the live session of the run when an ended one is listed before it", async () => {
+    offer(item("building"), [held({ holder: "factory" }, { session: "ended", state: "finished" }), held({ holder: "factory" }, { session: "live" })]);
+    fireEvent.click(take()!);
+    await waitFor(() => expect(posts).toEqual(["/api/sessions/live/take-over"]));
+  });
+
   it("shows the refusal when the server answers 409", async () => {
     refuse = "a send is unsettled";
     offer(item("building"), [held({ holder: "factory" })]);
