@@ -39,10 +39,10 @@ function nextText(s: ListedSchedule, orphan: boolean): string {
   return s.next === null ? "—" : `Next run ${slotText(s.next, s.zone)}`;
 }
 
-function datedName(name: string, zone: string, ms: number): string {
+function runNowName(name: string, zone: string, ms: number): string {
   const format = new Intl.DateTimeFormat("en-US", { timeZone: zone, year: "2-digit", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   const p = Object.fromEntries(format.formatToParts(ms).map((part) => [part.type, part.value]));
-  return `${name}-${p.year}${p.month}${p.day}-${p.hour}${p.minute}`;
+  return `${name}-${p.year}${p.month}${p.day}-${p.hour}${p.minute}-now`;
 }
 
 const runQuestion = "Do you want to choose the machine to run on or let Foundry choose?";
@@ -65,7 +65,7 @@ function Row({
   const others = machines.data ? machines.data.machines.filter((m) => m.id !== machines.data.me) : [];
   const run = useMutation({
     mutationFn: (where: Placing) =>
-      makeWorkspace({ project: s.project, base: s.base ?? "", name: datedName(s.name, s.zone, Date.now()), where, model: s.model, prompt: s.prompt }, client),
+      makeWorkspace({ project: s.project, base: s.base ?? "", name: runNowName(s.name, s.zone, Date.now()), where, model: s.model, prompt: s.prompt }, client),
     onSuccess: () => setChoice("closed"),
   });
   const busy = pause.isPending || remove.isPending || run.isPending;
@@ -105,6 +105,7 @@ function Row({
                     pause.reset();
                     remove.reset();
                     run.reset();
+                    setPicked("");
                     setChoice("asking");
                   }}
                   disabled={busy}
@@ -179,6 +180,11 @@ function Row({
             Cancel
           </button>
         </div>
+      )}
+      {choice === "picking" && machines.isError && (
+        <p role="alert" className="mt-1 text-xs text-red-400">
+          Could not read the machines: {machines.error.message}
+        </p>
       )}
       {run.isSuccess && (
         <p role="status" className="mt-1 text-xs text-neutral-400">

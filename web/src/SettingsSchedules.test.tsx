@@ -240,7 +240,7 @@ describe("SettingsSchedules", () => {
 
 describe("SettingsSchedules run now", () => {
   const NOW = Date.UTC(2026, 11, 6, 14, 5);
-  const DATED = "nightly-deps-261207-0005";
+  const DATED = "nightly-deps-261207-0005-now";
   const question = "Do you want to choose the machine to run on or let Foundry choose?";
   const fleet = {
     me: "me",
@@ -357,10 +357,10 @@ describe("SettingsSchedules run now", () => {
     fireEvent.click(within(off).getByRole("button", { name: "Run" }));
 
     expect(await within(row("Triage the new issues")).findByText("Started")).toBeDefined();
-    expect(calls[1]).toEqual({ url: "/api/workspaces", method: "POST", body: { project: "p1", base: "", name: "weekly-triage-261207-0005" } });
+    expect(calls[1]).toEqual({ url: "/api/workspaces", method: "POST", body: { project: "p1", base: "", name: "weekly-triage-261207-0005-now" } });
   });
 
-  it("names the run on the 24-hour clock of the schedule's zone, as a fired run is named", async () => {
+  it("names the run on the 24-hour clock of the schedule's zone, as a fired run is named, ending in -now so it never takes a fired run's name", async () => {
     vi.setSystemTime(Date.UTC(2026, 11, 7, 10, 5));
     const calls = withFleet(listed(active), json(202, { request: "r1", reasons: [] }));
     await renderApp(<Harness />);
@@ -369,7 +369,7 @@ describe("SettingsSchedules run now", () => {
     fireEvent.click(within(on).getByRole("button", { name: "Let Foundry choose" }));
 
     await within(row("Bump the deps")).findByText("Waiting for a machine with room");
-    expect((calls[1].body as { name: string }).name).toBe("nightly-deps-261207-2005");
+    expect((calls[1].body as { name: string }).name).toBe("nightly-deps-261207-2005-now");
   });
 
   it("says what the started run was warned about after Started", async () => {
@@ -395,6 +395,42 @@ describe("SettingsSchedules run now", () => {
     fireEvent.click(within(on).getByRole("button", { name: "Let Foundry choose" }));
 
     expect((await within(row("Bump the deps")).findByRole("alert")).textContent).toContain("Not/AZone");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("offers this machine again each time the choice opens, not the machine picked last time", async () => {
+    withFleet(listed(active), json(201, { id: "w1" }), json(201, { id: "sess1" }));
+    await renderApp(<Harness />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    fireEvent.click(runNow(on)!);
+    fireEvent.click(within(on).getByRole("button", { name: "Choose a machine" }));
+    await within(on).findByRole("option", { name: "laptop" });
+    fireEvent.change(within(on).getByRole("combobox", { name: "Machine" }), { target: { value: "m2" } });
+    fireEvent.click(within(on).getByRole("button", { name: "Run" }));
+    await within(row("Bump the deps")).findByText("Started");
+
+    fireEvent.click(runNow(row("Bump the deps"))!);
+    fireEvent.click(within(row("Bump the deps")).getByRole("button", { name: "Choose a machine" }));
+    await within(row("Bump the deps")).findByRole("option", { name: "laptop" });
+    expect((within(row("Bump the deps")).getByRole("combobox", { name: "Machine" }) as HTMLSelectElement).value).toBe("");
+  });
+
+  it("says on its row when the machines could not be read", async () => {
+    const calls = mockFetch(listed(active, paused));
+    const inner = fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => (url === "/api/machines" ? json(500, { error: "the store is locked" }) : inner(url, init))),
+    );
+    await renderApp(<Harness />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    fireEvent.click(runNow(on)!);
+    fireEvent.click(within(on).getByRole("button", { name: "Choose a machine" }));
+
+    expect((await within(row("Bump the deps")).findByRole("alert")).textContent).toBe("Could not read the machines: the store is locked");
+    expect(within(row("Triage the new issues")).queryByRole("alert")).toBeNull();
+    fireEvent.click(within(row("Bump the deps")).getByRole("button", { name: "Cancel" }));
+    expect(within(row("Bump the deps")).queryByRole("alert")).toBeNull();
     expect(calls).toHaveLength(1);
   });
 
