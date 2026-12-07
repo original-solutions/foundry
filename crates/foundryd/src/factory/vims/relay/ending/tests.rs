@@ -488,6 +488,137 @@ mod archive {
         assert!(rig.workspace(plan.workspace).removed);
     }
 
+    fn remove_key(plan: &Plan, attempt: u32) -> String {
+        keys::workspace_key(plan.workspace, &WorkspaceStep::Remove, attempt)
+    }
+
+    #[test]
+    fn a_removal_still_running_keeps_the_mark_until_its_operation_finishes() {
+        let rig = Rig::new();
+        let (relay, plan) = launched(&rig);
+        rig.vims.on(
+            "remove",
+            Reply::ok(json!({"id": "op_rm", "status": "running"}).to_string()),
+        );
+
+        relay.archive(plan.workspace, true).unwrap();
+        let workspace = rig.workspace(plan.workspace);
+        assert!(workspace.removal_asked && !workspace.removed);
+        relay.adopt();
+        assert!(!rig.workspace(plan.workspace).removed);
+        rig.vims.when(
+            "operation list",
+            &remove_key(&plan, 1),
+            Reply::ok(json!([{"id": "op_rm", "status": "succeeded"}]).to_string()),
+        );
+        relay.adopt();
+
+        assert_eq!(keyed(&rig.calls_of("remove")), [remove_key(&plan, 1)]);
+        assert!(rig.workspace(plan.workspace).removed);
+    }
+
+    #[test]
+    fn a_failed_removal_operation_is_tried_again_under_the_next_attempt() {
+        let rig = Rig::new();
+        let (relay, plan) = launched(&rig);
+        rig.vims
+            .on(
+                "remove",
+                Reply::ok(json!({"id": "op_rm", "status": "failed"}).to_string()),
+            )
+            .on("remove", removed());
+
+        relay.archive(plan.workspace, true).unwrap();
+        assert!(!rig.workspace(plan.workspace).removed);
+        relay.adopt();
+
+        assert_eq!(
+            keyed(&rig.calls_of("remove")),
+            [remove_key(&plan, 1), remove_key(&plan, 2)]
+        );
+        assert!(rig.workspace(plan.workspace).removed);
+    }
+
+    #[test]
+    fn a_removal_answered_with_the_workspace_waits_until_vims_no_longer_has_it() {
+        let rig = Rig::new();
+        let (relay, plan) = launched(&rig);
+        rig.vims.on(
+            "remove",
+            Reply::ok(json!({"id": WS, "status": {"state": "removing"}}).to_string()),
+        );
+
+        relay.archive(plan.workspace, true).unwrap();
+        assert!(!rig.workspace(plan.workspace).removed);
+        relay.adopt();
+        assert!(!rig.workspace(plan.workspace).removed);
+        rig.vims
+            .when("show", WS, Reply::refused("NOT_FOUND", "no such workspace"));
+        relay.adopt();
+
+        assert_eq!(rig.calls_of("remove").len(), 1);
+        assert!(rig.workspace(plan.workspace).removed);
+    }
+
+    #[test]
+    fn a_workspace_vims_no_longer_has_is_removed_with_no_remove_call() {
+        let rig = Rig::new();
+        let (relay, plan) = launched(&rig);
+        rig.vims
+            .when("show", WS, Reply::refused("NOT_FOUND", "no such workspace"));
+
+        relay.archive(plan.workspace, true).unwrap();
+
+        assert!(rig.calls_of("remove").is_empty());
+        assert!(rig.workspace(plan.workspace).removed);
+    }
+
+    #[test]
+    fn archive_is_refused_while_the_workspace_s_start_is_under_way() {
+        let rig = Rig::new();
+        let relay = rig.relay();
+        let plan = plan(SessionId::random());
+        for vims_id in [None, Some(WS.to_owned())] {
+            rig.put(
+                a(),
+                FactoryBody::ManualWorkspace(ManualWorkspace {
+                    vims_id,
+                    ..manual_workspace(&plan, a())
+                }),
+            );
+            for force in [true, false] {
+                let refused = relay.archive(plan.workspace, force);
+                let Err(Refusal::Refused(reason)) = refused else {
+                    panic!("{refused:?}");
+                };
+                assert!(reason.contains("still being set up"), "{reason}");
+            }
+            assert!(!rig.workspace(plan.workspace).removal_asked);
+        }
+        assert!(rig.calls_of("remove").is_empty());
+        assert!(rig.execs("check").is_empty());
+    }
+
+    #[test]
+    fn a_workspace_whose_start_failed_before_vims_made_it_is_archived_with_no_call() {
+        let rig = Rig::new();
+        let relay = rig.relay();
+        let plan = plan(SessionId::random());
+        rig.put(
+            a(),
+            FactoryBody::ManualWorkspace(ManualWorkspace {
+                vims_id: None,
+                setup_failed: true,
+                ..manual_workspace(&plan, a())
+            }),
+        );
+
+        relay.archive(plan.workspace, true).unwrap();
+
+        assert!(rig.vims.calls().is_empty(), "{:?}", rig.vims.calls());
+        assert!(rig.workspace(plan.workspace).removed);
+    }
+
     #[test]
     fn archive_is_refused_for_a_workspace_unknown_or_owned_by_another_machine() {
         let rig = Rig::new();

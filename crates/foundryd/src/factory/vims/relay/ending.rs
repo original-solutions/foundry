@@ -7,7 +7,7 @@ use super::keys::{self, WorkspaceStep};
 use super::owner::{Ctx, Owner, Plan};
 use super::scripts::{self, Caller, EXIT_NOT_OWNER, EXIT_WORK_FOUND};
 use super::{POLL, Relay, UNSIZED_VCPU, lock};
-use crate::factory::vims::{OpState, Operation, VimsError, WorkspaceState};
+use crate::factory::vims::{Change, OpState, Operation, VimsError, WorkspaceState};
 
 #[cfg(test)]
 mod tests;
@@ -20,12 +20,33 @@ const NO_SESSION: &str = "no session has run on this workspace, so its work cann
 const NO_CHECKOUT: &str = "the checkout of this workspace is not known on this machine";
 const NOT_SIGNED_IN: &str = "Vims is not signed in on this machine";
 const MARKED: &str = "the workspace is being archived";
+const REFUSED: &str = "refused";
+const STARTING: &str =
+    "the workspace is still being set up; archive it once its start has finished";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Found {
     pub uncommitted: Vec<String>,
     pub unpushed: Vec<String>,
     pub submodules: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Removal {
+    Done,
+    Pending,
+    Again,
+}
+
+impl Removal {
+    fn of(operation: &Operation) -> Self {
+        match &operation.state {
+            OpState::Finished => Self::Done,
+            OpState::Failed | OpState::Cancelled => Self::Again,
+            OpState::Other(word) if word == REFUSED => Self::Again,
+            OpState::Running | OpState::Other(_) => Self::Pending,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,6 +152,9 @@ impl Relay {
             return Ok(());
         }
         if !manual.removal_asked {
+            if self.starting(&manual)? {
+                return Err(Refusal::Refused(STARTING.to_owned()));
+            }
             if !force {
                 self.check(&manual)?;
             }
@@ -164,6 +188,25 @@ impl Relay {
         Ok(self
             .manual(workspace)?
             .is_some_and(|manual| manual.removal_asked || manual.removed))
+    }
+
+    fn starting(&self, manual: &ManualWorkspace) -> Result<bool, Refusal> {
+        if manual.setup_failed {
+            return Ok(false);
+        }
+        let driven = self
+            .driven()
+            .into_iter()
+            .any(|driven| driven.act(|owner| owner.plan().workspace == manual.workspace));
+        if driven {
+            return Ok(false);
+        }
+        let read = lock(&self.store).host_sessions();
+        let recorded = read
+            .map_err(|error| Refusal::Refused(error.to_string()))?
+            .iter()
+            .any(|record| record.workspace == manual.workspace);
+        Ok(!recorded)
     }
 
     fn check(&self, manual: &ManualWorkspace) -> Result<(), Refusal> {
@@ -301,48 +344,95 @@ impl Relay {
     fn remove(&self, manual: &ManualWorkspace) {
         self.retire_on(manual.workspace);
         let Some(vims_id) = manual.vims_id.clone() else {
-            self.removed(manual);
+            if manual.setup_failed {
+                self.removed(manual);
+            }
             return;
         };
         let Some(vims) = (self.vims)() else {
             return;
         };
-        let file = self.attempt_file(manual.workspace);
-        let attempt = std::fs::read_to_string(&file)
-            .ok()
-            .and_then(|text| text.trim().parse::<u32>().ok())
-            .unwrap_or(1);
-        let key = keys::workspace_key(manual.workspace, &WorkspaceStep::Remove, attempt);
-        match vims.remove(&vims_id, &key) {
-            Ok(_) => self.removed(manual),
+        match vims.show(&vims_id) {
+            Ok(_) => {}
             Err(VimsError::Refused { refusal, .. }) if refusal.code == NOT_FOUND => {
                 self.removed(manual);
-            }
-            Err(VimsError::Refused { refusal, .. }) => {
-                tracing::warn!(
-                    "relay: the removal of workspace {} was refused: {}",
-                    manual.workspace,
-                    (self.hide)(&refusal.to_string())
-                );
-                let next = attempt.saturating_add(1).to_string();
-                let stored = file
-                    .parent()
-                    .map_or(Ok(()), std::fs::create_dir_all)
-                    .and_then(|()| std::fs::write(&file, next));
-                if let Err(error) = stored {
-                    tracing::warn!(
-                        "relay: the next removal attempt of workspace {} was not kept: {error}",
-                        manual.workspace
-                    );
-                }
+                return;
             }
             Err(error) => {
-                tracing::warn!(
-                    "relay: the removal of workspace {} gave no answer: {}",
-                    manual.workspace,
-                    (self.hide)(&error.to_string())
-                );
+                self.unanswered(manual, &error);
+                return;
             }
+        }
+        let attempt = self.attempt(manual.workspace);
+        let key = keys::workspace_key(manual.workspace, &WorkspaceStep::Remove, attempt);
+        let taken = match vims.operations_by_key(&key) {
+            Ok(taken) => taken,
+            Err(error) => {
+                self.unanswered(manual, &error);
+                return;
+            }
+        };
+        let removal = if taken.is_empty() {
+            match vims.remove(&vims_id, &key) {
+                Ok(Change::Done) => Removal::Done,
+                Ok(Change::Operation(operation)) => Removal::of(&operation),
+                Ok(Change::Workspace(_)) => Removal::Pending,
+                Err(VimsError::Refused { refusal, .. }) if refusal.code == NOT_FOUND => {
+                    Removal::Done
+                }
+                Err(VimsError::Refused { refusal, .. }) => {
+                    tracing::warn!(
+                        "relay: the removal of workspace {} was refused: {}",
+                        manual.workspace,
+                        (self.hide)(&refusal.to_string())
+                    );
+                    Removal::Again
+                }
+                Err(error) => {
+                    self.unanswered(manual, &error);
+                    Removal::Pending
+                }
+            }
+        } else {
+            taken
+                .iter()
+                .map(Removal::of)
+                .min()
+                .unwrap_or(Removal::Pending)
+        };
+        match removal {
+            Removal::Done => self.removed(manual),
+            Removal::Pending => {}
+            Removal::Again => self.next_attempt(manual.workspace, attempt),
+        }
+    }
+
+    fn unanswered(&self, manual: &ManualWorkspace, error: &VimsError) {
+        tracing::warn!(
+            "relay: the removal of workspace {} gave no answer: {}",
+            manual.workspace,
+            (self.hide)(&error.to_string())
+        );
+    }
+
+    fn attempt(&self, workspace: WorkspaceId) -> u32 {
+        std::fs::read_to_string(self.attempt_file(workspace))
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok())
+            .unwrap_or(1)
+    }
+
+    fn next_attempt(&self, workspace: WorkspaceId, attempt: u32) {
+        let file = self.attempt_file(workspace);
+        let next = attempt.saturating_add(1).to_string();
+        let stored = file
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&file, next));
+        if let Err(error) = stored {
+            tracing::warn!(
+                "relay: the next removal attempt of workspace {workspace} was not kept: {error}"
+            );
         }
     }
 
