@@ -315,6 +315,7 @@ struct Inner {
     /// the run finished ([`Worker::ended`]), not when its workspaces are let go: a run's
     /// workspaces can all be let go while it goes on (a resume).
     spans: HashMap<RunId, Vec<(u64, u64)>>,
+    holds: HashMap<WorkspaceId, (RunId, u64)>,
     /// The workspaces whose create or start this holder sent and Vims has not answered: each
     /// counts as running, since Vims may have taken it.
     unanswered: HashMap<WorkspaceId, (RunId, Unanswered)>,
@@ -577,6 +578,7 @@ impl VimsState {
         let mut inner = self.lock();
         inner.workspaces.remove(&workspace);
         inner.waits.remove(&workspace);
+        inner.holds.remove(&workspace);
         inner.unanswered.remove(&workspace);
     }
 
@@ -693,6 +695,7 @@ impl VimsState {
         let mut inner = self.lock();
         inner.waits.retain(|_, wait| !of_repo(&wait.run, repo));
         inner.spans.retain(|run, _| !of_repo(run, repo));
+        inner.holds.retain(|_, (run, _)| !of_repo(run, repo));
         inner.unanswered.retain(|_, (run, _)| !of_repo(run, repo));
         inner.leases.insert(repo.to_owned(), (FORGOTTEN, 0));
     }
@@ -702,6 +705,19 @@ impl VimsState {
         let mut inner = self.lock();
         inner.waits.retain(|_, wait| wait.run != *run);
         inner.spans.remove(run);
+        inner.holds.retain(|_, (held, _)| held != run);
+    }
+
+    fn set_hold(&self, workspace: WorkspaceId, run: &RunId, held: bool, now_ms: u64) {
+        let mut inner = self.lock();
+        if held {
+            inner
+                .holds
+                .entry(workspace)
+                .or_insert_with(|| (run.clone(), now_ms));
+        } else if let Some((run, since)) = inner.holds.remove(&workspace) {
+            inner.keep_span(run, Some((since, now_ms.max(since))));
+        }
     }
 
     /// Notes that the wait of `workspace` is a gate's.
@@ -884,6 +900,13 @@ impl VimsState {
                 .values()
                 .filter(|w| w.run == *run && w.excused)
                 .map(|w| (w.since_ms, now.max(w.since_ms))),
+        );
+        spans.extend(
+            inner
+                .holds
+                .values()
+                .filter(|(held, _)| held == run)
+                .map(|(_, since)| (*since, now.max(*since))),
         );
         spans
     }

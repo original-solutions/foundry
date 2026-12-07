@@ -62,7 +62,15 @@ impl Owner {
         self.queued.is_some()
             && !self.recheck
             && self.session.state == SessionState::Idle
-            && self.session.keyboard == Keyboard::Factory
+            && self.keyboard_allows_send()
+    }
+
+    fn keyboard_allows_send(&self) -> bool {
+        match (self.session.keyboard, &self.queued) {
+            (Keyboard::Factory, _) => true,
+            (Keyboard::HandingBack { target }, Some(queued)) => u64::from(queued.n) == target + 1,
+            _ => false,
+        }
     }
 
     pub(super) fn sending(&mut self, ctx: &Ctx) {

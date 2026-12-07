@@ -7,7 +7,9 @@ use foundry_proto::state::SessionState;
 use super::ends::Rounds;
 use super::turns::{Ready, SKILLS_FAILED, UNREADABLE, hidden, turns_ending};
 use super::*;
-use crate::factory::messages::{host_token_sentence, token_sentence};
+use crate::factory::ledger::events::names;
+use crate::factory::ledger::steps::TURN_READ;
+use crate::factory::messages::{self, host_token_sentence, token_sentence};
 use crate::factory::vims::relay::Relay;
 use crate::factory::vims::relay::hook;
 use crate::factory::vims::relay::owner::{Plan, Progress};
@@ -46,7 +48,11 @@ pub(super) fn reading(record: &HostSession) -> Reading {
             question: true,
             refused: None,
         },
-        (SessionState::WaitingForYou, _) => plain(SessionState::Working),
+        (SessionState::WaitingForYou | SessionState::Idle, _)
+            if record.keyboard != Keyboard::Factory =>
+        {
+            plain(SessionState::Working)
+        }
         (state, _) => plain(state),
     }
 }
@@ -77,7 +83,19 @@ impl VimsView {
                         .filter(|n| *n >= 1)
                         .is_none_or(|n| !matches!(owner.turn(ctx, n), TurnRead::Pending));
                     let turn = if settled { sent } else { sent - 1 };
-                    (owner.record().map(reading), sent, turn)
+                    let shown = owner.record().is_some_and(|record| {
+                        matches!(record.keyboard, Keyboard::HandingBack { target }
+                        if record.state == SessionState::Idle
+                            && sent == target
+                            && u32::try_from(target).is_ok_and(|n| {
+                                matches!(owner.turn(ctx, n), TurnRead::Written { .. })
+                            }))
+                    });
+                    let mut read = owner.record().map(reading);
+                    if let Some(read) = read.as_mut().filter(|_| shown) {
+                        read.state = SessionState::Idle;
+                    }
+                    (read, sent, turn)
                 });
                 let (reading, prompts, turn) = match read {
                     Some((Some(reading), sent, turn)) => (reading, sent, turn),
@@ -172,6 +190,7 @@ impl VimsWorker<'_> {
             let session = session_id(&run, entry.role);
             if relay.owns(session) {
                 self.relay_gate(relay, session, &entry);
+                self.relay_hold(relay, &run, &entry);
                 continue;
             }
             let Some(vims) = entry.vims_id.clone() else {
@@ -201,16 +220,99 @@ impl VimsWorker<'_> {
                 prompt: None,
             });
             self.relay_gate(relay, session, &entry);
+            self.relay_hold(relay, &run, &entry);
         }
     }
 
     fn relay_gate(&self, relay: &Relay, session: SessionId, entry: &VimsWorkspace) {
         let at_rest = Rounds::of(entry).at_rest();
-        relay.with(session, |owner, _| match (at_rest, owner.gate()) {
-            (true, Gate::Paused) | (false, Gate::Building | Gate::Waiting) => {}
-            (true, _) => owner.set_gate(Gate::Paused),
-            (false, Gate::Paused) => owner.set_gate(Gate::Building),
+        relay.with(session, |owner, _| {
+            let held = owner
+                .record()
+                .is_some_and(|record| record.keyboard != Keyboard::Factory);
+            match (at_rest, owner.gate()) {
+                (true, Gate::Paused) | (false, Gate::Building | Gate::Waiting) => {}
+                (true, _) if held => {}
+                (true, _) => owner.set_gate(Gate::Paused),
+                (false, Gate::Paused) => owner.set_gate(Gate::Building),
+            }
         });
+    }
+
+    fn relay_keyboard(&self, relay: &Relay, session: SessionId) -> Option<Keyboard> {
+        relay
+            .with(session, |owner, _| {
+                owner.record().map(|record| record.keyboard)
+            })
+            .flatten()
+    }
+
+    fn relay_acted(&self, run: &RunId) -> Option<u64> {
+        let events = self
+            .store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .run_events(run)
+            .ok()?;
+        Some(
+            events
+                .iter()
+                .filter(|event| event.event == names::STEP_CHANGED)
+                .filter_map(|event| event.data.get("step").and_then(serde_json::Value::as_str))
+                .filter_map(|step| step.strip_prefix(TURN_READ))
+                .filter_map(|n| n.trim().parse::<u64>().ok())
+                .max()
+                .unwrap_or(0),
+        )
+    }
+
+    fn relay_hold(&self, relay: &Relay, run: &RunId, entry: &VimsWorkspace) {
+        let session = session_id(run, entry.role);
+        let workspace = workspace_id(run, entry.role);
+        let now = self.now_ms();
+        let Some(keyboard) = self.relay_keyboard(relay, session) else {
+            return;
+        };
+        let target = match keyboard {
+            Keyboard::Factory => {
+                self.state.set_hold(workspace, run, false, now);
+                return;
+            }
+            Keyboard::Person => {
+                self.state.set_hold(workspace, run, true, now);
+                return;
+            }
+            Keyboard::HandingBack { target } => target,
+        };
+        let Some(acted) = self.relay_acted(run) else {
+            return;
+        };
+        let reminder = messages::reminder();
+        let settled = relay
+            .with(session, |owner, ctx| {
+                let sent = owner.sent().unwrap_or(0);
+                if acted >= target || sent > target {
+                    owner.set_keyboard(ctx, Keyboard::Factory);
+                    return (true, false);
+                }
+                let idle = owner
+                    .record()
+                    .is_some_and(|record| record.state == SessionState::Idle);
+                let never = u32::try_from(target)
+                    .is_ok_and(|n| matches!(owner.turn(ctx, n), TurnRead::Never));
+                if idle
+                    && never
+                    && let Ok(n) = u32::try_from(target + 1)
+                {
+                    owner.send(n, format!("{}{}", marker(n), reminder.line), None);
+                }
+                (false, owner.send_waiting())
+            })
+            .unwrap_or((false, false));
+        match settled {
+            (true, _) => self.state.set_hold(workspace, run, false, now),
+            (false, uncertain) => self.state.set_hold(workspace, run, !uncertain, now),
+        }
     }
 
     pub(super) fn relay_before_rest(&self, run: &RunId, entry: &VimsWorkspace) -> Option<String> {
@@ -218,6 +320,12 @@ impl VimsWorker<'_> {
             return None;
         }
         let relay = self.relay.as_ref()?;
+        if self
+            .relay_keyboard(relay, session_id(run, entry.role))
+            .is_some_and(|keyboard| keyboard != Keyboard::Factory)
+        {
+            return Some("a person holds the session, so its gate is not paused".into());
+        }
         let ready = relay.with(session_id(run, entry.role), |owner, _| owner.rest())?;
         (!ready)
             .then(|| "the session's journal is read and its pane captured before its rest".into())
@@ -422,7 +530,12 @@ impl VimsWorker<'_> {
         if only_if_prompts.is_some_and(|count| sent > count) {
             return Err(SendRefused::CountRose { now: sent });
         }
-        if waiting || !settled {
+        if waiting
+            || !settled
+            || self
+                .relay_keyboard(relay, session)
+                .is_some_and(|keyboard| keyboard != Keyboard::Factory)
+        {
             return Err(SendRefused::NotIdle);
         }
         let n = u32::try_from(sent + 1).map_err(|_| failed("too many messages".into()))?;
@@ -456,6 +569,16 @@ impl VimsWorker<'_> {
         let read = relay
             .with(session, |owner, ctx| owner.turn(ctx, n))
             .ok_or_else(|| WorkerError::Failed("the relay holds no such session".into()))?;
+        let withheld = match self.relay_keyboard(relay, session) {
+            Some(Keyboard::Person) => true,
+            Some(Keyboard::HandingBack { target }) => u64::from(n) != target,
+            _ => false,
+        };
+        if withheld {
+            return Err(WorkerError::Unreachable(format!(
+                "turn {n} is held back while a person has the session"
+            )));
+        }
         match read {
             TurnRead::Written { message, error } => Ok(TurnText {
                 message: hidden(&message, &self.scope.repo),
