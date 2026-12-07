@@ -1419,6 +1419,11 @@ impl Manual {
                 return;
             }
         }
+        self.own_session(vims_id);
+    }
+
+    fn own_session(&mut self, vims_id: String) {
+        let workspace = self.record.workspace;
         let session = keys::session_of(workspace);
         let repo = crate::factory::github_repo(&self.project.repo).unwrap_or_default();
         let hooks =
@@ -4151,6 +4156,44 @@ mod tests {
                 assert!(record.removal_asked, "{record:?}");
                 assert_eq!(record.removed, removed, "{record:?}");
                 assert!(record.setup_failed, "{record:?}");
+            }
+        }
+
+        #[test]
+        fn an_archive_after_the_launch_check_retires_the_owner_before_it_launches() {
+            for (removal, removed) in [(Reply::ok("{}"), true), (Reply::timeout(), false)] {
+                let rig = Rig::new();
+                rig.script("factory:\n  provision:\n    - make setup\n", 1);
+                rig.vims.on("remove", removal);
+                let (_, mut manual) = rig.begin(start()).unwrap();
+                let workspace = manual.workspace();
+                for _ in 0..200 {
+                    if stored(&rig, workspace).setup_failed {
+                        break;
+                    }
+                    assert!(
+                        !manual.step(),
+                        "the start ended before its provision failed"
+                    );
+                    rig.clock.advance(READ_EVERY);
+                }
+                assert!(stored(&rig, workspace).setup_failed);
+
+                rig.relay.archive(workspace, true).unwrap();
+                let vims_id = manual.record.vims_id.clone().unwrap();
+                manual.own_session(vims_id);
+                rig.relay.tick();
+
+                assert!(
+                    rig.execs("relay-launch").is_empty(),
+                    "{removed}: {:?}",
+                    rig.vims.calls()
+                );
+                assert!(!rig.relay.owns(keys::session_of(workspace)), "{removed}");
+                assert!(manual.done, "{removed}");
+                let record = stored(&rig, workspace);
+                assert!(record.removal_asked, "{record:?}");
+                assert_eq!(record.removed, removed, "{record:?}");
             }
         }
 
