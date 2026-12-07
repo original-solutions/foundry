@@ -125,6 +125,16 @@ export function Composer({
   const ended = each.run.data;
   const trouble = ended && (ended.missed.length > 0 || ended.warned.length > 0) ? ended : undefined;
   const listed = useQuery({ queryKey: ["machines"], queryFn: listMachines, retry: false, enabled: open });
+  const outcome = useRef<HTMLDivElement>(null);
+  const triedOther = create.isError && !made && create.variables?.project !== project?.id;
+  const { reset } = create;
+  useEffect(() => {
+    if (triedOther) reset();
+  }, [triedOther, reset]);
+  const said = create.isError ? create.error?.message : warning;
+  useEffect(() => {
+    if (said) outcome.current?.scrollIntoView?.({ block: "nearest" });
+  }, [said]);
   const sentDraft = useRef<Draft | null>(null);
   const spent = useRef(false);
   useEffect(() => {
@@ -472,8 +482,8 @@ export function Composer({
           </div>
         )}
         {(create.isError || warning) && (
-          <div role={create.isError ? "alert" : "status"} className={`flex flex-wrap items-center gap-2 px-1 text-sm ${create.isError ? "text-red-400" : "text-amber-300"}`}>
-            <span className="min-w-0 flex-1">{create.isError ? create.error?.message : warning}</span>
+          <div ref={outcome} role={create.isError ? "alert" : "status"} className={`flex flex-wrap items-center gap-2 px-1 text-sm ${create.isError ? "text-red-400" : "text-amber-300"}`}>
+            <span className="min-w-0 flex-1">{said}</span>
             {create.isError && !made && project && cannotFetch(create.error) && (
               <div className="basis-full">
                 <Unfetched project={project} onProjects={() => setManaging(true)} />
