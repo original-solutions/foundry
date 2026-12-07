@@ -3569,6 +3569,7 @@ mod tests {
 
     mod feedback_one_carry_on {
         use super::*;
+        use crate::factory::ledger::steps::APPROVED;
 
         fn cause_of(world: &World, wanted: impl Fn(&RunEvent) -> bool) -> Value {
             world
@@ -3620,7 +3621,7 @@ mod tests {
                 if event.event == "step_changed"
                     && event.data["step"]
                         .as_str()
-                        .is_some_and(|step| step.starts_with("approved "))
+                        .is_some_and(|step| step.starts_with(APPROVED))
                 {
                     continue;
                 }

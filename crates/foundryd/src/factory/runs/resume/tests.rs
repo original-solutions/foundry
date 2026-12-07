@@ -918,6 +918,7 @@ mod turn_mode {
 
 mod one_carry_on {
     use super::*;
+    use crate::factory::ledger::steps::APPROVED;
 
     fn cause_of(rig: &Rig, run: &RunId, wanted: impl Fn(&RunEvent) -> bool) -> Value {
         rig.events(run)
@@ -961,14 +962,17 @@ mod one_carry_on {
     }
 
     fn ready_to_launch_with_no_approval() -> (Rig, RunId) {
-        let (mut written, run) = archived_and_waiting_for_a_machine();
-        resume_workspace_made(&mut written, &run);
-        let mut rig = Rig::new();
-        for event in written.events(&run) {
+        let (mut rig, run) = archived_and_waiting_for_a_machine();
+        resume_workspace_made(&mut rig, &run);
+        let written = rig.events(&run);
+        let Rig { _dir, ledger, .. } = Rig::new();
+        rig._dir = _dir;
+        rig.ledger = ledger;
+        for event in written {
             if event.event == "step_changed"
                 && event.data["step"]
                     .as_str()
-                    .is_some_and(|step| step.starts_with("approved "))
+                    .is_some_and(|step| step.starts_with(APPROVED))
             {
                 continue;
             }
@@ -980,8 +984,6 @@ mod one_carry_on {
             rig.write(&run, replayed);
         }
         rig.view = with_resume_workspace("fac/8-1-r1", None).build();
-        rig.sim.set_labels(&["factory:building"]);
-        rig.sim.set_assignees(&[LOGIN]);
         (rig, run)
     }
 
@@ -990,13 +992,14 @@ mod one_carry_on {
         let (rig, run) = ready_to_launch_with_no_approval();
         rig.worker.on_start_session(Ok(resumed_session()));
         let before = rig.events(&run).len();
+        let calls = rig.worker.calls().len();
         let outcome = advance(&rig.ctx(), &run);
         assert!(
             matches!(&outcome, Err(RunError::Invalid(why)) if why.contains("records no approval")),
             "{outcome:?}"
         );
         assert_eq!(rig.events(&run).len(), before);
-        assert!(rig.worker.calls().is_empty());
+        assert_eq!(rig.worker.calls().len(), calls);
     }
 
     #[test]
