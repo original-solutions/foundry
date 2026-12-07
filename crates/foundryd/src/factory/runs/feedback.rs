@@ -932,6 +932,14 @@ impl Round {
     }
 
     pub(super) fn read(events: &[RunEvent]) -> Option<Round> {
+        let newest = events
+            .iter()
+            .rposition(|event| event.event == names::FEEDBACK_RELAUNCHING)?;
+        let Some(Event::FeedbackRelaunching { .. }) =
+            Event::from_parts(&events[newest].event, &events[newest].data)
+        else {
+            return None;
+        };
         let (at, n, branch, items, message) = events
             .iter()
             .enumerate()
@@ -7169,6 +7177,20 @@ mod tests {
 
         fn round_of(n: u32) -> String {
             format!("{:?}", Round::read(&primed(n)).unwrap())
+        }
+
+        #[test]
+        fn a_newest_round_line_that_does_not_decode_leaves_no_round_to_read() {
+            let mut events = primed(1);
+            events.push(event(names::FEEDBACK_RELAUNCHING, json!({ "n": 2 })));
+            assert!(Round::read(&events).is_none());
+        }
+
+        #[test]
+        fn a_second_decision_line_keeps_the_round_read_from_its_first() {
+            let mut events = primed(1);
+            events.push(primed(1).remove(0));
+            assert_eq!(format!("{:?}", Round::read(&events).unwrap()), round_of(1));
         }
 
         #[test]

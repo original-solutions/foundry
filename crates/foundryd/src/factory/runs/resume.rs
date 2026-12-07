@@ -303,8 +303,8 @@ use foundry_proto::state::SessionState;
 use super::gating::{self, Interrupted};
 use super::progress::{
     self, Current, Seen, TEXT_CODE, UNREACHABLE_FOR, UNVERIFIED_CODE, build_name, feedback_name,
-    highest, parse_machine, pending_relaunch, read_progress, resume_interrupted, resume_name,
-    step_text,
+    highest_feedback_round, highest_resumes, parse_machine, pending_relaunch, read_progress,
+    resume_interrupted, resume_name, step_text,
 };
 use super::round::{
     self, NoApproval, Records, RoundLaunch, RoundStep, archive_old, decision_detail, launch_failed,
@@ -622,8 +622,8 @@ struct Scan {
 /// The names of `events`' run that can exist.
 fn scan_of(events: &[RunEvent]) -> Scan {
     Scan {
-        resumes: highest(events, names::SESSION_INTERRUPTED, "resumes").saturating_add(1),
-        feedback: highest(events, names::FEEDBACK_RELAUNCHING, "n").saturating_add(1),
+        resumes: highest_resumes(events).saturating_add(1),
+        feedback: highest_feedback_round(events).saturating_add(1),
     }
 }
 

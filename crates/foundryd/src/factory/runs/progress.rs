@@ -1765,18 +1765,26 @@ pub(crate) fn stuck_machine(seen: &Seen) -> Option<Target> {
     }
 }
 
-/// The highest number `field` holds in the `event` lines of `events`, 0 for none.
-pub(super) fn highest(events: &[RunEvent], event: &str, field: &str) -> u32 {
+pub(super) fn highest_resumes(events: &[RunEvent]) -> u32 {
+    highest(events, names::SESSION_INTERRUPTED, |event| match event {
+        Event::SessionInterrupted { resumes, .. } => Some(resumes),
+        _ => None,
+    })
+}
+
+pub(super) fn highest_feedback_round(events: &[RunEvent]) -> u32 {
+    highest(events, names::FEEDBACK_RELAUNCHING, |event| match event {
+        Event::FeedbackRelaunching { n, .. } => Some(n),
+        _ => None,
+    })
+}
+
+/// The highest number `count` reads from the `name` lines of `events` that decode, 0 for none.
+fn highest(events: &[RunEvent], name: &str, count: impl Fn(Event) -> Option<u32>) -> u32 {
     events
         .iter()
-        .filter(|line| line.event == event)
-        .filter_map(
-            |line| match (Event::from_parts(&line.event, &line.data)?, field) {
-                (Event::SessionInterrupted { resumes, .. }, "resumes") => Some(resumes),
-                (Event::FeedbackRelaunching { n, .. }, "n") => Some(n),
-                _ => None,
-            },
-        )
+        .filter(|line| line.event == name)
+        .filter_map(|line| count(Event::from_parts(&line.event, &line.data)?))
         .max()
         .unwrap_or(0)
 }
@@ -1839,11 +1847,10 @@ pub(super) fn live_workspaces(ctx: &RunContext<'_>, run: &RunId, events: &[RunEv
         .unwrap_or(0);
     let mut named = vec![(build_name(run), false)];
     named.extend(
-        (1..=highest(events, names::SESSION_INTERRUPTED, "resumes").saturating_add(1))
-            .map(|k| (resume_name(run, k), false)),
+        (1..=highest_resumes(events).saturating_add(1)).map(|k| (resume_name(run, k), false)),
     );
     named.extend(
-        (1..=highest(events, names::FEEDBACK_RELAUNCHING, "n").saturating_add(1))
+        (1..=highest_feedback_round(events).saturating_add(1))
             .map(|k| (feedback_name(run, k), false)),
     );
     named.extend((1..=gates.saturating_add(1)).map(|k| (gate::name(run, k), true)));
@@ -5015,10 +5022,9 @@ mod tests {
                     json!({ "n": 9, "branch": "fac/8-1", "items": [], "message": "Look again." }),
                 ),
             ]);
-            assert_eq!(highest(&events, names::SESSION_INTERRUPTED, "resumes"), 5);
-            assert_eq!(highest(&events, names::FEEDBACK_RELAUNCHING, "n"), 9);
-            assert_eq!(highest(&events, names::FEEDBACK_RELAUNCHING, "resumes"), 0);
-            assert_eq!(highest(&[], names::SESSION_INTERRUPTED, "resumes"), 0);
+            assert_eq!(highest_resumes(&events), 5);
+            assert_eq!(highest_feedback_round(&events), 9);
+            assert_eq!(highest_resumes(&[]), 0);
         }
 
         #[test]
@@ -5028,7 +5034,7 @@ mod tests {
                 names::FEEDBACK_RELAUNCHING,
                 json!({ "n": u64::from(u32::MAX) + 5, "branch": "fac/8-1", "items": [], "message": "Look again." }),
             )]);
-            assert_eq!(highest(&events, names::FEEDBACK_RELAUNCHING, "n"), 0);
+            assert_eq!(highest_feedback_round(&events), 0);
         }
 
         mod typed_counts {
@@ -5045,8 +5051,8 @@ mod tests {
                     line(1, names::SESSION_INTERRUPTED, json!({ "resumes": 7 })),
                     line(2, names::FEEDBACK_RELAUNCHING, json!({ "n": 4 })),
                 ]);
-                assert_eq!(highest(&events, names::SESSION_INTERRUPTED, "resumes"), 2);
-                assert_eq!(highest(&events, names::FEEDBACK_RELAUNCHING, "n"), 0);
+                assert_eq!(highest_resumes(&events), 2);
+                assert_eq!(highest_feedback_round(&events), 0);
             }
         }
 
