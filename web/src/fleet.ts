@@ -76,8 +76,17 @@ export function terminalRunning(state: FleetState, id: string): boolean | undefi
   return false;
 }
 
+export function newestHostSessions(sessions: HostSession[] | undefined): HostSession[] {
+  const newest = new Map<string, HostSession>();
+  for (const s of sessions ?? []) {
+    const had = newest.get(s.session);
+    if (!had || s.generation > had.generation) newest.set(s.session, s);
+  }
+  return [...newest.values()];
+}
+
 function newestHostSession(sessions: HostSession[] | undefined, id: string): HostSession | undefined {
-  return (sessions ?? []).filter((s) => s.session === id).reduce<HostSession | undefined>((best, s) => (!best || s.generation > best.generation ? s : best), undefined);
+  return newestHostSessions(sessions).find((s) => s.session === id);
 }
 
 export interface SessionView {

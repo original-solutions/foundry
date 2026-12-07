@@ -2229,22 +2229,25 @@ describe("A manual Vims session on the board", () => {
     fireEvent.click(within(relayCard()).getByRole("button", { name: "Archive" }));
     const c = within(relayCard());
     expect(await c.findByText("Archiving now would lose this work")).toBeDefined();
-    expect(c.getByText("Uncommitted: a.txt")).toBeDefined();
-    expect(c.getByText("Unpushed: abc1234 wip")).toBeDefined();
-    expect(c.getByText("Submodules: lib")).toBeDefined();
-    expect(c.getByText("Its folder is no longer a git worktree")).toBeDefined();
+    expect(c.getByText("Uncommitted files")).toBeDefined();
+    expect(c.getByText("a.txt")).toBeDefined();
+    expect(c.getByText("Unpushed commits")).toBeDefined();
+    expect(c.getByText("abc1234 wip")).toBeDefined();
+    expect(c.getByText("Submodules")).toBeDefined();
+    expect(c.getByText("lib")).toBeDefined();
+    expect(relayCard().textContent).toContain("Its folder is no longer a git worktree, so what is in it can't be checked. Archive anyway deletes the folder; branch tom/relay stays.");
   });
 
   it("keeps the checked Archive beside Archive anyway, and Cancel clears the blockers", async () => {
     const posts = posting(() => json(409, { error: "", uncommitted: ["a.txt"] }));
     await showRelay();
     fireEvent.click(within(relayCard()).getByRole("button", { name: "Archive" }));
-    expect(await within(relayCard()).findByText("Uncommitted: a.txt")).toBeDefined();
+    expect(await within(relayCard()).findByText("a.txt")).toBeDefined();
     expect(within(relayCard()).getByRole("button", { name: "Archive anyway" })).toBeDefined();
     fireEvent.click(within(relayCard()).getByRole("button", { name: "Archive" }));
     await waitFor(() => expect(posts.map((p) => p.body)).toEqual([{ force: false }, { force: false }]));
     fireEvent.click(await within(relayCard()).findByRole("button", { name: "Cancel" }));
-    expect(within(relayCard()).queryByText("Uncommitted: a.txt")).toBeNull();
+    expect(within(relayCard()).queryByText("a.txt")).toBeNull();
     expect(within(relayCard()).queryByRole("button", { name: "Archive anyway" })).toBeNull();
   });
 
@@ -2340,8 +2343,13 @@ describe("A manual Vims session on the board", () => {
       await showAlone({ state: "waiting_for_you" }, workspace);
       expect(within(screen.getByRole("region", { name: "Quiet" })).getByRole("article", { name: "foundry-manual-ab12" })).toBeDefined();
       expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
-      expect(screen.getByText("Nothing needs you")).toBeDefined();
+      expect(screen.getByText("Nothing needs you · 1 quiet")).toBeDefined();
     }
+  });
+
+  it("counts a working session in the mobile glance line", async () => {
+    await showAlone({ state: "working" });
+    expect(screen.getByText("Nothing needs you · 1 working")).toBeDefined();
   });
 
   it("counts a waiting session in Needs you and the glance line, and an idle one in Quiet", async () => {

@@ -11,6 +11,8 @@ import { button, dangerButton, Modal, primaryButton } from "./Modal";
 import { Named } from "./Now";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 
+export const LOSING = "Archiving now would lose this work";
+
 const SHOWN = 5;
 
 const cut: Partial<Record<Glyph, string>> = {
@@ -157,16 +159,8 @@ export function ArchiveDialog({
         </Part>
 
         {blockers && (
-          <Part title="Archiving now would lose this work" tone="text-red-400" icon="M8 2.5l6 11H2zM8 6.5v3M8 11.5v.01" warn>
-            {blockers.factory_sessions.length > 0 && <p className="text-xs text-neutral-300">A factory build is running here. Archiving ends it.</p>}
-            {blockers.detached && (
-              <p className="text-xs text-neutral-300">
-                Its folder is no longer a git worktree, so what is in it can't be checked. Archive anyway deletes the folder; branch <Branch name={workspace.branch ?? ""} /> stays.
-              </p>
-            )}
-            <Held title="Uncommitted files" items={blockers.uncommitted} />
-            <Held title="Unpushed commits" items={blockers.unpushed} />
-            <Held title="Submodules" items={blockers.submodules} />
+          <Part title={LOSING} tone="text-red-400" icon="M8 2.5l6 11H2zM8 6.5v3M8 11.5v.01" warn>
+            <BlockerLines blockers={blockers} branch={workspace.branch ?? ""} />
           </Part>
         )}
       </div>
@@ -244,6 +238,22 @@ function FactoryPart({ run, live, onArchive }: { run: FactoryRun; live: boolean;
         </div>
       )}
     </Part>
+  );
+}
+
+export function BlockerLines({ blockers, branch }: { blockers: Blockers; branch: string }) {
+  return (
+    <>
+      {blockers.factory_sessions.length > 0 && <p className="text-xs text-neutral-300">A factory build is running here. Archiving ends it.</p>}
+      {blockers.detached && (
+        <p className="text-xs text-neutral-300">
+          Its folder is no longer a git worktree, so what is in it can't be checked. Archive anyway deletes the folder; branch <Branch name={branch} /> stays.
+        </p>
+      )}
+      <Held title="Uncommitted files" items={blockers.uncommitted} />
+      <Held title="Unpushed commits" items={blockers.unpushed} />
+      <Held title="Submodules" items={blockers.submodules} />
+    </>
   );
 }
 

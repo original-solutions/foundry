@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Changes, HeldUp, LiveRun } from "./api";
-import { cards, glance, hostRuns, laneOrder, lanes, openPrs, topFiles } from "./lanes";
+import { cards, glance, laneOf, hostRuns, laneOrder, lanes, openPrs, topFiles } from "./lanes";
 import { needing } from "./needing";
 import { factoryLetsGo, factoryRuns, fleet, QUIET, withFactory } from "./fleet";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
@@ -62,6 +62,20 @@ describe("glance", () => {
     const one = fleet([sample(ME, 1), workspace(ME, "w1", "a"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you")], settings());
     expect(glance(lanes(one), needing(one).length)).toBe("1 needs you");
     expect(glance([], 0)).toBe("Nothing needs you");
+  });
+
+  it("counts relay cards in their lanes", () => {
+    expect(glance([], 0, [{ lane: "working" }])).toBe("Nothing needs you · 1 working");
+    expect(glance([], 1, [{ lane: "needs" }, { lane: "quiet" }, { lane: "quiet" }])).toBe("1 needs you · 2 quiet");
+  });
+});
+
+describe("laneOf", () => {
+  it("puts a glyph in the lane its state says", () => {
+    expect(laneOf("working", undefined)).toBe("working");
+    expect(laneOf("waiting", undefined)).toBe("needs");
+    expect(laneOf("done", undefined)).toBe("quiet");
+    expect(laneOf(undefined, undefined)).toBe("quiet");
   });
 });
 
