@@ -1,10 +1,11 @@
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import type { Project, When } from "./api";
+import { scheduleOf } from "./composerPlan";
 import { inlineField } from "./Modal";
 import { browserZone, createSchedule, days, slotText, whenOf, type Day, type NewSchedule } from "./scheduleApi";
 
-export interface ScheduleState {
+interface ScheduleState {
   repeating: boolean;
   sending: NewSchedule | undefined;
   pending: boolean;
@@ -47,9 +48,7 @@ export function ScheduleFields({
   const [day, setDay] = useState<Day>("mon");
   const schedule = useMutation({ mutationFn: createSchedule });
   const repeating = repeat !== "";
-  const when = repeating ? whenOf(repeat, time, day) : undefined;
-  const sending: NewSchedule | undefined =
-    project && prompt && name && model.trim() && when ? { project: project.id, base: base.trim(), name, model: model.trim(), prompt, when, zone: browserZone() } : undefined;
+  const sending = scheduleOf({ project, base, name, model, prompt, when: repeating ? whenOf(repeat, time, day) : undefined, zone: browserZone() });
   const scheduled = repeating && schedule.isSuccess && sending !== undefined && JSON.stringify(schedule.variables) === JSON.stringify(sending);
   const outcome =
     scheduled && schedule.data ? (schedule.data.next === null ? "Scheduled." : `Scheduled. Next run ${slotText(schedule.data.next, schedule.variables?.zone ?? browserZone())}.`) : undefined;

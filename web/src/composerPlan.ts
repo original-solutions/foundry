@@ -1,4 +1,4 @@
-import { MAX_CARRIED_FILE, type Project } from "./api";
+import { MAX_CARRIED_FILE, type Project, type When } from "./api";
 import { safeBranch, sameBranch } from "./branch";
 import type { Draft } from "./composerDraft";
 import { promptOf } from "./FirstPrompt";
@@ -51,14 +51,14 @@ export function taskName(task: string): string {
   return name.replace(/[.!?,;:…]+$/u, "");
 }
 
-export function holder(name: string, project: Project | undefined, workspaces: WorkspaceView[]) {
+function holder(name: string, project: Project | undefined, workspaces: WorkspaceView[]) {
   const branch = safeBranch(name);
   return project ? workspaces.find((w) => w.project === project.name && w.branch !== null && sameBranch(w.branch, branch)) : undefined;
 }
 
 const NAME_TRIES = 20;
 
-export function freeNames(name: string, project: Project | undefined, workspaces: WorkspaceView[]): string[] {
+function freeNames(name: string, project: Project | undefined, workspaces: WorkspaceView[]): string[] {
   if (!name) return [];
   const names: string[] = [];
   const branches: string[] = [];
@@ -72,7 +72,7 @@ export function freeNames(name: string, project: Project | undefined, workspaces
   return names;
 }
 
-export function planOf(items: string[], project: Project | undefined, workspaces: WorkspaceView[]): Planned[] {
+function planOf(items: string[], project: Project | undefined, workspaces: WorkspaceView[]): Planned[] {
   const plan: Planned[] = [];
   for (const prompt of items) {
     const before = plan.map((p) => safeBranch(p.name));
@@ -84,6 +84,26 @@ export function planOf(items: string[], project: Project | undefined, workspaces
 
 export function machineOf(drafted: string | undefined, vims: boolean): string | undefined {
   return drafted === "vims" && !vims ? undefined : drafted;
+}
+
+export function scheduleOf({
+  project,
+  base,
+  name,
+  model,
+  prompt,
+  when,
+  zone,
+}: {
+  project: Project | undefined;
+  base: string;
+  name: string;
+  model: string;
+  prompt: string | undefined;
+  when: When | undefined;
+  zone: string;
+}): NewSchedule | undefined {
+  return project && prompt && name && model.trim() && when ? { project: project.id, base: base.trim(), name, model: model.trim(), prompt, when, zone } : undefined;
 }
 
 export interface PlanInput {
