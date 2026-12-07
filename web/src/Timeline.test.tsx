@@ -252,7 +252,7 @@ describe("Timeline of the whole fleet", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     show(vi.fn(), theirs("working"));
     await waitFor(() => expect(readsOf("s4")).toBe(1));
-    await wait(3 * STEPS_EVERY + 100);
+    await wait(2 * RETRY_EVERY + STEPS_EVERY);
     expect(readsOf("s4")).toBe(1);
     expect(barsOf(/opus · fix login/)).toHaveLength(2);
   });
