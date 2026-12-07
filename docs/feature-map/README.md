@@ -30,21 +30,21 @@ Behaviour-level inventory of Foundry's web UI and `foundryd` commands. Agents re
 ### Fleet
 
 - [machines](machines.md): each machine's health, room and utilisation.
-- factory (unmapped): the factory's queue and runs at `/factory`. Source: web/src/FactoryView.tsx.
+- [factory](factory.md): watch the factory's line, slots, settings line and each project's runs at `/factory`.
 
 ### Settings
 
 - [settings-projects](settings-projects.md): add, edit and remove projects.
-- settings-factory (unmapped): the factory's fleet settings. Source: web/src/SettingsFactory.tsx.
-- settings-schedules (unmapped): scheduled tasks. Source: web/src/SettingsSchedules.tsx.
-- settings-skills (unmapped): skills and lessons. Source: web/src/SettingsSkills.tsx.
-- settings-machines (unmapped): add, limit, pause, update and remove machines. Source: web/src/SettingsMachines.tsx.
-- settings-integrations (unmapped): integrations. Source: web/src/SettingsIntegrations.tsx.
-- settings-browser (unmapped): this browser's notifications, appearance and keyboard. Source: web/src/SettingsAppearance.tsx.
+- [settings-factory](settings-factory.md): set how the factory claims, which model and effort it uses, how many runs and gates at once, and how often it looks.
+- [settings-schedules](settings-schedules.md): list, pause, resume, run now and remove scheduled tasks.
+- [settings-skills](settings-skills.md): the fleet's skill library: copy a skill's command, remove it, and review lessons.
+- [settings-machines](settings-machines.md): add a machine, set the coordinator order, rename, limit and pause a machine, and keep its GitHub logins and keys.
+- [settings-integrations](settings-integrations.md): the hosts runs can build on besides the fleet, and Vims's owners, login, vCPU limit and relay.
+- [settings-browser](settings-browser.md): this browser's notification switches, theme and keyboard list.
 
 ### Commands
 
-- cli-daemon (unmapped): `foundryd run`, `status`, `dashboard`, `install` and `uninstall`. Source: crates/foundryd/src/main.rs.
-- cli-join (unmapped): `foundryd join <address> <code>`. Source: crates/foundryd/src/join.rs.
-- cli-secrets (unmapped): `foundryd secret set` and `foundryd github default`. Source: crates/foundryd/src/secrets.rs.
-- cli-factory (unmapped): `foundryd factory export` and `foundryd review-round`. Source: crates/foundryd/src/main.rs.
+- [cli-daemon](cli-daemon.md): `foundryd run`, `status`, `dashboard`, `install` and `uninstall`.
+- [cli-join](cli-join.md): `foundryd join <address> <code>` adds this machine to a fleet.
+- [cli-secrets](cli-secrets.md): `foundryd secret set` and `foundryd github default` keep keys and GitHub logins on this machine.
+- [cli-factory](cli-factory.md): `foundryd factory export` writes this machine's runs to a folder; the hidden `foundryd review-round` runs one review round.
