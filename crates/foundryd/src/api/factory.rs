@@ -120,7 +120,7 @@
 //!   `422` of a kind not known, is `{error, field}`, `field` the key of the field it names
 //!   (`kind`, `on`, `paused`, `template`, `gate_template`, `login`, `owners`, `factory`) when it
 //!   names one, also when carried; a turn-on refused for fleet runs not ended adds `runs`, each
-//!   `{run, step}` in issue order, also when passed on from protocol 17. Another body names none.
+//!   `{run, step}` in issue order, also when passed on from `REFUSED_RUNS_SINCE`; no other does.
 //!
 //! All the edits above are values sent whole, as P1's edits are, so an edit never merges a field with a
 //! copy that may be older: the last one numbered wins, as with any shared setting.
