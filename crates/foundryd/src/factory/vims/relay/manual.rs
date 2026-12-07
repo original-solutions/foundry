@@ -1,5 +1,8 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,19 +19,26 @@ use super::owner::Plan;
 use super::schedule::READ_EVERY;
 use super::scripts::{self, Kind, Launch};
 use super::{POLL, Relay, UNSIZED_VCPU, hook, lock};
+use crate::clock::SystemClock;
 use crate::factory::text::{for_comment, sanitize, tail};
 use crate::factory::vims::admission::{Admitted, AskKind, RoomAsk};
 use crate::factory::vims::worker::GIT;
 use crate::factory::vims::{
-    Egress, Exec, OpState, Operation, PRECONDITION_FAILED, Vims, VimsError, rules,
+    Call, Egress, Exec, OpState, Operation, PRECONDITION_FAILED, Vims, VimsError, cli, rules,
 };
 use crate::placement::{Outcome, Queue, Want, vims_reason};
+use crate::process;
 use crate::store::Applied;
 use crate::workspaces::{branch_refused, safe_branch};
 
 const REFUSED_WAIT: Duration = Duration::from_secs(30);
 const FAILURE_CHARS: usize = 2000;
 const MOST_ATTEMPTS: u32 = 5;
+const MOST_CREATES: u32 = 64;
+const CREATES: &str = "creates";
+const SETTLE_AFTER: Duration = cli::LIMIT.saturating_mul(2);
+const PS_BYTES: usize = 16 * 1024 * 1024;
+const FOLLOW_FOR: Duration = Duration::from_secs(30 * 60);
 const NO_ASKER: &str = "no acting coordinator can be asked for room on Vims";
 const NO_TOKEN: &str = "this machine holds no Vims token, so it cannot start a task on Vims";
 const BASE_REF: &str = "refs/foundry/base";
@@ -190,6 +200,30 @@ struct Factory {
     provision: Vec<String>,
 }
 
+const UNKEPT: &str = "create keep";
+
+const PROBE: &str = "{key}";
+
+enum Cut {
+    Removed,
+    Named(String),
+    SetupFailed,
+}
+
+enum Walked {
+    Settle(Cut),
+    Pending,
+    Unnamed,
+    Unknown,
+}
+
+#[derive(Default)]
+struct Pass {
+    pending: BTreeSet<WorkspaceId>,
+    unnamed: BTreeSet<WorkspaceId>,
+    left: BTreeSet<WorkspaceId>,
+}
+
 pub struct Manual {
     relay: Arc<Relay>,
     queue: Arc<Queue>,
@@ -200,6 +234,7 @@ pub struct Manual {
     stage: Stage,
     request: Option<Uuid>,
     attempts: HashMap<String, u32>,
+    sent: u32,
     held_until: Option<Duration>,
     inflight: HashMap<String, Option<String>>,
     commands: Option<Vec<String>>,
@@ -237,6 +272,13 @@ impl Relay {
             removal_asked: false,
             removed: false,
         };
+        if let Err(error) = self.keep_sent(record.workspace, 0) {
+            tracing::warn!(
+                "relay: the create attempts of manual workspace {} could not be kept, so a settle reads every key it could have used: {error}",
+                record.workspace
+            );
+        }
+        lock(&self.starts).insert(record.workspace);
         let mut manual = Manual {
             relay: self.clone(),
             queue: queue.clone(),
@@ -247,6 +289,7 @@ impl Relay {
             stage: Stage::Room,
             request: None,
             attempts: HashMap::new(),
+            sent: 0,
             held_until: None,
             inflight: HashMap::new(),
             commands: None,
@@ -347,6 +390,350 @@ impl Relay {
         let hidden = for_comment(&(self.hide)(&sanitize(text.trim(), true)));
         tail(&hidden, FAILURE_CHARS).to_owned()
     }
+}
+
+impl Relay {
+    #[cfg(test)]
+    pub(super) fn settle_cut_off(&self) -> BTreeSet<WorkspaceId> {
+        let passed = self.settle_these(None);
+        passed.pending.union(&passed.unnamed).copied().collect()
+    }
+
+    fn settle_these(&self, only: Option<&BTreeSet<WorkspaceId>>) -> Pass {
+        let mut pass = Pass::default();
+        let held = match lock(&self.store).manual_workspaces() {
+            Ok(held) => held,
+            Err(error) => {
+                tracing::warn!(
+                    "relay: the manual workspaces cut off before launch could not be read: {error}"
+                );
+                if let Some(only) = only {
+                    pass.left.clone_from(only);
+                }
+                return pass;
+            }
+        };
+        let vims = (self.vims)();
+        let mut live = None;
+        for record in held {
+            if only.is_some_and(|only| !only.contains(&record.workspace))
+                || !self.unsettled(&record)
+                || self.taken_up(record.workspace)
+            {
+                continue;
+            }
+            let walked = match (&record.vims_id, vims.as_deref()) {
+                (Some(_), _) => Walked::Settle(Cut::SetupFailed),
+                (None, Some(vims)) => self.walk_creates(vims, record.workspace, &mut live),
+                (None, None) => Walked::Unknown,
+            };
+            match walked {
+                Walked::Settle(cut) => self.settle(record.workspace, cut),
+                Walked::Pending => {
+                    pass.pending.insert(record.workspace);
+                }
+                Walked::Unnamed => {
+                    pass.unnamed.insert(record.workspace);
+                }
+                Walked::Unknown => {
+                    pass.left.insert(record.workspace);
+                }
+            }
+        }
+        pass
+    }
+
+    fn unsettled(&self, record: &ManualWorkspace) -> bool {
+        record.owner == self.me && !record.removed && !record.removal_asked && !record.setup_failed
+    }
+
+    fn taken_up(&self, workspace: WorkspaceId) -> bool {
+        lock(&self.starts).contains(&workspace)
+            || lock(&self.owners).contains_key(&keys::session_of(workspace))
+    }
+
+    fn walk_creates(
+        &self,
+        vims: &dyn Vims,
+        workspace: WorkspaceId,
+        live: &mut Option<Option<HashSet<String>>>,
+    ) -> Walked {
+        let kept = match self.sent_creates(workspace) {
+            Ok(kept) => kept,
+            Err(error) => {
+                tracing::warn!(
+                    "relay: the create attempts of manual workspace {workspace} could not be read, so it is left for the next start: {error}"
+                );
+                return Walked::Unknown;
+            }
+        };
+        let sent: Vec<String> = (1..=kept.unwrap_or(MOST_CREATES))
+            .map(|attempt| keys::workspace_key(workspace, &WorkspaceStep::Create, attempt))
+            .collect();
+        if !sent.is_empty() {
+            match live.get_or_insert_with(|| (self.live_creates)()) {
+                Some(live) if sent.iter().any(|key| live.contains(key)) => return Walked::Pending,
+                Some(_) => {}
+                None => {
+                    tracing::warn!(
+                        "relay: the running processes could not be read, so manual workspace {workspace} is left for the next start"
+                    );
+                    return Walked::Unknown;
+                }
+            }
+        }
+        for key in sent {
+            let found = match vims.operations_by_key(&key) {
+                Ok(found) => found,
+                Err(error) => {
+                    tracing::warn!(
+                        "relay: the create of manual workspace {workspace} could not be read, so it is left for the next start: {}",
+                        self.failure(&error.to_string())
+                    );
+                    return Walked::Unknown;
+                }
+            };
+            if let Some(made) =
+                made_in(&found).or_else(|| found.iter().find_map(|entry| entry.workspace.clone()))
+            {
+                return Walked::Settle(Cut::Named(made));
+            }
+            let open: Vec<Operation> = taken(found)
+                .into_iter()
+                .filter(|operation| {
+                    !refusal_state(operation)
+                        && !matches!(operation.state, OpState::Failed | OpState::Cancelled)
+                })
+                .collect();
+            if open
+                .iter()
+                .any(|operation| !matches!(operation.state, OpState::Finished))
+            {
+                return Walked::Pending;
+            }
+            if !open.is_empty() {
+                return Walked::Unnamed;
+            }
+        }
+        Walked::Settle(Cut::Removed)
+    }
+
+    fn creates(&self) -> PathBuf {
+        self.dir.join(CREATES)
+    }
+
+    fn keep_sent(&self, workspace: WorkspaceId, attempt: u32) -> std::io::Result<()> {
+        keep_text(
+            &self.creates(),
+            &workspace.to_string(),
+            &attempt.to_string(),
+        )
+    }
+
+    fn sent_creates(&self, workspace: WorkspaceId) -> std::io::Result<Option<u32>> {
+        match std::fs::read_to_string(self.creates().join(workspace.to_string())) {
+            Ok(text) => text.trim().parse().map(Some).map_err(std::io::Error::other),
+            Err(error) if absent(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn forget_creates(&self, workspace: WorkspaceId) -> bool {
+        match std::fs::remove_file(self.creates().join(workspace.to_string())) {
+            Ok(()) => true,
+            Err(error) if absent(&error) => true,
+            Err(error) => {
+                tracing::warn!(
+                    "relay: the create attempts of manual workspace {workspace} could not be forgotten: {error}"
+                );
+                false
+            }
+        }
+    }
+
+    pub(super) fn settle_cut_off_in_background(self: &Arc<Self>) -> Settling {
+        Settling(tokio::spawn(self.clone().settle_cut_off_after(self.clock.now())).abort_handle())
+    }
+
+    pub(super) async fn settle_cut_off_after(self: Arc<Self>, began: Duration) {
+        let mut since = began;
+        let mut wait = SETTLE_AFTER;
+        let mut only: Option<BTreeSet<WorkspaceId>> = None;
+        let mut misses: BTreeMap<WorkspaceId, u32> = BTreeMap::new();
+        let mut followed: BTreeMap<WorkspaceId, Duration> = BTreeMap::new();
+        loop {
+            while self.clock.now().saturating_sub(since) < wait {
+                tokio::time::sleep(POLL).await;
+            }
+            since = self.clock.now();
+            wait = READ_EVERY;
+            let relay = self.clone();
+            let these = only.take();
+            let following = these.is_some();
+            let settled = tokio::task::spawn_blocking(move || relay.settle_these(these.as_ref()));
+            match settled.await {
+                Ok(passed) => {
+                    misses.retain(|workspace, _| {
+                        passed.left.contains(workspace) || passed.unnamed.contains(workspace)
+                    });
+                    let now = self.clock.now();
+                    let mut next = BTreeSet::new();
+                    for workspace in passed.pending {
+                        let first = *followed.entry(workspace).or_insert(now);
+                        if now.saturating_sub(first) < FOLLOW_FOR {
+                            next.insert(workspace);
+                        } else {
+                            tracing::warn!(
+                                "relay: the create of manual workspace {workspace} cut off before launch is still running, so it is left for the next start"
+                            );
+                        }
+                    }
+                    let missed: Vec<WorkspaceId> = if following {
+                        passed.left.into_iter().chain(passed.unnamed).collect()
+                    } else {
+                        passed.unnamed.into_iter().collect()
+                    };
+                    for workspace in missed {
+                        let missed = misses.entry(workspace).or_insert(0);
+                        *missed += 1;
+                        if *missed < MOST_ATTEMPTS {
+                            next.insert(workspace);
+                        } else {
+                            tracing::warn!(
+                                "relay: manual workspace {workspace} cut off before launch could not be read or named, so it is left for the next start"
+                            );
+                        }
+                    }
+                    if next.is_empty() {
+                        return;
+                    }
+                    only = Some(next);
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        "relay: settling the manual starts cut off before launch failed: {error}"
+                    );
+                    return;
+                }
+            }
+        }
+    }
+
+    fn settle(&self, workspace: WorkspaceId, cut: Cut) {
+        let me = self.me;
+        let mut store = lock(&self.store);
+        let fresh = match store.manual_workspace(workspace) {
+            Ok(Some(fresh)) => fresh,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!("relay: manual workspace {workspace} could not be read: {error}");
+                return;
+            }
+        };
+        if !self.unsettled(&fresh) || lock(&self.starts).contains(&workspace) {
+            return;
+        }
+        match store.newest_host_session(keys::session_of(workspace)) {
+            Ok(None) => {}
+            Ok(Some(_)) => return,
+            Err(error) => {
+                tracing::warn!(
+                    "relay: the sessions of manual workspace {workspace} could not be read: {error}"
+                );
+                return;
+            }
+        }
+        let mut next = fresh;
+        match (cut, next.vims_id.is_some()) {
+            (Cut::Removed, false) => next.removed = true,
+            (Cut::Named(made), false) => {
+                next.vims_id = Some(made);
+                next.setup_failed = true;
+            }
+            (Cut::SetupFailed, true) => next.setup_failed = true,
+            _ => return,
+        }
+        let stored = store.own_next_factory_version().and_then(|version| {
+            store.apply_factory(
+                &FactoryRecord {
+                    owner: me,
+                    version,
+                    body: FactoryBody::ManualWorkspace(next),
+                },
+                me,
+            )
+        });
+        drop(store);
+        if matches!(stored, Ok(Applied::Stored)) {
+            self.forget_creates(workspace);
+        } else {
+            tracing::warn!(
+                "relay: manual workspace {workspace} cut off before launch was not settled: {stored:?}"
+            );
+        }
+    }
+}
+
+fn keep_text(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let partial = dir.join(format!(".{name}.partial"));
+    let mut file = std::fs::File::create(&partial)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&partial, dir.join(name))?;
+    std::fs::File::open(dir)?.sync_all()
+}
+
+fn absent(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    )
+}
+
+fn create_shape() -> Option<(String, String)> {
+    let probe = Call::new("new").keyed(PROBE).argv();
+    let at = probe.iter().position(|word| word == PROBE)?;
+    Some((
+        probe.first()?.clone(),
+        probe.get(at.checked_sub(1)?)?.clone(),
+    ))
+}
+
+pub(super) fn live_creates() -> Option<HashSet<String>> {
+    let (command_word, flag) = create_shape()?;
+    let mut command = Command::new("ps");
+    command.args(["-A", "-ww", "-o", "args="]);
+    match process::run_bounded(&mut command, cli::LIMIT, PS_BYTES, &SystemClock, None) {
+        process::Ran::Exit {
+            code: Some(0),
+            stdout,
+            truncated: false,
+            ..
+        } => Some(
+            String::from_utf8_lossy(&stdout)
+                .lines()
+                .flat_map(|line| {
+                    let words: Vec<&str> = line.split_whitespace().collect();
+                    let creating = words.contains(&command_word.as_str());
+                    words
+                        .windows(2)
+                        .filter(|pair| creating && pair[0] == flag)
+                        .map(|pair| pair[1].to_owned())
+                        .collect::<Vec<_>>()
+                })
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+fn made_in(found: &[Operation]) -> Option<String> {
+    found
+        .iter()
+        .find(|entry| entry.id.starts_with("wsp_"))
+        .map(|entry| entry.id.clone())
 }
 
 pub(crate) fn refusal_state(operation: &Operation) -> bool {
@@ -631,13 +1018,28 @@ impl Manual {
                     if let Some(operation) = taken(found.clone()).pop() {
                         return Heard::Op(operation);
                     }
-                    if let Some(made) = found.iter().find(|entry| entry.id.starts_with("wsp_")) {
-                        return Heard::Made(made.id.clone());
+                    if let Some(made) = made_in(&found) {
+                        return Heard::Made(made);
                     }
                     self.inflight.remove(key);
                 }
             },
             None => {}
+        }
+        let attempt = self.attempt(&WorkspaceStep::Create);
+        if attempt > self.sent {
+            if let Err(error) = self.relay.keep_sent(self.record.workspace, attempt) {
+                if attempt > MOST_CREATES || !self.relay.forget_creates(self.record.workspace) {
+                    self.unkept(&error.to_string());
+                    return Heard::Waiting;
+                }
+                tracing::warn!(
+                    "relay: the create attempt of manual workspace {} could not be kept, so a settle reads every key it could have used: {error}",
+                    self.record.workspace
+                );
+            }
+            self.trouble.remove(UNKEPT);
+            self.sent = attempt;
         }
         let source = self.record.source.clone();
         match vims.new_workspace(&source, Egress::Open, key) {
@@ -651,6 +1053,28 @@ impl Manual {
                 self.hold();
                 Heard::Waiting
             }
+        }
+    }
+
+    fn unkept(&mut self, why: &str) {
+        let reason = format!(
+            "the create attempt could not be kept on this machine, so the create is not sent: {}",
+            self.relay.failure(why)
+        );
+        tracing::warn!(
+            "relay: manual workspace {}: {reason}",
+            self.record.workspace
+        );
+        let count = {
+            let count = self.trouble.entry(UNKEPT.to_owned()).or_insert(0);
+            *count += 1;
+            *count
+        };
+        if count >= MOST_ATTEMPTS {
+            self.abandon_create(&reason);
+        } else {
+            self.hold();
+            self.park(&reason);
         }
     }
 
@@ -733,8 +1157,8 @@ impl Manual {
         if self.record.vims_id.is_none() {
             match vims.operations_by_key(&key) {
                 Ok(found) => {
-                    if let Some(made) = found.iter().find(|entry| entry.id.starts_with("wsp_")) {
-                        self.name_workspace(made.id.clone());
+                    if let Some(made) = made_in(&found) {
+                        self.name_workspace(made);
                     }
                 }
                 Err(error) => {
@@ -1043,9 +1467,26 @@ impl Manual {
                 self.record.workspace
             );
         }
+        if written && (next.vims_id.is_some() || next.removed || next.setup_failed) {
+            self.relay.forget_creates(next.workspace);
+        }
         self.record = next;
         self.unwritten = !written;
         written
+    }
+}
+
+pub(super) struct Settling(tokio::task::AbortHandle);
+
+impl Drop for Settling {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl Drop for Manual {
+    fn drop(&mut self) {
+        lock(&self.relay.starts).remove(&self.record.workspace);
     }
 }
 
@@ -1218,6 +1659,7 @@ mod tests {
         room: Arc<Room>,
         relay: Arc<Relay>,
         queue: Arc<Queue>,
+        live: Arc<Mutex<Option<HashSet<String>>>>,
     }
 
     impl Rig {
@@ -1236,7 +1678,7 @@ mod tests {
                 granted: Mutex::new(true),
                 asked: Mutex::default(),
             });
-            let relay = Arc::new(Relay::new(
+            let mut relay = Relay::new(
                 me(),
                 store.clone(),
                 dir.path().join("relay"),
@@ -1244,15 +1686,19 @@ mod tests {
                 client,
                 Some(Asker::new(room.clone())),
                 hide(),
-            ));
+            );
+            let live = Arc::new(Mutex::new(Some(HashSet::new())));
+            let answer = live.clone();
+            relay.live_creates = Box::new(move || answer.lock().unwrap().clone());
             Self {
                 _dir: dir,
                 vims,
                 store,
                 clock,
                 room,
-                relay,
+                relay: Arc::new(relay),
                 queue: Arc::new(Queue::new(me())),
+                live,
             }
         }
 
@@ -2477,6 +2923,1162 @@ mod tests {
             let listed = rig.queue.list();
             assert_eq!(listed.len(), 1);
             assert_ne!(listed[0].state, Phase::Failed);
+        }
+    }
+
+    mod cut_off_starts {
+        use super::*;
+        use crate::clock::Clock as _;
+        use crate::coordinator::Coordinator;
+        use crate::placement::Phase;
+        use crate::sync::{Conn, Dialer, Peers};
+        use foundry_proto::factory::{FactoryBody, FactoryRecord, HostSession};
+        use futures::future::BoxFuture;
+
+        struct NoDial;
+
+        impl Dialer for NoDial {
+            fn dial(&self, _: &Machine) -> BoxFuture<'static, std::io::Result<Conn>> {
+                Box::pin(async { Err(std::io::Error::other("no peers here")) })
+            }
+        }
+
+        fn held(vims_id: Option<&str>) -> ManualWorkspace {
+            ManualWorkspace {
+                workspace: keys::new_workspace(),
+                owner: me(),
+                vims_id: vims_id.map(str::to_owned),
+                name: "fix the flaky test".into(),
+                project: project(),
+                branch: "fix-the-flaky-test".into(),
+                source: "golden:abc".into(),
+                vcpu: Some(4),
+                power: Power::Unknown,
+                created: None,
+                setup_failed: false,
+                removal_asked: false,
+                removed: false,
+            }
+        }
+
+        fn put(rig: &Rig, body: FactoryBody) {
+            let mut store = rig.store.lock().unwrap();
+            let version = store.own_next_factory_version().unwrap();
+            store
+                .apply_factory(
+                    &FactoryRecord {
+                        owner: me(),
+                        version,
+                        body,
+                    },
+                    me(),
+                )
+                .unwrap();
+        }
+
+        fn keep(rig: &Rig, record: &ManualWorkspace) {
+            put(rig, FactoryBody::ManualWorkspace(record.clone()));
+        }
+
+        fn create(workspace: WorkspaceId, attempt: u32) -> String {
+            keys::workspace_key(workspace, &WorkspaceStep::Create, attempt)
+        }
+
+        fn lists(rig: &Rig, workspace: WorkspaceId, attempt: u32, reply: Reply) {
+            rig.vims
+                .when("operation list", &create(workspace, attempt), reply);
+        }
+
+        fn found(entries: serde_json::Value) -> Reply {
+            Reply::ok(entries.to_string())
+        }
+
+        fn now(rig: &Rig, workspace: WorkspaceId) -> ManualWorkspace {
+            rig.store
+                .lock()
+                .unwrap()
+                .manual_workspace(workspace)
+                .unwrap()
+                .unwrap()
+        }
+
+        fn list_calls(rig: &Rig) -> usize {
+            rig.calls("operation list").len()
+        }
+
+        #[test]
+        fn a_create_vims_never_took_is_marked_removed() {
+            let rig = Rig::new();
+            let never_sent = held(None);
+            let refused_then_never_sent = held(None);
+            keep(&rig, &never_sent);
+            keep(&rig, &refused_then_never_sent);
+            rig.relay.keep_sent(never_sent.workspace, 1).unwrap();
+            rig.relay
+                .keep_sent(refused_then_never_sent.workspace, 3)
+                .unwrap();
+            lists(&rig, never_sent.workspace, 1, found(json!([])));
+            lists(
+                &rig,
+                refused_then_never_sent.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "refused"}])),
+            );
+            lists(
+                &rig,
+                refused_then_never_sent.workspace,
+                2,
+                found(json!([{"id": "op_2", "status": "rejected"}])),
+            );
+            lists(&rig, refused_then_never_sent.workspace, 3, found(json!([])));
+            rig.relay.settle_cut_off();
+            for record in [never_sent, refused_then_never_sent] {
+                let settled = now(&rig, record.workspace);
+                assert!(settled.removed, "{settled:?}");
+                assert!(!settled.setup_failed, "{settled:?}");
+                assert_eq!(settled.vims_id, None);
+            }
+        }
+
+        #[test]
+        fn a_create_that_failed_naming_no_workspace_is_marked_removed() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            lists(
+                &rig,
+                record.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "failed"}])),
+            );
+            rig.relay.settle_cut_off();
+            assert!(now(&rig, record.workspace).removed);
+        }
+
+        #[test]
+        fn a_key_that_lists_a_workspace_names_it_on_the_record_and_marks_setup_failed() {
+            let rig = Rig::new();
+            let entry = held(None);
+            let named = held(None);
+            let later = held(None);
+            keep(&rig, &entry);
+            keep(&rig, &named);
+            keep(&rig, &later);
+            lists(
+                &rig,
+                entry.workspace,
+                1,
+                found(json!([
+                    {"id": "op_1", "status": "failed"},
+                    {"id": "wsp_entry", "status": "ready"}
+                ])),
+            );
+            lists(
+                &rig,
+                named.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "succeeded", "workspaceId": "wsp_named"}])),
+            );
+            lists(
+                &rig,
+                later.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "refused"}])),
+            );
+            lists(
+                &rig,
+                later.workspace,
+                2,
+                found(json!([{"id": "op_2", "status": "running", "workspaceId": "wsp_later"}])),
+            );
+            rig.relay.settle_cut_off();
+            for (record, id) in [
+                (entry, "wsp_entry"),
+                (named, "wsp_named"),
+                (later, "wsp_later"),
+            ] {
+                let settled = now(&rig, record.workspace);
+                assert_eq!(settled.vims_id.as_deref(), Some(id), "{settled:?}");
+                assert!(settled.setup_failed, "{settled:?}");
+                assert!(!settled.removed, "{settled:?}");
+            }
+        }
+
+        #[test]
+        fn a_named_workspace_with_no_launched_session_is_marked_setup_failed() {
+            let rig = Rig::new();
+            let record = held(Some(MADE));
+            keep(&rig, &record);
+            rig.relay.settle_cut_off();
+            let settled = now(&rig, record.workspace);
+            assert!(settled.setup_failed, "{settled:?}");
+            assert!(!settled.removed, "{settled:?}");
+            assert_eq!(settled.vims_id.as_deref(), Some(MADE));
+            assert_eq!(list_calls(&rig), 0);
+        }
+
+        #[test]
+        fn a_workspace_whose_session_was_launched_is_left_as_it_is() {
+            let rig = Rig::new();
+            let record = held(Some(MADE));
+            keep(&rig, &record);
+            let session: HostSession = serde_json::from_value(json!({
+                "session": keys::session_of(record.workspace),
+                "generation": 1,
+                "owner": me(),
+                "workspace": record.workspace,
+                "project": project(),
+                "task": {"kind": "manual"},
+                "state": "finished",
+                "offset": 0,
+                "prompts": 1
+            }))
+            .unwrap();
+            put(&rig, FactoryBody::HostSession(session));
+            rig.relay.settle_cut_off();
+            assert_eq!(now(&rig, record.workspace), record);
+        }
+
+        #[test]
+        fn a_record_another_machine_owns_or_one_already_settled_is_left_as_it_is() {
+            let rig = Rig::new();
+            let removed = ManualWorkspace {
+                removed: true,
+                ..held(None)
+            };
+            let removing = ManualWorkspace {
+                removal_asked: true,
+                ..held(Some(MADE))
+            };
+            let failed = ManualWorkspace {
+                setup_failed: true,
+                ..held(Some(MADE))
+            };
+            for record in [&removed, &removing, &failed] {
+                keep(&rig, record);
+            }
+            let theirs = ManualWorkspace {
+                owner: peer(),
+                ..held(Some(MADE))
+            };
+            rig.store
+                .lock()
+                .unwrap()
+                .apply_factory(
+                    &FactoryRecord {
+                        owner: peer(),
+                        version: 1,
+                        body: FactoryBody::ManualWorkspace(theirs.clone()),
+                    },
+                    peer(),
+                )
+                .unwrap();
+            rig.relay.settle_cut_off();
+            for record in [removed, removing, failed, theirs] {
+                assert_eq!(now(&rig, record.workspace), record);
+            }
+            assert_eq!(list_calls(&rig), 0);
+        }
+
+        #[test]
+        fn a_key_read_that_errors_is_left_for_the_next_start_and_a_create_still_unnamed_is_pending()
+        {
+            let rig = Rig::new();
+            let errors = held(None);
+            let running = held(None);
+            let succeeded = held(None);
+            for record in [&errors, &running, &succeeded] {
+                keep(&rig, record);
+                rig.relay.keep_sent(record.workspace, 1).unwrap();
+            }
+            lists(&rig, errors.workspace, 1, Reply::exit(1, "", "boom"));
+            lists(
+                &rig,
+                running.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "running"}])),
+            );
+            lists(
+                &rig,
+                succeeded.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "succeeded"}])),
+            );
+            let pending = rig.relay.settle_cut_off();
+            for record in [&errors, &running, &succeeded] {
+                assert_eq!(&now(&rig, record.workspace), record);
+            }
+            assert_eq!(
+                pending,
+                BTreeSet::from([running.workspace, succeeded.workspace])
+            );
+            lists(&rig, errors.workspace, 1, found(json!([])));
+            lists(&rig, running.workspace, 1, found(json!([])));
+            lists(
+                &rig,
+                succeeded.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "succeeded", "workspaceId": "wsp_done"}])),
+            );
+            rig.relay.settle_cut_off();
+            assert!(now(&rig, errors.workspace).removed);
+            assert!(now(&rig, running.workspace).removed);
+            let named = now(&rig, succeeded.workspace);
+            assert_eq!(named.vims_id.as_deref(), Some("wsp_done"), "{named:?}");
+            assert!(named.setup_failed, "{named:?}");
+        }
+
+        #[test]
+        fn a_relay_with_no_vims_token_leaves_an_unnamed_record_and_settles_a_named_one() {
+            let vims = Arc::new(FakeVims::new());
+            let rig = Rig::with(vims, Box::new(|| None), ready());
+            let unnamed = held(None);
+            let named = held(Some(MADE));
+            keep(&rig, &unnamed);
+            keep(&rig, &named);
+            rig.relay.settle_cut_off();
+            assert_eq!(now(&rig, unnamed.workspace), unnamed);
+            assert!(now(&rig, named.workspace).setup_failed);
+        }
+
+        #[test]
+        fn a_start_still_running_in_this_daemon_is_not_touched() {
+            let rig = Rig::new();
+            rig.grant(false);
+            rig.script("", 0);
+            let (_, manual) = rig.begin(start()).unwrap();
+            let workspace = manual.workspace();
+            let before = now(&rig, workspace);
+            lists(&rig, workspace, 1, found(json!([])));
+            rig.relay.settle_cut_off();
+            assert_eq!(now(&rig, workspace), before);
+            assert_eq!(list_calls(&rig), 0);
+            drop(manual);
+            rig.relay.settle_cut_off();
+            assert!(now(&rig, workspace).removed);
+        }
+
+        #[test]
+        fn a_start_that_launched_is_left_to_its_session() {
+            let rig = Rig::new();
+            let (workspace, mut manual) = rig.ready_and_started();
+            rig.finish(&mut manual);
+            drop(manual);
+            let before = now(&rig, workspace);
+            rig.relay.settle_cut_off();
+            assert_eq!(now(&rig, workspace), before);
+        }
+
+        #[test]
+        fn a_record_released_as_removed_adds_no_operation_list_call_on_the_next_pass() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            let coordinator = Coordinator::new(
+                me(),
+                rig.store.clone(),
+                Peers::new(me(), rig.store.clone(), Arc::new(NoDial)),
+            );
+            let vims: Arc<dyn Vims> = rig.vims.clone();
+            let probed = || {
+                rig.calls("operation list")
+                    .iter()
+                    .filter(|call| call.argv().contains(&create(record.workspace, 1)))
+                    .count()
+            };
+            let pass = |at: u64| {
+                rig.vims.on("ls", Reply::ok(real::list(&[])));
+                coordinator.room(RoomAsk {
+                    key: create(keys::new_workspace(), 1),
+                    kind: AskKind::ManualCreate,
+                    vcpu: 4,
+                });
+                coordinator.grant_room(&[], Some(&*vims), 8, Duration::from_secs(at));
+            };
+            lists(&rig, record.workspace, 1, found(json!([])));
+            pass(1_000);
+            let before = probed();
+            assert!(before > 0);
+            pass(1_002);
+            assert!(probed() > before);
+            lists(&rig, record.workspace, 1, found(json!([])));
+            rig.relay.settle_cut_off();
+            assert!(now(&rig, record.workspace).removed);
+            let settled = probed();
+            pass(1_005);
+            assert_eq!(probed(), settled);
+        }
+
+        fn creates_dir(rig: &Rig) -> std::path::PathBuf {
+            rig._dir.path().join("relay").join("creates")
+        }
+
+        fn step_until_sent(rig: &Rig, manual: &mut Manual, sent: usize) {
+            for _ in 0..20 {
+                if rig.calls("new").len() >= sent {
+                    return;
+                }
+                manual.step();
+                rig.clock.advance(READ_EVERY);
+            }
+            panic!("the create was never sent again: {:?}", rig.vims.calls());
+        }
+
+        #[test]
+        fn a_create_refused_at_the_call_and_sent_again_is_found_under_its_later_key() {
+            let rig = Rig::new();
+            rig.vims
+                .on("new", Reply::refused("CREDIT_EXHAUSTED", "out of credit"));
+            rig.vims.on("new", Reply::timeout());
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            assert!(!manual.step());
+            assert_eq!(rig.calls("new").len(), 1);
+            rig.clock.advance(Duration::from_secs(30));
+            step_until_sent(&rig, &mut manual, 2);
+            let workspace = manual.workspace();
+            drop(manual);
+            lists(&rig, workspace, 1, found(json!([])));
+            lists(
+                &rig,
+                workspace,
+                2,
+                found(json!([{"id": "op_2", "status": "running", "workspaceId": "wsp_later"}])),
+            );
+            rig.relay.settle_cut_off();
+            let settled = now(&rig, workspace);
+            assert_eq!(settled.vims_id.as_deref(), Some("wsp_later"), "{settled:?}");
+            assert!(settled.setup_failed, "{settled:?}");
+            assert!(!settled.removed, "{settled:?}");
+        }
+
+        #[test]
+        fn a_create_refused_at_the_call_and_not_sent_again_is_marked_removed() {
+            let rig = Rig::new();
+            rig.vims
+                .on("new", Reply::refused("CREDIT_EXHAUSTED", "out of credit"));
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            assert!(!manual.step());
+            let workspace = manual.workspace();
+            drop(manual);
+            lists(&rig, workspace, 1, found(json!([])));
+            rig.relay.settle_cut_off();
+            assert!(now(&rig, workspace).removed);
+            assert_eq!(list_calls(&rig), 1);
+        }
+
+        #[test]
+        fn a_start_cut_off_before_its_create_was_sent_is_removed_with_no_key_read() {
+            let rig = Rig::new();
+            rig.grant(false);
+            rig.script("", 0);
+            let (_, manual) = rig.begin(start()).unwrap();
+            let workspace = manual.workspace();
+            drop(manual);
+            rig.relay.settle_cut_off();
+            assert!(now(&rig, workspace).removed);
+            assert_eq!(list_calls(&rig), 0);
+        }
+
+        #[test]
+        fn a_create_whose_attempt_cannot_be_kept_is_not_sent_until_it_can_be() {
+            let rig = Rig::new();
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            let kept = creates_dir(&rig).join(manual.workspace().to_string());
+            std::fs::remove_file(&kept).unwrap();
+            std::fs::create_dir_all(kept.join("in-the-way")).unwrap();
+            assert!(!manual.step());
+            rig.clock.advance(READ_EVERY);
+            assert!(!manual.step());
+            assert_eq!(rig.calls("new").len(), 0);
+            std::fs::remove_dir_all(&kept).unwrap();
+            rig.finish(&mut manual);
+            assert_eq!(rig.calls("new").len(), 1);
+        }
+
+        #[test]
+        fn a_start_whose_attempts_cannot_be_kept_sends_its_create_and_is_settled_by_reading_every_key()
+         {
+            let rig = Rig::new();
+            rig.vims.on("new", Reply::timeout());
+            rig.script("", 0);
+            std::fs::create_dir_all(rig._dir.path().join("relay")).unwrap();
+            std::fs::write(creates_dir(&rig), "in the way").unwrap();
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            let workspace = manual.workspace();
+            assert!(!manual.step());
+            assert_eq!(rig.calls("new").len(), 1);
+            drop(manual);
+            let pending = rig.relay.settle_cut_off();
+            assert!(now(&rig, workspace).removed);
+            assert_eq!(list_calls(&rig), MOST_CREATES as usize);
+            assert!(pending.is_empty(), "{pending:?}");
+        }
+
+        #[test]
+        fn a_create_whose_attempt_can_be_neither_kept_nor_cleared_ends_its_start_with_the_reason() {
+            let rig = Rig::new();
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            let workspace = manual.workspace();
+            let kept = creates_dir(&rig).join(workspace.to_string());
+            std::fs::remove_file(&kept).unwrap();
+            std::fs::create_dir_all(kept.join("in-the-way")).unwrap();
+            assert!(!manual.step());
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            assert_ne!(listed[0].state, Phase::Failed);
+            assert!(
+                listed[0]
+                    .reasons
+                    .iter()
+                    .any(|reason| reason.contains("could not be kept")),
+                "{listed:?}"
+            );
+            for tried in 2..=MOST_ATTEMPTS {
+                rig.clock.advance(REFUSED_WAIT);
+                assert_eq!(manual.step(), tried == MOST_ATTEMPTS);
+            }
+            assert_eq!(rig.calls("new").len(), 0);
+            assert!(now(&rig, workspace).removed);
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            assert_eq!(listed[0].state, Phase::Failed);
+            assert!(
+                listed[0]
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("could not be kept")),
+                "{listed:?}"
+            );
+        }
+
+        #[test]
+        fn a_record_that_kept_no_attempts_is_settled_by_reading_every_key_and_a_garbled_one_is_left()
+         {
+            let rig = Rig::new();
+            let unkept = held(None);
+            let still_going = held(None);
+            let unread = held(None);
+            keep(&rig, &unkept);
+            keep(&rig, &still_going);
+            keep(&rig, &unread);
+            std::fs::create_dir_all(creates_dir(&rig)).unwrap();
+            std::fs::write(
+                creates_dir(&rig).join(unread.workspace.to_string()),
+                "garbled",
+            )
+            .unwrap();
+            lists(
+                &rig,
+                unkept.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "refused"}])),
+            );
+            lists(
+                &rig,
+                still_going.workspace,
+                3,
+                found(json!([{"id": "op_3", "status": "running"}])),
+            );
+            let pending = rig.relay.settle_cut_off();
+            assert!(now(&rig, unkept.workspace).removed);
+            assert_eq!(now(&rig, still_going.workspace), still_going);
+            assert_eq!(now(&rig, unread.workspace), unread);
+            assert_eq!(list_calls(&rig), MOST_CREATES as usize + 3);
+            assert_eq!(pending, BTreeSet::from([still_going.workspace]));
+        }
+
+        #[test]
+        fn a_create_call_still_live_leaves_the_record_until_it_ends() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 2).unwrap();
+            *rig.live.lock().unwrap() = Some(HashSet::from([create(record.workspace, 2)]));
+            let pending = rig.relay.settle_cut_off();
+            *rig.live.lock().unwrap() = Some(HashSet::new());
+            assert_eq!(now(&rig, record.workspace), record);
+            assert!(pending.contains(&record.workspace), "{pending:?}");
+            assert_eq!(list_calls(&rig), 0);
+            lists(&rig, record.workspace, 1, found(json!([])));
+            lists(&rig, record.workspace, 2, found(json!([])));
+            let pending = rig.relay.settle_cut_off();
+            assert!(now(&rig, record.workspace).removed);
+            assert!(pending.is_empty(), "{pending:?}");
+        }
+
+        async fn until(done: impl Fn() -> bool) {
+            for _ in 0..250 {
+                if done() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!("never happened");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_create_still_running_when_settled_is_named_without_a_restart() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            lists(
+                &rig,
+                record.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "running"}])),
+            );
+            let settling = tokio::spawn(rig.relay.clone().settle_cut_off_after(rig.clock.now()));
+            rig.clock.advance(SETTLE_AFTER);
+            until(|| list_calls(&rig) == 1).await;
+            assert_eq!(now(&rig, record.workspace), record);
+            lists(
+                &rig,
+                record.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "succeeded", "workspaceId": "wsp_late"}])),
+            );
+            rig.clock.advance(READ_EVERY);
+            until(|| now(&rig, record.workspace).vims_id.is_some()).await;
+            let settled = now(&rig, record.workspace);
+            assert_eq!(settled.vims_id.as_deref(), Some("wsp_late"), "{settled:?}");
+            assert!(settled.setup_failed, "{settled:?}");
+            tokio::time::timeout(Duration::from_secs(5), settling)
+                .await
+                .expect("the settle went on after nothing was left")
+                .unwrap();
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_pending_record_whose_next_read_errors_is_still_settled_on_the_pass_after() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            lists(
+                &rig,
+                record.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "running"}])),
+            );
+            let settling = tokio::spawn(rig.relay.clone().settle_cut_off_after(rig.clock.now()));
+            rig.clock.advance(SETTLE_AFTER);
+            until(|| list_calls(&rig) == 1).await;
+            lists(&rig, record.workspace, 1, Reply::exit(1, "", "boom"));
+            rig.clock.advance(READ_EVERY);
+            until(|| list_calls(&rig) == 2).await;
+            assert_eq!(now(&rig, record.workspace), record);
+            lists(
+                &rig,
+                record.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "succeeded", "workspaceId": "wsp_late"}])),
+            );
+            rig.clock.advance(READ_EVERY);
+            until(|| now(&rig, record.workspace).vims_id.is_some()).await;
+            assert!(now(&rig, record.workspace).setup_failed);
+            tokio::time::timeout(Duration::from_secs(5), settling)
+                .await
+                .expect("the settle went on after nothing was left")
+                .unwrap();
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_pending_record_whose_reads_keep_erroring_is_left_for_the_next_start() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            lists(
+                &rig,
+                record.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "running"}])),
+            );
+            for _ in 0..MOST_ATTEMPTS {
+                lists(&rig, record.workspace, 1, Reply::exit(1, "", "boom"));
+            }
+            let settling = tokio::spawn(rig.relay.clone().settle_cut_off_after(rig.clock.now()));
+            rig.clock.advance(SETTLE_AFTER);
+            until(|| list_calls(&rig) == 1).await;
+            for read in 2..=1 + MOST_ATTEMPTS as usize {
+                rig.clock.advance(READ_EVERY);
+                until(|| list_calls(&rig) == read).await;
+            }
+            tokio::time::timeout(Duration::from_secs(5), settling)
+                .await
+                .expect("the settle went on reading a record it could not read")
+                .unwrap();
+            assert_eq!(now(&rig, record.workspace), record);
+            assert_eq!(list_calls(&rig), 1 + MOST_ATTEMPTS as usize);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_create_that_ended_naming_no_workspace_is_read_a_bounded_number_of_times_and_left_for_the_next_start()
+         {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            for _ in 0..=MOST_ATTEMPTS {
+                lists(
+                    &rig,
+                    record.workspace,
+                    1,
+                    found(json!([{"id": "op_1", "status": "succeeded"}])),
+                );
+            }
+            let settling = tokio::spawn(rig.relay.clone().settle_cut_off_after(rig.clock.now()));
+            rig.clock.advance(SETTLE_AFTER);
+            until(|| list_calls(&rig) == 1).await;
+            for read in 2..=MOST_ATTEMPTS as usize {
+                rig.clock.advance(READ_EVERY);
+                until(|| list_calls(&rig) == read).await;
+            }
+            tokio::time::timeout(Duration::from_secs(5), settling)
+                .await
+                .expect("the settle went on reading a create that names no workspace")
+                .unwrap();
+            assert_eq!(now(&rig, record.workspace), record);
+            assert_eq!(list_calls(&rig), MOST_ATTEMPTS as usize);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_record_read_again_after_its_misses_starts_its_count_afresh() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            let running = || found(json!([{"id": "op_1", "status": "running"}]));
+            lists(&rig, record.workspace, 1, running());
+            for _ in 1..MOST_ATTEMPTS {
+                lists(&rig, record.workspace, 1, Reply::exit(1, "", "boom"));
+            }
+            lists(&rig, record.workspace, 1, running());
+            for _ in 1..MOST_ATTEMPTS {
+                lists(&rig, record.workspace, 1, Reply::exit(1, "", "boom"));
+            }
+            lists(
+                &rig,
+                record.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "succeeded", "workspaceId": "wsp_late"}])),
+            );
+            let settling = tokio::spawn(rig.relay.clone().settle_cut_off_after(rig.clock.now()));
+            rig.clock.advance(SETTLE_AFTER);
+            until(|| list_calls(&rig) == 1).await;
+            for read in 2..=2 * MOST_ATTEMPTS as usize {
+                rig.clock.advance(READ_EVERY);
+                until(|| list_calls(&rig) == read).await;
+            }
+            rig.clock.advance(READ_EVERY);
+            until(|| now(&rig, record.workspace).vims_id.is_some()).await;
+            assert!(now(&rig, record.workspace).setup_failed);
+            tokio::time::timeout(Duration::from_secs(5), settling)
+                .await
+                .expect("the settle went on after nothing was left")
+                .unwrap();
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_followed_record_is_still_followed_after_a_pass_that_could_not_read_the_store() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            lists(
+                &rig,
+                record.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "running"}])),
+            );
+            lists(
+                &rig,
+                record.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "succeeded", "workspaceId": "wsp_late"}])),
+            );
+            let mut settling =
+                tokio::spawn(rig.relay.clone().settle_cut_off_after(rig.clock.now()));
+            rig.clock.advance(SETTLE_AFTER);
+            until(|| list_calls(&rig) == 1).await;
+            let db = rig._dir.path().join("a.db");
+            rusqlite::Connection::open(&db)
+                .unwrap()
+                .execute_batch("ALTER TABLE factory_records RENAME TO factory_records_away")
+                .unwrap();
+            rig.clock.advance(READ_EVERY);
+            assert!(
+                tokio::time::timeout(Duration::from_secs(1), &mut settling)
+                    .await
+                    .is_err(),
+                "the settle gave up a followed record on one store error"
+            );
+            rusqlite::Connection::open(&db)
+                .unwrap()
+                .execute_batch("ALTER TABLE factory_records_away RENAME TO factory_records")
+                .unwrap();
+            assert_eq!(list_calls(&rig), 1);
+            rig.clock.advance(READ_EVERY);
+            until(|| now(&rig, record.workspace).vims_id.is_some()).await;
+            tokio::time::timeout(Duration::from_secs(5), settling)
+                .await
+                .expect("the settle went on after nothing was left")
+                .unwrap();
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_record_that_cannot_be_read_on_the_first_pass_is_left_for_the_next_start() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            lists(&rig, record.workspace, 1, Reply::exit(1, "", "boom"));
+            let settling = tokio::spawn(rig.relay.clone().settle_cut_off_after(rig.clock.now()));
+            rig.clock.advance(SETTLE_AFTER);
+            until(|| list_calls(&rig) == 1).await;
+            tokio::time::timeout(Duration::from_secs(5), settling)
+                .await
+                .expect("the settle followed a record it could not read on its first pass")
+                .unwrap();
+            assert_eq!(now(&rig, record.workspace), record);
+            assert_eq!(list_calls(&rig), 1);
+        }
+
+        #[test]
+        fn a_record_whose_running_processes_cannot_be_read_is_left_with_no_key_read() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            let vims = (rig.relay.vims)().unwrap();
+            let walked = rig
+                .relay
+                .walk_creates(&*vims, record.workspace, &mut Some(None));
+            assert!(matches!(walked, Walked::Unknown));
+            assert_eq!(list_calls(&rig), 0);
+        }
+
+        #[test]
+        fn a_start_running_in_this_daemon_after_its_create_was_sent_has_no_key_read() {
+            let rig = Rig::new();
+            rig.vims.on("new", Reply::timeout());
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            let workspace = manual.workspace();
+            assert!(!manual.step());
+            assert_eq!(rig.calls("new").len(), 1);
+            let pending = rig.relay.settle_cut_off();
+            assert_eq!(list_calls(&rig), 0);
+            assert!(pending.is_empty(), "{pending:?}");
+            assert!(!now(&rig, workspace).removed);
+        }
+
+        #[test]
+        fn a_create_kept_between_two_failed_keeps_starts_its_count_afresh() {
+            let rig = Rig::new();
+            rig.vims.on("new", Reply::refused("QUOTA_EXCEEDED", "busy"));
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            let workspace = manual.workspace();
+            let kept = creates_dir(&rig).join(workspace.to_string());
+            std::fs::remove_file(&kept).unwrap();
+            std::fs::create_dir_all(kept.join("in-the-way")).unwrap();
+            for _ in 1..MOST_ATTEMPTS {
+                assert!(!manual.step());
+                rig.clock.advance(REFUSED_WAIT);
+            }
+            assert_eq!(rig.calls("new").len(), 0);
+            std::fs::remove_dir_all(&kept).unwrap();
+            assert!(!manual.step());
+            assert_eq!(rig.calls("new").len(), 1);
+            let unkept = |rig: &Rig| {
+                rig.queue.list().iter().any(|entry| {
+                    entry
+                        .reasons
+                        .iter()
+                        .any(|reason| reason.contains("could not be kept"))
+                })
+            };
+            assert!(!unkept(&rig), "{:?}", rig.queue.list());
+            std::fs::remove_file(&kept).unwrap();
+            std::fs::create_dir_all(kept.join("in-the-way")).unwrap();
+            for _ in 0..20 {
+                if unkept(&rig) || now(&rig, workspace).removed {
+                    break;
+                }
+                rig.clock.advance(REFUSED_WAIT);
+                manual.step();
+            }
+            assert!(unkept(&rig), "{:?}", rig.queue.list());
+            assert_eq!(rig.calls("new").len(), 1);
+            assert!(!now(&rig, workspace).removed);
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            assert_ne!(listed[0].state, Phase::Failed, "{listed:?}");
+        }
+
+        #[test]
+        fn a_create_past_the_last_attempt_a_settle_reads_is_not_sent_when_it_cannot_be_kept() {
+            let rig = Rig::new();
+            rig.script("", 0);
+            std::fs::create_dir_all(rig._dir.path().join("relay")).unwrap();
+            std::fs::write(creates_dir(&rig), "in the way").unwrap();
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            manual
+                .attempts
+                .insert(WorkspaceStep::Create.to_string(), MOST_CREATES + 1);
+            manual.sent = MOST_CREATES;
+            assert!(!manual.step());
+            assert_eq!(rig.calls("new").len(), 0);
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            assert!(
+                listed[0]
+                    .reasons
+                    .iter()
+                    .any(|reason| reason.contains("could not be kept")),
+                "{listed:?}"
+            );
+        }
+
+        #[test]
+        fn the_process_list_names_a_live_create_call_and_not_a_call_that_only_reads_its_key() {
+            let creating = create(keys::new_workspace(), 1);
+            let reading = create(keys::new_workspace(), 1);
+            let spawn = |argv: Vec<String>| {
+                std::process::Command::new("sh")
+                    .args(["-c", "read line", "vims"])
+                    .args(argv)
+                    .stdin(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            };
+            let mut calls = [
+                spawn(
+                    Call::new("new")
+                        .arg("golden:abc")
+                        .arg("--egress")
+                        .arg("closed")
+                        .keyed(creating.clone())
+                        .argv(),
+                ),
+                spawn(
+                    Call::new("operation list")
+                        .arg(crate::factory::vims::KEY_FLAG)
+                        .arg(reading.clone())
+                        .argv(),
+                ),
+            ];
+            let live = live_creates();
+            for call in &mut calls {
+                drop(call.stdin.take());
+                call.wait().unwrap();
+            }
+            let live = live.expect("the process list could not be read");
+            assert!(live.contains(&creating), "{live:?}");
+            assert!(!live.contains(&reading), "{live:?}");
+        }
+
+        #[test]
+        fn a_relay_whose_live_calls_cannot_be_read_leaves_a_record_with_no_key_read() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            *rig.live.lock().unwrap() = None;
+            rig.relay.settle_cut_off();
+            assert_eq!(now(&rig, record.workspace), record);
+            assert_eq!(list_calls(&rig), 0);
+        }
+
+        #[test]
+        fn a_start_running_in_one_relay_does_not_hold_the_same_record_in_another() {
+            let starting = Rig::new();
+            starting.grant(false);
+            starting.script("", 0);
+            let (_, manual) = starting.begin(start()).unwrap();
+            let mut record = held(None);
+            record.workspace = manual.workspace();
+            let other = Rig::new();
+            keep(&other, &record);
+            other.relay.keep_sent(record.workspace, 1).unwrap();
+            lists(&other, record.workspace, 1, found(json!([])));
+            other.relay.settle_cut_off();
+            drop(manual);
+            assert!(now(&other, record.workspace).removed);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_create_still_running_after_the_follow_span_is_left_for_the_next_start() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            let settling = tokio::spawn(rig.relay.clone().settle_cut_off_after(rig.clock.now()));
+            for _ in 0..3 {
+                lists(
+                    &rig,
+                    record.workspace,
+                    1,
+                    found(json!([{"id": "op_1", "status": "running"}])),
+                );
+            }
+            rig.clock.advance(SETTLE_AFTER);
+            until(|| list_calls(&rig) == 1).await;
+            rig.clock.advance(FOLLOW_FOR - READ_EVERY);
+            until(|| list_calls(&rig) == 2).await;
+            rig.clock.advance(READ_EVERY);
+            until(|| list_calls(&rig) == 3).await;
+            tokio::time::timeout(Duration::from_secs(5), settling)
+                .await
+                .expect("the settle followed a running create past its span")
+                .unwrap();
+            assert_eq!(now(&rig, record.workspace), record);
+        }
+
+        #[test]
+        fn a_named_or_ended_start_keeps_no_attempt() {
+            let rig = Rig::new();
+            let (workspace, mut manual) = rig.ready_and_started();
+            rig.finish(&mut manual);
+            drop(manual);
+            assert!(!creates_dir(&rig).join(workspace.to_string()).exists());
+            let cut = Rig::new();
+            cut.grant(false);
+            cut.script("", 0);
+            let (_, manual) = cut.begin(start()).unwrap();
+            let workspace = manual.workspace();
+            drop(manual);
+            assert!(creates_dir(&cut).join(workspace.to_string()).exists());
+            cut.relay.settle_cut_off();
+            assert!(!creates_dir(&cut).join(workspace.to_string()).exists());
+        }
+
+        #[test]
+        fn a_settle_that_finds_the_start_running_writes_nothing() {
+            let rig = Rig::new();
+            rig.grant(false);
+            rig.script("", 0);
+            let (_, manual) = rig.begin(start()).unwrap();
+            let workspace = manual.workspace();
+            let before = now(&rig, workspace);
+            rig.relay.settle(workspace, Cut::Removed);
+            assert_eq!(now(&rig, workspace), before);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_running_relay_settles_a_cut_off_start_only_once_its_last_call_could_have_landed()
+         {
+            let vims = Arc::new(FakeVims::new());
+            let client: Arc<dyn Vims> = vims.clone();
+            let rounds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = rounds.clone();
+            let rig = Rig::with(
+                vims,
+                Box::new(move || {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Some(client.clone())
+                }),
+                ready(),
+            );
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            let running = tokio::spawn(rig.relay.clone().run());
+            for _ in 0..250 {
+                if rounds.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(
+                rounds.load(std::sync::atomic::Ordering::SeqCst) > 0,
+                "the relay never ran"
+            );
+            let quiet = crate::factory::vims::cli::LIMIT * 2;
+            rig.clock.advance(quiet - Duration::from_secs(1));
+            for _ in 0..15 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let early = now(&rig, record.workspace);
+            rig.clock.advance(Duration::from_secs(1));
+            let mut settled = None;
+            for _ in 0..250 {
+                let read = now(&rig, record.workspace);
+                if read.removed {
+                    settled = Some(read);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            running.abort();
+            assert_eq!(
+                early, record,
+                "settled before a cut-off call could have landed"
+            );
+            assert!(settled.is_some(), "never settled");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_running_create_whose_reads_also_error_is_still_followed_for_at_most_the_span() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            let running = || found(json!([{"id": "op_1", "status": "running"}]));
+            lists(&rig, record.workspace, 1, running());
+            lists(&rig, record.workspace, 1, Reply::exit(1, "", "boom"));
+            for _ in 0..3 {
+                lists(&rig, record.workspace, 1, running());
+            }
+            let settling = tokio::spawn(rig.relay.clone().settle_cut_off_after(rig.clock.now()));
+            rig.clock.advance(SETTLE_AFTER);
+            until(|| list_calls(&rig) == 1).await;
+            rig.clock.advance(FOLLOW_FOR - READ_EVERY);
+            until(|| list_calls(&rig) == 2).await;
+            rig.clock.advance(READ_EVERY);
+            until(|| list_calls(&rig) == 3).await;
+            tokio::time::timeout(Duration::from_secs(5), settling)
+                .await
+                .expect("a read error restarted the follow span of a running create")
+                .unwrap();
+            assert_eq!(now(&rig, record.workspace), record);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_relay_that_stops_running_settles_nothing_after() {
+            let vims = Arc::new(FakeVims::new());
+            let client: Arc<dyn Vims> = vims.clone();
+            let rounds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = rounds.clone();
+            let rig = Rig::with(
+                vims,
+                Box::new(move || {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Some(client.clone())
+                }),
+                ready(),
+            );
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            let running = tokio::spawn(rig.relay.clone().run());
+            until(|| rounds.load(std::sync::atomic::Ordering::SeqCst) > 0).await;
+            running.abort();
+            assert!(running.await.unwrap_err().is_cancelled());
+            rig.clock.advance(SETTLE_AFTER);
+            for _ in 0..15 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(now(&rig, record.workspace), record);
+            assert_eq!(list_calls(&rig), 0);
         }
     }
 }
