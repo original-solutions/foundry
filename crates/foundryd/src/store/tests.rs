@@ -4425,7 +4425,7 @@ mod failed_fence_rank {
                 store_as(&mut store, owner, 1, body);
             }
             assert_eq!(store.newest_host_session(id).unwrap(), Some(live.clone()));
-            assert_eq!(store.host_sessions().unwrap(), [live.clone()]);
+            assert_eq!(store.host_sessions().unwrap(), std::slice::from_ref(&live));
         }
     }
 

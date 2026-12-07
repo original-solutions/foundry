@@ -4082,8 +4082,7 @@ mod first_fence {
     }
 
     #[test]
-    fn an_owner_that_cannot_read_the_record_when_its_first_fence_fails_still_writes_its_failure()
-    {
+    fn an_owner_that_cannot_read_the_record_when_its_first_fence_fails_still_writes_its_failure() {
         let rig = Rig::new();
         let session = SessionId::random();
         rig.vims
@@ -4246,7 +4245,7 @@ mod first_fence {
     }
 
     #[test]
-    fn a_fence_failure_the_store_refused_is_not_written_once_another_machine_s_record_of_its_generation_arrives()
+    fn a_fence_failure_the_store_refused_is_written_once_it_takes_it_and_another_machine_s_live_record_of_its_generation_still_outranks_it()
      {
         let rig = Rig::new();
         let session = SessionId::random();
@@ -4283,7 +4282,7 @@ mod first_fence {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(by_b, 0, "b's failure never lands beside a's live record");
+        assert_eq!(by_b, 1, "b's failure lands beside a's live record");
     }
 
     #[test]
