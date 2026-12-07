@@ -9524,15 +9524,13 @@ mod review_stage {
         );
     }
 
-    #[test]
-    fn a_feedback_round_counts_its_review_rounds_and_progress_afresh() {
-        let (mut rig, run, hub) = on();
-        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+    fn fed_back(rig: &mut Rig, run: &RunId, hub: &Hub) {
+        assert_eq!(gate_passes(rig, run, 1, 1), GateStep::Running);
         assert_eq!(
-            reviewed(&mut rig, &run, 1, 2, 0, &passing(1)),
+            reviewed(rig, run, 1, 2, 0, &passing(1)),
             GateStep::Passed { pr: 12 }
         );
-        rig.moved(&run, State::PrOpen, State::Building);
+        rig.moved(run, State::PrOpen, State::Building);
         rig.sim.set_labels(&["factory:building"]);
         rig.worker.on_start_session(Ok(session()));
         rig.ctx()
@@ -9547,12 +9545,31 @@ mod review_stage {
                 messages::reminder(),
             )
             .unwrap();
-        reported_again(&mut rig, &run, &hub, 2);
-        assert_eq!(gate_passes(&mut rig, &run, 2, 3), GateStep::Running);
+        reported_again(rig, run, hub, 2);
+        assert_eq!(gate_passes(rig, run, 2, 3), GateStep::Running);
+    }
+
+    #[test]
+    fn a_feedback_round_counts_its_review_rounds_and_progress_afresh() {
+        let (mut rig, run, hub) = on();
+        fed_back(&mut rig, &run, &hub);
         assert_eq!(
             reviewed(&mut rig, &run, 2, 4, 10, &open(2, (1, 0))),
             GateStep::SentBack { attempt: 2 }
         );
+    }
+
+    #[test]
+    fn review_state_that_changed_while_the_pr_was_open_is_not_held_against_a_feedback_round() {
+        let (mut rig, run, hub) = on();
+        fed_back(&mut rig, &run, &hub);
+        let state = format!("review-gate-state: round 1 head {HEAD} settled 2\n");
+        let tail = round_tail(0, "done", 2, (0, 0), &state);
+        assert_eq!(
+            reviewed(&mut rig, &run, 2, 4, 0, &tail),
+            GateStep::Passed { pr: 12 }
+        );
+        assert!(has_step(&rig, &run, "review-passed 4"));
     }
 
     #[test]

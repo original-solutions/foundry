@@ -320,8 +320,8 @@ impl Gate<'_, '_> {
             .clone()
             .ok_or_else(|| RunError::Invalid("the reviewed pass is not on record".into()))?;
         let last = log
-            .last_saved
-            .as_ref()
+            .saved
+            .last()
             .filter(|round| round.k != req.k)
             .map(|round| &round.saved);
         let round = review::Round {

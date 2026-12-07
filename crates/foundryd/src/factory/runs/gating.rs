@@ -753,7 +753,6 @@ struct Log {
     review_cnrs: Vec<Cnr>,
     review_waited: u32,
     saved: Vec<SavedRound>,
-    last_saved: Option<SavedRound>,
     review_passed: BTreeSet<u32>,
 }
 
@@ -876,7 +875,6 @@ impl Log {
                             base_attempt: attempt,
                             max_attempt: attempt,
                             max_k: k,
-                            last_saved: log.last_saved.take(),
                             ..Log::default()
                         };
                     }
@@ -1227,7 +1225,6 @@ impl Log {
                         comment,
                     },
                 };
-                self.last_saved = Some(saved.clone());
                 self.saved.push(saved);
             }
             Step::ReviewPassed { k } => {
