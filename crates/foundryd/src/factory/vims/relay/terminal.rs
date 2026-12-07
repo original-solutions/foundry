@@ -428,6 +428,7 @@ async fn drive(
                     shown = None;
                     match attach(&terminals, &tty).await {
                         Ok((held, output, first)) => {
+                            let since = view.now();
                             let mut text = opening(&seed);
                             text.extend_from_slice(&first);
                             if out.send(Ok(Bytes::from(text))).await.is_err() {
@@ -441,7 +442,7 @@ async fn drive(
                                 id: held,
                                 output,
                                 access,
-                                since: view.now(),
+                                since,
                             });
                             renew_apart(&view);
                         }
