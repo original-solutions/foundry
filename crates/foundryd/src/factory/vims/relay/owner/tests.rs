@@ -3384,9 +3384,16 @@ mod lifecycle {
             ..prompted(session)
         });
 
-        rig.ticks(&mut again, a(), 6);
-
+        rig.ticks(&mut again, a(), 2);
         assert!(again.record().is_none(), "{:?}", again.record());
+        rig.ticks(&mut again, a(), 4);
+
+        let record = again.record().expect("settled without its output");
+        assert_eq!(record.state, SessionState::Failed);
+        assert_eq!(
+            record.failure.as_deref(),
+            Some("the output of the fence:1 step could not be read in 3 passes")
+        );
         assert!(rig.asks().is_empty(), "{:?}", rig.asks());
         assert!(
             starts(&rig).is_empty(),
@@ -5893,5 +5900,199 @@ mod ending {
         let record = rig.record(session).unwrap();
         assert_ne!(record.state, SessionState::Failed, "{record:?}");
         assert!(record.fresh_resume);
+    }
+}
+
+mod log_reads {
+    use super::*;
+
+    const EXPIRED: &str = "the operation has expired";
+
+    fn logs_fail(rig: &Rig, operation: &str, times: usize) {
+        for _ in 0..times {
+            rig.vims.when(
+                "operation logs",
+                operation,
+                Reply::refused("not_found", EXPIRED),
+            );
+        }
+    }
+
+    fn exits(rig: &Rig, step: &str, operation: &str, code: i32) {
+        let ended = json!({"id": operation, "status": "succeeded", "exitCode": code}).to_string();
+        rig.vims.when("exec", step, Reply::ok(ended.clone()));
+        for _ in 0..4 {
+            rig.vims
+                .when("operation show", operation, Reply::ok(ended.clone()));
+        }
+    }
+
+    fn reads(rig: &Rig, operation: &str) -> usize {
+        rig.vims
+            .calls()
+            .into_iter()
+            .filter(|call| {
+                call.command() == "operation logs" && call.argv().iter().any(|arg| arg == operation)
+            })
+            .count()
+    }
+
+    fn fence_found(rig: &Rig, session: SessionId) {
+        let fence = SessionStep::Fence {
+            generation: 1,
+            machine: a(),
+        };
+        rig.vims.when(
+            "operation list",
+            &keys::session_key(session, &fence, 1),
+            Reply::ok(
+                json!([{"id": "op_found_fence", "status": "succeeded", "exitCode": 1}]).to_string(),
+            ),
+        );
+        logs_fail(rig, "op_found_fence", 3);
+    }
+
+    fn restarted(plan: Plan) -> Owner {
+        Owner::new(Plan {
+            launch: None,
+            ..plan
+        })
+    }
+
+    const FENCE_FALLBACK: &str = "the output of the fence:1 step could not be read in 3 passes";
+
+    fn settles_after_three_reads(plan: Plan, ended: SessionState) {
+        let rig = Rig::new();
+        let session = plan.session;
+        fence_found(&rig, session);
+        let mut owner = restarted(plan);
+
+        for read in 1..=2 {
+            rig.tick(&mut owner, a());
+            assert_eq!(reads(&rig, "op_found_fence"), read);
+            assert_eq!(
+                rig.record(session),
+                None,
+                "nothing is written after read {read}"
+            );
+            assert_eq!(rig.writes(a()), 0);
+            assert!(
+                owner
+                    .waiting()
+                    .is_some_and(|waiting| waiting.contains("could not be read yet")),
+                "{:?}",
+                owner.waiting()
+            );
+        }
+
+        rig.tick(&mut owner, a());
+
+        let record = rig
+            .record(session)
+            .expect("the failure is written after the third read");
+        assert_eq!(record.owner, a());
+        assert_eq!(record.state, ended);
+        assert_eq!(record.failure.as_deref(), Some(FENCE_FALLBACK));
+        assert_eq!(rig.writes(a()), 1);
+        assert_eq!(owner.waiting(), None);
+
+        rig.ticks(&mut owner, a(), 4);
+
+        assert_eq!(
+            reads(&rig, "op_found_fence"),
+            3,
+            "the logs are not read again"
+        );
+        assert_eq!(rig.writes(a()), 1, "written once");
+        assert!(rig.execs("fence").is_empty(), "no fence is sent");
+        assert!(rig.execs("launch").is_empty());
+    }
+
+    #[test]
+    fn a_restarted_manual_owner_whose_failed_fence_s_logs_fail_three_times_fails_without_its_output()
+     {
+        settles_after_three_reads(plan(SessionId::random(), 1), SessionState::Failed);
+    }
+
+    #[test]
+    fn a_restarted_factory_owner_whose_failed_fence_s_logs_fail_three_times_is_stuck_without_its_output()
+     {
+        settles_after_three_reads(factory_plan(SessionId::random(), 1), SessionState::Stuck);
+    }
+
+    #[test]
+    fn a_launch_that_exits_1_whose_logs_fail_three_times_fails_the_session_without_its_output() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        exits(&rig, "foundry-relay-launch", "op_launch", 1);
+        logs_fail(&rig, "op_launch", 3);
+        let mut owner = Owner::new(plan(session, 1));
+
+        rig.ticks(&mut owner, a(), 8);
+
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.state, SessionState::Failed, "{record:?}");
+        assert_eq!(
+            record.failure.as_deref(),
+            Some("the output of the launch:1 step could not be read in 3 passes")
+        );
+        assert_eq!(reads(&rig, "op_launch"), 3, "the logs are not read again");
+        assert_eq!(rig.execs("launch").len(), 1, "a failed launch is a result");
+        assert!(!rig.kept(session).running);
+    }
+
+    #[test]
+    fn a_capture_that_exits_0_whose_logs_fail_three_times_lets_the_end_go_on_and_keeps_no_screen() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = started(&rig, session, 1);
+        rig.append(session, START);
+        rig.ticks(&mut owner, a(), 2);
+        exits(&rig, "foundry-relay-capture", "op_capture", 0);
+        logs_fail(&rig, "op_capture", 3);
+
+        owner.end();
+        rig.ticks(&mut owner, a(), 6);
+
+        assert!(owner.ready_to_end());
+        assert_eq!(rig.execs("capture").len(), 1);
+        assert_eq!(reads(&rig, "op_capture"), 3, "the logs are not read again");
+        assert_eq!(rig.record(session).unwrap().steps.capture, 1);
+        assert!(
+            !owner.screen(&rig.ctx(a())).exists(),
+            "the fallback text is not kept as the screen"
+        );
+    }
+
+    #[test]
+    fn a_read_that_answers_before_the_limit_uses_the_real_output_and_each_operation_counts_from_0()
+    {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        exits(&rig, "foundry-relay-fence", "op_fence", 0);
+        logs_fail(&rig, "op_fence", 2);
+        rig.vims.when("operation logs", "op_fence", Reply::ok(""));
+        exits(&rig, "foundry-relay-launch", "op_launch", 1);
+        logs_fail(&rig, "op_launch", 2);
+        rig.vims.when(
+            "operation logs",
+            "op_launch",
+            Reply::ok("bash: claude: command not found\n"),
+        );
+        let mut owner = Owner::new(plan(session, 1));
+
+        rig.ticks(&mut owner, a(), 10);
+
+        assert_eq!(reads(&rig, "op_fence"), 3);
+        assert_eq!(reads(&rig, "op_launch"), 3);
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.state, SessionState::Failed, "{record:?}");
+        assert!(
+            record
+                .failure
+                .as_deref()
+                .is_some_and(|failure| failure.contains("claude: command not found")),
+            "{record:?}"
+        );
     }
 }
