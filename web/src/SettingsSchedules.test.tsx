@@ -1,11 +1,11 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Schedule } from "./api";
 import { emptyState } from "./fleet";
 import { SettingsSchedules } from "./SettingsSchedules";
 import { settings } from "./test-fixtures";
-import { json, mockFetch, pageProps, renderApp } from "./test-utils";
+import { json, mockFetch, pageProps, renderApp, type Call } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -101,8 +101,10 @@ describe("SettingsSchedules", () => {
     await screen.findByRole("listitem", { name: "Bump the deps" });
     expect(screen.getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual([
       "Settings change",
+      "Run now Triage the new issues",
       "Resume Triage the new issues",
       "Remove Triage the new issues",
+      "Run now Bump the deps",
       "Pause Bump the deps",
       "Remove Bump the deps",
       "Remove Summarise the week",
@@ -233,5 +235,166 @@ describe("SettingsSchedules", () => {
     remove.release(noContent());
     await waitFor(() => expect(screen.queryByRole("listitem", { name: "Bump the deps" })).toBeNull());
     expect(calls.filter((c) => c.url === "/api/schedules/s1/remove")).toHaveLength(1);
+  });
+});
+
+describe("SettingsSchedules run now", () => {
+  const NOW = Date.UTC(2026, 11, 6, 22, 5);
+  const DATED = "nightly-deps-261207-0805";
+  const question = "Do you want to choose the machine to run on or let Foundry choose?";
+  const fleet = {
+    me: "me",
+    machines: [
+      { id: "me", name: "studio", online: true },
+      { id: "m2", name: "laptop", online: true },
+      { id: "m3", name: "attic", online: false },
+    ],
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  function withFleet(...answers: Response[]): Call[] {
+    const calls = mockFetch(...answers);
+    const inner = fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => (url === "/api/machines" ? json(200, fleet) : inner(url, init))),
+    );
+    return calls;
+  }
+
+  const runNow = (on: HTMLElement) => within(on).queryByRole("button", { name: /^Run now / }) as HTMLButtonElement | null;
+  const scheduleCalls = (calls: Call[]) => calls.filter((c) => c.url.startsWith("/api/schedules"));
+
+  it("shows Run now on a paused schedule, not on one whose project was removed, and hides it while a remove asks to confirm", async () => {
+    mockFetch(listed(paused, active, orphan));
+    await renderApp(<Harness />);
+    const off = await screen.findByRole("listitem", { name: "Triage the new issues" });
+    expect(within(off).getByRole("button", { name: "Run now Triage the new issues" }).textContent).toBe("Run now");
+    expect(runNow(row("Summarise the week"))).toBeNull();
+
+    const on = row("Bump the deps");
+    fireEvent.click(within(on).getByRole("button", { name: /^Remove / }));
+    expect(runNow(on)).toBeNull();
+    fireEvent.click(within(on).getByRole("button", { name: "Cancel" }));
+    expect(runNow(on)).not.toBeNull();
+  });
+
+  it("asks where to run, and Let Foundry choose starts one run of the schedule's task named for now in its zone, without editing the schedule", async () => {
+    const calls = withFleet(listed({ ...active, base: null as unknown as string }), json(202, { request: "r1", reasons: [] }));
+    await renderApp(<Harness />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    const times = on.querySelectorAll("p")[2].textContent;
+
+    fireEvent.click(runNow(on)!);
+    expect(within(on).getByText(question)).toBeDefined();
+    expect(within(on).getByRole("button", { name: "Choose a machine" })).toBeDefined();
+    expect(within(on).getByRole("button", { name: "Cancel" })).toBeDefined();
+    fireEvent.click(within(on).getByRole("button", { name: "Let Foundry choose" }));
+
+    expect(await within(row("Bump the deps")).findByText("Waiting for a machine with room")).toBeDefined();
+    expect(calls[1]).toEqual({
+      url: "/api/workspaces",
+      method: "POST",
+      body: { project: "p1", base: "", name: DATED, machine: "choose", model: "opus", prompt: "Bump the deps\nand run the tests" },
+    });
+    expect(within(row("Bump the deps")).queryByText(question)).toBeNull();
+    expect(scheduleCalls(calls)).toHaveLength(1);
+    expect(row("Bump the deps").querySelectorAll("p")[2].textContent).toBe(times);
+  });
+
+  it("lists this machine and the others to choose from, with an offline one disabled", async () => {
+    withFleet(listed(active));
+    await renderApp(<Harness />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    fireEvent.click(runNow(on)!);
+    fireEvent.click(within(on).getByRole("button", { name: "Choose a machine" }));
+
+    await within(on).findByRole("option", { name: "laptop" });
+    const options = within(within(on).getByRole("combobox", { name: "Machine" })).getAllByRole("option") as HTMLOptionElement[];
+    expect(options.map((o) => [o.textContent, o.disabled])).toEqual([
+      ["this machine", false],
+      ["laptop", false],
+      ["attic (offline)", true],
+    ]);
+  });
+
+  it("starts the run on the machine picked, then says it started", async () => {
+    const calls = withFleet(listed({ ...active, base: "release" }), json(201, { id: "w1" }), json(201, { id: "sess1" }));
+    await renderApp(<Harness />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    fireEvent.click(runNow(on)!);
+    fireEvent.click(within(on).getByRole("button", { name: "Choose a machine" }));
+    await within(on).findByRole("option", { name: "laptop" });
+    fireEvent.change(within(on).getByRole("combobox", { name: "Machine" }), { target: { value: "m2" } });
+    fireEvent.click(within(on).getByRole("button", { name: "Run" }));
+
+    expect(await within(row("Bump the deps")).findByText("Started")).toBeDefined();
+    expect(calls.slice(1)).toEqual([
+      { url: "/api/workspaces", method: "POST", body: { project: "p1", base: "release", name: DATED, machine: "m2" } },
+      { url: "/api/workspaces/w1/sessions", method: "POST", body: { model: "opus", prompt: "Bump the deps\nand run the tests" } },
+    ]);
+    expect(within(row("Bump the deps")).queryByRole("combobox", { name: "Machine" })).toBeNull();
+    expect(scheduleCalls(calls)).toHaveLength(1);
+  });
+
+  it("starts the run on this machine when this machine is picked", async () => {
+    const calls = withFleet(listed(paused), json(201, { id: "w2" }), json(201, { id: "sess2" }));
+    await renderApp(<Harness />);
+    const off = await screen.findByRole("listitem", { name: "Triage the new issues" });
+    fireEvent.click(runNow(off)!);
+    fireEvent.click(within(off).getByRole("button", { name: "Choose a machine" }));
+    await within(off).findByRole("option", { name: "laptop" });
+    fireEvent.click(within(off).getByRole("button", { name: "Run" }));
+
+    expect(await within(row("Triage the new issues")).findByText("Started")).toBeDefined();
+    expect(calls[1]).toEqual({ url: "/api/workspaces", method: "POST", body: { project: "p1", base: "", name: "weekly-triage-261207-0805" } });
+  });
+
+  it("starts nothing on Cancel", async () => {
+    const calls = withFleet(listed(active));
+    await renderApp(<Harness />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    fireEvent.click(runNow(on)!);
+    fireEvent.click(within(on).getByRole("button", { name: "Cancel" }));
+
+    expect(within(on).queryByText(question)).toBeNull();
+    expect(within(on).queryByRole("button", { name: "Let Foundry choose" })).toBeNull();
+    expect(calls).toHaveLength(1);
+  });
+
+  it("keeps Run now, Pause and Remove off while a start is in flight", async () => {
+    const start = held();
+    const calls = withFleet(listed(active), start.answer);
+    await renderApp(<Harness />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    fireEvent.click(runNow(on)!);
+    fireEvent.click(within(on).getByRole("button", { name: "Let Foundry choose" }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+
+    expect(runNow(on)!.disabled).toBe(true);
+    expect((within(on).getByRole("button", { name: /^Pause / }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(on).getByRole("button", { name: /^Remove / }) as HTMLButtonElement).disabled).toBe(true);
+    start.release(json(202, { request: "r1", reasons: [] }));
+    expect(await within(row("Bump the deps")).findByText("Waiting for a machine with room")).toBeDefined();
+    expect(runNow(row("Bump the deps"))!.disabled).toBe(false);
+  });
+
+  it("says why a start failed, on its row, lets it be tried again, and calls no schedule endpoint", async () => {
+    const calls = withFleet(listed(active, paused), json(409, { error: `a workspace named ${DATED} exists` }));
+    await renderApp(<Harness />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    fireEvent.click(runNow(on)!);
+    fireEvent.click(within(on).getByRole("button", { name: "Let Foundry choose" }));
+
+    expect((await within(row("Bump the deps")).findByRole("alert")).textContent).toBe(`a workspace named ${DATED} exists`);
+    expect(within(row("Triage the new issues")).queryByRole("alert")).toBeNull();
+    expect((within(row("Bump the deps")).getByRole("button", { name: "Let Foundry choose" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(within(row("Bump the deps")).queryByText("Started")).toBeNull();
+    expect(scheduleCalls(calls)).toEqual([{ url: "/api/schedules", method: "GET", body: undefined }]);
   });
 });
