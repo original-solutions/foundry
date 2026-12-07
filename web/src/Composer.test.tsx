@@ -778,6 +778,22 @@ describe("Composer skill suggestions", () => {
     expect(calls.filter((c) => c.method === "POST")).toEqual([]);
   });
 
+  it("still starts the task on ⌘ or Ctrl+Enter while the list shows, and leaves Shift+Enter to the box", async () => {
+    const calls = mockFetch(json(201, { id: "w9" }), json(201, { id: "s9" }));
+    const created = vi.fn();
+    await renderApp(<WithSkills onCreated={created} />);
+    type("/wee");
+
+    fireEvent.keyDown(taskBox(), { key: "Enter", shiftKey: true });
+    expect(taskBox().value).toBe("/wee");
+    expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+
+    fireEvent.keyDown(taskBox(), { key: "Enter", ctrlKey: true });
+
+    await waitFor(() => expect(created).toHaveBeenCalledWith("s9", null));
+    expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", prompt: "/wee" } });
+  });
+
   it("completes a skill that is clicked", async () => {
     await renderApp(<WithSkills />);
     type("/");

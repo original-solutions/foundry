@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Skill } from "./api";
+import type { SharedSettings, Skill } from "./api";
 import { skillCommand, skillMatches } from "./slashSkills";
 
 function skill(name: string, description = `${name} does its job`, id = name): Skill {
@@ -44,8 +44,13 @@ describe("skillMatches", () => {
     expect(names("/zzz")).toEqual([]);
   });
 
-  it("lists a name held by two skills once", () => {
-    expect(names("/wee", [skill("weekly-deps", "old", "a"), skill("weekly-deps", "new", "b")])).toEqual(["weekly-deps"]);
+  it("lists a name held by two skills once, as the one with the newer stamp", () => {
+    const twins = [skill("weekly-deps", "old", "a"), skill("weekly-deps", "new", "b"), skill("weekly-deps", "tied", "c")];
+    const described = (stamps: SharedSettings["stamps"]) => skillMatches("/wee", twins, stamps).map((s) => s.description);
+    expect(described({})).toEqual(["old"]);
+    expect(described({ "skill:a": { seq: 3, by: "m1" }, "skill:b": { seq: 5, by: "m2" } })).toEqual(["new"]);
+    expect(described({ "skill:a": { seq: 5, by: "m1" }, "skill:b": { seq: 3, by: "m2" } })).toEqual(["old"]);
+    expect(described({ "skill:a": { seq: 5, by: "m2" }, "skill:c": { seq: 5, by: "m1" } })).toEqual(["tied"]);
   });
 });
 

@@ -1,5 +1,5 @@
 import { Dialog } from "radix-ui";
-import { useRef } from "react";
+import { useRef, type MutableRefObject } from "react";
 import type { MachineHeld, Project, SharedSettings } from "./api";
 import { Composer, useCreateWorkspace } from "./Composer";
 import { SparkIcon } from "./FirstPrompt";
@@ -34,6 +34,7 @@ export function NewTask({
   onCreated: (session: string) => void;
 }) {
   const started = useRef(false);
+  const back = useRef<() => boolean>(() => false);
   const focus = useReturnFocus(() => {
     const opened = started.current;
     started.current = false;
@@ -45,7 +46,7 @@ export function NewTask({
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/60 backdrop-blur-[2px]" />
         <Dialog.Content
           {...focus}
-          onEscapeKeyDown={(event) => event.target instanceof Element && event.target.hasAttribute("aria-activedescendant") && event.preventDefault()}
+          onEscapeKeyDown={(event) => back.current() && event.preventDefault()}
           className="fixed inset-x-2 top-2 z-50 mx-auto max-h-[calc(100dvh-1rem)] max-w-2xl overflow-y-auto rounded-2xl border border-neutral-700/70 bg-neutral-950 p-4 text-sm text-neutral-100 shadow-2xl shadow-black/60 sm:top-[12vh] sm:p-6"
         >
           <Body
@@ -63,6 +64,7 @@ export function NewTask({
               onCreated(session);
             }}
             close={() => onOpenChange(false)}
+            backRef={back}
           />
         </Dialog.Content>
       </Dialog.Portal>
@@ -81,6 +83,7 @@ function Body({
   held,
   onCreated,
   close,
+  backRef,
 }: {
   projects: Project[];
   workspaces: WorkspaceView[];
@@ -92,6 +95,7 @@ function Body({
   held?: MachineHeld;
   onCreated: (session: string) => void;
   close: () => void;
+  backRef: MutableRefObject<() => boolean>;
 }) {
   const launch = useCreateWorkspace();
   return (
@@ -122,6 +126,7 @@ function Body({
         initialFiles={files}
         settings={settings}
         held={held}
+        backRef={backRef}
         onCreated={(session, warning) => {
           onCreated(session);
           if (!warning) close();
