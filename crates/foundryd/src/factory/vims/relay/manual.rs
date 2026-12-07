@@ -2985,5 +2985,169 @@ mod tests {
             pass(1_005);
             assert_eq!(probed(), settled);
         }
+
+        fn creates_dir(rig: &Rig) -> std::path::PathBuf {
+            rig._dir.path().join("relay").join("creates")
+        }
+
+        fn step_until_sent(rig: &Rig, manual: &mut Manual, sent: usize) {
+            for _ in 0..20 {
+                if rig.calls("new").len() >= sent {
+                    return;
+                }
+                manual.step();
+                rig.clock.advance(READ_EVERY);
+            }
+            panic!("the create was never sent again: {:?}", rig.vims.calls());
+        }
+
+        #[test]
+        fn a_create_refused_at_the_call_and_sent_again_is_found_under_its_later_key() {
+            let rig = Rig::new();
+            rig.vims
+                .on("new", Reply::refused("CREDIT_EXHAUSTED", "out of credit"));
+            rig.vims.on("new", Reply::timeout());
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            assert!(!manual.step());
+            assert_eq!(rig.calls("new").len(), 1);
+            rig.clock.advance(Duration::from_secs(30));
+            step_until_sent(&rig, &mut manual, 2);
+            let workspace = manual.workspace();
+            drop(manual);
+            lists(&rig, workspace, 1, found(json!([])));
+            lists(
+                &rig,
+                workspace,
+                2,
+                found(json!([{"id": "op_2", "status": "running", "workspaceId": "wsp_later"}])),
+            );
+            rig.relay.settle_cut_off();
+            let settled = now(&rig, workspace);
+            assert_eq!(settled.vims_id.as_deref(), Some("wsp_later"), "{settled:?}");
+            assert!(settled.setup_failed, "{settled:?}");
+            assert!(!settled.removed, "{settled:?}");
+        }
+
+        #[test]
+        fn a_create_refused_at_the_call_and_not_sent_again_is_marked_removed() {
+            let rig = Rig::new();
+            rig.vims
+                .on("new", Reply::refused("CREDIT_EXHAUSTED", "out of credit"));
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            assert!(!manual.step());
+            let workspace = manual.workspace();
+            drop(manual);
+            lists(&rig, workspace, 1, found(json!([])));
+            rig.relay.settle_cut_off();
+            assert!(now(&rig, workspace).removed);
+            assert_eq!(list_calls(&rig), 1);
+        }
+
+        #[test]
+        fn a_start_cut_off_before_its_create_was_sent_is_removed_with_no_key_read() {
+            let rig = Rig::new();
+            rig.grant(false);
+            rig.script("", 0);
+            let (_, manual) = rig.begin(start()).unwrap();
+            let workspace = manual.workspace();
+            drop(manual);
+            rig.relay.settle_cut_off();
+            assert!(now(&rig, workspace).removed);
+            assert_eq!(list_calls(&rig), 0);
+        }
+
+        #[test]
+        fn a_create_whose_attempt_cannot_be_kept_is_not_sent_until_it_can_be() {
+            let rig = Rig::new();
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            let kept = creates_dir(&rig).join(manual.workspace().to_string());
+            std::fs::remove_file(&kept).unwrap();
+            std::fs::create_dir_all(kept.join("in-the-way")).unwrap();
+            assert!(!manual.step());
+            rig.clock.advance(READ_EVERY);
+            assert!(!manual.step());
+            assert_eq!(rig.calls("new").len(), 0);
+            std::fs::remove_dir_all(&kept).unwrap();
+            rig.finish(&mut manual);
+            assert_eq!(rig.calls("new").len(), 1);
+        }
+
+        #[test]
+        fn a_start_whose_attempts_cannot_be_kept_is_refused_with_nothing_recorded() {
+            let rig = Rig::new();
+            rig.script("", 0);
+            std::fs::create_dir_all(rig._dir.path().join("relay")).unwrap();
+            std::fs::write(creates_dir(&rig), "in the way").unwrap();
+            let refused = rig.begin(start()).err().unwrap();
+            assert!(
+                refused.to_string().contains("could not be recorded"),
+                "{refused}"
+            );
+            assert!(rig.records().is_empty());
+        }
+
+        #[test]
+        fn a_named_or_ended_start_keeps_no_attempt() {
+            let rig = Rig::new();
+            let (workspace, mut manual) = rig.ready_and_started();
+            rig.finish(&mut manual);
+            drop(manual);
+            assert!(!creates_dir(&rig).join(workspace.to_string()).exists());
+            let cut = Rig::new();
+            cut.grant(false);
+            cut.script("", 0);
+            let (_, manual) = cut.begin(start()).unwrap();
+            let workspace = manual.workspace();
+            drop(manual);
+            assert!(creates_dir(&cut).join(workspace.to_string()).exists());
+            cut.relay.settle_cut_off();
+            assert!(!creates_dir(&cut).join(workspace.to_string()).exists());
+        }
+
+        #[test]
+        fn a_settle_that_finds_the_start_running_writes_nothing() {
+            let rig = Rig::new();
+            rig.grant(false);
+            rig.script("", 0);
+            let (_, manual) = rig.begin(start()).unwrap();
+            let workspace = manual.workspace();
+            let before = now(&rig, workspace);
+            rig.relay.settle(workspace, Cut::Removed);
+            assert_eq!(now(&rig, workspace), before);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_running_relay_settles_a_cut_off_start_only_once_its_last_call_could_have_landed()
+         {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            let running = tokio::spawn(rig.relay.clone().run());
+            let quiet = crate::factory::vims::cli::LIMIT * 2;
+            rig.clock.advance(quiet - Duration::from_secs(1));
+            for _ in 0..15 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let early = now(&rig, record.workspace);
+            rig.clock.advance(Duration::from_secs(1));
+            let mut settled = None;
+            for _ in 0..250 {
+                let read = now(&rig, record.workspace);
+                if read.removed {
+                    settled = Some(read);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            running.abort();
+            assert_eq!(
+                early, record,
+                "settled before a cut-off call could have landed"
+            );
+            assert!(settled.is_some(), "never settled");
+        }
     }
 }
