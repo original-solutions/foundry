@@ -690,8 +690,7 @@ fn parse_gate(text: &str) -> Option<Step> {
             let [k, status, round, score, head, blockers, actions, comment] = part[..] else {
                 return None;
             };
-            if status.is_empty() || score.is_empty() || !is_commit_id(head) || comment.is_empty()
-            {
+            if status.is_empty() || score.is_empty() || !is_commit_id(head) || comment.is_empty() {
                 return None;
             }
             Some(Step::ReviewSaved {
@@ -1985,11 +1984,17 @@ pub(crate) mod gate_forms {
             "ReviewRequested",
             "review-requested 1 3 nothex 00000000-0000-0000-0000-000000000002",
         ),
-        ("ReviewRequested", "review-requested 01 3 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 vps"),
+        (
+            "ReviewRequested",
+            "review-requested 01 3 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 vps",
+        ),
         ("ReviewCouldNotRun", "review-could-not-run 1 3 1 1"),
         ("ReviewCouldNotRun", "review-could-not-run x 3 1 1 why"),
         ("ReviewWaiting", "review-waiting"),
-        ("ReviewSaved", "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2"),
+        (
+            "ReviewSaved",
+            "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2",
+        ),
         (
             "ReviewSaved",
             "review-saved 3 open two 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 https://x",

@@ -278,7 +278,7 @@ fn check(
     }
 }
 
-fn review_checkout(link: &Path) -> Option<PathBuf> {
+pub(crate) fn review_checkout(link: &Path) -> Option<PathBuf> {
     let folder = std::fs::canonicalize(link).ok()?;
     if !folder.is_dir() {
         return None;

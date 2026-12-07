@@ -361,7 +361,9 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let terminals = Arc::new(Terminals::new(me, store.clone(), &home, holder));
     terminals.reattach_all().await?;
     let workspaces = Arc::new(
-        Workspaces::new(me, store.clone(), &home, terminals.clone()).with_secrets(secrets.clone()),
+        Workspaces::new(me, store.clone(), &home, terminals.clone())
+            .with_secrets(secrets.clone())
+            .with_gateway_url(gateway_url.clone()),
     );
     workspaces.sweep().await?;
 

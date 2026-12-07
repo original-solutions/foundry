@@ -6513,3 +6513,281 @@ async fn an_archive_refused_as_dirty_keeps_the_files_folder() {
     assert!(path.exists(), "a refused archive keeps the files");
     assert!(!setup.record(id).unwrap().deleted);
 }
+
+mod review_setup {
+    use super::*;
+    use crate::factory::worker::CreateWorkspace;
+
+    const POSTER: &str = "original-solutions-foundry[bot]";
+    const REVIEW_TOKEN: &str = "ghs_reviewTokenValue0123456789abcdefXYZ";
+    const GATEWAY_KEY: &str = "sk-gateway-key-0123456789abcdef";
+    const RUN: &str = "rawphp__softfac__9__1";
+
+    fn review_of(sha: &str) -> ReviewSetup {
+        ReviewSetup {
+            repo: "rawphp/softfac".into(),
+            pr: 12,
+            issue: 9,
+            attempt: 1,
+            k: 2,
+            base: "main".into(),
+            head: sha.into(),
+            title: "$(touch pwned)".into(),
+            body: "-rf the body\n\n## Issue #9\n\nDo it; rm -rf /".into(),
+            poster: POSTER.into(),
+            token: REVIEW_TOKEN.into(),
+        }
+    }
+
+    fn tools(setup: &mut Setup) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tools = setup.remotes.path().join("tools");
+        let checkout = tools.join("tc-review-gate");
+        std::fs::create_dir_all(checkout.join("review_gate")).unwrap();
+        std::fs::write(checkout.join("review_gate").join("__main__.py"), "").unwrap();
+        let skill = checkout.join("skills").join("review-gate");
+        std::fs::create_dir_all(&skill).unwrap();
+        let link = tools.join("review-gate");
+        std::os::unix::fs::symlink(&skill, &link).unwrap();
+        let program = tools.join("review-round.sh");
+        std::fs::write(
+            &program,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > .factory/args.txt\nenv > .factory/env.txt\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let inner = Arc::get_mut(&mut setup.workspaces.inner).unwrap();
+        inner.review_link = Some(link);
+        inner.review_program = program;
+        std::fs::canonicalize(checkout).unwrap()
+    }
+
+    fn lines_of(path: &Path) -> Vec<String> {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    async fn reviewed(setup: &Setup) -> (Remote, WorkspaceId, PathBuf, String) {
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let sha = setup.remote_at(&remote, "main");
+        let id = setup
+            .make(
+                &remote,
+                "fac/9-1-v2",
+                commit_of(&sha),
+                Provision::Review(review_of(&sha)),
+                tag(remote.project, RUN),
+            )
+            .await
+            .unwrap();
+        let terminal = setup.setup_ended(id).await;
+        assert_eq!(terminal.exit_code, Some(0));
+        let folder = setup.folder_of(remote.project, id);
+        (remote, id, folder, sha)
+    }
+
+    #[tokio::test]
+    async fn a_review_setup_runs_review_round_on_its_request_with_the_token_and_no_shell() {
+        let mut setup = Setup::new();
+        let checkout = tools(&mut setup);
+        let (remote, id, worktree, sha) = reviewed(&setup).await;
+
+        assert_eq!(
+            lines_of(&worktree.join(".factory/args.txt")),
+            ["review-round", ".factory/review-request.json"]
+        );
+        let env = lines_of(&worktree.join(".factory/env.txt"));
+        for want in [
+            format!("GITHUB_TOKEN={REVIEW_TOKEN}"),
+            "GH_TOKEN=".to_owned(),
+            "GIT_ASKPASS=".to_owned(),
+            "GH_CONFIG_DIR=/dev/null".to_owned(),
+        ] {
+            assert!(env.contains(&want), "no line {want:?} in {env:?}");
+        }
+        assert!(
+            !env.iter().any(|line| line.starts_with("ANTHROPIC_")),
+            "{env:?}"
+        );
+        assert!(!worktree.join("pwned").exists(), "the title ran");
+
+        let text = std::fs::read_to_string(worktree.join(".factory/review-request.json")).unwrap();
+        assert!(!text.contains(REVIEW_TOKEN), "{text}");
+        let request: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            request,
+            serde_json::json!({
+                "repo": "rawphp/softfac",
+                "pr": 12,
+                "issue": 9,
+                "attempt": 1,
+                "k": 2,
+                "base": "main",
+                "head": sha,
+                "title": "$(touch pwned)",
+                "body": "-rf the body\n\n## Issue #9\n\nDo it; rm -rf /",
+                "login": POSTER,
+                "checkout": checkout,
+                "out": ".factory/review-out",
+            })
+        );
+
+        let marker =
+            std::fs::read_to_string(setup.workspaces.inner.marker_path(remote.project, id))
+                .unwrap();
+        assert!(marker.contains("review-round"), "{marker}");
+        assert!(!marker.contains(REVIEW_TOKEN), "{marker}");
+    }
+
+    #[tokio::test]
+    async fn a_review_gets_the_gateway_and_a_gate_beside_it_still_gets_no_token_and_no_model() {
+        let secrets = Arc::new(MemorySecrets::default());
+        secrets.set(crate::secrets::GATEWAY, GATEWAY_KEY).unwrap();
+        let mut setup = Setup::with_secrets(secrets);
+        Arc::get_mut(&mut setup.workspaces.inner)
+            .unwrap()
+            .gateway_url = Some("https://gw.example".into());
+        tools(&mut setup);
+        let (remote, _, review, sha) = reviewed(&setup).await;
+        let env = lines_of(&review.join(".factory/env.txt"));
+        for want in [
+            format!("GITHUB_TOKEN={REVIEW_TOKEN}"),
+            "ANTHROPIC_BASE_URL=https://gw.example".to_owned(),
+            format!("ANTHROPIC_AUTH_TOKEN={GATEWAY_KEY}"),
+        ] {
+            assert!(env.contains(&want), "no line {want:?} in {env:?}");
+        }
+
+        let gate = setup
+            .make(
+                &remote,
+                "fac/9-1-g1",
+                commit_of(&sha),
+                commands(&["env"], 30),
+                tag(remote.project, RUN),
+            )
+            .await
+            .unwrap();
+        let terminal = setup.setup_ended(gate).await;
+        let screen = setup.screen(terminal.id).await;
+        let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
+        assert!(lines.contains(&"GITHUB_TOKEN="), "{screen:?}");
+        assert!(!screen.contains(REVIEW_TOKEN), "{screen:?}");
+        assert!(!screen.contains("ANTHROPIC_"), "{screen:?}");
+    }
+
+    #[tokio::test]
+    async fn a_review_whose_gateway_has_no_key_is_refused_and_makes_nothing() {
+        let mut setup = Setup::new();
+        Arc::get_mut(&mut setup.workspaces.inner)
+            .unwrap()
+            .gateway_url = Some("https://gw.example".into());
+        tools(&mut setup);
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let sha = setup.remote_at(&remote, "main");
+        let error = setup
+            .make(
+                &remote,
+                "fac/9-1-v2",
+                commit_of(&sha),
+                Provision::Review(review_of(&sha)),
+                tag(remote.project, RUN),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, WorkspaceError::ReviewNotReady(_)),
+            "{error:?}"
+        );
+        assert!(setup.workspace_records().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_machine_with_no_review_gate_checkout_refuses_the_review_without_its_token() {
+        let mut setup = Setup::new();
+        tools(&mut setup);
+        Arc::get_mut(&mut setup.workspaces.inner)
+            .unwrap()
+            .review_link = None;
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let sha = setup.remote_at(&remote, "main");
+        let error = setup
+            .make(
+                &remote,
+                "fac/9-1-v2",
+                commit_of(&sha),
+                Provision::Review(review_of(&sha)),
+                tag(remote.project, RUN),
+            )
+            .await
+            .unwrap_err();
+        let said = error.to_string();
+        assert!(said.contains("review-gate"), "{said}");
+        assert!(!said.contains(REVIEW_TOKEN), "{said}");
+        assert!(!format!("{error:?}").contains(REVIEW_TOKEN));
+        assert!(setup.workspace_records().is_empty());
+        assert!(setup.folders(remote.project).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_factory_folder_that_is_a_link_in_the_reviewed_commit_is_refused() {
+        let mut setup = Setup::new();
+        tools(&mut setup);
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let outside = setup.remotes.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, remote.src.join(".factory")).unwrap();
+        remote.push("main", &[]);
+        let sha = setup.remote_at(&remote, "main");
+        let error = setup
+            .make(
+                &remote,
+                "fac/9-1-v2",
+                commit_of(&sha),
+                Provision::Review(review_of(&sha)),
+                tag(remote.project, RUN),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, WorkspaceError::ReviewNotReady(_)),
+            "{error:?}"
+        );
+        assert!(!outside.join("review-request.json").exists());
+    }
+
+    #[test]
+    fn the_debug_of_a_review_setup_and_of_its_create_hides_the_token() {
+        let setup = Provision::Review(review_of(&"a".repeat(40)));
+        let debug = format!("{setup:?}");
+        assert!(!debug.contains(REVIEW_TOKEN), "{debug}");
+        assert!(debug.contains(POSTER), "{debug}");
+        let create = CreateWorkspace {
+            project: ProjectId::random(),
+            name: "fac/9-1-v2".into(),
+            checkout: commit_of(&"a".repeat(40)),
+            setup,
+            tag: FactoryTag {
+                project: ProjectId::random(),
+                run: RUN.into(),
+            },
+            turn_mode: Default::default(),
+        };
+        assert!(!format!("{create:?}").contains(REVIEW_TOKEN));
+    }
+
+    #[test]
+    fn a_review_setup_crosses_the_wire_as_its_own_kind() {
+        let setup = Provision::Review(review_of(&"a".repeat(40)));
+        let json = serde_json::to_value(&setup).unwrap();
+        assert_eq!(json["kind"], "review");
+        assert_eq!(json["poster"], POSTER);
+        assert_eq!(serde_json::from_value::<Provision>(json).unwrap(), setup);
+        let bare: Provision =
+            serde_json::from_value(serde_json::json!({"kind": "review"})).unwrap();
+        assert_eq!(bare, Provision::Review(ReviewSetup::default()));
+    }
+}
