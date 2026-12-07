@@ -127,6 +127,11 @@ impl Relay {
                 "the session's workspace is not known".to_owned(),
             ));
         };
+        if manual.owner != self.me {
+            return Err(Refusal::Refused(
+                "the session's workspace is owned by another machine".to_owned(),
+            ));
+        }
         if manual.removal_asked || manual.removed {
             return Err(Refusal::Refused(MARKED.to_owned()));
         }

@@ -2776,6 +2776,18 @@ mod session_ending {
         assert_eq!(status, 204, "{body}");
         assert!(served.session(plan.session).stop_pending);
         served.ticks(6);
+        let sent = |name: &str| {
+            served
+                .vims
+                .calls()
+                .into_iter()
+                .filter(|call| {
+                    call.command() == "exec" && call.argv().iter().any(|arg| arg == name)
+                })
+                .count()
+        };
+        assert_eq!(sent("foundry-relay-capture"), 1);
+        assert_eq!(sent("foundry-relay-kill"), 1);
         let record = served.session(plan.session);
         assert!(!record.stop_pending);
         assert_eq!(record.state, SessionState::Finished);

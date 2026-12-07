@@ -4069,4 +4069,98 @@ mod ending {
         );
         assert!(resumes(&rig.kept(session).command, "cc-1"));
     }
+
+    #[test]
+    fn resume_of_a_session_that_failed_with_no_session_end_launches_with_claude_code_s_session_id()
+    {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = working(&rig, session);
+        rig.vims
+            .exec(WS, &kill_exec(&caller(session, 1, a())), "test/gone")
+            .unwrap();
+        rig.ticks(&mut owner, a(), 3);
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Failed);
+
+        owner.resume(&rig.ctx(a())).unwrap();
+        rig.ticks(&mut owner, a(), 3);
+
+        let launches = rig.execs("launch");
+        assert_eq!(launches.len(), 2, "{:?}", rig.vims.calls());
+        assert_eq!(
+            launches[1].key(),
+            Some(keys::session_key(session, &SessionStep::Launch(2), 1).as_str())
+        );
+        assert!(
+            resumes(&launches[1].argv(), "cc-1"),
+            "{:?}",
+            launches[1].argv()
+        );
+        assert!(resumes(&rig.kept(session).command, "cc-1"));
+    }
+
+    #[test]
+    fn resume_on_a_sleeping_workspace_with_no_room_waits_then_wakes_and_launches_once_room_is_granted()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = stopped_by_hand(&rig, session, START);
+        *rig.room.granted.lock().unwrap() = false;
+        rig.vims.sleep(WS);
+        owner.set_power(Power::Asleep, &rig.ctx(a()));
+
+        owner.resume(&rig.ctx(a())).unwrap();
+        rig.ticks(&mut owner, a(), 4);
+
+        assert!(calls_of(&rig, "start").is_empty(), "no room, no wake");
+        assert_eq!(rig.execs("launch").len(), 1);
+        assert!(
+            owner
+                .waiting()
+                .is_some_and(|reason| reason.contains("Vims is full")),
+            "{:?}",
+            owner.waiting()
+        );
+
+        *rig.room.granted.lock().unwrap() = true;
+        rig.ticks(&mut owner, a(), 6);
+
+        let starts = calls_of(&rig, "start");
+        assert_eq!(starts.len(), 1);
+        assert_eq!(
+            starts[0].key(),
+            Some(keys::session_key(session, &SessionStep::Wake(1), 1).as_str())
+        );
+        let launches = rig.execs("launch");
+        assert_eq!(launches.len(), 2);
+        assert_eq!(
+            launches[1].key(),
+            Some(keys::session_key(session, &SessionStep::Launch(2), 1).as_str())
+        );
+        let calls = rig.vims.calls();
+        let woke = calls
+            .iter()
+            .position(|call| call.command() == "start")
+            .unwrap();
+        let relaunched = calls
+            .iter()
+            .rposition(|call| call.argv().iter().any(|arg| arg == "foundry-relay-launch"))
+            .unwrap();
+        assert!(woke < relaunched);
+    }
+
+    #[test]
+    fn resume_of_a_factory_session_is_refused_and_sends_no_launch() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = Owner::new(factory_plan(session, 1));
+        rig.ticks(&mut owner, a(), 2);
+        assert_eq!(rig.execs("launch").len(), 1);
+
+        assert!(owner.resume(&rig.ctx(a())).is_err());
+        rig.ticks(&mut owner, a(), 3);
+
+        assert_eq!(rig.execs("launch").len(), 1);
+        assert_eq!(rig.kept(session).launches, 1);
+    }
 }
