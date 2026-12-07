@@ -288,7 +288,7 @@
 use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
-use foundry_proto::state::{SessionState, TerminalState};
+use foundry_proto::state::SessionState;
 use serde_json::Value;
 
 use super::progress::{
@@ -297,10 +297,10 @@ use super::progress::{
 };
 use super::resume::BRANCH_REFUSED;
 use super::round::{
-    Records, archive_old, decision_detail, model_of, note, note_step, run_base, stuck_step,
-    unreachable_long,
+    self, NoApproval, Records, RoundLaunch, RoundStep, archive_old, decision_detail, launch_failed,
+    note, note_step, setup_failed, stuck_step,
 };
-use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
+use super::start::FIRST_PROMPT_COUNT;
 use super::{
     ActionPayload, Closing, ForwardPayload, Progress, RunContext, RunError, Stop, abandon,
     apply_actions, closed_issue, end_own_merge, end_run, finish_decision, go_stuck,
@@ -312,21 +312,15 @@ use crate::factory::github::read::{
     InlineComment as ItemInline, is_safe_branch_name,
 };
 use crate::factory::github::{OtherKind, TrackerError};
-use crate::factory::ledger::events::{
-    Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom, names,
-};
+use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
 use crate::factory::ledger::steps::{
     BODY_EDIT_DROPPED, BODY_EDIT_FORWARDED, COMMENT_DROPPED, ReadResult, RoundKind, Step,
 };
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
-use crate::factory::messages::{
-    self, CommentDropReason, LAUNCH_FAILED, Message, prepare_output_tail,
-};
+use crate::factory::messages::{self, CommentDropReason, LAUNCH_FAILED, Message};
 use crate::factory::placing::{self, Reserved, Slots};
-use crate::factory::text;
-use crate::factory::worker::{CreateWorkspace, Target, WorkerError, fleet_machine};
-use crate::sessions::factory::{BODY_PATH, FactoryStart, SendRefused};
-use crate::workspaces::{Checkout, FactoryTag, Setup};
+use crate::factory::worker::Target;
+use crate::sessions::factory::{BODY_PATH, SendRefused};
 
 /// Why a round that has feedback does not start when every run slot is held.
 pub const NO_SLOT: &str = "no run slot is free";
@@ -339,8 +333,8 @@ pub const NO_MACHINE: &str = "no machine can take the round";
 const CLEAN_READ_MARGIN_MS: u64 = 60_000;
 
 /// The codes of the stuck paths this step begins once a round is decided.
-const STUCK_SETUP: &str = "feedback-setup-failed";
-const STUCK_LAUNCH: &str = "feedback-launch-failed";
+const STUCK_SETUP: &str = setup_failed(RoundKind::Feedback);
+const STUCK_LAUNCH: &str = launch_failed(RoundKind::Feedback);
 const STUCK_BRANCH: &str = "launch-failed";
 
 /// What a pass of [`advance`] did.
@@ -1072,12 +1066,12 @@ pub fn advance(
     }
     if let Some(round) = &round {
         if !round.launched() {
-            return carry_on(
+            return launch_round(
                 ctx, run, shared, slots, reserved, &events, &seen, round, &last,
             );
         }
         if round.launches == 1 && seen.state == Some(State::Building) {
-            return resend(ctx, run, &seen, round, &last);
+            return resend_first(ctx, run, &seen, round, &last);
         }
     }
     if seen.state != Some(State::PrOpen) {
@@ -1517,7 +1511,7 @@ fn first_message(
 /// archive, the workspace, its setup and the session, each from where the ledger shows it
 /// stopped.
 #[allow(clippy::too_many_arguments)]
-fn carry_on(
+fn launch_round(
     ctx: &RunContext<'_>,
     run: &RunId,
     shared: &SharedSettings,
@@ -1627,258 +1621,62 @@ fn carry_on(
             return Ok(FeedbackStep::Preparing(Wait::Archive));
         }
     }
-    // A machine that stays away for 15 minutes before the session started is given up.
-    if unreachable_long(ctx, fleet_machine(target)?) {
-        note_step(
-            ctx,
-            run,
-            RoundKind::Feedback,
-            &Step::RoundMachineGivenUp {
-                kind: RoundKind::Feedback,
-                k: n,
-                machine: Some(target.to_string()),
-            },
-            "feedback-machine-given-up",
-        )?;
-        let next = placing::place_run(ctx.view, shared, &ctx.project.login, reserved);
-        return match next {
-            Ok(target) => {
-                note_step(
-                    ctx,
-                    run,
-                    RoundKind::Feedback,
-                    &Step::RoundMachine {
-                        kind: RoundKind::Feedback,
-                        k: n,
-                        machine: Some(target.to_string()),
-                    },
-                    "feedback-machine",
-                )?;
-                Ok(FeedbackStep::Preparing(Wait::Workspace))
-            }
-            Err(reasons) => Ok(FeedbackStep::Waiting {
-                reason: waiting_reason(&reasons),
-            }),
-        };
-    }
-    let name = feedback_name(run, n);
-    let named = ctx.view.workspaces_named(ctx.project.id, &name);
-    let record = match round.workspace {
-        Some(id) => match named.iter().find(|record| record.body.id == id) {
-            Some(record) => (*record).clone(),
-            // The worker answered, and the fleet does not show the record yet: wait.
-            None => return Ok(FeedbackStep::Preparing(Wait::Workspace)),
-        },
-        None => {
-            if !round.requested {
-                note_step(
-                    ctx,
-                    run,
-                    RoundKind::Feedback,
-                    &Step::RoundRequested {
-                        kind: RoundKind::Feedback,
-                        k: n,
-                        name: Some(name.clone()),
-                    },
-                    "feedback-requested",
-                )?;
-            }
-            // A record the fleet shows with its setup started is the first create's answer.
-            let id = match named.iter().find(|record| {
-                Target::Machine(record.owner) == target && record.body.setup.is_some()
-            }) {
-                Some(record) => record.body.id,
-                None => ctx.create(
-                    target,
-                    CreateWorkspace {
-                        project: ctx.project.id,
-                        name: name.clone(),
-                        checkout: Checkout::Branch {
-                            name: round.branch.clone(),
-                        },
-                        setup: Setup::Own,
-                        tag: FactoryTag {
-                            project: ctx.project.id,
-                            run: run.to_string(),
-                        },
-                        turn_mode: super::turn_mode(events),
-                    },
-                )?,
-            };
-            note_step(
-                ctx,
-                run,
-                RoundKind::Feedback,
-                &Step::RoundWorkspace {
-                    kind: RoundKind::Feedback,
-                    k: n,
-                    workspace: Some(id.to_string()),
-                },
-                "feedback-workspace",
-            )?;
-            return Ok(FeedbackStep::Preparing(Wait::Workspace));
-        }
-    };
-    let workspace = record.body.id;
-    at.worktree = Some(workspace.to_string());
-    if let Some(terminal) = record.body.setup {
-        match ctx.view.terminal(terminal) {
-            Some((TerminalState::Exited, Some(0))) => {}
-            Some((TerminalState::Exited, _)) => {
-                let stop = match ctx.tail(terminal) {
-                    Ok(tail) => Stop {
-                        reason: SETUP_FAILED.into(),
-                        session_text: Some(prepare_output_tail(&tail)),
-                        recorded_text: Some(text::sanitize(&tail, true)),
-                        ..Stop::default()
-                    },
-                    Err(RunError::Worker(WorkerError::Failed(_))) => Stop::new(SETUP_FAILED),
-                    Err(error) => return Err(error),
-                };
-                return stuck(ctx, run, &mut at, STUCK_SETUP, stop);
-            }
-            _ => {
-                ctx.advance(workspace)?;
-                return Ok(FeedbackStep::Preparing(Wait::Setup));
-            }
-        }
-    }
-    let launch = Launch {
+    let step = round::carry_on(
+        ctx,
         run,
+        events,
         seen,
-        round,
-        workspace,
-        target,
-        title,
-    };
-    // A factory session the fleet already shows in the workspace (one with a turn record) for a
-    // start that may have gone out: adopted, never started twice.
-    if let Some(found) = ctx.view.session_of(workspace)
-        && ctx.view.session_turn(found.body.id).is_some()
-    {
-        return launch.record(ctx, &mut at, found.body.id);
-    }
-    // Before every start, the text since the approval: a session that would act on text no
-    // instructor approved is not started.
-    if let Some((code, reason)) = text_stop(ctx, issue, seen)? {
-        return stuck(ctx, run, &mut at, code, Stop::new(reason));
-    }
-    let start = FactoryStart {
-        project: ctx.project.id,
-        login: ctx.project.login.clone(),
-        model: model_of(ctx, seen),
-        effort: ctx.settings.fleet.effort.clone(),
-    };
-    ctx.held()?;
-    // A start that was sent and has no session recorded may have been taken whose answer was
-    // lost, and the worker's start is not idempotent: the workspace's sessions are ended,
-    // recorded before they are, and only then is it started again.
-    if round.sending {
-        note_step(
-            ctx,
-            run,
-            RoundKind::Feedback,
-            &Step::RoundEndingSessions {
-                kind: RoundKind::Feedback,
-                k: n,
-            },
-            "feedback-ending-sessions",
-        )?;
-        ctx.end_sessions(workspace)?;
-    } else {
-        note_step(
-            ctx,
-            run,
-            RoundKind::Feedback,
-            &Step::RoundSending {
-                kind: RoundKind::Feedback,
-                k: n,
-            },
-            "feedback-sending",
-        )?;
-    }
-    match ctx.start_session(workspace, start, first_message(ctx, run, round, last)) {
-        Ok(session) => launch.record(ctx, &mut at, session),
-        // The worker refused: stuck, with the detail in the ledger only. A machine that cannot
-        // be reached is no refusal: the next pass starts again.
-        Err(RunError::Worker(WorkerError::Failed(what))) => {
-            let detail = if round.sending {
-                messages::session_may_exist_note(&what, &format!("foundry:{run}:feedback-{n}"))
-            } else {
-                what
-            };
-            let stop = Stop {
-                reason: LAUNCH_FAILED.into(),
-                detail: Some(detail),
-                ..Stop::default()
-            };
-            stuck(ctx, run, &mut at, STUCK_LAUNCH, stop)
-        }
-        Err(error) => Err(error),
-    }
-}
-
-/// What a `session_launched` line of a round is written from.
-struct Launch<'a> {
-    run: &'a RunId,
-    seen: &'a Seen,
-    round: &'a Round,
-    workspace: WorkspaceId,
-    target: Target,
-    title: Option<String>,
-}
-
-impl Launch<'_> {
-    /// The `session_launched` line, then the status comment that names the machine and the
-    /// session.
-    fn record(
-        &self,
-        ctx: &RunContext<'_>,
-        at: &mut Progress,
-        session: SessionId,
-    ) -> Result<FeedbackStep, RunError> {
-        ctx.held()?;
-        ctx.record(
-            self.run,
-            Event::SessionLaunched {
-                thread_id: session.to_string(),
-                worktree: Some(self.workspace.to_string()),
-                branch: Some(self.round.branch.clone()),
-                model_instance: None,
-                model: Some(model_of(ctx, self.seen)),
-                model_options: Some(vec![ModelOption {
-                    id: "effort".into(),
-                    value: OptionValue::Text(ctx.settings.fleet.effort.clone()),
-                }]),
-                resumed_from: Some(ResumedFrom {
-                    run: self.run.to_string(),
-                    branch: self.round.branch.clone(),
+        &mut at,
+        RoundLaunch {
+            kind: RoundKind::Feedback,
+            k: n,
+            name: feedback_name(run, n),
+            target,
+            requested: round.requested,
+            workspace: round.workspace,
+            sending: round.sending,
+            branch: Some(&round.branch),
+            title,
+            no_approval: NoApproval::Stuck,
+            with_launch: None,
+        },
+        || Ok(first_message(ctx, run, round, last)),
+    )?;
+    match step {
+        RoundStep::GivenUp => {
+            let next = placing::place_run(ctx.view, shared, &ctx.project.login, reserved);
+            match next {
+                Ok(target) => {
+                    note_step(
+                        ctx,
+                        run,
+                        RoundKind::Feedback,
+                        &Step::RoundMachine {
+                            kind: RoundKind::Feedback,
+                            k: n,
+                            machine: Some(target.to_string()),
+                        },
+                        "feedback-machine",
+                    )?;
+                    Ok(FeedbackStep::Preparing(Wait::Workspace))
+                }
+                Err(reasons) => Ok(FeedbackStep::Waiting {
+                    reason: waiting_reason(&reasons),
                 }),
-                base: Some(run_base(ctx, self.seen)),
-                title: self.title.clone(),
-            },
-            &Cause::new(CauseStep::Forward, "resumed-from-branch"),
-        )?;
-        at.thread_id = Some(session.to_string());
-        ctx.upsert_status(
-            self.run.issue(),
-            &messages::status(
-                State::Building,
-                &ctx.target_name(self.target),
-                Some(&session.to_string()),
-                at.pr,
-            ),
-        )?;
-        Ok(FeedbackStep::Started {
-            round: self.round.n,
-            session,
-        })
+            }
+        }
+        RoundStep::AwaitingWorkspace => Ok(FeedbackStep::Preparing(Wait::Workspace)),
+        RoundStep::AwaitingSetup => Ok(FeedbackStep::Preparing(Wait::Setup)),
+        RoundStep::Started { session } => Ok(FeedbackStep::Started { round: n, session }),
+        RoundStep::Resent { session } => Ok(FeedbackStep::Resent { session }),
+        RoundStep::Taken => Ok(FeedbackStep::None),
+        RoundStep::Stuck { code, stop } => stuck(ctx, run, &mut at, code, stop),
     }
 }
 
 /// A session whose newest launch is a round's, idle with no prompt a pass later: the first
 /// message is asked for again by count, with the words the first had.
-fn resend(
+fn resend_first(
     ctx: &RunContext<'_>,
     run: &RunId,
     seen: &Seen,
@@ -1888,41 +1686,18 @@ fn resend(
     let Some(thread) = &seen.thread_id else {
         return Ok(FeedbackStep::None);
     };
-    let session = session_id(thread)?;
-    // The launch is the session's first prompt, so its count before the send is none. A session
-    // that is idle with no turn ended, or whose turn record shows no prompt, has not taken it.
-    let idle = ctx.view.session_state(session) == Some(SessionState::Idle);
-    let untouched = ctx
-        .view
-        .session_turn(session)
-        .is_none_or(|turn| turn.turn == 0 && turn.prompts == FIRST_PROMPT_COUNT);
-    if !(idle && untouched) {
-        return Ok(FeedbackStep::None);
-    }
-    note_step(
-        ctx,
-        run,
-        RoundKind::Feedback,
-        &Step::RoundResending {
-            kind: RoundKind::Feedback,
-            k: round.n,
-            count: FIRST_PROMPT_COUNT,
-        },
-        "feedback-resend",
-    )?;
-    match ctx.send(
-        session,
-        first_message(ctx, run, round, last),
-        Some(FIRST_PROMPT_COUNT),
-    ) {
-        Ok(_) => Ok(FeedbackStep::Resent { session }),
-        // The worker decides: its count rose, so the message was typed; or the session is not
-        // idle yet, and the next pass looks again.
-        Err(RunError::Send(SendRefused::CountRose { .. } | SendRefused::NotIdle)) => {
-            Ok(FeedbackStep::None)
-        }
-        Err(error) => Err(error),
-    }
+    let step = round::resend(ctx, run, RoundKind::Feedback, round.n, thread, || {
+        Ok(first_message(ctx, run, round, last))
+    })?;
+    Ok(match step {
+        RoundStep::Resent { session } => FeedbackStep::Resent { session },
+        RoundStep::Taken
+        | RoundStep::GivenUp
+        | RoundStep::AwaitingWorkspace
+        | RoundStep::AwaitingSetup
+        | RoundStep::Started { .. }
+        | RoundStep::Stuck { .. } => FeedbackStep::None,
+    })
 }
 
 #[cfg(test)]
@@ -3789,6 +3564,90 @@ mod tests {
         #[test]
         fn a_feedback_round_of_a_headless_run_stays_headless() {
             assert_eq!(round_mode(false), TurnMode::Headless);
+        }
+    }
+
+    mod feedback_one_carry_on {
+        use super::*;
+        use crate::factory::ledger::steps::APPROVED;
+
+        fn cause_of(world: &World, wanted: impl Fn(&RunEvent) -> bool) -> Value {
+            world
+                .events()
+                .into_iter()
+                .rfind(|event| wanted(event))
+                .and_then(|event| event.cause)
+                .unwrap()
+        }
+
+        #[test]
+        fn a_feedback_round_is_launched_under_the_forward_step_as_resumed_from_branch() {
+            let mut world = World::reviewed();
+            world.round();
+            let cause = cause_of(&world, |event| event.event == "session_launched");
+            assert_eq!(cause["step"], "forward");
+            assert_eq!(cause["reason"], "resumed-from-branch");
+        }
+
+        #[test]
+        fn a_feedback_round_sent_its_first_message_again_is_caused_feedback_resend() {
+            let mut world = World::reviewed();
+            world.round();
+            world.rig.view = session_view(SessionState::Idle, None);
+            world.rig.worker.on_send(Ok(0));
+            assert_eq!(
+                world.go(),
+                FeedbackStep::Resent {
+                    session: round_session()
+                }
+            );
+            let cause = cause_of(&world, |event| {
+                event.event == "step_changed" && event.data["step"] == "feedback-resending 1 0"
+            });
+            assert_eq!(cause["step"], "forward");
+            assert_eq!(cause["reason"], "feedback-resend");
+        }
+
+        fn ready_to_launch_with_no_approval() -> World {
+            let mut world = World::reviewed();
+            assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+            world.rig.worker.on_create(Ok(fresh()));
+            assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
+            let written = world.events();
+            let Rig { _dir, ledger, .. } = Rig::new();
+            world.rig.ledger = ledger;
+            world.rig._dir = _dir;
+            for event in written {
+                if event.event == "step_changed"
+                    && event.data["step"]
+                        .as_str()
+                        .is_some_and(|step| step.starts_with(APPROVED))
+                {
+                    continue;
+                }
+                let replayed: Event = serde_json::from_value(serde_json::json!({
+                    "event": event.event,
+                    "data": event.data,
+                }))
+                .unwrap();
+                world.rig.write(&world.run, replayed);
+            }
+            world.rig.view = round_view();
+            world
+        }
+
+        #[test]
+        fn a_feedback_round_reaching_its_launch_with_no_recorded_approval_is_stuck_unconfirmed() {
+            let world = ready_to_launch_with_no_approval();
+            world.rig.worker.on_start_session(Ok(round_session()));
+            assert_eq!(
+                world.go(),
+                FeedbackStep::Stuck {
+                    reason: messages::CANNOT_CONFIRM.into()
+                }
+            );
+            assert!(world.starts().is_empty());
+            assert!(world.sends().is_empty());
         }
     }
 

@@ -641,6 +641,12 @@ pub struct HostSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub failure: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<BTreeMap<String, u32>>")
+    )]
+    pub attempts: BTreeMap<String, u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -3263,6 +3269,7 @@ pub(crate) mod tests {
                 prompt_unconfirmed: true,
                 fresh_resume: true,
                 failure: Some("tmux: no server running on /tmp/tmux-0/default".into()),
+                attempts: BTreeMap::from([("launch:1".into(), 3), ("wake:2".into(), 2)]),
             }
         }
 
@@ -3301,6 +3308,7 @@ pub(crate) mod tests {
                 prompt_unconfirmed: false,
                 fresh_resume: false,
                 failure: None,
+                attempts: BTreeMap::new(),
                 ..host_session(owner)
             }
         }
@@ -3375,6 +3383,10 @@ pub(crate) mod tests {
                 json["failure"],
                 "tmux: no server running on /tmp/tmux-0/default"
             );
+            assert_eq!(
+                json["attempts"],
+                serde_json::json!({"launch:1": 3, "wake:2": 2})
+            );
             let manual = serde_json::to_value(SessionTask::Manual).unwrap();
             assert_eq!(manual, serde_json::json!({"kind": "manual"}));
         }
@@ -3394,6 +3406,7 @@ pub(crate) mod tests {
                 "prompt_unconfirmed",
                 "fresh_resume",
                 "failure",
+                "attempts",
             ] {
                 assert!(!written.contains_key(key), "{key} in {json}");
             }

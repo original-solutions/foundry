@@ -141,7 +141,6 @@ async function show(machines: MachineView[], onChanges = vi.fn(), props: Partial
         onChanges={onChanges}
         onSteps={() => {}}
         onCreated={() => {}}
-        traced={new Set()}
         {...props}
       />
     );
@@ -1443,7 +1442,7 @@ describe("Filtered to one machine", () => {
     const turn = (minutes: number) => ({ steps: [{ kind: "prompt", text: "go", at: Date.now() - minutes * 60_000 }, { kind: "done", text: "", at: Date.now() - (minutes - 1) * 60_000 }] });
     answers["/api/sessions/s1/trail"] = () => json(200, turn(10));
     answers["/api/sessions/s9/trail"] = () => json(200, turn(10));
-    await show(fleet(both(), two()), vi.fn(), { traced: new Set(["s1", "s9"]) }, false, `/timeline?machine=${ME}`);
+    await show(fleet(both(), two()), vi.fn(), {}, false, `/timeline?machine=${ME}`);
     expect(await screen.findByRole("region", { name: "Timeline" })).toBeDefined();
     expect(screen.getByRole("button", { name: "Show every machine" }).parentElement!.textContent).toContain("studio");
     expect(await screen.findByText(/2 more sessions took no turns/)).toBeDefined();

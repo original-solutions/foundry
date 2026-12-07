@@ -8,8 +8,8 @@ use uuid::Uuid;
 
 use super::{Reply, real};
 use crate::factory::vims::relay::scripts::{
-    EXIT_NOT_OWNER, EXIT_NOT_READY, EXIT_SENT_ALREADY, EXIT_SESSION_EXISTS, HOOKS, Owner,
-    session_dir,
+    EXIT_NOT_OWNER, EXIT_NOT_READY, EXIT_NOT_RUNNING, EXIT_SENT_ALREADY, EXIT_SESSION_EXISTS,
+    HOOKS, Owner, session_dir,
 };
 use crate::factory::vims::{Call, PRECONDITION_FAILED};
 use crate::sessions::state::{Event, Hook, next_state};
@@ -17,8 +17,8 @@ use crate::sessions::state::{Event, Hook, next_state};
 type Exit = (i32, String);
 
 const STEP_PREFIX: &str = "foundry-relay-";
-const STEPS: [&str; 9] = [
-    "fence", "launch", "prompt", "send", "attach", "capture", "kill", "read", "check",
+const STEPS: [&str; 10] = [
+    "fence", "launch", "prompt", "send", "attach", "capture", "seed", "kill", "read", "check",
 ];
 
 fn word(power: Power) -> &'static str {
@@ -239,6 +239,10 @@ impl KeptSession {
             "capture" => self
                 .owned(who)
                 .and_then(|()| self.alive())
+                .map(|()| self.typed.join("\n")),
+            "seed" => self
+                .owned(who)
+                .and_then(|()| self.alive().map_err(|(_, said)| (EXIT_NOT_RUNNING, said)))
                 .map(|()| self.typed.join("\n")),
             "kill" => self.kill(who),
             "read" => self.read(who, args),

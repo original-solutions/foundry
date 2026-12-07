@@ -1,13 +1,16 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ILink, ILinkProvider } from "@xterm/xterm";
 import type { Changes } from "./api";
 import { MAX_FILE_BYTES, SCROLLBACK_LINES } from "./generated/limits";
+import { emptyState, locate, terminalRunning, type FleetState, type MachineView, type WorkspaceView } from "./fleet";
+import type { HostSession, ManualWorkspace } from "./api";
 import { nextSteps } from "./next";
+import { TerminalHeader } from "./TerminalHeader";
 import { TerminalPane } from "./TerminalPane";
 import type { Glyph } from "./labels";
-import { expectFieldLook, FakeSocket, json } from "./test-utils";
+import { expectFieldLook, FakeSocket, json, renderApp } from "./test-utils";
 
 const screenOps = vi.hoisted(() => ({
   ops: [] as string[],
@@ -779,6 +782,96 @@ describe("TerminalPane", () => {
 
       expect((await linksOn(0))!.map((l) => l.text)).toEqual(["https://example.com"]);
       expect(fetch).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe("relay session terminal", () => {
+  const hostSession = (over: Partial<HostSession> = {}): HostSession => ({
+    session: "s1",
+    generation: 1,
+    owner: "m1",
+    workspace: "w1",
+    project: "p1",
+    task: { kind: "manual" },
+    state: "idle",
+    offset: 0,
+    prompts: 0,
+    steps: { launch: 0, capture: 0, kill: 0, wake: 0 },
+    keyboard: { holder: "person" },
+    power: "running",
+    ...over,
+  });
+  const synced = (hostSessions?: HostSession[]): FleetState => ({ ...emptyState, synced: true, hostSessions });
+  const workspace = (over: Partial<WorkspaceView> = {}): WorkspaceView => ({ id: "w1", name: "vims-one", branch: "main", base: "abc1234", project: "foundry", projectId: "p1", sessions: [], shells: [], ...over });
+  const machine = (workspaces: WorkspaceView[]): MachineView => ({ id: "m1", name: "mac", listed: true, status: "online", sample: null, workspaces });
+
+  it("is running while its newest generation is live, and not once that one has finished", () => {
+    expect(terminalRunning(synced([hostSession()]), "s1")).toBe(true);
+    expect(terminalRunning(synced([hostSession({ state: "working" })]), "s1")).toBe(true);
+    expect(terminalRunning(synced([hostSession({ state: "finished" })]), "s1")).toBe(false);
+    expect(terminalRunning(synced([hostSession({ generation: 1 }), hostSession({ generation: 2, state: "failed" })]), "s1")).toBe(false);
+    expect(terminalRunning(synced([hostSession({ generation: 2 }), hostSession({ generation: 1, state: "failed" })]), "s1")).toBe(true);
+  });
+
+  it("is unknown before the fleet has synced", () => {
+    expect(terminalRunning({ ...synced([hostSession()]), synced: false }, "s1")).toBeUndefined();
+  });
+
+  it("is not running for a session nobody knows", () => {
+    expect(terminalRunning(synced([hostSession()]), "other")).toBe(false);
+  });
+
+  it("is located by its session id, with its owner machine and workspace name", () => {
+    const found = locate([machine([workspace()])], "s1", [hostSession()]);
+    expect(found?.machine.id).toBe("m1");
+    expect(found?.workspace.name).toBe("vims-one");
+    expect(found?.session).toBe("s1");
+  });
+
+  it("is located by the manual workspace when the owner's view lacks that workspace", () => {
+    const manual: ManualWorkspace = { workspace: "w1", owner: "m1", name: "vims-two", project: "p1", branch: "feature", source: "x", power: "running" };
+    const found = locate([machine([])], "s1", [hostSession()], [manual]);
+    expect(found?.workspace.name).toBe("vims-two");
+    expect(found?.workspace.branch).toBe("feature");
+  });
+
+  it("is not located when its owner is unknown, and sessions are optional", () => {
+    expect(locate([], "s1", [hostSession()])).toBeUndefined();
+    expect(locate([machine([workspace()])], "s1")).toBeUndefined();
+  });
+
+  describe("header", () => {
+    const relayLocated = () => ({ ...locate([machine([workspace({ sessions: [], shells: [] })])], "s1", [hostSession()])! });
+    const own = () => {
+      const w = workspace({ sessions: [], shells: [] });
+      const m = machine([w]);
+      return { machine: m, workspace: w, name: w.name, label: "idle", fullLabel: "idle", glyph: "idle" } as unknown as ReturnType<typeof relayLocated>;
+    };
+    const show = async (located: ReturnType<typeof relayLocated>) => {
+      vi.useRealTimers();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => (url === "/api/machine" ? json(200, { id: "m1" }) : json(200, { base: "main", commits: [], files: [] }))),
+      );
+      await renderApp(<TerminalHeader id="s1" located={located} onSessions={() => {}} onJump={() => {}} onChanges={() => {}} onSteps={() => {}} onFind={() => {}} />);
+      return screen.findByRole("banner", { name: "Open terminal" });
+    };
+
+    it("offers the tab strip, Changes and Steps on a terminal that is not a relay session", async () => {
+      const bar = await show(own());
+      expect(within(bar).getByRole("tablist")).toBeDefined();
+      expect(within(bar).getByRole("button", { name: /Changes/ })).toBeDefined();
+      expect(within(bar).getByRole("button", { name: "Steps" })).toBeDefined();
+    });
+
+    it("hides the tab strip, Changes and Steps on a relay session", async () => {
+      const located = relayLocated();
+      expect(located.relay).toBe(true);
+      const bar = await show(located);
+      expect(within(bar).queryByRole("tablist")).toBeNull();
+      expect(within(bar).queryByRole("button", { name: /Changes/ })).toBeNull();
+      expect(within(bar).queryByRole("button", { name: "Steps" })).toBeNull();
     });
   });
 });

@@ -1,18 +1,3 @@
-//! Starts holders, reattaches to them after a restart, and relays their bytes.
-//!
-//! Each terminal is a `foundry-holder` process serving a socket at
-//! `<data dir>/terminals/<id>.sock` and holding a lock on `<id>.lock` beside it for as long as it
-//! runs. A socket that refuses connections is a gone holder at once only when that lock is free:
-//! on macOS a holder whose queue of new connections is full refuses too. With no lock file, as a
-//! holder started before the lock was kept has, it is gone only after a few refusals. The holder outlives this daemon,
-//! so a daemon that starts again finds its terminals through their records in the store and
-//! their sockets, and attaches to them again with [`Terminals::reattach_all`].
-//!
-//! Each terminal's record is kept current: running once it is started, exited when the holder
-//! reports the child's exit or when its socket is gone, and deleted once it is closed. A record
-//! is written before its holder is started, so a daemon that stops in between leaves a record
-//! that `reattach_all` finds with no socket and marks exited.
-
 use std::collections::HashMap;
 use std::io;
 use std::os::unix::fs::DirBuilderExt as _;
@@ -24,10 +9,11 @@ use std::time::Duration;
 use bytes::Bytes;
 use foundry_holder::protocol::{self, ChildStatus, Reply, Request, UNKNOWN_EXIT};
 use foundry_holder::pty;
-use foundry_proto::ids::{MachineId, TerminalId, WorkspaceId};
+use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Terminal};
 use foundry_proto::state::TerminalState;
 use futures::StreamExt as _;
+use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
@@ -43,6 +29,8 @@ const RECONNECT_AT_MOST: Duration = Duration::from_secs(30);
 
 /// How long a holder has to answer a request before the request fails.
 const ANSWER_WITHIN: Duration = Duration::from_secs(10);
+
+const HELD: &str = "held";
 
 /// How long a holder has to serve its socket before the process started for it is killed.
 /// Unless a holder serves the socket by then, the start fails.
@@ -105,6 +93,39 @@ pub struct Snapshot {
 /// is an error item first: [`TerminalError::Detached`] when the holder cut this client off.
 pub type Output = BoxStream<'static, Result<Bytes, TerminalError>>;
 
+#[derive(Debug)]
+pub enum Typed {
+    Input(Bytes),
+    Resize { cols: u16, rows: u16 },
+}
+
+pub struct Relayed {
+    pub snapshot: Snapshot,
+    pub output: Output,
+    pub typed: tokio::sync::mpsc::Sender<Typed>,
+}
+
+pub trait RelaySessions: Send + Sync + 'static {
+    fn owns(&self, session: SessionId) -> bool;
+
+    fn terminal(
+        self: Arc<Self>,
+        terminals: Arc<Terminals>,
+        session: SessionId,
+    ) -> BoxFuture<'static, Result<Relayed, TerminalError>> {
+        let _ = terminals;
+        Box::pin(futures::future::ready(Err(TerminalError::Unknown(
+            TerminalId(session.0),
+        ))))
+    }
+}
+
+pub struct Open {
+    pub snapshot: Snapshot,
+    pub output: Output,
+    pub typed: Option<tokio::sync::mpsc::Sender<Typed>>,
+}
+
 /// This machine's terminals.
 pub struct Terminals {
     inner: Arc<Inner>,
@@ -116,19 +137,32 @@ struct Inner {
     dir: PathBuf,
     holder: PathBuf,
     live: Mutex<HashMap<TerminalId, Arc<Entry>>>,
+    held: Mutex<HashMap<TerminalId, Arc<Wire>>>,
 }
 
 /// A terminal whose record is not deleted: its holder runs, or it ended and the terminal is not
 /// closed yet.
 struct Entry {
-    id: TerminalId,
-    socket: PathBuf,
+    wire: Arc<Wire>,
     /// The body of the terminal's newest record. Held across each write of the record, so one
     /// terminal's writes never cross.
     body: tokio::sync::Mutex<Terminal>,
+    watcher: Mutex<Option<AbortHandle>>,
+}
+
+impl std::ops::Deref for Entry {
+    type Target = Wire;
+
+    fn deref(&self) -> &Wire {
+        &self.wire
+    }
+}
+
+struct Wire {
+    id: TerminalId,
+    socket: PathBuf,
     /// The connection input and resize are sent on, so they reach the holder in order.
     control: tokio::sync::Mutex<Option<UnixStream>>,
-    watcher: Mutex<Option<AbortHandle>>,
 }
 
 impl Terminals {
@@ -142,6 +176,7 @@ impl Terminals {
                 dir: data_dir.join("terminals"),
                 holder,
                 live: Mutex::default(),
+                held: Mutex::default(),
             }),
         }
     }
@@ -161,11 +196,65 @@ impl Terminals {
         tokio::spawn(async move { inner.start(workspace, &cwd, &argv, &env).await }).await?
     }
 
+    pub async fn hold(
+        &self,
+        argv: &[String],
+        env: &[(String, String)],
+    ) -> Result<TerminalId, TerminalError> {
+        let inner = self.inner.clone();
+        let (argv, env) = (argv.to_vec(), env.to_vec());
+        tokio::spawn(async move { inner.hold(&argv, &env).await }).await?
+    }
+
+    pub async fn open(
+        self: &Arc<Self>,
+        relay: Option<Arc<dyn RelaySessions>>,
+        id: TerminalId,
+    ) -> Result<Open, TerminalError> {
+        match self.attach(id).await {
+            Ok((snapshot, output)) => Ok(Open {
+                snapshot,
+                output,
+                typed: None,
+            }),
+            Err(TerminalError::Unknown(_)) => {
+                let session = SessionId(id.0);
+                let Some(relay) = relay.filter(|relay| relay.owns(session)) else {
+                    return Err(TerminalError::Unknown(id));
+                };
+                let Relayed {
+                    snapshot,
+                    output,
+                    typed,
+                } = relay.terminal(self.clone(), session).await?;
+                Ok(Open {
+                    snapshot,
+                    output,
+                    typed: Some(typed),
+                })
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub async fn type_into(
+        &self,
+        id: TerminalId,
+        typed: Option<&tokio::sync::mpsc::Sender<Typed>>,
+        what: Typed,
+    ) -> Result<(), TerminalError> {
+        match (typed, what) {
+            (Some(sender), what) => sender.send(what).await.map_err(|_| TerminalError::Gone(id)),
+            (None, Typed::Input(bytes)) => self.input(id, bytes).await,
+            (None, Typed::Resize { cols, rows }) => self.resize(id, cols, rows).await,
+        }
+    }
+
     /// The terminal's kept screen and scrollback, then its live bytes. A holder that does not
     /// send the snapshot within [`ANSWER_WITHIN`] fails the attach.
     pub async fn attach(&self, id: TerminalId) -> Result<(Snapshot, Output), TerminalError> {
-        let entry = self.inner.entry(id)?;
-        let mut stream = entry.connect().await?;
+        let wire = self.inner.wire(id)?;
+        let mut stream = wire.connect().await?;
         let answered = tokio::time::timeout(ANSWER_WITHIN, async {
             protocol::write_request(&mut stream, &Request::Attach).await?;
             protocol::read_reply(&mut stream).await
@@ -215,12 +304,12 @@ impl Terminals {
     /// much unread, is [`TerminalError::Refused`]; none of it reaches the child. Input to a
     /// child that has exited is dropped with no error, as typing into a finished terminal is.
     pub async fn input(&self, id: TerminalId, bytes: Bytes) -> Result<(), TerminalError> {
-        self.inner.entry(id)?.send(&Request::Input(bytes)).await
+        self.inner.wire(id)?.send(&Request::Input(bytes)).await
     }
 
     pub async fn resize(&self, id: TerminalId, cols: u16, rows: u16) -> Result<(), TerminalError> {
         self.inner
-            .entry(id)?
+            .wire(id)?
             .send(&Request::Resize { cols, rows })
             .await
     }
@@ -266,20 +355,14 @@ impl Terminals {
         .await?
     }
 
-    /// Ends the terminal: hangs up its child, waits for its holder to end and deletes its
-    /// record. A holder that is already gone is no error. The close finishes even when the
-    /// caller stops waiting.
     pub async fn close(&self, id: TerminalId) -> Result<(), TerminalError> {
         let inner = self.inner.clone();
         tokio::spawn(async move { inner.close(id).await }).await?
     }
 
-    /// Makes live every terminal this machine's records name and that is not closed, and
-    /// watches each holder that still runs. A running terminal whose socket is gone is
-    /// recorded as exited with an unknown code. Run once at start, before any [`Self::start`]:
-    /// it also removes env files a stopped daemon left behind.
     pub async fn reattach_all(&self) -> Result<(), TerminalError> {
         self.inner.remove_env_files().await?;
+        self.inner.hang_up_held().await?;
         let (store, me) = (self.inner.store.clone(), self.inner.me);
         let held = tokio::task::spawn_blocking(move || -> Result<Vec<Terminal>, StoreError> {
             let records = lock(&store).since(me, 0)?;
@@ -351,20 +434,9 @@ impl Inner {
         self.write(body.clone(), false).await?;
         let socket = self.socket(id);
         let env_file = self.dir.join(format!("{id}.env"));
-        let env = colour_env(env);
-        let launched = self.launch(&socket, cwd, &env_file, argv, &env);
-        let started = match tokio::time::timeout(START_WITHIN, launched).await {
-            Ok(started) => started,
-            // The process run is killed. A holder it forked that already serves the socket
-            // is a started terminal; one that does not is a failed start.
-            Err(_) if connect(&socket).await.is_ok() => Ok(()),
-            Err(_) => Err(format!(
-                "the holder did not start within {} seconds",
-                START_WITHIN.as_secs()
-            )),
-        };
-        // The holder deletes the env file once read. One it never read may hold secrets.
-        let _ = tokio::fs::remove_file(&env_file).await;
+        let started = self
+            .run_holder(&socket, &self.dir, cwd, &env_file, argv, env)
+            .await;
         if let Err(reason) = started {
             let ended = Terminal {
                 state: TerminalState::Exited,
@@ -382,7 +454,71 @@ impl Inner {
         Ok(id)
     }
 
+    async fn hold(
+        self: Arc<Self>,
+        argv: &[String],
+        env: &[(String, String)],
+    ) -> Result<TerminalId, TerminalError> {
+        let id = TerminalId::random();
+        let dir = self.dir.join(HELD);
+        let socket = dir.join(format!("{id}.sock"));
+        let env_file = dir.join(format!("{id}.env"));
+        self.run_holder(&socket, &dir, &dir, &env_file, argv, env)
+            .await
+            .map_err(|reason| TerminalError::Start { id, reason })?;
+        lock(&self.held).insert(id, Arc::new(Wire::new(id, socket)));
+        Ok(id)
+    }
+
+    async fn hang_up_held(&self) -> Result<(), TerminalError> {
+        let dir = self.dir.join(HELD);
+        tokio::task::spawn_blocking(move || {
+            use std::io::Write as _;
+            let Ok(files) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for file in files.flatten() {
+                let path = file.path();
+                match path.extension().and_then(|e| e.to_str()) {
+                    Some("sock") => {
+                        if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&path) {
+                            let _ = stream.write_all(&Request::Close.encode());
+                        }
+                    }
+                    Some("env") => {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await?;
+        Ok(())
+    }
+
+    async fn close_held(&self, id: TerminalId) -> Result<(), TerminalError> {
+        let wire = lock(&self.held)
+            .get(&id)
+            .cloned()
+            .ok_or(TerminalError::Unknown(id))?;
+        {
+            let _control = wire.control.lock().await;
+            wire.hang_up().await?;
+        }
+        let mut held = lock(&self.held);
+        match held.get(&id) {
+            Some(now) if Arc::ptr_eq(now, &wire) => {
+                held.remove(&id);
+                Ok(())
+            }
+            _ => Err(TerminalError::Unknown(id)),
+        }
+    }
+
     async fn close(self: Arc<Self>, id: TerminalId) -> Result<(), TerminalError> {
+        if lock(&self.held).contains_key(&id) {
+            return self.close_held(id).await;
+        }
         let entry = self.entry(id)?;
         {
             // No input or resize goes to the holder while it is hung up.
@@ -429,6 +565,16 @@ impl Inner {
             .ok_or(TerminalError::Unknown(id))
     }
 
+    fn wire(&self, id: TerminalId) -> Result<Arc<Wire>, TerminalError> {
+        if let Some(entry) = lock(&self.live).get(&id) {
+            return Ok(entry.wire.clone());
+        }
+        lock(&self.held)
+            .get(&id)
+            .cloned()
+            .ok_or(TerminalError::Unknown(id))
+    }
+
     fn is_live(&self, entry: &Arc<Entry>) -> bool {
         lock(&self.live)
             .get(&entry.id)
@@ -438,10 +584,8 @@ impl Inner {
     /// Makes `body`'s terminal live with no watcher.
     fn insert(&self, body: Terminal, socket: PathBuf) -> Arc<Entry> {
         let entry = Arc::new(Entry {
-            id: body.id,
-            socket,
+            wire: Arc::new(Wire::new(body.id, socket)),
             body: tokio::sync::Mutex::new(body),
-            control: tokio::sync::Mutex::new(None),
             watcher: Mutex::new(None),
         });
         lock(&self.live).insert(entry.id, entry.clone());
@@ -509,17 +653,41 @@ impl Inner {
         Ok(())
     }
 
-    /// Runs the holder, which returns once its socket is served. Dropping this kills the process
-    /// it runs. The error is the holder's own reason, which never quotes the env file's contents.
-    async fn launch(
+    async fn run_holder(
         &self,
         socket: &Path,
+        folder: &Path,
         cwd: &Path,
         env_file: &Path,
         argv: &[String],
         env: &[(String, String)],
     ) -> Result<(), String> {
-        let (dir, file, vars) = (self.dir.clone(), env_file.to_path_buf(), env.to_vec());
+        let env = colour_env(env);
+        let launched = self.launch(socket, folder, cwd, env_file, argv, &env);
+        let started = match tokio::time::timeout(START_WITHIN, launched).await {
+            Ok(started) => started,
+            Err(_) if connect(socket).await.is_ok() => Ok(()),
+            Err(_) => Err(format!(
+                "the holder did not start within {} seconds",
+                START_WITHIN.as_secs()
+            )),
+        };
+        let _ = tokio::fs::remove_file(env_file).await;
+        started
+    }
+
+    /// Runs the holder, which returns once its socket is served. Dropping this kills the process
+    /// it runs. The error is the holder's own reason, which never quotes the env file's contents.
+    async fn launch(
+        &self,
+        socket: &Path,
+        folder: &Path,
+        cwd: &Path,
+        env_file: &Path,
+        argv: &[String],
+        env: &[(String, String)],
+    ) -> Result<(), String> {
+        let (dir, file, vars) = (folder.to_path_buf(), env_file.to_path_buf(), env.to_vec());
         tokio::task::spawn_blocking(move || {
             std::fs::DirBuilder::new()
                 .recursive(true)
@@ -557,7 +725,15 @@ impl Inner {
     }
 }
 
-impl Entry {
+impl Wire {
+    fn new(id: TerminalId, socket: PathBuf) -> Self {
+        Self {
+            id,
+            socket,
+            control: tokio::sync::Mutex::new(None),
+        }
+    }
+
     async fn connect(&self) -> Result<UnixStream, TerminalError> {
         match connect(&self.socket).await {
             Ok(stream) => Ok(stream),
@@ -1008,12 +1184,14 @@ mod tests {
     impl Drop for Setup {
         fn drop(&mut self) {
             use std::io::Write as _;
-            let Ok(entries) = std::fs::read_dir(self.dir()) else {
-                return;
-            };
-            for entry in entries.flatten() {
-                if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(entry.path()) {
-                    let _ = stream.write_all(&Request::Close.encode());
+            for folder in [self.dir(), self.dir().join(HELD)] {
+                let Ok(entries) = std::fs::read_dir(folder) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(entry.path()) {
+                        let _ = stream.write_all(&Request::Close.encode());
+                    }
                 }
             }
         }
@@ -3032,5 +3210,269 @@ mod tests {
         assert_eq!(plain_tail(b"ab\x1b[31mcd", 3), "bcd");
         assert_eq!(plain_tail(b"short", 64), "short");
         assert_eq!(plain_tail(b"", 64), "");
+    }
+
+    mod relay_terminal {
+        use super::*;
+        use foundry_proto::ids::SessionId;
+        use futures::future::BoxFuture;
+
+        struct Owning {
+            session: SessionId,
+            typed: Mutex<Option<tokio::sync::mpsc::Receiver<Typed>>>,
+        }
+
+        impl Owning {
+            fn of(id: TerminalId) -> Arc<Self> {
+                Arc::new(Self {
+                    session: SessionId(id.0),
+                    typed: Mutex::default(),
+                })
+            }
+        }
+
+        impl RelaySessions for Owning {
+            fn owns(&self, session: SessionId) -> bool {
+                session == self.session
+            }
+
+            fn terminal(
+                self: Arc<Self>,
+                _: Arc<Terminals>,
+                _: SessionId,
+            ) -> BoxFuture<'static, Result<Relayed, TerminalError>> {
+                let (typed, receiver) = tokio::sync::mpsc::channel(4);
+                *self.typed.lock().unwrap() = Some(receiver);
+                Box::pin(async move {
+                    Ok(Relayed {
+                        snapshot: Snapshot {
+                            start: 3,
+                            bytes: Bytes::from_static(b"relayed"),
+                        },
+                        output: futures::stream::pending().boxed(),
+                        typed,
+                    })
+                })
+            }
+        }
+
+        #[tokio::test]
+        async fn open_attaches_a_live_terminal_here_before_asking_the_relay() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let terminals = Arc::new(terminals);
+            let id = setup.start(&terminals, "printf here; sleep 30").await;
+            let relay: Arc<dyn RelaySessions> = Owning::of(id);
+
+            let open = terminals.open(Some(relay), id).await.unwrap();
+
+            assert!(open.typed.is_none());
+        }
+
+        #[tokio::test]
+        async fn open_asks_the_relay_for_a_terminal_that_is_not_live_here_but_is_a_relay_session() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let terminals = Arc::new(terminals);
+            let id = TerminalId::random();
+            let owning = Owning::of(id);
+            let relay: Arc<dyn RelaySessions> = owning.clone();
+
+            let open = terminals.open(Some(relay), id).await.unwrap();
+
+            assert_eq!(&open.snapshot.bytes[..], b"relayed");
+            assert!(open.typed.is_some());
+        }
+
+        #[tokio::test]
+        async fn open_of_a_terminal_nothing_here_holds_is_unknown() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let terminals = Arc::new(terminals);
+            let id = TerminalId::random();
+            let other: Arc<dyn RelaySessions> = Owning::of(TerminalId::random());
+
+            for relay in [None, Some(other)] {
+                assert!(matches!(
+                    terminals.open(relay, id).await,
+                    Err(TerminalError::Unknown(_))
+                ));
+            }
+        }
+
+        struct OwnsOnly(SessionId);
+
+        impl RelaySessions for OwnsOnly {
+            fn owns(&self, session: SessionId) -> bool {
+                session == self.0
+            }
+        }
+
+        #[tokio::test]
+        async fn a_relay_that_owns_a_session_but_opens_no_terminal_names_the_terminal_asked() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let terminals = Arc::new(terminals);
+            let id = TerminalId::random();
+            let relay: Arc<dyn RelaySessions> = Arc::new(OwnsOnly(SessionId(id.0)));
+
+            assert!(matches!(
+                terminals.open(Some(relay), id).await,
+                Err(TerminalError::Unknown(unknown)) if unknown == id
+            ));
+        }
+
+        #[tokio::test]
+        async fn type_into_sends_through_the_relay_sender_and_a_closed_one_is_gone() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let id = TerminalId::random();
+            let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
+
+            terminals
+                .type_into(id, Some(&sender), Typed::Input(Bytes::from_static(b"ls")))
+                .await
+                .unwrap();
+            terminals
+                .type_into(id, Some(&sender), Typed::Resize { cols: 80, rows: 24 })
+                .await
+                .unwrap();
+            assert!(matches!(receiver.recv().await, Some(Typed::Input(b)) if &b[..] == b"ls"));
+            assert!(matches!(
+                receiver.recv().await,
+                Some(Typed::Resize { cols: 80, rows: 24 })
+            ));
+
+            drop(receiver);
+            assert!(matches!(
+                terminals
+                    .type_into(id, Some(&sender), Typed::Input(Bytes::new()))
+                    .await,
+                Err(TerminalError::Gone(gone)) if gone == id
+            ));
+        }
+
+        #[tokio::test]
+        async fn type_into_with_no_sender_types_into_the_terminal_here() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let id = setup.start(&terminals, "cat").await;
+            let (_, mut output) = terminals.attach(id).await.unwrap();
+
+            terminals
+                .type_into(id, None, Typed::Input(Bytes::from_static(b"typed\n")))
+                .await
+                .unwrap();
+            terminals
+                .type_into(
+                    id,
+                    None,
+                    Typed::Resize {
+                        cols: 100,
+                        rows: 40,
+                    },
+                )
+                .await
+                .unwrap();
+
+            let mut seen = Vec::new();
+            read_until(&mut output, &mut seen, |s| {
+                String::from_utf8_lossy(s).contains("typed")
+            })
+            .await;
+        }
+
+        fn records(store: &Mutex<Store>, me: MachineId) -> usize {
+            store.lock().unwrap().since(me, 0).unwrap().len()
+        }
+
+        #[tokio::test]
+        async fn a_held_terminal_streams_its_output_and_writes_no_record() {
+            let setup = Setup::new();
+            let (terminals, store) = setup.daemon();
+            let before = records(&store, setup.me);
+
+            let id = terminals
+                .hold(&argv("printf shown; sleep 30"), &[])
+                .await
+                .unwrap();
+            let (snapshot, mut output) = terminals.attach(id).await.unwrap();
+            let mut seen = snapshot.bytes.to_vec();
+            read_until(&mut output, &mut seen, |s| s.ends_with(b"shown")).await;
+
+            assert_eq!(records(&store, setup.me), before);
+            assert!(held(&store, setup.me, id).is_none());
+            assert!(setup.dir().join(HELD).join(format!("{id}.sock")).exists());
+        }
+
+        #[tokio::test]
+        async fn a_held_terminal_has_no_files_folder_and_is_not_a_recorded_terminal() {
+            let setup = Setup::new();
+            let (terminals, _store) = setup.daemon();
+            let id = terminals.hold(&argv("sleep 30"), &[]).await.unwrap();
+
+            assert!(matches!(
+                terminals.files(id),
+                Err(TerminalError::Unknown(_))
+            ));
+            assert!(matches!(
+                terminals
+                    .keep_file(id, |path| async move { Ok(path) })
+                    .await,
+                Err(TerminalError::Unknown(_))
+            ));
+            terminals.input(id, Bytes::from_static(b"x")).await.unwrap();
+            terminals.resize(id, 90, 30).await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn closing_a_held_terminal_ends_its_holder_and_forgets_it() {
+            let setup = Setup::new();
+            let (terminals, store) = setup.daemon();
+            let id = terminals.hold(&argv("sleep 30"), &[]).await.unwrap();
+            let socket = setup.dir().join(HELD).join(format!("{id}.sock"));
+            let before = records(&store, setup.me);
+
+            terminals.close(id).await.unwrap();
+
+            until("the holder's socket to go", || !socket.exists()).await;
+            assert!(matches!(
+                terminals.attach(id).await,
+                Err(TerminalError::Unknown(_))
+            ));
+            assert_eq!(records(&store, setup.me), before);
+        }
+
+        #[tokio::test]
+        async fn a_restart_removes_an_env_file_a_held_terminal_left_behind() {
+            let setup = Setup::new();
+            let held = setup.dir().join(HELD);
+            std::fs::create_dir_all(&held).unwrap();
+            let left = held.join(format!("{}.env", TerminalId::random()));
+            std::fs::write(&left, br#"{"FOUNDRY_VIMS_TOKEN":"vims-left"}"#).unwrap();
+
+            let (terminals, _) = setup.daemon();
+            terminals.reattach_all().await.unwrap();
+
+            assert!(!left.exists());
+        }
+
+        #[tokio::test]
+        async fn a_restart_hangs_up_a_held_terminal_and_does_not_adopt_it() {
+            let setup = Setup::new();
+            let (first, _) = setup.daemon();
+            let id = first.hold(&argv("sleep 30"), &[]).await.unwrap();
+            let socket = setup.dir().join(HELD).join(format!("{id}.sock"));
+            assert!(socket.exists());
+
+            let (second, _) = setup.daemon();
+            second.reattach_all().await.unwrap();
+
+            until("the held holder's socket to go", || !socket.exists()).await;
+            assert!(matches!(
+                second.attach(id).await,
+                Err(TerminalError::Unknown(_))
+            ));
+        }
     }
 }

@@ -1,11 +1,11 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord, Briefs, FactoryStatus, Mark, SessionState } from "./api";
 import { AWAY_KEY, AWAY_MS } from "./absence";
 import { Away } from "./Away";
 import { fleet, withFactory } from "./fleet";
-import { factoryStatus, ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
+import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { json } from "./test-utils";
 
 const MIN = 60_000;
@@ -84,7 +84,7 @@ function view(records: AnyRecord[], onOpen = vi.fn(), statuses?: Record<string, 
   const client = new QueryClient();
   const ui = (r: AnyRecord[]) => (
     <QueryClientProvider client={client}>
-      <Away records={r} synced machines={withFactory(fleet(r, settings(), briefs), statuses)} traced={new Set(["s1", "s2", "s3"])} onOpen={onOpen} />
+      <Away records={r} synced machines={withFactory(fleet(r, settings(), briefs), statuses)} onOpen={onOpen} />
     </QueryClientProvider>
   );
   const rendered = render(ui(records));
@@ -228,5 +228,71 @@ describe("Away", () => {
 
     await waitFor(() => expect(within(panel()).getByRole("button", { name: /^Open opus in fix login/ })).toBeDefined());
     expect(localStorage.getItem(AWAY_KEY)).toBeNull();
+  });
+});
+
+describe("Away across the fleet", () => {
+  const theirs = (version: number): AnyRecord[] => [sample(OTHER, 1), workspace(OTHER, "w4", "elsewhere"), terminal(OTHER, "t4", "w4"), session(OTHER, "s4", "w4", "t4", "idle", { version })];
+
+  it("tells what a moved session of another machine did since, read from its trail", async () => {
+    trails.s4 = [mark("prompt", 2, { text: "ship the fix" }), mark("tool", 3, { tool: "Bash", text: "$ cargo test" }), mark("tool", 4, { tool: "Edit", text: "Edit b.rs" }), mark("done", 6)];
+    const both = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
+    const client = new QueryClient();
+    const ui = (r: AnyRecord[]) => (
+      <QueryClientProvider client={client}>
+        <Away records={r} synced machines={fleet(r, both, briefs)} onOpen={vi.fn()} />
+      </QueryClientProvider>
+    );
+    const rendered = render(ui(fleetAt({}, {}, theirs(1))));
+    vi.spyOn(Date, "now").mockReturnValue(at(0));
+    setVisibility("hidden");
+    rendered.rerender(ui(fleetAt({}, {}, theirs(3))));
+    vi.spyOn(Date, "now").mockReturnValue(at(12));
+    setVisibility("visible");
+
+    const line = await within(panel()).findByRole("button", { name: /^Open opus in elsewhere/ });
+    await waitFor(() => expect(within(line).getByText("· 1 turn · 1 command · 1 edit")).toBeDefined());
+    expect(within(panel()).getByText("1 session · 1 turn · 2 tool calls")).toBeDefined();
+    expect(reads.some((url) => url.includes("/s4/"))).toBe(true);
+  });
+
+  it.each([
+    [404, 1],
+    [400, 1],
+    [503, 2],
+  ])("still tells of a moved session of another machine whose owner answers %i, and reads it %i times when the window takes focus once", async (status, times) => {
+    const both = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        reads.push(url);
+        return url.includes("/s4/") ? json(status, { error: "unknown route" }) : json(404, { error: "no session here" });
+      }),
+    );
+    const client = new QueryClient();
+    const ui = (r: AnyRecord[]) => (
+      <QueryClientProvider client={client}>
+        <Away records={r} synced machines={fleet(r, both, briefs)} onOpen={vi.fn()} />
+      </QueryClientProvider>
+    );
+    const rendered = render(ui(fleetAt({}, {}, theirs(1))));
+    vi.spyOn(Date, "now").mockReturnValue(at(0));
+    setVisibility("hidden");
+    rendered.rerender(ui(fleetAt({}, {}, theirs(3))));
+    vi.spyOn(Date, "now").mockReturnValue(at(12));
+    setVisibility("visible");
+
+    const line = await within(panel()).findByRole("button", { name: /^Open opus in elsewhere/ });
+    const readsOfS4 = () => reads.filter((url) => url.includes("/s4/")).length;
+    await waitFor(() => expect(readsOfS4()).toBe(1));
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(readsOfS4()).toBe(times);
+    expect(line.textContent).not.toMatch(/turn|tool|command/);
+    expect(within(panel()).getByText(/^1 session/)).toBeDefined();
+    focusManager.setFocused(undefined);
   });
 });

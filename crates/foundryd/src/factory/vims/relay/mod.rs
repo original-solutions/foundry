@@ -27,6 +27,9 @@ use crate::factory::vims::admission::Asker;
 use crate::secrets::Secrets;
 use crate::store::Store;
 use crate::sync::RelaySessions;
+use crate::terminals::{Relayed, TerminalError, Terminals};
+use futures::FutureExt as _;
+use futures::future::BoxFuture;
 use owner::{Ctx, Owner, Plan, Standing};
 use schedule::READ_EVERY;
 
@@ -100,6 +103,14 @@ impl fmt::Debug for Relay {
 impl RelaySessions for Relay {
     fn owns(&self, session: SessionId) -> bool {
         Relay::owns(self, session)
+    }
+
+    fn terminal(
+        self: Arc<Self>,
+        terminals: Arc<Terminals>,
+        session: SessionId,
+    ) -> BoxFuture<'static, Result<Relayed, TerminalError>> {
+        terminal::open(self, terminals, session).boxed()
     }
 }
 
@@ -180,6 +191,7 @@ impl Relay {
     }
 
     pub fn adopt(&self) {
+        self.finish_removals();
         let read = {
             let store = lock(&self.store);
             store

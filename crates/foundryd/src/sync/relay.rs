@@ -16,7 +16,7 @@
 //! without closing still ends.
 
 use bytes::Bytes;
-use foundry_proto::ids::{MachineId, TerminalId};
+use foundry_proto::ids::{MachineId, SessionId, TerminalId};
 use foundry_proto::messages::{PROTOCOL, PeerMessage};
 use futures::StreamExt as _;
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,8 @@ use tokio::time::{Instant, timeout, timeout_at};
 use super::link::{listed, send_message};
 use super::{Conn, Inner, OFFLINE_AFTER, Peers, TICK, Task, Unopened, lock, on_store};
 use crate::store::StoreError;
-use crate::terminals::{Snapshot, TerminalError};
+use crate::store::factory::relay_read;
+use crate::terminals::{Snapshot, TerminalError, Typed};
 
 /// The close codes of the terminal socket (see [`crate::api::terminals`]): the child exited,
 /// attach again, and any other end.
@@ -129,15 +130,20 @@ pub struct Remote {
 }
 
 impl Peers {
-    /// The other machine that owns terminal `id`: the owner of its record, when that record is
-    /// held, is not deleted and names a machine other than this one.
     pub async fn owner_of(&self, id: TerminalId) -> Result<Option<MachineId>, StoreError> {
         let me = self.inner.me;
         on_store(&self.inner.store, move |store| {
-            Ok(store
-                .terminal(id)?
-                .filter(|record| !record.deleted && record.owner != me)
-                .map(|record| record.owner))
+            if let Some(record) = store.terminal(id)? {
+                return Ok(Some(record)
+                    .filter(|record| !record.deleted && record.owner != me)
+                    .map(|record| record.owner));
+            }
+            Ok(
+                relay_read("owner_of", store.newest_host_session(SessionId(id.0)))?
+                    .flatten()
+                    .map(|host| host.owner)
+                    .filter(|owner| *owner != me && !owner.0.is_nil()),
+            )
         })
         .await
     }
@@ -308,8 +314,13 @@ pub(super) async fn serve(inner: &Inner, machine: MachineId, terminal: TerminalI
         let reason = "this machine serves no terminals".to_owned();
         return finish(&send, &mut recv, failed(reason)).await;
     };
-    let (snapshot, mut output) = match terminals.attach(terminal).await {
-        Ok(attached) => attached,
+    let relay = lock(&inner.relay).clone();
+    let crate::terminals::Open {
+        snapshot,
+        mut output,
+        typed: relayed,
+    } = match terminals.open(relay, terminal).await {
+        Ok(open) => open,
         Err(error) => return finish(&send, &mut recv, Closed::of(&error)).await,
     };
     for (piece, last) in pieces(&snapshot.bytes) {
@@ -364,9 +375,14 @@ pub(super) async fn serve(inner: &Inner, machine: MachineId, terminal: TerminalI
                         if !last {
                             continue;
                         }
-                        terminals.input(terminal, Bytes::from(std::mem::take(&mut typed))).await
+                        let bytes = Bytes::from(std::mem::take(&mut typed));
+                        terminals.type_into(terminal, relayed.as_ref(), Typed::Input(bytes)).await
                     }
-                    Ok(Frame::Resize { cols, rows }) => terminals.resize(terminal, cols, rows).await,
+                    Ok(Frame::Resize { cols, rows }) => {
+                        terminals
+                            .type_into(terminal, relayed.as_ref(), Typed::Resize { cols, rows })
+                            .await
+                    }
                     // A beat, or a frame this build does not know.
                     _ => Ok(()),
                 };
@@ -533,5 +549,268 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![(CHUNK, true)]
         );
+    }
+}
+
+#[cfg(test)]
+mod relay_terminal {
+    use std::sync::{Arc, Mutex};
+
+    use foundry_proto::factory::{
+        FactoryBody, FactoryRecord, HostSession, Keyboard, Power, SessionSteps, SessionTask,
+    };
+    use foundry_proto::hex::Hex;
+    use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
+    use foundry_proto::settings::Machine;
+    use foundry_proto::state::SessionState;
+    use futures::future::BoxFuture;
+
+    use super::*;
+    use crate::store::{Applied, Store};
+    use crate::sync::{Dialer, RelaySessions};
+    use crate::terminals::{Relayed, Terminals};
+
+    struct NoDial;
+
+    impl Dialer for NoDial {
+        fn dial(
+            &self,
+            _: &foundry_proto::settings::Machine,
+        ) -> BoxFuture<'static, std::io::Result<Conn>> {
+            Box::pin(async { Err(std::io::Error::other("no peer is dialled here")) })
+        }
+    }
+
+    fn host_session(id: SessionId, owner: MachineId) -> HostSession {
+        HostSession {
+            session: id,
+            generation: 1,
+            owner,
+            workspace: WorkspaceId(uuid::Uuid::from_u128(7)),
+            project: ProjectId(uuid::Uuid::from_u128(8)),
+            task: SessionTask::Manual,
+            state: SessionState::Working,
+            offset: 1,
+            prompts: 1,
+            steps: SessionSteps::default(),
+            sent: None,
+            acted: None,
+            keyboard: Keyboard::Factory,
+            open: None,
+            power: Power::Running,
+            pane: None,
+            stop_pending: false,
+            prompt_unconfirmed: false,
+            fresh_resume: false,
+            failure: None,
+            attempts: Default::default(),
+        }
+    }
+
+    fn store_host_session(store: &mut Store, session: HostSession) {
+        let owner = session.owner;
+        let record = FactoryRecord {
+            owner,
+            version: 1,
+            body: FactoryBody::HostSession(session),
+        };
+        assert_eq!(
+            store.apply_factory(&record, owner).unwrap(),
+            Applied::Stored
+        );
+    }
+
+    struct Rig {
+        dir: tempfile::TempDir,
+        me: MachineId,
+        peer: MachineId,
+        peers: Peers,
+        store: Arc<Mutex<Store>>,
+    }
+
+    fn rig() -> Rig {
+        let dir = tempfile::tempdir().unwrap();
+        let me = MachineId::random();
+        let peer = MachineId::random();
+        let mut store = Store::open(dir.path().join("s.db")).unwrap();
+        let mut settings = store.settings().unwrap();
+        settings.seq += 1;
+        settings.machines = [me, peer]
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| Machine {
+                id,
+                name: format!("machine-{i}"),
+                address: format!("100.64.0.{}", i + 1),
+                key: Hex::default(),
+            })
+            .collect();
+        store.apply_settings(settings).unwrap();
+        let store = Arc::new(Mutex::new(store));
+        let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+        Rig {
+            dir,
+            me,
+            peer,
+            peers,
+            store,
+        }
+    }
+
+    impl Rig {
+        fn terminals(&self) -> Arc<Terminals> {
+            Arc::new(Terminals::new(
+                self.me,
+                self.store.clone(),
+                self.dir.path(),
+                self.dir.path().join("no-holder"),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_session_another_machine_owns_is_owned_by_that_machine() {
+        let rig = rig();
+        let id = SessionId(uuid::Uuid::from_u128(11));
+        store_host_session(&mut rig.store.lock().unwrap(), host_session(id, rig.peer));
+        assert_eq!(
+            rig.peers.owner_of(TerminalId(id.0)).await.unwrap(),
+            Some(rig.peer)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_host_session_this_machine_owns_or_nobody_holds_is_nobodys_to_relay() {
+        let rig = rig();
+        let mine = SessionId(uuid::Uuid::from_u128(12));
+        store_host_session(&mut rig.store.lock().unwrap(), host_session(mine, rig.me));
+        assert_eq!(rig.peers.owner_of(TerminalId(mine.0)).await.unwrap(), None);
+        assert_eq!(
+            rig.peers
+                .owner_of(TerminalId(uuid::Uuid::from_u128(99)))
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_host_session_record_this_build_cannot_read_is_nobodys_not_a_store_error() {
+        let rig = rig();
+        let id = SessionId(uuid::Uuid::from_u128(13));
+        store_host_session(&mut rig.store.lock().unwrap(), host_session(id, rig.peer));
+        rusqlite::Connection::open(rig.dir.path().join("s.db"))
+            .unwrap()
+            .execute(
+                "UPDATE factory_records SET record = '{}' WHERE kind = 'host_session'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(rig.peers.owner_of(TerminalId(id.0)).await.unwrap(), None);
+    }
+
+    struct Serving {
+        session: SessionId,
+        typed: Mutex<Option<tokio::sync::mpsc::Receiver<Typed>>>,
+    }
+
+    impl RelaySessions for Serving {
+        fn owns(&self, session: SessionId) -> bool {
+            session == self.session
+        }
+
+        fn terminal(
+            self: Arc<Self>,
+            _: Arc<Terminals>,
+            _: SessionId,
+        ) -> BoxFuture<'static, Result<Relayed, TerminalError>> {
+            let (typed, receiver) = tokio::sync::mpsc::channel(8);
+            *self.typed.lock().unwrap() = Some(receiver);
+            Box::pin(async move {
+                Ok(Relayed {
+                    snapshot: Snapshot {
+                        start: 5,
+                        bytes: Bytes::from_static(b"seeded"),
+                    },
+                    output: futures::stream::pending().boxed(),
+                    typed,
+                })
+            })
+        }
+    }
+
+    async fn frame(conn: &mut Conn) -> Frame {
+        let text = timeout(std::time::Duration::from_secs(5), conn.recv.recv())
+            .await
+            .expect("a frame in time")
+            .expect("the link stays open");
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_relay_session_this_machine_owns_is_served_through_the_relay_to_a_peer() {
+        let rig = rig();
+        let session = SessionId(uuid::Uuid::from_u128(21));
+        let serving = Arc::new(Serving {
+            session,
+            typed: Mutex::default(),
+        });
+        rig.peers.serve_terminals(rig.terminals());
+        rig.peers.serve_relay(serving.clone());
+        let (ours, mut theirs) = Conn::pair();
+        let inner = rig.peers.inner.clone();
+        let peer = rig.peer;
+        let served = tokio::spawn(async move {
+            serve(&inner, peer, TerminalId(session.0), ours).await;
+        });
+
+        let Frame::Snapshot { start, bytes, last } = frame(&mut theirs).await else {
+            panic!("the snapshot comes first");
+        };
+        assert_eq!(
+            (start, unhex(&bytes).unwrap().to_vec(), last),
+            (5, b"seeded".to_vec(), true)
+        );
+
+        let line = serde_json::to_string(&Frame::Input {
+            bytes: hex(b"ls\r"),
+            last: true,
+        })
+        .unwrap();
+        theirs.send.send(line).await.unwrap();
+        let resize = serde_json::to_string(&Frame::Resize { cols: 90, rows: 30 }).unwrap();
+        theirs.send.send(resize).await.unwrap();
+        let mut typed = serving.typed.lock().unwrap().take().unwrap();
+        let first = timeout(std::time::Duration::from_secs(5), typed.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(first, Typed::Input(bytes) if &bytes[..] == b"ls\r"));
+        let second = timeout(std::time::Duration::from_secs(5), typed.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(second, Typed::Resize { cols: 90, rows: 30 }));
+        served.abort();
+    }
+
+    #[tokio::test]
+    async fn a_terminal_that_no_record_and_no_relay_holds_closes_the_relay_as_unknown() {
+        let rig = rig();
+        rig.peers.serve_terminals(rig.terminals());
+        rig.peers.serve_relay(Arc::new(Serving {
+            session: SessionId(uuid::Uuid::from_u128(21)),
+            typed: Mutex::default(),
+        }));
+        let (ours, mut theirs) = Conn::pair();
+        let inner = rig.peers.inner.clone();
+        let peer = rig.peer;
+        tokio::spawn(async move {
+            serve(&inner, peer, TerminalId(uuid::Uuid::from_u128(22)), ours).await;
+        });
+        assert!(matches!(
+            frame(&mut theirs).await,
+            Frame::Closed { code, .. } if code == Closed::of(&TerminalError::Unknown(TerminalId(uuid::Uuid::nil()))).code
+        ));
     }
 }
