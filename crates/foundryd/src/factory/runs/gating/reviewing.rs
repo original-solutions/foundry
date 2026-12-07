@@ -361,6 +361,16 @@ impl Gate<'_, '_> {
         detail: Option<&str>,
         saved: Option<(&Saved, &[String])>,
     ) -> Result<GateStep, RunError> {
+        let on_record = match saved {
+            Some((_, findings)) if !findings.is_empty() => None,
+            _ => self
+                .saved_on_record()?
+                .filter(|(round, _)| saved.is_none_or(|(saved, _)| saved.round == round.round)),
+        };
+        let saved = on_record
+            .as_ref()
+            .map(|(saved, findings)| (saved, &findings[..]))
+            .or(saved);
         let mut reason = words(stuck).to_owned();
         if let Some((saved, findings)) = saved {
             let line = gate::review_line(saved.round, &saved.score, &saved.comment);
@@ -393,6 +403,24 @@ impl Gate<'_, '_> {
                 ..Stop::default()
             },
         )
+    }
+
+    fn saved_on_record(&self) -> Result<Option<(Saved, Vec<String>)>, RunError> {
+        let (_, log) = self.fresh()?;
+        let Some(round) = log.saved.last() else {
+            return Ok(None);
+        };
+        let findings = log
+            .reviews
+            .iter()
+            .rev()
+            .find(|req| req.k == round.k)
+            .and_then(|req| req.ended.as_ref())
+            .and_then(|(_, tail)| self.review_text(tail).ok())
+            .and_then(|text| review::parse(text.as_bytes()))
+            .map(|file| file.findings)
+            .unwrap_or_default();
+        Ok(Some((round.saved.clone(), findings)))
     }
 
     pub(super) fn review_text(&self, tail: &str) -> Result<String, RunError> {

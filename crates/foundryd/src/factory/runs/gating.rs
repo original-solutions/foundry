@@ -639,9 +639,7 @@ pub fn interrupted(
     let (_, log) = gate.fresh()?;
     // A gate not shown yet is given its passes (`gate-unseen`) and may still be made.
     let held = log
-        .reqs
-        .iter()
-        .chain(&log.reviews)
+        .all_reqs()
         .find(|r| r.k == req.k)
         .is_some_and(|r| !r.archived && r.left.is_none());
     if gone.is_none() && held {
@@ -679,6 +677,16 @@ struct Req {
     /// Passes that found the created gate's workspace or terminal missing from the fleet.
     unseen: u32,
     review: bool,
+}
+
+impl Req {
+    fn workspace_name(&self, run: &RunId) -> String {
+        if self.review {
+            gate::review_name(run, self.k)
+        } else {
+            gate::name(run, self.k)
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -847,6 +855,14 @@ enum Choice {
 }
 
 impl Log {
+    fn all_reqs(&self) -> impl Iterator<Item = &Req> {
+        self.reqs.iter().chain(&self.reviews)
+    }
+
+    fn all_reqs_mut(&mut self) -> impl Iterator<Item = &mut Req> {
+        self.reqs.iter_mut().chain(&mut self.reviews)
+    }
+
     /// The build session is ended, or given up on.
     fn session_done(&self) -> bool {
         self.session_ended || self.session_left
@@ -908,12 +924,10 @@ impl Log {
             }
         }
         let tails: Vec<Option<String>> = log
-            .reqs
-            .iter()
-            .chain(&log.reviews)
+            .all_reqs()
             .map(|req| log.tail_of(req.k).cloned())
             .collect();
-        for (req, tail) in log.reqs.iter_mut().chain(&mut log.reviews).zip(tails) {
+        for (req, tail) in log.all_reqs_mut().zip(tails) {
             if let Some((_, text)) = &mut req.ended {
                 *text = tail.unwrap_or_default();
             }
@@ -1245,10 +1259,7 @@ impl Log {
 
     fn req(&mut self, k: Option<u32>) -> Option<&mut Req> {
         let k = k?;
-        self.reqs
-            .iter_mut()
-            .chain(&mut self.reviews)
-            .find(|req| req.k == k)
+        self.all_reqs_mut().find(|req| req.k == k)
     }
 
     /// The attempt gated in CI that no gate has been requested since: the one that waits, unless
@@ -1725,12 +1736,7 @@ impl Gate<'_, '_> {
     /// stuck for a workspace that can never be archived.
     fn sweep_for_pr_open(&self) -> Result<Option<GateStep>, RunError> {
         let (_, log) = self.fresh()?;
-        for req in log
-            .reqs
-            .iter()
-            .chain(&log.reviews)
-            .filter(|req| !req.archived)
-        {
+        for req in log.all_reqs().filter(|req| !req.archived) {
             match self.archive_gate(req, Mode::PrOpen)? {
                 Archive::Done => {}
                 Archive::Waiting => return Ok(Some(GateStep::NotReady)),
@@ -1764,11 +1770,7 @@ impl Gate<'_, '_> {
                 // nothing more: a `pr-open` run is passed over on every pass.
                 let finished = log.session_done()
                     && (log.build_archived || log.build_left)
-                    && log
-                        .reqs
-                        .iter()
-                        .chain(&log.reviews)
-                        .all(|req| req.archived || req.left.is_some());
+                    && log.all_reqs().all(|req| req.archived || req.left.is_some());
                 if finished {
                     return Ok(GateStep::Passed { pr: self.pr });
                 }
@@ -2231,11 +2233,7 @@ impl Gate<'_, '_> {
         let ctx = self.ctx;
         let bad_machine = || RunError::Invalid(format!("the gate's machine {:?}", req.machine));
         let target: Target = req.machine.parse().map_err(|_| bad_machine())?;
-        let name = if req.review {
-            gate::review_name(self.run, req.k)
-        } else {
-            gate::name(self.run, req.k)
-        };
+        let name = req.workspace_name(self.run);
         let found = ctx
             .view
             .workspace_named(ctx.project.id, &name)
@@ -2372,13 +2370,7 @@ impl Gate<'_, '_> {
         let (_, before) = self.fresh()?;
         self.record_end(&req, &before, &name, code, || ctx.tail(terminal))?;
         let (_, log) = self.fresh()?;
-        let Some(ended) = log
-            .reqs
-            .iter()
-            .chain(&log.reviews)
-            .find(|r| r.k == req.k)
-            .cloned()
-        else {
+        let Some(ended) = log.all_reqs().find(|r| r.k == req.k).cloned() else {
             return Err(RunError::Invalid(
                 "the gate's verdict is not on record".into(),
             ));

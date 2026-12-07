@@ -6606,11 +6606,11 @@ mod review_setup {
             "GIT_ASKPASS=".to_owned(),
             "GH_CONFIG_DIR=/dev/null".to_owned(),
         ] {
-            assert!(env.contains(&want), "no line {want:?} in {env:?}");
+            assert!(env.contains(&want), "no line {want:?} in the setup env");
         }
         assert!(
             !env.iter().any(|line| line.starts_with("ANTHROPIC_")),
-            "{env:?}"
+            "a model variable reached the gate's setup env"
         );
         assert!(!worktree.join("pwned").exists(), "the title ran");
 
@@ -6643,6 +6643,69 @@ mod review_setup {
     }
 
     #[tokio::test]
+    async fn a_review_asked_again_after_its_setup_never_started_runs_with_the_token() {
+        let dir = tempfile::Builder::new()
+            .prefix("fh")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let at = dir.path().join("foundry-holder");
+        let mut setup = Setup::with(at.clone(), GIT_WITHIN);
+        tools(&mut setup);
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let sha = setup.remote_at(&remote, "main");
+        let make = || {
+            setup.make(
+                &remote,
+                "fac/9-1-v2",
+                commit_of(&sha),
+                Provision::Review(review_of(&sha)),
+                tag(remote.project, RUN),
+            )
+        };
+        let err = make().await.unwrap_err();
+        let WorkspaceError::SetupNotStarted { workspace, .. } = err else {
+            panic!("{err}");
+        };
+
+        std::os::unix::fs::symlink(holder(), &at).unwrap();
+        let again = make().await.unwrap();
+        assert_eq!(again, workspace);
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let live: Vec<_> = setup
+                .terminals_of(workspace)
+                .into_iter()
+                .filter(|t| !t.deleted)
+                .collect();
+            assert_eq!(live.len(), 1, "{live:?}");
+            if live[0].body.state == TerminalState::Exited {
+                assert_eq!(live[0].body.exit_code, Some(0));
+                break;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for setup");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let worktree = setup.folder_of(remote.project, workspace);
+        let env = lines_of(&worktree.join(".factory/env.txt"));
+        for want in [
+            format!("GITHUB_TOKEN={REVIEW_TOKEN}"),
+            "GH_TOKEN=".to_owned(),
+            "GIT_ASKPASS=".to_owned(),
+            "GH_CONFIG_DIR=/dev/null".to_owned(),
+        ] {
+            assert!(env.contains(&want), "no line {want:?} in the setup env");
+        }
+        let marker = std::fs::read_to_string(
+            setup
+                .workspaces
+                .inner
+                .marker_path(remote.project, workspace),
+        )
+        .unwrap();
+        assert!(!marker.contains(REVIEW_TOKEN), "{marker}");
+    }
+
+    #[tokio::test]
     async fn a_review_gets_the_gateway_and_a_gate_beside_it_still_gets_no_token_and_no_model() {
         let secrets = Arc::new(MemorySecrets::default());
         secrets.set(crate::secrets::GATEWAY, GATEWAY_KEY).unwrap();
@@ -6658,7 +6721,7 @@ mod review_setup {
             "ANTHROPIC_BASE_URL=https://gw.example".to_owned(),
             format!("ANTHROPIC_AUTH_TOKEN={GATEWAY_KEY}"),
         ] {
-            assert!(env.contains(&want), "no line {want:?} in {env:?}");
+            assert!(env.contains(&want), "no line {want:?} in the setup env");
         }
 
         let gate = setup
@@ -6674,9 +6737,18 @@ mod review_setup {
         let terminal = setup.setup_ended(gate).await;
         let screen = setup.screen(terminal.id).await;
         let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
-        assert!(lines.contains(&"GITHUB_TOKEN="), "{screen:?}");
-        assert!(!screen.contains(REVIEW_TOKEN), "{screen:?}");
-        assert!(!screen.contains("ANTHROPIC_"), "{screen:?}");
+        assert!(
+            lines.contains(&"GITHUB_TOKEN="),
+            "the gate's GITHUB_TOKEN is not blanked"
+        );
+        assert!(
+            !screen.contains(REVIEW_TOKEN),
+            "the review token reached the gate"
+        );
+        assert!(
+            !screen.contains("ANTHROPIC_"),
+            "a model variable reached the gate"
+        );
     }
 
     #[tokio::test]

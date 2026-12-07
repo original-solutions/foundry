@@ -9683,6 +9683,78 @@ mod review_stage {
         }
     }
 
+    #[track_caller]
+    fn names_round_1(rig: &Rig) {
+        let comment = rig
+            .sim
+            .comments()
+            .into_iter()
+            .find(|comment| comment.contains("could not finish"))
+            .unwrap();
+        assert!(
+            comment.contains(&format!(
+                "[review-gate: round 1, 3/5]({COMMENT}), open findings F1"
+            )),
+            "{comment}"
+        );
+    }
+
+    #[test]
+    fn a_review_that_cannot_run_after_a_saved_round_names_that_rounds_findings() {
+        let (mut rig, run, hub) = on();
+        rig.config.limits.gate_retries = 0;
+        assert_eq!(
+            found_round(&mut rig, &run, &hub, 1, (1, 0)),
+            GateStep::SentBack { attempt: 1 }
+        );
+        reported_again(&mut rig, &run, &hub, 2);
+        assert_eq!(gate_passes(&mut rig, &run, 2, 3), GateStep::Running);
+        let mut k = 4;
+        let mut step = reviewed(&mut rig, &run, 2, k, 11, &bare(11));
+        for _ in 0..40 {
+            match step {
+                GateStep::BackingOff { .. } => {
+                    view(&mut rig, &run, 2, &[], &[], true);
+                    rig.worker.on_create(Ok(gate_ws(k + 1)));
+                    step = go(&rig, &run);
+                }
+                GateStep::Running => {
+                    k += 1;
+                    step = reviewed(&mut rig, &run, 2, k, 11, &bare(11));
+                }
+                _ => break,
+            }
+        }
+        stuck_with(
+            &rig,
+            &run,
+            &step,
+            "review-could-not-run",
+            "the review could not run",
+        );
+        names_round_1(&rig);
+    }
+
+    #[test]
+    fn an_unchanged_head_after_a_saved_round_names_that_rounds_findings() {
+        let (mut rig, run, hub) = on();
+        assert_eq!(
+            found_round(&mut rig, &run, &hub, 1, (1, 0)),
+            GateStep::SentBack { attempt: 1 }
+        );
+        reported_again(&mut rig, &run, &hub, 2);
+        assert_eq!(gate_passes(&mut rig, &run, 2, 3), GateStep::Running);
+        let step = reviewed(&mut rig, &run, 2, 4, 14, &bare(14));
+        stuck_with(
+            &rig,
+            &run,
+            &step,
+            "review-no-change",
+            "review-gate was asked to review a head it already reviewed with findings still open",
+        );
+        names_round_1(&rig);
+    }
+
     #[test]
     fn a_review_whose_state_names_another_round_than_the_last_saved_is_stuck() {
         let (mut rig, run, hub) = on();
