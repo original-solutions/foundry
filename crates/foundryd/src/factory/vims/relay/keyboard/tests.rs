@@ -533,6 +533,35 @@ mod hand_back {
     }
 
     #[test]
+    fn hand_back_from_an_owner_that_was_overtaken_is_refused_and_runs_no_fence() {
+        let rig = Rig::new();
+        let session = idle(&rig);
+        rig.relay.take_over(session).unwrap();
+        let other = scripts::Caller::new(
+            session,
+            scripts::Owner {
+                generation: 2,
+                machine: MachineId(Uuid::from_u128(0x3ac0_0000_0000_4000_8000_0000_0000_0002)),
+            },
+        );
+        rig.vims.output(WS, &scripts::fence_exec(&other)).unwrap();
+        rig.relay.hand_back(session).unwrap();
+        let stored = rig.keyboard(session);
+        rig.relay
+            .with(session, |owner, _| {
+                owner.session.keyboard = Keyboard::Person
+            })
+            .unwrap();
+        let fences = rig.execs("fence").len();
+
+        let reason = refused(rig.relay.hand_back(session));
+
+        assert!(reason.contains("settling"), "{reason}");
+        assert_eq!(rig.keyboard(session), stored);
+        assert_eq!(rig.execs("fence").len(), fences);
+    }
+
+    #[test]
     fn hand_back_of_a_session_nobody_knows_is_unknown() {
         let rig = Rig::new();
         assert_eq!(
