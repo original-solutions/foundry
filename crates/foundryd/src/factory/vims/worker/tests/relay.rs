@@ -2046,11 +2046,180 @@ mod ending {
         ));
     }
 
+    fn end_turns(relayed: &Relayed) -> usize {
+        relayed
+            .rig
+            .entry()
+            .attempts
+            .keys()
+            .filter(|key| key.starts_with("end-turn"))
+            .count()
+    }
+
+    #[test]
+    fn a_kill_that_fails_records_no_end_and_the_next_end_kills_under_the_next_attempt() {
+        let relayed = Relayed::new();
+        relayed.started();
+        relayed.rig.fake.when(
+            "exec",
+            "foundry-relay-kill",
+            Reply::ok(r#"{"id":"op_kill","status":"succeeded","exitCode":1}"#.to_owned()),
+        );
+        relayed.rig.fake.when(
+            "operation logs",
+            "op_kill",
+            Reply::ok("the tmux session could not be killed\n"),
+        );
+        let Err(WorkerError::Failed(why)) = relayed.worker().end_sessions(build_id()) else {
+            panic!("a kill that failed is a failed end");
+        };
+        assert!(why.contains("could not be killed"), "{why}");
+        assert_eq!(end_turns(&relayed), 0);
+        relayed.worker().end_sessions(build_id()).unwrap();
+        let keys: Vec<String> = relayed
+            .rig
+            .calls_of("exec")
+            .iter()
+            .filter_map(|call| call.key().map(str::to_owned))
+            .filter(|key| key.contains("/kill:"))
+            .collect();
+        assert_eq!(keys.len(), 2, "{keys:?}");
+        assert!(keys[0].ends_with("/1"), "{keys:?}");
+        assert!(keys[1].ends_with("/2"), "{keys:?}");
+        assert_eq!(end_turns(&relayed), 1);
+    }
+
+    #[test]
+    fn a_kill_whose_answer_is_lost_records_no_end_until_its_operation_is_read() {
+        let relayed = Relayed::new();
+        relayed.started();
+        relayed.rig.fake.lose("foundry-relay-kill");
+        assert!(matches!(
+            relayed.worker().end_sessions(build_id()),
+            Err(WorkerError::Unreachable(_))
+        ));
+        assert_eq!(end_turns(&relayed), 0);
+        relayed.worker().end_sessions(build_id()).unwrap();
+        assert_eq!(relayed.relay_execs("kill"), 1);
+        assert_eq!(end_turns(&relayed), 1);
+    }
+
     #[test]
     fn an_end_of_a_session_never_started_ends_nothing() {
         let relayed = Relayed::new();
         relayed.worker().end_sessions(build_id()).unwrap();
         relayed.ticks(2);
         assert_eq!(relayed.relay_execs("kill"), 0);
+    }
+}
+
+mod hand_back_rest {
+    use super::hold::{grip, idle, keyboard};
+    use super::*;
+    use crate::factory::vims::relay::schedule::Gate;
+    use foundry_proto::factory::Keyboard;
+
+    #[test]
+    fn a_build_whose_keyboard_is_being_handed_back_is_not_paused_for_its_gate() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.on("pause", "{}");
+        grip(&relayed, Keyboard::HandingBack { target: 1 });
+        for _ in 0..4 {
+            assert!(matches!(
+                relayed.worker().rest(build_id()),
+                Err(WorkerError::Unreachable(_))
+            ));
+            relayed.ticks(1);
+        }
+        assert!(relayed.rig.calls_of("pause").is_empty());
+        assert_eq!(keyboard(&relayed), Keyboard::HandingBack { target: 1 });
+    }
+
+    #[test]
+    fn a_build_at_rest_whose_keyboard_is_being_handed_back_keeps_its_gate_open() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        grip(&relayed, Keyboard::HandingBack { target: 1 });
+        let worker = relayed.worker();
+        worker
+            .owe(&run(), relayed.rig.entry(), &Step::Pause(1))
+            .unwrap();
+        worker.tidy();
+        relayed.ticks(2);
+        assert_eq!(keyboard(&relayed), Keyboard::HandingBack { target: 1 });
+        assert_ne!(
+            relayed.relay.with(session(), |owner, _| owner.gate()),
+            Some(Gate::Paused)
+        );
+    }
+}
+
+mod vims_token {
+    use super::*;
+    use crate::factory::messages::{self, host_token_sentence, token_sentence};
+
+    fn launch() -> Message {
+        messages::launch("acme/widgets", 7, "tomkaczocha", None, BODY_PATH)
+    }
+
+    fn says_vims(body: &str) {
+        assert!(
+            body.contains(&host_token_sentence(HostKind::Vims, "tomkaczocha")),
+            "{body}"
+        );
+        assert!(!body.contains(&token_sentence("tomkaczocha")), "{body}");
+    }
+
+    #[test]
+    fn the_first_message_says_the_token_is_vimss() {
+        let relayed = Relayed::new();
+        relayed
+            .worker()
+            .start_session(build_id(), start(), launch())
+            .unwrap();
+        relayed.ticks(2);
+        relayed.append(START);
+        relayed.ticks(2);
+        says_vims(relayed.kept().bodies.get(&1).expect("body 1"));
+    }
+
+    #[test]
+    fn a_first_message_resent_after_its_owner_was_lost_says_the_token_is_vimss() {
+        let relayed = Relayed::new();
+        let id = relayed
+            .worker()
+            .start_session(build_id(), start(), launch())
+            .unwrap();
+        relayed.ticks(2);
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &second);
+        worker.tidy();
+        relayed.append(START);
+        relayed.tick(&second, 3);
+        assert!(relayed.kept().typed.is_empty());
+        let resent = worker.send(id, launch(), Some(0));
+        assert!(
+            matches!(resent, Err(SendRefused::Failed { .. })),
+            "{resent:?}"
+        );
+        relayed.tick(&second, 3);
+        let kept = relayed.kept();
+        assert_eq!(kept.typed.len(), 1, "{kept:?}");
+        says_vims(kept.bodies.get(&1).expect("body 1"));
+    }
+
+    #[test]
+    fn a_first_message_asked_again_while_queued_is_the_queued_one() {
+        let relayed = Relayed::new();
+        let id = relayed
+            .worker()
+            .start_session(build_id(), start(), launch())
+            .unwrap();
+        let again = relayed.worker().send(id, launch(), Some(0));
+        assert!(
+            matches!(again, Err(SendRefused::Failed { .. })),
+            "{again:?}"
+        );
     }
 }

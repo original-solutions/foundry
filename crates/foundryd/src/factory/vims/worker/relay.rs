@@ -20,6 +20,25 @@ use crate::sessions::factory::BODY_PATH;
 
 const UNSIZED_VCPU: u32 = 4;
 
+fn vims_token(body: String) -> String {
+    let shape = token_sentence("login");
+    let Some((before, after)) = shape.split_once("login") else {
+        return body;
+    };
+    let login = body
+        .split_once(before)
+        .and_then(|(_, rest)| rest.split_once(after))
+        .map(|(login, _)| login.to_owned());
+    match login {
+        Some(login) => body.replacen(
+            &token_sentence(&login),
+            &host_token_sentence(HostKind::Vims, &login),
+            1,
+        ),
+        None => body,
+    }
+}
+
 fn marked(n: u32, line: &str, body: Option<&String>) -> String {
     match body {
         Some(_) => line.to_owned(),
@@ -457,13 +476,7 @@ impl VimsWorker<'_> {
         let line = first
             .line
             .replace(BODY_PATH, &relay_scripts::body_path(&folder, 1));
-        let body = first.body.map(|body| {
-            body.replacen(
-                &token_sentence(&start.login),
-                &host_token_sentence(HostKind::Vims, &start.login),
-                1,
-            )
-        });
+        let body = first.body.map(vims_token);
         let Some((line, body)) = self.hidden_launch(line, body) else {
             return Err(WorkerError::Failed(UNREADABLE.into()));
         };
@@ -596,7 +609,7 @@ impl VimsWorker<'_> {
             .line
             .replace(BODY_PATH, &relay_scripts::body_path(&folder, n));
         let this = self
-            .hidden_launch(line, message.body)
+            .hidden_launch(line, message.body.map(vims_token))
             .map(|(line, body)| Queued {
                 n,
                 line: marked(n, &line, body.as_ref()),
