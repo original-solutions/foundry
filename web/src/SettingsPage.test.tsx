@@ -24,7 +24,7 @@ describe("SettingsPage integrations", () => {
     expect(within(nav()).getByRole("link", { name: /^Integrations/ }).getAttribute("aria-current")).toBe("page");
     const vims = within(nav()).getByRole("link", { name: /Vims/ });
     expect(vims.getAttribute("href")).toBe("/settings/integrations/vims");
-    expect(vims.textContent).toContain("Trilogy-Care · tomkaczocha · 8 vCPU");
+    expect(vims.textContent).toContain("tomkaczocha · 8 vCPU");
   });
 
   it("shows the Integrations list page at /settings/integrations", async () => {

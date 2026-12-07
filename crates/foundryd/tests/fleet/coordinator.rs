@@ -1784,6 +1784,7 @@ async fn refused_host_edit_answered_to(
     holding_project(daemon, 1, "foundry");
     if github {
         let mut settings = daemon.settings();
+        settings.seq += 1;
         settings.projects[0].repo = "https://github.com/Acme/widget".into();
         daemon.set_settings(settings);
     }

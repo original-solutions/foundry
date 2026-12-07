@@ -248,7 +248,6 @@ impl HostSettings {
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(default)]
 pub struct VimsSettings {
-    pub owners: Vec<String>,
     pub login: String,
     pub vcpu_limit: u32,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -259,7 +258,6 @@ pub struct VimsSettings {
 impl Default for VimsSettings {
     fn default() -> Self {
         Self {
-            owners: Vec::new(),
             login: String::new(),
             vcpu_limit: 8,
             relay: false,
@@ -3195,16 +3193,17 @@ pub(crate) mod tests {
             assert_eq!(read.login, "tomkaczocha");
             assert_eq!(read.vcpu_limit, 8);
             assert!(!read.relay);
-            let relayed: VimsSettings = serde_json::from_str(
-                r#"{"owners":["a"],"login":"l","vcpu_limit":4,"relay":true}"#,
-            )
-            .unwrap();
+            let relayed: VimsSettings =
+                serde_json::from_str(r#"{"owners":["a"],"login":"l","vcpu_limit":4,"relay":true}"#)
+                    .unwrap();
             assert!(relayed.relay);
-            assert!(!serde_json::to_value(&relayed)
-                .unwrap()
-                .as_object()
-                .unwrap()
-                .contains_key("owners"));
+            assert!(
+                !serde_json::to_value(&relayed)
+                    .unwrap()
+                    .as_object()
+                    .unwrap()
+                    .contains_key("owners")
+            );
         }
 
         #[test]

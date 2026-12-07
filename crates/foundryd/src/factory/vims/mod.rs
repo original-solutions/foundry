@@ -38,18 +38,14 @@ pub use keys::{Role, Step, key};
 
 use foundry_proto::factory::{VimsOptions, VimsSettings};
 
-/// Vims's fleet settings in words, for an item that shows a setting's value: the owners, the
-/// login and the vCPU limit, leaving out a blank login.
+/// Vims's fleet settings in words, for an item that shows a setting's value: the login and the
+/// vCPU limit, leaving out a blank login.
 pub fn settings_text(settings: &VimsSettings) -> String {
-    let mut text = if settings.owners.is_empty() {
-        "no owners".to_owned()
-    } else {
-        format!("owners {}", settings.owners.join(", "))
-    };
+    let mut text = String::new();
     if !settings.login.trim().is_empty() {
-        text.push_str(&format!(", as {}", settings.login));
+        text.push_str(&format!("as {}, ", settings.login));
     }
-    text.push_str(&format!(", {} vCPU", settings.vcpu_limit));
+    text.push_str(&format!("{} vCPU", settings.vcpu_limit));
     text
 }
 

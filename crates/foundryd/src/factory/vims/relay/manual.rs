@@ -115,14 +115,8 @@ pub fn refused(
         };
         return Err(Refused::of(why, None));
     }
-    if !rules::allowed(held, &project.repo) {
-        return Err(Refused::of(
-            format!(
-                "the owner of {} is not in host:vims.owners, so its tasks do not start on Vims",
-                project.repo
-            ),
-            Some("project"),
-        ));
+    if !rules::on_github(&project.repo) {
+        return Err(Refused::of(rules::NOT_ON_GITHUB, Some("project")));
     }
     let template = held
         .project_host
@@ -1584,10 +1578,9 @@ mod tests {
             }],
             ..SharedSettings::default()
         };
-        settings.host.insert(
-            HostKind::Vims,
-            HostSettings::Vims(VimsSettings::default()),
-        );
+        settings
+            .host
+            .insert(HostKind::Vims, HostSettings::Vims(VimsSettings::default()));
         settings.project_host.insert(
             project(),
             ProjectHost {

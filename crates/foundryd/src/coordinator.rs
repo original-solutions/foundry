@@ -41,8 +41,7 @@
 //!
 //! The host rules keep a project from being half on the fleet and half on a host. Its
 //! `factory:<project>` and `host:<project>` switches are never both turned on, in either order.
-//! A host setting is taken only for a project whose repo's owner the host builds for (for Vims,
-//! `host:vims.owners`), and the project's login is never edited: turning the host on writes it
+//! A host setting is taken only for a project whose repo is on GitHub, and the project's login is never edited: turning the host on writes it
 //! from the fleet's setting. A host is turned on only when every machine in the machine list
 //! speaks [`HOST_GATES_SINCE`] or later, the template is not blank, the project has no run
 //! that has not ended (while the host was off, every run was a fleet run), this machine holds the
@@ -51,8 +50,7 @@
 //! off, or given other templates, only when the project has no run that has not ended (a run
 //! waiting on a pull request or stuck included) and no workspace is still to be removed from
 //! it. A project is removed, or has its repo changed, only while its host switch is off and no
-//! workspace is still to be removed from its host, and an owner is taken out of the host's owners
-//! only while no project of that owner has its host switch on. The calls to the host for a
+//! workspace is still to be removed from its host. The calls to the host for a
 //! turn-on end within [`ASK_LIMIT`], else the turn-on is refused. Each refusal is a fixed phrase
 //! that names the rule and no setting value.
 //!
@@ -1867,20 +1865,12 @@ fn lesson_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<V
 }
 
 /// The rule `edit` breaks that is not a rule of one project's host setting ([`project_host`]). Of
-/// these only the fleet's owners and the fleet switch of a project's factory (`on`) name a field.
+/// these only the fleet switch of a project's factory (`on`) names a field.
 fn host_refusal(
     store: &Store,
     held: &SharedSettings,
     edit: &Edit,
 ) -> Result<Option<Refusal>, StoreError> {
-    if let Edit::SetHost {
-        settings: HostSettings::Vims(new),
-    } = edit
-    {
-        return Ok(
-            owner_in_use(held, new).then(|| Refusal::of(rules::OWNER_IN_USE, Some(field::OWNERS)))
-        );
-    }
     if let Edit::SetProjectFactory { project, factory } = edit
         && factory.on
         && !held.project_factory.get(project).is_some_and(|f| f.on)
@@ -1971,17 +1961,6 @@ fn keeps_repo(
         .then(|| still_to_remove("change a project's repo", host)))
 }
 
-/// Whether `new` takes out of the owners Vims builds for one that a project with Vims on has.
-fn owner_in_use(held: &SharedSettings, new: &foundry_proto::factory::VimsSettings) -> bool {
-    let was = rules::owners(held);
-    held.project_host
-        .iter()
-        .filter(|(_, host)| host.on && host.kind() == HostKind::Vims)
-        .filter_map(|(id, _)| held.projects.iter().find(|p| p.id == *id))
-        .filter_map(|project| rules::owner_of(&project.repo))
-        .any(|owner| rules::owner_listed(&was, &owner) && !rules::owner_listed(&new.owners, &owner))
-}
-
 /// Whether the project has a run that has not ended: one with no `finished` event, which a run
 /// that waits on a pull request or is stuck has not. Read of the repo, `url` its clone URL.
 fn run_not_ended(store: &Store, url: &str) -> Result<bool, StoreError> {
@@ -2068,7 +2047,7 @@ fn left_on_host(
 
 /// The verdict on setting one project's host setting to `new`, against `held` and `store`.
 ///
-/// A host's owner, and login, rules come first, then those of turning on, and Vims is asked last.
+/// A host's repo, and login, rules come first, then those of turning on, and Vims is asked last.
 /// Vims is asked at turn-on, about the login and the templates, and when the edit leaves Vims on
 /// with other templates, about the templates only: the login is checked at turn-on alone. The
 /// edit that holds carries the login the coordinator writes: at turn-on, the one the fleet names;
@@ -2089,10 +2068,8 @@ fn project_host(
     // Vims is the only host: a second `HostOptions` variant stops this compiling, and that is
     // where the per-host rules split.
     let HostOptions::Vims(options) = &new.options;
-    // Any host setting, turning off included: the owner is matched "in any case" (#359, P2c
-    // "Settings and sync"). These rules never leave a project on for an owner not listed.
-    if !rules::allowed(held, &entry.repo) {
-        return breaks(rules::OWNER_NOT_LISTED.to_owned(), Some(field::OWNERS));
+    if !rules::on_github(&entry.repo) {
+        return breaks(rules::NOT_ON_GITHUB.to_owned(), None);
     }
     let prev = held.project_host.get(&project);
     let was_on = prev.is_some_and(|prev| prev.on);
@@ -2212,8 +2189,8 @@ fn project_host(
             return breaks(rules::NO_TOKEN.to_owned(), Some(field::LOGIN));
         }
     }
-    let (Some(_), Some(repo)) = (rules::owner_of(&entry.repo), github_repo(&entry.repo)) else {
-        return breaks(rules::OWNER_NOT_LISTED.to_owned(), Some(field::OWNERS));
+    let (true, Some(repo)) = (rules::on_github(&entry.repo), github_repo(&entry.repo)) else {
+        return breaks(rules::NOT_ON_GITHUB.to_owned(), None);
     };
     let ask = VimsAsk {
         repo,
@@ -5373,14 +5350,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn vims_is_turned_on_for_a_github_project_of_an_owner_listed_nowhere() {
+    async fn vims_is_turned_on_for_a_github_project_of_an_owner_no_setting_names() {
         let h = hosted(|held| {
             held.machines = vec![machine(5)];
             held.projects[0].repo = "https://github.com/Acme/widget".into();
         });
         lock(&h.coordinator.speaks).insert(id(5), HOST_GATES_SINCE);
-        h.vims
-            .on("github", Reply::ok(real::github(&[("Acme", "tomkaczocha")])));
+        h.vims.on(
+            "github",
+            Reply::ok(real::github(&[("Acme", "tomkaczocha")])),
+        );
         h.vims.on(
             "templates show",
             Reply::ok(real::template(
@@ -6008,8 +5987,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_host_setting_that_is_off_does_not_hold_back_a_removal_or_a_fleet_switch()
-     {
+    async fn a_host_setting_that_is_off_does_not_hold_back_a_removal_or_a_fleet_switch() {
         let h = hosted(off_already);
         let on = Edit::SetProjectFactory {
             project: portal().id,

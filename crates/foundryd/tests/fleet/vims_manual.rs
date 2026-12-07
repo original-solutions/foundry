@@ -147,10 +147,9 @@ fn with_vims_project(daemon: &Daemon) {
         name: "foundry".into(),
         repo: "https://github.com/original-solutions/foundry".into(),
     });
-    settings.host.insert(
-        HostKind::Vims,
-        HostSettings::Vims(VimsSettings::default()),
-    );
+    settings
+        .host
+        .insert(HostKind::Vims, HostSettings::Vims(VimsSettings::default()));
     settings.project_host.insert(
         project(),
         ProjectHost {

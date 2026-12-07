@@ -1,11 +1,11 @@
 import type { Capabilities, MachineHeld, SharedSettings, VimsHost } from "./api";
 import type { Repo } from "./factory";
 
-export const VIMS_DEFAULTS: VimsHost = { kind: "vims", owners: [], login: "", vcpu_limit: 8 };
+export const VIMS_DEFAULTS: VimsHost = { kind: "vims", login: "", vcpu_limit: 8 };
 
 export function vimsSettings(host: SharedSettings["host"]): VimsHost {
   const set = host?.vims;
-  return set ? { ...VIMS_DEFAULTS, ...set } : { ...VIMS_DEFAULTS, owners: [...VIMS_DEFAULTS.owners] };
+  return set ? { ...VIMS_DEFAULTS, ...set } : { ...VIMS_DEFAULTS };
 }
 
 export interface Integration {
@@ -26,9 +26,8 @@ const entries = [
     capability: "hosts",
     summary: (host) => {
       const v = vimsSettings(host);
-      const owners = v.owners.length > 0 ? v.owners.join(", ") : "no owners";
       const login = v.login.trim() === "" ? [] : [v.login];
-      return [owners, ...login, `${v.vcpu_limit} vCPU`, ...(v.relay ? ["relay"] : [])].join(" · ");
+      return [...login, `${v.vcpu_limit} vCPU`, ...(v.relay ? ["relay"] : [])].join(" · ");
     },
     open: (workspace) => `vims shell ${workspace}`,
     held: (held) => held.vims,

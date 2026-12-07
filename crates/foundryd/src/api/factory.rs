@@ -99,14 +99,13 @@
 //!   numbered in between, such as a turn-on naming a login, is not seen. Checking them as the
 //!   edit is numbered is the coordinator's to do.
 //!
-//! - `POST /api/factory/hosts/vims` `{owners, login, vcpu_limit}`, every field sent: the
+//! - `POST /api/factory/hosts/vims` `{login, vcpu_limit}` and an optional `relay`: the
 //!   fleet's `host:vims` setting, sent through the coordinator, `200 {settings}` with the
-//!   settings as written, `{kind: "vims", owners, login, vcpu_limit}`. A field left out or one
+//!   settings as written, `{kind: "vims", login, vcpu_limit}`. A field left out or one
 //!   it does not have, a login that is not one (`login` is [`secrets::LOGIN_RULE`]) or a
-//!   `vcpu_limit` under 1 is `422`. Owners are trimmed, blank ones dropped, and duplicates,
-//!   compared without case, keep the first. A refusal's answer, `422` or the `409` of a rule the
-//!   coordinator holds, is `{error, field}`, `field` the key of the field it names (`owners`,
-//!   `login`, `vcpu_limit`) when it names one; a body of another shape names none.
+//!   `vcpu_limit` under 1 is `422`. A refusal's answer, `422` or the `409` of a rule the
+//!   coordinator holds, is `{error, field}`, `field` the key of the field it names (`login`,
+//!   `vcpu_limit`) when it names one; a body of another shape names none.
 //! - `POST /api/projects/{id}/host` `{kind, on, paused, template, gate_template}` and an
 //!   optional `login`: the project's host setting for the host `kind` (`vims`; any other is
 //!   `422`), `200 {host}` with the setting as the coordinator wrote it, login included. The
@@ -115,10 +114,10 @@
 //!   to a machine that no longer acts is `503`, never carried on. The templates are
 //!   trimmed. A field left out or one it does not have is `422`, a
 //!   project not held is `404`, and an edit that breaks a project rule (a blank template while
-//!   on, an owner not listed, a host turned on beside the fleet switch, and so on) is `409`
+//!   on, a repo not on GitHub, a host turned on beside the fleet switch, and so on) is `409`
 //!   with that rule's reason in the coordinator's words. A refusal's answer, that `409` or the
 //!   `422` of a kind not known, is `{error, field}`, `field` the key of the field it names
-//!   (`kind`, `on`, `paused`, `template`, `gate_template`, `login`, `owners`, `factory`) when it
+//!   (`kind`, `on`, `paused`, `template`, `gate_template`, `login`, `factory`) when it
 //!   names one, also when carried; a turn-on refused for fleet runs not ended adds `runs`, each
 //!   `{run, step}` in issue order, also when passed on from `REFUSED_RUNS_SINCE`; no other does.
 //!
@@ -1556,7 +1555,6 @@ async fn project_factory(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct VimsEdit {
-    owners: Vec<String>,
     login: String,
     vcpu_limit: u32,
     #[serde(default)]
@@ -1564,13 +1562,7 @@ struct VimsEdit {
 }
 
 async fn vims_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Response, ApiError> {
-    let sent: VimsEdit = read_fields(&body, "owners, login, vcpu_limit and an optional relay")?;
-    let mut owners: Vec<String> = Vec::new();
-    for owner in sent.owners.iter().map(|owner| owner.trim()) {
-        if !owner.is_empty() && !owners.iter().any(|kept| kept.eq_ignore_ascii_case(owner)) {
-            owners.push(owner.to_owned());
-        }
-    }
+    let sent: VimsEdit = read_fields(&body, "login, vcpu_limit and an optional relay")?;
     // The login is never echoed: it may be a token pasted in its place.
     let login = sent.login.trim();
     if !secrets::is_login(login) {
@@ -1595,7 +1587,6 @@ async fn vims_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Res
             .map(|held| rules::relay(&held))?,
     };
     let settings = VimsSettings {
-        owners,
         login: login.to_owned(),
         vcpu_limit: sent.vcpu_limit,
         relay,
@@ -4433,15 +4424,9 @@ mod view_tests {
         let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
         for machine in &fleet {
             for (body, field) in [
-                (
-                    vims_body(json!("bad/login"), json!(2)),
-                    "login",
-                ),
+                (vims_body(json!("bad/login"), json!(2)), "login"),
                 (vims_body(json!(""), json!(2)), "login"),
-                (
-                    vims_body(json!("bot"), json!(0)),
-                    "vcpu_limit",
-                ),
+                (vims_body(json!("bot"), json!(0)), "vcpu_limit"),
             ] {
                 let (status, answer) = machine
                     .post("/api/factory/hosts/vims", Some(body.clone()))
@@ -4450,10 +4435,7 @@ mod view_tests {
                 assert_eq!(answer["field"], json!(field), "{body}: {answer}");
             }
             let (status, answer) = machine
-                .post(
-                    "/api/factory/hosts/vims",
-                    Some(json!({ "login": "bot" })),
-                )
+                .post("/api/factory/hosts/vims", Some(json!({ "login": "bot" })))
                 .await;
             assert_eq!(status, 422, "{answer}");
             assert!(answer.get("field").is_none(), "{answer}");
