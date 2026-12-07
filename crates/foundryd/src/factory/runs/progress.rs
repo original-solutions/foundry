@@ -1651,10 +1651,13 @@ pub(crate) fn read_placement(events: &[RunEvent]) -> Placement {
                 placement.waiting = None;
                 continue;
             }
-            names::CLAIMED => match Event::from_parts(&event.event, &event.data) {
-                Some(Event::Claimed { machine, .. }) => (parse_machine(&machine), true),
-                _ => (None, true),
-            },
+            names::CLAIMED => {
+                let machine = match Event::from_parts(&event.event, &event.data) {
+                    Some(Event::Claimed { machine, .. }) => parse_machine(&machine),
+                    _ => None,
+                };
+                (machine, true)
+            }
             _ => match step_text(event)
                 .map(Step::parse)
                 .as_ref()
