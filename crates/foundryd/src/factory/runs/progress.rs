@@ -36,13 +36,13 @@ use crate::factory::github::read::{CheckState, CheckStatus};
 use crate::factory::ledger::events::{ModelOption, names};
 use crate::factory::ledger::read::{field, text};
 use crate::factory::ledger::steps::{
-    self, AGENT_DIED_RESUMED, APPROVAL_RECHECKED, APPROVAL_WITHDRAWN, APPROVED, BODY_EDIT_DROPPED,
+    AGENT_DIED_RESUMED, APPROVAL_RECHECKED, APPROVAL_WITHDRAWN, APPROVED, BODY_EDIT_DROPPED,
     BODY_EDIT_FORWARDED, BODY_EDIT_REFUSED, COMMENT_DROPPED, COMMENT_REFUSED, FORWARD_WAIT,
     FORWARD_WAIT_CANCELLED, INTERRUPTION_SENT, LAUNCH_BASE, LAUNCH_MODEL, LAUNCH_PULL_REQUEST,
     LAUNCH_RESUMING, LAUNCH_SENDING, LAUNCH_SENDING_RESUMED, QUESTIONS_COMMENTING,
-    RATE_LIMITED_SENT, RESULT_LINE_REMINDED, RESULT_LINE_REMINDING, RoundKind, SEND_INTENT,
-    SEND_REFUSED, SEND_TYPED, STUCK_COMMENTING, STUCK_DETAIL, STUCK_STOP, Step, TURN_READ,
-    WORKSPACE_CREATED, WORKSPACE_REQUESTED, canonical,
+    RATE_LIMITED_SENT, RESULT_LINE_REMINDED, RESULT_LINE_REMINDING, SEND_INTENT, SEND_REFUSED,
+    SEND_TYPED, STUCK_COMMENTING, STUCK_DETAIL, STUCK_STOP, Step, TURN_READ, WORKSPACE_CREATED,
+    WORKSPACE_REQUESTED, canonical,
 };
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::TextCheck;
@@ -202,13 +202,6 @@ pub struct RoundWorkspace {
     /// The round it belongs to: the machine step prefix of its kind, and its count.
     round: (&'static str, u32),
 }
-
-/// The machine, machine-given-up and workspace step prefixes of the resume and the feedback rounds.
-/// The machine and given-up steps are read through [`placement_step`], which [`read_placement`],
-/// `read_progress`, `resume::read_round`, `resume::moved_to` and the feedback round reader
-/// share; keep the workspace steps in step with `resume::read_round` and the feedback round
-/// reader.
-const ROUND_STEPS: [RoundKind; 2] = [RoundKind::Resume, RoundKind::Feedback];
 
 /// A run's progress, read from its events.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -847,46 +840,41 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 if let Some(id) = step.strip_prefix(WORKSPACE_CREATED) {
                     seen.workspace = Some(id.to_owned());
                 }
-                // As in the round readers, a round holds one workspace: its machine step, its
-                // given-up step and a newer workspace step of it each drop the one it had.
-                for kind in ROUND_STEPS {
-                    let (machine, workspace) = (kind.machine(), kind.workspace());
-                    let mut drop_round = |count: u32| {
+                let typed = Step::parse(step);
+                match placement_step(&typed) {
+                    Some(PlacementStep::Round {
+                        round,
+                        count,
+                        target,
+                    }) => {
                         seen.round_workspaces
-                            .retain(|round| round.round != (machine, count));
-                    };
-                    match placement_step(step) {
-                        Some(PlacementStep::Round {
-                            round,
-                            count,
-                            target,
-                        }) if round == machine => {
-                            drop_round(count);
-                            round_machines.insert((machine, count), target.to_owned());
-                            continue;
-                        }
-                        Some(PlacementStep::RoundGivenUp { round, count, .. })
-                            if round == machine =>
-                        {
-                            drop_round(count);
-                            round_machines.remove(&(machine, count));
-                            continue;
-                        }
-                        _ => {}
+                            .retain(|held| held.round != (round, count));
+                        round_machines.insert((round, count), target.to_owned());
                     }
-                    if let Some((count, id)) = counted(step, workspace) {
-                        drop_round(count);
-                        seen.round_workspaces.push(RoundWorkspace {
-                            workspace: id.to_owned(),
-                            machine: round_machines.get(&(machine, count)).cloned(),
-                            round: (machine, count),
-                        });
+                    Some(PlacementStep::RoundGivenUp { round, count, .. }) => {
+                        seen.round_workspaces
+                            .retain(|held| held.round != (round, count));
+                        round_machines.remove(&(round, count));
                     }
+                    _ => {}
+                }
+                if let Step::RoundWorkspace {
+                    kind,
+                    k,
+                    workspace: Some(id),
+                } = &typed
+                {
+                    let round = (kind.machine(), *k);
+                    seen.round_workspaces.retain(|held| held.round != round);
+                    seen.round_workspaces.push(RoundWorkspace {
+                        workspace: id.clone(),
+                        machine: round_machines.get(&round).cloned(),
+                        round,
+                    });
                 }
                 if step == RESULT_LINE_REMINDED {
                     seen.reminded = true;
                 }
-                let typed = Step::parse(step);
                 if let Step::GateResultsCommenting { above } = &typed {
                     seen.gate_commenting = Some(above.unwrap_or(0));
                 }
@@ -1596,13 +1584,6 @@ pub(super) fn resume_interrupted(event: &RunEvent) -> bool {
         && event.data.get("relaunch") != Some(&Value::Bool(true))
 }
 
-/// The canonical count and the rest of `step` after `prefix`, or `None` for a step of another
-/// kind or a count that is not canonical.
-fn counted<'a>(step: &'a str, prefix: &str) -> Option<(u32, &'a str)> {
-    let (count, tail) = step.strip_prefix(prefix)?.split_once(' ')?;
-    Some((canonical(count)?, tail))
-}
-
 /// One placement step of a run: a step that puts the run on a machine or gives that machine up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PlacementStep<'a> {
@@ -1632,39 +1613,23 @@ pub(super) enum PlacementStep<'a> {
     },
 }
 
-/// The count and what follows it in `step` after `prefix`: the rest up to the first space and
-/// after it, or the whole rest and `""` when it has no space. `None` for a step of another kind
-/// or a count that is not canonical.
-fn counted_or_bare<'a>(step: &'a str, prefix: &str) -> Option<(u32, &'a str)> {
-    let rest = step.strip_prefix(prefix)?;
-    let (count, tail) = rest.split_once(' ').unwrap_or((rest, ""));
-    Some((canonical(count)?, tail))
-}
-
 /// The placement step `step` is, or `None` for any other step.
-pub(super) fn placement_step(step: &str) -> Option<PlacementStep<'_>> {
-    if let Some(machine) = step.strip_prefix(steps::resume::CLAIM_MOVED) {
-        return Some(PlacementStep::ClaimMoved(machine));
+pub(super) fn placement_step(step: &Step) -> Option<PlacementStep<'_>> {
+    match step {
+        Step::ClaimMoved { machine } => Some(PlacementStep::ClaimMoved(machine)),
+        Step::ClaimMovedGivenUp { machine } => Some(PlacementStep::ClaimGivenUp(machine)),
+        Step::RoundMachine { kind, k, machine } => Some(PlacementStep::Round {
+            round: kind.machine(),
+            count: *k,
+            target: machine.as_deref().unwrap_or_default(),
+        }),
+        Step::RoundMachineGivenUp { kind, k, machine } => Some(PlacementStep::RoundGivenUp {
+            round: kind.machine(),
+            count: *k,
+            target: machine.as_deref().unwrap_or_default(),
+        }),
+        _ => None,
     }
-    if let Some(machine) = step.strip_prefix(steps::resume::CLAIM_GIVEN_UP) {
-        return Some(PlacementStep::ClaimGivenUp(machine));
-    }
-    ROUND_STEPS.iter().find_map(|kind| {
-        let (round, given_up) = (kind.machine(), kind.machine_given_up());
-        if let Some((count, target)) = counted_or_bare(step, round) {
-            Some(PlacementStep::Round {
-                round,
-                count,
-                target,
-            })
-        } else {
-            counted_or_bare(step, given_up).map(|(count, target)| PlacementStep::RoundGivenUp {
-                round,
-                count,
-                target,
-            })
-        }
-    })
 }
 
 /// What a run's events record of its placements, in the order they were read.
@@ -1693,7 +1658,11 @@ pub(crate) fn read_placement(events: &[RunEvent]) -> Placement {
                 continue;
             }
             "claimed" => (text(&event.data, "machine").and_then(parse_machine), true),
-            _ => match step_text(event).and_then(placement_step) {
+            _ => match step_text(event)
+                .map(Step::parse)
+                .as_ref()
+                .and_then(placement_step)
+            {
                 Some(PlacementStep::ClaimMoved(target)) => (parse_machine(target), true),
                 Some(PlacementStep::Round { target, .. }) => (parse_machine(target), false),
                 Some(PlacementStep::ClaimGivenUp(_) | PlacementStep::RoundGivenUp { .. }) => {
@@ -1709,15 +1678,6 @@ pub(crate) fn read_placement(events: &[RunEvent]) -> Placement {
         placement.waiting = waiting.map(|id| (id, claim));
     }
     placement
-}
-
-/// What follows `prefix` and the count `n` in `step`, or `None` for a step of another kind or
-/// another count. The count is read as [`counted_or_bare`] reads it, so only `n` as it is
-/// written canonically matches.
-pub(super) fn numbered<'a>(step: &'a str, prefix: &str, n: u32) -> Option<&'a str> {
-    counted_or_bare(step, prefix)
-        .filter(|&(count, _)| count == n)
-        .map(|(_, tail)| tail)
 }
 
 /// A machine id as the ledger writes one.
@@ -5038,16 +4998,6 @@ mod tests {
         }
 
         #[test]
-        fn numbered_is_what_follows_the_prefix_and_the_count() {
-            let prefix = "resume-workspace ";
-            assert_eq!(numbered("resume-workspace 2 abc", prefix, 2), Some("abc"));
-            assert_eq!(numbered("resume-sending 2", "resume-sending ", 2), Some(""));
-            assert_eq!(numbered("resume-workspace 12 abc", prefix, 1), None);
-            assert_eq!(numbered("resume-workspace 2 abc", prefix, 1), None);
-            assert_eq!(numbered("feedback-workspace 2 abc", prefix, 2), None);
-        }
-
-        #[test]
         fn highest_is_the_largest_count_of_the_event_and_0_for_none() {
             let events = read_lines(&[
                 line(0, names::SESSION_INTERRUPTED, json!({ "resumes": 2 })),
@@ -5247,41 +5197,41 @@ mod tests {
         #[test]
         fn placement_step_reads_each_kind() {
             assert_eq!(
-                placement_step("claim-moved m"),
+                placement_step(&Step::parse("claim-moved m")),
                 Some(PlacementStep::ClaimMoved("m"))
             );
             assert_eq!(
-                placement_step("claim-moved-given-up m"),
+                placement_step(&Step::parse("claim-moved-given-up m")),
                 Some(PlacementStep::ClaimGivenUp("m"))
             );
             assert_eq!(
-                placement_step("resume-machine 2 m"),
+                placement_step(&Step::parse("resume-machine 2 m")),
                 Some(PlacementStep::Round {
-                    round: crate::factory::ledger::steps::resume::MACHINE,
+                    round: "resume-machine ",
                     count: 2,
                     target: "m",
                 })
             );
             assert_eq!(
-                placement_step("feedback-machine 0 m"),
+                placement_step(&Step::parse("feedback-machine 0 m")),
                 Some(PlacementStep::Round {
-                    round: crate::factory::ledger::steps::feedback::MACHINE,
+                    round: "feedback-machine ",
                     count: 0,
                     target: "m",
                 })
             );
             assert_eq!(
-                placement_step("resume-machine-given-up 2 m"),
+                placement_step(&Step::parse("resume-machine-given-up 2 m")),
                 Some(PlacementStep::RoundGivenUp {
-                    round: crate::factory::ledger::steps::resume::MACHINE,
+                    round: "resume-machine ",
                     count: 2,
                     target: "m",
                 })
             );
             assert_eq!(
-                placement_step("feedback-machine-given-up 7"),
+                placement_step(&Step::parse("feedback-machine-given-up 7")),
                 Some(PlacementStep::RoundGivenUp {
-                    round: crate::factory::ledger::steps::feedback::MACHINE,
+                    round: "feedback-machine ",
                     count: 7,
                     target: "",
                 })
@@ -5290,13 +5240,13 @@ mod tests {
 
         #[test]
         fn placement_step_ignores_a_count_that_is_not_canonical_and_other_steps() {
-            assert_eq!(placement_step("resume-machine 01 x"), None);
-            assert_eq!(placement_step("resume-machine +1 x"), None);
-            assert_eq!(placement_step("resume-machine x y"), None);
-            assert_eq!(placement_step("resume-workspace 1 x"), None);
-            assert_eq!(placement_step("feedback-sending 1"), None);
-            assert_eq!(placement_step("claim-movedx"), None);
-            assert_eq!(placement_step(""), None);
+            assert_eq!(placement_step(&Step::parse("resume-machine 01 x")), None);
+            assert_eq!(placement_step(&Step::parse("resume-machine +1 x")), None);
+            assert_eq!(placement_step(&Step::parse("resume-machine x y")), None);
+            assert_eq!(placement_step(&Step::parse("resume-workspace 1 x")), None);
+            assert_eq!(placement_step(&Step::parse("feedback-sending 1")), None);
+            assert_eq!(placement_step(&Step::parse("claim-movedx")), None);
+            assert_eq!(placement_step(&Step::parse("")), None);
         }
     }
 

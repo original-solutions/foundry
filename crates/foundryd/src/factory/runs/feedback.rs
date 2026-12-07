@@ -292,8 +292,8 @@ use foundry_proto::state::{SessionState, TerminalState};
 use serde_json::Value;
 
 use super::progress::{
-    Fixes, Live, PlacementStep, Seen, feedback_name, live_workspaces, numbered, pending_relaunch,
-    placement_step, read_progress, step_text, text_stop,
+    Fixes, Live, Seen, feedback_name, live_workspaces, pending_relaunch, read_progress, step_text,
+    text_stop,
 };
 use super::resume::BRANCH_REFUSED;
 use super::round::{
@@ -314,12 +314,8 @@ use crate::factory::github::{OtherKind, TrackerError};
 use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom, names,
 };
-use crate::factory::ledger::steps::feedback::{
-    ARCHIVE_ASKED, ARCHIVING, ENDING_SESSIONS, MACHINE, MACHINE_GIVEN_UP, READ, REQUESTED,
-    RESENDING, SENDING, WORKSPACE,
-};
 use crate::factory::ledger::steps::{
-    BODY_EDIT_DROPPED, BODY_EDIT_FORWARDED, COMMENT_DROPPED, RoundKind,
+    BODY_EDIT_DROPPED, BODY_EDIT_FORWARDED, COMMENT_DROPPED, ReadResult, RoundKind, Step,
 };
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{
@@ -812,13 +808,6 @@ fn tell_issue(ctx: &RunContext<'_>, run: &RunId, notices: &[Notice]) -> Result<(
     Ok(())
 }
 
-fn canonical(text: &str) -> Option<u64> {
-    let plain = !text.is_empty()
-        && text.bytes().all(|b| b.is_ascii_digit())
-        && (text == "0" || !text.starts_with('0'));
-    if plain { text.parse().ok() } else { None }
-}
-
 /// The sleep-counting clock's reading, in milliseconds.
 fn clock_ms(ctx: &RunContext<'_>) -> u64 {
     u64::try_from(ctx.clock.now().as_millis()).unwrap_or(u64::MAX)
@@ -865,22 +854,17 @@ impl ReadLog {
     fn read(events: &[RunEvent]) -> Self {
         let mut log = ReadLog::default();
         for event in events {
-            let Some(rest) = step_text(event).and_then(|step| step.strip_prefix(READ)) else {
+            let Some(Step::FeedbackRead {
+                generation,
+                ms,
+                result,
+            }) = step_text(event).map(Step::parse)
+            else {
                 continue;
             };
-            let parts: Vec<&str> = rest.split(' ').collect();
-            let (generation, at, kind) = match parts.as_slice() {
-                [generation, at] => (generation, at, Kind::Read),
-                [generation, at, "clean"] => (generation, at, Kind::Clean),
-                [generation, at, "found"] => (generation, at, Kind::Found),
-                _ => continue,
-            };
-            let (Some(generation), Some(at)) = (canonical(generation), canonical(at)) else {
-                continue;
-            };
-            log.last = Some((generation, at));
-            log.found = kind == Kind::Found;
-            if kind == Kind::Clean {
+            log.last = Some((generation, ms));
+            log.found = result == Some(ReadResult::Found);
+            if result == Some(ReadResult::Clean) {
                 log.clean = Some(event.ms);
             }
         }
@@ -987,43 +971,62 @@ impl Round {
                 round.launches += 1;
                 continue;
             }
-            let Some(step) = step_text(event) else {
+            let Some(step) = step_text(event).map(Step::parse) else {
                 continue;
             };
-            if let Some(rest) = numbered(step, ARCHIVING, n) {
-                round.archiving = Some(rest.to_owned());
-            } else if numbered(step, ARCHIVE_ASKED, n).is_some() {
-                round.archive_asked = true;
-            } else if let Some(PlacementStep::RoundGivenUp {
-                round: MACHINE,
-                count,
-                ..
-            }) = placement_step(step)
-                && count == n
-            {
-                round.target = None;
-                round.requested = false;
-                round.workspace = None;
-                round.sending = false;
-            } else if let Some(PlacementStep::Round {
-                round: MACHINE,
-                count,
-                target,
-            }) = placement_step(step)
-                && count == n
-            {
-                round.target = target.parse().ok();
-                round.requested = false;
-                round.workspace = None;
-                round.sending = false;
-            } else if numbered(step, REQUESTED, n).is_some() {
-                round.requested = true;
-            } else if let Some(rest) = numbered(step, WORKSPACE, n) {
-                round.workspace = uuid::Uuid::parse_str(rest).ok().map(WorkspaceId);
-            } else if numbered(step, SENDING, n).is_some()
-                || numbered(step, ENDING_SESSIONS, n).is_some()
-            {
-                round.sending = true;
+            match step {
+                Step::RoundArchiving {
+                    kind: RoundKind::Feedback,
+                    k,
+                    workspace,
+                } if k == n => round.archiving = Some(workspace.unwrap_or_default()),
+                Step::RoundArchiveAsked {
+                    kind: RoundKind::Feedback,
+                    k,
+                } if k == n => round.archive_asked = true,
+                Step::RoundMachineGivenUp {
+                    kind: RoundKind::Feedback,
+                    k,
+                    ..
+                } if k == n => {
+                    round.target = None;
+                    round.requested = false;
+                    round.workspace = None;
+                    round.sending = false;
+                }
+                Step::RoundMachine {
+                    kind: RoundKind::Feedback,
+                    k,
+                    machine,
+                } if k == n => {
+                    round.target = machine.and_then(|machine| machine.parse().ok());
+                    round.requested = false;
+                    round.workspace = None;
+                    round.sending = false;
+                }
+                Step::RoundRequested {
+                    kind: RoundKind::Feedback,
+                    k,
+                    ..
+                } if k == n => round.requested = true,
+                Step::RoundWorkspace {
+                    kind: RoundKind::Feedback,
+                    k,
+                    workspace,
+                } if k == n => {
+                    round.workspace = workspace
+                        .and_then(|id| uuid::Uuid::parse_str(&id).ok())
+                        .map(WorkspaceId);
+                }
+                Step::RoundSending {
+                    kind: RoundKind::Feedback,
+                    k,
+                }
+                | Step::RoundEndingSessions {
+                    kind: RoundKind::Feedback,
+                    k,
+                } if k == n => round.sending = true,
+                _ => {}
             }
         }
         Some(round)
@@ -1213,7 +1216,12 @@ fn read_and_decide(
         ctx,
         run,
         RoundKind::Feedback,
-        &format!("{MACHINE}{n} {target}"),
+        &Step::RoundMachine {
+            kind: RoundKind::Feedback,
+            k: n,
+            machine: Some(target.to_string()),
+        }
+        .to_string(),
         "feedback-machine",
     )?;
     let round = Round {
@@ -1265,16 +1273,21 @@ fn record_read(
     now: u64,
     kind: Kind,
 ) -> Result<(), RunError> {
-    let tail = match kind {
-        Kind::Read => "",
-        Kind::Clean => " clean",
-        Kind::Found => " found",
+    let result = match kind {
+        Kind::Read => None,
+        Kind::Clean => Some(ReadResult::Clean),
+        Kind::Found => Some(ReadResult::Found),
     };
     note(
         ctx,
         run,
         RoundKind::Feedback,
-        &format!("{READ}{generation} {now}{tail}"),
+        &Step::FeedbackRead {
+            generation,
+            ms: now,
+            result,
+        }
+        .to_string(),
         "feedback-read",
     )
 }
@@ -1588,7 +1601,12 @@ fn carry_on(
                 ctx,
                 run,
                 RoundKind::Feedback,
-                &format!("{MACHINE}{n} {target}"),
+                &Step::RoundMachine {
+                    kind: RoundKind::Feedback,
+                    k: n,
+                    machine: Some(target.to_string()),
+                }
+                .to_string(),
                 "feedback-machine",
             )?;
             target
@@ -1634,7 +1652,12 @@ fn carry_on(
             ctx,
             run,
             RoundKind::Feedback,
-            &format!("{MACHINE_GIVEN_UP}{n} {target}"),
+            &Step::RoundMachineGivenUp {
+                kind: RoundKind::Feedback,
+                k: n,
+                machine: Some(target.to_string()),
+            }
+            .to_string(),
             "feedback-machine-given-up",
         )?;
         let next = placing::place_run(ctx.view, shared, &ctx.project.login, reserved);
@@ -1644,7 +1667,12 @@ fn carry_on(
                     ctx,
                     run,
                     RoundKind::Feedback,
-                    &format!("{MACHINE}{n} {target}"),
+                    &Step::RoundMachine {
+                        kind: RoundKind::Feedback,
+                        k: n,
+                        machine: Some(target.to_string()),
+                    }
+                    .to_string(),
                     "feedback-machine",
                 )?;
                 Ok(FeedbackStep::Preparing(Wait::Workspace))
@@ -1668,7 +1696,12 @@ fn carry_on(
                     ctx,
                     run,
                     RoundKind::Feedback,
-                    &format!("{REQUESTED}{n} {name}"),
+                    &Step::RoundRequested {
+                        kind: RoundKind::Feedback,
+                        k: n,
+                        name: Some(name.clone()),
+                    }
+                    .to_string(),
                     "feedback-requested",
                 )?;
             }
@@ -1698,7 +1731,12 @@ fn carry_on(
                 ctx,
                 run,
                 RoundKind::Feedback,
-                &format!("{WORKSPACE}{n} {id}"),
+                &Step::RoundWorkspace {
+                    kind: RoundKind::Feedback,
+                    k: n,
+                    workspace: Some(id.to_string()),
+                }
+                .to_string(),
                 "feedback-workspace",
             )?;
             return Ok(FeedbackStep::Preparing(Wait::Workspace));
@@ -1763,7 +1801,11 @@ fn carry_on(
             ctx,
             run,
             RoundKind::Feedback,
-            &format!("{ENDING_SESSIONS}{n}"),
+            &Step::RoundEndingSessions {
+                kind: RoundKind::Feedback,
+                k: n,
+            }
+            .to_string(),
             "feedback-ending-sessions",
         )?;
         ctx.end_sessions(workspace)?;
@@ -1772,7 +1814,11 @@ fn carry_on(
             ctx,
             run,
             RoundKind::Feedback,
-            &format!("{SENDING}{n}"),
+            &Step::RoundSending {
+                kind: RoundKind::Feedback,
+                k: n,
+            }
+            .to_string(),
             "feedback-sending",
         )?;
     }
@@ -1882,7 +1928,12 @@ fn resend(
         ctx,
         run,
         RoundKind::Feedback,
-        &format!("{RESENDING}{} {FIRST_PROMPT_COUNT}", round.n),
+        &Step::RoundResending {
+            kind: RoundKind::Feedback,
+            k: round.n,
+            count: FIRST_PROMPT_COUNT,
+        }
+        .to_string(),
         "feedback-resend",
     )?;
     match ctx.send(

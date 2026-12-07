@@ -21,7 +21,7 @@ use foundry_proto::ids::{MachineId, SessionId};
 use foundry_proto::record::{AnyRecord, Record, Session, Workspace};
 use foundryd::factory::SCAN;
 use foundryd::factory::gate::COMMAND_LIMIT;
-use foundryd::factory::ledger::steps::{LAUNCH_RESENDING, LAUNCH_TAKEN, resume::CLAIM_MOVED};
+use foundryd::factory::ledger::steps::{LAUNCH_RESENDING, LAUNCH_TAKEN};
 use foundryd::factory::messages::TIME_LIMIT;
 use foundryd::store::Applied;
 
@@ -618,7 +618,7 @@ fn a_claim_whose_machine_never_answers_is_launched_on_another() {
                     .all(|w| w.owner != cut_off),
                 "the machine cut off never made the build"
             );
-            let moved = format!("{CLAIM_MOVED}{}", h.fleet.daemons[elsewhere].id);
+            let moved = format!("claim-moved {}", h.fleet.daemons[elsewhere].id);
             assert!(
                 steps(&h, 12).contains(&moved),
                 "the claim is moved: {:?}",

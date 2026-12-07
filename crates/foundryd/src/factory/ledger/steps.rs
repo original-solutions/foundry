@@ -4,6 +4,9 @@ use std::convert::Infallible;
 use std::fmt;
 use std::str::FromStr;
 
+use foundry_proto::ids::SessionId;
+use uuid::Uuid;
+
 use crate::factory::text::is_commit_id;
 
 pub(crate) fn canonical<T: FromStr>(text: &str) -> Option<T> {
@@ -129,7 +132,86 @@ pub enum Step {
         workspace: String,
         why: String,
     },
+    RoundArchiving {
+        kind: RoundKind,
+        k: u32,
+        workspace: Option<String>,
+    },
+    RoundArchiveAsked {
+        kind: RoundKind,
+        k: u32,
+    },
+    RoundMachine {
+        kind: RoundKind,
+        k: u32,
+        machine: Option<String>,
+    },
+    RoundMachineGivenUp {
+        kind: RoundKind,
+        k: u32,
+        machine: Option<String>,
+    },
+    RoundRequested {
+        kind: RoundKind,
+        k: u32,
+        name: Option<String>,
+    },
+    RoundWorkspace {
+        kind: RoundKind,
+        k: u32,
+        workspace: Option<String>,
+    },
+    RoundEndingSessions {
+        kind: RoundKind,
+        k: u32,
+    },
+    RoundSending {
+        kind: RoundKind,
+        k: u32,
+    },
+    RoundResending {
+        kind: RoundKind,
+        k: u32,
+        count: u64,
+    },
+    ResumeTurnFailing {
+        session: SessionId,
+        turn: u64,
+        generation: u64,
+        ms: u64,
+    },
+    ResumeTurnAnswered {
+        session: SessionId,
+        turn: u64,
+    },
+    ResumeTurnWaiting {
+        session: SessionId,
+        turn: u64,
+        generation: u64,
+        ms: u64,
+    },
+    ResumeTurnShown {
+        session: SessionId,
+        turn: u64,
+    },
+    FeedbackRead {
+        generation: u64,
+        ms: u64,
+        result: Option<ReadResult>,
+    },
+    ClaimMoved {
+        machine: String,
+    },
+    ClaimMovedGivenUp {
+        machine: String,
+    },
     Unknown(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadResult {
+    Clean,
+    Found,
 }
 
 impl Step {
@@ -155,6 +237,56 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("build-archive-failed", None) => Some(Step::BuildArchiveFailed),
         ("reconcile-session-ended", None) => Some(Step::ReconcileSessionEnded),
         (_, None) => None,
+        ("resume-turn-failing", Some(rest)) => {
+            let (session, turn, generation, ms) = turn_since(rest)?;
+            Some(Step::ResumeTurnFailing {
+                session,
+                turn,
+                generation,
+                ms,
+            })
+        }
+        ("resume-turn-waiting", Some(rest)) => {
+            let (session, turn, generation, ms) = turn_since(rest)?;
+            Some(Step::ResumeTurnWaiting {
+                session,
+                turn,
+                generation,
+                ms,
+            })
+        }
+        ("resume-turn-answered", Some(rest)) => {
+            let (session, turn) = turn_of(rest)?;
+            Some(Step::ResumeTurnAnswered { session, turn })
+        }
+        ("resume-turn-shown", Some(rest)) => {
+            let (session, turn) = turn_of(rest)?;
+            Some(Step::ResumeTurnShown { session, turn })
+        }
+        ("feedback-read", Some(rest)) => {
+            let mut part = rest.split(' ');
+            let (generation, ms) = (canonical(part.next()?)?, canonical(part.next()?)?);
+            let result = match part.next() {
+                None => None,
+                Some("clean") => Some(ReadResult::Clean),
+                Some("found") => Some(ReadResult::Found),
+                Some(_) => return None,
+            };
+            if part.next().is_some() {
+                return None;
+            }
+            Some(Step::FeedbackRead {
+                generation,
+                ms,
+                result,
+            })
+        }
+        ("claim-moved", Some(rest)) => Some(Step::ClaimMoved {
+            machine: rest.to_owned(),
+        }),
+        ("claim-moved-given-up", Some(rest)) => Some(Step::ClaimMovedGivenUp {
+            machine: rest.to_owned(),
+        }),
         ("gate-requested", Some(rest)) => {
             let mut part = rest.split(' ');
             Some(Step::GateRequested {
@@ -315,7 +447,90 @@ fn parse_gate(text: &str) -> Option<Step> {
                 why: why.to_owned(),
             })
         }
+        (name, Some(rest)) => parse_round(name, rest),
+    }
+}
+
+fn parse_round(name: &str, rest: &str) -> Option<Step> {
+    let (kind, step) = match name.split_once('-')? {
+        ("resume", step) => (RoundKind::Resume, step),
+        ("feedback", step) => (RoundKind::Feedback, step),
+        _ => return None,
+    };
+    if step == "resending" {
+        let (k, count) = rest.split_once(' ')?;
+        return Some(Step::RoundResending {
+            kind,
+            k: canonical(k)?,
+            count: canonical(count)?,
+        });
+    }
+    let (k, tail) = match rest.split_once(' ') {
+        Some((k, tail)) => (k, Some(tail.to_owned())),
+        None => (rest, None),
+    };
+    let k = canonical(k)?;
+    match step {
+        "archiving" => Some(Step::RoundArchiving {
+            kind,
+            k,
+            workspace: tail,
+        }),
+        "archive-asked" => Some(Step::RoundArchiveAsked { kind, k }),
+        "machine" => Some(Step::RoundMachine {
+            kind,
+            k,
+            machine: tail,
+        }),
+        "machine-given-up" => Some(Step::RoundMachineGivenUp {
+            kind,
+            k,
+            machine: tail,
+        }),
+        "requested" => Some(Step::RoundRequested {
+            kind,
+            k,
+            name: tail,
+        }),
+        "workspace" => Some(Step::RoundWorkspace {
+            kind,
+            k,
+            workspace: tail,
+        }),
+        "ending-sessions" => Some(Step::RoundEndingSessions { kind, k }),
+        "sending" => Some(Step::RoundSending { kind, k }),
         _ => None,
+    }
+}
+
+fn session(text: &str) -> Option<SessionId> {
+    let id = Uuid::parse_str(text).ok()?;
+    (id.to_string() == text).then_some(SessionId(id))
+}
+
+fn turn_of(rest: &str) -> Option<(SessionId, u64)> {
+    let (id, turn) = rest.split_once(' ')?;
+    Some((session(id)?, canonical(turn)?))
+}
+
+fn turn_since(rest: &str) -> Option<(SessionId, u64, u64, u64)> {
+    let mut part = rest.split(' ');
+    let (id, turn, generation, ms) = (part.next()?, part.next()?, part.next()?, part.next()?);
+    if part.next().is_some() {
+        return None;
+    }
+    Some((
+        session(id)?,
+        canonical(turn)?,
+        lenient(generation)?,
+        lenient(ms)?,
+    ))
+}
+
+fn tail(f: &mut fmt::Formatter<'_>, tail: &Option<String>) -> fmt::Result {
+    match tail {
+        Some(tail) => write!(f, " {tail}"),
+        None => Ok(()),
     }
 }
 
@@ -400,6 +615,66 @@ impl fmt::Display for Step {
             Step::ReconcileLeft { workspace, why } => {
                 write!(f, "reconcile-left {workspace} {why}")
             }
+            Step::RoundArchiving { kind, k, workspace } => {
+                write!(f, "{}{k}", kind.archiving())?;
+                tail(f, workspace)
+            }
+            Step::RoundArchiveAsked { kind, k } => write!(f, "{}{k}", kind.archive_asked()),
+            Step::RoundMachine { kind, k, machine } => {
+                write!(f, "{}{k}", kind.machine())?;
+                tail(f, machine)
+            }
+            Step::RoundMachineGivenUp { kind, k, machine } => {
+                write!(f, "{}{k}", kind.machine_given_up())?;
+                tail(f, machine)
+            }
+            Step::RoundRequested { kind, k, name } => {
+                write!(f, "{}{k}", kind.requested())?;
+                tail(f, name)
+            }
+            Step::RoundWorkspace { kind, k, workspace } => {
+                write!(f, "{}{k}", kind.workspace())?;
+                tail(f, workspace)
+            }
+            Step::RoundEndingSessions { kind, k } => {
+                write!(f, "{}{k}", kind.ending_sessions())
+            }
+            Step::RoundSending { kind, k } => write!(f, "{}{k}", kind.sending()),
+            Step::RoundResending { kind, k, count } => {
+                write!(f, "{}{k} {count}", kind.resending())
+            }
+            Step::ResumeTurnFailing {
+                session,
+                turn,
+                generation,
+                ms,
+            } => write!(f, "resume-turn-failing {session} {turn} {generation} {ms}"),
+            Step::ResumeTurnAnswered { session, turn } => {
+                write!(f, "resume-turn-answered {session} {turn}")
+            }
+            Step::ResumeTurnWaiting {
+                session,
+                turn,
+                generation,
+                ms,
+            } => write!(f, "resume-turn-waiting {session} {turn} {generation} {ms}"),
+            Step::ResumeTurnShown { session, turn } => {
+                write!(f, "resume-turn-shown {session} {turn}")
+            }
+            Step::FeedbackRead {
+                generation,
+                ms,
+                result,
+            } => {
+                write!(f, "feedback-read {generation} {ms}")?;
+                match result {
+                    None => Ok(()),
+                    Some(ReadResult::Clean) => f.write_str(" clean"),
+                    Some(ReadResult::Found) => f.write_str(" found"),
+                }
+            }
+            Step::ClaimMoved { machine } => write!(f, "claim-moved {machine}"),
+            Step::ClaimMovedGivenUp { machine } => write!(f, "claim-moved-given-up {machine}"),
             Step::Unknown(text) => f.write_str(text),
         }
     }
@@ -441,37 +716,6 @@ pub const COMMENT_DROPPED: &str = "comment-dropped";
 pub const LAUNCH_TAKEN: &str = "launch-taken ";
 pub const LAUNCH_RESENT: &str = "launch-resent ";
 
-pub mod resume {
-    pub const ARCHIVING: &str = "resume-archiving ";
-    pub const ARCHIVE_ASKED: &str = "resume-archive-asked ";
-    pub const MACHINE: &str = "resume-machine ";
-    pub const REQUESTED: &str = "resume-requested ";
-    pub const WORKSPACE: &str = "resume-workspace ";
-    pub const ENDING_SESSIONS: &str = "resume-ending-sessions ";
-    pub const SENDING: &str = "resume-sending ";
-    pub const RESENDING: &str = "resume-resending ";
-    pub const MACHINE_GIVEN_UP: &str = "resume-machine-given-up ";
-    pub const CLAIM_MOVED: &str = "claim-moved ";
-    pub const CLAIM_GIVEN_UP: &str = "claim-moved-given-up ";
-    pub const TURN_FAILING: &str = "resume-turn-failing ";
-    pub const TURN_ANSWERED: &str = "resume-turn-answered ";
-    pub const TURN_WAITING: &str = "resume-turn-waiting ";
-    pub const TURN_SHOWN: &str = "resume-turn-shown ";
-}
-
-pub mod feedback {
-    pub const READ: &str = "feedback-read ";
-    pub const MACHINE: &str = "feedback-machine ";
-    pub const MACHINE_GIVEN_UP: &str = "feedback-machine-given-up ";
-    pub const ARCHIVING: &str = "feedback-archiving ";
-    pub const ARCHIVE_ASKED: &str = "feedback-archive-asked ";
-    pub const REQUESTED: &str = "feedback-requested ";
-    pub const WORKSPACE: &str = "feedback-workspace ";
-    pub const ENDING_SESSIONS: &str = "feedback-ending-sessions ";
-    pub const SENDING: &str = "feedback-sending ";
-    pub const RESENDING: &str = "feedback-resending ";
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoundKind {
     Resume,
@@ -481,64 +725,64 @@ pub enum RoundKind {
 impl RoundKind {
     pub fn archiving(self) -> &'static str {
         match self {
-            Self::Resume => resume::ARCHIVING,
-            Self::Feedback => feedback::ARCHIVING,
+            Self::Resume => "resume-archiving ",
+            Self::Feedback => "feedback-archiving ",
         }
     }
 
     pub fn archive_asked(self) -> &'static str {
         match self {
-            Self::Resume => resume::ARCHIVE_ASKED,
-            Self::Feedback => feedback::ARCHIVE_ASKED,
+            Self::Resume => "resume-archive-asked ",
+            Self::Feedback => "feedback-archive-asked ",
         }
     }
 
     pub fn machine(self) -> &'static str {
         match self {
-            Self::Resume => resume::MACHINE,
-            Self::Feedback => feedback::MACHINE,
+            Self::Resume => "resume-machine ",
+            Self::Feedback => "feedback-machine ",
         }
     }
 
     pub fn machine_given_up(self) -> &'static str {
         match self {
-            Self::Resume => resume::MACHINE_GIVEN_UP,
-            Self::Feedback => feedback::MACHINE_GIVEN_UP,
+            Self::Resume => "resume-machine-given-up ",
+            Self::Feedback => "feedback-machine-given-up ",
         }
     }
 
     pub fn requested(self) -> &'static str {
         match self {
-            Self::Resume => resume::REQUESTED,
-            Self::Feedback => feedback::REQUESTED,
+            Self::Resume => "resume-requested ",
+            Self::Feedback => "feedback-requested ",
         }
     }
 
     pub fn workspace(self) -> &'static str {
         match self {
-            Self::Resume => resume::WORKSPACE,
-            Self::Feedback => feedback::WORKSPACE,
+            Self::Resume => "resume-workspace ",
+            Self::Feedback => "feedback-workspace ",
         }
     }
 
     pub fn ending_sessions(self) -> &'static str {
         match self {
-            Self::Resume => resume::ENDING_SESSIONS,
-            Self::Feedback => feedback::ENDING_SESSIONS,
+            Self::Resume => "resume-ending-sessions ",
+            Self::Feedback => "feedback-ending-sessions ",
         }
     }
 
     pub fn sending(self) -> &'static str {
         match self {
-            Self::Resume => resume::SENDING,
-            Self::Feedback => feedback::SENDING,
+            Self::Resume => "resume-sending ",
+            Self::Feedback => "feedback-sending ",
         }
     }
 
     pub fn resending(self) -> &'static str {
         match self {
-            Self::Resume => resume::RESENDING,
-            Self::Feedback => feedback::RESENDING,
+            Self::Resume => "resume-resending ",
+            Self::Feedback => "feedback-resending ",
         }
     }
 
@@ -605,31 +849,6 @@ mod tests {
             COMMENT_DROPPED => "comment-dropped 7340045757",
             LAUNCH_TAKEN => "launch-taken 1",
             LAUNCH_RESENT => "launch-resent 0",
-            resume::ARCHIVING => "resume-archiving 1 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
-            resume::ARCHIVE_ASKED => "resume-archive-asked 1",
-            resume::MACHINE => "resume-machine 1 6321ff09-b303-4af7-8813-1bad1aa02f83",
-            resume::REQUESTED => "resume-requested 1 o-r-853-1-resume-1",
-            resume::WORKSPACE => "resume-workspace 1 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
-            resume::ENDING_SESSIONS => "resume-ending-sessions 1",
-            resume::SENDING => "resume-sending 1",
-            resume::RESENDING => "resume-resending 1 0",
-            resume::MACHINE_GIVEN_UP => "resume-machine-given-up 1 6321ff09-b303-4af7-8813-1bad1aa02f83",
-            resume::CLAIM_MOVED => "claim-moved 6321ff09-b303-4af7-8813-1bad1aa02f83",
-            resume::CLAIM_GIVEN_UP => "claim-moved-given-up 6321ff09-b303-4af7-8813-1bad1aa02f83",
-            resume::TURN_FAILING => "resume-turn-failing 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 3 1 60000",
-            resume::TURN_ANSWERED => "resume-turn-answered 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 3",
-            resume::TURN_WAITING => "resume-turn-waiting 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 1 1 60000",
-            resume::TURN_SHOWN => "resume-turn-shown 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 1",
-            feedback::READ => "feedback-read 1 60000 clean",
-            feedback::MACHINE => "feedback-machine 1 6321ff09-b303-4af7-8813-1bad1aa02f83",
-            feedback::MACHINE_GIVEN_UP => "feedback-machine-given-up 1 6321ff09-b303-4af7-8813-1bad1aa02f83",
-            feedback::ARCHIVING => "feedback-archiving 1 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
-            feedback::ARCHIVE_ASKED => "feedback-archive-asked 1",
-            feedback::REQUESTED => "feedback-requested 1 o-r-853-1-feedback-1",
-            feedback::WORKSPACE => "feedback-workspace 1 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
-            feedback::ENDING_SESSIONS => "feedback-ending-sessions 1",
-            feedback::SENDING => "feedback-sending 1",
-            feedback::RESENDING => "feedback-resending 1 0",
         }
     }
 

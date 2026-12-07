@@ -4309,7 +4309,7 @@ mod a_session_that_fails_at_launch {
             assert_eq!(event_count(&rig, &run), before + 1);
             assert_eq!(
                 rig.steps(&run).last().map(String::as_str),
-                Some(format!("{TURN_WAITING}{SESSION} 1 1 0").as_str())
+                Some(format!("resume-turn-waiting {SESSION} 1 1 0").as_str())
             );
             assert_eq!(probes(&rig), vec![probe(1)]);
             assert!(!rig.finished(&run));
@@ -4431,16 +4431,18 @@ mod a_first_turn_that_never_shows {
     fn records(rig: &Rig, run: &RunId) -> Vec<String> {
         rig.steps(run)
             .into_iter()
-            .filter(|step| step.starts_with(TURN_WAITING) || step.starts_with(TURN_SHOWN))
+            .filter(|step| {
+                step.starts_with("resume-turn-waiting ") || step.starts_with("resume-turn-shown ")
+            })
             .collect()
     }
 
     fn waiting(generation: u64, ms: u64) -> String {
-        format!("{TURN_WAITING}{SESSION} 1 {generation} {ms}")
+        format!("resume-turn-waiting {SESSION} 1 {generation} {ms}")
     }
 
     fn shown() -> String {
-        format!("{TURN_SHOWN}{SESSION} 1")
+        format!("resume-turn-shown {SESSION} 1")
     }
 
     #[test]
@@ -4714,7 +4716,7 @@ mod a_first_turn_that_never_shows {
     #[test]
     fn a_wait_recorded_for_another_session_does_not_count() {
         let (rig, run) = answered_and_not_shown();
-        let other = format!("{TURN_WAITING}{} 1 1 0", resumed_session());
+        let other = format!("resume-turn-waiting {} 1 1 0", resumed_session());
         rig.step(&run, &other);
         minutes(&rig, 20);
         waits(&rig, &run);
@@ -4724,7 +4726,7 @@ mod a_first_turn_that_never_shows {
     #[test]
     fn a_failure_recorded_for_the_turn_does_not_count_as_a_wait() {
         let (rig, run) = answered_and_not_shown();
-        rig.step(&run, &format!("{TURN_FAILING}{SESSION} 1 1 0"));
+        rig.step(&run, &format!("resume-turn-failing {SESSION} 1 1 0"));
         minutes(&rig, 20);
         waits(&rig, &run);
         assert_eq!(records(&rig, &run), [waiting(1, 1_200_000)]);
@@ -4795,16 +4797,19 @@ mod a_turn_probe_that_keeps_failing {
     fn records(rig: &Rig, run: &RunId) -> Vec<String> {
         rig.steps(run)
             .into_iter()
-            .filter(|step| step.starts_with(TURN_FAILING) || step.starts_with(TURN_ANSWERED))
+            .filter(|step| {
+                step.starts_with("resume-turn-failing ")
+                    || step.starts_with("resume-turn-answered ")
+            })
             .collect()
     }
 
     fn failing(turn: u64, generation: u64, ms: u64) -> String {
-        format!("{TURN_FAILING}{SESSION} {turn} {generation} {ms}")
+        format!("resume-turn-failing {SESSION} {turn} {generation} {ms}")
     }
 
     fn answered(turn: u64) -> String {
-        format!("{TURN_ANSWERED}{SESSION} {turn}")
+        format!("resume-turn-answered {SESSION} {turn}")
     }
 
     #[test]
@@ -4893,7 +4898,7 @@ mod a_turn_probe_that_keeps_failing {
     #[test]
     fn a_failure_recorded_for_another_session_does_not_count() {
         let (rig, run) = failed_with_turns_unasked();
-        let other = format!("{TURN_FAILING}{} 1 1 0", resumed_session());
+        let other = format!("resume-turn-failing {} 1 1 0", resumed_session());
         rig.step(&run, &other);
         minutes(&rig, 20);
         fails(&rig, &run);

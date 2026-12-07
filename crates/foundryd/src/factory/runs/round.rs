@@ -5,7 +5,7 @@ use serde_json::Value;
 use super::progress::{Seen, UNREACHABLE_FOR, step_text};
 use super::{RunContext, RunError, StuckEnd};
 use crate::factory::ledger::events::Cause;
-use crate::factory::ledger::steps::{RoundKind, STUCK_DETAIL, STUCK_STOP};
+use crate::factory::ledger::steps::{RoundKind, STUCK_DETAIL, STUCK_STOP, Step};
 use crate::factory::worker::{Target, WorkerError};
 
 pub(super) fn unreachable_long(ctx: &RunContext<'_>, machine: MachineId) -> bool {
@@ -72,13 +72,17 @@ pub(super) fn archive_old(
 ) -> Result<(), RunError> {
     if records == Records::Both {
         let named = old.map_or_else(|| "none".to_owned(), |id| id.to_string());
-        let prefix = kind.archiving();
         note(
             ctx,
             run,
             kind,
-            &format!("{prefix}{k} {named}"),
-            prefix.trim_end(),
+            &Step::RoundArchiving {
+                kind,
+                k,
+                workspace: Some(named),
+            }
+            .to_string(),
+            kind.archiving().trim_end(),
         )?;
     }
     if let Some(old) = old {
@@ -88,8 +92,13 @@ pub(super) fn archive_old(
         }
     }
     if records != Records::Nothing {
-        let prefix = kind.archive_asked();
-        note(ctx, run, kind, &format!("{prefix}{k}"), prefix.trim_end())?;
+        note(
+            ctx,
+            run,
+            kind,
+            &Step::RoundArchiveAsked { kind, k }.to_string(),
+            kind.archive_asked().trim_end(),
+        )?;
     }
     Ok(())
 }
