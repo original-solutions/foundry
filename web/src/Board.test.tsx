@@ -3,7 +3,8 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter, Router
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createContext, useContext, type ComponentProps } from "react";
-import type { AnyRecord, Changes, SessionState, Shipping } from "./api";
+import type { AnyRecord, Changes, HostSession, ManualWorkspace, SessionState, Shipping } from "./api";
+import { attachCommand } from "./HostRunCard";
 import { archiveOf } from "./Archive";
 import { useCardPr } from "./cardChanges";
 import { buttonShape, pressed } from "./Modal";
@@ -2042,5 +2043,345 @@ describe("A Vims run on the board", () => {
     cleanup();
     await show(machines, vi.fn(), { factory: statuses }, false, `/?machine=${OTHER}`);
     expect(within(screen.getByRole("region", { name: "Triage" })).getByRole("article", { name: "feat: claimed" })).toBeDefined();
+  });
+});
+
+describe("A manual Vims session on the board", () => {
+  const relay = (overrides: Partial<HostSession> = {}): HostSession => ({
+    session: "sv1",
+    generation: 1,
+    owner: ME,
+    workspace: "wv1",
+    project: "p1",
+    task: { kind: "manual" },
+    state: "working",
+    offset: 0,
+    prompts: 1,
+    steps: { launch: 1, capture: 0, kill: 0, wake: 0 },
+    keyboard: { holder: "person" },
+    power: "running",
+    ...overrides,
+  });
+  const made = (overrides: Partial<ManualWorkspace> = {}): ManualWorkspace => ({
+    workspace: "wv1",
+    owner: ME,
+    vims_id: "wsp_9f3a",
+    name: "foundry-manual-ab12",
+    project: "p1",
+    branch: "tom/relay",
+    source: "tpl_foundry@sha256:aa",
+    power: "running",
+    ...overrides,
+  });
+  const relayCard = () => screen.getByRole("article", { name: "foundry-manual-ab12" });
+  const showRelay = (session: Partial<HostSession> = {}, workspace: Partial<ManualWorkspace> = {}, online?: string[]) =>
+    show(fleet(records(), settings(), {}, online), vi.fn(), { hostSessions: [relay(session)], hostWorkspaces: [made(workspace)] });
+  function posting(answer: (url: string) => Response | Promise<Response>) {
+    const posts: { url: string; body: unknown }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit = {}) => {
+        if (url === "/api/attention") return json(200, { items: [] });
+        if (url === "/api/placements") return json(200, { requests: [] });
+        if (init.method === "POST") {
+          if (!/^\/api\/(sessions\/sv1|workspaces\/wv1)\//.test(url)) return new Response(null, { status: 204 });
+          posts.push({ url, body: init.body === undefined ? undefined : JSON.parse(String(init.body)) });
+          return answer(url);
+        }
+        reads.push(url);
+        return answers[url] ? answers[url]() : json(404, {});
+      }),
+    );
+    return posts;
+  }
+
+  it("reads the attach command with -r for a factory session and without it for a manual one", () => {
+    const factory = relay({ session: "sf1", task: { kind: "factory", run: "o__r__1__1" } });
+    expect(attachCommand("fac-1", factory)).toBe("vims exec fac-1 --tty -- tmux attach-session -r -t foundry-sf1");
+    expect(attachCommand("wsp_9f3a", relay())).toBe("vims exec wsp_9f3a --tty -- tmux attach-session -t foundry-sv1");
+  });
+
+  it("draws a card with its state, model, branch, attach command and the two notices, and no vims shell", async () => {
+    await showRelay();
+    const c = within(relayCard());
+    expect(c.getByText("Working")).toBeDefined();
+    expect(c.getByText("model: Vims")).toBeDefined();
+    expect(c.getByText(/tom\/relay/)).toBeDefined();
+    expect(c.getByText("vims exec wsp_9f3a --tty -- tmux attach-session -t foundry-sv1")).toBeDefined();
+    expect(c.queryByText(/vims exec foundry-manual-ab12/)).toBeNull();
+    expect(c.getByText("This command does not go through Foundry's fence.")).toBeDefined();
+    expect(c.getByText("Vims keeps the end of what the terminal shows for 7 days, readable by its organisation's admins.")).toBeDefined();
+    expect(c.queryByText(/vims shell/)).toBeNull();
+    expect(c.queryByText("It works only while the workspace runs.")).toBeNull();
+    expect(within(screen.getByRole("region", { name: "Working" })).getByRole("article", { name: "foundry-manual-ab12" })).toBeDefined();
+  });
+
+  it("puts a card in the lane its state says, and counts it there", async () => {
+    await showRelay({ state: "waiting_for_you" });
+    expect(within(screen.getByRole("region", { name: "Needs you" })).getByRole("article", { name: "foundry-manual-ab12" })).toBeDefined();
+    cleanup();
+    await showRelay({ state: "idle" });
+    expect(within(screen.getByRole("region", { name: "Quiet" })).getByRole("article", { name: "foundry-manual-ab12" })).toBeDefined();
+    for (const state of ["failed", "stuck"] as const) {
+      cleanup();
+      await showAlone({ state });
+      expect(within(screen.getByRole("region", { name: "Needs you" })).getByRole("article", { name: "foundry-manual-ab12" })).toBeDefined();
+      expect(laneCount("Needs you")).toBe("1");
+    }
+  });
+
+  it("shows no attach command, fence note or 7-day notice while the workspace has no Vims id yet", async () => {
+    await showRelay({}, { vims_id: undefined });
+    const c = within(relayCard());
+    expect(c.queryByText(/vims exec/)).toBeNull();
+    expect(c.queryByRole("button", { name: "Copy" })).toBeNull();
+    expect(c.queryByText("This command does not go through Foundry's fence.")).toBeNull();
+    expect(c.queryByText(/Vims keeps the end of what the terminal shows/)).toBeNull();
+    expect(c.getByRole("button", { name: "Stop" })).toBeDefined();
+  });
+
+  it("draws the newest generation of a session once, and no card for a factory session", async () => {
+    await show(fleet(records(), settings()), vi.fn(), {
+      hostSessions: [relay({ generation: 1, state: "failed" }), relay({ generation: 2, state: "working" }), relay({ session: "sf1", workspace: "wf", task: { kind: "factory", run: "o__r__1__1" } })],
+      hostWorkspaces: [made(), made({ workspace: "wf", name: "fac-1" })],
+    });
+    expect(screen.getAllByRole("article", { name: "foundry-manual-ab12" })).toHaveLength(1);
+    expect(within(relayCard()).getByText("Working")).toBeDefined();
+    expect(screen.queryByRole("article", { name: "fac-1" })).toBeNull();
+  });
+
+  it("shows power by the table: only the state while running, asleep for asleep or paused, stopped, unknown", async () => {
+    await showRelay({ power: "running" });
+    expect(within(relayCard()).queryByText(/^(asleep|stopped|unknown)$/)).toBeNull();
+    for (const [power, text] of [["asleep", "asleep"], ["paused", "asleep"], ["stopped", "stopped"], ["unknown", "unknown"]] as const) {
+      cleanup();
+      await showRelay({ power });
+      expect(within(relayCard()).getByText(text)).toBeDefined();
+      expect(within(relayCard()).getByText("It works only while the workspace runs.")).toBeDefined();
+    }
+  });
+
+  it("says unreachable, with the attach command, for a session whose owner machine is offline", async () => {
+    const two = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
+    await show(fleet([...records(), sample(OTHER, 1)], two, {}, [ME]), vi.fn(), { hostSessions: [relay({ owner: OTHER })], hostWorkspaces: [made({ owner: OTHER })] });
+    const c = within(within(screen.getByRole("region", { name: "Quiet" })).getByRole("article", { name: "foundry-manual-ab12" }));
+    expect(c.getByText("Unreachable")).toBeDefined();
+    expect(c.getByText("vims exec wsp_9f3a --tty -- tmux attach-session -t foundry-sv1")).toBeDefined();
+  });
+
+  it("labels each record field: Stop pending, first prompt unconfirmed, a fresh session on resume, a failed launch with its output", async () => {
+    await showRelay({ stop_pending: true, prompt_unconfirmed: true, fresh_resume: true, state: "failed", failure: "vims exec: no such workspace" });
+    const c = within(relayCard());
+    expect(c.getByText("Stop pending")).toBeDefined();
+    expect(c.getByText("First prompt unconfirmed")).toBeDefined();
+    expect(c.getByText("Resume started a fresh session")).toBeDefined();
+    expect(c.getByText("Launch failed")).toBeDefined();
+    expect(c.getByText("vims exec: no such workspace").tagName).toBe("PRE");
+    cleanup();
+    await showRelay();
+    for (const label of ["Stop pending", "First prompt unconfirmed", "Resume started a fresh session", "Launch failed"]) expect(within(relayCard()).queryByText(label)).toBeNull();
+  });
+
+  it("opens the session's terminal", async () => {
+    const { router } = await showRelay();
+    fireEvent.click(within(relayCard()).getByRole("link", { name: "Open terminal" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/sv1"));
+  });
+
+  it("calls the stop route for Stop and the resume route for Resume", async () => {
+    const posts = posting(() => new Response(null, { status: 204 }));
+    await showRelay();
+    expect(within(relayCard()).queryByRole("button", { name: "Resume" })).toBeNull();
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Stop" }));
+    await waitFor(() => expect(posts.map((p) => p.url)).toEqual(["/api/sessions/sv1/stop"]));
+    cleanup();
+    await showRelay({ state: "finished" });
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Resume" }));
+    await waitFor(() => expect(posts.map((p) => p.url)).toEqual(["/api/sessions/sv1/stop", "/api/sessions/sv1/resume"]));
+  });
+
+  it("shows what a refused Stop said", async () => {
+    posting(() => json(409, { error: "the session is not running" }));
+    await showRelay();
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Stop" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("the session is not running");
+  });
+
+  const laneCount = (name: string) => screen.getByRole("region", { name }).querySelector("h2")?.nextElementSibling?.textContent;
+  const emptyFleet = () => fleet([sample(ME, 1)], settings());
+  const showAlone = (session: Partial<HostSession> = {}, workspace: Partial<ManualWorkspace> = {}, path = "/") =>
+    show(emptyFleet(), vi.fn(), { hostSessions: [relay(session)], hostWorkspaces: [made(workspace)] }, false, path);
+
+  it("archives, and on blockers shows them with Archive anyway, which archives with force", async () => {
+    const posts = posting(() => (posts.length === 1 ? json(409, { error: "it has work archiving would lose", uncommitted: ["a.txt"] }) : new Response(null, { status: 204 })));
+    await showRelay();
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(posts).toEqual([{ url: "/api/workspaces/wv1/archive", body: { force: false } }]));
+    expect(await within(relayCard()).findByText(/it has work archiving would lose/)).toBeDefined();
+    expect(within(relayCard()).getByText(/a\.txt/)).toBeDefined();
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Archive anyway" }));
+    await waitFor(() => expect(posts.at(-1)).toEqual({ url: "/api/workspaces/wv1/archive", body: { force: true } }));
+  });
+
+  it("names each reason a refused archive gives, under the heading the archive dialog uses", async () => {
+    posting(() => json(409, { error: "", uncommitted: ["a.txt"], unpushed: ["abc1234 wip"], submodules: ["lib"], detached: true }));
+    await showRelay();
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Archive" }));
+    const c = within(relayCard());
+    expect(await c.findByText("Archiving now would lose this work")).toBeDefined();
+    expect(c.getByText("Uncommitted: a.txt")).toBeDefined();
+    expect(c.getByText("Unpushed: abc1234 wip")).toBeDefined();
+    expect(c.getByText("Submodules: lib")).toBeDefined();
+    expect(c.getByText("Its folder is no longer a git worktree")).toBeDefined();
+  });
+
+  it("keeps the checked Archive beside Archive anyway, and Cancel clears the blockers", async () => {
+    const posts = posting(() => json(409, { error: "", uncommitted: ["a.txt"] }));
+    await showRelay();
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Archive" }));
+    expect(await within(relayCard()).findByText("Uncommitted: a.txt")).toBeDefined();
+    expect(within(relayCard()).getByRole("button", { name: "Archive anyway" })).toBeDefined();
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(posts.map((p) => p.body)).toEqual([{ force: false }, { force: false }]));
+    fireEvent.click(await within(relayCard()).findByRole("button", { name: "Cancel" }));
+    expect(within(relayCard()).queryByText("Uncommitted: a.txt")).toBeNull();
+    expect(within(relayCard()).queryByRole("button", { name: "Archive anyway" })).toBeNull();
+  });
+
+  const refusedThen = async (change: (props: { hostSessions: HostSession[]; hostWorkspaces: ManualWorkspace[] }) => void, first: Partial<HostSession> = {}) => {
+    const posts = posting(() => json(409, { error: "stop it first, or archive anyway", uncommitted: [] }));
+    const props = { hostSessions: [relay(first)], hostWorkspaces: [made()] };
+    const { update } = await show(emptyFleet(), vi.fn(), props);
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Archive" }));
+    expect(await within(relayCard()).findByRole("button", { name: "Archive anyway" })).toBeDefined();
+    change(props);
+    update(emptyFleet());
+    await waitFor(() => expect(within(relayCard()).queryByRole("button", { name: "Archive anyway" })).toBeNull());
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect(posts[1].body).toEqual({ force: false });
+    return { props, update };
+  };
+
+  it("drops a stale refusal when the session's state changes with its generation unchanged, as Stop does", async () => {
+    await refusedThen(
+      (props) => {
+        props.hostSessions = [relay({ state: "finished" })];
+      },
+      { state: "idle" },
+    );
+  });
+
+  it("drops a stale refusal when the session's generation moves with its state unchanged", async () => {
+    await refusedThen((props) => {
+      props.hostSessions = [relay({ generation: 2 })];
+    });
+  });
+
+  it("drops a stale refusal when the workspace's removal is asked", async () => {
+    const { props, update } = await refusedThen((props) => {
+      props.hostSessions = [relay({ generation: 2 })];
+    });
+    await within(relayCard()).findByRole("button", { name: "Archive anyway" });
+    props.hostWorkspaces = [made({ removal_asked: true })];
+    update(emptyFleet());
+    await waitFor(() => expect(within(relayCard()).queryByRole("button", { name: "Archive anyway" })).toBeNull());
+  });
+
+  it("does not stamp a refusal with a state the session reached while the archive was pending", async () => {
+    let land: (r: Response) => void = () => undefined;
+    const posts = posting(() => new Promise<Response>((resolve) => (land = resolve)));
+    const props = { hostSessions: [relay({ state: "idle" })], hostWorkspaces: [made()] };
+    const { update } = await show(emptyFleet(), vi.fn(), props);
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    props.hostSessions = [relay({ state: "finished" })];
+    update(emptyFleet());
+    await waitFor(() => expect(within(relayCard()).getByRole("button", { name: "Resume" })).toBeDefined());
+    expect(within(relayCard()).getByRole("button", { name: "Archive" }).hasAttribute("disabled")).toBe(true);
+    land(json(409, { error: "it has work archiving would lose", uncommitted: ["a.txt"] }));
+    await waitFor(() => expect(within(relayCard()).getByRole("button", { name: "Archive" }).hasAttribute("disabled")).toBe(false));
+    expect(within(relayCard()).queryByRole("button", { name: "Archive anyway" })).toBeNull();
+  });
+
+  it("shows the newest action's error only: a later success clears an earlier failure", async () => {
+    let refuse = true;
+    posting((url) => (url.endsWith("/stop") && refuse ? json(409, { error: "the session is not running" }) : new Response(null, { status: 204 })));
+    await showRelay();
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Stop" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("the session is not running");
+    refuse = false;
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  it("clears a failed Archive when a later Stop succeeds, and a failed Archive when a later Resume succeeds", async () => {
+    let refuse = true;
+    posting((url) => (url.endsWith("/archive") && refuse ? json(500, { error: "vims is down" }) : new Response(null, { status: 204 })));
+    await showRelay();
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Archive" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("vims is down");
+    refuse = false;
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Stop" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    cleanup();
+    refuse = true;
+    await showRelay({ state: "finished" });
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Archive" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("vims is down");
+    refuse = false;
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Resume" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  it("keeps a session of an archived or archiving workspace out of Needs you and out of its count", async () => {
+    for (const workspace of [{ removed: true }, { removal_asked: true }]) {
+      cleanup();
+      await showAlone({ state: "waiting_for_you" }, workspace);
+      expect(within(screen.getByRole("region", { name: "Quiet" })).getByRole("article", { name: "foundry-manual-ab12" })).toBeDefined();
+      expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
+      expect(screen.getByText("Nothing needs you")).toBeDefined();
+    }
+  });
+
+  it("counts a waiting session in Needs you and the glance line, and an idle one in Quiet", async () => {
+    await showAlone({ state: "waiting_for_you" });
+    expect(laneCount("Needs you")).toBe("1");
+    expect(screen.getByText(/1 needs you/)).toBeDefined();
+    cleanup();
+    await showAlone({ state: "idle" });
+    expect(laneCount("Quiet")).toBe("1");
+  });
+
+  it("offers Resume and not Stop for a failed session, and no Stop for a finished one", async () => {
+    await showRelay({ state: "failed" });
+    expect(within(relayCard()).getByRole("button", { name: "Resume" })).toBeDefined();
+    expect(within(relayCard()).queryByRole("button", { name: "Stop" })).toBeNull();
+    cleanup();
+    await showRelay({ state: "finished" });
+    expect(within(relayCard()).queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+
+  it("shows no card for a relay another machine owns when the board is filtered to a machine", async () => {
+    const two = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
+    await show(fleet([...records(), sample(OTHER, 1)], two, {}, [ME, OTHER]), vi.fn(), { hostSessions: [relay({ owner: ME })], hostWorkspaces: [made()] }, false, `/?machine=${OTHER}`);
+    expect(screen.queryByRole("article", { name: "foundry-manual-ab12" })).toBeNull();
+  });
+
+  it("says Archiving while the removal is asked, and Archived with no actions once removed", async () => {
+    await showRelay({}, { removal_asked: true });
+    expect(within(relayCard()).getByText("Archiving")).toBeDefined();
+    cleanup();
+    await showRelay({}, { removed: true });
+    expect(within(relayCard()).getByText("Archived")).toBeDefined();
+    expect(within(relayCard()).queryByRole("button")).toBeNull();
+    expect(within(relayCard()).queryByRole("link", { name: "Open terminal" })).toBeNull();
+    cleanup();
+    await showRelay({}, { removal_asked: true });
+    expect(within(relayCard()).queryByRole("button", { name: /^(Stop|Resume|Archive|Archive anyway|Cancel|Copy)$/ })).toBeNull();
+    expect(within(relayCard()).queryByRole("link", { name: "Open terminal" })).toBeNull();
+    expect(within(relayCard()).queryByText(/vims exec/)).toBeNull();
+    expect(within(relayCard()).queryByText("This command does not go through Foundry's fence.")).toBeNull();
+    expect(within(relayCard()).queryByText(/Vims keeps the end of what the terminal shows/)).toBeNull();
   });
 });

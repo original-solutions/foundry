@@ -39,6 +39,12 @@ afterEach(() => {
 });
 
 describe("Utilisation", () => {
+  it("says it leaves Vims sessions out", async () => {
+    stub(() => json(200, body([0, 3600])));
+    await renderApp(<Utilisation machines={machines} />);
+    expect(screen.getByText("Sessions on Vims are not counted here: they run on Vims, not on these machines.")).toBeDefined();
+  });
+
   it("shows 7 days pressed and asks for 7 days first", async () => {
     const calls = stub(() => json(200, body([0, 3600])));
     await renderApp(<Utilisation machines={machines} />);

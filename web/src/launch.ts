@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { ApiError, createWorkspace, placementsKey, sendWorkspaceFile, startSession, type Placing, type Where } from "./api";
+import { ApiError, createWorkspace, placementsKey, sendWorkspaceFile, startSession, type MachineHeld, type Placing, type SharedSettings, type Where } from "./api";
+import { repoOwner, vimsSettings } from "./integrations";
 
 export class SessionNotStarted extends ApiError {}
 
@@ -16,7 +17,15 @@ export interface CreateInput {
 
 export function whereOf(machine: string | undefined): Placing {
   if (machine === undefined) return { on: "here" };
+  if (machine === "vims") return { on: "vims" };
   return machine === "choose" ? { on: "choose" } : { on: "machine", machine };
+}
+
+export function vimsOffered(project: { id: string; repo: string }, settings: SharedSettings | undefined, held: MachineHeld | undefined): boolean {
+  if (!settings || held?.vims !== true) return false;
+  if (!settings.project_host?.[project.id]?.template?.trim()) return false;
+  const owner = repoOwner(project.repo)?.toLowerCase();
+  return owner !== undefined && vimsSettings(settings.host).owners.some((o) => o.trim().toLowerCase() === owner);
 }
 
 export function withPaths(task: string, paths: string[]): string {
@@ -28,7 +37,7 @@ export async function makeWorkspace(
   client: QueryClient,
   { onName = () => {}, onSession = () => {} }: { onName?: (name: string) => void; onSession?: () => void } = {},
 ): Promise<{ session: string | null; warning: string | null }> {
-  const where: Where = input.where.on === "choose" ? { on: "choose", model: input.model, prompt: input.prompt } : input.where;
+  const where: Where = input.where.on === "choose" || input.where.on === "vims" ? { on: input.where.on, model: input.model, prompt: input.prompt } : input.where;
   const names = [input.name, ...(input.then ?? [])];
   let workspace: Awaited<ReturnType<typeof createWorkspace>> | undefined;
   for (const [i, name] of names.entries()) {
@@ -45,6 +54,7 @@ export async function makeWorkspace(
     await client.invalidateQueries({ queryKey: placementsKey });
     return { session: null, warning: null };
   }
+  if (input.where.on === "vims") return { session: null, warning: [workspace.error, workspace.warning].filter(Boolean).join(" ") || null };
   onSession();
   const also = [workspace.error, workspace.warning].filter(Boolean).map((said) => ` Also: ${said}`).join("");
   const paths: string[] = [];

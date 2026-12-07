@@ -2,8 +2,8 @@ import { useMutation, useMutationState, useQuery, type MutationState } from "@ta
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ARCHIVE_ICON, startsIn, TerminalMenu, useTerminalActions, WorkspaceMenu } from "./TerminalMenu";
 import { Children, useCallback, useId, useState } from "react";
-import { cards, emptyLane, glance, hostRuns, laneSize, lanes, openPrs, type Card, type Lane, type OpenPr } from "./lanes";
-import { HostRunCard, RunCard } from "./HostRunCard";
+import { cards, emptyLane, glance, hostRuns, laneOrder, laneSize, lanes, openPrs, type Card, type Lane, type OpenPr } from "./lanes";
+import { HostRunCard, newestHostSessions, RelayCard, RunCard } from "./HostRunCard";
 import { buttonShape, viewLook } from "./Modal";
 import { StepChips } from "./NextSteps";
 import { nextSteps } from "./next";
@@ -12,13 +12,13 @@ import { shipLanes, useStaged, type ShipLane } from "./staged";
 import { archiveKey, useArchive, useLeaving } from "./Archive";
 import { ended } from "./ends";
 import { ShipLine, shippingQuery } from "./Shipping";
-import { branchOf, factoryLetsGo, locate, rows as rowsOf, type EndedSession, type FactoryRun, type MachineView } from "./fleet";
+import { branchOf, factoryLetsGo, locate, needsYouIn, rows as rowsOf, type EndedSession, type FactoryRun, type MachineView } from "./fleet";
 import { MD, useMediaQuery } from "./media";
-import type { Changes, FactoryStatus, Project } from "./api";
+import type { Changes, FactoryStatus, HostSession, MachineHeld, ManualWorkspace, Project, SharedSettings } from "./api";
 import { FactoryMark, OpenPrLink, RunPr } from "./FactoryMark";
 import { BoardPeek, BoardPeeking, PEEKS, peekOnClick, usePeeking } from "./BoardPeek";
 import { Composer, useCreateWorkspace } from "./Composer";
-import { couldNot, needsYou, plural, sessionGlyph, sessionLabel, words, type Glyph } from "./labels";
+import { addsSteps, couldNot, needsYou, plural, sessionGlyph, sessionLabel, words, type Glyph } from "./labels";
 import { useNow } from "./StepsPanel";
 import { inState } from "./trail";
 import { glyphFill, glyphText, StateGlyph, StateLabel } from "./StateGlyph";
@@ -70,6 +70,25 @@ const laneTone: Record<Lane, string> = {
 };
 const laneGlyph: Record<Lane, Glyph> = { needs: "waiting", triage: "starting", building: "working", gate: "working", review: "ready", working: "working", quiet: "ready" };
 
+interface Relay {
+  session: HostSession;
+  workspace: ManualWorkspace;
+  lane: Lane;
+  unreachable: boolean;
+}
+
+function relaysOf(sessions: HostSession[] | undefined, workspaces: ManualWorkspace[] | undefined, machines: MachineView[], only: MachineView | undefined): Relay[] {
+  return newestHostSessions(sessions).flatMap((session) => {
+    const workspace = workspaces?.find((w) => w.workspace === session.workspace);
+    if (session.task.kind !== "manual" || !workspace || (only && session.owner !== only.id)) return [];
+    const unreachable = session.state === "unreachable" || machines.find((m) => m.id === session.owner)?.status === "offline";
+    const glyph = sessionGlyph[unreachable ? "unreachable" : session.state];
+    const ending = workspace.removed === true || workspace.removal_asked === true;
+    const lane: Lane = ending ? "quiet" : needsYouIn(glyph, undefined) ? "needs" : needsYou.includes(glyph) || addsSteps.includes(glyph) ? "working" : "quiet";
+    return [{ session, workspace, unreachable, lane }];
+  });
+}
+
 export function Board({
   machines: fleetWide,
   projects,
@@ -79,6 +98,10 @@ export function Board({
   onSteps,
   onCreated,
   stale = false,
+  hostSessions,
+  hostWorkspaces,
+  settings,
+  held,
 }: {
   machines: MachineView[];
   projects: Project[];
@@ -88,6 +111,10 @@ export function Board({
   onChanges: (workspace: string) => void;
   onSteps: (terminal: string) => void;
   stale?: boolean;
+  hostSessions?: HostSession[];
+  hostWorkspaces?: ManualWorkspace[];
+  settings?: SharedSettings;
+  held?: MachineHeld;
 }) {
   const lens = useRouterState({ select: (s) => lensOf(s.location.pathname) ?? "lanes" });
   const search = useRouterState({ select: (s) => s.location.search }) as { machine?: unknown };
@@ -104,15 +131,19 @@ export function Board({
   const prs = openPrs(factory, onBoard, projects).filter((pr) => !only || pr.machine === only.id);
   const hosts = hostRuns(factory, onBoard, projects).filter((run) => !only || run.machine === only.id);
   const board = lanes(machines, all, prs, hosts);
-  const needs = board.find((l) => l.lane === "needs")?.cards.length ?? 0;
-  const waiting = needing(machines, board).length;
+  const relays = relaysOf(hostSessions, hostWorkspaces, fleetWide, only);
+  const waiting = needing(machines, board).length + relays.filter((r) => r.lane === "needs").length;
   const alerts = useFleetAlerts();
   const withAlerts = alerts.present && !board.some((l) => l.lane === "needs") ? [emptyLane("needs" as const), ...board] : board;
   const over = workspaces.flatMap(ended);
   const sweep = useSweep();
   const archiving = new Set(useMutationState({ filters: { mutationKey: archiveKey, status: "pending" }, select: (m) => String(m.options.mutationKey?.[1]) }));
   const empty = workspaces.filter((w) => rowsOf(w).length === 0 && factoryLetsGo(w) && !archiving.has(w.id)).map((w) => w.id);
-  const shown = (over.length > 0 || empty.length > 0) && !withAlerts.some((l) => l.lane === "quiet") ? [...withAlerts, emptyLane("quiet" as const)] : withAlerts;
+  const withQuiet = (over.length > 0 || empty.length > 0) && !withAlerts.some((l) => l.lane === "quiet") ? [...withAlerts, emptyLane("quiet" as const)] : withAlerts;
+  const shown = laneOrder.flatMap((lane) => {
+    const found = withQuiet.find((l) => l.lane === lane);
+    return found ? [found] : relays.some((r) => r.lane === lane) ? [emptyLane(lane)] : [];
+  });
   const [layout, setLayout] = useState(loadLayout);
   const relayout = (next: Layout) => {
     setLayout(next);
@@ -145,11 +176,11 @@ export function Board({
       <div className={`min-h-0 flex-1 overflow-y-auto ${peeked && locate(fleetWide, peeked) ? "md:mr-peek" : ""}`} inert={covered || undefined}>
         <div className="mx-auto flex max-w-7xl flex-col gap-7 px-4 pt-4 pb-16 md:px-6 md:pt-6">
           <div className="flex flex-col gap-2">
-            <p className={`flex items-center gap-2 px-1 pb-1 text-sm font-medium md:hidden ${needs ? "text-amber-300" : "text-neutral-400"}`}>
-              <StateGlyph glyph={needs ? "waiting" : "ready"} still />
+            <p className={`flex items-center gap-2 px-1 pb-1 text-sm font-medium md:hidden ${waiting ? "text-amber-300" : "text-neutral-400"}`}>
+              <StateGlyph glyph={waiting ? "waiting" : "ready"} still />
               {glance(board, waiting)}
             </p>
-            <Composer mode="bar" id="board-task" projects={projects} workspaces={fleetWide.flatMap((m) => m.workspaces)} launch={launch} onCreated={(session, warning) => onCreated(session, warning)} onJump={onJump} doneLabel="Clear" />
+            <Composer mode="bar" id="board-task" projects={projects} workspaces={fleetWide.flatMap((m) => m.workspaces)} settings={settings} held={held} launch={launch} onCreated={(session, warning) => onCreated(session, warning)} onJump={onJump} doneLabel="Clear" />
             <WaitingList />
             <div className="flex items-center gap-3 px-1">
               <p className="hidden min-w-0 flex-1 text-xs text-neutral-500 md:block">{counts}</p>
@@ -180,7 +211,7 @@ export function Board({
                       hint={laneHint[lane]}
                       tone={laneTone[lane]}
                       icon={<StateGlyph glyph={laneGlyph[lane]} still />}
-                      count={lane === "needs" ? waiting : laneSize({ cards, runs, hosts })}
+                      count={lane === "needs" ? waiting : laneSize({ cards, runs, hosts }) + relays.filter((r) => r.lane === lane).length}
                       list={layout === "list"}
                       after={lane === "needs" ? <FleetAlerts {...alerts} /> : undefined}
                       actions={lane === "quiet" ? <Tidy over={over} empty={empty} stale={stale} sweep={sweep} /> : undefined}
@@ -189,6 +220,19 @@ export function Board({
                         ...cards.map((card) => <Shown key={card.workspace.id} card={card} showMachine={several} onChanges={onChanges} />),
                         ...runs.map((pr) => <PrRun key={pr.run} pr={pr} machine={several ? fleetWide.find((m) => m.id === pr.machine)?.name : undefined} list={layout === "list"} />),
                         ...hosts.map((run) => <HostRunCard key={run.run} run={run} machine={several ? fleetWide.find((m) => m.id === run.machine)?.name : undefined} list={layout === "list"} />),
+                        ...relays
+                          .filter((r) => r.lane === lane)
+                          .map((r) => (
+                            <RelayCard
+                              key={r.session.session}
+                              session={r.session}
+                              workspace={r.workspace}
+                              project={projects.find((p) => p.id === r.workspace.project)?.name ?? r.workspace.project}
+                              unreachable={r.unreachable}
+                              machine={several ? fleetWide.find((m) => m.id === r.session.owner)?.name : undefined}
+                              list={layout === "list"}
+                            />
+                          )),
                       ]}
                     </LaneSection>
                   ))}

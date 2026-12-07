@@ -1,15 +1,18 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { runEvents, type RunEvent } from "./api";
+import { resumeSession, runEvents, stopSession, type Blockers, type HostSession, type ManualWorkspace, type RunEvent } from "./api";
 import { FactoryMark, RunPr } from "./FactoryMark";
 import { parseRun } from "./factory";
 import type { FactoryRun } from "./fleet";
 import { integrationOf } from "./integrations";
-import { plural } from "./labels";
+import { archiveOf } from "./Archive";
+import { couldNot, plural, sessionGlyph, sessionLabel } from "./labels";
 import type { HostRunItem, Lane } from "./lanes";
-import { button } from "./Modal";
+import { button, dangerButton } from "./Modal";
 import { pollEvery } from "./poll";
 import { ProjectFace } from "./ProjectFace";
+import { glyphText, StateGlyph } from "./StateGlyph";
 
 export interface GateTail {
   gate: number;
@@ -248,5 +251,175 @@ export function HostRunCard({ run, machine, list = false }: { run: HostRunItem; 
       </span>
       {tail && <TailView tail={tail} />}
     </RunCard>
+  );
+}
+
+export function newestHostSessions(sessions: HostSession[] | undefined): HostSession[] {
+  const newest = new Map<string, HostSession>();
+  for (const s of sessions ?? []) {
+    const had = newest.get(s.session);
+    if (!had || s.generation > had.generation) newest.set(s.session, s);
+  }
+  return [...newest.values()];
+}
+
+export function attachCommand(vimsId: string, session: HostSession): string {
+  return `vims exec ${vimsId} --tty -- tmux attach-session ${session.task.kind === "factory" ? "-r " : ""}-t foundry-${session.session}`;
+}
+
+const powerWord: Record<Exclude<HostSession["power"], "running">, string> = { asleep: "asleep", paused: "asleep", stopped: "stopped", unknown: "unknown" };
+
+const reasons = (blockers: Blockers): string[] => [
+  ...(blockers.error ? [blockers.error] : []),
+  ...(blockers.uncommitted.length > 0 ? [`Uncommitted: ${blockers.uncommitted.join(", ")}`] : []),
+  ...(blockers.unpushed.length > 0 ? [`Unpushed: ${blockers.unpushed.join(", ")}`] : []),
+  ...(blockers.submodules.length > 0 ? [`Submodules: ${blockers.submodules.join(", ")}`] : []),
+  ...(blockers.detached ? ["Its folder is no longer a git worktree"] : []),
+];
+
+export function RelayCard({
+  session,
+  workspace,
+  project,
+  unreachable,
+  machine,
+  list = false,
+}: {
+  session: HostSession;
+  workspace: ManualWorkspace;
+  project: string;
+  unreachable: boolean;
+  machine?: string;
+  list?: boolean;
+}) {
+  const id = useId();
+  const standing = `${session.state}:${session.generation}:${workspace.removal_asked === true}:${workspace.removed === true}`;
+  const [refused, setBlockers] = useState<{ blockers: Blockers; at: string }>();
+  const blockers = refused?.at === standing ? refused.blockers : undefined;
+  const stop = useMutation({ mutationFn: () => stopSession(session.session) });
+  const resume = useMutation({ mutationFn: () => resumeSession(session.session) });
+  const archive = useMutation(archiveOf(workspace.workspace));
+  const state = unreachable ? "unreachable" : session.state;
+  const glyph = sessionGlyph[state];
+  const ended = session.state === "failed" || session.state === "finished";
+  const gone = workspace.removed === true;
+  const leaving = workspace.removal_asked === true && !gone;
+  const open = !gone && !leaving;
+  const failed = [
+    { mutation: stop, what: "stop" },
+    { mutation: resume, what: "resume" },
+    { mutation: archive, what: "archive" },
+  ].find(({ mutation }) => mutation.isError);
+  const doStop = () => {
+    resume.reset();
+    archive.reset();
+    stop.mutate();
+  };
+  const doResume = () => {
+    stop.reset();
+    archive.reset();
+    resume.mutate();
+  };
+  const doArchive = (force: boolean) => {
+    stop.reset();
+    resume.reset();
+    const at = standing;
+    archive.mutate(force, { onSuccess: (found) => setBlockers(found ? { blockers: found, at } : undefined) });
+  };
+  const labels = [
+    session.stop_pending && "Stop pending",
+    session.prompt_unconfirmed && "First prompt unconfirmed",
+    session.fresh_resume && "Resume started a fresh session",
+  ].filter((label): label is string => typeof label === "string");
+  return (
+    <article aria-labelledby={id} className={list ? "flex flex-col gap-1.5 px-4 py-2.5" : "relative flex flex-col gap-1.5 overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/60 px-4 py-3"}>
+      <div className="flex items-baseline gap-2">
+        <h3 id={id} className="min-w-0 flex-1 truncate font-mono text-[15px] font-semibold text-neutral-100">
+          {workspace.name}
+        </h3>
+        {machine && <span className="shrink-0 text-xs text-neutral-500">{machine}</span>}
+      </div>
+      <p className="flex min-w-0 items-center gap-1.5 font-mono text-xs text-neutral-500">
+        <ProjectFace project={project} />
+        <span className="truncate">
+          {project} · {workspace.branch}
+        </span>
+      </p>
+      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-neutral-500">
+        <span className="flex items-center gap-1.5">
+          <StateGlyph glyph={glyph} still />
+          <span className={glyphText[glyph]}>{sessionLabel[state]}</span>
+        </span>
+        {session.power !== "running" && <span className="rounded border border-neutral-700 px-1 text-[11px] text-neutral-300">{powerWord[session.power]}</span>}
+        <span>model: Vims</span>
+        {gone && <span className="text-neutral-300">Archived</span>}
+        {leaving && <span className="text-neutral-300">Archiving</span>}
+        {labels.map((label) => (
+          <span key={label} className="text-amber-300">
+            {label}
+          </span>
+        ))}
+      </p>
+      {session.failure !== undefined && (
+        <section className="flex flex-col gap-1">
+          <span className="text-xs text-amber-300">Launch failed</span>
+          <pre className="max-h-40 overflow-auto rounded bg-neutral-950 px-2 py-1.5 font-mono text-[11px] leading-4 whitespace-pre-wrap text-neutral-300">{session.failure}</pre>
+        </section>
+      )}
+      {open && workspace.vims_id && (
+        <>
+          <ShellCommand command={attachCommand(workspace.vims_id, session)} running={session.power === "running"} />
+          <span className="text-xs text-neutral-500">This command does not go through Foundry's fence.</span>
+          <span className="text-xs text-neutral-500">Vims keeps the end of what the terminal shows for 7 days, readable by its organisation's admins.</span>
+        </>
+      )}
+      {failed && (
+        <p role="alert" className="text-xs text-red-400">
+          {couldNot(`${failed.what} ${workspace.name}`, failed.mutation.error)}
+        </p>
+      )}
+      {blockers && (
+        <section className="flex flex-col gap-0.5">
+          <span className="text-xs font-medium text-red-400">Archiving now would lose this work</span>
+          <ul className="flex flex-col gap-0.5 text-xs text-amber-300">
+            {reasons(blockers).map((reason) => (
+              <li key={reason}>{reason}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <span className="flex flex-wrap items-center gap-1.5 pt-1">
+        {open && (
+          <>
+            <Link to="/terminals/$terminalId" params={{ terminalId: session.session }} className={button}>
+              Open terminal
+            </Link>
+            {!ended && (
+              <button type="button" className={button} disabled={stop.isPending} onClick={doStop}>
+                Stop
+              </button>
+            )}
+            {ended && (
+              <button type="button" className={button} disabled={resume.isPending} onClick={doResume}>
+                Resume
+              </button>
+            )}
+            <button type="button" className={button} disabled={archive.isPending} onClick={() => doArchive(false)}>
+              Archive
+            </button>
+            {blockers && (
+              <>
+                <button type="button" className={dangerButton} disabled={archive.isPending} onClick={() => doArchive(true)}>
+                  Archive anyway
+                </button>
+                <button type="button" className={button} onClick={() => setBlockers(undefined)}>
+                  Cancel
+                </button>
+              </>
+            )}
+          </>
+        )}
+      </span>
+    </article>
   );
 }
