@@ -21,7 +21,6 @@ use foundry_proto::ids::{MachineId, SessionId};
 use foundry_proto::record::{AnyRecord, Record, Session, Workspace};
 use foundryd::factory::SCAN;
 use foundryd::factory::gate::COMMAND_LIMIT;
-use foundryd::factory::ledger::steps::{LAUNCH_RESENDING, LAUNCH_TAKEN};
 use foundryd::factory::messages::TIME_LIMIT;
 use foundryd::store::Applied;
 
@@ -361,7 +360,7 @@ fn a_worker_restarted_before_the_launch_message_was_typed_is_sent_it_again() {
             assert!(
                 steps(&h, 12)
                     .iter()
-                    .any(|s| s.starts_with(LAUNCH_RESENDING)),
+                    .any(|s| s.starts_with("launch-resending ")),
                 "the launch is asked for again by count: {:?}",
                 steps(&h, 12)
             );
@@ -415,13 +414,13 @@ fn a_turn_that_ends_before_its_session_turn_reaches_the_coordinator_is_not_typed
             let resends = || {
                 steps(&h, 12)
                     .iter()
-                    .filter(|s| s.starts_with(LAUNCH_RESENDING))
+                    .filter(|s| s.starts_with("launch-resending "))
                     .count()
             };
             // The worker refuses the launch asked for again, since the count rose: the ledger
             // records it taken, and no later pass asks again while the turn is held back.
             until(WAIT, "the worker's refusal is recorded", || {
-                steps(&h, 12).iter().any(|s| s.starts_with(LAUNCH_TAKEN))
+                steps(&h, 12).iter().any(|s| s.starts_with("launch-taken "))
             })
             .await;
             let asked = resends();

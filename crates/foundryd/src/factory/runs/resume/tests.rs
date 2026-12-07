@@ -9,7 +9,6 @@ use serde_json::Value;
 use super::super::testing::*;
 use super::*;
 use crate::factory::ledger::events::{Event, ResumedFrom};
-use crate::factory::ledger::steps::STUCK_DETAIL;
 use crate::factory::lifecycle::State;
 use crate::factory::messages::{self, LAUNCH_FAILED, ResumeFrom, SESSION_GONE};
 use crate::factory::worker::{
@@ -918,7 +917,6 @@ mod turn_mode {
 
 mod one_carry_on {
     use super::*;
-    use crate::factory::ledger::steps::APPROVED;
 
     fn cause_of(rig: &Rig, run: &RunId, wanted: impl Fn(&RunEvent) -> bool) -> Value {
         rig.events(run)
@@ -972,7 +970,7 @@ mod one_carry_on {
             if event.event == "step_changed"
                 && event.data["step"]
                     .as_str()
-                    .is_some_and(|step| step.starts_with(APPROVED))
+                    .is_some_and(|step| step.starts_with("approved "))
             {
                 continue;
             }
@@ -4308,7 +4306,7 @@ mod review_round_1 {
         let detail = rig
             .steps(&run)
             .into_iter()
-            .find(|step| step.starts_with(STUCK_DETAIL))
+            .find(|step| step.starts_with("stuck-detail "))
             .unwrap();
         assert!(
             detail.contains(&messages::session_may_exist_note(

@@ -205,6 +205,56 @@ pub enum Step {
     ClaimMovedGivenUp {
         machine: String,
     },
+    LaunchSending,
+    LaunchSendingResumed {
+        branch: String,
+    },
+    LaunchPullRequest {
+        branch: String,
+        url: Option<String>,
+    },
+    LaunchBase {
+        branch: String,
+    },
+    LaunchModel {
+        model: String,
+    },
+    LaunchResuming {
+        branch: String,
+    },
+    LaunchResending {
+        count: u64,
+    },
+    LaunchEndingSessions,
+    LaunchTaken {
+        count: String,
+    },
+    LaunchResent {
+        count: String,
+    },
+    WorkspaceRequested {
+        name: String,
+    },
+    WorkspaceCreated {
+        workspace: String,
+    },
+    Approved {
+        at: String,
+    },
+    ApprovalWithdrawn,
+    ApprovalRechecked,
+    StuckCommenting {
+        above: Option<u64>,
+    },
+    StuckStop {
+        decision: String,
+    },
+    StuckDetail {
+        detail: String,
+    },
+    QuestionsCommenting {
+        above: Option<String>,
+    },
     Unknown(String),
 }
 
@@ -236,7 +286,65 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("build-archived", None) => Some(Step::BuildArchived),
         ("build-archive-failed", None) => Some(Step::BuildArchiveFailed),
         ("reconcile-session-ended", None) => Some(Step::ReconcileSessionEnded),
+        ("launch-sending", None) => Some(Step::LaunchSending),
+        ("launch-ending-sessions", None) => Some(Step::LaunchEndingSessions),
+        ("approval-withdrawn", None) => Some(Step::ApprovalWithdrawn),
+        ("approval-rechecked", None) => Some(Step::ApprovalRechecked),
+        ("stuck-commenting", None) => Some(Step::StuckCommenting { above: None }),
+        ("questions-commenting", None) => Some(Step::QuestionsCommenting { above: None }),
         (_, None) => None,
+        ("launch-sending", Some(rest)) => Some(Step::LaunchSendingResumed {
+            branch: rest.strip_prefix("resumed-from ")?.to_owned(),
+        }),
+        ("launch-pull-request", Some(rest)) => {
+            let (branch, url) = match rest.split_once(' ') {
+                Some((branch, url)) => (branch, Some(url.to_owned())),
+                None => (rest, None),
+            };
+            Some(Step::LaunchPullRequest {
+                branch: branch.to_owned(),
+                url,
+            })
+        }
+        ("launch-base", Some(rest)) => Some(Step::LaunchBase {
+            branch: rest.to_owned(),
+        }),
+        ("launch-model", Some(rest)) => Some(Step::LaunchModel {
+            model: rest.to_owned(),
+        }),
+        ("launch-resuming", Some(rest)) => Some(Step::LaunchResuming {
+            branch: rest.to_owned(),
+        }),
+        ("launch-resending", Some(rest)) => Some(Step::LaunchResending {
+            count: canonical(rest)?,
+        }),
+        ("launch-taken", Some(rest)) => Some(Step::LaunchTaken {
+            count: rest.to_owned(),
+        }),
+        ("launch-resent", Some(rest)) => Some(Step::LaunchResent {
+            count: rest.to_owned(),
+        }),
+        ("workspace-requested", Some(rest)) => Some(Step::WorkspaceRequested {
+            name: rest.to_owned(),
+        }),
+        ("workspace-created", Some(rest)) => Some(Step::WorkspaceCreated {
+            workspace: rest.to_owned(),
+        }),
+        ("approved", Some(rest)) => Some(Step::Approved {
+            at: rest.to_owned(),
+        }),
+        ("stuck-commenting", Some(rest)) => Some(Step::StuckCommenting {
+            above: Some(lenient(rest)?),
+        }),
+        ("stuck-stop", Some(rest)) => Some(Step::StuckStop {
+            decision: rest.to_owned(),
+        }),
+        ("stuck-detail", Some(rest)) => Some(Step::StuckDetail {
+            detail: rest.to_owned(),
+        }),
+        ("questions-commenting", Some(rest)) => Some(Step::QuestionsCommenting {
+            above: Some(rest.to_owned()),
+        }),
         ("resume-turn-failing", Some(rest)) => {
             let (session, turn, generation, ms) = turn_since(rest)?;
             Some(Step::ResumeTurnFailing {
@@ -675,31 +783,53 @@ impl fmt::Display for Step {
             }
             Step::ClaimMoved { machine } => write!(f, "claim-moved {machine}"),
             Step::ClaimMovedGivenUp { machine } => write!(f, "claim-moved-given-up {machine}"),
+            Step::LaunchSending => f.write_str("launch-sending"),
+            Step::LaunchSendingResumed { branch } => {
+                write!(f, "launch-sending resumed-from {branch}")
+            }
+            Step::LaunchPullRequest { branch, url } => {
+                write!(f, "launch-pull-request {branch}")?;
+                match url {
+                    Some(url) => write!(f, " {url}"),
+                    None => Ok(()),
+                }
+            }
+            Step::LaunchBase { branch } => write!(f, "launch-base {branch}"),
+            Step::LaunchModel { model } => write!(f, "launch-model {model}"),
+            Step::LaunchResuming { branch } => write!(f, "launch-resuming {branch}"),
+            Step::LaunchResending { count } => write!(f, "launch-resending {count}"),
+            Step::LaunchEndingSessions => f.write_str("launch-ending-sessions"),
+            Step::LaunchTaken { count } => write!(f, "launch-taken {count}"),
+            Step::LaunchResent { count } => write!(f, "launch-resent {count}"),
+            Step::WorkspaceRequested { name } => write!(f, "workspace-requested {name}"),
+            Step::WorkspaceCreated { workspace } => write!(f, "workspace-created {workspace}"),
+            Step::Approved { at } => write!(f, "approved {at}"),
+            Step::ApprovalWithdrawn => f.write_str("approval-withdrawn"),
+            Step::ApprovalRechecked => f.write_str("approval-rechecked"),
+            Step::StuckCommenting { above } => {
+                f.write_str("stuck-commenting")?;
+                match above {
+                    Some(above) => write!(f, " {above}"),
+                    None => Ok(()),
+                }
+            }
+            Step::StuckStop { decision } => write!(f, "stuck-stop {decision}"),
+            Step::StuckDetail { detail } => write!(f, "stuck-detail {detail}"),
+            Step::QuestionsCommenting { above } => {
+                f.write_str("questions-commenting")?;
+                match above {
+                    Some(above) => write!(f, " {above}"),
+                    None => Ok(()),
+                }
+            }
             Step::Unknown(text) => f.write_str(text),
         }
     }
 }
 
-pub const LAUNCH_SENDING: &str = "launch-sending";
-pub const LAUNCH_SENDING_RESUMED: &str = "launch-sending resumed-from ";
-pub const LAUNCH_PULL_REQUEST: &str = "launch-pull-request ";
-pub const LAUNCH_BASE: &str = "launch-base ";
-pub const LAUNCH_MODEL: &str = "launch-model ";
-pub const WORKSPACE_REQUESTED: &str = "workspace-requested ";
-pub const WORKSPACE_CREATED: &str = "workspace-created ";
-pub const LAUNCH_RESUMING: &str = "launch-resuming ";
-pub const LAUNCH_RESENDING: &str = "launch-resending ";
-pub const APPROVED: &str = "approved ";
-pub const APPROVAL_WITHDRAWN: &str = "approval-withdrawn";
-pub const STUCK_COMMENTING: &str = "stuck-commenting";
-pub const STUCK_STOP: &str = "stuck-stop ";
-pub const STUCK_DETAIL: &str = "stuck-detail ";
 pub const SEND_INTENT: &str = "send-intent ";
 pub const SEND_REFUSED: &str = "send-refused ";
 pub const SEND_TYPED: &str = "send-typed ";
-pub const QUESTIONS_COMMENTING: &str = "questions-commenting";
-pub const LAUNCH_ENDING_SESSIONS: &str = "launch-ending-sessions";
-pub const APPROVAL_RECHECKED: &str = "approval-rechecked";
 pub const RESULT_LINE_REMINDING: &str = "result-line-reminding";
 pub const TURN_READ: &str = "turn-read ";
 pub const RESULT_LINE_REMINDED: &str = "result-line-reminded";
@@ -713,8 +843,6 @@ pub const BODY_EDIT_REFUSED: &str = "body-edit-refused";
 pub const BODY_EDIT_DROPPED: &str = "body-edit-dropped";
 pub const BODY_EDIT_FORWARDED: &str = "body-edit-forwarded";
 pub const COMMENT_DROPPED: &str = "comment-dropped";
-pub const LAUNCH_TAKEN: &str = "launch-taken ";
-pub const LAUNCH_RESENT: &str = "launch-resent ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RoundKind {
@@ -806,34 +934,11 @@ mod tests {
         };
     }
 
-    const SHARED: [(&str, &str, &str); 1] = [(
-        "LAUNCH_SENDING",
-        "LAUNCH_SENDING_RESUMED",
-        "launch-sending is only ever read by equality: step == LAUNCH_SENDING in runs/progress.rs and ledger/list.rs",
-    )];
-
     fn table() -> Vec<(String, &'static str, &'static str)> {
         table! {
-            LAUNCH_SENDING => "launch-sending",
-            LAUNCH_SENDING_RESUMED => "launch-sending resumed-from fac/853-1",
-            LAUNCH_PULL_REQUEST => "launch-pull-request fac/853-1 https://github.com/o/r/pull/9",
-            LAUNCH_BASE => "launch-base release",
-            LAUNCH_MODEL => "launch-model claude-sonnet-5-5",
-            WORKSPACE_REQUESTED => "workspace-requested o-r-853-1",
-            WORKSPACE_CREATED => "workspace-created 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
-            LAUNCH_RESUMING => "launch-resuming fac/853-1",
-            LAUNCH_RESENDING => "launch-resending 0",
-            APPROVED => "approved 2026-12-02T08:52:27Z",
-            APPROVAL_WITHDRAWN => "approval-withdrawn",
-            STUCK_COMMENTING => "stuck-commenting",
-            STUCK_STOP => r#"stuck-stop {"code":"session-stuck","stop":{"reason":"said so"}}"#,
-            STUCK_DETAIL => "stuck-detail refused: a b",
             SEND_INTENT => "send-intent forward-comment c1 2",
             SEND_REFUSED => "send-refused forward-comment c1",
             SEND_TYPED => "send-typed forward-comment c1",
-            QUESTIONS_COMMENTING => "questions-commenting",
-            LAUNCH_ENDING_SESSIONS => "launch-ending-sessions",
-            APPROVAL_RECHECKED => "approval-rechecked",
             RESULT_LINE_REMINDING => "result-line-reminding 2",
             TURN_READ => "turn-read 3",
             RESULT_LINE_REMINDED => "result-line-reminded",
@@ -847,8 +952,6 @@ mod tests {
             BODY_EDIT_DROPPED => "body-edit-dropped 2026-12-02T09:10:00Z",
             BODY_EDIT_FORWARDED => "body-edit-forwarded 2026-12-02T09:10:00Z",
             COMMENT_DROPPED => "comment-dropped 7340045757",
-            LAUNCH_TAKEN => "launch-taken 1",
-            LAUNCH_RESENT => "launch-resent 0",
         }
     }
 
@@ -876,11 +979,7 @@ mod tests {
                 }
             }
         }
-        let shared: Vec<(String, String)> = SHARED
-            .iter()
-            .map(|(reader, of, _)| ((*reader).to_owned(), (*of).to_owned()))
-            .collect();
-        assert_eq!(extra, shared, "the only reads allowed: {SHARED:?}");
+        assert!(extra.is_empty(), "read by another step: {extra:?}");
     }
 
     #[test]

@@ -18,7 +18,7 @@ use foundry_proto::factory::{RunEvent, RunId};
 use super::Ledger;
 use super::events::{PrEnd, names};
 use super::read::{events, field, text};
-use super::steps::{APPROVED, LAUNCH_SENDING, LAUNCH_SENDING_RESUMED};
+use super::steps::Step;
 use crate::factory::lifecycle::State;
 use crate::store::{Store, StoreError};
 
@@ -103,11 +103,12 @@ impl Facts {
                     let Some(step) = text(data, "step") else {
                         continue;
                     };
-                    if step.starts_with(APPROVED) {
-                        facts.approved = true;
-                    }
-                    if step == LAUNCH_SENDING || step.starts_with(LAUNCH_SENDING_RESUMED) {
-                        facts.launch_sent = true;
+                    match Step::parse(step) {
+                        Step::Approved { .. } => facts.approved = true,
+                        Step::LaunchSending | Step::LaunchSendingResumed { .. } => {
+                            facts.launch_sent = true;
+                        }
+                        _ => {}
                     }
                 }
                 names::STATE_CHANGED => {

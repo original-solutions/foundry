@@ -17,7 +17,6 @@ use crate::factory::github::Hiding;
 use crate::factory::lease::LeaseState;
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{Cause, CauseStep, Event};
-use crate::factory::ledger::steps;
 use crate::factory::ledger::testing::open_store;
 use crate::factory::messages::Message;
 use crate::factory::runs::RunProject;
@@ -8145,11 +8144,7 @@ mod the_held_up_runs_of_the_status {
             code: code.into(),
             stop: crate::factory::runs::Stop::new("why"),
         };
-        let step = format!(
-            "{}{}",
-            steps::STUCK_STOP,
-            serde_json::to_string(&decision).unwrap()
-        );
+        let step = format!("stuck-stop {}", serde_json::to_string(&decision).unwrap());
         let cause = Cause::new(CauseStep::Start, "test");
         rig.ledger
             .write(run, &Event::StepChanged { step }, &cause)
@@ -8188,7 +8183,7 @@ mod the_held_up_runs_of_the_status {
         let mut rig = Rig::new();
         let run = stuck_run_reporting(&rig, 5, false, None);
         let cause = Cause::new(CauseStep::Start, "test");
-        let step = format!("{}not json", steps::STUCK_STOP);
+        let step = "stuck-stop not json".to_owned();
         rig.ledger
             .write(&run, &Event::StepChanged { step }, &cause)
             .unwrap();

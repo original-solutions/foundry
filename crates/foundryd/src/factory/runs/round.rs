@@ -8,7 +8,7 @@ use super::progress::{Seen, UNREACHABLE_FOR, step_text, text_stop};
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
 use super::{Progress, RunContext, RunError, Stop, StuckEnd, session_id};
 use crate::factory::ledger::events::{Cause, Event, ModelOption, OptionValue, ResumedFrom};
-use crate::factory::ledger::steps::{RoundKind, STUCK_DETAIL, STUCK_STOP, Step};
+use crate::factory::ledger::steps::{RoundKind, Step};
 use crate::factory::lifecycle::State;
 use crate::factory::messages::{self, LAUNCH_FAILED, Message, prepare_output_tail};
 use crate::factory::text;
@@ -21,9 +21,9 @@ pub(super) fn unreachable_long(ctx: &RunContext<'_>, machine: MachineId) -> bool
 }
 
 pub(super) fn decision_detail(events: &[RunEvent], code: &str) -> Option<String> {
-    let stop = events
-        .iter()
-        .rposition(|event| step_text(event).is_some_and(|step| step.starts_with(STUCK_STOP)))?;
+    let stop = events.iter().rposition(|event| {
+        step_text(event).is_some_and(|step| matches!(Step::parse(step), Step::StuckStop { .. }))
+    })?;
     let before = events.get(stop.checked_sub(1)?)?;
     let same_cause = before
         .cause
@@ -34,9 +34,10 @@ pub(super) fn decision_detail(events: &[RunEvent], code: &str) -> Option<String>
     if !same_cause {
         return None;
     }
-    step_text(before)?
-        .strip_prefix(STUCK_DETAIL)
-        .map(str::to_owned)
+    match Step::parse(step_text(before)?) {
+        Step::StuckDetail { detail } => Some(detail),
+        _ => None,
+    }
 }
 
 pub(super) fn run_base(ctx: &RunContext<'_>, seen: &Seen) -> String {
@@ -496,7 +497,6 @@ mod tests {
 
     use super::decision_detail;
     use crate::factory::ledger::events::names;
-    use crate::factory::ledger::steps::{STUCK_DETAIL, STUCK_STOP};
 
     const DECISION: &str = r#"{"code":"session-stuck","stop":{"reason":"said so"}}"#;
 
@@ -515,11 +515,11 @@ mod tests {
     #[test]
     fn a_decision_detail_is_the_detail_step_right_before_the_newest_decision_under_its_code() {
         let events = [
-            step(&format!("{STUCK_DETAIL}the old words"), "session-stuck"),
-            step(&format!("{STUCK_STOP}{DECISION}"), "session-stuck"),
+            step("stuck-detail the old words", "session-stuck"),
+            step(&format!("stuck-stop {DECISION}"), "session-stuck"),
             step("workspace-created abc", "session-started"),
-            step(&format!("{STUCK_DETAIL}the new words"), "session-stuck"),
-            step(&format!("{STUCK_STOP}{DECISION}"), "session-stuck"),
+            step("stuck-detail the new words", "session-stuck"),
+            step(&format!("stuck-stop {DECISION}"), "session-stuck"),
         ];
         assert_eq!(
             decision_detail(&events, "session-stuck").as_deref(),
@@ -530,8 +530,8 @@ mod tests {
     #[test]
     fn a_decision_detail_under_another_code_is_none() {
         let events = [
-            step(&format!("{STUCK_DETAIL}the words"), "setup-failed"),
-            step(&format!("{STUCK_STOP}{DECISION}"), "setup-failed"),
+            step("stuck-detail the words", "setup-failed"),
+            step(&format!("stuck-stop {DECISION}"), "setup-failed"),
         ];
         assert_eq!(decision_detail(&events, "session-stuck"), None);
     }
@@ -539,15 +539,15 @@ mod tests {
     #[test]
     fn a_decision_with_no_detail_step_right_before_it_has_none() {
         let events = [
-            step(&format!("{STUCK_DETAIL}the old words"), "session-stuck"),
-            step(&format!("{STUCK_STOP}{DECISION}"), "session-stuck"),
+            step("stuck-detail the old words", "session-stuck"),
+            step(&format!("stuck-stop {DECISION}"), "session-stuck"),
             step("workspace-created abc", "session-stuck"),
-            step(&format!("{STUCK_STOP}{DECISION}"), "session-stuck"),
+            step(&format!("stuck-stop {DECISION}"), "session-stuck"),
         ];
         assert_eq!(decision_detail(&events, "session-stuck"), None);
         assert_eq!(
             decision_detail(
-                &[step(&format!("{STUCK_STOP}{DECISION}"), "session-stuck")],
+                &[step(&format!("stuck-stop {DECISION}"), "session-stuck")],
                 "session-stuck"
             ),
             None

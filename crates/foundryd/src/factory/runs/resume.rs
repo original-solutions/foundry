@@ -319,9 +319,7 @@ use super::{
 use crate::factory::github::read::is_safe_branch_name;
 use crate::factory::github::{OtherKind, TrackerError};
 use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
-use crate::factory::ledger::steps::{
-    RESULT_LINE_REMINDING, RoundKind, Step, TURN_READ, WORKSPACE_CREATED, WORKSPACE_REQUESTED,
-};
+use crate::factory::ledger::steps::{RESULT_LINE_REMINDING, RoundKind, Step, TURN_READ};
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::result_line::{self, SessionResult};
 use crate::factory::messages::{
@@ -847,12 +845,11 @@ pub(super) fn read_round(events: &[RunEvent]) -> Option<Round> {
 pub(super) fn moved_to(events: &[RunEvent]) -> (Option<MachineId>, Vec<MachineId>) {
     let (mut moved, mut gave_up) = (None, Vec::new());
     for step in events.iter().filter_map(step_text) {
-        if step.starts_with(WORKSPACE_REQUESTED) {
-            moved = None;
-            gave_up.clear();
-            continue;
-        }
         match Step::parse(step) {
+            Step::WorkspaceRequested { .. } => {
+                moved = None;
+                gave_up.clear();
+            }
             Step::ClaimMoved { machine } => moved = parse_machine(&machine),
             Step::ClaimMovedGivenUp { machine } => {
                 if let Some(machine) = parse_machine(&machine) {
@@ -2221,7 +2218,10 @@ fn moved_claim(
         ctx,
         run,
         RoundKind::Resume,
-        &format!("{WORKSPACE_CREATED}{workspace}"),
+        &Step::WorkspaceCreated {
+            workspace: workspace.to_string(),
+        }
+        .to_string(),
         "workspace-created",
     )?;
     Ok(ResumeStep::Moved {

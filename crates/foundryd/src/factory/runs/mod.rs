@@ -63,10 +63,7 @@ use super::messages::{self, Message, WorkLeft};
 use super::text;
 use super::worker::{FleetView, LeaseLost, Target, Worker, WorkerError};
 use crate::clock::Clock;
-use crate::factory::ledger::steps::{
-    QUESTIONS_COMMENTING, SEND_INTENT, SEND_REFUSED, SEND_TYPED, STUCK_COMMENTING, STUCK_DETAIL,
-    STUCK_STOP, Step,
-};
+use crate::factory::ledger::steps::{SEND_INTENT, SEND_REFUSED, SEND_TYPED, Step};
 use crate::sessions::factory::SendRefused;
 use crate::store::StoreError;
 use progress::{Current, Seen, SendTries, TEXT_CODE, UNCONFIRMED_CODE, UNVERIFIED_CODE};
@@ -646,7 +643,9 @@ pub fn apply_actions(
                         ctx,
                         &at.run,
                         issue,
-                        QUESTIONS_COMMENTING,
+                        |above| Step::QuestionsCommenting {
+                            above: Some(above.to_string()),
+                        },
                         at.seen.questions_commenting,
                         &messages::questions(questions),
                         cause,
@@ -673,7 +672,13 @@ pub fn apply_actions(
                         // from where it came (`setup-failed` reads the tail; a session's text
                         // is its turn's, task 23's to read).
                         if let Some(detail) = &stop.detail {
-                            ctx.record_step(&at.run, &format!("{STUCK_DETAIL}{detail}"), cause)?;
+                            ctx.write_step(
+                                &at.run,
+                                &Step::StuckDetail {
+                                    detail: detail.clone(),
+                                },
+                                cause,
+                            )?;
                         }
                         let decision = StuckStop {
                             code: cause.reason.clone(),
@@ -688,7 +693,7 @@ pub fn apply_actions(
                         };
                         let json = serde_json::to_string(&decision)
                             .map_err(|error| RunError::Invalid(error.to_string()))?;
-                        ctx.record_step(&at.run, &format!("{STUCK_STOP}{json}"), cause)?;
+                        ctx.write_step(&at.run, &Step::StuckStop { decision: json }, cause)?;
                     }
                     // The lifecycle's reason is the recorded one and may hold detail the public
                     // must not read, so without a stop the comment says only this.
@@ -729,9 +734,9 @@ pub fn apply_actions(
                     match at.seen.stuck_commenting {
                         None => {
                             let above = newest_own_id(ctx, issue)?;
-                            ctx.record_step(
+                            ctx.write_step(
                                 &at.run,
-                                &format!("{STUCK_COMMENTING} {above}"),
+                                &Step::StuckCommenting { above: Some(above) },
                                 cause,
                             )?;
                             ctx.post_comment(issue, &body)?;
@@ -1011,7 +1016,7 @@ fn post_once(
     ctx: &RunContext<'_>,
     run: &RunId,
     issue: u64,
-    intent: &str,
+    intent: fn(u64) -> Step,
     intended: Option<u64>,
     body: &str,
     cause: &Cause,
@@ -1019,7 +1024,7 @@ fn post_once(
     match intended {
         None => {
             let above = newest_own_id(ctx, issue)?;
-            ctx.record_step(run, &format!("{intent} {above}"), cause)?;
+            ctx.write_step(run, &intent(above), cause)?;
         }
         Some(above) => {
             if newest_comment_is(ctx, issue, body, above)? {
@@ -4159,7 +4164,7 @@ mod tests {
             let steps = rig.steps(&run);
             let decision = steps
                 .iter()
-                .find(|s| s.starts_with(STUCK_STOP))
+                .find(|s| s.starts_with("stuck-stop "))
                 .unwrap_or_else(|| panic!("{steps:?}"));
             assert!(
                 !decision.contains("ghp_abc") && !decision.contains("ghijkl"),
@@ -4195,11 +4200,11 @@ mod tests {
             let steps = rig.steps(&run);
             let detail = steps
                 .iter()
-                .position(|s| s.starts_with(STUCK_DETAIL))
+                .position(|s| s.starts_with("stuck-detail "))
                 .unwrap_or_else(|| panic!("{steps:?}"));
             let decision = steps
                 .iter()
-                .position(|s| s.starts_with(STUCK_STOP))
+                .position(|s| s.starts_with("stuck-stop "))
                 .unwrap();
             assert!(detail < decision, "{steps:?}");
             let stuck = rig
@@ -4208,7 +4213,7 @@ mod tests {
                 .find(|e| e.event == "stuck")
                 .unwrap();
             let reason = stuck.data["reason"].as_str().unwrap();
-            assert_eq!(steps[detail], format!("{STUCK_DETAIL}{reason}"));
+            assert_eq!(steps[detail], format!("stuck-detail {reason}"));
             assert!(
                 !reason.contains("ghp_abc") && !reason.contains("ghijkl"),
                 "{reason}"
@@ -4387,7 +4392,7 @@ mod tests {
             ask(&rig, &run).unwrap();
             assert!(
                 rig.steps(&run)
-                    .contains(&format!("{QUESTIONS_COMMENTING} {id}")),
+                    .contains(&format!("questions-commenting {id}")),
                 "{:?}",
                 rig.steps(&run)
             );
@@ -4398,7 +4403,7 @@ mod tests {
             let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
             assert!(
                 rig.steps(&run)
-                    .contains(&format!("{STUCK_COMMENTING} {newest}")),
+                    .contains(&format!("stuck-commenting {newest}")),
                 "{:?}",
                 rig.steps(&run)
             );

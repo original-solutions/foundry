@@ -16,7 +16,7 @@
 //! `start`'s check of a launched session runs then ([`BuildStep::Launch`]), which asks for the
 //! launch again by count, since the label moved to `building` with the start and the pass no
 //! longer routes the run to `start`. Once the worker has taken it, or refused it as the count rose
-//! ([`crate::factory::ledger::steps::LAUNCH_RESENT`], `LAUNCH_TAKEN`), it is not asked for again.
+//! ([`crate::factory::ledger::steps::Step::LaunchResent`], `LaunchTaken`), it is not asked for again.
 //!
 //! Where it differs from the runner:
 //!
@@ -1046,7 +1046,6 @@ mod tests {
     use super::*;
     use crate::factory::github::{Hiding, Tracker, TrackerError};
     use crate::factory::ledger::events::{Event, ResumedFrom};
-    use crate::factory::ledger::steps::{LAUNCH_RESENDING, LAUNCH_RESENT, LAUNCH_TAKEN};
     use crate::factory::ledger::testing::T0;
     use crate::factory::lifecycle::State;
     use crate::factory::lifecycle::result_line::{
@@ -5934,7 +5933,10 @@ mod tests {
             assert_eq!(sends(&rig), vec![launch_sent_again()]);
             assert_eq!(
                 steps_after(&rig, &run, before),
-                [format!("{LAUNCH_RESENDING}0"), format!("{LAUNCH_RESENT}0")]
+                [
+                    "launch-resending 0".to_owned(),
+                    "launch-resent 0".to_owned()
+                ]
             );
             assert_eq!(rig.sim.labels(), ["factory:building"]);
             assert_eq!(
@@ -5944,7 +5946,10 @@ mod tests {
             assert_eq!(sends(&rig), vec![launch_sent_again()]);
             assert_eq!(
                 steps_after(&rig, &run, before),
-                [format!("{LAUNCH_RESENDING}0"), format!("{LAUNCH_RESENT}0")]
+                [
+                    "launch-resending 0".to_owned(),
+                    "launch-resent 0".to_owned()
+                ]
             );
         }
 
@@ -5965,7 +5970,7 @@ mod tests {
             assert_eq!(sends(&rig), vec![launch_sent_again()]);
             assert_eq!(
                 steps_after(&rig, &run, before),
-                [format!("{LAUNCH_RESENDING}0"), format!("{LAUNCH_TAKEN}1")]
+                ["launch-resending 0".to_owned(), "launch-taken 1".to_owned()]
             );
             let events = rig.events(&run).len();
             assert_eq!(
@@ -5996,7 +6001,7 @@ mod tests {
             assert_eq!(sends(&rig), vec![launch_sent_again(), launch_sent_again()]);
             assert_eq!(
                 steps_after(&rig, &run, before),
-                [format!("{LAUNCH_RESENDING}0")]
+                ["launch-resending 0".to_owned()]
             );
             assert_eq!(rig.sim.labels(), ["factory:building"]);
         }
@@ -6020,7 +6025,7 @@ mod tests {
             );
             assert_eq!(
                 steps_after(&rig, &run, before),
-                [format!("{LAUNCH_RESENDING}0")]
+                ["launch-resending 0".to_owned()]
             );
             rig.worker.on_send(Ok(0));
             assert_eq!(
@@ -6030,7 +6035,10 @@ mod tests {
             assert_eq!(sends(&rig), vec![launch_sent_again(), launch_sent_again()]);
             assert_eq!(
                 steps_after(&rig, &run, before),
-                [format!("{LAUNCH_RESENDING}0"), format!("{LAUNCH_RESENT}0")]
+                [
+                    "launch-resending 0".to_owned(),
+                    "launch-resent 0".to_owned()
+                ]
             );
         }
 

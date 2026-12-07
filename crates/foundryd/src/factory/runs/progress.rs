@@ -36,13 +36,10 @@ use crate::factory::github::read::{CheckState, CheckStatus};
 use crate::factory::ledger::events::{ModelOption, names};
 use crate::factory::ledger::read::{field, text};
 use crate::factory::ledger::steps::{
-    AGENT_DIED_RESUMED, APPROVAL_RECHECKED, APPROVAL_WITHDRAWN, APPROVED, BODY_EDIT_DROPPED,
-    BODY_EDIT_FORWARDED, BODY_EDIT_REFUSED, COMMENT_DROPPED, COMMENT_REFUSED, FORWARD_WAIT,
-    FORWARD_WAIT_CANCELLED, INTERRUPTION_SENT, LAUNCH_BASE, LAUNCH_MODEL, LAUNCH_PULL_REQUEST,
-    LAUNCH_RESUMING, LAUNCH_SENDING, LAUNCH_SENDING_RESUMED, QUESTIONS_COMMENTING,
-    RATE_LIMITED_SENT, RESULT_LINE_REMINDED, RESULT_LINE_REMINDING, RoundKind, SEND_INTENT,
-    SEND_REFUSED, SEND_TYPED, STUCK_COMMENTING, STUCK_DETAIL, STUCK_STOP, Step, TURN_READ,
-    WORKSPACE_CREATED, WORKSPACE_REQUESTED, canonical,
+    AGENT_DIED_RESUMED, BODY_EDIT_DROPPED, BODY_EDIT_FORWARDED, BODY_EDIT_REFUSED, COMMENT_DROPPED,
+    COMMENT_REFUSED, FORWARD_WAIT, FORWARD_WAIT_CANCELLED, INTERRUPTION_SENT, RATE_LIMITED_SENT,
+    RESULT_LINE_REMINDED, RESULT_LINE_REMINDING, RoundKind, SEND_INTENT, SEND_REFUSED, SEND_TYPED,
+    Step, TURN_READ, canonical,
 };
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::TextCheck;
@@ -795,50 +792,43 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 let Some(step) = text(data, "step") else {
                     continue;
                 };
-                if seen.approved_at.is_none()
-                    && let Some(at) = step.strip_prefix(APPROVED)
-                {
-                    seen.approved_at = Some(at.to_owned());
-                    seen.approved_by = cause_text(&event.cause, "actor")
-                        .filter(|actor| !actor.is_empty())
-                        .map(str::to_owned);
-                }
-                if step == APPROVAL_RECHECKED {
-                    seen.rechecked = true;
-                }
-                if step == APPROVAL_WITHDRAWN {
-                    seen.withdrawn = true;
-                }
-                if let Some(id) = commenting_id(step, STUCK_COMMENTING) {
-                    seen.stuck_commenting = Some(id);
-                }
-                if let Some(stop) = step.strip_prefix(STUCK_STOP) {
-                    seen.stuck_stop = Some(stop.to_owned());
-                }
-                if let Some(detail) = step.strip_prefix(STUCK_DETAIL) {
-                    seen.stuck_detail = Some(detail.to_owned());
-                }
-                if let Some(id) = commenting_id(step, QUESTIONS_COMMENTING) {
-                    seen.questions_commenting = Some(id);
-                }
-                if step == QUESTIONS_COMMENTING
-                    || step
-                        .strip_prefix(QUESTIONS_COMMENTING)
-                        .is_some_and(|rest| rest.starts_with(' '))
-                {
-                    seen.questions_intent_since_launch = true;
+                let typed = Step::parse(step);
+                match &typed {
+                    Step::Approved { at } if seen.approved_at.is_none() => {
+                        seen.approved_at = Some(at.clone());
+                        seen.approved_by = cause_text(&event.cause, "actor")
+                            .filter(|actor| !actor.is_empty())
+                            .map(str::to_owned);
+                    }
+                    Step::ApprovalRechecked => seen.rechecked = true,
+                    Step::ApprovalWithdrawn => seen.withdrawn = true,
+                    Step::StuckCommenting { above } => {
+                        seen.stuck_commenting = Some(above.unwrap_or(0));
+                    }
+                    Step::StuckStop { decision } => seen.stuck_stop = Some(decision.clone()),
+                    Step::StuckDetail { detail } => seen.stuck_detail = Some(detail.clone()),
+                    Step::QuestionsCommenting { above } => {
+                        let id = match above {
+                            None => Some(0),
+                            Some(above) => above.parse().ok(),
+                        };
+                        if id.is_some() {
+                            seen.questions_commenting = id;
+                        }
+                        seen.questions_intent_since_launch = true;
+                    }
+                    Step::WorkspaceRequested { name } => {
+                        seen.workspace_requested = Some(name.clone());
+                        seen.workspace = None;
+                    }
+                    Step::WorkspaceCreated { workspace } => {
+                        seen.workspace = Some(workspace.clone());
+                    }
+                    _ => {}
                 }
                 if let Some(n) = step.strip_prefix(TURN_READ).and_then(canonical::<u64>) {
                     seen.turn_read = Some(seen.turn_read.map_or(n, |read| read.max(n)));
                 }
-                if let Some(name) = step.strip_prefix(WORKSPACE_REQUESTED) {
-                    seen.workspace_requested = Some(name.to_owned());
-                    seen.workspace = None;
-                }
-                if let Some(id) = step.strip_prefix(WORKSPACE_CREATED) {
-                    seen.workspace = Some(id.to_owned());
-                }
-                let typed = Step::parse(step);
                 match placement_step(&typed) {
                     Some(PlacementStep::Round {
                         kind,
@@ -979,45 +969,43 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 if let Some(id) = comment_dropped_id(step) {
                     seen.dropped.insert(id.to_owned());
                 }
-                if step == LAUNCH_SENDING {
-                    seen.launch_sent = true;
-                    seen.launch_resumed_from = None;
-                    seen.launch_resumed_pr = None;
-                    launch_pull_request = None;
-                } else if let Some(branch) = step.strip_prefix(LAUNCH_RESUMING) {
-                    seen.launch_resumed_from = Some(branch.to_owned());
-                    seen.launch_resumed_pr = match launch_pull_request.take() {
-                        Some((decided, url)) if decided == branch => Some(url),
-                        _ => None,
-                    };
-                } else if let Some(branch) = step.strip_prefix(LAUNCH_SENDING_RESUMED) {
-                    seen.launch_sent = true;
-                    let previous_branch = seen.launch_resumed_from.take();
-                    seen.launch_resumed_from = Some(branch.to_owned());
-                    // Only the pull request decided with this branch: one from a decision a
-                    // crash cut short before its `launch-sending` step is not this one's.
-                    let decided_before = seen.launch_resumed_pr.take();
-                    seen.launch_resumed_pr = match launch_pull_request.take() {
-                        Some((decided, url)) if decided == branch => Some(url),
-                        // The same branch decided before the workspace was asked for.
-                        _ if previous_branch.as_deref() == Some(branch) => decided_before,
-                        _ => None,
-                    };
-                } else if let Some(rest) = step.strip_prefix(LAUNCH_PULL_REQUEST) {
-                    // A branch name has no whitespace, so the first space splits the branch from the URL.
-                    launch_pull_request = rest
-                        .split_once(' ')
-                        .map(|(branch, url)| (branch.to_owned(), url.to_owned()));
-                } else if let Some(branch) = step.strip_prefix(LAUNCH_BASE) {
-                    seen.launch_base = Some(branch.to_owned());
-                } else if let Some(model) = step.strip_prefix(LAUNCH_MODEL) {
-                    // The first step of every decision Foundry writes: a decision cut short
-                    // before its workspace was asked for said nothing this one keeps.
-                    seen.launch_model = Some(model.to_owned());
-                    seen.launch_base = None;
-                    seen.launch_resumed_from = None;
-                    seen.launch_resumed_pr = None;
-                    launch_pull_request = None;
+                match &typed {
+                    Step::LaunchSending => {
+                        seen.launch_sent = true;
+                        seen.launch_resumed_from = None;
+                        seen.launch_resumed_pr = None;
+                        launch_pull_request = None;
+                    }
+                    Step::LaunchResuming { branch } => {
+                        seen.launch_resumed_from = Some(branch.clone());
+                        seen.launch_resumed_pr = match launch_pull_request.take() {
+                            Some((decided, url)) if decided == *branch => Some(url),
+                            _ => None,
+                        };
+                    }
+                    Step::LaunchSendingResumed { branch } => {
+                        seen.launch_sent = true;
+                        let previous_branch = seen.launch_resumed_from.take();
+                        seen.launch_resumed_from = Some(branch.clone());
+                        let decided_before = seen.launch_resumed_pr.take();
+                        seen.launch_resumed_pr = match launch_pull_request.take() {
+                            Some((decided, url)) if decided == *branch => Some(url),
+                            _ if previous_branch.as_ref() == Some(branch) => decided_before,
+                            _ => None,
+                        };
+                    }
+                    Step::LaunchPullRequest { branch, url } => {
+                        launch_pull_request = url.clone().map(|url| (branch.clone(), url));
+                    }
+                    Step::LaunchBase { branch } => seen.launch_base = Some(branch.clone()),
+                    Step::LaunchModel { model } => {
+                        seen.launch_model = Some(model.clone());
+                        seen.launch_base = None;
+                        seen.launch_resumed_from = None;
+                        seen.launch_resumed_pr = None;
+                        launch_pull_request = None;
+                    }
+                    _ => {}
                 }
                 if let Some(sending) = sending_of(&typed) {
                     seen.sending = Some(sending);
@@ -1910,14 +1898,6 @@ pub(super) fn watched_text_stop(
     Ok(answer)
 }
 
-/// The id after a `<name> <id>` intent step: 0 for the bare name an older ledger wrote.
-fn commenting_id(step: &str, name: &str) -> Option<u64> {
-    if step == name {
-        return Some(0);
-    }
-    step.strip_prefix(name)?.strip_prefix(' ')?.parse().ok()
-}
-
 #[cfg(test)]
 mod tests {
     use foundry_proto::ids::MachineId;
@@ -2310,8 +2290,8 @@ mod tests {
         fn is_the_newest_stuck_detail_step_whole() {
             assert_eq!(seen_of(&[]).stuck_detail, None);
             let seen = seen_of(&[
-                step(1, &format!("{STUCK_DETAIL}first")),
-                step(2, &format!("{STUCK_DETAIL}refused: a b\nc")),
+                step(1, "stuck-detail first"),
+                step(2, "stuck-detail refused: a b\nc"),
             ]);
             assert_eq!(seen.stuck_detail.as_deref(), Some("refused: a b\nc"));
         }
