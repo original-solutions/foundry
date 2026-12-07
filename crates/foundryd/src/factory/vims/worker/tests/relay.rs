@@ -1092,3 +1092,300 @@ mod gate_rest {
         assert_eq!(relayed.relay_execs("send"), 1);
     }
 }
+
+mod hold {
+    use super::*;
+    use foundry_proto::factory::{FactoryBody, FactoryRecord, Keyboard, RunEvent};
+
+    pub fn grip(relayed: &Relayed, keyboard: Keyboard) {
+        relayed
+            .relay
+            .with(session(), |owner, ctx| owner.set_keyboard(ctx, keyboard))
+            .unwrap();
+    }
+
+    pub fn idle(relayed: &Relayed) -> SessionId {
+        let id = relayed.started();
+        relayed.append(&marked(1));
+        relayed.append(&stopped("one done"));
+        relayed.ticks(4);
+        id
+    }
+
+    pub fn keyboard(relayed: &Relayed) -> Keyboard {
+        relayed
+            .rig
+            .store
+            .lock()
+            .unwrap()
+            .newest_host_session(session())
+            .unwrap()
+            .unwrap()
+            .keyboard
+    }
+
+    pub fn note(relayed: &Relayed, step: &str) {
+        let mut store = relayed.rig.store.lock().unwrap();
+        let version = store.own_next_factory_version().unwrap();
+        let record = FactoryRecord {
+            owner: me(),
+            version,
+            body: FactoryBody::RunEvent(RunEvent {
+                run: run(),
+                generation: 3,
+                ts: "2026-12-07T10:00:00.000Z".into(),
+                ms: version,
+                event: "step_changed".into(),
+                data: json!({ "step": step }),
+                cause: None,
+            }),
+        };
+        store.apply_factory(&record, me()).unwrap();
+    }
+
+    pub fn view(relayed: &Relayed, relay: &Arc<Relay>) -> (SessionState, u64, bool) {
+        let runs = relayed.rig.worker().snapshot().to_vec();
+        let view = VimsView::read(
+            None,
+            &relayed.rig.state,
+            &runs,
+            project(),
+            me(),
+            Duration::ZERO,
+        )
+        .with_relay(relay, &runs, project(), me());
+        let turn = view.session_turn(session()).unwrap();
+        (
+            view.session_state(session()).unwrap(),
+            turn.turn,
+            turn.question,
+        )
+    }
+
+    fn excused(relayed: &Relayed) -> Vec<(u64, u64)> {
+        Worker::host_place(&relayed.worker(), &run())
+            .map(|place| place.excused)
+            .unwrap_or_default()
+    }
+
+    fn wall(relayed: &Relayed, ms: u64) {
+        relayed.rig.wall.store(ms, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_session_a_person_holds_is_sent_nothing() {
+        let relayed = Relayed::new();
+        let id = idle(&relayed);
+        grip(&relayed, Keyboard::Person);
+        let sends = relayed.relay_execs("send");
+        let refused =
+            relayed
+                .worker()
+                .send(id, Message::new("go on".into(), "details".into()), None);
+        assert!(matches!(refused, Err(SendRefused::NotIdle)), "{refused:?}");
+        relayed
+            .relay
+            .with(id, |owner, _| {
+                owner.send(2, "[foundry message 2] go on".to_owned(), None)
+            })
+            .unwrap();
+        relayed.ticks(6);
+        assert_eq!(relayed.relay_execs("send"), sends);
+    }
+
+    #[test]
+    fn a_persons_stop_is_not_read_as_a_factory_turn() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        assert_eq!(
+            view(&relayed, &relayed.relay),
+            (SessionState::Idle, 1, false)
+        );
+        grip(&relayed, Keyboard::Person);
+        relayed.append(r#"{"hook_event_name":"UserPromptSubmit"}"#);
+        relayed.append(&stopped("a person's turn"));
+        relayed.ticks(4);
+        assert_eq!(
+            view(&relayed, &relayed.relay),
+            (SessionState::Working, 1, false)
+        );
+    }
+
+    #[test]
+    fn the_pass_is_handed_no_result_while_a_person_holds_the_session() {
+        let relayed = Relayed::new();
+        let id = idle(&relayed);
+        assert!(relayed.worker().turn(id, 1).is_ok());
+        grip(&relayed, Keyboard::Person);
+        assert!(matches!(
+            relayed.worker().turn(id, 1),
+            Err(WorkerError::Unreachable(_))
+        ));
+    }
+
+    #[test]
+    fn no_gate_is_paused_while_a_person_holds_the_session() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.on("pause", "{}");
+        grip(&relayed, Keyboard::Person);
+        let execs = relayed.rig.calls_of("exec").len();
+        for _ in 0..6 {
+            assert!(relayed.worker().rest(build_id()).is_err());
+            relayed.ticks(1);
+        }
+        assert!(relayed.rig.calls_of("pause").is_empty());
+        assert_eq!(relayed.rig.calls_of("exec").len(), execs);
+    }
+
+    #[test]
+    fn the_hold_is_an_excused_span_that_ends_when_the_factory_has_the_keyboard_back() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        wall(&relayed, 100_000);
+        grip(&relayed, Keyboard::Person);
+        relayed.worker().tidy();
+        wall(&relayed, 160_000);
+        assert_eq!(excused(&relayed), [(100_000, 160_000)]);
+        grip(&relayed, Keyboard::Factory);
+        wall(&relayed, 200_000);
+        relayed.worker().tidy();
+        wall(&relayed, 900_000);
+        assert_eq!(excused(&relayed), [(100_000, 200_000)]);
+    }
+
+    #[test]
+    fn a_hand_back_reminder_whose_send_is_uncertain_closes_the_span_so_the_clock_runs() {
+        let relayed = Relayed::new();
+        relayed.started();
+        relayed.append(&marked(1));
+        relayed.append(r#"{"hook_event_name":"UserPromptSubmit"}"#);
+        relayed.append(&stopped("a person's turn"));
+        relayed.ticks(4);
+        wall(&relayed, 100_000);
+        grip(&relayed, Keyboard::Person);
+        relayed.worker().tidy();
+        wall(&relayed, 160_000);
+        grip(&relayed, Keyboard::HandingBack { target: 1 });
+        relayed.worker().tidy();
+        wall(&relayed, 400_000);
+        assert_eq!(excused(&relayed), [(100_000, 160_000)]);
+    }
+}
+
+mod hand_back {
+    use super::hold::{grip, idle, keyboard, note, view};
+    use super::*;
+    use foundry_proto::factory::Keyboard;
+
+    fn never(relayed: &Relayed) {
+        relayed.started();
+        relayed.append(&marked(1));
+        relayed.append(r#"{"hook_event_name":"UserPromptSubmit"}"#);
+        relayed.append(&stopped("a person's turn"));
+        relayed.ticks(4);
+    }
+
+    fn settle(relayed: &Relayed, relay: &Arc<Relay>, worker: &VimsWorker<'_>) {
+        for _ in 0..4 {
+            worker.tidy();
+            relayed.tick(relay, 2);
+        }
+    }
+
+    fn reminders(relayed: &Relayed) -> usize {
+        relayed
+            .kept()
+            .typed
+            .iter()
+            .filter(|line| line.contains(crate::factory::messages::RESULT_LINE_REMINDER))
+            .count()
+    }
+
+    #[test]
+    fn a_target_whose_result_was_acted_on_writes_the_factory_keyboard_at_once() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        note(&relayed, "turn-read 1");
+        grip(&relayed, Keyboard::HandingBack { target: 1 });
+        let sends = relayed.relay_execs("send");
+        settle(&relayed, &relayed.relay, &relayed.worker());
+        assert_eq!(keyboard(&relayed), Keyboard::Factory);
+        assert_eq!(relayed.relay_execs("send"), sends);
+    }
+
+    #[test]
+    fn a_target_result_not_acted_on_is_shown_to_the_pass_and_the_keyboard_waits_for_it() {
+        let relayed = Relayed::new();
+        let id = idle(&relayed);
+        grip(&relayed, Keyboard::HandingBack { target: 1 });
+        let sends = relayed.relay_execs("send");
+        settle(&relayed, &relayed.relay, &relayed.worker());
+        assert_eq!(keyboard(&relayed), Keyboard::HandingBack { target: 1 });
+        assert_eq!(
+            view(&relayed, &relayed.relay),
+            (SessionState::Idle, 1, false)
+        );
+        assert_eq!(relayed.worker().turn(id, 1).unwrap().message, "one done");
+        assert_eq!(relayed.relay_execs("send"), sends);
+        note(&relayed, "turn-read 1");
+        settle(&relayed, &relayed.relay, &relayed.worker());
+        assert_eq!(keyboard(&relayed), Keyboard::Factory);
+        assert_eq!(relayed.relay_execs("send"), sends);
+    }
+
+    #[test]
+    fn nothing_is_done_for_a_hand_back_until_the_session_is_idle() {
+        let relayed = Relayed::new();
+        relayed.started();
+        relayed.append(&marked(1));
+        relayed.ticks(4);
+        grip(&relayed, Keyboard::HandingBack { target: 1 });
+        let sends = relayed.relay_execs("send");
+        settle(&relayed, &relayed.relay, &relayed.worker());
+        assert_eq!(keyboard(&relayed), Keyboard::HandingBack { target: 1 });
+        assert_eq!(relayed.relay_execs("send"), sends);
+        assert_eq!(
+            view(&relayed, &relayed.relay),
+            (SessionState::Working, 0, false)
+        );
+    }
+
+    #[test]
+    fn a_target_with_no_result_gets_p2s_reminder_once_and_then_the_factory_keyboard() {
+        let relayed = Relayed::new();
+        never(&relayed);
+        grip(&relayed, Keyboard::HandingBack { target: 1 });
+        settle(&relayed, &relayed.relay, &relayed.worker());
+        assert_eq!(reminders(&relayed), 1, "{:?}", relayed.kept());
+        assert!(
+            relayed
+                .kept()
+                .typed
+                .last()
+                .unwrap()
+                .starts_with("[foundry message 2] ")
+        );
+        assert_eq!(keyboard(&relayed), Keyboard::Factory);
+        grip(&relayed, Keyboard::HandingBack { target: 1 });
+        settle(&relayed, &relayed.relay, &relayed.worker());
+        assert_eq!(reminders(&relayed), 1);
+        assert_eq!(keyboard(&relayed), Keyboard::Factory);
+    }
+
+    #[test]
+    fn a_new_holder_runs_the_stored_hand_back_and_the_reminder_is_sent_once() {
+        let relayed = Relayed::new();
+        never(&relayed);
+        grip(&relayed, Keyboard::HandingBack { target: 1 });
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &second);
+        settle(&relayed, &second, &worker);
+        assert_eq!(reminders(&relayed), 1, "{:?}", relayed.kept());
+        assert_eq!(keyboard(&relayed), Keyboard::Factory);
+        let third = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let again = relayed.worker_at(5, &third);
+        settle(&relayed, &third, &again);
+        assert_eq!(reminders(&relayed), 1);
+    }
+}

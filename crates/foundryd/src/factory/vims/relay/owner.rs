@@ -250,6 +250,10 @@ impl Owner {
             .filter(|id| !id.is_empty())
     }
 
+    pub fn set_keyboard(&mut self, ctx: &Ctx, keyboard: Keyboard) {
+        self.write(ctx, |session| session.keyboard = keyboard);
+    }
+
     pub fn gate(&self) -> Gate {
         self.gate
     }
