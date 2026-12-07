@@ -9781,6 +9781,29 @@ mod review_stage {
     }
 
     #[test]
+    fn a_review_no_login_can_post_could_not_run_and_none_is_made() {
+        let (mut rig, run, hub) = on();
+        rig.tracker = Hiding::new(hub.clone(), Arc::new(|text: &str| text.to_string()))
+            .with_poster(Arc::new(|| {
+                Err("the App is not installed on the repo".into())
+            }));
+        assert_eq!(
+            gate_passes(&mut rig, &run, 1, 1),
+            GateStep::BackingOff { passes_left: 1 }
+        );
+        let steps = rig.steps(&run);
+        assert!(
+            steps
+                .iter()
+                .any(|step| step.starts_with("review-could-not-run 1 2 1 1 ")
+                    && step.contains("no login can post the review")),
+            "{steps:?}"
+        );
+        assert!(review_creates(&rig).is_empty());
+        assert!(hub.lock().pulls[&12].draft);
+    }
+
+    #[test]
     fn an_interruption_after_the_review_posted_its_round_acts_on_that_round() {
         let (mut rig, run, hub) = on();
         reviewing(&mut rig, &run);

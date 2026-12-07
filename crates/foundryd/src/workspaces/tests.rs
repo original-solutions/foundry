@@ -6706,6 +6706,32 @@ mod review_setup {
     }
 
     #[tokio::test]
+    async fn a_review_that_came_with_no_token_is_refused_and_makes_nothing() {
+        let mut setup = Setup::new();
+        tools(&mut setup);
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let sha = setup.remote_at(&remote, "main");
+        let mut review = review_of(&sha);
+        review.token = String::new();
+        let error = setup
+            .make(
+                &remote,
+                "fac/9-1-v2",
+                commit_of(&sha),
+                Provision::Review(review),
+                tag(remote.project, RUN),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, WorkspaceError::ReviewNotReady(_)),
+            "{error:?}"
+        );
+        assert!(setup.workspace_records().is_empty());
+        assert!(setup.folders(remote.project).is_empty());
+    }
+
+    #[tokio::test]
     async fn a_machine_with_no_review_gate_checkout_refuses_the_review_without_its_token() {
         let mut setup = Setup::new();
         tools(&mut setup);
