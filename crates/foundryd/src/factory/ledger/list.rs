@@ -1597,4 +1597,37 @@ mod tests {
             }
         }
     }
+
+    mod typed_state {
+        use foundry_proto::factory::RunEvent;
+        use serde_json::json;
+
+        use super::super::Facts;
+        use super::softfac;
+        use crate::factory::ledger::events::names;
+        use crate::factory::lifecycle::State;
+
+        fn moved(from: &str, to: &str) -> RunEvent {
+            RunEvent {
+                run: softfac(8),
+                generation: 1,
+                ts: String::new(),
+                ms: 0,
+                event: names::STATE_CHANGED.into(),
+                data: json!({ "from": from, "to": to }),
+                cause: None,
+            }
+        }
+
+        #[test]
+        fn a_state_line_whose_from_this_build_does_not_know_leaves_the_state_unknown() {
+            let opened = moved("building", "pr-open");
+            assert_eq!(
+                Facts::of(std::slice::from_ref(&opened)).state,
+                Some(State::PrOpen)
+            );
+            let facts = Facts::of(&[opened, moved("drafting", "pr-open")]);
+            assert_eq!(facts.state, None);
+        }
+    }
 }

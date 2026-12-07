@@ -5033,6 +5033,21 @@ mod tests {
             assert_eq!(highest_feedback_round(&events), 0);
         }
 
+        mod typed_state {
+            use super::*;
+
+            #[test]
+            fn a_state_line_whose_from_this_build_does_not_know_leaves_the_state_unknown() {
+                let opened = moved(1, "building", "pr-open");
+                assert_eq!(
+                    seen_of(std::slice::from_ref(&opened)).state,
+                    Some(State::PrOpen)
+                );
+                let seen = seen_of(&[opened, moved(2, "drafting", "pr-open")]);
+                assert_eq!(seen.state, None);
+            }
+        }
+
         mod typed_counts {
             use super::*;
 
