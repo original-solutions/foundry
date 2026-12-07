@@ -1,10 +1,10 @@
-import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQueryClient, type Query } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { trailQuery } from "./api";
 import { rows, type MachineView } from "./fleet";
 import { addsSteps, busy, plural, type Glyph } from "./labels";
 import { Named } from "./Now";
-import { pollEvery } from "./poll";
+import { gone, pollEvery, readAgainOnlyOnChange } from "./poll";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { STEPS_EVERY, useNow } from "./StepsPanel";
 import { bars, heading, layers, placed, RANGES, sum, ticks, waits, type Bar, type Wait } from "./spans";
@@ -44,9 +44,10 @@ const stripes = {
   backgroundImage: "repeating-linear-gradient(135deg, var(--color-amber-400) 0 3px, color-mix(in oklab, var(--color-amber-400) 40%, transparent) 3px 6px)",
 };
 
-export function Timeline({ machines, traced, onSteps }: { machines: MachineView[]; traced: Set<string>; onSteps: (terminal: string) => void }) {
+export function Timeline({ machines, onSteps }: { machines: MachineView[]; onSteps: (terminal: string) => void }) {
   const [range, setRange] = useState(loadRange);
   const [pointed, setPointed] = useState<string>();
+  const client = useQueryClient();
   const sessions = machines.flatMap((m) =>
     m.workspaces.flatMap((w) => rows(w).flatMap((r) => (r.session ? [{ ...r, session: r.session, workspace: w.name }] : []))),
   );
@@ -54,8 +55,8 @@ export function Timeline({ machines, traced, onSteps }: { machines: MachineView[
   const now = useNow(live ? 1000 : 15_000);
   const trails = useQueries({
     queries: sessions.map((s) => ({
-      enabled: traced.has(s.session),
       ...trailQuery(s.session),
+      ...readAgainOnlyOnChange(client, trailQuery(s.session).queryKey),
       retry: false,
       refetchInterval: pollEvery(STEPS_EVERY, addsSteps.includes(s.glyph)),
     })),
@@ -119,7 +120,7 @@ export function Timeline({ machines, traced, onSteps }: { machines: MachineView[
 
       {lanes.length === 0 ? (
         <div className="rounded-xl border border-dashed border-neutral-800 px-6 py-12 text-center text-sm text-neutral-500">
-          {`No agent took a turn in ${where}. Each prompt shows here as a bar while it runs; turns are kept from when this machine's daemon started.`}
+          {`No agent took a turn in ${where}. Each prompt shows here as a bar while it runs; turns are kept from when each machine's daemon started.`}
         </div>
       ) : (
         <div className="relative rounded-xl border border-neutral-800 bg-neutral-900/40 pb-2">
@@ -160,16 +161,22 @@ export function Timeline({ machines, traced, onSteps }: { machines: MachineView[
   );
 }
 
+const seen = new WeakMap<Query, string>();
+
 export function useRereadOnChange(states: string) {
   const client = useQueryClient();
-  const last = useRef(new Map<string, string>());
+  const known = useRef(new Set<string>());
   useEffect(() => {
-    const next = new Map(states ? states.split("\n").map((line) => line.split("=", 2) as [string, string]) : []);
-    for (const [id, state] of next) {
-      const before = last.current.get(id);
-      if (before !== undefined && before !== state) void client.invalidateQueries({ queryKey: trailQuery(id).queryKey, exact: true });
+    for (const line of states ? states.split("\n") : []) {
+      const [id, state] = line.split("=", 2) as [string, string];
+      const query = client.getQueryCache().find({ queryKey: trailQuery(id).queryKey, exact: true });
+      if (!query?.isActive()) continue;
+      const before = seen.get(query);
+      const moved = before !== undefined && before !== state;
+      if (moved && (known.current.has(id) || gone(query.state.error))) void client.invalidateQueries({ queryKey: query.queryKey, exact: true });
+      seen.set(query, state);
+      known.current.add(id);
     }
-    last.current = next;
   }, [states, client]);
 }
 

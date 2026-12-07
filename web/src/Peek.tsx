@@ -204,7 +204,7 @@ function LastTurn({ session, glyph, asked, read }: { session: string; glyph: Gly
     retry: false,
     refetchInterval: pollEvery(STEPS_EVERY, addsSteps.includes(glyph)),
   });
-  useRereadOnChange(`${session}=${glyph}`);
+  useRereadOnChange(read ? `${session}=${glyph}` : "");
   const busy = addsSteps.includes(glyph);
   const last = data ? bars(data, busy, now).filter((b) => !b.nudge).at(-1) : undefined;
   if (!last) return null;

@@ -55,7 +55,6 @@ function Layout() {
   const onSettings = useRouterState({ select: (s) => s.location.pathname.startsWith("/settings") });
   const briefs = useBriefs(state.records);
   const { data: here } = useQuery(machineQuery);
-  const traced = useMemo(() => new Set(Object.keys(briefs)), [briefs]);
   const machines = useMemo(
     () => withFactory(fleet(state.records, state.settings, briefs, state.online, here, { status: state.status, acting: state.acting }), state.factory, state.settings.project_factory),
     [state.records, state.settings, briefs, state.online, here, state.status, state.acting, state.factory],
@@ -333,7 +332,6 @@ function Layout() {
                           onJump={openJump}
                           onCreated={started}
                           onChanges={openChanges}
-                          traced={traced}
                           stale={stale}
                           onSteps={(id) => {
                             setStepsOpen(true);
@@ -388,7 +386,7 @@ function Layout() {
               <Announcer spoken={spoken} />
               <div className="pointer-events-none fixed inset-x-2 top-14 z-40 flex flex-col gap-2 md:inset-x-auto md:right-4 md:w-[24rem]">
                 <LinkBanner link={link} remembered={remembering ? memory.at : undefined} />
-                {notify.notify.away && <Away records={sent.records} synced={sent.synced} machines={machines} traced={traced} onOpen={show} onShown={setCaughtUp} />}
+                {notify.notify.away && <Away records={sent.records} synced={sent.synced} machines={machines} onOpen={show} onShown={setCaughtUp} />}
                 {taskWarning && (
                   <div
                     role="alert"
