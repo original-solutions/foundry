@@ -2160,6 +2160,11 @@ mod review_three {
 
         assert_eq!(rig.execs("fence").len(), 2, "the failed fence is a result");
         let record = rig.record(session).unwrap();
+        assert_eq!(
+            again.record(),
+            Some(&record),
+            "its own live record never outranks it"
+        );
         assert_eq!(record.state, SessionState::Failed);
         let failure = record.failure.unwrap();
         assert!(failure.contains("no space left on device"), "{failure}");
@@ -2182,6 +2187,11 @@ mod review_three {
 
         assert_eq!(rig.execs("fence").len(), 2);
         let record = rig.record(session).unwrap();
+        assert_eq!(
+            again.record(),
+            Some(&record),
+            "its own live record never outranks it"
+        );
         assert_eq!(record.state, SessionState::Stuck);
         assert!(
             record
