@@ -256,6 +256,11 @@ impl Owner {
         self.session.keyboard = keyboard;
     }
 
+    #[cfg(test)]
+    pub(super) fn set_state(&mut self, state: SessionState) {
+        self.session.state = state;
+    }
+
     pub fn retire(&mut self) {
         self.overtaken();
     }

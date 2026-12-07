@@ -5,6 +5,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use foundry_proto::factory::{Keyboard, Power, RunId, SessionTask};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+use foundry_proto::state::SessionState;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -12,7 +13,7 @@ use super::*;
 use crate::clock::FakeClock;
 use crate::factory::vims::admission::{Asker, Carry};
 use crate::factory::vims::relay::owner::Plan;
-use crate::factory::vims::relay::schedule::READ_EVERY;
+use crate::factory::vims::relay::schedule::{Action, Facts, Gate, Need, READ_EVERY, Schedule};
 use crate::factory::vims::relay::scripts::{Kind, Launch};
 use crate::factory::vims::{Call, FakeVims, Vims};
 use crate::store::Store;
@@ -23,10 +24,15 @@ const FULL: &str = "Vims is full: 8 of 8 vCPU in use";
 
 struct Room {
     granted: Mutex<bool>,
+    asked: Mutex<Vec<String>>,
 }
 
 impl Carry for Room {
-    fn carry(&self, _body: &[u8]) -> Result<Answer, CallError> {
+    fn carry(&self, body: &[u8]) -> Result<Answer, CallError> {
+        self.asked
+            .lock()
+            .unwrap()
+            .push(String::from_utf8_lossy(body).into_owned());
         let reply = if *self.granted.lock().unwrap() {
             json!({"granted": true})
         } else {
@@ -102,6 +108,7 @@ impl Rig {
         let clock = Arc::new(FakeClock::new());
         let room = Arc::new(Room {
             granted: Mutex::new(true),
+            asked: Mutex::new(Vec::new()),
         });
         let client: Arc<dyn Vims> = vims.clone();
         let relay = Arc::new(Relay::new(
@@ -205,6 +212,81 @@ mod looking {
     }
 
     #[test]
+    fn a_session_at_rest_for_its_gate_is_not_woken_for_an_open_terminal() {
+        let facts = |gate, power, state| Facts {
+            state,
+            power,
+            terminals: 1,
+            background: false,
+            send: false,
+            first_prompt: false,
+            keyboard: Keyboard::Factory,
+            gate,
+            halted: false,
+            need: Need::None,
+        };
+        for (gate, power, state, wake) in [
+            (Gate::Paused, Power::Asleep, SessionState::Idle, false),
+            (Gate::Paused, Power::Paused, SessionState::Idle, false),
+            (Gate::Waiting, Power::Asleep, SessionState::Idle, false),
+            (Gate::Waiting, Power::Paused, SessionState::Idle, true),
+            (Gate::Building, Power::Asleep, SessionState::Idle, true),
+        ] {
+            let mut schedule = Schedule::new();
+            let action = schedule.next(Duration::from_secs(10), &facts(gate, power, state));
+            assert_eq!(
+                action == Action::Wake,
+                wake,
+                "{gate:?} {power:?} {action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_waiting_session_with_an_open_view_shows_its_newest_capture_and_runs_nothing() {
+        let rig = Rig::new();
+        *rig.room.granted.lock().unwrap() = false;
+        rig.vims.sleep(WS);
+        let session = rig.session(SessionTask::Manual, Power::Asleep);
+        let screen = rig.screen(session);
+        std::fs::create_dir_all(screen.parent().unwrap()).unwrap();
+        std::fs::write(&screen, "the newest capture\n").unwrap();
+        let view = View::open(&rig.relay, session).unwrap();
+        rig.tick();
+
+        match view.look() {
+            Look::Wait { screen, .. } => assert_eq!(screen.unwrap(), b"the newest capture\n"),
+            other => panic!("{other:?}"),
+        }
+        assert!(rig.calls("start").is_empty());
+        assert!(rig.vims.ttys().is_empty());
+    }
+
+    #[test]
+    fn an_open_terminal_that_is_the_only_reason_to_wake_asks_for_a_terminal_open() {
+        let rig = Rig::new();
+        *rig.room.granted.lock().unwrap() = false;
+        rig.vims.sleep(WS);
+        let session = SessionId::random();
+        rig.relay.own(Plan {
+            launch: None,
+            ..plan(session, SessionTask::Manual, Power::Asleep)
+        });
+        rig.relay
+            .with(session, |owner, _| owner.set_state(SessionState::Idle))
+            .unwrap();
+        rig.room.asked.lock().unwrap().clear();
+        let _view = View::open(&rig.relay, session).unwrap();
+
+        rig.tick();
+        rig.tick();
+
+        let asked = rig.room.asked.lock().unwrap().join("\n");
+        assert!(asked.contains("terminal_open"), "{asked}");
+        assert!(!asked.contains("\"wake\""), "{asked}");
+    }
+
+    #[test]
     fn opening_registers_a_viewer_and_leaving_unregisters_it() {
         let rig = Rig::new();
         let session = rig.session(SessionTask::Manual, Power::Running);
@@ -272,7 +354,7 @@ mod looking {
     }
 
     #[test]
-    fn a_session_at_rest_shows_its_newest_capture_and_sends_no_start() {
+    fn a_stopped_session_shows_its_newest_capture_and_sends_no_start() {
         let rig = Rig::with(false);
         let session = rig.session(SessionTask::Manual, Power::Stopped);
         let screen = rig.screen(session);
