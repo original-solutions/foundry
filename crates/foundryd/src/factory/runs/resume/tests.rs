@@ -6107,7 +6107,10 @@ mod typed_round_step {
 
     fn primed(k: u32) -> Vec<RunEvent> {
         vec![
-            event(names::SESSION_INTERRUPTED, json!({ "resumes": k })),
+            event(
+                names::SESSION_INTERRUPTED,
+                json!({ "resumes": k, "relaunch": false, "ended_in_pass": 0 }),
+            ),
             event_of(&format!("resume-machine {k} {M0}")),
             event_of(&format!("resume-workspace {k} {W0}")),
         ]

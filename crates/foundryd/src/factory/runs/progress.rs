@@ -33,8 +33,8 @@ use serde_json::Value;
 use super::{RunContext, RunError, TextAnswer};
 use crate::factory::gate;
 use crate::factory::github::read::{CheckState, CheckStatus};
-use crate::factory::ledger::events::{ModelOption, names};
-use crate::factory::ledger::read::{field, text};
+use crate::factory::ledger::events::{CheckRead, Event, ModelOption, names};
+use crate::factory::ledger::read::field;
 use crate::factory::ledger::steps::{RoundKind, Step};
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::TextCheck;
@@ -516,19 +516,6 @@ pub fn ci_waiting_of(step: &Step) -> Option<CiWaiting> {
     }
 }
 
-/// The item ids a feedback line names; anything but a string is not one.
-fn feedback_items(data: &Value) -> Vec<String> {
-    field(data, "items")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|id| id.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 /// The number at `key` of an event's `data`; `None` when it is not a whole number that fits.
 fn number(data: &Value, key: &str) -> Option<u32> {
     field(data, key)?
@@ -756,19 +743,26 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
     let mut last_checkout: Option<(u32, String)> = None;
 
     for event in events {
-        let data = &event.data;
+        let decoded = Event::from_parts(&event.event, &event.data);
         let ms = event.ms;
         match event.event.as_str() {
-            "claimed" => {
+            names::CLAIMED => {
                 if !seen.claimed {
-                    seen.github_user = text(data, "github_user").map(str::to_owned);
-                    seen.machine = text(data, "machine").map(str::to_owned);
+                    let (github_user, machine) = match decoded {
+                        Some(Event::Claimed {
+                            machine,
+                            github_user,
+                        }) => (Some(github_user), Some(machine)),
+                        _ => (None, None),
+                    };
+                    seen.github_user = github_user;
+                    seen.machine = machine;
                     seen.claimed_ms = Some(ms);
                 }
                 seen.claimed = true;
             }
             names::STEP_CHANGED => {
-                let Some(step) = text(data, "step") else {
+                let Some(Event::StepChanged { step }) = &decoded else {
                     continue;
                 };
                 let typed = Step::parse(step);
@@ -1029,28 +1023,31 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 }
             }
             names::STATE_CHANGED => {
-                let to = text(data, "to");
+                let to = match decoded {
+                    Some(Event::StateChanged { to, .. }) => Some(to),
+                    _ => None,
+                };
                 worked.stop(ms);
                 // A pull request that was ready and comes back to building starts a new stint:
                 // the build before it was ready came within the limit and is not charged again.
-                if seen.state == Some(State::PrOpen) && to == Some(State::Building.name()) {
+                if seen.state == Some(State::PrOpen) && to == Some(State::Building) {
                     worked.ms = 0;
                     worked.periods.clear();
                 }
-                if matches!(to, Some("triage" | "building")) {
+                if matches!(to, Some(State::Triage | State::Building)) {
                     worked.since = Some(ms);
                 }
                 // The first time here since the last feedback relaunch: the moment of the pass
                 // that took the run here, else of this line.
-                if to == Some(State::PrOpen.name()) && seen.pr_open_since.is_none() {
+                if to == Some(State::PrOpen) && seen.pr_open_since.is_none() {
                     seen.pr_open_since = Some(seen.pass.as_ref().map_or(ms, |pass| pass.at_ms));
                 }
-                seen.state = to.and_then(State::from_name);
+                seen.state = to;
                 seen.relaunch = None;
                 seen.regating = false;
                 seen.regate_passed = false;
                 seen.regate_sent_back = false;
-                if to == Some(State::Building.name()) {
+                if to == Some(State::Building) {
                     seen.questions_posted = false;
                     seen.questions_commenting = None;
                     seen.pr_reported = false;
@@ -1060,33 +1057,51 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 }
             }
             names::SESSION_LAUNCHED => {
-                if let Some(id) = text(data, "thread_id") {
-                    seen.thread_id = Some(id.to_owned());
+                let (thread_id, worktree, branch, model, resumed_from, base) = match decoded {
+                    Some(Event::SessionLaunched {
+                        thread_id,
+                        worktree,
+                        branch,
+                        model_instance,
+                        model,
+                        model_options,
+                        resumed_from,
+                        base,
+                        ..
+                    }) => (
+                        Some(thread_id),
+                        worktree,
+                        branch,
+                        model_instance.zip(model).map(|(instance_id, model)| Model {
+                            instance_id,
+                            model,
+                            options: model_options,
+                        }),
+                        resumed_from,
+                        base,
+                    ),
+                    _ => Default::default(),
+                };
+                if let Some(id) = thread_id {
+                    seen.thread_id = Some(id);
                 }
                 seen.sends.clear();
                 seen.turn_read = None;
                 seen.questions_intent_since_launch = false;
-                seen.worktree = text(data, "worktree").map(str::to_owned);
+                seen.worktree = worktree;
                 seen.worktree_done = false;
                 seen.launched_since_sending = true;
-                let from = field(data, "resumed_from").unwrap_or(&Value::Null);
-                seen.resumed_from = text(from, "branch").map(str::to_owned);
-                seen.resumed_from_run = text(from, "run").map(str::to_owned);
-                if let Some(branch) = text(data, "branch") {
-                    seen.last_branch = Some(branch.to_owned());
+                let (resumed_branch, resumed_run) =
+                    resumed_from.map(|from| (from.branch, from.run)).unzip();
+                seen.resumed_from = resumed_branch;
+                seen.resumed_from_run = resumed_run;
+                if let Some(branch) = branch {
+                    seen.last_branch = Some(branch);
                 }
-                if let Some(base) = text(data, "base") {
-                    seen.base = Some(base.to_owned());
+                if let Some(base) = base {
+                    seen.base = Some(base);
                 }
-                seen.model = match (text(data, "model_instance"), text(data, "model")) {
-                    (Some(instance_id), Some(model)) => Some(Model {
-                        instance_id: instance_id.to_owned(),
-                        model: model.to_owned(),
-                        options: field(data, "model_options")
-                            .and_then(|options| serde_json::from_value(options.clone()).ok()),
-                    }),
-                    _ => None,
-                };
+                seen.model = model;
                 // A resume owed to the old thread is not owed to this one.
                 seen.interruption = seen.interruption.take().map(sent_interruption);
                 // A new session has run numbers of its own, one reminder, and no stop by hand yet.
@@ -1097,14 +1112,17 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.reminded = false;
                 seen.paused = None;
             }
-            "worktree_removed" | "worktree_remove_failed" => seen.worktree_done = true,
+            names::WORKTREE_REMOVED | names::WORKTREE_REMOVE_FAILED => seen.worktree_done = true,
             names::STUCK => {
-                seen.stuck = Some(text(data, "reason").unwrap_or_default().to_owned());
+                seen.stuck = Some(match decoded {
+                    Some(Event::Stuck { reason, .. }) => reason,
+                    _ => String::new(),
+                });
             }
-            "stop_requested" => seen.stop_requested = true,
-            "comment_forwarded" => {
-                if let Some(id) = text(data, "comment_id") {
-                    seen.forwarded.insert(id.to_owned());
+            names::STOP_REQUESTED => seen.stop_requested = true,
+            names::COMMENT_FORWARDED => {
+                if let Some(Event::CommentForwarded { comment_id }) = decoded {
+                    seen.forwarded.insert(comment_id);
                 }
                 seen.idle_forward_wait = None;
             }
@@ -1113,55 +1131,48 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.questions_commenting = None;
             }
             names::PR_OPENED => {
-                if let (Some(pr), Some(url)) =
-                    (field(data, "pr").and_then(Value::as_u64), text(data, "url"))
-                {
+                if let Some(Event::PrOpened { pr, url }) = decoded {
                     if !seen.opened.contains(&pr) {
                         seen.opened.push(pr);
                     }
-                    seen.last_pr = Some(PullRequest {
-                        pr,
-                        url: url.to_owned(),
-                    });
+                    seen.last_pr = Some(PullRequest { pr, url });
                     seen.pr_reported = true;
                     // The clock goes on: unlike the runner, a reported pull request does not
                     // stop it. Only a gate that runs or checks that are waited for do.
                 }
             }
-            "pr_left" => {
-                if let (Some(pr), Some(url)) =
-                    (field(data, "pr").and_then(Value::as_u64), text(data, "url"))
-                {
-                    seen.left.push(PullRequest {
-                        pr,
-                        url: url.to_owned(),
-                    });
+            names::PR_LEFT => {
+                if let Some(Event::PrLeft { pr, url }) = decoded {
+                    seen.left.push(PullRequest { pr, url });
                 }
             }
-            "pr_ready_outside" => seen.ready_outside = true,
-            "branch_bound" => {
-                if let Some(branch) = text(data, "branch")
-                    && !seen.bound_branches.iter().any(|bound| bound == branch)
+            names::PR_READY_OUTSIDE => seen.ready_outside = true,
+            names::BRANCH_BOUND => {
+                if let Some(Event::BranchBound { branch, .. }) = decoded
+                    && !seen.bound_branches.contains(&branch)
                 {
-                    seen.bound_branches.push(branch.to_owned());
+                    seen.bound_branches.push(branch);
                 }
             }
             names::SESSION_INTERRUPTED => {
-                let resumes = number(data, "resumes");
-                let ordinal = number(data, "run_ordinal");
-                let branch = text(data, "branch");
-                if let Some(branch) = branch {
-                    seen.last_branch = Some(branch.to_owned());
-                }
-                let Some(resumes) = resumes else {
+                let Some(Event::SessionInterrupted {
+                    resumes,
+                    relaunch,
+                    run_ordinal: ordinal,
+                    branch,
+                    ..
+                }) = decoded
+                else {
                     continue;
                 };
-                let relaunch = field(data, "relaunch") == Some(&Value::Bool(true));
+                if let Some(branch) = &branch {
+                    seen.last_branch = Some(branch.clone());
+                }
                 seen.interruption = Some(Interruption {
                     resumes,
                     relaunch,
                     run_ordinal: ordinal,
-                    branch: branch.map(str::to_owned),
+                    branch,
                     sent: false,
                     rate_limited: false,
                     model: None,
@@ -1172,22 +1183,24 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     waits.await_run(ordinal, true);
                 }
             }
-            "session_rate_limited" => {
-                let resumes = number(data, "resumes");
-                let ordinal = number(data, "run_ordinal");
-                let branch = text(data, "branch");
-                if let Some(branch) = branch {
-                    seen.last_branch = Some(branch.to_owned());
-                }
-                let (Some(resumes), Some(ordinal)) = (resumes, ordinal) else {
+            names::SESSION_RATE_LIMITED => {
+                let Some(Event::SessionRateLimited {
+                    run_ordinal: ordinal,
+                    branch,
+                    resumes,
+                    model: moved_to,
+                }) = decoded
+                else {
                     continue;
                 };
-                let moved_to = text(data, "model").map(str::to_owned);
+                if let Some(branch) = &branch {
+                    seen.last_branch = Some(branch.clone());
+                }
                 seen.interruption = Some(Interruption {
                     resumes,
                     relaunch: false,
                     run_ordinal: Some(ordinal),
-                    branch: branch.map(str::to_owned),
+                    branch,
                     sent: false,
                     rate_limited: true,
                     model: moved_to.clone(),
@@ -1198,13 +1211,19 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 }
                 waits.await_run(ordinal, true);
             }
-            "session_paused" => {
+            names::SESSION_PAUSED => {
                 seen.paused = Some(Paused {
-                    run_ordinal: number(data, "run_ordinal"),
+                    run_ordinal: match decoded {
+                        Some(Event::SessionPaused { run_ordinal }) => run_ordinal,
+                        _ => None,
+                    },
                 });
             }
-            "gate_checkout" => {
-                let Some(attempt) = number(data, "attempt") else {
+            names::GATE_CHECKOUT => {
+                let Some(Event::GateCheckout {
+                    attempt, base_sha, ..
+                }) = decoded
+                else {
                     continue;
                 };
                 // A gate runs: the time is the factory's, not the session's.
@@ -1212,36 +1231,37 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 // A new run of commands begins at its checkout: the attempt is open again.
                 seen.passed_attempts.remove(&attempt);
                 command_run.clear();
-                last_checkout = Some((
-                    attempt,
-                    text(data, "base_sha").unwrap_or_default().to_owned(),
-                ));
+                last_checkout = Some((attempt, base_sha));
             }
             names::GATE_COMMAND => {
-                let Some(attempt) = number(data, "attempt") else {
+                let Some(Event::GateCommand {
+                    attempt,
+                    command,
+                    exit_code,
+                    duration_ms,
+                }) = decoded
+                else {
                     continue;
                 };
                 seen.command_attempts.insert(attempt);
                 if !waits.is_forward {
                     waits.after = None;
                 }
-                let command = text(data, "command");
-                let exit_code = field(data, "exit_code").and_then(Value::as_i64);
-                let duration_ms = field(data, "duration_ms").and_then(Value::as_u64);
-                if let (Some(command), Some(exit_code), Some(duration_ms)) =
-                    (command, exit_code, duration_ms)
-                {
-                    command_run.push(CommandLine {
-                        attempt,
-                        command: command.to_owned(),
-                        exit_code,
-                        duration_ms,
-                    });
-                }
+                command_run.push(CommandLine {
+                    attempt,
+                    command,
+                    exit_code: i64::from(exit_code),
+                    duration_ms,
+                });
             }
             names::GATE_SENT_BACK => {
-                let attempt = number(data, "attempt");
-                let ordinal = number(data, "run_ordinal");
+                let (attempt, ordinal) = match decoded {
+                    Some(Event::GateSentBack {
+                        attempt,
+                        run_ordinal,
+                    }) => (Some(attempt), Some(run_ordinal)),
+                    _ => (None, None),
+                };
                 if let Some(attempt) = attempt {
                     seen.sent_back_attempts.insert(attempt);
                     seen.passed_attempts.remove(&attempt);
@@ -1265,23 +1285,29 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     worked.since = Some(ms);
                 }
             }
-            "gate_regate" => {
-                let sha = text(data, "sha").unwrap_or_default();
-                let base_sha = text(data, "base_sha").unwrap_or_default();
-                let previous = text(data, "previous_base_sha").unwrap_or_default();
+            names::GATE_REGATE => {
+                let (sha, base_sha, previous, conflict) = match decoded {
+                    Some(Event::GateRegate {
+                        sha,
+                        base_sha,
+                        previous_base_sha,
+                        conflict,
+                    }) => (sha, base_sha, previous_base_sha, conflict),
+                    _ => Default::default(),
+                };
                 // The pass this re-gate replaces is still the one on record here. With the head
                 // where the pass left it, a conflict GitHub reported is the trigger the line
                 // names; a line without one was written before a moved base stopped starting a
                 // gate, and its trigger is unknown.
                 let head_moved = moved_since(
                     seen.pass.as_ref().map_or("", |pass| pass.sha.as_str()),
-                    previous,
-                    sha,
-                    base_sha,
+                    &previous,
+                    &sha,
+                    &base_sha,
                 );
                 seen.regate_moved = head_moved.or(if seen.pass.is_none() {
                     None
-                } else if field(data, "conflict") == Some(&Value::Bool(true)) {
+                } else if conflict {
                     Some(Moved::Conflict)
                 } else {
                     Some(Moved::Earlier)
@@ -1291,15 +1317,12 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.regate_sent_back = false;
             }
             names::CHECKS_READ => {
-                let sha = text(data, "sha");
-                let checks = field(data, "checks").and_then(Value::as_array);
-                let (Some(sha), Some(checks)) = (sha, checks) else {
+                let Some(Event::ChecksRead { sha, checks }) = decoded else {
                     seen.checks_passed = None;
                     seen.checks_passed_read.clear();
                     continue;
                 };
-                let state_of = |check: &Value| text(check, "state").map(str::to_owned);
-                let is = |check: &Value, state: &str| state_of(check).as_deref() == Some(state);
+                let is = |check: &CheckRead, state: &str| check.state == state;
                 seen.checks_passed = (!checks.is_empty()
                     && checks.iter().all(|check| is(check, "passed")))
                 .then(|| sha.to_lowercase());
@@ -1307,10 +1330,10 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     checks
                         .iter()
                         .map(|check| CheckStatus {
-                            name: text(check, "name").unwrap_or_default().to_owned(),
+                            name: check.name.clone(),
                             state: CheckState::Passed,
-                            conclusion: text(check, "conclusion").unwrap_or_default().to_owned(),
-                            url: text(check, "url").map(str::to_owned),
+                            conclusion: check.conclusion.clone().unwrap_or_default(),
+                            url: check.url.clone(),
                         })
                         .collect()
                 } else {
@@ -1323,9 +1346,8 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 let failed: Vec<CheckStatus> = checks
                     .iter()
                     .filter(|check| is(check, "failed"))
-                    .filter_map(|check| text(check, "name"))
-                    .map(|name| CheckStatus {
-                        name: name.to_owned(),
+                    .map(|check| CheckStatus {
+                        name: check.name.clone(),
                         state: CheckState::Failed,
                         // The line records no result or link.
                         conclusion: String::new(),
@@ -1346,12 +1368,13 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     });
                 }
             }
-            "regate_relaunching" => {
-                let (Some(attempt), Some(branch), Some(message)) = (
-                    number(data, "attempt"),
-                    text(data, "branch"),
-                    text(data, "message"),
-                ) else {
+            names::REGATE_RELAUNCHING => {
+                let Some(Event::RegateRelaunching {
+                    attempt,
+                    branch,
+                    message,
+                }) = decoded
+                else {
                     continue;
                 };
                 // Its own `gate-sending <attempt> 0`: the new session has no run yet.
@@ -1362,36 +1385,41 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.launched_since_sending = false;
                 seen.relaunch = Some(Relaunch {
                     fixes: Fixes::Regate { attempt },
-                    branch: branch.to_owned(),
-                    message: message.to_owned(),
+                    branch,
+                    message,
                 });
             }
             // No `gate-sending`: it is no gate attempt, and no re-gate. Read only so that a
             // feedback relaunch that is decided and not committed is never gated meanwhile.
             names::FEEDBACK_RELAUNCHING => {
-                let (Some(n), Some(branch), Some(message)) = (
-                    number(data, "n"),
-                    text(data, "branch"),
-                    text(data, "message"),
-                ) else {
+                let Some(Event::FeedbackRelaunching {
+                    n,
+                    branch,
+                    items,
+                    message,
+                }) = decoded
+                else {
                     continue;
                 };
                 seen.launched_since_sending = false;
                 seen.relaunch = Some(Relaunch {
                     fixes: Fixes::Feedback { n },
-                    branch: branch.to_owned(),
-                    message: message.to_owned(),
+                    branch,
+                    message,
                 });
                 seen.pr_open_since = None;
-                let items = feedback_items(data);
                 seen.feedback_last_items = items.len();
                 seen.feedback_sent.extend(items);
                 seen.feedback_relaunches = seen.feedback_relaunches.max(n);
             }
-            "feedback_forwarding" => seen.feedback_sent.extend(feedback_items(data)),
-            "gate_cleanup_failed" => {
-                if let Some(dir) = text(data, "dir") {
-                    seen.cleanup_failed.insert(dir.to_owned());
+            names::FEEDBACK_FORWARDING => {
+                if let Some(Event::FeedbackForwarding { items, .. }) = decoded {
+                    seen.feedback_sent.extend(items);
+                }
+            }
+            names::GATE_CLEANUP_FAILED => {
+                if let Some(Event::GateCleanupFailed { dir, .. }) = decoded {
+                    seen.cleanup_failed.insert(dir);
                 }
             }
             names::FINISHED => {
@@ -1459,30 +1487,31 @@ pub fn run_names(events: &[RunEvent], seen: &Seen) -> RunNames {
     // A planned resume is a step, not a line of its own.
     names.branches.extend(seen.launch_resumed_from.clone());
     for event in events {
-        let data = &event.data;
-        let mut add = |branch: Option<&str>| {
-            if let Some(branch) = branch {
-                names.branches.insert(branch.to_owned());
-            }
+        let Some(decoded) = Event::from_parts(&event.event, &event.data) else {
+            continue;
         };
-        match event.event.as_str() {
-            names::SESSION_LAUNCHED => {
-                add(text(data, "branch"));
-                add(field(data, "resumed_from").and_then(|from| text(from, "branch")));
+        let branch = match decoded {
+            Event::SessionLaunched {
+                branch,
+                resumed_from,
+                ..
+            } => {
+                names.branches.extend(resumed_from.map(|from| from.branch));
+                branch
             }
-            names::STUCK
-            | names::SESSION_INTERRUPTED
-            | "session_rate_limited"
-            | "branch_bound"
-            | "regate_relaunching"
-            | names::FEEDBACK_RELAUNCHING => add(text(data, "branch")),
-            names::PR_OPENED | "pr_left" => {
-                if let Some(pr) = field(data, "pr").and_then(Value::as_u64) {
-                    names.prs.insert(pr);
-                }
+            Event::Stuck { branch, .. }
+            | Event::SessionInterrupted { branch, .. }
+            | Event::SessionRateLimited { branch, .. } => branch,
+            Event::BranchBound { branch, .. }
+            | Event::RegateRelaunching { branch, .. }
+            | Event::FeedbackRelaunching { branch, .. } => Some(branch),
+            Event::PrOpened { pr, .. } | Event::PrLeft { pr, .. } => {
+                names.prs.insert(pr);
+                None
             }
-            _ => {}
-        }
+            _ => None,
+        };
+        names.branches.extend(branch);
     }
     names
 }
@@ -1539,7 +1568,10 @@ pub(super) fn step_text(event: &RunEvent) -> Option<&str> {
 
 pub(super) fn resume_interrupted(event: &RunEvent) -> bool {
     event.event == names::SESSION_INTERRUPTED
-        && event.data.get("relaunch") != Some(&Value::Bool(true))
+        && !matches!(
+            Event::from_parts(&event.event, &event.data),
+            Some(Event::SessionInterrupted { relaunch: true, .. })
+        )
 }
 
 /// One placement step of a run: a step that puts the run on a machine or gives that machine up.
@@ -1612,7 +1644,10 @@ pub(crate) fn read_placement(events: &[RunEvent]) -> Placement {
                 placement.waiting = None;
                 continue;
             }
-            "claimed" => (text(&event.data, "machine").and_then(parse_machine), true),
+            names::CLAIMED => match Event::from_parts(&event.event, &event.data) {
+                Some(Event::Claimed { machine, .. }) => (parse_machine(&machine), true),
+                _ => (None, true),
+            },
             _ => match step_text(event)
                 .map(Step::parse)
                 .as_ref()

@@ -286,56 +286,77 @@ mod state_name {
 /// The names of the events that the ledger's readers look for, each spelled once. [`Event::name`]
 /// and [`FIELDS`] use them, so a rename reaches every reader.
 pub mod names {
+    pub const CLAIMED: &str = "claimed";
+    pub const TRIAGE_RESULT: &str = "triage_result";
     pub const QUESTIONS_POSTED: &str = "questions_posted";
+    pub const ANSWER_RECEIVED: &str = "answer_received";
     pub const SESSION_LAUNCHED: &str = "session_launched";
+    pub const COMMENT_FORWARDED: &str = "comment_forwarded";
+    pub const SESSION_INTERRUPTED: &str = "session_interrupted";
+    pub const SESSION_RATE_LIMITED: &str = "session_rate_limited";
+    pub const SESSION_PAUSED: &str = "session_paused";
+    pub const STOP_REQUESTED: &str = "stop_requested";
     pub const STEP_CHANGED: &str = "step_changed";
     pub const PR_OPENED: &str = "pr_opened";
+    pub const PR_LEFT: &str = "pr_left";
+    pub const PR_ADOPTED: &str = "pr_adopted";
+    pub const BRANCH_BOUND: &str = "branch_bound";
+    pub const PR_SET_DRAFT: &str = "pr_set_draft";
+    pub const PR_READY_OUTSIDE: &str = "pr_ready_outside";
     pub const GATE_COMMAND: &str = "gate_command";
     pub const GATE_SENT_BACK: &str = "gate_sent_back";
+    pub const GATE_CHECKOUT: &str = "gate_checkout";
+    pub const GATE_FINISHED: &str = "gate_finished";
+    pub const GATE_REGATE: &str = "gate_regate";
+    pub const REGATE_RELAUNCHING: &str = "regate_relaunching";
+    pub const FEEDBACK_RELAUNCHING: &str = "feedback_relaunching";
+    pub const FEEDBACK_FORWARDING: &str = "feedback_forwarding";
+    pub const GATE_CLEANUP_FAILED: &str = "gate_cleanup_failed";
+    pub const WORKTREE_REMOVED: &str = "worktree_removed";
+    pub const WORKTREE_REMOVE_FAILED: &str = "worktree_remove_failed";
     pub const CHECKS_READ: &str = "checks_read";
     pub const STATE_CHANGED: &str = "state_changed";
     pub const STUCK: &str = "stuck";
+    pub const ERROR: &str = "error";
     pub const FINISHED: &str = "finished";
-    pub const SESSION_INTERRUPTED: &str = "session_interrupted";
-    pub const FEEDBACK_RELAUNCHING: &str = "feedback_relaunching";
 }
 
 impl Event {
     /// The event's name, as it is written.
     pub const fn name(&self) -> &'static str {
         match self {
-            Event::Claimed { .. } => "claimed",
-            Event::TriageResult { .. } => "triage_result",
+            Event::Claimed { .. } => names::CLAIMED,
+            Event::TriageResult { .. } => names::TRIAGE_RESULT,
             Event::QuestionsPosted { .. } => names::QUESTIONS_POSTED,
-            Event::AnswerReceived { .. } => "answer_received",
+            Event::AnswerReceived { .. } => names::ANSWER_RECEIVED,
             Event::SessionLaunched { .. } => names::SESSION_LAUNCHED,
-            Event::CommentForwarded { .. } => "comment_forwarded",
+            Event::CommentForwarded { .. } => names::COMMENT_FORWARDED,
             Event::SessionInterrupted { .. } => names::SESSION_INTERRUPTED,
-            Event::SessionRateLimited { .. } => "session_rate_limited",
-            Event::SessionPaused { .. } => "session_paused",
-            Event::StopRequested { .. } => "stop_requested",
+            Event::SessionRateLimited { .. } => names::SESSION_RATE_LIMITED,
+            Event::SessionPaused { .. } => names::SESSION_PAUSED,
+            Event::StopRequested { .. } => names::STOP_REQUESTED,
             Event::StepChanged { .. } => names::STEP_CHANGED,
             Event::PrOpened { .. } => names::PR_OPENED,
-            Event::PrLeft { .. } => "pr_left",
-            Event::PrAdopted { .. } => "pr_adopted",
-            Event::BranchBound { .. } => "branch_bound",
-            Event::PrSetDraft { .. } => "pr_set_draft",
-            Event::PrReadyOutside { .. } => "pr_ready_outside",
+            Event::PrLeft { .. } => names::PR_LEFT,
+            Event::PrAdopted { .. } => names::PR_ADOPTED,
+            Event::BranchBound { .. } => names::BRANCH_BOUND,
+            Event::PrSetDraft { .. } => names::PR_SET_DRAFT,
+            Event::PrReadyOutside { .. } => names::PR_READY_OUTSIDE,
             Event::GateCommand { .. } => names::GATE_COMMAND,
             Event::GateSentBack { .. } => names::GATE_SENT_BACK,
-            Event::GateCheckout { .. } => "gate_checkout",
-            Event::GateFinished { .. } => "gate_finished",
-            Event::GateRegate { .. } => "gate_regate",
-            Event::RegateRelaunching { .. } => "regate_relaunching",
+            Event::GateCheckout { .. } => names::GATE_CHECKOUT,
+            Event::GateFinished { .. } => names::GATE_FINISHED,
+            Event::GateRegate { .. } => names::GATE_REGATE,
+            Event::RegateRelaunching { .. } => names::REGATE_RELAUNCHING,
             Event::FeedbackRelaunching { .. } => names::FEEDBACK_RELAUNCHING,
-            Event::FeedbackForwarding { .. } => "feedback_forwarding",
-            Event::GateCleanupFailed { .. } => "gate_cleanup_failed",
-            Event::WorktreeRemoved { .. } => "worktree_removed",
-            Event::WorktreeRemoveFailed { .. } => "worktree_remove_failed",
+            Event::FeedbackForwarding { .. } => names::FEEDBACK_FORWARDING,
+            Event::GateCleanupFailed { .. } => names::GATE_CLEANUP_FAILED,
+            Event::WorktreeRemoved { .. } => names::WORKTREE_REMOVED,
+            Event::WorktreeRemoveFailed { .. } => names::WORKTREE_REMOVE_FAILED,
             Event::ChecksRead { .. } => names::CHECKS_READ,
             Event::StateChanged { .. } => names::STATE_CHANGED,
             Event::Stuck { .. } => names::STUCK,
-            Event::Error { .. } => "error",
+            Event::Error { .. } => names::ERROR,
             Event::Finished { .. } => names::FINISHED,
         }
     }
@@ -361,10 +382,10 @@ impl Event {
 
 /// The 33 events, each with the names of its `data` fields in the order the runner writes them.
 pub const FIELDS: [(&str, &[&str]); 33] = [
-    ("claimed", &["machine", "github_user"]),
-    ("triage_result", &["passed", "reasons"]),
+    (names::CLAIMED, &["machine", "github_user"]),
+    (names::TRIAGE_RESULT, &["passed", "reasons"]),
     (names::QUESTIONS_POSTED, &["questions"]),
-    ("answer_received", &["comment_id", "body_edited"]),
+    (names::ANSWER_RECEIVED, &["comment_id", "body_edited"]),
     (
         names::SESSION_LAUNCHED,
         &[
@@ -379,7 +400,7 @@ pub const FIELDS: [(&str, &[&str]); 33] = [
             "title",
         ],
     ),
-    ("comment_forwarded", &["comment_id"]),
+    (names::COMMENT_FORWARDED, &["comment_id"]),
     (
         names::SESSION_INTERRUPTED,
         &[
@@ -392,45 +413,45 @@ pub const FIELDS: [(&str, &[&str]); 33] = [
         ],
     ),
     (
-        "session_rate_limited",
+        names::SESSION_RATE_LIMITED,
         &["run_ordinal", "branch", "resumes", "model"],
     ),
-    ("session_paused", &["run_ordinal"]),
-    ("stop_requested", &["by"]),
+    (names::SESSION_PAUSED, &["run_ordinal"]),
+    (names::STOP_REQUESTED, &["by"]),
     (names::STEP_CHANGED, &["step"]),
     (names::PR_OPENED, &["pr", "url"]),
-    ("pr_left", &["pr", "url"]),
-    ("pr_adopted", &["pr", "branch", "run"]),
-    ("branch_bound", &["pr", "branch"]),
-    ("pr_set_draft", &["pr"]),
-    ("pr_ready_outside", &["pr", "by"]),
+    (names::PR_LEFT, &["pr", "url"]),
+    (names::PR_ADOPTED, &["pr", "branch", "run"]),
+    (names::BRANCH_BOUND, &["pr", "branch"]),
+    (names::PR_SET_DRAFT, &["pr"]),
+    (names::PR_READY_OUTSIDE, &["pr", "by"]),
     (
         names::GATE_COMMAND,
         &["attempt", "command", "exit_code", "duration_ms"],
     ),
     (names::GATE_SENT_BACK, &["attempt", "run_ordinal"]),
-    ("gate_checkout", &["attempt", "dir", "sha", "base_sha"]),
-    ("gate_finished", &["attempt", "total_ms"]),
+    (names::GATE_CHECKOUT, &["attempt", "dir", "sha", "base_sha"]),
+    (names::GATE_FINISHED, &["attempt", "total_ms"]),
     (
-        "gate_regate",
+        names::GATE_REGATE,
         &["sha", "base_sha", "previous_base_sha", "conflict"],
     ),
-    ("regate_relaunching", &["attempt", "branch", "message"]),
+    (names::REGATE_RELAUNCHING, &["attempt", "branch", "message"]),
     (
         names::FEEDBACK_RELAUNCHING,
         &["n", "branch", "items", "message"],
     ),
     (
-        "feedback_forwarding",
+        names::FEEDBACK_FORWARDING,
         &["n", "run_ordinal", "items", "message"],
     ),
-    ("gate_cleanup_failed", &["dir", "error"]),
-    ("worktree_removed", &["path"]),
-    ("worktree_remove_failed", &["path", "error"]),
+    (names::GATE_CLEANUP_FAILED, &["dir", "error"]),
+    (names::WORKTREE_REMOVED, &["path"]),
+    (names::WORKTREE_REMOVE_FAILED, &["path", "error"]),
     (names::CHECKS_READ, &["sha", "checks"]),
     (names::STATE_CHANGED, &["from", "to"]),
     (names::STUCK, &["reason", "branch", "commits_ahead"]),
-    ("error", &["step", "kind", "message"]),
+    (names::ERROR, &["step", "kind", "message"]),
     (
         names::FINISHED,
         &[

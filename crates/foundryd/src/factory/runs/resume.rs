@@ -299,7 +299,6 @@ use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::state::SessionState;
-use serde_json::Value;
 
 use super::gating::{self, Interrupted};
 use super::progress::{
@@ -755,11 +754,11 @@ pub(super) struct Round {
 /// The newest `session_interrupted` line that is a resume, and the steps after it.
 pub(super) fn read_round(events: &[RunEvent]) -> Option<Round> {
     let at = events.iter().rposition(resume_interrupted)?;
-    let k = events[at]
-        .data
-        .get("resumes")
-        .and_then(Value::as_u64)
-        .and_then(|k| u32::try_from(k).ok())?;
+    let Some(Event::SessionInterrupted { resumes: k, .. }) =
+        Event::from_parts(&events[at].event, &events[at].data)
+    else {
+        return None;
+    };
     let mut round = Round {
         k,
         ..Round::default()
@@ -979,7 +978,10 @@ fn gate_failure_unsent_back(events: &[RunEvent]) -> Option<u32> {
     let (at, attempt) = gating::owed_attempt(events)?;
     let sent = events[at..].iter().any(|event| {
         event.event == names::GATE_SENT_BACK
-            && event.data.get("attempt").and_then(Value::as_u64) == Some(u64::from(attempt))
+            && matches!(
+                Event::from_parts(&event.event, &event.data),
+                Some(Event::GateSentBack { attempt: sent, .. }) if sent == attempt
+            )
     });
     (!sent).then_some(attempt)
 }

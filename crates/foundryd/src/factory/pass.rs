@@ -212,7 +212,7 @@ use super::github::{
 };
 use super::lease::LeaseState;
 use super::ledger::Ledger;
-use super::ledger::events::names;
+use super::ledger::events::{Event, names};
 use super::ledger::list::{RunInfo, holds_slot};
 use super::lifecycle::State;
 use super::placing::{self, Reserved, Slots};
@@ -938,16 +938,17 @@ fn launched(
     let mut newest = None;
     for event in events.iter().filter(|e| e.event == names::SESSION_LAUNCHED) {
         count += 1;
-        let id = |key: &str| {
-            event
-                .data
-                .get(key)
-                .and_then(serde_json::Value::as_str)
-                .and_then(|text| text.parse::<uuid::Uuid>().ok())
+        let id = |text: &str| text.parse::<uuid::Uuid>().ok();
+        newest = match Event::from_parts(&event.event, &event.data) {
+            Some(Event::SessionLaunched {
+                worktree: Some(worktree),
+                thread_id,
+                ..
+            }) => id(&worktree)
+                .zip(id(&thread_id))
+                .map(|(workspace, session)| (WorkspaceId(workspace), SessionId(session))),
+            _ => None,
         };
-        newest = id("worktree")
-            .zip(id("thread_id"))
-            .map(|(workspace, session)| (WorkspaceId(workspace), SessionId(session)));
     }
     (count, newest)
 }

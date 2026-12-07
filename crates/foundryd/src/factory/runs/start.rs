@@ -60,7 +60,6 @@ use crate::factory::github::{
 use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, Outcome, ResumedFrom, names,
 };
-use crate::factory::ledger::read::{field, text};
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::approval::{Approval, Refusal, TextCheck, refusal_reason};
 use crate::factory::lifecycle::base;
@@ -347,8 +346,13 @@ fn gate_running(events: &[foundry_proto::factory::RunEvent]) -> bool {
     events
         .iter()
         .rev()
-        .find(|event| matches!(event.event.as_str(), "gate_checkout" | "gate_finished"))
-        .is_some_and(|event| event.event == "gate_checkout")
+        .find(|event| {
+            matches!(
+                event.event.as_str(),
+                names::GATE_CHECKOUT | names::GATE_FINISHED
+            )
+        })
+        .is_some_and(|event| event.event == names::GATE_CHECKOUT)
 }
 
 /// The unfinished runs of the issue before attempt `below` that `wanted` keeps, oldest first.
@@ -1197,9 +1201,13 @@ struct Continuation {
 fn continuation(events: &[RunEvent]) -> Option<Continuation> {
     let needs_info = events.iter().any(|event| {
         event.event == names::FINISHED
-            && field(&event.data, "outcome")
-                .and_then(|v| serde_json::from_value::<Outcome>(v.clone()).ok())
-                == Some(Outcome::NeedsInfo)
+            && matches!(
+                Event::from_parts(&event.event, &event.data),
+                Some(Event::Finished {
+                    outcome: Outcome::NeedsInfo,
+                    ..
+                })
+            )
     });
     if needs_info {
         return None;
@@ -1215,9 +1223,13 @@ fn continuation(events: &[RunEvent]) -> Option<Continuation> {
         (!branches.is_empty()).then_some(Continuation { branches, after })
     };
     let branch_on = |name: &str, event: &RunEvent| -> Option<String> {
-        (event.event == name)
-            .then(|| text(&event.data, "branch").map(str::to_owned))
-            .flatten()
+        if event.event != name {
+            return None;
+        }
+        match Event::from_parts(&event.event, &event.data)? {
+            Event::SessionLaunched { branch, .. } | Event::Stuck { branch, .. } => branch,
+            _ => None,
+        }
     };
     let stuck_under = |code: &str| {
         events.iter().any(|event| {

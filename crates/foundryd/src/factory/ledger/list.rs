@@ -16,8 +16,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use foundry_proto::factory::{RunEvent, RunId};
 
 use super::Ledger;
-use super::events::{PrEnd, names};
-use super::read::{events, field, text};
+use super::events::{Event, PrEnd, names};
+use super::read::events;
 use super::steps::Step;
 use crate::factory::lifecycle::State;
 use crate::store::{Store, StoreError};
@@ -97,13 +97,13 @@ impl Facts {
     fn of(events: &[RunEvent]) -> Self {
         let mut facts = Facts::default();
         for event in events {
-            let data = &event.data;
+            let decoded = Event::from_parts(&event.event, &event.data);
             match event.event.as_str() {
                 names::STEP_CHANGED => {
-                    let Some(step) = text(data, "step") else {
+                    let Some(Event::StepChanged { step }) = decoded else {
                         continue;
                     };
-                    match Step::parse(step) {
+                    match Step::parse(&step) {
                         Step::Approved { .. } => facts.approved = true,
                         Step::LaunchSending | Step::LaunchSendingResumed { .. } => {
                             facts.launch_sent = true;
@@ -112,24 +112,25 @@ impl Facts {
                     }
                 }
                 names::STATE_CHANGED => {
-                    let to = text(data, "to");
-                    facts.state = to.and_then(State::from_name);
-                    if to == Some(State::Building.name()) {
+                    let to = match decoded {
+                        Some(Event::StateChanged { to, .. }) => Some(to),
+                        _ => None,
+                    };
+                    facts.state = to;
+                    if to == Some(State::Building) {
                         facts.pr_reported = false;
                     }
                 }
                 names::SESSION_LAUNCHED => {
-                    if text(data, "thread_id").is_some() {
+                    if let Some(Event::SessionLaunched { base, .. }) = decoded {
                         facts.thread = true;
-                    }
-                    if let Some(base) = text(data, "base") {
-                        facts.base = Some(base.to_owned());
+                        if let Some(base) = base {
+                            facts.base = Some(base);
+                        }
                     }
                 }
                 names::PR_OPENED => {
-                    if field(data, "pr").is_some_and(|pr| pr.is_number())
-                        && text(data, "url").is_some()
-                    {
+                    if let Some(Event::PrOpened { .. }) = decoded {
                         facts.pr_reported = true;
                     }
                 }
@@ -302,45 +303,67 @@ impl RunSummary {
 
     fn of(id: RunId, events: &[RunEvent]) -> Self {
         let facts = Facts::of(events);
-        let last = |name: &str| events.iter().rev().find(|event| event.event == name);
-        let end = last(names::FINISHED);
-        let reason_source = match facts.state {
-            Some(State::Stuck) => Some((names::STUCK, "reason")),
-            Some(State::NeedsInfo) => Some((names::QUESTIONS_POSTED, "questions")),
+        let decode = |event: &RunEvent| Event::from_parts(&event.event, &event.data);
+        let last = |name: &str| {
+            events
+                .iter()
+                .rev()
+                .find(|event| event.event == name)
+                .and_then(decode)
+        };
+        let (pr_url, pr_end, total_ms) = match last(names::FINISHED) {
+            Some(Event::Finished {
+                pr_url,
+                pr_end,
+                total_ms,
+                ..
+            }) => (pr_url, pr_end, Some(total_ms)),
+            _ => (None, None, None),
+        };
+        let reason = match facts.state {
+            Some(State::Stuck) => match last(names::STUCK) {
+                Some(Event::Stuck { reason, .. }) => Some(reason),
+                _ => None,
+            },
+            Some(State::NeedsInfo) => match last(names::QUESTIONS_POSTED) {
+                Some(Event::QuestionsPosted { questions }) => Some(questions),
+                _ => None,
+            },
+            _ => None,
+        }
+        .map(|reason| cap_reason(&reason));
+        let last_pr = || {
+            events
+                .iter()
+                .rev()
+                .filter(|event| event.event == names::PR_OPENED)
+                .find_map(|event| match decode(event) {
+                    Some(Event::PrOpened { url, .. }) => Some(url),
+                    _ => None,
+                })
+        };
+        let step = match (facts.finished, last(names::STEP_CHANGED)) {
+            (false, Some(Event::StepChanged { step })) => Some(step),
             _ => None,
         };
-        let reason = reason_source
-            .and_then(|(name, key)| text(&last(name)?.data, key))
-            .map(cap_reason);
-        let last_pr = events
-            .iter()
-            .rev()
-            .filter(|event| event.event == names::PR_OPENED)
-            .filter(|event| field(&event.data, "pr").is_some_and(|pr| pr.is_number()))
-            .find_map(|event| text(&event.data, "url"));
-        let step = (!facts.finished)
-            .then(|| last(names::STEP_CHANGED).and_then(|event| text(&event.data, "step")))
-            .flatten();
         Self {
             started_ts: events.first().map(|event| event.ts.clone()),
             last_event: events.last().map(|event| event.event.clone()),
             title: events
                 .iter()
                 .find(|event| event.event == names::SESSION_LAUNCHED)
-                .and_then(|event| text(&event.data, "title"))
-                .map(str::to_owned),
+                .and_then(decode)
+                .and_then(|launched| match launched {
+                    Event::SessionLaunched { title, .. } => title,
+                    _ => None,
+                }),
             reason,
             state: facts.state,
-            step: step.map(str::to_owned),
-            pr_url: end
-                .and_then(|end| text(&end.data, "pr_url"))
-                .or(last_pr)
-                .map(str::to_owned),
-            pr_end: end
-                .and_then(|end| field(&end.data, "pr_end"))
-                .and_then(|pr_end| serde_json::from_value(pr_end.clone()).ok()),
+            step,
+            pr_url: pr_url.or_else(last_pr),
+            pr_end,
             finished: facts.finished,
-            total_ms: end.and_then(|end| field(&end.data, "total_ms")?.as_u64()),
+            total_ms,
             unreadable: false,
             id,
         }
