@@ -149,10 +149,7 @@ fn with_vims_project(daemon: &Daemon) {
     });
     settings.host.insert(
         HostKind::Vims,
-        HostSettings::Vims(VimsSettings {
-            owners: vec!["original-solutions".into()],
-            ..VimsSettings::default()
-        }),
+        HostSettings::Vims(VimsSettings::default()),
     );
     settings.project_host.insert(
         project(),
@@ -305,18 +302,17 @@ async fn a_create_on_vims_granted_at_once_answers_201_and_a_bad_create_is_422_wi
 
     let mut settings = daemon.settings();
     settings.seq += 1;
-    settings.host.insert(
-        HostKind::Vims,
-        HostSettings::Vims(VimsSettings {
-            owners: vec!["someone-else".into()],
-            ..VimsSettings::default()
-        }),
-    );
+    settings.projects[0].repo = "https://example.invalid/original-solutions/foundry".into();
     daemon.set_settings(settings);
     let (status, body) = served.call("POST", "/api/workspaces", &create_body()).await;
     assert_eq!(
         (status, body["field"].as_str()),
         (422, Some("project")),
+        "{body}"
+    );
+    assert_eq!(
+        body["error"].as_str(),
+        Some("cannot run a repo that is not on GitHub on vims"),
         "{body}"
     );
 }

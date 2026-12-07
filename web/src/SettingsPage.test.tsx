@@ -9,7 +9,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 const overview = { settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" }, projects: [] };
 
-async function at(path: string, host?: { vims?: { kind: "vims"; owners: string[]; login: string; vcpu_limit: number } }) {
+async function at(path: string, host?: { vims?: { kind: "vims"; login: string; vcpu_limit: number } }) {
   mockFetch(json(200, overview), json(200, overview), json(200, overview));
   const state = { ...emptyState, synced: true, settings: settings({ ...(host && { host }) }) };
   return renderApp(<SettingsPage {...pageProps({ state })} />, path);
@@ -18,7 +18,7 @@ const nav = () => screen.getByRole("navigation", { name: "Settings" });
 
 describe("SettingsPage integrations", () => {
   it("lists Integrations in the Fleet group after Machines, with Vims and its summary under it", async () => {
-    await at("/settings/integrations", { vims: { kind: "vims", owners: ["Trilogy-Care"], login: "tomkaczocha", vcpu_limit: 8 } });
+    await at("/settings/integrations", { vims: { kind: "vims", login: "tomkaczocha", vcpu_limit: 8 } });
     const links = within(nav()).getAllByRole("link").map((l) => l.getAttribute("href"));
     expect(links.indexOf("/settings/integrations")).toBe(links.indexOf("/settings/machines") + 1);
     expect(within(nav()).getByRole("link", { name: /^Integrations/ }).getAttribute("aria-current")).toBe("page");
@@ -36,7 +36,7 @@ describe("SettingsPage integrations", () => {
   it("shows the Vims page at /settings/integrations/vims, with its nav entry marked", async () => {
     await at("/settings/integrations/vims");
     expect(screen.getByRole("heading", { name: "Vims" })).toBeDefined();
-    expect(screen.getByLabelText("Owners")).toBeDefined();
+    expect(screen.getByLabelText("Login")).toBeDefined();
     expect(within(nav()).getByRole("link", { name: /Vims/ }).getAttribute("aria-current")).toBe("page");
     expect(within(nav()).getByRole("link", { name: /^Integrations/ }).getAttribute("aria-current")).toBeNull();
   });

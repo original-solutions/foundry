@@ -9,7 +9,7 @@ import { json, mockFetch, pageProps, renderApp } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
-const vims = (over: Partial<VimsHost> = {}): VimsHost => ({ kind: "vims", owners: ["Trilogy-Care"], login: "tomkaczocha", vcpu_limit: 8, ...over });
+const vims = (over: Partial<VimsHost> = {}): VimsHost => ({ kind: "vims", login: "tomkaczocha", vcpu_limit: 8, ...over });
 
 let setHost: (host: VimsHost | undefined) => void = () => {};
 function Harness({ start, integration }: { start?: VimsHost; integration?: string }) {
@@ -30,10 +30,10 @@ const save = () => fireEvent.click(screen.getByRole("button", { name: /^Save/ })
 
 describe("SettingsIntegrations", () => {
   it("lists the integrations with their summaries, each linking to its page", async () => {
-    await show(vims({ owners: ["A", "B"], vcpu_limit: 4 }), null);
+    await show(vims({ vcpu_limit: 4 }), null);
     const link = screen.getByRole("link", { name: /Vims/ });
     expect(link.getAttribute("href")).toBe("/settings/integrations/vims");
-    expect(link.textContent).toContain("A, B · tomkaczocha · 4 vCPU");
+    expect(link.textContent).toContain("tomkaczocha · 4 vCPU");
   });
 
   it("says so for an integration that is not listed, with the way back", async () => {
@@ -45,26 +45,26 @@ describe("SettingsIntegrations", () => {
   describe("the Vims page", () => {
     it("shows the defaults while host:vims is unset, and no bar", async () => {
       await show();
-      expect((screen.getByLabelText("Owners") as HTMLInputElement).value).toBe("");
+      expect(screen.queryByLabelText("Owners")).toBeNull();
       expect((screen.getByLabelText("Login") as HTMLInputElement).value).toBe("");
       expect((screen.getByLabelText("vCPU limit") as HTMLInputElement).value).toBe("8");
       expect(bar()).toBeNull();
     });
 
-    it("summarises unset Vims settings as no owners and the vCPU limit", async () => {
+    it("summarises unset Vims settings as the vCPU limit alone", async () => {
       await show(undefined, null);
-      expect(screen.getByRole("link", { name: /Vims/ }).textContent).toContain("no owners · 8 vCPU");
+      expect(screen.getByRole("link", { name: /Vims/ }).textContent).toContain("8 vCPU");
     });
 
     it("collects edits in the review bar, each as old → new, and a value put back leaves it", async () => {
-      await show(vims({ owners: ["A", "B"] }));
-      type("Owners", "A,  B");
+      await show(vims({ login: "bot" }));
+      type("Login", " bot ");
       expect(bar()).toBeNull();
-      type("Owners", "A, B, C");
+      type("Login", "other");
       type("vCPU limit", "12");
       const region = bar()!;
       expect(region.textContent).toContain("2 changes");
-      expect(within(region).getByLabelText("Vims owners").textContent).toContain("A, B → A, B, C");
+      expect(within(region).getByLabelText("Vims login").textContent).toContain("bot → other");
       expect(within(region).getByLabelText("Vims vCPU limit").textContent).toContain("8 → 12");
       type("vCPU limit", "8");
       expect(bar()!.textContent).toContain("1 change");
@@ -79,16 +79,14 @@ describe("SettingsIntegrations", () => {
       expect(within(bar()!).getByLabelText("Vims login").textContent).toContain("1 → 01");
     });
 
-    it("sends the whole of host:vims, owners trimmed with blanks dropped", async () => {
-      const calls = mockFetch(json(200, { settings: vims({ owners: ["A", "B"], login: "bot", vcpu_limit: 4 }) }));
+    it("sends the whole of host:vims, the login trimmed", async () => {
+      const calls = mockFetch(json(200, { settings: vims({ login: "bot", vcpu_limit: 4 }) }));
       await show();
-      type("Owners", " A , ,B ,");
       type("Login", " bot ");
       type("vCPU limit", "4");
       save();
       await waitFor(() => expect(bar()).toBeNull());
-      expect(calls).toEqual([{ url: "/api/factory/hosts/vims", method: "POST", body: { owners: ["A", "B"], login: "bot", vcpu_limit: 4, relay: false } }]);
-      expect((screen.getByLabelText("Owners") as HTMLInputElement).value).toBe("A, B");
+      expect(calls).toEqual([{ url: "/api/factory/hosts/vims", method: "POST", body: { login: "bot", vcpu_limit: 4, relay: false } }]);
     });
 
     it("sends the unedited fields too", async () => {
@@ -97,7 +95,7 @@ describe("SettingsIntegrations", () => {
       type("vCPU limit", "16");
       save();
       await waitFor(() => expect(calls).toHaveLength(1));
-      expect(calls[0].body).toEqual({ owners: ["Trilogy-Care"], login: "tomkaczocha", vcpu_limit: 16, relay: false });
+      expect(calls[0].body).toEqual({ login: "tomkaczocha", vcpu_limit: 16, relay: false });
     });
 
     it("sends nothing for a vCPU limit that is not a whole number", async () => {
@@ -119,12 +117,12 @@ describe("SettingsIntegrations", () => {
     });
 
     it("places a refusal by the key the daemon sends and never by its words", () => {
-      expect(refusalKey("owners")).toBe("owners");
+      expect(refusalKey("owners")).toBeUndefined();
       expect(refusalKey("login")).toBe("login");
       expect(refusalKey("vcpu_limit")).toBe("vcpu_limit");
       expect(refusalKey(undefined)).toBeUndefined();
       expect(refusalKey("kind")).toBeUndefined();
-      expect(refusalKey("the body must be exactly a JSON object of owners, login and vcpu_limit, each of the type it has")).toBeUndefined();
+      expect(refusalKey("the body must be exactly a JSON object of login and vcpu_limit, each of the type it has")).toBeUndefined();
     });
 
     it("sends a vCPU limit of 1", async () => {
@@ -139,37 +137,36 @@ describe("SettingsIntegrations", () => {
     const topAlert = () => screen.queryAllByRole("alert").find((a) => !a.closest("[data-row]") && !bar()?.contains(a));
 
     it.each([
-      ["owners", 409, "Owners", "cannot take an owner out of host:vims.owners while a project of that owner has vims on"],
       ["login", 422, "Login", "words that do not name the field"],
       ["vcpu_limit", 422, "vCPU limit", "words that do not name the field"],
     ])("shows a refusal that names %s beside that row, whatever its words", async (field, status, label, error) => {
       mockFetch(json(status, { error, field }));
       await show();
-      type("Owners", "Other");
+      type("Login", "other");
       save();
       await waitFor(() => expect(within(row(label)).getByText(error)).toBeDefined());
-      for (const other of ["Owners", "Login", "vCPU limit"].filter((l) => l !== label)) expect(within(row(other)).queryByRole("alert")).toBeNull();
+      for (const other of ["Login", "vCPU limit"].filter((l) => l !== label)) expect(within(row(other)).queryByRole("alert")).toBeNull();
       expect(topAlert()).toBeUndefined();
       expect(bar()).not.toBeNull();
     });
 
     it("shows a refusal that names no field at the top of the form, as a coordinator on protocol 9 or older answers, though its words name one", async () => {
-      mockFetch(json(409, { error: "cannot take an owner out of host:vims.owners while a project of that owner has vims on" }));
+      mockFetch(json(409, { error: "cannot turn vims on while host:vims.login is blank" }));
       await show();
-      type("Owners", "Other");
+      type("Login", "Other");
       save();
       await waitFor(() => expect(topAlert()).toBeDefined());
-      expect(topAlert()!.textContent).toContain("host:vims.owners");
-      for (const label of ["Owners", "Login", "vCPU limit"]) expect(within(row(label)).queryByRole("alert")).toBeNull();
+      expect(topAlert()!.textContent).toContain("host:vims.login");
+      for (const label of ["Login", "vCPU limit"]) expect(within(row(label)).queryByRole("alert")).toBeNull();
       expect(bar()).not.toBeNull();
-      type("Owners", "Other2");
+      type("Login", "Other2");
       expect(topAlert()).toBeUndefined();
     });
 
     it("shows a refusal that names a key this page has no row for at the top of the form", async () => {
       mockFetch(json(422, { error: "the kind is not a host kind this build knows", field: "kind" }));
       await show();
-      type("Owners", "Other");
+      type("Login", "Other");
       save();
       await waitFor(() => expect(topAlert()).toBeDefined());
     });
@@ -205,7 +202,7 @@ describe("SettingsIntegrations", () => {
         expect(within(bar()!).getByLabelText("Vims relay").textContent).toContain("off → on");
         save();
         await waitFor(() => expect(bar()).toBeNull());
-        expect(calls[0].body).toEqual({ owners: ["Trilogy-Care"], login: "tomkaczocha", vcpu_limit: 8, relay: true });
+        expect(calls[0].body).toEqual({ login: "tomkaczocha", vcpu_limit: 8, relay: true });
         expect(relay().checked).toBe(true);
       });
 

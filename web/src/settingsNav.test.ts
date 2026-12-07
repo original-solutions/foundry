@@ -92,10 +92,10 @@ describe("navEntries", () => {
   });
 
   it("lists Vims under Integrations with its summary built from host:vims", () => {
-    const e = entry("integrations", { host: { vims: { kind: "vims", owners: ["A", "B"], login: "bot", vcpu_limit: 4 } } });
+    const e = entry("integrations", { host: { vims: { kind: "vims", login: "bot", vcpu_limit: 4 } } });
     expect(e.label).toBe("Integrations");
-    expect(e.integrations).toEqual([{ id: "vims", name: "Vims", summary: "A, B · bot · 4 vCPU" }]);
-    expect(entry("integrations").integrations).toEqual([{ id: "vims", name: "Vims", summary: "no owners · 8 vCPU" }]);
+    expect(e.integrations).toEqual([{ id: "vims", name: "Vims", summary: "bot · 4 vCPU" }]);
+    expect(entry("integrations").integrations).toEqual([{ id: "vims", name: "Vims", summary: "8 vCPU" }]);
   });
 
   it("summarises Notifications as the choices that are on", () => {

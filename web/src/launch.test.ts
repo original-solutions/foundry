@@ -161,25 +161,24 @@ describe("makeWorkspace on Vims", () => {
 
 describe("vimsOffered", () => {
   const project = { id: "p1", name: "demo", repo: "https://github.com/o/demo" };
-  const host = { kind: "vims" as const, owners: ["O"], login: "", vcpu_limit: 8 };
-  const withHost = (template: string, owners = ["O"]) =>
-    settings({ host: { vims: { ...host, owners } }, project_host: { p1: { kind: "vims", on: false, paused: false, login: "", template, gate_template: "" } } });
+  const host = { kind: "vims" as const, login: "", vcpu_limit: 8 };
+  const withHost = (template: string) =>
+    settings({ host: { vims: host }, project_host: { p1: { kind: "vims", on: false, paused: false, login: "", template, gate_template: "" } } });
   const held = (vims: boolean | null) => ({ logins: [], skill: false, default: null, gateway: null, vims });
 
-  it("is true only when the machine holds the vims token, the project has a template and its owner is listed", () => {
+  it("is true only when the machine holds the vims token, the project has a template and its repo is on GitHub", () => {
     expect(vimsOffered(project, withHost("tpl"), held(true))).toBe(true);
     expect(vimsOffered(project, withHost("tpl"), held(false))).toBe(false);
     expect(vimsOffered(project, withHost("tpl"), held(null))).toBe(false);
     expect(vimsOffered(project, withHost("tpl"), undefined)).toBe(false);
     expect(vimsOffered(project, withHost(""), held(true))).toBe(false);
-    expect(vimsOffered(project, withHost("tpl", ["other"]), held(true))).toBe(false);
+    expect(vimsOffered({ ...project, repo: "https://github.com/never-listed/demo" }, withHost("tpl"), held(true))).toBe(true);
     expect(vimsOffered(project, settings(), held(true))).toBe(false);
     expect(vimsOffered(project, undefined, held(true))).toBe(false);
     expect(vimsOffered({ ...project, repo: "/tmp/demo.git" }, withHost("tpl"), held(true))).toBe(false);
   });
 
-  it("treats a whitespace-only template as unset and compares owners trimmed, as the server does", () => {
+  it("treats a whitespace-only template as unset, as the server does", () => {
     expect(vimsOffered(project, withHost("   "), held(true))).toBe(false);
-    expect(vimsOffered(project, withHost("tpl", [" O "]), held(true))).toBe(true);
   });
 });

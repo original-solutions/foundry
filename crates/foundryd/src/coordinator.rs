@@ -4847,7 +4847,7 @@ mod tests {
         for (field, conflict) in [
             (Some("template"), true),
             (None, true),
-            (Some("owners"), false),
+            (Some("login"), false),
             (None, false),
         ] {
             let (_dir, coordinator) = alone();
@@ -4955,7 +4955,6 @@ mod tests {
 
     fn fleet_vims() -> VimsSettings {
         VimsSettings {
-            owners: vec!["Trilogy-Care".into()],
             login: "tomkaczocha".into(),
             ..VimsSettings::default()
         }
@@ -5374,46 +5373,55 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_host_setting_for_a_repo_whose_owner_is_not_in_the_owners_is_refused() {
+    async fn vims_is_turned_on_for_a_github_project_of_an_owner_listed_nowhere() {
         let h = hosted(|held| {
-            held.host.insert(
-                HostKind::Vims,
-                HostSettings::Vims(VimsSettings {
-                    owners: vec!["Acme".into()],
-                    ..fleet_vims()
-                }),
-            );
+            held.machines = vec![machine(5)];
+            held.projects[0].repo = "https://github.com/Acme/widget".into();
+        });
+        lock(&h.coordinator.speaks).insert(id(5), HOST_GATES_SINCE);
+        h.vims
+            .on("github", Reply::ok(real::github(&[("Acme", "tomkaczocha")])));
+        h.vims.on(
+            "templates show",
+            Reply::ok(real::template(
+                "portal",
+                None,
+                &[("Acme/widget", "/w/widget")],
+                Some(4),
+            )),
+        );
+        h.vims
+            .on("profile show", Reply::ok(real::profile(&["factory-build"])));
+        run_event(&h, 3, "finished");
+        numbered_ok(&h, &host_edit(false, "portal", "")).await;
+        numbered_ok(&h, &turn_on("portal")).await;
+        assert!(stored_host(&h).await.unwrap().on);
+    }
+
+    #[tokio::test]
+    async fn a_host_setting_for_a_repo_that_is_not_on_github_is_refused_with_no_field() {
+        let h = hosted(|held| {
+            held.projects[0].repo = "https://example.invalid/portal.git".into();
         });
         for edit in [turn_on("portal"), host_edit(false, "portal", "")] {
             let (why, field) = refusal(&h, &edit).await;
-            assert_eq!(field, Some("owners"));
-            assert!(why.contains("host:vims.owners"), "{why}");
+            assert_eq!(why, rules::NOT_ON_GITHUB);
+            assert_eq!(field, None);
         }
         assert!(h.vims.calls().is_empty());
     }
 
     #[tokio::test]
-    async fn a_host_setting_for_a_repo_that_is_not_on_github_is_refused_as_having_no_owner() {
-        let h = hosted(|held| {
-            held.projects[0].repo = "https://example.invalid/portal.git".into();
-        });
-        let (why, field) = refusal(&h, &host_edit(false, "portal", "")).await;
-        assert_eq!(field, Some("owners"));
-        assert!(why.contains("host:vims.owners"), "{why}");
-    }
-
-    #[tokio::test]
-    async fn the_owners_are_compared_without_case() {
-        let h = hosted(|held| {
-            held.host.insert(
-                HostKind::Vims,
-                HostSettings::Vims(VimsSettings {
-                    owners: vec!["TRILOGY-care".into()],
-                    ..fleet_vims()
-                }),
-            );
-        });
-        numbered_ok(&h, &host_edit(false, "portal", "")).await;
+    async fn a_host_setting_edit_is_never_refused_for_owners() {
+        let h = hosted(on_already);
+        let edit = Edit::SetHost {
+            settings: HostSettings::Vims(VimsSettings {
+                login: "tomkaczocha".into(),
+                vcpu_limit: 16,
+                ..VimsSettings::default()
+            }),
+        };
+        numbered_ok(&h, &edit).await;
     }
 
     #[tokio::test]
@@ -5788,33 +5796,6 @@ mod tests {
         assert!(h.coordinator.held().await.unwrap().projects.is_empty());
     }
 
-    fn owners(owners: &[&str]) -> Edit {
-        Edit::SetHost {
-            settings: HostSettings::Vims(VimsSettings {
-                owners: owners.iter().map(|o| (*o).to_owned()).collect(),
-                ..fleet_vims()
-            }),
-        }
-    }
-
-    #[tokio::test]
-    async fn taking_an_owner_out_of_the_owners_is_refused_while_a_project_of_it_has_vims_on() {
-        let h = hosted(on_already);
-        for edit in [owners(&[]), owners(&["Acme"])] {
-            let (why, field) = refusal(&h, &edit).await;
-            assert_eq!(field, Some("owners"));
-            assert!(why.contains("host:vims.owners"), "{why}");
-        }
-    }
-
-    #[tokio::test]
-    async fn the_owners_may_change_when_no_project_of_a_removed_owner_has_vims_on() {
-        let h = hosted(on_already);
-        numbered_ok(&h, &owners(&["trilogy-CARE", "Acme"])).await;
-        let off = hosted(|_| {});
-        numbered_ok(&off, &owners(&["Acme"])).await;
-    }
-
     #[tokio::test]
     async fn the_fleet_switch_cannot_be_turned_on_while_the_vims_switch_is_on() {
         let h = hosted(on_already);
@@ -6027,7 +6008,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_host_setting_that_is_off_does_not_hold_back_a_removal_a_fleet_switch_or_an_owner_change()
+    async fn a_host_setting_that_is_off_does_not_hold_back_a_removal_or_a_fleet_switch()
      {
         let h = hosted(off_already);
         let on = Edit::SetProjectFactory {
@@ -6039,7 +6020,6 @@ mod tests {
             },
         };
         numbered_ok(&h, &on).await;
-        numbered_ok(&h, &owners(&["Acme"])).await;
         numbered_ok(&h, &remove_project(1)).await;
         assert!(h.coordinator.held().await.unwrap().projects.is_empty());
     }
@@ -7754,14 +7734,14 @@ mod tests {
         use super::*;
 
         #[tokio::test]
-        async fn turning_vims_on_while_host_vims_is_unset_is_refused_as_an_owner_not_listed() {
+        async fn turning_vims_on_while_host_vims_is_unset_is_refused_for_its_blank_login() {
             let h = hosted(|held| {
                 held.host.remove(&HostKind::Vims);
             });
             linked(&h.vims, "tomkaczocha");
             let (why, field) = refusal(&h, &turn_on("portal")).await;
-            assert_eq!(why, rules::OWNER_NOT_LISTED);
-            assert_eq!(field, Some(field::OWNERS));
+            assert_eq!(why, rules::NO_FLEET_LOGIN);
+            assert_eq!(field, Some(field::LOGIN));
             assert!(h.vims.calls().is_empty());
             assert_eq!(stored_host(&h).await, None);
         }

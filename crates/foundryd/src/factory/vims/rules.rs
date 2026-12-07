@@ -974,4 +974,15 @@ mod tests {
         );
         assert_eq!(owner_of("https://example.invalid/acme/portal"), None);
     }
+
+    #[test]
+    fn a_repo_is_on_github_whatever_its_owner_and_a_repo_elsewhere_is_not() {
+        assert!(on_github("https://github.com/ACME/portal.git"));
+        assert!(on_github("https://github.com/rawphp/portal"));
+        assert!(!on_github("https://example.invalid/acme/portal.git"));
+        assert_eq!(
+            NOT_ON_GITHUB,
+            "cannot run a repo that is not on GitHub on vims"
+        );
+    }
 }

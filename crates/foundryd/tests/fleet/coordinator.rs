@@ -1774,17 +1774,25 @@ async fn an_add_of_a_held_name_forwarded_by_a_machine_that_has_not_heard_of_it_i
 }
 
 /// The answer to a host setting edit forwarded by a peer that speaks `protocol`, for a project
-/// whose repo is not on GitHub, so its owner is not among the owners, as the wire carried it.
-async fn refused_host_edit_answered_to(protocol: u16) -> (Outcome, serde_json::Value) {
+/// whose repo is on GitHub when `github` and is not otherwise, as the wire carried it.
+async fn refused_host_edit_answered_to(
+    protocol: u16,
+    github: bool,
+) -> (Outcome, serde_json::Value) {
     let (fleet, _, conn, said) = acting_with_a_peer_speaking(protocol).await;
     let daemon = &fleet.daemons[0];
     holding_project(daemon, 1, "foundry");
+    if github {
+        let mut settings = daemon.settings();
+        settings.projects[0].repo = "https://github.com/Acme/widget".into();
+        daemon.set_settings(settings);
+    }
     let host = ProjectHost {
-        on: false,
+        on: github,
         paused: false,
         login: String::new(),
         options: HostOptions::Vims(VimsOptions {
-            template: "t".into(),
+            template: if github { "" } else { "t" }.into(),
             gate_template: String::new(),
         }),
     };
@@ -1806,7 +1814,7 @@ async fn refused_host_edit_answered_to(protocol: u16) -> (Outcome, serde_json::V
 
 #[tokio::test(start_paused = true)]
 async fn a_host_edit_refused_is_answered_with_its_field_to_a_peer_at_protocol_10() {
-    let (outcome, wire) = refused_host_edit_answered_to(REFUSED_FIELDS_SINCE).await;
+    let (outcome, wire) = refused_host_edit_answered_to(REFUSED_FIELDS_SINCE, true).await;
     let Outcome::Refused {
         conflict, field, ..
     } = outcome
@@ -1814,13 +1822,34 @@ async fn a_host_edit_refused_is_answered_with_its_field_to_a_peer_at_protocol_10
         panic!("not refused: {outcome:?}");
     };
     assert!(conflict);
-    assert_eq!(field.as_deref(), Some("owners"));
-    assert_eq!(wire["field"], "owners", "{wire}");
+    assert_eq!(field.as_deref(), Some("template"));
+    assert_eq!(wire["field"], "template", "{wire}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_host_edit_for_a_repo_not_on_github_is_refused_with_the_reason_and_no_field() {
+    let (outcome, wire) = refused_host_edit_answered_to(REFUSED_FIELDS_SINCE, false).await;
+    let Outcome::Refused {
+        reason,
+        conflict,
+        field,
+        ..
+    } = outcome
+    else {
+        panic!("not refused: {outcome:?}");
+    };
+    assert!(conflict);
+    assert!(
+        reason.ends_with("cannot run a repo that is not on GitHub on vims"),
+        "{reason}"
+    );
+    assert_eq!(field, None);
+    assert!(wire.get("field").is_none(), "{wire}");
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_host_edit_refused_is_answered_as_the_sentence_alone_to_a_peer_before_protocol_10() {
-    let (outcome, wire) = refused_host_edit_answered_to(REFUSED_FIELDS_SINCE - 1).await;
+    let (outcome, wire) = refused_host_edit_answered_to(REFUSED_FIELDS_SINCE - 1, true).await;
     let Outcome::Refused {
         conflict, field, ..
     } = outcome
@@ -3273,7 +3302,6 @@ fn set_host(vcpu_limit: u32) -> Edit {
     Edit::SetHost {
         settings: HostSettings::Vims(VimsSettings {
             vcpu_limit,
-            owners: vec!["Trilogy-Care".into()],
             login: "tomkaczocha".into(),
             ..VimsSettings::default()
         }),
@@ -3671,7 +3699,6 @@ fn set_relay_on() -> Edit {
     Edit::SetHost {
         settings: HostSettings::Vims(VimsSettings {
             relay: true,
-            owners: vec!["Trilogy-Care".into()],
             login: "tomkaczocha".into(),
             ..VimsSettings::default()
         }),

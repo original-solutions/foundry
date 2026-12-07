@@ -2918,7 +2918,7 @@ mod view_tests {
             .send(
                 "POST",
                 "/api/factory/hosts/vims",
-                Some(json!({ "owners": ["rawphp"], "login": "softfac-bot", "vcpu_limit": 2 })),
+                Some(json!({ "login": "softfac-bot", "vcpu_limit": 2 })),
                 &[],
             )
             .await;
@@ -2992,7 +2992,7 @@ mod view_tests {
         let (status, answer) = alone
             .post(
                 "/api/factory/hosts/vims",
-                Some(json!({ "owners": ["rawphp"], "login": "softfac-bot", "vcpu_limit": 2 })),
+                Some(json!({ "login": "softfac-bot", "vcpu_limit": 2 })),
             )
             .await;
         assert_eq!(status, 200, "{answer}");
@@ -3839,8 +3839,8 @@ mod view_tests {
 
     // ----- POST /api/factory/hosts/vims and POST /api/projects/{id}/host -----
 
-    fn vims_body(owners: Value, login: Value, vcpu_limit: Value) -> Value {
-        json!({ "owners": owners, "login": login, "vcpu_limit": vcpu_limit })
+    fn vims_body(login: Value, vcpu_limit: Value) -> Value {
+        json!({ "login": login, "vcpu_limit": vcpu_limit })
     }
 
     fn host_path() -> String {
@@ -3859,33 +3859,20 @@ mod view_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn the_vims_settings_are_trimmed_deduplicated_and_reach_the_shared_settings() {
+    async fn the_vims_settings_are_trimmed_and_reach_the_shared_settings() {
         use foundry_proto::factory::{HostKind, HostSettings, VimsSettings};
         let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
         let (coordinator, other) = (&fleet[0], &fleet[1]);
-        let body = vims_body(
-            json!([
-                " rawphp ",
-                "",
-                "   ",
-                "RAWPHP",
-                "Trilogy-Care",
-                "trilogy-care"
-            ]),
-            json!(" softfac-bot "),
-            json!(4),
-        );
+        let body = vims_body(json!(" softfac-bot "), json!(4));
         let (status, answer) = other.post("/api/factory/hosts/vims", Some(body)).await;
         assert_eq!(status, 200, "{answer}");
         assert_eq!(
             answer,
             json!({ "unreadable": false, "settings": {
-                "kind": "vims", "owners": ["rawphp", "Trilogy-Care"],
-                "login": "softfac-bot", "vcpu_limit": 4,
+                "kind": "vims", "login": "softfac-bot", "vcpu_limit": 4,
             } })
         );
         let wanted = HostSettings::Vims(VimsSettings {
-            owners: vec!["rawphp".into(), "Trilogy-Care".into()],
             login: "softfac-bot".into(),
             vcpu_limit: 4,
             relay: false,
@@ -3907,7 +3894,7 @@ mod view_tests {
         }
 
         fn with_relay(relay: Value) -> Value {
-            let mut body = vims_body(json!(["rawphp"]), json!("softfac-bot"), json!(4));
+            let mut body = vims_body(json!("softfac-bot"), json!(4));
             body["relay"] = relay;
             body
         }
@@ -3939,7 +3926,7 @@ mod view_tests {
                 .await;
             assert_eq!(status, 200, "{answer}");
             until(|| relay_of(alone) == Some(true)).await;
-            let body = vims_body(json!(["rawphp"]), json!("softfac-bot"), json!(6));
+            let body = vims_body(json!("softfac-bot"), json!(6));
             let (status, answer) = alone.post("/api/factory/hosts/vims", Some(body)).await;
             assert_eq!(status, 200, "{answer}");
             assert_eq!(answer["settings"]["relay"], true, "{answer}");
@@ -3967,18 +3954,18 @@ mod view_tests {
         let alone = &fleet[0];
         let token = "ghp_pasted0in0place0of0a0login0000000000";
         for body in [
-            json!({ "owners": ["a"], "login": "bot" }),
-            json!({ "owners": ["a"], "vcpu_limit": 2 }),
-            json!({ "login": "bot", "vcpu_limit": 2 }),
-            json!({ "owners": ["a"], "login": "bot", "vcpu_limit": 2, "colour": "red" }),
-            vims_body(json!(["a"]), json!("bad/login"), json!(2)),
-            vims_body(json!(["a"]), json!(token), json!(2)),
-            vims_body(json!(["a"]), json!(""), json!(2)),
-            vims_body(json!(["a"]), json!("  "), json!(2)),
-            vims_body(json!(["a"]), json!("bot"), json!(0)),
-            vims_body(json!(["a"]), json!("bot"), json!(-1)),
-            vims_body(json!(["a"]), json!("bot"), json!("2")),
-            vims_body(json!("a"), json!("bot"), json!(2)),
+            json!({ "login": "bot" }),
+            json!({ "vcpu_limit": 2 }),
+            json!({ "owners": ["a"], "login": "bot", "vcpu_limit": 2 }),
+            json!({ "owners": [], "login": "bot", "vcpu_limit": 2, "relay": false }),
+            json!({ "login": "bot", "vcpu_limit": 2, "colour": "red" }),
+            vims_body(json!("bad/login"), json!(2)),
+            vims_body(json!(token), json!(2)),
+            vims_body(json!(""), json!(2)),
+            vims_body(json!("  "), json!(2)),
+            vims_body(json!("bot"), json!(0)),
+            vims_body(json!("bot"), json!(-1)),
+            vims_body(json!("bot"), json!("2")),
             json!(["owners"]),
         ] {
             let (status, answer) = alone
@@ -3990,7 +3977,7 @@ mod view_tests {
         let (_, answer) = alone
             .post(
                 "/api/factory/hosts/vims",
-                Some(vims_body(json!(["a"]), json!("bad/login"), json!(2))),
+                Some(vims_body(json!("bad/login"), json!(2))),
             )
             .await;
         assert!(
@@ -4015,7 +4002,7 @@ mod view_tests {
         let (status, said) = alone
             .post(
                 "/api/factory/hosts/vims",
-                Some(vims_body(json!(["a"]), json!("bot"), json!(2))),
+                Some(vims_body(json!("bot"), json!(2))),
             )
             .await;
         assert_eq!(status, 503, "{said}");
@@ -4062,27 +4049,10 @@ mod view_tests {
         let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
         let (coordinator, other) = (&fleet[0], &fleet[1]);
 
-        // The owner is not among host:vims.owners: decided before Vims is asked.
-        let (status, answer) = other
-            .post(&host_path(), Some(host_body(false, true, "t", "")))
-            .await;
-        assert_eq!(status, 409, "{answer}");
-        // The coordinator that refuses it may name itself between the lead and the reason.
-        let said = answer["error"].as_str().unwrap();
-        assert!(
-            said.starts_with("the edit breaks a project rule: "),
-            "{said}"
-        );
-        assert!(
-            said.ends_with(crate::factory::vims::rules::OWNER_NOT_LISTED),
-            "{said}"
-        );
-        assert_eq!(host_of(coordinator), None);
-
         let (status, answer) = other
             .post(
                 "/api/factory/hosts/vims",
-                Some(vims_body(json!(["rawphp"]), json!("softfac-bot"), json!(8))),
+                Some(vims_body(json!("softfac-bot"), json!(8))),
             )
             .await;
         assert_eq!(status, 200, "{answer}");
@@ -4142,7 +4112,7 @@ mod view_tests {
         let (status, answer) = other
             .post(
                 "/api/factory/hosts/vims",
-                Some(vims_body(json!(["rawphp"]), json!("softfac-bot"), json!(8))),
+                Some(vims_body(json!("softfac-bot"), json!(8))),
             )
             .await;
         assert_eq!(status, 200, "{answer}");
@@ -4213,7 +4183,7 @@ mod view_tests {
         let (status, answer) = other
             .post(
                 "/api/factory/hosts/vims",
-                Some(vims_body(json!(["rawphp"]), json!("fleet-bot"), json!(8))),
+                Some(vims_body(json!("fleet-bot"), json!(8))),
             )
             .await;
         assert_eq!(status, 200, "{answer}");
@@ -4235,7 +4205,7 @@ mod view_tests {
         let (status, answer) = other
             .post(
                 "/api/factory/hosts/vims",
-                Some(vims_body(json!(["rawphp"]), json!("softfac-bot"), json!(8))),
+                Some(vims_body(json!("softfac-bot"), json!(8))),
             )
             .await;
         assert_eq!(status, 200, "{answer}");
@@ -4363,11 +4333,10 @@ mod view_tests {
         let token = "ghp_pasted0in0place0of0a0value00000000000";
         let vims = "/api/factory/hosts/vims";
         let host = host_path();
-        let whole_vims = vims_body(json!(["a"]), json!("bot"), json!(2));
+        let whole_vims = vims_body(json!("bot"), json!(2));
         let whole_host = host_body(false, true, "t", "g");
         let mut cases: Vec<(&str, Value)> = Vec::new();
         for (field, value) in [
-            ("owners", json!(token)),
             ("login", json!(7)),
             ("vcpu_limit", json!(token)),
             (token, json!(1)),
@@ -4423,18 +4392,10 @@ mod view_tests {
     {
         let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
         let (coordinator, other) = (&fleet[0], &fleet[1]);
-        // The owner is not listed yet.
-        for machine in [coordinator, other] {
-            let (status, answer) = machine
-                .post(&host_path(), Some(host_body(false, true, "t", "")))
-                .await;
-            assert_eq!(status, 409, "{answer}");
-            assert_eq!(answer["field"], json!("owners"), "{answer}");
-        }
         let (status, answer) = other
             .post(
                 "/api/factory/hosts/vims",
-                Some(vims_body(json!(["rawphp"]), json!("softfac-bot"), json!(8))),
+                Some(vims_body(json!("softfac-bot"), json!(8))),
             )
             .await;
         assert_eq!(status, 200, "{answer}");
@@ -4473,12 +4434,12 @@ mod view_tests {
         for machine in &fleet {
             for (body, field) in [
                 (
-                    vims_body(json!(["a"]), json!("bad/login"), json!(2)),
+                    vims_body(json!("bad/login"), json!(2)),
                     "login",
                 ),
-                (vims_body(json!(["a"]), json!(""), json!(2)), "login"),
+                (vims_body(json!(""), json!(2)), "login"),
                 (
-                    vims_body(json!(["a"]), json!("bot"), json!(0)),
+                    vims_body(json!("bot"), json!(0)),
                     "vcpu_limit",
                 ),
             ] {
@@ -4491,83 +4452,11 @@ mod view_tests {
             let (status, answer) = machine
                 .post(
                     "/api/factory/hosts/vims",
-                    Some(json!({ "owners": ["a"], "login": "bot" })),
+                    Some(json!({ "login": "bot" })),
                 )
                 .await;
             assert_eq!(status, 422, "{answer}");
             assert!(answer.get("field").is_none(), "{answer}");
-        }
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_vims_settings_edit_the_coordinator_refuses_is_409_with_its_field_from_either_machine()
-     {
-        use crate::factory::vims::fake::real;
-        use crate::factory::vims::{FakeVims, Reply};
-        use foundry_proto::factory::{FactoryBody, FactoryRecord, MachineHeld};
-        let vims = Arc::new(FakeVims::new());
-        vims.on(
-            "github",
-            Reply::ok(real::github(&[("rawphp", "fleet-bot")])),
-        );
-        vims.on(
-            "templates show",
-            Reply::ok(real::template(
-                "portal",
-                None,
-                &[("rawphp/softfac", "/w/softfac")],
-                Some(4),
-            )),
-        );
-        vims.on("profile show", Reply::ok(real::profile(&["factory-build"])));
-        let project = (project_id(), &*format!("https://github.com/{REPO}"), None);
-        let fleet = fleet_asking(2, &[project], Some(vims.clone())).await;
-        let (coordinator, other) = (&fleet[0], &fleet[1]);
-        {
-            let mut store = coordinator.store.lock().unwrap();
-            let version = store.own_next_factory_version().unwrap();
-            store
-                .apply_factory(
-                    &FactoryRecord {
-                        owner: coordinator.me,
-                        version,
-                        body: FactoryBody::Held(MachineHeld {
-                            vims: None,
-                            logins: vec!["fleet-bot".to_owned()],
-                            skill: false,
-                            default: None,
-                            gateway: None,
-                            review: false,
-                        }),
-                    },
-                    coordinator.me,
-                )
-                .unwrap();
-        }
-        let (status, answer) = other
-            .post(
-                "/api/factory/hosts/vims",
-                Some(vims_body(json!(["rawphp"]), json!("fleet-bot"), json!(8))),
-            )
-            .await;
-        assert_eq!(status, 200, "{answer}");
-        until(|| other.settings().host.len() == 1).await;
-        let (status, answer) = other
-            .post(&host_path(), Some(host_body(true, false, "portal", "")))
-            .await;
-        assert_eq!(status, 200, "{answer}");
-        // Taking the owner of a project with Vims on out of the owners is refused, answered over
-        // the peer link to the machine that sent it and here to the coordinator.
-        for machine in [other, coordinator] {
-            let (status, answer) = machine
-                .post(
-                    "/api/factory/hosts/vims",
-                    Some(vims_body(json!(["acme"]), json!("fleet-bot"), json!(8))),
-                )
-                .await;
-            assert_eq!(status, 409, "{answer}");
-            assert_eq!(answer["field"], json!("owners"), "{answer}");
-            assert!(answer["error"].as_str().unwrap().contains("owner"));
         }
     }
 
