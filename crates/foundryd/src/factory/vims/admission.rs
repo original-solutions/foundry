@@ -24,7 +24,7 @@ pub const NO_ROUTE: &str = "the acting coordinator runs a Foundry with no room r
 const FIRST_PASS: &str =
     "asked the acting coordinator for room on Vims, which it grants on its next pass";
 
-const UNSIZED_VCPU: u32 = 4;
+pub(crate) const UNSIZED_VCPU: u32 = 4;
 
 const HELD: &str = "an earlier step waits for room on Vims, which goes to it first: wakes, then \
                     gates, resumes and feedback rounds, terminal opens, manual creates, then claims";
