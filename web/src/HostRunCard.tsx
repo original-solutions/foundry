@@ -6,7 +6,7 @@ import { FactoryMark, RunPr } from "./FactoryMark";
 import { parseRun } from "./factory";
 import type { FactoryRun } from "./fleet";
 import { integrationOf } from "./integrations";
-import { archiveOf } from "./Archive";
+import { archiveOf, BlockerLines, LOSING } from "./Archive";
 import { couldNot, plural, sessionGlyph, sessionLabel } from "./labels";
 import type { HostRunItem, Lane } from "./lanes";
 import { button, dangerButton } from "./Modal";
@@ -254,28 +254,11 @@ export function HostRunCard({ run, machine, list = false }: { run: HostRunItem; 
   );
 }
 
-export function newestHostSessions(sessions: HostSession[] | undefined): HostSession[] {
-  const newest = new Map<string, HostSession>();
-  for (const s of sessions ?? []) {
-    const had = newest.get(s.session);
-    if (!had || s.generation > had.generation) newest.set(s.session, s);
-  }
-  return [...newest.values()];
-}
-
 export function attachCommand(vimsId: string, session: HostSession): string {
   return `vims exec ${vimsId} --tty -- tmux attach-session ${session.task.kind === "factory" ? "-r " : ""}-t foundry-${session.session}`;
 }
 
 const powerWord: Record<Exclude<HostSession["power"], "running">, string> = { asleep: "asleep", paused: "asleep", stopped: "stopped", unknown: "unknown" };
-
-const reasons = (blockers: Blockers): string[] => [
-  ...(blockers.error ? [blockers.error] : []),
-  ...(blockers.uncommitted.length > 0 ? [`Uncommitted: ${blockers.uncommitted.join(", ")}`] : []),
-  ...(blockers.unpushed.length > 0 ? [`Unpushed: ${blockers.unpushed.join(", ")}`] : []),
-  ...(blockers.submodules.length > 0 ? [`Submodules: ${blockers.submodules.join(", ")}`] : []),
-  ...(blockers.detached ? ["Its folder is no longer a git worktree"] : []),
-];
 
 export function RelayCard({
   session,
@@ -380,12 +363,9 @@ export function RelayCard({
       )}
       {blockers && (
         <section className="flex flex-col gap-0.5">
-          <span className="text-xs font-medium text-red-400">Archiving now would lose this work</span>
-          <ul className="flex flex-col gap-0.5 text-xs text-amber-300">
-            {reasons(blockers).map((reason) => (
-              <li key={reason}>{reason}</li>
-            ))}
-          </ul>
+          <span className="text-xs font-medium text-red-400">{LOSING}</span>
+          {blockers.error && <p className="text-xs text-amber-300">{blockers.error}</p>}
+          <BlockerLines blockers={blockers} branch={workspace.branch} />
         </section>
       )}
       <span className="flex flex-wrap items-center gap-1.5 pt-1">

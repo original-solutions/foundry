@@ -1,5 +1,5 @@
 import type { FactoryStatus, HostSession, ManualWorkspace, RunHost, SharedSettings } from "./api";
-import { newestHostSessions } from "./HostRunCard";
+import { newestHostSessions } from "./fleet";
 import { vimsSettings } from "./integrations";
 import { plural } from "./labels";
 import { heardAgo } from "./samples";
