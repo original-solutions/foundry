@@ -42,7 +42,9 @@ use tokio::time::Instant;
 use crate::secrets::{GATEWAY, Secrets, SecretsError};
 use crate::skills::Delivery;
 use crate::skills::fetch::Fetcher;
-use crate::store::{Store, StoreError};
+#[cfg(test)]
+use crate::store::Op;
+use crate::store::{SharedStore, Store, StoreError};
 use crate::terminals::{TerminalError, Terminals};
 use factory::FactoryLaunch;
 use state::{Event, Hook, next_state};
@@ -264,24 +266,6 @@ struct Inner {
     /// Held while a worktree is marked trusted, so two starts never overwrite each other.
     trust: Mutex<()>,
     live: Mutex<HashMap<SessionId, Arc<Live>>>,
-    /// Tests: how many of the next writes fail, as a busy store would.
-    #[cfg(test)]
-    fail_writes: std::sync::atomic::AtomicUsize,
-    /// Tests: how many of the next writes of a `session_turn` record fail.
-    #[cfg(test)]
-    fail_turn_writes: std::sync::atomic::AtomicUsize,
-    /// Tests: how many of the next reads of a `session_turn` record fail.
-    #[cfg(test)]
-    fail_turn_reads: std::sync::atomic::AtomicUsize,
-    /// Tests: how many of the sweeper's next looks at the workspace records fail.
-    #[cfg(test)]
-    fail_sweep_reads: std::sync::atomic::AtomicUsize,
-    /// Tests: how many of the next reads of a terminal's exit fail.
-    #[cfg(test)]
-    fail_exit_reads: std::sync::atomic::AtomicUsize,
-    /// Tests: how many of the next reads of the sessions to adopt fail.
-    #[cfg(test)]
-    fail_adopt_reads: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     launch_gate: tokio::sync::Mutex<()>,
 }
@@ -349,18 +333,6 @@ impl Sessions {
                 config,
                 trust: Mutex::new(()),
                 live: Mutex::default(),
-                #[cfg(test)]
-                fail_writes: std::sync::atomic::AtomicUsize::new(0),
-                #[cfg(test)]
-                fail_turn_writes: std::sync::atomic::AtomicUsize::new(0),
-                #[cfg(test)]
-                fail_turn_reads: std::sync::atomic::AtomicUsize::new(0),
-                #[cfg(test)]
-                fail_sweep_reads: std::sync::atomic::AtomicUsize::new(0),
-                #[cfg(test)]
-                fail_exit_reads: std::sync::atomic::AtomicUsize::new(0),
-                #[cfg(test)]
-                fail_adopt_reads: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(test)]
                 launch_gate: tokio::sync::Mutex::new(()),
             }),
@@ -857,10 +829,6 @@ impl Inner {
     /// work grows with the sessions still open rather than with every session ever run. A
     /// session whose terminal row cannot be read is left as it is, with a warning.
     async fn open_sessions(&self) -> Result<OpenSessions, SessionError> {
-        #[cfg(test)]
-        if take_one(&self.fail_adopt_reads) {
-            return Err(busy().into());
-        }
         let (me, dir, data) = (self.me, self.dir.clone(), self.data.clone());
         // A start under way has its given file before its record.
         let starting: Vec<SessionId> = lock(&self.live).keys().copied().collect();
@@ -1202,10 +1170,6 @@ impl Inner {
     /// Writes `body` as this machine's newest record of its session, on the blocking pool so a
     /// busy store never stalls an async worker.
     async fn write(&self, body: Session) -> Result<(), SessionError> {
-        #[cfg(test)]
-        if take_one(&self.fail_writes) {
-            return Err(busy().into());
-        }
         let me = self.me;
         self.on_store(move |store| {
             let record = Record {
@@ -1224,8 +1188,7 @@ impl Inner {
         &self,
         work: impl FnOnce(&mut Store) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, SessionError> {
-        let store = self.store.clone();
-        Ok(blocking(move || work(&mut lock(&store))).await??)
+        Ok(SharedStore::from(self.store.clone()).run(work).await?)
     }
 
     async fn discard(&self, id: SessionId) {
@@ -1317,10 +1280,6 @@ impl Inner {
         terminal: TerminalId,
         cursor: &mut u64,
     ) -> Result<Option<Option<i32>>, SessionError> {
-        #[cfg(test)]
-        if take_one(&self.fail_exit_reads) {
-            return Err(busy().into());
-        }
         let (me, from) = (self.me, *cursor);
         let (newest, exit) = self
             .on_store(move |store| {
@@ -1697,15 +1656,6 @@ fn take_one(count: &std::sync::atomic::AtomicUsize) -> bool {
         .is_ok()
 }
 
-/// Tests: the error a busy store gives.
-#[cfg(test)]
-fn busy() -> StoreError {
-    StoreError::Sqlite(rusqlite::Error::SqliteFailure(
-        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
-        None,
-    ))
-}
-
 /// A new session's token: two random UUIDs, as hex.
 fn new_token() -> String {
     format!(
@@ -1854,7 +1804,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// terminal has exited, so no holder is needed.
 #[cfg(test)]
 mod adopt_tests {
-    use std::sync::atomic::Ordering::SeqCst;
 
     use super::*;
 
@@ -2025,7 +1974,7 @@ mod adopt_tests {
     #[tokio::test]
     async fn a_gone_session_whose_end_cannot_be_written_is_ended_once_the_store_answers() {
         let (_data, sessions, id) = with_a_session_whose_terminal_exited();
-        sessions.inner.fail_writes.store(3, SeqCst);
+        lock(&sessions.inner.store).fail(Op::Apply("session"), 3);
 
         sessions.adopt().await;
 
@@ -2034,19 +1983,19 @@ mod adopt_tests {
             assert!(Instant::now() < end, "the session was not ended");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert_eq!(sessions.inner.fail_writes.load(SeqCst), 0);
+        assert_eq!(lock(&sessions.inner.store).failing(Op::Apply("session")), 0);
     }
 
     #[tokio::test]
     async fn a_store_that_cannot_be_read_at_first_is_read_again_before_adopt_returns() {
         let (_data, sessions, id) = with_a_session_whose_terminal_exited();
-        sessions.inner.fail_adopt_reads.store(2, SeqCst);
+        lock(&sessions.inner.store).fail(Op::SessionsOf, 2);
 
         sessions.adopt().await;
 
         assert_eq!(state(&sessions, id), Some(SessionState::Finished));
         eventually("the files to go", || files_gone(&sessions, id)).await;
-        assert_eq!(sessions.inner.fail_adopt_reads.load(SeqCst), 0);
+        assert_eq!(lock(&sessions.inner.store).failing(Op::SessionsOf), 0);
     }
 
     #[tokio::test]

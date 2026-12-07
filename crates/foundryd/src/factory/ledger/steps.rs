@@ -255,6 +255,57 @@ pub enum Step {
     QuestionsCommenting {
         above: Option<String>,
     },
+    SendIntent {
+        key: String,
+        count: u64,
+    },
+    SendRefused {
+        key: String,
+    },
+    SendTyped {
+        key: String,
+    },
+    TurnRead {
+        n: u64,
+    },
+    ResultLineReminding {
+        k: u64,
+    },
+    ResultLineReminded,
+    InterruptionSent {
+        resumes: u32,
+    },
+    RateLimitedSent {
+        run_ordinal: u32,
+    },
+    AgentDiedResumed {
+        k: u32,
+    },
+    ForwardWait {
+        k: u32,
+    },
+    ForwardWaitCancelled {
+        k: u32,
+    },
+    CommentRefused {
+        id: String,
+    },
+    CommentDropped {
+        id: String,
+    },
+    BodyEditRefused {
+        edited_at: String,
+    },
+    BodyEditDropped {
+        edited_at: String,
+    },
+    BodyEditForwarded {
+        edited_at: String,
+    },
+    ClaimRepairedFinished,
+    ClaimRepairedReleased,
+    ClaimAssigning,
+    TurnModeRelay,
     Unknown(String),
 }
 
@@ -292,7 +343,65 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("approval-rechecked", None) => Some(Step::ApprovalRechecked),
         ("stuck-commenting", None) => Some(Step::StuckCommenting { above: None }),
         ("questions-commenting", None) => Some(Step::QuestionsCommenting { above: None }),
+        ("result-line-reminded", None) => Some(Step::ResultLineReminded),
+        ("claim-assigning", None) => Some(Step::ClaimAssigning),
         (_, None) => None,
+        ("send-intent", Some(rest)) => {
+            let (key, count) = rest.rsplit_once(' ')?;
+            Some(Step::SendIntent {
+                key: key.to_owned(),
+                count: lenient(count)?,
+            })
+        }
+        ("send-refused", Some(rest)) => Some(Step::SendRefused {
+            key: rest.to_owned(),
+        }),
+        ("send-typed", Some(rest)) => Some(Step::SendTyped {
+            key: rest.to_owned(),
+        }),
+        ("turn-read", Some(rest)) => Some(Step::TurnRead {
+            n: canonical(rest)?,
+        }),
+        ("result-line-reminding", Some(rest)) => Some(Step::ResultLineReminding {
+            k: canonical(rest)?,
+        }),
+        ("interruption-sent", Some(rest)) => Some(Step::InterruptionSent {
+            resumes: canonical(rest)?,
+        }),
+        ("rate-limited-sent", Some(rest)) => Some(Step::RateLimitedSent {
+            run_ordinal: canonical(rest)?,
+        }),
+        ("agent-died-resumed", Some(rest)) => Some(Step::AgentDiedResumed {
+            k: canonical(rest)?,
+        }),
+        ("forward-wait", Some(rest)) => Some(Step::ForwardWait {
+            k: canonical(rest)?,
+        }),
+        ("forward-wait-cancelled", Some(rest)) => Some(Step::ForwardWaitCancelled {
+            k: canonical(rest)?,
+        }),
+        ("comment-refused", Some(rest)) => Some(Step::CommentRefused {
+            id: rest.to_owned(),
+        }),
+        ("comment-dropped", Some(rest)) => {
+            let plain =
+                !rest.is_empty() && !rest.chars().any(|c| c.is_whitespace() || c.is_control());
+            plain.then(|| Step::CommentDropped {
+                id: rest.to_owned(),
+            })
+        }
+        ("body-edit-refused", Some(rest)) => Some(Step::BodyEditRefused {
+            edited_at: rest.to_owned(),
+        }),
+        ("body-edit-dropped", Some(rest)) => Some(Step::BodyEditDropped {
+            edited_at: rest.to_owned(),
+        }),
+        ("body-edit-forwarded", Some(rest)) => Some(Step::BodyEditForwarded {
+            edited_at: rest.to_owned(),
+        }),
+        ("claim-repaired", Some("finished")) => Some(Step::ClaimRepairedFinished),
+        ("claim-repaired", Some("released")) => Some(Step::ClaimRepairedReleased),
+        ("turn-mode", Some("relay")) => Some(Step::TurnModeRelay),
         ("launch-sending", Some(rest)) => Some(Step::LaunchSendingResumed {
             branch: rest.strip_prefix("resumed-from ")?.to_owned(),
         }),
@@ -822,27 +931,30 @@ impl fmt::Display for Step {
                     None => Ok(()),
                 }
             }
+            Step::SendIntent { key, count } => write!(f, "send-intent {key} {count}"),
+            Step::SendRefused { key } => write!(f, "send-refused {key}"),
+            Step::SendTyped { key } => write!(f, "send-typed {key}"),
+            Step::TurnRead { n } => write!(f, "turn-read {n}"),
+            Step::ResultLineReminding { k } => write!(f, "result-line-reminding {k}"),
+            Step::ResultLineReminded => f.write_str("result-line-reminded"),
+            Step::InterruptionSent { resumes } => write!(f, "interruption-sent {resumes}"),
+            Step::RateLimitedSent { run_ordinal } => write!(f, "rate-limited-sent {run_ordinal}"),
+            Step::AgentDiedResumed { k } => write!(f, "agent-died-resumed {k}"),
+            Step::ForwardWait { k } => write!(f, "forward-wait {k}"),
+            Step::ForwardWaitCancelled { k } => write!(f, "forward-wait-cancelled {k}"),
+            Step::CommentRefused { id } => write!(f, "comment-refused {id}"),
+            Step::CommentDropped { id } => write!(f, "comment-dropped {id}"),
+            Step::BodyEditRefused { edited_at } => write!(f, "body-edit-refused {edited_at}"),
+            Step::BodyEditDropped { edited_at } => write!(f, "body-edit-dropped {edited_at}"),
+            Step::BodyEditForwarded { edited_at } => write!(f, "body-edit-forwarded {edited_at}"),
+            Step::ClaimRepairedFinished => f.write_str("claim-repaired finished"),
+            Step::ClaimRepairedReleased => f.write_str("claim-repaired released"),
+            Step::ClaimAssigning => f.write_str("claim-assigning"),
+            Step::TurnModeRelay => f.write_str("turn-mode relay"),
             Step::Unknown(text) => f.write_str(text),
         }
     }
 }
-
-pub const SEND_INTENT: &str = "send-intent ";
-pub const SEND_REFUSED: &str = "send-refused ";
-pub const SEND_TYPED: &str = "send-typed ";
-pub const RESULT_LINE_REMINDING: &str = "result-line-reminding";
-pub const TURN_READ: &str = "turn-read ";
-pub const RESULT_LINE_REMINDED: &str = "result-line-reminded";
-pub const INTERRUPTION_SENT: &str = "interruption-sent";
-pub const RATE_LIMITED_SENT: &str = "rate-limited-sent";
-pub const AGENT_DIED_RESUMED: &str = "agent-died-resumed";
-pub const FORWARD_WAIT: &str = "forward-wait";
-pub const FORWARD_WAIT_CANCELLED: &str = "forward-wait-cancelled";
-pub const COMMENT_REFUSED: &str = "comment-refused";
-pub const BODY_EDIT_REFUSED: &str = "body-edit-refused";
-pub const BODY_EDIT_DROPPED: &str = "body-edit-dropped";
-pub const BODY_EDIT_FORWARDED: &str = "body-edit-forwarded";
-pub const COMMENT_DROPPED: &str = "comment-dropped";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RoundKind {
@@ -924,97 +1036,9 @@ impl RoundKind {
 
 #[cfg(test)]
 mod tests {
-    macro_rules! table {
-        ($($($segment:ident)::+ => $example:literal,)*) => {
-            vec![$((
-                [$(stringify!($segment)),+].join("::"),
-                super::$($segment)::+,
-                $example,
-            )),*]
-        };
-    }
-
-    fn table() -> Vec<(String, &'static str, &'static str)> {
-        table! {
-            SEND_INTENT => "send-intent forward-comment c1 2",
-            SEND_REFUSED => "send-refused forward-comment c1",
-            SEND_TYPED => "send-typed forward-comment c1",
-            RESULT_LINE_REMINDING => "result-line-reminding 2",
-            TURN_READ => "turn-read 3",
-            RESULT_LINE_REMINDED => "result-line-reminded",
-            INTERRUPTION_SENT => "interruption-sent 1",
-            RATE_LIMITED_SENT => "rate-limited-sent 2",
-            AGENT_DIED_RESUMED => "agent-died-resumed 2",
-            FORWARD_WAIT => "forward-wait 2",
-            FORWARD_WAIT_CANCELLED => "forward-wait-cancelled 2",
-            COMMENT_REFUSED => "comment-refused 7340045757",
-            BODY_EDIT_REFUSED => "body-edit-refused 2026-12-02T09:10:00Z",
-            BODY_EDIT_DROPPED => "body-edit-dropped 2026-12-02T09:10:00Z",
-            BODY_EDIT_FORWARDED => "body-edit-forwarded 2026-12-02T09:10:00Z",
-            COMMENT_DROPPED => "comment-dropped 7340045757",
-        }
-    }
-
-    fn reads(constant: &str, step: &str) -> bool {
-        let name = constant.strip_suffix(' ').unwrap_or(constant);
-        step == name
-            || step
-                .strip_prefix(name)
-                .is_some_and(|rest| rest.starts_with(' '))
-    }
-
-    #[test]
-    fn each_example_is_read_by_its_own_step_and_by_no_other() {
-        let table = table();
-        let mut extra = Vec::new();
-        for (name, constant, example) in &table {
-            assert!(reads(constant, example), "{name} does not read {example:?}");
-            assert!(
-                !constant.ends_with(' ') || example.len() > constant.len(),
-                "{name}'s example {example:?} has no fields"
-            );
-            for (other, other_constant, _) in &table {
-                if other != name && reads(other_constant, example) {
-                    extra.push((other.clone(), name.clone()));
-                }
-            }
-        }
-        assert!(extra.is_empty(), "read by another step: {extra:?}");
-    }
-
-    #[test]
-    fn every_step_declared_here_is_in_the_table() {
-        let source = include_str!("steps.rs");
-        let code = source.split("#[cfg(test)]").next().unwrap_or(source);
-        let mut module = None;
-        let mut declared = std::collections::BTreeSet::new();
-        for line in code.lines() {
-            let trimmed = line.trim();
-            if let Some(name) = trimmed
-                .strip_prefix("pub mod ")
-                .and_then(|rest| rest.strip_suffix(" {"))
-            {
-                module = Some(name);
-            } else if line == "}" {
-                module = None;
-            } else if let Some((_, rest)) = trimmed.split_once("const ") {
-                let name = rest.split(':').next().unwrap_or(rest);
-                declared.insert(match module {
-                    Some(module) => format!("{module}::{name}"),
-                    None => name.to_owned(),
-                });
-            }
-        }
-        let listed: Vec<String> = table().into_iter().map(|(name, _, _)| name).collect();
-        let unique: std::collections::BTreeSet<String> = listed.iter().cloned().collect();
-        assert_eq!(unique.len(), listed.len(), "a step is listed twice");
-        assert_eq!(declared, unique);
-    }
-
     mod typed {
         use super::super::{ReadResult, RoundKind, Step};
-        use super::super::{end_forms, gate_forms, launch_forms, round_forms};
-        use super::{reads, table};
+        use super::super::{end_forms, gate_forms, launch_forms, round_forms, send_forms};
         use foundry_proto::ids::SessionId;
 
         fn variant(step: &Step) -> &'static str {
@@ -1086,6 +1110,26 @@ mod tests {
                 Step::StuckStop { .. } => "StuckStop",
                 Step::StuckDetail { .. } => "StuckDetail",
                 Step::QuestionsCommenting { .. } => "QuestionsCommenting",
+                Step::SendIntent { .. } => "SendIntent",
+                Step::SendRefused { .. } => "SendRefused",
+                Step::SendTyped { .. } => "SendTyped",
+                Step::TurnRead { .. } => "TurnRead",
+                Step::ResultLineReminding { .. } => "ResultLineReminding",
+                Step::ResultLineReminded => "ResultLineReminded",
+                Step::InterruptionSent { .. } => "InterruptionSent",
+                Step::RateLimitedSent { .. } => "RateLimitedSent",
+                Step::AgentDiedResumed { .. } => "AgentDiedResumed",
+                Step::ForwardWait { .. } => "ForwardWait",
+                Step::ForwardWaitCancelled { .. } => "ForwardWaitCancelled",
+                Step::CommentRefused { .. } => "CommentRefused",
+                Step::CommentDropped { .. } => "CommentDropped",
+                Step::BodyEditRefused { .. } => "BodyEditRefused",
+                Step::BodyEditDropped { .. } => "BodyEditDropped",
+                Step::BodyEditForwarded { .. } => "BodyEditForwarded",
+                Step::ClaimRepairedFinished => "ClaimRepairedFinished",
+                Step::ClaimRepairedReleased => "ClaimRepairedReleased",
+                Step::ClaimAssigning => "ClaimAssigning",
+                Step::TurnModeRelay => "TurnModeRelay",
                 Step::Unknown(_) => "Unknown",
             }
         }
@@ -1096,8 +1140,8 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 67);
-            for name in launch_forms::NAMES {
+            assert_eq!(distinct.len(), 87);
+            for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
             for (tag, text) in gate_forms::ACCEPTED
@@ -1111,8 +1155,11 @@ mod tests {
                 .chain(round_forms::LENIENT)
                 .chain(round_forms::REJECTED)
                 .chain(launch_forms::ACCEPTED)
+                .chain(send_forms::ACCEPTED)
                 .chain(launch_forms::LENIENT)
+                .chain(send_forms::LENIENT)
                 .chain(launch_forms::REJECTED)
+                .chain(send_forms::REJECTED)
             {
                 assert!(names.contains(tag), "{tag}: {text:?}");
             }
@@ -1123,6 +1170,7 @@ mod tests {
                         .chain(end_forms::ACCEPTED)
                         .chain(round_forms::ACCEPTED)
                         .chain(launch_forms::ACCEPTED)
+                        .chain(send_forms::ACCEPTED)
                         .any(|(tag, _)| tag == name),
                     "{name}"
                 );
@@ -1136,7 +1184,53 @@ mod tests {
             }
             steps.extend(turn_read_and_claim_examples());
             steps.extend(launch_examples());
+            steps.extend(send_examples());
             steps
+        }
+
+        fn send_examples() -> Vec<Step> {
+            let at = "2026-12-02T09:10:00Z".to_owned();
+            vec![
+                Step::SendIntent {
+                    key: "forward-comment c1".into(),
+                    count: 2,
+                },
+                Step::SendIntent {
+                    key: format!("forward-body-edit body-edit-forwarded {at}"),
+                    count: 0,
+                },
+                Step::SendRefused {
+                    key: "forward-comment c1".into(),
+                },
+                Step::SendTyped {
+                    key: "forward-comment c1".into(),
+                },
+                Step::TurnRead { n: 3 },
+                Step::ResultLineReminding { k: 2 },
+                Step::ResultLineReminded,
+                Step::InterruptionSent { resumes: 1 },
+                Step::RateLimitedSent { run_ordinal: 2 },
+                Step::AgentDiedResumed { k: 2 },
+                Step::ForwardWait { k: 2 },
+                Step::ForwardWaitCancelled { k: 2 },
+                Step::CommentRefused {
+                    id: "7340045757".into(),
+                },
+                Step::CommentDropped {
+                    id: "7340045757".into(),
+                },
+                Step::BodyEditRefused {
+                    edited_at: at.clone(),
+                },
+                Step::BodyEditDropped {
+                    edited_at: at.clone(),
+                },
+                Step::BodyEditForwarded { edited_at: at },
+                Step::ClaimRepairedFinished,
+                Step::ClaimRepairedReleased,
+                Step::ClaimAssigning,
+                Step::TurnModeRelay,
+            ]
         }
 
         fn launch_examples() -> Vec<Step> {
@@ -1420,6 +1514,7 @@ mod tests {
                 .chain(end_forms::ACCEPTED)
                 .chain(round_forms::ACCEPTED)
                 .chain(launch_forms::ACCEPTED)
+                .chain(send_forms::ACCEPTED)
             {
                 let step = Step::parse(text);
                 assert_eq!(variant(&step), *name, "{text:?}");
@@ -1435,6 +1530,7 @@ mod tests {
                 .chain(end_forms::LENIENT)
                 .chain(round_forms::LENIENT)
                 .chain(launch_forms::LENIENT)
+                .chain(send_forms::LENIENT)
             {
                 assert_eq!(variant(&Step::parse(text)), *name, "{text:?}");
             }
@@ -1447,6 +1543,7 @@ mod tests {
                 .chain(end_forms::REJECTED)
                 .chain(round_forms::REJECTED)
                 .chain(launch_forms::REJECTED)
+                .chain(send_forms::REJECTED)
             {
                 let step = Step::parse(text);
                 assert_eq!(step, Step::Unknown((*text).to_owned()), "{text:?}");
@@ -1464,30 +1561,22 @@ mod tests {
         }
 
         #[test]
-        fn an_example_of_each_variant_prints_and_parses_back() {
-            for step in examples() {
-                assert_eq!(Step::parse(&step.to_string()), step);
-            }
-        }
-
-        #[test]
-        fn no_step_constant_left_reads_a_typed_step() {
-            for step in examples() {
+        fn an_example_of_each_variant_prints_back_byte_for_byte_and_parses_to_its_own_variant() {
+            let examples = examples();
+            let mut named = std::collections::BTreeMap::new();
+            for step in &examples {
                 let text = step.to_string();
-                for (name, constant, _) in table() {
-                    assert!(!reads(constant, &text), "{name} reads {text:?}");
-                }
+                let parsed = Step::parse(&text);
+                assert_eq!(parsed.to_string(), text);
+                assert_eq!(parsed, *step, "{text:?}");
+                named.insert(variant(step), variant(&parsed));
             }
-        }
-
-        #[test]
-        fn no_example_of_a_step_constant_left_is_a_typed_step() {
-            for (name, _, example) in table() {
-                assert_eq!(
-                    Step::parse(example),
-                    Step::Unknown(example.to_owned()),
-                    "{name}"
-                );
+            assert_eq!(named.len(), 87);
+            assert!(!named.contains_key("Unknown"));
+            let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
+            assert_eq!(parsed.len(), named.len());
+            for (name, parsed) in &named {
+                assert_eq!(name, parsed);
             }
         }
     }
@@ -2843,6 +2932,224 @@ pub(crate) mod launch_forms {
     #[test]
     fn every_form_is_tagged_with_one_of_the_nineteen_names_and_every_name_has_an_accepted_form() {
         assert_eq!(NAMES.len(), 19);
+        for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
+            assert!(NAMES.contains(tag), "{tag}: {text:?}");
+        }
+        for name in NAMES {
+            assert!(ACCEPTED.iter().any(|(tag, _)| tag == name), "{name}");
+            assert!(REJECTED.iter().any(|(tag, _)| tag == name), "{name}");
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod send_forms {
+    pub(crate) const NAMES: &[&str] = &[
+        "SendIntent",
+        "SendRefused",
+        "SendTyped",
+        "TurnRead",
+        "ResultLineReminding",
+        "ResultLineReminded",
+        "InterruptionSent",
+        "RateLimitedSent",
+        "AgentDiedResumed",
+        "ForwardWait",
+        "ForwardWaitCancelled",
+        "CommentRefused",
+        "CommentDropped",
+        "BodyEditRefused",
+        "BodyEditDropped",
+        "BodyEditForwarded",
+        "ClaimRepairedFinished",
+        "ClaimRepairedReleased",
+        "ClaimAssigning",
+        "TurnModeRelay",
+    ];
+
+    pub(crate) const ACCEPTED: &[(&str, &str)] = &[
+        ("SendIntent", "send-intent forward-comment c1 2"),
+        (
+            "SendIntent",
+            "send-intent forward-body-edit body-edit-forwarded 2026-12-02T09:10:00Z 0",
+        ),
+        ("SendIntent", "send-intent a 0"),
+        ("SendIntent", "send-intent a 18446744073709551615"),
+        ("SendIntent", "send-intent  5"),
+        ("SendIntent", "send-intent a b 5"),
+        ("SendIntent", "send-intent a  5"),
+        ("SendRefused", "send-refused forward-comment c1"),
+        ("SendRefused", "send-refused "),
+        ("SendRefused", "send-refused a b"),
+        ("SendRefused", "send-refused a "),
+        ("SendTyped", "send-typed forward-comment c1"),
+        ("SendTyped", "send-typed "),
+        ("SendTyped", "send-typed a b"),
+        ("TurnRead", "turn-read 0"),
+        ("TurnRead", "turn-read 3"),
+        ("TurnRead", "turn-read 18446744073709551615"),
+        ("ResultLineReminding", "result-line-reminding 0"),
+        ("ResultLineReminding", "result-line-reminding 2"),
+        ("ResultLineReminding", "result-line-reminding 4294967295"),
+        ("ResultLineReminding", "result-line-reminding 4294967296"),
+        (
+            "ResultLineReminding",
+            "result-line-reminding 18446744073709551615",
+        ),
+        ("ResultLineReminded", "result-line-reminded"),
+        ("InterruptionSent", "interruption-sent 0"),
+        ("InterruptionSent", "interruption-sent 1"),
+        ("InterruptionSent", "interruption-sent 4294967295"),
+        ("RateLimitedSent", "rate-limited-sent 0"),
+        ("RateLimitedSent", "rate-limited-sent 2"),
+        ("RateLimitedSent", "rate-limited-sent 4294967295"),
+        ("AgentDiedResumed", "agent-died-resumed 0"),
+        ("AgentDiedResumed", "agent-died-resumed 2"),
+        ("AgentDiedResumed", "agent-died-resumed 4294967295"),
+        ("ForwardWait", "forward-wait 0"),
+        ("ForwardWait", "forward-wait 2"),
+        ("ForwardWait", "forward-wait 4294967295"),
+        ("ForwardWaitCancelled", "forward-wait-cancelled 0"),
+        ("ForwardWaitCancelled", "forward-wait-cancelled 2"),
+        ("ForwardWaitCancelled", "forward-wait-cancelled 4294967295"),
+        ("CommentRefused", "comment-refused 7340045757"),
+        ("CommentRefused", "comment-refused "),
+        ("CommentRefused", "comment-refused a b"),
+        ("CommentRefused", "comment-refused  7"),
+        ("CommentDropped", "comment-dropped 7340045757"),
+        ("CommentDropped", "comment-dropped x"),
+        ("CommentDropped", "comment-dropped é"),
+        ("BodyEditRefused", "body-edit-refused 2026-12-02T09:10:00Z"),
+        ("BodyEditRefused", "body-edit-refused "),
+        ("BodyEditRefused", "body-edit-refused a b"),
+        ("BodyEditDropped", "body-edit-dropped 2026-12-02T09:10:00Z"),
+        ("BodyEditDropped", "body-edit-dropped "),
+        ("BodyEditDropped", "body-edit-dropped a b"),
+        (
+            "BodyEditForwarded",
+            "body-edit-forwarded 2026-12-02T09:10:00Z",
+        ),
+        ("BodyEditForwarded", "body-edit-forwarded "),
+        ("BodyEditForwarded", "body-edit-forwarded a b"),
+        ("BodyEditForwarded", "body-edit-forwarded  x"),
+        ("ClaimRepairedFinished", "claim-repaired finished"),
+        ("ClaimRepairedReleased", "claim-repaired released"),
+        ("ClaimAssigning", "claim-assigning"),
+        ("TurnModeRelay", "turn-mode relay"),
+    ];
+
+    pub(crate) const LENIENT: &[(&str, &str)] = &[
+        ("SendIntent", "send-intent a +5"),
+        ("SendIntent", "send-intent a 05"),
+        ("SendIntent", "send-intent a 00"),
+    ];
+
+    pub(crate) const REJECTED: &[(&str, &str)] = &[
+        ("SendIntent", "send-intent"),
+        ("SendIntent", "send-intent "),
+        ("SendIntent", "send-intent 5"),
+        ("SendIntent", "send-intent a"),
+        ("SendIntent", "send-intent a "),
+        ("SendIntent", "send-intent a -1"),
+        ("SendIntent", "send-intent a x"),
+        ("SendIntent", "send-intent a 5 "),
+        ("SendIntent", "send-intent a 18446744073709551616"),
+        ("SendIntent", "send-intentx a 5"),
+        ("SendIntent", "Send-intent a 5"),
+        ("SendRefused", "send-refused"),
+        ("SendRefused", "send-refusedx a"),
+        ("SendTyped", "send-typed"),
+        ("SendTyped", "send-typedx a"),
+        ("TurnRead", "turn-read"),
+        ("TurnRead", "turn-read "),
+        ("TurnRead", "turn-read 007"),
+        ("TurnRead", "turn-read 00"),
+        ("TurnRead", "turn-read +1"),
+        ("TurnRead", "turn-read -1"),
+        ("TurnRead", "turn-read 1 "),
+        ("TurnRead", "turn-read  1"),
+        ("TurnRead", "turn-read x"),
+        ("TurnRead", "turn-read 18446744073709551616"),
+        ("TurnRead", "turn-readx 1"),
+        ("TurnRead", "Turn-read 1"),
+        ("ResultLineReminding", "result-line-reminding"),
+        ("ResultLineReminding", "result-line-reminding "),
+        ("ResultLineReminding", "result-line-reminding 02"),
+        ("ResultLineReminding", "result-line-reminding x"),
+        (
+            "ResultLineReminding",
+            "result-line-reminding 18446744073709551616",
+        ),
+        ("ResultLineReminding", "result-line-reminding5"),
+        ("ResultLineReminding", "result-line-reminding 5 "),
+        ("ResultLineReminding", "result-line-reminding  5"),
+        ("ResultLineReminded", "result-line-reminded "),
+        ("ResultLineReminded", "result-line-reminded x"),
+        ("ResultLineReminded", "result-line-remindedx"),
+        ("InterruptionSent", "interruption-sent"),
+        ("InterruptionSent", "interruption-sent +1"),
+        ("InterruptionSent", "interruption-sent 1 "),
+        ("InterruptionSent", "interruption-sent 4294967296"),
+        ("InterruptionSent", "interruption-sentx 1"),
+        ("RateLimitedSent", "rate-limited-sent"),
+        ("RateLimitedSent", "rate-limited-sent 02"),
+        ("RateLimitedSent", "rate-limited-sent x"),
+        ("RateLimitedSent", "rate-limited-sent 4294967296"),
+        ("AgentDiedResumed", "agent-died-resumed"),
+        ("AgentDiedResumed", "agent-died-resumed -1"),
+        ("AgentDiedResumed", "agent-died-resumed 4294967296"),
+        ("ForwardWait", "forward-wait"),
+        ("ForwardWait", "forward-wait "),
+        ("ForwardWait", "forward-wait 007"),
+        ("ForwardWait", "forward-wait -1"),
+        ("ForwardWait", "forward-wait 1 "),
+        ("ForwardWait", "forward-wait x"),
+        ("ForwardWait", "forward-wait 4294967296"),
+        ("ForwardWait", "forward-waitx 1"),
+        ("ForwardWaitCancelled", "forward-wait-cancelledx 1"),
+        ("ForwardWaitCancelled", "forward-wait-cancelled"),
+        ("ForwardWaitCancelled", "forward-wait-cancelled "),
+        ("ForwardWaitCancelled", "forward-wait-cancelled 02"),
+        ("ForwardWaitCancelled", "forward-wait-cancelled x"),
+        ("ForwardWaitCancelled", "forward-wait-cancelled 2 "),
+        ("ForwardWaitCancelled", "forward-wait-cancelled 4294967296"),
+        ("CommentRefused", "comment-refused"),
+        ("CommentRefused", "comment-refusedx 1"),
+        ("CommentDropped", "comment-dropped"),
+        ("CommentDropped", "comment-dropped "),
+        ("CommentDropped", "comment-dropped a b"),
+        ("CommentDropped", "comment-dropped  a"),
+        ("CommentDropped", "comment-dropped a "),
+        ("CommentDropped", "comment-dropped a\tb"),
+        ("CommentDropped", "comment-dropped a\nb"),
+        ("CommentDropped", "comment-dropped a\u{7}b"),
+        ("CommentDropped", "comment-dropped a\u{a0}b"),
+        ("CommentDropped", "comment-droppedx 1"),
+        ("BodyEditRefused", "body-edit-refused"),
+        ("BodyEditRefused", "body-edit-refusedx a"),
+        ("BodyEditDropped", "body-edit-dropped"),
+        ("BodyEditDropped", "body-edit-droppedx a"),
+        ("BodyEditForwarded", "body-edit-forwarded"),
+        ("BodyEditForwarded", "body-edit-forwardedx a"),
+        ("ClaimRepairedFinished", "claim-repaired finished "),
+        ("ClaimRepairedFinished", "claim-repaired Finished"),
+        ("ClaimRepairedFinished", "claim-repaired"),
+        ("ClaimRepairedReleased", "claim-repaired released "),
+        ("ClaimRepairedReleased", "claim-repaired  released"),
+        ("ClaimRepairedReleased", "claim-repaired x"),
+        ("ClaimAssigning", "claim-assigning "),
+        ("ClaimAssigning", "claim-assigning x"),
+        ("ClaimAssigning", "claim-assigningx"),
+        ("TurnModeRelay", "turn-mode"),
+        ("TurnModeRelay", "turn-mode relay "),
+        ("TurnModeRelay", "turn-mode headless"),
+        ("TurnModeRelay", "turn-mode  relay"),
+        ("TurnModeRelay", "Turn-mode relay"),
+    ];
+
+    #[test]
+    fn every_form_is_tagged_with_one_of_the_twenty_names_and_every_name_has_an_accepted_form() {
+        assert_eq!(NAMES.len(), 20);
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");
         }

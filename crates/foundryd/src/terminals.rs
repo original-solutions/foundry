@@ -20,7 +20,7 @@ use nix::fcntl::{Flock, FlockArg};
 use tokio::net::UnixStream;
 use tokio::task::AbortHandle;
 
-use crate::store::{Store, StoreError};
+use crate::store::{SharedStore, Store, StoreError};
 
 /// How long the watcher waits before it attaches again to a holder that dropped it, and the
 /// most it waits after repeated failures.
@@ -364,17 +364,18 @@ impl Terminals {
         self.inner.remove_env_files().await?;
         self.inner.hang_up_held().await?;
         let (store, me) = (self.inner.store.clone(), self.inner.me);
-        let held = tokio::task::spawn_blocking(move || -> Result<Vec<Terminal>, StoreError> {
-            let records = lock(&store).since(me, 0)?;
-            Ok(records
-                .into_iter()
-                .filter_map(|record| match record {
-                    AnyRecord::Terminal(r) if !r.deleted => Some(r.body),
-                    _ => None,
-                })
-                .collect())
-        })
-        .await??;
+        let held = SharedStore::from(store)
+            .run(move |store| -> Result<Vec<Terminal>, StoreError> {
+                let records = store.since(me, 0)?;
+                Ok(records
+                    .into_iter()
+                    .filter_map(|record| match record {
+                        AnyRecord::Terminal(r) if !r.deleted => Some(r.body),
+                        _ => None,
+                    })
+                    .collect())
+            })
+            .await?;
         for body in held {
             if self.inner.entry(body.id).is_ok() {
                 continue;
@@ -603,18 +604,18 @@ impl Inner {
     /// busy store never stalls an async worker.
     async fn write(&self, body: Terminal, deleted: bool) -> Result<(), TerminalError> {
         let (store, me) = (self.store.clone(), self.me);
-        tokio::task::spawn_blocking(move || -> Result<(), StoreError> {
-            let mut store = lock(&store);
-            let record = Record {
-                owner: me,
-                version: store.own_next_version()?,
-                deleted,
-                body,
-            };
-            store.apply(&AnyRecord::Terminal(record), me)?;
-            Ok(())
-        })
-        .await??;
+        SharedStore::from(store)
+            .run(move |store| -> Result<(), StoreError> {
+                let record = Record {
+                    owner: me,
+                    version: store.own_next_version()?,
+                    deleted,
+                    body,
+                };
+                store.apply(&AnyRecord::Terminal(record), me)?;
+                Ok(())
+            })
+            .await?;
         Ok(())
     }
 

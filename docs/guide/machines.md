@@ -55,7 +55,7 @@ The page keeps each machine's last answer for each range in this browser, so the
 
 ## Let Foundry choose a machine
 
-When the fleet has more than one machine, the New task box has an **on** menu: **this machine**, **let Foundry choose**, or a machine by name. An offline machine is listed but cannot be picked. With **let Foundry choose**, Foundry picks the online machine under all its limits with the lowest load per core. Fewer sessions breaks a tie.
+When the fleet has more than one machine, the New task box has an **on** menu: **this machine**, **let Foundry choose**, a machine by name, or **Vims** when it is offered, as [The first-run screen](getting-started.md#the-first-run-screen) says. An offline machine is listed but cannot be picked. With **let Foundry choose**, Foundry picks the online machine under all its limits with the lowest load per core. Fewer sessions breaks a tie.
 
 With more than one machine, the top of the machines view tells you where such a task would go now, for example `studio takes the next task`, and how many machines have room. If none has, it says **No machine has room** and lists why each was passed over. It works from each machine's last numbers, so a task already on its way to a machine can still change the pick.
 

@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session, Terminal, Workspace};
@@ -150,6 +151,54 @@ pub enum StoreError {
 /// One machine's SQLite database.
 pub struct Store {
     conn: Connection,
+    #[cfg(test)]
+    faults: std::cell::RefCell<BTreeMap<Op, usize>>,
+}
+
+#[derive(Clone)]
+pub struct SharedStore(Arc<Mutex<Store>>);
+
+impl SharedStore {
+    pub fn new(store: Store) -> Self {
+        Self(Arc::new(Mutex::new(store)))
+    }
+
+    pub fn inner(&self) -> &Arc<Mutex<Store>> {
+        &self.0
+    }
+
+    pub fn lock(&self) -> MutexGuard<'_, Store> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Store) -> T + Send + 'static,
+    ) -> T {
+        let shared = self.clone();
+        match tokio::task::spawn_blocking(move || work(&mut shared.lock())).await {
+            Ok(value) => value,
+            Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+            Err(_) => std::future::pending().await,
+        }
+    }
+}
+
+impl From<Arc<Mutex<Store>>> for SharedStore {
+    fn from(store: Arc<Mutex<Store>>) -> Self {
+        Self(store)
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Op {
+    Apply(&'static str),
+    ApplyFactory,
+    SessionTurn,
+    SessionsOf,
+    Since,
+    Workspace,
 }
 
 impl Store {
@@ -168,7 +217,46 @@ impl Store {
         }
         conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY;")?;
         migrate(&mut conn, MIGRATIONS.len())?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            #[cfg(test)]
+            faults: std::cell::RefCell::default(),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail(&self, op: Op, times: usize) {
+        let mut faults = self.faults.borrow_mut();
+        if times == 0 {
+            faults.remove(&op);
+        } else {
+            faults.insert(op, times);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear_faults(&self) {
+        self.faults.borrow_mut().clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn failing(&self, op: Op) -> usize {
+        self.faults.borrow().get(&op).copied().unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    fn fault(&self, op: Op) -> Result<(), StoreError> {
+        let mut faults = self.faults.borrow_mut();
+        match faults.get_mut(&op) {
+            Some(left) if *left > 0 => {
+                *left -= 1;
+                Err(StoreError::Sqlite(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                    None,
+                )))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// While `on`, every write fails and reads still work: how a test makes the store refuse
@@ -186,6 +274,8 @@ impl Store {
         if record.owner() != from {
             return Ok(Applied::NotOwner);
         }
+        #[cfg(test)]
+        self.fault(Op::Apply(key(record).0))?;
         let tx = self.conn.transaction()?;
         let applied = apply_in_tx(&tx, record, from)?;
         if applied == Applied::Stored {
@@ -243,6 +333,8 @@ impl Store {
     /// an error: `since` never silently skips a stored row. Reading such rows after a
     /// rollback belongs to sync (task 12) and rollback (task 18).
     pub fn since(&self, owner: MachineId, version: u64) -> Result<Vec<AnyRecord>, StoreError> {
+        #[cfg(test)]
+        self.fault(Op::Since)?;
         self.since_limited(owner, version, usize::MAX)
     }
 
@@ -273,6 +365,8 @@ impl Store {
 
     /// The workspace record with `id`, deleted or not, read by its key without the rest.
     pub fn workspace(&self, id: WorkspaceId) -> Result<Option<Record<Workspace>>, StoreError> {
+        #[cfg(test)]
+        self.fault(Op::Workspace)?;
         let mut query = self
             .conn
             .prepare_cached("SELECT record FROM records WHERE kind = 'workspace' AND id = ?1")?;
@@ -372,6 +466,8 @@ impl Store {
     /// session rows of `owner` are read, and one this build cannot parse, such as a newer
     /// build's, is left out with a warning, so it does not hide the rest.
     pub fn sessions_of(&self, owner: MachineId) -> Result<Vec<Record<Session>>, StoreError> {
+        #[cfg(test)]
+        self.fault(Op::SessionsOf)?;
         let mut query = self.conn.prepare_cached(
             "SELECT version, record FROM records WHERE owner = ?1 AND kind = 'session' \
              ORDER BY version",
@@ -616,4 +712,169 @@ fn to_sql(what: &'static str, value: u64) -> Result<i64, StoreError> {
 /// Every stored version went in through [`to_sql`] or counts up from 0, so it is not negative.
 fn from_sql(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod shared_store {
+    use super::*;
+
+    fn shared() -> (tempfile::TempDir, SharedStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        (dir, SharedStore::new(store))
+    }
+
+    fn is_busy(error: &StoreError) -> bool {
+        matches!(
+            error,
+            StoreError::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
+                if failure.code == rusqlite::ErrorCode::DatabaseBusy
+        )
+    }
+
+    #[tokio::test]
+    async fn run_returns_the_value_the_closure_computed_with_the_store() {
+        let (_dir, shared) = shared();
+        let owner = MachineId(uuid::Uuid::from_u128(1));
+        let record = AnyRecord::Terminal(Record {
+            owner,
+            version: 1,
+            deleted: false,
+            body: Terminal {
+                id: TerminalId(uuid::Uuid::from_u128(2)),
+                workspace: WorkspaceId(uuid::Uuid::from_u128(1)),
+                state: foundry_proto::state::TerminalState::Running,
+                exit_code: None,
+            },
+        });
+        assert_eq!(
+            shared.lock().apply(&record, owner).unwrap(),
+            Applied::Stored
+        );
+
+        let records = shared.run(move |store| store.since(owner, 0)).await;
+
+        assert_eq!(records.unwrap(), vec![record]);
+    }
+
+    #[tokio::test]
+    async fn run_raises_a_panic_of_the_closure_in_the_awaiting_task() {
+        let (_dir, shared) = shared();
+
+        let joined = tokio::spawn(async move {
+            shared
+                .run(|_| -> () {
+                    panic!("the closure panicked");
+                })
+                .await
+        })
+        .await;
+
+        let error = joined.unwrap_err();
+        assert!(error.is_panic());
+        let payload = error.into_panic();
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"the closure panicked")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mutex_poisoned_by_a_panicking_holder_still_serves_lock_and_run() {
+        let (_dir, shared) = shared();
+        let holder = shared.clone();
+        let poisoned = std::thread::spawn(move || {
+            let _guard = holder.lock();
+            panic!("a holder panicked");
+        })
+        .join();
+        assert!(poisoned.is_err());
+        assert!(shared.inner().is_poisoned());
+        let owner = MachineId(uuid::Uuid::from_u128(1));
+
+        assert!(shared.lock().since(owner, 0).unwrap().is_empty());
+        assert!(shared.run(move |store| store.since(owner, 0)).await.is_ok());
+    }
+
+    #[test]
+    fn the_shared_store_converts_from_and_exposes_the_arc_it_wraps() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        let arc = Arc::new(Mutex::new(store));
+
+        let shared = SharedStore::from(Arc::clone(&arc));
+
+        assert!(Arc::ptr_eq(shared.inner(), &arc));
+    }
+
+    #[test]
+    fn a_counted_fault_fails_the_next_calls_of_one_op_and_then_lets_it_succeed() {
+        let (_dir, shared) = shared();
+        let owner = MachineId(uuid::Uuid::from_u128(1));
+        let store = shared.lock();
+        store.fail(Op::Since, 2);
+
+        assert!(is_busy(&store.since(owner, 0).unwrap_err()));
+        assert_eq!(store.failing(Op::Since), 1);
+        assert!(store.sessions_of(owner).is_ok());
+        assert!(is_busy(&store.since(owner, 0).unwrap_err()));
+        assert_eq!(store.failing(Op::Since), 0);
+        assert!(store.since(owner, 0).is_ok());
+    }
+
+    #[test]
+    fn a_fault_of_zero_clears_the_count() {
+        let (_dir, shared) = shared();
+        let owner = MachineId(uuid::Uuid::from_u128(1));
+        let store = shared.lock();
+        store.fail(Op::Since, 5);
+
+        store.fail(Op::Since, 0);
+
+        assert!(store.since(owner, 0).is_ok());
+    }
+
+    #[test]
+    fn clear_faults_zeroes_every_armed_op() {
+        let (_dir, shared) = shared();
+        let store = shared.lock();
+        store.fail(Op::Since, 2);
+        store.fail(Op::Workspace, 3);
+
+        store.clear_faults();
+
+        assert_eq!(store.failing(Op::Since), 0);
+        assert_eq!(store.failing(Op::Workspace), 0);
+    }
+
+    #[test]
+    fn a_fault_on_apply_names_the_kind_of_record_it_fails() {
+        let (_dir, shared) = shared();
+        let me = MachineId(uuid::Uuid::from_u128(1));
+        let record = AnyRecord::Terminal(Record {
+            owner: me,
+            version: 1,
+            deleted: false,
+            body: Terminal {
+                id: TerminalId(uuid::Uuid::from_u128(2)),
+                workspace: WorkspaceId(uuid::Uuid::from_u128(1)),
+                state: foundry_proto::state::TerminalState::Running,
+                exit_code: None,
+            },
+        });
+        let mut store = shared.lock();
+        store.fail(Op::Apply("session"), 1);
+
+        assert_eq!(store.apply(&record, me).unwrap(), Applied::Stored);
+        assert_eq!(store.failing(Op::Apply("session")), 1);
+        store.fail(Op::Apply("terminal"), 1);
+        let again = match record {
+            AnyRecord::Terminal(mut r) => {
+                r.version = 2;
+                AnyRecord::Terminal(r)
+            }
+            other => other,
+        };
+        assert!(is_busy(&store.apply(&again, me).unwrap_err()));
+    }
 }

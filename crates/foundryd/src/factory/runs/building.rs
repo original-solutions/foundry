@@ -9,7 +9,7 @@
 //! in `triage` or `building` that has worked longer than `limits.minutes`.
 //!
 //! A turn is acted on once. The last line written for a turn that leaves the run going is the
-//! step `turn-read <n>` ([`TURN_READ`]); every write before it carries its own marker, so a
+//! step `turn-read <n>` ([`steps::Step::TurnRead`]); every write before it carries its own marker, so a
 //! pass cut short repeats nothing. A session that idles through a gate has its newest turn
 //! read already and is sent nothing. A session idle with no turn ended may not have taken its
 //! launch: when that launch is `start`'s (no interruption, and no feedback round owns the run),
@@ -121,7 +121,7 @@ use super::{
 use super::{feedback, gating};
 use crate::factory::github::{OtherKind, TrackerError};
 use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome};
-use crate::factory::ledger::steps::{RESULT_LINE_REMINDED, RESULT_LINE_REMINDING, TURN_READ};
+use crate::factory::ledger::steps;
 use crate::factory::lifecycle::result_line::{
     self, NO_MESSAGE, NO_RESULT_LINE, SAID_STUCK, SessionResult,
 };
@@ -589,9 +589,9 @@ impl Step<'_, '_> {
 
     /// The turn acted on, recorded as the last line of acting on it.
     fn mark_read(&self, n: u64) -> Result<(), RunError> {
-        self.ctx.record_step(
+        self.ctx.write_step(
             self.run,
-            &format!("{TURN_READ}{n}"),
+            &steps::Step::TurnRead { n },
             &self.cause("turn-read"),
         )
     }
@@ -657,9 +657,9 @@ impl Step<'_, '_> {
                 if seen.sends.get(&key).is_some_and(SendTries::pending) {
                     record_send_typed(self.ctx, self.run, CauseStep::Advance, &key)?;
                 }
-                self.ctx.record_step(
+                self.ctx.write_step(
                     self.run,
-                    RESULT_LINE_REMINDED,
+                    &steps::Step::ResultLineReminded,
                     &self.cause("result-line-reminded"),
                 )?;
                 reminded = true;
@@ -713,9 +713,9 @@ impl Step<'_, '_> {
                     if pending_send(seen, &reminder_key(turn.turn)).is_some() {
                         return Ok(BuildStep::Running);
                     }
-                    self.ctx.record_step(
+                    self.ctx.write_step(
                         self.run,
-                        &format!("{RESULT_LINE_REMINDING} {}", turn.turn),
+                        &steps::Step::ResultLineReminding { k: turn.turn },
                         &self.cause("result-line-reminding"),
                     )?;
                     return self.send_reminder(at, turn, Some(&message));
@@ -749,9 +749,9 @@ impl Step<'_, '_> {
             // first would read the same turn again as ended with no line and go stuck at once.
             Ok(()) => {
                 self.mark_read(turn.turn)?;
-                self.ctx.record_step(
+                self.ctx.write_step(
                     self.run,
-                    RESULT_LINE_REMINDED,
+                    &steps::Step::ResultLineReminded,
                     &self.cause("result-line-reminded"),
                 )?;
                 Ok(BuildStep::Reminded)
@@ -3948,7 +3948,7 @@ mod tests {
             assert!(
                 !rig.steps(&run)
                     .iter()
-                    .any(|step| step.starts_with(RESULT_LINE_REMINDING))
+                    .any(|step| step.starts_with("result-line-reminding"))
             );
             assert!(!holding(&rig));
         }

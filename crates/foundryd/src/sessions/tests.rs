@@ -21,7 +21,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::secrets::{GATEWAY, Kept, MemorySecrets, SecretsError};
-use crate::store::Store;
+use crate::store::{Op, Store};
 use crate::sync::{Conn, Dialer, Peers};
 use crate::terminals::Output;
 use crate::test_log::Logged;
@@ -258,15 +258,7 @@ impl Drop for Fixture {
 /// The newest record held for session `id`.
 fn record(store: &Mutex<Store>, me: MachineId, id: SessionId) -> Option<Record<Session>> {
     let store = store.lock().unwrap();
-    store
-        .since(me, 0)
-        .unwrap()
-        .into_iter()
-        .filter_map(|record| match record {
-            AnyRecord::Session(r) if r.body.id == id => Some(r),
-            _ => None,
-        })
-        .next_back()
+    store.session(id).unwrap().filter(|r| r.owner == me)
 }
 
 /// Every record held for session `id`.
@@ -966,10 +958,7 @@ async fn ten_minutes_of_silence_since_the_last_hook_or_output_is_stuck_and_one_b
 
 /// Makes the next `n` writes of session records fail, as a busy store would.
 fn fail_next_writes(f: &Fixture, n: usize) {
-    f.sessions
-        .inner
-        .fail_writes
-        .store(n, std::sync::atomic::Ordering::SeqCst);
+    f.store.lock().unwrap().fail(Op::Apply("session"), n);
 }
 
 #[tokio::test]
@@ -983,10 +972,7 @@ async fn an_exit_whose_record_cannot_be_written_is_written_once_the_store_answer
     f.until_state(id, SessionState::Finished).await;
     until("its files to go", || f.files_gone(id)).await;
     assert_eq!(
-        f.sessions
-            .inner
-            .fail_writes
-            .load(std::sync::atomic::Ordering::SeqCst),
+        f.store.lock().unwrap().failing(Op::Apply("session")),
         0,
         "every failure was met and tried past"
     );
@@ -1098,10 +1084,7 @@ async fn an_exit_that_cannot_be_read_is_tried_again_with_a_growing_wait_and_one_
     let f = Fixture::new("- wait_input\n- exit: 0\n").await;
     let id = f.start().await;
     let terminal = f.record(id).unwrap().body.terminal;
-    f.sessions
-        .inner
-        .fail_exit_reads
-        .store(4, std::sync::atomic::Ordering::SeqCst);
+    f.store.lock().unwrap().fail(Op::Since, 4);
 
     let entered = Instant::now();
     f.enter(id).await;

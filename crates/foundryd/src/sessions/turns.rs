@@ -458,10 +458,6 @@ impl Inner {
         if let Some(tally) = lock(&self.factory).counts.get(&session) {
             return Ok(*tally);
         }
-        #[cfg(test)]
-        if super::take_one(&self.fail_turn_reads) {
-            return Err(super::busy().into());
-        }
         let found = self
             .on_store(move |store| store.session_turn(session))
             .await?;
@@ -544,10 +540,6 @@ impl Inner {
         let tally = self.tally(session).await?;
         if tally.want == tally.stored {
             return Ok(());
-        }
-        #[cfg(test)]
-        if super::take_one(&self.fail_turn_writes) {
-            return Err(super::busy().into());
         }
         let me = self.me;
         let want = tally.want;
