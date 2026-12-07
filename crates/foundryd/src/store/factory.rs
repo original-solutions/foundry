@@ -1810,6 +1810,7 @@ mod host_sessions {
                 prompt_unconfirmed: false,
                 fresh_resume: false,
                 failure: None,
+                attempts: Default::default(),
             }),
         }
     }

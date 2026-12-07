@@ -2,7 +2,9 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { machineQuery, type Briefs, type Changes, type Mark } from "./api";
 import { fleet, withFactory, type MachineView } from "./fleet";
+import { useState } from "react";
 import { JumpPalette } from "./JumpPalette";
+import { PEEK_REST } from "./Peek";
 import { factoryStatus, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { json, renderApp } from "./test-utils";
 
@@ -108,6 +110,56 @@ describe("the jump palette's preview", () => {
     expect(within(peek).getByText("README.md")).toBeDefined();
     await waitFor(() => expect(urls).toContain("/api/sessions/s3/trail"));
     expect(urls.filter((u) => u.includes("w1") || u.includes("s1"))).toEqual([]);
+  });
+
+  describe("when a session's state changes", () => {
+    const stuck = fleet(
+      records.map((r) => (r.kind === "session" && r.body.id === "s1" ? { ...r, body: { ...r.body, state: "stuck" as const } } : r)),
+      settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }, { id: OTHER, name: "laptop", address: "b", key: "" }] }),
+      briefs,
+    );
+    function Moving() {
+      const [now, setNow] = useState(machines);
+      return (
+        <>
+          <button type="button" onClick={() => setNow(stuck)}>
+            change state
+          </button>
+          <JumpPalette machines={now} open onOpenChange={() => {}} onCreate={() => {}} />
+        </>
+      );
+    }
+    async function shown() {
+      const view = await renderApp(<Moving />);
+      view.client.setQueryData(machineQuery.queryKey, ME);
+      const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+      await within(dialog).findByText("1 command · 1 edit");
+      return { input: within(dialog).getByRole("combobox"), change: () => fireEvent.click(screen.getByRole("button", { name: "change state", hidden: true })) };
+    }
+    const trailReads = () => urls.filter((u) => u === "/api/sessions/s1/trail").length;
+
+    it("reads the shown session's trail again", async () => {
+      const { change } = await shown();
+      const before = trailReads();
+      change();
+      await waitFor(() => expect(trailReads()).toBe(before + 1));
+      await new Promise((r) => setTimeout(r, PEEK_REST + 100));
+      expect(trailReads()).toBe(before + 1);
+    });
+
+    it("reads a session's trail once when the highlight comes back to it after its state changed", async () => {
+      const { input, change } = await shown();
+      const before = trailReads();
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      await waitFor(() => expect(urls).toContain("/api/sessions/s3/trail"));
+      change();
+      fireEvent.keyDown(input, { key: "ArrowUp" });
+      fireEvent.keyDown(input, { key: "ArrowUp" });
+      await waitFor(() => expect(trailReads()).toBe(before + 1));
+      await new Promise((r) => setTimeout(r, PEEK_REST + 100));
+      expect(trailReads()).toBe(before + 1);
+    });
   });
 
   it("says a shell has no steps, and shows how it ended", async () => {

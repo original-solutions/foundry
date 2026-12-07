@@ -1,12 +1,20 @@
 use foundry_proto::factory::{RunEvent, RunId};
-use foundry_proto::ids::{MachineId, WorkspaceId};
+use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
+use foundry_proto::record::{Record, Workspace};
+use foundry_proto::state::{SessionState, TerminalState};
 use serde_json::Value;
 
-use super::progress::{Seen, UNREACHABLE_FOR, step_text};
-use super::{RunContext, RunError, StuckEnd};
-use crate::factory::ledger::events::Cause;
+use super::progress::{Seen, UNREACHABLE_FOR, step_text, text_stop};
+use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
+use super::{Progress, RunContext, RunError, Stop, StuckEnd, session_id};
+use crate::factory::ledger::events::{Cause, Event, ModelOption, OptionValue, ResumedFrom};
 use crate::factory::ledger::steps::{RoundKind, STUCK_DETAIL, STUCK_STOP, Step};
-use crate::factory::worker::{Target, WorkerError};
+use crate::factory::lifecycle::State;
+use crate::factory::messages::{self, LAUNCH_FAILED, Message, prepare_output_tail};
+use crate::factory::text;
+use crate::factory::worker::{CreateWorkspace, Target, WorkerError, fleet_machine};
+use crate::sessions::factory::{FactoryStart, SendRefused};
+use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 pub(super) fn unreachable_long(ctx: &RunContext<'_>, machine: MachineId) -> bool {
     ctx.view.unreachable_for(Target::Machine(machine)) >= UNREACHABLE_FOR
@@ -118,6 +126,366 @@ pub(super) fn stuck_step<S>(end: StuckEnd, stuck: S, abandoned: S, ended: S) -> 
         StuckEnd::Stuck => stuck,
         StuckEnd::Abandoned => abandoned,
         StuckEnd::Ended => ended,
+    }
+}
+
+const fn label(kind: RoundKind) -> &'static str {
+    match kind {
+        RoundKind::Resume => "resume",
+        RoundKind::Feedback => "feedback",
+    }
+}
+
+pub(super) const fn setup_failed(kind: RoundKind) -> &'static str {
+    match kind {
+        RoundKind::Resume => "resume-setup-failed",
+        RoundKind::Feedback => "feedback-setup-failed",
+    }
+}
+
+pub(super) const fn launch_failed(kind: RoundKind) -> &'static str {
+    match kind {
+        RoundKind::Resume => "resume-launch-failed",
+        RoundKind::Feedback => "feedback-launch-failed",
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NoApproval {
+    Invalid,
+    Stuck,
+}
+
+pub(super) struct RoundLaunch<'a> {
+    pub(super) kind: RoundKind,
+    pub(super) k: u32,
+    pub(super) name: String,
+    pub(super) target: Target,
+    pub(super) requested: bool,
+    pub(super) workspace: Option<WorkspaceId>,
+    pub(super) sending: bool,
+    pub(super) branch: Option<&'a str>,
+    pub(super) title: Option<String>,
+    pub(super) no_approval: NoApproval,
+    pub(super) with_launch: Option<(Event, Cause)>,
+}
+
+#[derive(Debug)]
+pub(super) enum RoundStep {
+    GivenUp,
+    AwaitingWorkspace,
+    AwaitingSetup,
+    Started { session: SessionId },
+    Resent { session: SessionId },
+    Taken,
+    Stuck { code: &'static str, stop: Stop },
+}
+
+pub(super) fn carry_on(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+    seen: &Seen,
+    at: &mut Progress,
+    round: RoundLaunch<'_>,
+    first: impl FnOnce() -> Result<Message, RunError>,
+) -> Result<RoundStep, RunError> {
+    let RoundLaunch {
+        kind,
+        k,
+        name,
+        target,
+        requested,
+        workspace,
+        sending,
+        branch,
+        title,
+        no_approval,
+        with_launch,
+    } = round;
+    if unreachable_long(ctx, fleet_machine(target)?) {
+        note_step(
+            ctx,
+            run,
+            kind,
+            &Step::RoundMachineGivenUp {
+                kind,
+                k,
+                machine: Some(target.to_string()),
+            },
+            kind.machine_given_up().trim_end(),
+        )?;
+        return Ok(RoundStep::GivenUp);
+    }
+    let named = ctx.view.workspaces_named(ctx.project.id, &name);
+    let record = match workspace {
+        Some(id) => match named.iter().find(|record| record.body.id == id) {
+            Some(record) => (*record).clone(),
+            None => return Ok(RoundStep::AwaitingWorkspace),
+        },
+        None => {
+            if !requested {
+                note_step(
+                    ctx,
+                    run,
+                    kind,
+                    &Step::RoundRequested {
+                        kind,
+                        k,
+                        name: Some(name.clone()),
+                    },
+                    kind.requested().trim_end(),
+                )?;
+            }
+            let id = match named.iter().find(|record| {
+                Target::Machine(record.owner) == target && record.body.setup.is_some()
+            }) {
+                Some(record) => record.body.id,
+                None => {
+                    let checkout = match branch {
+                        Some(branch) => Checkout::Branch {
+                            name: branch.to_owned(),
+                        },
+                        None => Checkout::NewBranch {
+                            base: run_base(ctx, seen),
+                            branch: Some(name.clone()),
+                        },
+                    };
+                    ctx.create(
+                        target,
+                        CreateWorkspace {
+                            project: ctx.project.id,
+                            name: name.clone(),
+                            checkout,
+                            setup: Setup::Own,
+                            tag: FactoryTag {
+                                project: ctx.project.id,
+                                run: run.to_string(),
+                            },
+                            turn_mode: super::turn_mode(events),
+                        },
+                    )?
+                }
+            };
+            note_step(
+                ctx,
+                run,
+                kind,
+                &Step::RoundWorkspace {
+                    kind,
+                    k,
+                    workspace: Some(id.to_string()),
+                },
+                kind.workspace().trim_end(),
+            )?;
+            return Ok(RoundStep::AwaitingWorkspace);
+        }
+    };
+    let workspace = record.body.id;
+    at.worktree = Some(workspace.to_string());
+    if let Some(terminal) = record.body.setup {
+        match ctx.view.terminal(terminal) {
+            Some((TerminalState::Exited, Some(0))) => {}
+            Some((TerminalState::Exited, _)) => {
+                let stop = match ctx.tail(terminal) {
+                    Ok(tail) => Stop {
+                        reason: SETUP_FAILED.into(),
+                        session_text: Some(prepare_output_tail(&tail)),
+                        recorded_text: Some(text::sanitize(&tail, true)),
+                        ..Stop::default()
+                    },
+                    Err(RunError::Worker(WorkerError::Failed(_))) => Stop::new(SETUP_FAILED),
+                    Err(error) => return Err(error),
+                };
+                return Ok(RoundStep::Stuck {
+                    code: setup_failed(kind),
+                    stop,
+                });
+            }
+            _ => {
+                ctx.advance(workspace)?;
+                return Ok(RoundStep::AwaitingSetup);
+            }
+        }
+    }
+    let launched = Launched {
+        run,
+        seen,
+        record: &record,
+        target,
+        kind,
+        branch,
+        title,
+        with_launch,
+    };
+    if let Some(found) = ctx.view.session_of(workspace)
+        && ctx.view.session_turn(found.body.id).is_some()
+    {
+        return launched.record(ctx, at, found.body.id);
+    }
+    if no_approval == NoApproval::Invalid && seen.approved_at.is_none() {
+        return Err(RunError::Invalid(format!("run {run} records no approval")));
+    }
+    if let Some((code, reason)) = text_stop(ctx, run.issue(), seen)? {
+        return Ok(RoundStep::Stuck {
+            code,
+            stop: Stop::new(reason),
+        });
+    }
+    let first = first()?;
+    let start = FactoryStart {
+        project: ctx.project.id,
+        login: ctx.project.login.clone(),
+        model: model_of(ctx, seen),
+        effort: ctx.settings.fleet.effort.clone(),
+    };
+    ctx.held()?;
+    if sending {
+        note_step(
+            ctx,
+            run,
+            kind,
+            &Step::RoundEndingSessions { kind, k },
+            kind.ending_sessions().trim_end(),
+        )?;
+        ctx.end_sessions(workspace)?;
+    } else {
+        note_step(
+            ctx,
+            run,
+            kind,
+            &Step::RoundSending { kind, k },
+            kind.sending().trim_end(),
+        )?;
+    }
+    match ctx.start_session(workspace, start, first) {
+        Ok(session) => launched.record(ctx, at, session),
+        Err(RunError::Worker(WorkerError::Failed(what))) => {
+            let detail = if sending {
+                messages::session_may_exist_note(
+                    &what,
+                    &format!("foundry:{run}:{}-{k}", label(kind)),
+                )
+            } else {
+                what
+            };
+            Ok(RoundStep::Stuck {
+                code: launch_failed(kind),
+                stop: Stop {
+                    reason: LAUNCH_FAILED.into(),
+                    detail: Some(detail),
+                    ..Stop::default()
+                },
+            })
+        }
+        Err(error) => Err(error),
+    }
+}
+
+struct Launched<'a> {
+    run: &'a RunId,
+    seen: &'a Seen,
+    record: &'a Record<Workspace>,
+    target: Target,
+    kind: RoundKind,
+    branch: Option<&'a str>,
+    title: Option<String>,
+    with_launch: Option<(Event, Cause)>,
+}
+
+impl Launched<'_> {
+    fn record(
+        self,
+        ctx: &RunContext<'_>,
+        at: &mut Progress,
+        session: SessionId,
+    ) -> Result<RoundStep, RunError> {
+        let model = model_of(ctx, self.seen);
+        ctx.held()?;
+        ctx.record(
+            self.run,
+            Event::SessionLaunched {
+                thread_id: session.to_string(),
+                worktree: Some(self.record.body.id.to_string()),
+                branch: Some(
+                    self.branch
+                        .map_or_else(|| self.record.body.branch.clone(), str::to_owned),
+                ),
+                model_instance: None,
+                model: Some(model),
+                model_options: Some(vec![ModelOption {
+                    id: "effort".into(),
+                    value: OptionValue::Text(ctx.settings.fleet.effort.clone()),
+                }]),
+                resumed_from: self.branch.map(|branch| ResumedFrom {
+                    run: self.run.to_string(),
+                    branch: branch.to_owned(),
+                }),
+                base: Some(run_base(ctx, self.seen)),
+                title: self.title,
+            },
+            &Cause::new(
+                self.kind.cause_step(),
+                if self.branch.is_some() {
+                    "resumed-from-branch"
+                } else {
+                    "session-launched"
+                },
+            ),
+        )?;
+        if let Some((event, cause)) = self.with_launch {
+            ctx.held()?;
+            ctx.record(self.run, event, &cause)?;
+        }
+        at.thread_id = Some(session.to_string());
+        ctx.upsert_status(
+            self.run.issue(),
+            &messages::status(
+                State::Building,
+                &ctx.target_name(self.target),
+                Some(&session.to_string()),
+                at.pr,
+            ),
+        )?;
+        Ok(RoundStep::Started { session })
+    }
+}
+
+pub(super) fn resend(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    kind: RoundKind,
+    k: u32,
+    thread: &str,
+    first: impl FnOnce() -> Result<Message, RunError>,
+) -> Result<RoundStep, RunError> {
+    let session = session_id(thread)?;
+    let idle = ctx.view.session_state(session) == Some(SessionState::Idle);
+    let untouched = ctx
+        .view
+        .session_turn(session)
+        .is_none_or(|turn| turn.turn == 0 && turn.prompts == FIRST_PROMPT_COUNT);
+    if !(idle && untouched) {
+        return Ok(RoundStep::Taken);
+    }
+    let message = first()?;
+    note_step(
+        ctx,
+        run,
+        kind,
+        &Step::RoundResending {
+            kind,
+            k,
+            count: FIRST_PROMPT_COUNT,
+        },
+        &format!("{}-resend", label(kind)),
+    )?;
+    match ctx.send(session, message, Some(FIRST_PROMPT_COUNT)) {
+        Ok(_) => Ok(RoundStep::Resent { session }),
+        Err(RunError::Send(SendRefused::CountRose { .. } | SendRefused::NotIdle)) => {
+            Ok(RoundStep::Taken)
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -412,6 +780,36 @@ mod owner {
             assert!(
                 !defines(old, "stuck_step"),
                 "{old} still defines stuck_step"
+            );
+        }
+    }
+
+    mod one_carry_on {
+        use super::{defines, source};
+
+        #[test]
+        fn carry_on_and_resend_are_defined_in_round_only() {
+            for name in ["carry_on", "resend"] {
+                assert!(defines("round.rs", name), "{name} is not in round.rs");
+                for old in ["resume.rs", "feedback.rs"] {
+                    assert!(!defines(old, name), "{old} still defines {name}");
+                }
+            }
+        }
+
+        #[test]
+        fn the_turn_mode_of_a_round_workspace_is_asked_for_once() {
+            let asks = |file: &str| {
+                let text = source(file);
+                let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+                code.matches("turn_mode: super::turn_mode(events)").count()
+            };
+            assert_eq!(asks("round.rs"), 1, "round.rs");
+            assert_eq!(asks("feedback.rs"), 0, "feedback.rs");
+            assert_eq!(
+                asks("resume.rs"),
+                1,
+                "resume.rs keeps only the claim move's"
             );
         }
     }

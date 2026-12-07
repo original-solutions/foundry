@@ -2197,6 +2197,7 @@ mod factory_events {
                 prompt_unconfirmed: false,
                 fresh_resume: false,
                 failure: Some(format!("launch said {TOKEN}")),
+                attempts: Default::default(),
             }
         }
 

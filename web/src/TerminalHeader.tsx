@@ -92,14 +92,14 @@ export function TerminalHeader({
               </span>
             )}
           </div>
-          {id ? <TabStrip workspace={located.workspace} machine={located.machine} active={id} changed={changed} apart={apart} /> : <span className="flex-1" />}
-          {id && !onClosePane && fit === "wide" && offersNext(located, here) && (
+          {id && !located.relay ? <TabStrip workspace={located.workspace} machine={located.machine} active={id} changed={changed} apart={apart} /> : <span className="flex-1" />}
+          {id && !located.relay && !onClosePane && fit === "wide" && offersNext(located, here) && (
             <div className="hidden pointer-fine:contents">
               <NextSteps workspace={located.workspace.id} name={located.name} send={(prompt) => reply(id, prompt)} look="header" />
             </div>
           )}
-          {fit !== "tight" && <ChangesButton workspace={located.workspace.id} onClick={() => onChanges(located.workspace.id)} worded={fit === "wide"} />}
-          {onSteps && fit !== "tight" && (
+          {fit !== "tight" && !located.relay && <ChangesButton workspace={located.workspace.id} onClick={() => onChanges(located.workspace.id)} worded={fit === "wide"} />}
+          {onSteps && !located.relay && fit !== "tight" && (
             <button
               type="button"
               aria-label="Steps"

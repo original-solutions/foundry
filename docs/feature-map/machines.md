@@ -1,0 +1,49 @@
+# Machines
+
+A user checks every machine of the fleet at `/machines`: whether it is online, its load, memory, disk and limits, its terminals by state and its utilisation. From a card they can start a task on that machine or filter the board to it.
+
+Source: web/src/Machines.tsx, web/src/MachineRoom.tsx, web/src/Utilisation.tsx, web/src/fleet.ts, web/src/machineApi.ts, web/src/samples.ts
+
+## Sub-features
+
+- **Machine card**: article `<machine>` with its name, marks such as `This machine` and `Coordinator`, `online · heard …`, id, `Version`, limits, meter `Load per core`, `Memory free`, `Disk free`, `Sessions` and list `Terminals by state`.
+- **Room**: a chip reading `Has room`, or `Full` with the limits it is over.
+- **New task here**: button `New task here on <machine>` opens dialog `New task` aimed at that machine.
+- **Workspaces link**: a link such as `1 workspace · 1 session` opens the board filtered to that machine.
+- **Settings link**: link `Settings` on the card opens `/settings/machines/<id>`.
+- **Utilisation**: table `Utilisation by machine` with rows `Fleet` and one per machine, over group `Range` (`1 day`, `7 days`, `30 days`, `90 days`).
+- **Offline card**: a greyed card with the last known numbers and `Check now`.
+- **Next task**: region `Next task` names the machine that takes the next task.
+- **Vims pool**: a card counting the vCPU Vims workspaces use.
+
+## How to get to it (user POV)
+
+- Link `Machines` in navigation `Foundry` (the top bar). On a phone, tab `Machines` in the bottom bar.
+- Button `Jump to`, then `Machines` in its `Views` row.
+- URL `/machines`.
+
+## Driving it
+
+Preconditions:
+
+- The app from the README's `Run the app`, with no `fm-machines-*` workspace.
+
+- **Machine card.** Click link `Machines` in navigation `Foundry`. Heading `Machines` shows, and article `fm-machine` shows `This machine`, `online`, `· heard just now`, `Version`, `No limits`, meter `Load per core`, `Memory free`, `Disk free`, `Sessions` `0`, and link `0 workspaces · 0 sessions`.
+- **Room.** Article `fm-machine` shows the chip `Has room`.
+- **New task here.** Click button `New task here on fm-machine`. Dialog `New task` reads `on this machine`. Fill textbox `What should Claude work on?` with `fm-machines-task` and click `Start`. Click link `Machines` again. The card's list `Terminals by state` has `1 ready` and its link reads `1 workspace · 1 session`.
+- **Workspaces link.** Click link `1 workspace · 1 session`. The URL is `/?machine=<id>`, the board shows the chip `fm-machine` with button `Show every machine`, and link `fm-machines-task`. Click `Show every machine`. The URL is `/`.
+- **Settings link.** On `/machines`, click link `Settings` in article `fm-machine`. The URL is `/settings/machines/<id>`. Go back.
+- **Utilisation.** Region `Utilisation` has group `Range` with button `7 days` pressed, and table `Utilisation by machine` with rows `Fleet` and `fm-machine` and columnheaders `CPU average`, `CPU peak` and `Memory average`, each cell a percentage.
+- **Persistence.** Click button `30 days` and reload. Button `30 days` is still pressed, and the card still links `1 workspace · 1 session`.
+- **Cleanup.** Click button `7 days`. On the board, click button `Archive fm-machines-task`, then button `Archive` in dialog `Archive fm-machines-task?`. Back on `/machines`, the card links `0 workspaces · 0 sessions`.
+
+## Gotchas
+
+- The lone machine is also the coordinator, so its card carries `Coordinator` as well as `This machine`.
+- `Next task`, `Foundry's pick`, the coordinator order and the offline card need a second machine, so none show here.
+- `Paused` and `Full` need limits set in Settings → Machines. `launch.sh` sets none, so the card reads `No limits`.
+- The Vims pool card needs a project on Vims.
+- Utilisation reads the host's own CPU and memory history, so its numbers vary run to run. Check the shape, not the values.
+- The card's `New task here` button is named `New task here on <machine>`.
+- The range choice is kept in this browser.
+- The page has no controls to add, limit, pause or remove a machine. Those are in Settings → Machines.
