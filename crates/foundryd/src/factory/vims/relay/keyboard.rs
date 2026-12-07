@@ -134,7 +134,8 @@ impl Owner {
                 code: EXIT_NOT_OWNER,
                 ..
             } => self.overtaken(),
-            Ran::Exited { .. } | Ran::Waiting => {
+            Ran::Waiting => {}
+            Ran::Exited { .. } => {
                 tracing::warn!(
                     "relay: the clients of session {} could not be detached; its terminals reattach read-only on their next check",
                     self.plan.session
