@@ -718,6 +718,7 @@ pub fn relay_items(
                 session.keyboard,
                 Keyboard::Person | Keyboard::HandingBack { .. }
             )
+            && !matches!(session.state, SessionState::Finished | SessionState::Failed)
         {
             items.push(fleet.item(
                 Kind::KeyboardHeld,

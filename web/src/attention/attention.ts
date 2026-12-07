@@ -93,7 +93,7 @@ export function collapsed(text: string): string {
   return colon < 0 || reason === undefined ? head : head.slice(0, colon + 2) + reason.trim();
 }
 
-export const aboutASession = (item: AttentionItem) => item.kind === "session_waiting" || item.kind === "session_stuck" || item.kind === "session_failed" || item.kind === "keyboard_held";
+export const aboutASession = (item: AttentionItem) => item.kind === "session_waiting" || item.kind === "session_stuck" || item.kind === "session_failed";
 
 export const dismissable = (item: AttentionItem) => item.kind === "setting_overwritten";
 
