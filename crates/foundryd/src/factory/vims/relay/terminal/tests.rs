@@ -1160,7 +1160,11 @@ mod driving {
         let session = rig.session(SessionTask::Manual, Power::Running);
         let (terminals, _data) = terminals(&rig);
         rig.vims.tty_child(&["sh", "-c", "printf one; sleep 0.3"]);
-        rig.vims.tty_child(&["sh", "-c", "printf two; sleep 1"]);
+        rig.vims.tty_child(&[
+            "sh",
+            "-c",
+            "stty -echo; printf two; read go; printf held; read go",
+        ]);
         rig.vims.tty_child(&["sh", "-c", "printf three; sleep 30"]);
         let open = open(rig.relay.clone(), terminals.clone(), session)
             .await
@@ -1169,7 +1173,16 @@ mod driving {
         text(&mut output, RECONNECTING).await;
         rig.clock.advance(RETRY_AFTER);
         text(&mut output, "two").await;
+        open.typed
+            .send(Typed::Input(Bytes::from("\n")))
+            .await
+            .unwrap();
+        text(&mut output, "held").await;
         rig.clock.advance(LIVED);
+        open.typed
+            .send(Typed::Input(Bytes::from("\n")))
+            .await
+            .unwrap();
 
         text(&mut output, RECONNECTING).await;
         no_more_than(&rig, 2).await;
