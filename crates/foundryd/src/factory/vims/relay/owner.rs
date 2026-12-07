@@ -884,6 +884,7 @@ impl Owner {
         };
         let mut dropped: HashSet<(u64, MachineId)> = HashSet::new();
         let mut last_dropped: Option<HostSession> = None;
+        let mut dropped_attempts: BTreeMap<String, u32> = BTreeMap::new();
         let previous = loop {
             let read = lock(&ctx.store).newest_host_session_generation(self.plan.session, |host| {
                 (host.generation == generation && host.owner != me && host.failure.is_some())
@@ -916,6 +917,10 @@ impl Owner {
                 FailedRecord::Wait => return false,
                 FailedRecord::Drop => {
                     dropped.insert((held.generation, held.owner));
+                    for (key, attempt) in &held.attempts {
+                        let highest = dropped_attempts.entry(key.clone()).or_insert(*attempt);
+                        *highest = (*highest).max(*attempt);
+                    }
                     last_dropped = Some(held.clone());
                 }
                 FailedRecord::Keep => break previous,
@@ -927,8 +932,7 @@ impl Owner {
         let mut sent = previous.as_ref().and_then(|p| p.sent);
         let recorded_attempts = previous
             .as_ref()
-            .map(|previous| previous.attempts.clone())
-            .unwrap_or_default();
+            .map_or(dropped_attempts, |previous| previous.attempts.clone());
         let mut attempts = HashMap::new();
         let resumed_after = read_resumed(&ctx.session_dir(self.plan.session), self.plan.generation);
         let after = resumed_after.unwrap_or(0);
