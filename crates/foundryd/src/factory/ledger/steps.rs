@@ -694,9 +694,10 @@ mod tests {
     }
 
     mod typed {
-        use super::super::Step;
-        use super::super::{end_forms, gate_forms};
+        use super::super::{ReadResult, RoundKind, Step};
+        use super::super::{end_forms, gate_forms, round_forms};
         use super::{reads, table};
+        use foundry_proto::ids::SessionId;
 
         fn variant(step: &Step) -> &'static str {
             match step {
@@ -732,6 +733,22 @@ mod tests {
                 Step::ReconcileArchiving { .. } => "ReconcileArchiving",
                 Step::ReconcileArchived { .. } => "ReconcileArchived",
                 Step::ReconcileLeft { .. } => "ReconcileLeft",
+                Step::RoundArchiving { .. } => "RoundArchiving",
+                Step::RoundArchiveAsked { .. } => "RoundArchiveAsked",
+                Step::RoundMachine { .. } => "RoundMachine",
+                Step::RoundMachineGivenUp { .. } => "RoundMachineGivenUp",
+                Step::RoundRequested { .. } => "RoundRequested",
+                Step::RoundWorkspace { .. } => "RoundWorkspace",
+                Step::RoundEndingSessions { .. } => "RoundEndingSessions",
+                Step::RoundSending { .. } => "RoundSending",
+                Step::RoundResending { .. } => "RoundResending",
+                Step::ResumeTurnFailing { .. } => "ResumeTurnFailing",
+                Step::ResumeTurnAnswered { .. } => "ResumeTurnAnswered",
+                Step::ResumeTurnWaiting { .. } => "ResumeTurnWaiting",
+                Step::ResumeTurnShown { .. } => "ResumeTurnShown",
+                Step::FeedbackRead { .. } => "FeedbackRead",
+                Step::ClaimMoved { .. } => "ClaimMoved",
+                Step::ClaimMovedGivenUp { .. } => "ClaimMovedGivenUp",
                 Step::Unknown(_) => "Unknown",
             }
         }
@@ -742,7 +759,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 32);
+            assert_eq!(distinct.len(), 48);
             for (tag, text) in gate_forms::ACCEPTED
                 .iter()
                 .chain(gate_forms::LENIENT)
@@ -750,6 +767,9 @@ mod tests {
                 .chain(end_forms::ACCEPTED)
                 .chain(end_forms::LENIENT)
                 .chain(end_forms::REJECTED)
+                .chain(round_forms::ACCEPTED)
+                .chain(round_forms::LENIENT)
+                .chain(round_forms::REJECTED)
             {
                 assert!(names.contains(tag), "{tag}: {text:?}");
             }
@@ -758,6 +778,7 @@ mod tests {
                     gate_forms::ACCEPTED
                         .iter()
                         .chain(end_forms::ACCEPTED)
+                        .chain(round_forms::ACCEPTED)
                         .any(|(tag, _)| tag == name),
                     "{name}"
                 );
@@ -765,6 +786,130 @@ mod tests {
         }
 
         fn examples() -> Vec<Step> {
+            let mut steps = gate_and_end_examples();
+            for kind in [RoundKind::Resume, RoundKind::Feedback] {
+                steps.extend(round_examples(kind));
+            }
+            steps.extend(turn_read_and_claim_examples());
+            steps
+        }
+
+        fn round_examples(kind: RoundKind) -> Vec<Step> {
+            let machine = "6321ff09-b303-4af7-8813-1bad1aa02f83";
+            let workspace = "4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+            vec![
+                Step::RoundArchiving {
+                    kind,
+                    k: 1,
+                    workspace: Some(workspace.into()),
+                },
+                Step::RoundArchiving {
+                    kind,
+                    k: 2,
+                    workspace: Some("none".into()),
+                },
+                Step::RoundArchiving {
+                    kind,
+                    k: 3,
+                    workspace: None,
+                },
+                Step::RoundArchiveAsked { kind, k: 1 },
+                Step::RoundMachine {
+                    kind,
+                    k: 1,
+                    machine: Some(machine.into()),
+                },
+                Step::RoundMachine {
+                    kind,
+                    k: 0,
+                    machine: None,
+                },
+                Step::RoundMachineGivenUp {
+                    kind,
+                    k: 1,
+                    machine: Some(machine.into()),
+                },
+                Step::RoundMachineGivenUp {
+                    kind,
+                    k: 7,
+                    machine: None,
+                },
+                Step::RoundRequested {
+                    kind,
+                    k: 1,
+                    name: Some("o-r-853-1-resume-1".into()),
+                },
+                Step::RoundRequested {
+                    kind,
+                    k: 1,
+                    name: None,
+                },
+                Step::RoundWorkspace {
+                    kind,
+                    k: 1,
+                    workspace: Some(workspace.into()),
+                },
+                Step::RoundWorkspace {
+                    kind,
+                    k: 1,
+                    workspace: None,
+                },
+                Step::RoundEndingSessions { kind, k: 1 },
+                Step::RoundSending { kind, k: 1 },
+                Step::RoundResending {
+                    kind,
+                    k: 1,
+                    count: 0,
+                },
+            ]
+        }
+
+        fn turn_read_and_claim_examples() -> Vec<Step> {
+            let session = SessionId(uuid::Uuid::parse_str(round_forms::SESSION).unwrap());
+            let machine = "6321ff09-b303-4af7-8813-1bad1aa02f83";
+            vec![
+                Step::ResumeTurnFailing {
+                    session,
+                    turn: 3,
+                    generation: 1,
+                    ms: 60000,
+                },
+                Step::ResumeTurnAnswered { session, turn: 3 },
+                Step::ResumeTurnWaiting {
+                    session,
+                    turn: 1,
+                    generation: 1,
+                    ms: 60000,
+                },
+                Step::ResumeTurnShown { session, turn: 1 },
+                Step::FeedbackRead {
+                    generation: 1,
+                    ms: 60000,
+                    result: None,
+                },
+                Step::FeedbackRead {
+                    generation: 1,
+                    ms: 60000,
+                    result: Some(ReadResult::Clean),
+                },
+                Step::FeedbackRead {
+                    generation: 2,
+                    ms: 0,
+                    result: Some(ReadResult::Found),
+                },
+                Step::ClaimMoved {
+                    machine: machine.into(),
+                },
+                Step::ClaimMoved {
+                    machine: String::new(),
+                },
+                Step::ClaimMovedGivenUp {
+                    machine: machine.into(),
+                },
+            ]
+        }
+
+        fn gate_and_end_examples() -> Vec<Step> {
             let head = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567".to_owned();
             vec![
                 Step::GateRequested {
@@ -868,7 +1013,11 @@ mod tests {
 
         #[test]
         fn every_accepted_form_parses_to_its_variant_and_prints_back_byte_for_byte() {
-            for (name, text) in gate_forms::ACCEPTED.iter().chain(end_forms::ACCEPTED) {
+            for (name, text) in gate_forms::ACCEPTED
+                .iter()
+                .chain(end_forms::ACCEPTED)
+                .chain(round_forms::ACCEPTED)
+            {
                 let step = Step::parse(text);
                 assert_eq!(variant(&step), *name, "{text:?}");
                 assert_eq!(step.to_string(), *text);
@@ -878,14 +1027,22 @@ mod tests {
 
         #[test]
         fn every_lenient_form_parses_to_its_variant() {
-            for (name, text) in gate_forms::LENIENT.iter().chain(end_forms::LENIENT) {
+            for (name, text) in gate_forms::LENIENT
+                .iter()
+                .chain(end_forms::LENIENT)
+                .chain(round_forms::LENIENT)
+            {
                 assert_eq!(variant(&Step::parse(text)), *name, "{text:?}");
             }
         }
 
         #[test]
         fn every_rejected_form_is_unknown_and_prints_back_whole() {
-            for (_, text) in gate_forms::REJECTED.iter().chain(end_forms::REJECTED) {
+            for (_, text) in gate_forms::REJECTED
+                .iter()
+                .chain(end_forms::REJECTED)
+                .chain(round_forms::REJECTED)
+            {
                 let step = Step::parse(text);
                 assert_eq!(step, Step::Unknown((*text).to_owned()), "{text:?}");
                 assert_eq!(step.to_string(), *text);
