@@ -2,7 +2,6 @@ use foundry_proto::factory::{HostSession, Keyboard, Power, SessionTask};
 use foundry_proto::ids::SessionId;
 use foundry_proto::state::SessionState;
 
-use super::ending::Refusal;
 use super::keys::SessionStep;
 use super::owner::{Ctx, Owner, Ran, Standing};
 use super::schedule::Gate;
@@ -21,6 +20,13 @@ const AT_REST: &str = "the build is at rest for its gate, so the factory keeps i
 const ENDED: &str = "the session has ended";
 const HANDING_BACK: &str = "the keyboard is being handed back";
 const FACTORY_HOLDS: &str = "the factory holds the keyboard";
+const NOT_DETACHED: &str = "the session's terminals could not be detached, so the keyboard stays yours; try Hand back again";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    Unknown(String),
+    Refused(String),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TakeOver {
@@ -76,8 +82,8 @@ impl Owner {
     }
 
     fn taking_over(&mut self, ctx: &Ctx) -> Result<TakeOver, Refusal> {
-        if !matches!(self.plan().task, SessionTask::Factory { .. }) {
-            return Err(Refusal::Refused(MANUAL.to_owned()));
+        if let Some(refusal) = self.keyboard_refusal() {
+            return Err(refusal);
         }
         match self.session.keyboard {
             Keyboard::Person => return Ok(TakeOver::Taken),
@@ -94,9 +100,6 @@ impl Owner {
             SessionState::Finished | SessionState::Failed
         ) {
             return Err(Refusal::Refused(ENDED.to_owned()));
-        }
-        if self.standing() != Standing::Owned {
-            return Err(Refusal::Refused(SETTLING.to_owned()));
         }
         if self.recheck || self.awaiting.is_some() || self.send_ready() {
             return Ok(TakeOver::Waiting);
@@ -116,31 +119,29 @@ impl Owner {
         }
         let target = self.session.sent.unwrap_or(0);
         self.write_keyboard_or_restore(ctx, Keyboard::HandingBack { target })?;
-        if self.session.power == Power::Running {
-            self.detach_clients(ctx);
+        if self.session.power == Power::Running && !self.detach_clients(ctx) {
+            self.write_keyboard_or_restore(ctx, Keyboard::Person)?;
+            return Err(Refusal::Refused(NOT_DETACHED.to_owned()));
         }
         Ok(())
     }
 
-    fn detach_clients(&mut self, ctx: &Ctx) {
+    fn detach_clients(&mut self, ctx: &Ctx) -> bool {
         let step = SessionStep::Fence {
             generation: self.plan.generation,
             machine: ctx.me,
         };
         self.next_attempt(&step);
         match self.run_keyed(ctx, &step, &scripts::fence_exec(&self.caller(ctx))) {
-            Ran::Exited { code: 0, .. } => {}
             Ran::Exited {
                 code: EXIT_NOT_OWNER,
                 ..
-            } => self.overtaken(),
-            Ran::Waiting => {}
-            Ran::Exited { .. } => {
-                tracing::warn!(
-                    "relay: the clients of session {} could not be detached; its terminals reattach read-only on their next check",
-                    self.plan.session
-                );
+            } => {
+                self.overtaken();
+                true
             }
+            Ran::Exited { code, .. } => code == 0,
+            Ran::Waiting => true,
         }
     }
 }

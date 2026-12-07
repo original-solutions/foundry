@@ -259,7 +259,7 @@ export function KeyboardButton({ session, building }: { session: HostSession; bu
         {offer === "take" ? "Take over" : "Hand back"}
       </button>
       {mutation.isError && (
-        <span role="alert" className="text-xs text-red-300">
+        <span role="alert" className="text-xs text-red-400">
           {couldNot(offer === "take" ? "take over" : "hand back", mutation.error)}
         </span>
       )}

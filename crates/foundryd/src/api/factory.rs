@@ -169,8 +169,7 @@ use crate::factory::runs::RunError;
 use crate::factory::runs::stop::{self, StopAnswer};
 use crate::factory::vims::admission::{ROOM_PATH, RoomAsk};
 use crate::factory::vims::relay::Relay;
-use crate::factory::vims::relay::ending;
-use crate::factory::vims::relay::keyboard::TakeOver;
+use crate::factory::vims::relay::keyboard::{self, TakeOver};
 use crate::factory::vims::rules;
 use crate::factory::worker::Guard;
 use crate::factory::{ActingCoordinator, Leased, Leases, github_repo, status};
@@ -1138,11 +1137,10 @@ fn keyboard_relay(view: &View, id: SessionId) -> Result<Arc<Relay>, ApiError> {
         .ok_or_else(|| ApiError::NotFound(format!("no Vims session {id} on this machine")))
 }
 
-fn keyboard_refusal(refusal: ending::Refusal) -> ApiError {
+fn keyboard_refusal(refusal: keyboard::Refusal) -> ApiError {
     match refusal {
-        ending::Refusal::Unknown(message) => ApiError::NotFound(message),
-        ending::Refusal::Refused(message) => conflict(message),
-        ending::Refusal::Anyway { reason, .. } => conflict(redact(&reason)),
+        keyboard::Refusal::Unknown(message) => ApiError::NotFound(message),
+        keyboard::Refusal::Refused(message) => conflict(message),
     }
 }
 
