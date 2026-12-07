@@ -59,17 +59,23 @@ describe("useFleetView", () => {
   });
 
   it("never remembers the fleet when the link is lost before it is kept", async () => {
-    mockFetch(json(200, { id: ME }));
-    await renderApp(
-      <FleetViewProvider>
-        <Reader />
-      </FleetViewProvider>,
-    );
-    const events = FakeSocket.last();
-    act(() => events.open());
-    act(() => events.deliver(JSON.stringify({ type: "state", protocol: 1, records: [workspace(ME, "w1", "fix login")], settings: emptyState.settings, held: {}, capabilities: {} })));
-    act(() => events.end(1006));
-    await act(() => new Promise((resolve) => setTimeout(resolve, KEEP_AFTER + 50)));
-    expect(recall()).toBeUndefined();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      mockFetch(json(200, { id: ME }));
+      await renderApp(
+        <FleetViewProvider>
+          <Reader />
+        </FleetViewProvider>,
+      );
+      const events = FakeSocket.last();
+      act(() => events.open());
+      act(() => events.deliver(JSON.stringify({ type: "state", protocol: 1, records: [workspace(ME, "w1", "fix login")], settings: emptyState.settings, held: {}, capabilities: {} })));
+      expect(screen.getByText(/\|false\|1\|workspace/)).toBeDefined();
+      act(() => events.end(1006));
+      await act(() => vi.advanceTimersByTimeAsync(KEEP_AFTER));
+      expect(recall()).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
