@@ -626,23 +626,24 @@ mod hand_back {
     }
 
     #[test]
-    fn hand_back_whose_fence_gets_no_answer_is_refused_and_the_person_keeps_the_keyboard() {
+    fn hand_back_whose_fence_is_still_running_writes_handing_back() {
         let rig = Rig::new();
         let session = idle(&rig);
+        sent_and_settled(&rig, session, 1);
         rig.relay.take_over(session).unwrap();
         rig.attach(session);
         rig.vims.when(
             "exec",
             "foundry-relay-fence",
-            crate::factory::vims::Reply::timeout(),
+            crate::factory::vims::Reply::ok(
+                json!({"id": "op_fence", "status": "running"}).to_string(),
+            ),
         );
 
-        let reason = refused(rig.relay.hand_back(session));
+        rig.relay.hand_back(session).unwrap();
 
-        assert!(reason.contains("could not be detached"), "{reason}");
-        assert_eq!(rig.keyboard(session), Keyboard::Person);
-        assert_eq!(held(&rig, session), Keyboard::Person);
-        assert_eq!(rig.clients(session), 1);
+        assert_eq!(rig.keyboard(session), Keyboard::HandingBack { target: 1 });
+        assert_eq!(held(&rig, session), Keyboard::HandingBack { target: 1 });
     }
 
     #[test]

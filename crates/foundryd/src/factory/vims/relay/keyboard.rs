@@ -141,7 +141,7 @@ impl Owner {
                 true
             }
             Ran::Exited { code, .. } => code == 0,
-            Ran::Waiting => false,
+            Ran::Waiting => true,
         }
     }
 }
