@@ -7,6 +7,53 @@ ROOT="$(cd "$ROOT" && pwd)"
 mkdir -p "$RUN"
 RUN="$(cd "$RUN" && pwd)"
 BIN="$ROOT/target/debug"
+HOMEDIR="$RUN/home"
+
+READY=0
+MADE_HOME=0
+DATA=""
+DAEMON_PID=""
+UI_PID=""
+cleanup() {
+  [ "$READY" = 1 ] && return
+  [ -n "$UI_PID" ] && { kill "$UI_PID" 2>/dev/null || true; }
+  if [ -n "$DAEMON_PID" ]; then
+    kill "$DAEMON_PID" 2>/dev/null || true
+    for _ in $(seq 100); do kill -0 "$DAEMON_PID" 2>/dev/null || break; sleep 0.1; done
+  fi
+  [ -n "$DATA" ] && rm -rf "$DATA"
+  [ "$MADE_HOME" = 1 ] && rm -rf "$HOMEDIR" "$RUN/state"
+  echo "launch.sh: failed; stopped what it started and deleted the data dir" >&2
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+
+fail() {
+  echo "launch.sh: $1" >&2
+  [ -f "$2" ] && tail -40 "$2" >&2
+  exit 1
+}
+
+wait_for() {
+  local what="$1" log="$2" pid="$3"
+  shift 3
+  for _ in $(seq 600); do
+    kill -0 "$pid" 2>/dev/null || fail "exited while waiting for $what" "$log"
+    "$@" && return 0
+    sleep 0.1
+  done
+  fail "timed out waiting for $what" "$log"
+}
+
+write_state() {
+  cat > "$RUN/state" <<STATE
+API_PORT=$API_PORT
+UI_PORT=$UI_PORT
+DAEMON_PID=$DAEMON_PID
+UI_PID=$UI_PID
+DATA=$DATA
+STATE
+}
 
 (cd "$ROOT" && cargo build --locked -q -p foundryd -p foundry-holder -p foundry-fake-agent)
 (cd "$ROOT/web" && node_modules/.bin/vite build --logLevel error)
@@ -15,9 +62,9 @@ free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",
 
 DATA="$(mktemp -d /tmp/fdfm.XXXX)"
 chmod 700 "$DATA"
-HOMEDIR="$RUN/home"
 rm -rf "$HOMEDIR"
 mkdir -p "$HOMEDIR/bin"
+MADE_HOME=1
 
 cat > "$HOMEDIR/agent.yaml" <<'YAML'
 - hook: {event: SessionStart}
@@ -62,31 +109,28 @@ g -C "$REMOTE/src" push -q origin main
 
 run_env "$BIN/foundryd" run > /dev/null 2> "$RUN/daemon.log" < /dev/null &
 DAEMON_PID=$!
+write_state
 
-for _ in $(seq 600); do
-  curl -fsS -o /dev/null "http://127.0.0.1:$API_PORT/api/state" 2>/dev/null && break
-  kill -0 "$DAEMON_PID" 2>/dev/null || { tail -40 "$RUN/daemon.log"; exit 1; }
-  sleep 0.1
-done
+API="http://127.0.0.1:$API_PORT"
+daemon_answers() { curl -fsS -o /dev/null "$API/api/state" 2>/dev/null; }
+machine_listed() {
+  curl -fsS "$API/api/machines" 2>/dev/null \
+    | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if any(m["id"]==d["me"] for m in d["machines"]) else 1)' 2>/dev/null
+}
+wait_for "the daemon to answer" "$RUN/daemon.log" "$DAEMON_PID" daemon_answers
+wait_for "this machine in the machine list" "$RUN/daemon.log" "$DAEMON_PID" machine_listed
 
-curl -fsS -X POST -H 'content-type: application/json' \
-  -d "{\"name\":\"demo\",\"repo\":\"$REMOTE/remote.git\"}" \
-  "http://127.0.0.1:$API_PORT/api/projects" > /dev/null
+ADDED="$(curl -sS -o "$RUN/project.out" -w '%{http_code}' -X POST -H 'content-type: application/json' \
+  -d "{\"name\":\"demo\",\"repo\":\"$REMOTE/remote.git\"}" "$API/api/projects")" || ADDED=000
+[ "$ADDED" = 201 ] || fail "adding the project answered $ADDED: $(cat "$RUN/project.out" 2>/dev/null)" "$RUN/daemon.log"
 
 (cd "$ROOT/web" && FOUNDRY_API="http://127.0.0.1:$API_PORT" exec node_modules/.bin/vite preview --port "$UI_PORT" --strictPort) > "$RUN/ui.log" 2>&1 < /dev/null &
 UI_PID=$!
+write_state
 
-for _ in $(seq 300); do
-  curl -fsS -o /dev/null "http://localhost:$UI_PORT/" 2>/dev/null && break
-  sleep 0.1
-done
+ui_answers() { curl -fsS -o /dev/null "http://localhost:$UI_PORT/" 2>/dev/null; }
+wait_for "the UI to answer" "$RUN/ui.log" "$UI_PID" ui_answers
 
-cat > "$RUN/state" <<STATE
-API_PORT=$API_PORT
-UI_PORT=$UI_PORT
-DAEMON_PID=$DAEMON_PID
-UI_PID=$UI_PID
-DATA=$DATA
-UI=http://localhost:$UI_PORT
-STATE
+echo "UI=http://localhost:$UI_PORT" >> "$RUN/state"
+READY=1
 cat "$RUN/state"
