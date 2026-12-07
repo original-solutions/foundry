@@ -300,10 +300,7 @@ export function RelayCard({
   const blockers = refused?.at === standing ? refused.blockers : undefined;
   const stop = useMutation({ mutationFn: () => stopSession(session.session) });
   const resume = useMutation({ mutationFn: () => resumeSession(session.session) });
-  const archive = useMutation({
-    ...archiveOf(workspace.workspace),
-    onSuccess: (found) => setBlockers(found ? { blockers: found, at: standing } : undefined),
-  });
+  const archive = useMutation(archiveOf(workspace.workspace));
   const state = unreachable ? "unreachable" : session.state;
   const glyph = sessionGlyph[state];
   const ended = session.state === "failed" || session.state === "finished";
@@ -328,7 +325,8 @@ export function RelayCard({
   const doArchive = (force: boolean) => {
     stop.reset();
     resume.reset();
-    archive.mutate(force);
+    const at = standing;
+    archive.mutate(force, { onSuccess: (found) => setBlockers(found ? { blockers: found, at } : undefined) });
   };
   const labels = [
     session.stop_pending && "Stop pending",
