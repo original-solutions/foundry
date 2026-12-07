@@ -1983,7 +1983,7 @@ fn runs_not_ended(store: &Store, url: &str) -> Result<Vec<(u64, &'static str)>, 
             .filter(|event| event.event == STATE_CHANGED)
             .filter_map(|event| event.data.get("to").and_then(|to| to.as_str()))
             .filter_map(State::from_name)
-            .last()
+            .next_back()
             .map_or("claimed", State::name);
         unended.push((run.issue(), step));
     }
@@ -5346,7 +5346,10 @@ mod tests {
         run_event(&h, 4, "finished");
         let (why, field) = refusal(&h, &turn_on("portal")).await;
         assert_eq!(field, Some("on"));
-        assert!(why.contains("fleet runs that have not ended: #3 ("), "{why}");
+        assert!(
+            why.contains("fleet runs that have not ended: #3 ("),
+            "{why}"
+        );
         assert!(h.vims.calls().is_empty());
     }
 
