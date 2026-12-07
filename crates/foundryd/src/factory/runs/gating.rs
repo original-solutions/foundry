@@ -1082,6 +1082,10 @@ impl Log {
             | Step::ClaimRepairedReleased
             | Step::ClaimAssigning
             | Step::TurnModeRelay
+            | Step::ReviewRequested { .. }
+            | Step::ReviewCouldNotRun { .. }
+            | Step::ReviewWaiting { .. }
+            | Step::ReviewSaved { .. }
             | Step::Unknown(_) => {}
         }
     }
