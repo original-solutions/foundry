@@ -6698,6 +6698,53 @@ mod split_fleet_takeover {
     }
 
     #[test]
+    fn a_takeover_with_nothing_to_launch_probes_from_the_attempt_a_dropped_record_copied() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        put(
+            &rig,
+            HostSession {
+                attempts: BTreeMap::from([("launch:1".to_owned(), 2)]),
+                ..record(session, 1, b(), Some(FENCE_FAILURE))
+            },
+        );
+        fence_ran(&rig, session, 1, b(), 1, 1);
+        fence_ran(&rig, session, 1, a(), 1, 0);
+        fence_never_ran(&rig, session, 1, a(), 2);
+        rig.vims.when(
+            "operation list",
+            &keys::session_key(session, &SessionStep::Launch(1), 1),
+            Reply::ok("[]".to_owned()),
+        );
+        rig.vims.when(
+            "operation list",
+            &keys::session_key(session, &SessionStep::Launch(1), 2),
+            Reply::ok(
+                json!([{"id": "op_launch_2", "status": "succeeded", "exitCode": 0}]).to_string(),
+            ),
+        );
+        let mut owner = Owner::new(Plan {
+            launch: None,
+            ..factory_plan(session, 2)
+        });
+
+        rig.ticks(&mut owner, c(), 1);
+
+        let written = rig.records_by(c());
+        let written = written.first().expect("the takeover wrote its record");
+        assert_eq!(written.failure, None, "{written:?}");
+        assert!(
+            !matches!(written.state, SessionState::Stuck | SessionState::Failed),
+            "{written:?}"
+        );
+        let sent = keys_sent(&rig);
+        for attempt in [1, 2] {
+            let key = keys::session_key(session, &SessionStep::Launch(1), attempt);
+            assert!(!sent.contains(&key), "a spent key was sent again: {sent:?}");
+        }
+    }
+
+    #[test]
     fn a_fence_refused_once_then_ended_by_vims_then_failed_leaves_its_attempt_for_a_takeover_that_drops_it()
      {
         let rig = Rig::new();
