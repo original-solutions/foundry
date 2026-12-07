@@ -924,97 +924,9 @@ impl RoundKind {
 
 #[cfg(test)]
 mod tests {
-    macro_rules! table {
-        ($($($segment:ident)::+ => $example:literal,)*) => {
-            vec![$((
-                [$(stringify!($segment)),+].join("::"),
-                super::$($segment)::+,
-                $example,
-            )),*]
-        };
-    }
-
-    fn table() -> Vec<(String, &'static str, &'static str)> {
-        table! {
-            SEND_INTENT => "send-intent forward-comment c1 2",
-            SEND_REFUSED => "send-refused forward-comment c1",
-            SEND_TYPED => "send-typed forward-comment c1",
-            RESULT_LINE_REMINDING => "result-line-reminding 2",
-            TURN_READ => "turn-read 3",
-            RESULT_LINE_REMINDED => "result-line-reminded",
-            INTERRUPTION_SENT => "interruption-sent 1",
-            RATE_LIMITED_SENT => "rate-limited-sent 2",
-            AGENT_DIED_RESUMED => "agent-died-resumed 2",
-            FORWARD_WAIT => "forward-wait 2",
-            FORWARD_WAIT_CANCELLED => "forward-wait-cancelled 2",
-            COMMENT_REFUSED => "comment-refused 7340045757",
-            BODY_EDIT_REFUSED => "body-edit-refused 2026-12-02T09:10:00Z",
-            BODY_EDIT_DROPPED => "body-edit-dropped 2026-12-02T09:10:00Z",
-            BODY_EDIT_FORWARDED => "body-edit-forwarded 2026-12-02T09:10:00Z",
-            COMMENT_DROPPED => "comment-dropped 7340045757",
-        }
-    }
-
-    fn reads(constant: &str, step: &str) -> bool {
-        let name = constant.strip_suffix(' ').unwrap_or(constant);
-        step == name
-            || step
-                .strip_prefix(name)
-                .is_some_and(|rest| rest.starts_with(' '))
-    }
-
-    #[test]
-    fn each_example_is_read_by_its_own_step_and_by_no_other() {
-        let table = table();
-        let mut extra = Vec::new();
-        for (name, constant, example) in &table {
-            assert!(reads(constant, example), "{name} does not read {example:?}");
-            assert!(
-                !constant.ends_with(' ') || example.len() > constant.len(),
-                "{name}'s example {example:?} has no fields"
-            );
-            for (other, other_constant, _) in &table {
-                if other != name && reads(other_constant, example) {
-                    extra.push((other.clone(), name.clone()));
-                }
-            }
-        }
-        assert!(extra.is_empty(), "read by another step: {extra:?}");
-    }
-
-    #[test]
-    fn every_step_declared_here_is_in_the_table() {
-        let source = include_str!("steps.rs");
-        let code = source.split("#[cfg(test)]").next().unwrap_or(source);
-        let mut module = None;
-        let mut declared = std::collections::BTreeSet::new();
-        for line in code.lines() {
-            let trimmed = line.trim();
-            if let Some(name) = trimmed
-                .strip_prefix("pub mod ")
-                .and_then(|rest| rest.strip_suffix(" {"))
-            {
-                module = Some(name);
-            } else if line == "}" {
-                module = None;
-            } else if let Some((_, rest)) = trimmed.split_once("const ") {
-                let name = rest.split(':').next().unwrap_or(rest);
-                declared.insert(match module {
-                    Some(module) => format!("{module}::{name}"),
-                    None => name.to_owned(),
-                });
-            }
-        }
-        let listed: Vec<String> = table().into_iter().map(|(name, _, _)| name).collect();
-        let unique: std::collections::BTreeSet<String> = listed.iter().cloned().collect();
-        assert_eq!(unique.len(), listed.len(), "a step is listed twice");
-        assert_eq!(declared, unique);
-    }
-
     mod typed {
         use super::super::{ReadResult, RoundKind, Step};
-        use super::super::{end_forms, gate_forms, launch_forms, round_forms};
-        use super::{reads, table};
+        use super::super::{end_forms, gate_forms, launch_forms, round_forms, send_forms};
         use foundry_proto::ids::SessionId;
 
         fn variant(step: &Step) -> &'static str {
@@ -1086,6 +998,26 @@ mod tests {
                 Step::StuckStop { .. } => "StuckStop",
                 Step::StuckDetail { .. } => "StuckDetail",
                 Step::QuestionsCommenting { .. } => "QuestionsCommenting",
+                Step::SendIntent { .. } => "SendIntent",
+                Step::SendRefused { .. } => "SendRefused",
+                Step::SendTyped { .. } => "SendTyped",
+                Step::TurnRead { .. } => "TurnRead",
+                Step::ResultLineReminding { .. } => "ResultLineReminding",
+                Step::ResultLineReminded => "ResultLineReminded",
+                Step::InterruptionSent { .. } => "InterruptionSent",
+                Step::RateLimitedSent { .. } => "RateLimitedSent",
+                Step::AgentDiedResumed { .. } => "AgentDiedResumed",
+                Step::ForwardWait { .. } => "ForwardWait",
+                Step::ForwardWaitCancelled { .. } => "ForwardWaitCancelled",
+                Step::CommentRefused { .. } => "CommentRefused",
+                Step::CommentDropped { .. } => "CommentDropped",
+                Step::BodyEditRefused { .. } => "BodyEditRefused",
+                Step::BodyEditDropped { .. } => "BodyEditDropped",
+                Step::BodyEditForwarded { .. } => "BodyEditForwarded",
+                Step::ClaimRepairedFinished => "ClaimRepairedFinished",
+                Step::ClaimRepairedReleased => "ClaimRepairedReleased",
+                Step::ClaimAssigning => "ClaimAssigning",
+                Step::TurnModeRelay => "TurnModeRelay",
                 Step::Unknown(_) => "Unknown",
             }
         }
@@ -1096,8 +1028,8 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 67);
-            for name in launch_forms::NAMES {
+            assert_eq!(distinct.len(), 87);
+            for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
             for (tag, text) in gate_forms::ACCEPTED
@@ -1111,8 +1043,11 @@ mod tests {
                 .chain(round_forms::LENIENT)
                 .chain(round_forms::REJECTED)
                 .chain(launch_forms::ACCEPTED)
+                .chain(send_forms::ACCEPTED)
                 .chain(launch_forms::LENIENT)
+                .chain(send_forms::LENIENT)
                 .chain(launch_forms::REJECTED)
+                .chain(send_forms::REJECTED)
             {
                 assert!(names.contains(tag), "{tag}: {text:?}");
             }
@@ -1123,6 +1058,7 @@ mod tests {
                         .chain(end_forms::ACCEPTED)
                         .chain(round_forms::ACCEPTED)
                         .chain(launch_forms::ACCEPTED)
+                        .chain(send_forms::ACCEPTED)
                         .any(|(tag, _)| tag == name),
                     "{name}"
                 );
@@ -1136,7 +1072,53 @@ mod tests {
             }
             steps.extend(turn_read_and_claim_examples());
             steps.extend(launch_examples());
+            steps.extend(send_examples());
             steps
+        }
+
+        fn send_examples() -> Vec<Step> {
+            let at = "2026-12-02T09:10:00Z".to_owned();
+            vec![
+                Step::SendIntent {
+                    key: "forward-comment c1".into(),
+                    count: 2,
+                },
+                Step::SendIntent {
+                    key: format!("forward-body-edit body-edit-forwarded {at}"),
+                    count: 0,
+                },
+                Step::SendRefused {
+                    key: "forward-comment c1".into(),
+                },
+                Step::SendTyped {
+                    key: "forward-comment c1".into(),
+                },
+                Step::TurnRead { n: 3 },
+                Step::ResultLineReminding { k: 2 },
+                Step::ResultLineReminded,
+                Step::InterruptionSent { resumes: 1 },
+                Step::RateLimitedSent { run_ordinal: 2 },
+                Step::AgentDiedResumed { k: 2 },
+                Step::ForwardWait { k: 2 },
+                Step::ForwardWaitCancelled { k: 2 },
+                Step::CommentRefused {
+                    id: "7340045757".into(),
+                },
+                Step::CommentDropped {
+                    id: "7340045757".into(),
+                },
+                Step::BodyEditRefused {
+                    edited_at: at.clone(),
+                },
+                Step::BodyEditDropped {
+                    edited_at: at.clone(),
+                },
+                Step::BodyEditForwarded { edited_at: at },
+                Step::ClaimRepairedFinished,
+                Step::ClaimRepairedReleased,
+                Step::ClaimAssigning,
+                Step::TurnModeRelay,
+            ]
         }
 
         fn launch_examples() -> Vec<Step> {
@@ -1420,6 +1402,7 @@ mod tests {
                 .chain(end_forms::ACCEPTED)
                 .chain(round_forms::ACCEPTED)
                 .chain(launch_forms::ACCEPTED)
+                .chain(send_forms::ACCEPTED)
             {
                 let step = Step::parse(text);
                 assert_eq!(variant(&step), *name, "{text:?}");
@@ -1435,6 +1418,7 @@ mod tests {
                 .chain(end_forms::LENIENT)
                 .chain(round_forms::LENIENT)
                 .chain(launch_forms::LENIENT)
+                .chain(send_forms::LENIENT)
             {
                 assert_eq!(variant(&Step::parse(text)), *name, "{text:?}");
             }
@@ -1447,6 +1431,7 @@ mod tests {
                 .chain(end_forms::REJECTED)
                 .chain(round_forms::REJECTED)
                 .chain(launch_forms::REJECTED)
+                .chain(send_forms::REJECTED)
             {
                 let step = Step::parse(text);
                 assert_eq!(step, Step::Unknown((*text).to_owned()), "{text:?}");
@@ -1464,30 +1449,22 @@ mod tests {
         }
 
         #[test]
-        fn an_example_of_each_variant_prints_and_parses_back() {
-            for step in examples() {
-                assert_eq!(Step::parse(&step.to_string()), step);
-            }
-        }
-
-        #[test]
-        fn no_step_constant_left_reads_a_typed_step() {
-            for step in examples() {
+        fn an_example_of_each_variant_prints_back_byte_for_byte_and_parses_to_its_own_variant() {
+            let examples = examples();
+            let mut named = std::collections::BTreeMap::new();
+            for step in &examples {
                 let text = step.to_string();
-                for (name, constant, _) in table() {
-                    assert!(!reads(constant, &text), "{name} reads {text:?}");
-                }
+                let parsed = Step::parse(&text);
+                assert_eq!(parsed.to_string(), text);
+                assert_eq!(parsed, *step, "{text:?}");
+                named.insert(variant(step), variant(&parsed));
             }
-        }
-
-        #[test]
-        fn no_example_of_a_step_constant_left_is_a_typed_step() {
-            for (name, _, example) in table() {
-                assert_eq!(
-                    Step::parse(example),
-                    Step::Unknown(example.to_owned()),
-                    "{name}"
-                );
+            assert_eq!(named.len(), 87);
+            assert!(!named.contains_key("Unknown"));
+            let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
+            assert_eq!(parsed.len(), named.len());
+            for (name, parsed) in &named {
+                assert_eq!(name, parsed);
             }
         }
     }

@@ -5955,7 +5955,7 @@ mod a_reported_pull_request_cut_off_at_work {
 
     mod typed_send_step {
         use super::*;
-        use crate::factory::ledger::steps::send_forms::{ACCEPTED, LENIENT};
+        use crate::factory::ledger::steps::send_forms::{ACCEPTED, LENIENT, REJECTED};
 
         fn accepted(name: &str) -> Vec<&'static str> {
             let rows: Vec<&str> = ACCEPTED
@@ -5988,6 +5988,18 @@ mod a_reported_pull_request_cut_off_at_work {
                 let turn = text.split_once(' ').unwrap().1;
                 rig.step(&run, text);
                 rig.step(&run, &format!("turn-read {turn}"));
+                assert!(
+                    takes_from_the_gate(&rig.ctx(), &rig.events(&run)),
+                    "{text:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_rejected_turn_read_step_after_the_resume_leaves_it_the_resume_steps() {
+            for (_, text) in REJECTED.iter().filter(|(tag, _)| *tag == "TurnRead") {
+                let (rig, run) = resumed_after_cut_off();
+                rig.step(&run, text);
                 assert!(
                     takes_from_the_gate(&rig.ctx(), &rig.events(&run)),
                     "{text:?}"
