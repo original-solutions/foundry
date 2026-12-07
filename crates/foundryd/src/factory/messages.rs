@@ -439,12 +439,6 @@ fn regate_paragraph(branch: &str, pr_url: &str) -> String {
 /// `git push origin HEAD:<branch>` below it wins.
 const STAY_ON_BRANCH: &str = "Stay on the branch the worktree was launched on: never run `git checkout -b`, `git switch -c` or any command that creates or switches branches, and push the current branch with `git push -u origin HEAD`, unless told below to push to a named branch.";
 
-/// The body of a launch: says nobody is in the chat, tells the session to stay on its branch,
-/// names the base branch when the issue's `## Base` differs from the repo's (`base`), adds the
-/// paragraph that says what a resumed launch continues from (`resume`), and names the GitHub
-/// identity the session acts as (`login`) with what to do when `gh` says otherwise. Foundry set
-/// `GH_TOKEN` for `login` when it started the session. The login and the base are one line each,
-/// cut short, so no name can add a line or push the body's own words out.
 const GATE_SENTENCE: &str = "runs its own gate after your draft PR.";
 
 const REVIEW_LINE: &str = "The factory reviews this pull request with review-gate after its gate passes. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`.";
@@ -457,6 +451,12 @@ pub fn reviewed(message: Message, review_gate: bool) -> Message {
     Message::new(message.line, body)
 }
 
+/// The body of a launch: says nobody is in the chat, tells the session to stay on its branch,
+/// names the base branch when the issue's `## Base` differs from the repo's (`base`), adds the
+/// paragraph that says what a resumed launch continues from (`resume`), and names the GitHub
+/// identity the session acts as (`login`) with what to do when `gh` says otherwise. Foundry set
+/// `GH_TOKEN` for `login` when it started the session. The login and the base are one line each,
+/// cut short, so no name can add a line or push the body's own words out.
 fn launch_body(login: &str, resume: Option<String>, base: Option<&str>) -> String {
     let login = login_text(login);
     let base = base.map_or(String::new(), |base| {

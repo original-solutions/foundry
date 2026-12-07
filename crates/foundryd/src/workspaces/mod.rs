@@ -1266,8 +1266,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// [`Workspaces::factory_project`]: what it answers, from memory, for workspaces made with a
-/// factory tag and without, and after a restart, an archive or a failed create.
 pub(crate) fn review_checkout(link: &Path) -> Option<PathBuf> {
     let folder = std::fs::canonicalize(link).ok()?;
     if !folder.is_dir() {
@@ -1281,6 +1279,8 @@ pub(crate) fn review_checkout(link: &Path) -> Option<PathBuf> {
         .then(|| checkout.to_path_buf())
 }
 
+/// [`Workspaces::factory_project`]: what it answers, from memory, for workspaces made with a
+/// factory tag and without, and after a restart, an archive or a failed create.
 #[cfg(test)]
 mod factory_project {
     use std::process::Command;
