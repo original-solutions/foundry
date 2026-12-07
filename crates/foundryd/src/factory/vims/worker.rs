@@ -315,6 +315,7 @@ struct Inner {
     /// the run finished ([`Worker::ended`]), not when its workspaces are let go: a run's
     /// workspaces can all be let go while it goes on (a resume).
     spans: HashMap<RunId, Vec<(u64, u64)>>,
+    holds: HashMap<WorkspaceId, (RunId, u64)>,
     /// The workspaces whose create or start this holder sent and Vims has not answered: each
     /// counts as running, since Vims may have taken it.
     unanswered: HashMap<WorkspaceId, (RunId, Unanswered)>,
@@ -577,6 +578,7 @@ impl VimsState {
         let mut inner = self.lock();
         inner.workspaces.remove(&workspace);
         inner.waits.remove(&workspace);
+        inner.holds.remove(&workspace);
         inner.unanswered.remove(&workspace);
     }
 
@@ -693,6 +695,7 @@ impl VimsState {
         let mut inner = self.lock();
         inner.waits.retain(|_, wait| !of_repo(&wait.run, repo));
         inner.spans.retain(|run, _| !of_repo(run, repo));
+        inner.holds.retain(|_, (run, _)| !of_repo(run, repo));
         inner.unanswered.retain(|_, (run, _)| !of_repo(run, repo));
         inner.leases.insert(repo.to_owned(), (FORGOTTEN, 0));
     }
@@ -702,6 +705,19 @@ impl VimsState {
         let mut inner = self.lock();
         inner.waits.retain(|_, wait| wait.run != *run);
         inner.spans.remove(run);
+        inner.holds.retain(|_, (held, _)| held != run);
+    }
+
+    fn set_hold(&self, workspace: WorkspaceId, run: &RunId, held: bool, now_ms: u64) {
+        let mut inner = self.lock();
+        if held {
+            inner
+                .holds
+                .entry(workspace)
+                .or_insert_with(|| (run.clone(), now_ms));
+        } else if let Some((run, since)) = inner.holds.remove(&workspace) {
+            inner.keep_span(run, Some((since, now_ms.max(since))));
+        }
     }
 
     /// Notes that the wait of `workspace` is a gate's.
@@ -884,6 +900,13 @@ impl VimsState {
                 .values()
                 .filter(|w| w.run == *run && w.excused)
                 .map(|w| (w.since_ms, now.max(w.since_ms))),
+        );
+        spans.extend(
+            inner
+                .holds
+                .values()
+                .filter(|(held, _)| held == run)
+                .map(|(_, since)| (*since, now.max(*since))),
         );
         spans
     }
@@ -1093,6 +1116,7 @@ pub struct Scope {
     pub repo: String,
     /// The project.
     pub project: ProjectId,
+    pub login: String,
     /// The project's Vims options: its templates.
     pub options: VimsOptions,
     /// Hides what the machine knows to be secret, as the fleet does for a message's body.
@@ -1417,6 +1441,7 @@ pub struct VimsWorker<'a> {
     wall: WallClock,
     skills: Option<(PathBuf, Option<Arc<Fetcher>>)>,
     lessons: Option<crate::lessons::Sender>,
+    relay: Option<Arc<super::relay::Relay>>,
 }
 
 #[derive(Debug, Default)]
@@ -1463,7 +1488,14 @@ impl<'a> VimsWorker<'a> {
             wall: Arc::new(system_ms),
             skills: None,
             lessons: None,
+            relay: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_relay(mut self, relay: Arc<super::relay::Relay>) -> Self {
+        self.relay = Some(relay);
+        self
     }
 
     #[must_use]
@@ -3725,6 +3757,7 @@ impl HostSource for VimsView {
 
 mod ends;
 mod pacing;
+mod relay;
 mod turns;
 
 #[cfg(test)]

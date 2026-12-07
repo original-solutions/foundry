@@ -587,6 +587,7 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 fetcher.clone(),
                 gateway_reader,
                 factory_lessons,
+                relay.clone(),
             )),
         ),
         ("the relay", Box::pin(relay.run())),

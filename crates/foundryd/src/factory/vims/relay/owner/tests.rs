@@ -3865,6 +3865,8 @@ mod lifecycle {
     }
 }
 
+mod factory_sends;
+
 mod first_fence {
     use super::*;
 
