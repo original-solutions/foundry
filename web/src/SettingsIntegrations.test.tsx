@@ -33,7 +33,7 @@ describe("SettingsIntegrations", () => {
     await show(vims({ vcpu_limit: 4 }), null);
     const link = screen.getByRole("link", { name: /Vims/ });
     expect(link.getAttribute("href")).toBe("/settings/integrations/vims");
-    expect(link.textContent).toContain("tomkaczocha · 4 vCPU");
+    expect(link.textContent).toMatch(/^Vims\s*tomkaczocha · 4 vCPU$/);
   });
 
   it("says so for an integration that is not listed, with the way back", async () => {
@@ -53,7 +53,7 @@ describe("SettingsIntegrations", () => {
 
     it("summarises unset Vims settings as the vCPU limit alone", async () => {
       await show(undefined, null);
-      expect(screen.getByRole("link", { name: /Vims/ }).textContent).toContain("8 vCPU");
+      expect(screen.getByRole("link", { name: /Vims/ }).textContent).toMatch(/^Vims\s*8 vCPU$/);
     });
 
     it("collects edits in the review bar, each as old → new, and a value put back leaves it", async () => {

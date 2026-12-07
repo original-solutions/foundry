@@ -3197,6 +3197,8 @@ pub(crate) mod tests {
                 serde_json::from_str(r#"{"owners":["a"],"login":"l","vcpu_limit":4,"relay":true}"#)
                     .unwrap();
             assert!(relayed.relay);
+            assert_eq!(relayed.vcpu_limit, 4);
+            assert_eq!(relayed.login, "l");
             assert!(
                 !serde_json::to_value(&relayed)
                     .unwrap()
