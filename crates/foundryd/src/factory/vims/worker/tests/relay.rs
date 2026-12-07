@@ -667,6 +667,54 @@ mod launch_ends {
         );
     }
 
+    fn launch_argv(relayed: &Relayed, k: u32) -> String {
+        relayed
+            .rig
+            .calls_of("exec")
+            .iter()
+            .filter(|call| {
+                call.key()
+                    .is_some_and(|key| key.contains(&format!("/launch:{k}/")))
+            })
+            .map(|call| call.argv().join(" "))
+            .next()
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_relaunched_session_resumes_the_claude_session_the_journal_named() {
+        let relayed = Relayed::new();
+        relayed.started();
+        gone(&relayed);
+        relayed
+            .worker()
+            .start_session(build_id(), start(), first())
+            .unwrap();
+        relayed.ticks(4);
+        assert!(!launch_argv(&relayed, 1).contains("--resume"));
+        let second = launch_argv(&relayed, 2);
+        assert!(second.contains("--resume cc-1"), "{second}");
+    }
+
+    #[test]
+    fn a_relaunched_session_starts_fresh_when_the_journal_named_no_claude_session() {
+        let relayed = Relayed::new();
+        relayed
+            .worker()
+            .start_session(build_id(), start(), first())
+            .unwrap();
+        relayed.ticks(4);
+        gone(&relayed);
+        relayed
+            .worker()
+            .start_session(build_id(), start(), first())
+            .unwrap();
+        relayed.ticks(4);
+        let second = launch_argv(&relayed, 2);
+        assert!(!second.is_empty());
+        assert!(!second.contains("--resume"), "{second}");
+    }
+
     #[test]
     fn a_session_that_is_not_gone_is_not_relaunched_by_the_runs_next_start() {
         let relayed = Relayed::new();
