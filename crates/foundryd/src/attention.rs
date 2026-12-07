@@ -725,7 +725,13 @@ pub fn relay_items(
                 session.session,
                 session.owner,
                 format!("You hold the keyboard of #{}", run.issue()),
-                "Hand it back from its card or its terminal once you are done".to_owned(),
+                match session.keyboard {
+                    Keyboard::HandingBack { .. } => {
+                        "It is being handed back; the factory takes the keyboard once the session is idle"
+                    }
+                    _ => "Hand it back from its card or its terminal once you are done",
+                }
+                .to_owned(),
             ));
         }
         if matches!(session.task, SessionTask::Factory { .. }) && on.contains(&session.project) {
