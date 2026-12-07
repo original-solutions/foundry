@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,7 +22,7 @@ use crate::factory::text::{for_comment, sanitize, tail};
 use crate::factory::vims::admission::{Admitted, AskKind, RoomAsk};
 use crate::factory::vims::worker::GIT;
 use crate::factory::vims::{
-    Egress, Exec, OpState, Operation, PRECONDITION_FAILED, Vims, VimsError, rules,
+    Egress, Exec, OpState, Operation, PRECONDITION_FAILED, Vims, VimsError, cli, rules,
 };
 use crate::placement::{Outcome, Queue, Want, vims_reason};
 use crate::store::Applied;
@@ -30,6 +32,8 @@ const REFUSED_WAIT: Duration = Duration::from_secs(30);
 const FAILURE_CHARS: usize = 2000;
 const MOST_ATTEMPTS: u32 = 5;
 const MOST_CREATES: u32 = 64;
+const CREATES: &str = "creates";
+const SETTLE_AFTER: Duration = cli::LIMIT.saturating_mul(2);
 const NO_ASKER: &str = "no acting coordinator can be asked for room on Vims";
 const NO_TOKEN: &str = "this machine holds no Vims token, so it cannot start a task on Vims";
 const BASE_REF: &str = "refs/foundry/base";
@@ -209,6 +213,7 @@ pub struct Manual {
     stage: Stage,
     request: Option<Uuid>,
     attempts: HashMap<String, u32>,
+    sent: u32,
     held_until: Option<Duration>,
     inflight: HashMap<String, Option<String>>,
     commands: Option<Vec<String>>,
@@ -246,6 +251,16 @@ impl Relay {
             removal_asked: false,
             removed: false,
         };
+        if let Err(error) = self.keep_sent(record.workspace, 0) {
+            tracing::warn!(
+                "relay: the create attempts of manual workspace {} could not be kept: {error}",
+                record.workspace
+            );
+            return Err(Refused::of(
+                "the workspace could not be recorded, so nothing was started",
+                None,
+            ));
+        }
         lock(&STARTS).insert(record.workspace);
         let mut manual = Manual {
             relay: self.clone(),
@@ -257,6 +272,7 @@ impl Relay {
             stage: Stage::Room,
             request: None,
             attempts: HashMap::new(),
+            sent: 0,
             held_until: None,
             inflight: HashMap::new(),
             commands: None,
@@ -397,7 +413,8 @@ impl Relay {
     }
 
     fn walk_creates(&self, vims: &dyn Vims, workspace: WorkspaceId) -> Option<Cut> {
-        for attempt in 1..=MOST_CREATES {
+        let last = self.sent_creates(workspace).unwrap_or(MOST_CREATES);
+        for attempt in 1..=last {
             let key = keys::workspace_key(workspace, &WorkspaceStep::Create, attempt);
             let found = match vims.operations_by_key(&key) {
                 Ok(found) => found,
@@ -418,19 +435,57 @@ impl Relay {
             }) {
                 return Some(Cut::Named(made));
             }
-            let found = taken(found);
-            if found.is_empty() {
-                return Some(Cut::Removed);
+            let ended = taken(found).iter().all(|operation| {
+                refusal_state(operation)
+                    || matches!(operation.state, OpState::Failed | OpState::Cancelled)
+            });
+            if !ended {
+                return None;
             }
-            if found.iter().all(refusal_state) {
-                continue;
-            }
-            let ended = found
-                .iter()
-                .all(|operation| matches!(operation.state, OpState::Failed | OpState::Cancelled));
-            return ended.then_some(Cut::Removed);
         }
-        None
+        Some(Cut::Removed)
+    }
+
+    fn creates(&self) -> PathBuf {
+        self.dir.join(CREATES)
+    }
+
+    fn keep_sent(&self, workspace: WorkspaceId, attempt: u32) -> std::io::Result<()> {
+        keep_text(
+            &self.creates(),
+            &workspace.to_string(),
+            &attempt.to_string(),
+        )
+    }
+
+    fn sent_creates(&self, workspace: WorkspaceId) -> Option<u32> {
+        std::fs::read_to_string(self.creates().join(workspace.to_string()))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    }
+
+    fn forget_creates(&self, workspace: WorkspaceId) {
+        match std::fs::remove_file(self.creates().join(workspace.to_string())) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                tracing::warn!(
+                    "relay: the create attempts of manual workspace {workspace} could not be forgotten: {error}"
+                );
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) async fn settle_cut_off_after(self: Arc<Self>, began: Duration) {
+        while self.clock.now().saturating_sub(began) < SETTLE_AFTER {
+            tokio::time::sleep(POLL).await;
+        }
+        if let Err(error) = tokio::task::spawn_blocking(move || self.settle_cut_off()).await {
+            tracing::warn!(
+                "relay: settling the manual starts cut off before launch failed: {error}"
+            );
+        }
     }
 
     fn settle(&self, workspace: WorkspaceId, cut: Cut) {
@@ -447,9 +502,9 @@ impl Relay {
         if !self.unsettled(&fresh) || lock(&STARTS).contains(&workspace) {
             return;
         }
-        match store.host_sessions() {
-            Ok(sessions) if sessions.iter().all(|held| held.workspace != workspace) => {}
-            Ok(_) => return,
+        match store.newest_host_session(keys::session_of(workspace)) {
+            Ok(None) => {}
+            Ok(Some(_)) => return,
             Err(error) => {
                 tracing::warn!(
                     "relay: the sessions of manual workspace {workspace} could not be read: {error}"
@@ -477,12 +532,26 @@ impl Relay {
                 me,
             )
         });
-        if !matches!(stored, Ok(Applied::Stored)) {
+        drop(store);
+        if matches!(stored, Ok(Applied::Stored)) {
+            self.forget_creates(workspace);
+        } else {
             tracing::warn!(
                 "relay: manual workspace {workspace} cut off before launch was not settled: {stored:?}"
             );
         }
     }
+}
+
+fn keep_text(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let partial = dir.join(format!(".{name}.partial"));
+    let mut file = std::fs::File::create(&partial)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&partial, dir.join(name))?;
+    std::fs::File::open(dir)?.sync_all()
 }
 
 pub(crate) fn refusal_state(operation: &Operation) -> bool {
@@ -774,6 +843,18 @@ impl Manual {
                 }
             },
             None => {}
+        }
+        let attempt = self.attempt(&WorkspaceStep::Create);
+        if attempt > self.sent {
+            if let Err(error) = self.relay.keep_sent(self.record.workspace, attempt) {
+                tracing::warn!(
+                    "relay: the create attempt of manual workspace {} could not be kept, so it is not sent yet: {error}",
+                    self.record.workspace
+                );
+                self.hold();
+                return Heard::Waiting;
+            }
+            self.sent = attempt;
         }
         let source = self.record.source.clone();
         match vims.new_workspace(&source, Egress::Open, key) {
@@ -1178,6 +1259,9 @@ impl Manual {
                 "relay: the record of manual workspace {} was not stored: {stored:?}",
                 self.record.workspace
             );
+        }
+        if written && (next.vims_id.is_some() || next.removed || next.setup_failed) {
+            self.relay.forget_creates(next.workspace);
         }
         self.record = next;
         self.unwritten = !written;
@@ -3122,10 +3206,31 @@ mod tests {
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn the_running_relay_settles_a_cut_off_start_only_once_its_last_call_could_have_landed()
          {
-            let rig = Rig::new();
+            let vims = Arc::new(FakeVims::new());
+            let client: Arc<dyn Vims> = vims.clone();
+            let rounds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = rounds.clone();
+            let rig = Rig::with(
+                vims,
+                Box::new(move || {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Some(client.clone())
+                }),
+                ready(),
+            );
             let record = held(None);
             keep(&rig, &record);
             let running = tokio::spawn(rig.relay.clone().run());
+            for _ in 0..250 {
+                if rounds.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(
+                rounds.load(std::sync::atomic::Ordering::SeqCst) > 0,
+                "the relay never ran"
+            );
             let quiet = crate::factory::vims::cli::LIMIT * 2;
             rig.clock.advance(quiet - Duration::from_secs(1));
             for _ in 0..15 {

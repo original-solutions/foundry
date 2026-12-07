@@ -247,8 +247,7 @@ impl Relay {
         if let Err(error) = tokio::task::spawn_blocking(move || relay.adopt()).await {
             tracing::warn!("relay: taking up this machine's sessions failed: {error}");
         }
-        let relay = self.clone();
-        tokio::task::spawn_blocking(move || relay.settle_cut_off());
+        tokio::spawn(self.clone().settle_cut_off_after(self.clock.now()));
         let runtime = tokio::runtime::Handle::current();
         loop {
             let began = self.clock.now();
