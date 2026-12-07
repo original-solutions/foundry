@@ -237,6 +237,16 @@ impl VimsWorker<'_> {
         });
     }
 
+    fn unrecorded(&self, session: SessionId) -> bool {
+        matches!(
+            self.store
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .newest_host_session(session),
+            Ok(None)
+        )
+    }
+
     fn relay_keyboard(&self, relay: &Relay, session: SessionId) -> Option<Keyboard> {
         relay
             .with(session, |owner, _| {
@@ -435,6 +445,18 @@ impl VimsWorker<'_> {
         if relay.owns(session) && queued(relay) && !gone {
             return Ok(session);
         }
+        let unresumable = gone
+            && relay
+                .with(session, |owner, ctx| {
+                    owner.sent().is_some_and(|sent| sent >= 1)
+                        && owner.claude_session(ctx).is_none()
+                })
+                .unwrap_or(false);
+        if unresumable {
+            return Err(WorkerError::Failed(
+                "the session ended after its brief was typed and kept no Claude session to resume, so a fresh launch would start without the brief".into(),
+            ));
+        }
         let vims = self.client()?;
         let Some(vims_id) = entry.vims_id.clone() else {
             return Err(WorkerError::Unreachable(
@@ -549,8 +571,17 @@ impl VimsWorker<'_> {
             reason: e.to_string(),
             prompts: None,
         })?;
-        if ending(entry) || turns_ending(entry) || !relay.owns(session) {
+        if ending(entry) || turns_ending(entry) {
             return Err(SendRefused::NoSuchSession);
+        }
+        if !relay.owns(session) {
+            if self.unrecorded(session) {
+                return Err(SendRefused::NoSuchSession);
+            }
+            return Err(SendRefused::Failed {
+                reason: "this machine's relay holds no current owner for the session".into(),
+                prompts: None,
+            });
         }
         if message.body.is_some() && !message.line.contains(BODY_PATH) {
             return Err(SendRefused::BodyWithoutPath);
@@ -673,20 +704,10 @@ impl VimsWorker<'_> {
             return Ok(());
         }
         match relay.with(session, |owner, ctx| (owner.kill(ctx), owner.sent())) {
-            None => {
-                let record = self
-                    .store
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .newest_host_session(session);
-                match record {
-                    Ok(None) => Ok(()),
-                    _ => Err(WorkerError::Unreachable(
-                        "the relay holds no owner for the session yet, so it is not killed yet"
-                            .into(),
-                    )),
-                }
-            }
+            None if self.unrecorded(session) => Ok(()),
+            None => Err(WorkerError::Unreachable(
+                "the relay holds no owner for the session yet, so it is not killed yet".into(),
+            )),
             Some((Progress::Done, sent)) => {
                 let n = u32::try_from(sent.unwrap_or(0)).unwrap_or(u32::MAX);
                 self.owe(run, entry.clone(), &Step::EndTurn(n)).map(|_| ())

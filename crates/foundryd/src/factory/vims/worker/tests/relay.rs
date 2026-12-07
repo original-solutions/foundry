@@ -725,6 +725,25 @@ mod launch_ends {
     }
 
     #[test]
+    fn a_session_whose_brief_was_typed_and_named_no_claude_session_is_not_relaunched_fresh() {
+        let relayed = Relayed::new();
+        relayed
+            .worker()
+            .start_session(build_id(), start(), first())
+            .unwrap();
+        relayed.ticks(2);
+        relayed.append(r#"{"hook_event_name":"SessionStart"}"#);
+        relayed.ticks(2);
+        assert_eq!(relayed.kept().typed.len(), 1);
+        gone(&relayed);
+        relayed.ticks(4);
+        let again = relayed.worker().start_session(build_id(), start(), first());
+        assert!(matches!(again, Err(WorkerError::Failed(_))), "{again:?}");
+        relayed.ticks(4);
+        assert_eq!(launch_keys(&relayed).len(), 1);
+    }
+
+    #[test]
     fn a_session_that_is_not_gone_is_not_relaunched_by_the_runs_next_start() {
         let relayed = Relayed::new();
         relayed.started();
@@ -1993,6 +2012,65 @@ mod sends_held {
     }
 
     #[test]
+    fn a_send_while_this_machines_relay_holds_no_owner_yet_is_a_failure_to_retry() {
+        let relayed = Relayed::new();
+        let id = relayed.started();
+        relayed.append(&marked(1));
+        relayed.append(&stopped("one done"));
+        relayed.ticks(2);
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let asked = relayed
+            .worker_at(4, &second)
+            .send(id, message("Fix the gate."), Some(1));
+        assert!(
+            matches!(asked, Err(SendRefused::Failed { prompts: None, .. })),
+            "{asked:?}"
+        );
+    }
+
+    #[test]
+    fn a_send_to_a_session_never_started_is_no_such_session() {
+        let relayed = Relayed::new();
+        assert_eq!(
+            relayed
+                .worker()
+                .send(session(), message("Fix the gate."), Some(0)),
+            Err(SendRefused::NoSuchSession)
+        );
+    }
+
+    #[test]
+    fn a_send_after_its_owner_was_overtaken_is_a_failure_to_retry() {
+        let relayed = Relayed::new();
+        let id = relayed.started();
+        relayed.append(&marked(1));
+        relayed.append(&stopped("one done"));
+        relayed.ticks(2);
+        relayed.rig.fake.when(
+            "exec",
+            "foundry-relay-send",
+            Reply::ok(json!({"id": "op_send", "status": "succeeded", "exitCode": 3}).to_string()),
+        );
+        relayed
+            .rig
+            .fake
+            .when("operation logs", "op_send", Reply::ok(""));
+        let worker = relayed.worker();
+        let queued = worker.send(id, message("Fix the gate."), Some(1));
+        assert!(
+            matches!(queued, Err(SendRefused::Failed { .. })),
+            "{queued:?}"
+        );
+        relayed.ticks(2);
+        assert!(!relayed.relay.owns(id));
+        let asked = worker.send(id, message("Fix the gate."), Some(1));
+        assert!(
+            matches!(asked, Err(SendRefused::Failed { prompts: None, .. })),
+            "{asked:?}"
+        );
+    }
+
+    #[test]
     fn another_message_asked_while_one_is_queued_is_refused_not_idle() {
         let relayed = Relayed::new();
         let id = relayed.started();
@@ -2017,6 +2095,35 @@ mod sends_held {
             worker.send(id, message("Fix the gate."), Some(1)),
             Err(SendRefused::CountRose { now: 2 })
         );
+    }
+}
+
+mod reowned_unlaunched {
+    use super::*;
+
+    #[test]
+    fn a_session_reowned_before_its_launch_went_reads_as_gone_and_the_next_start_launches_it() {
+        let relayed = Relayed::new();
+        relayed.rig.fake.when(
+            "exec",
+            "foundry-relay-launch",
+            Reply::refused("forbidden", "the member's limit is reached"),
+        );
+        relayed
+            .worker()
+            .start_session(build_id(), start(), first())
+            .unwrap();
+        relayed.ticks(1);
+        assert_eq!(relayed.kept().launches, 0);
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &second);
+        worker.tidy();
+        assert!(second.owns(session()), "tidy took the session again");
+        relayed.tick(&second, 3);
+        assert_eq!(second.with(session(), |owner, _| owner.gone()), Some(true));
+        worker.start_session(build_id(), start(), first()).unwrap();
+        relayed.tick(&second, 3);
+        assert_eq!(relayed.kept().launches, 1);
     }
 }
 
@@ -2060,6 +2167,26 @@ mod ending {
         assert_eq!(relayed.relay_execs("kill"), 0);
         worker.tidy();
         relayed.tick(&second, 3);
+        worker.end_sessions(build_id()).unwrap();
+        assert_eq!(relayed.relay_execs("kill"), 1);
+    }
+
+    #[test]
+    fn an_end_of_a_build_at_rest_whose_relay_restarted_kills_it() {
+        let relayed = Relayed::new();
+        relayed.started();
+        relayed
+            .worker()
+            .owe(&run(), relayed.rig.entry(), &Step::Pause(1))
+            .unwrap();
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &second);
+        worker.tidy();
+        relayed.tick(&second, 3);
+        assert_eq!(
+            second.with(session(), |owner, _| owner.gate()),
+            Some(crate::factory::vims::relay::schedule::Gate::Paused)
+        );
         worker.end_sessions(build_id()).unwrap();
         assert_eq!(relayed.relay_execs("kill"), 1);
     }

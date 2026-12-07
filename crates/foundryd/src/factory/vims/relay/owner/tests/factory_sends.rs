@@ -153,6 +153,32 @@ fn a_message_queued_before_a_new_owner_settles_at_or_below_its_count_is_dropped_
     assert_eq!(rig.kept(session).typed.len(), typed);
 }
 
+#[test]
+fn a_message_queued_after_a_rest_that_never_paused_wakes_the_sleeping_workspace() {
+    let rig = Rig::new();
+    let session = SessionId::random();
+    let mut owner = idle(&rig, session);
+    owner.rest();
+    rig.ticks(&mut owner, a(), 3);
+    assert!(owner.ready_to_end());
+    rig.vims.sleep(WS);
+    owner.set_power(Power::Asleep, &rig.ctx(a()));
+    rig.ticks(&mut owner, a(), 2);
+    let wakes = |rig: &Rig| {
+        rig.asks()
+            .iter()
+            .filter(|ask| ask.kind == AskKind::Wake)
+            .count()
+    };
+    assert_eq!(wakes(&rig), 0, "a build resting asleep is left asleep");
+
+    owner.send(1, "[foundry message 1] go".into(), None);
+    assert!(!owner.ready_to_end(), "the rest is dropped");
+    rig.tick(&mut owner, a());
+
+    assert_eq!(wakes(&rig), 1);
+}
+
 mod settled_by_exit_code {
     use super::*;
 

@@ -296,6 +296,15 @@ impl Owner {
         self.ready_to_end()
     }
 
+    pub(super) fn rest_dropped(&mut self) {
+        if self.gate == Gate::Waiting {
+            self.gate = Gate::Building;
+            if matches!(self.need, Need::End { .. }) {
+                self.need = Need::None;
+            }
+        }
+    }
+
     pub fn rested(&mut self) {
         if matches!(self.need, Need::End { .. }) {
             self.need = Need::None;
@@ -422,6 +431,9 @@ impl Owner {
     pub fn kill(&mut self, ctx: &Ctx) -> Progress {
         if self.stopped() {
             return Progress::Overtaken;
+        }
+        if self.standing == Standing::Settling && self.lifecycle != Lifecycle::Unsettled {
+            self.fence(ctx);
         }
         if self.standing != Standing::Owned {
             return Progress::Waiting;

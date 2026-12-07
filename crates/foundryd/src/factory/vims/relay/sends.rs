@@ -31,6 +31,7 @@ impl Owner {
             return;
         }
         self.queued = Some(Queued { n, line, body });
+        self.rest_dropped();
     }
 
     pub fn sent(&self) -> Option<u64> {
