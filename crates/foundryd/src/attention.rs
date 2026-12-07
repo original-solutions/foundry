@@ -5922,6 +5922,17 @@ mod tests {
             }
 
             #[test]
+            fn a_session_that_has_ended_raises_none_whoever_holds_its_keyboard() {
+                let world = World::new();
+                for state in [SessionState::Finished, SessionState::Failed] {
+                    for keyboard in [Keyboard::Person, Keyboard::HandingBack { target: 3 }] {
+                        let session = held(&world, keyboard, state);
+                        assert_eq!(kinds(&world, session), [], "{state:?} {keyboard:?}");
+                    }
+                }
+            }
+
+            #[test]
             fn an_offline_owner_raises_none() {
                 let mut world = World::new();
                 world.online.remove(&world.peer);
