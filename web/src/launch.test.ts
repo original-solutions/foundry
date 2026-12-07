@@ -164,7 +164,7 @@ describe("vimsOffered", () => {
   const host = { kind: "vims" as const, owners: ["O"], login: "", vcpu_limit: 8 };
   const withHost = (template: string, owners = ["O"]) =>
     settings({ host: { vims: { ...host, owners } }, project_host: { p1: { kind: "vims", on: false, paused: false, login: "", template, gate_template: "" } } });
-  const held = (vims: boolean | null) => ({ logins: [], skill: false, default: false, gateway: false, vims });
+  const held = (vims: boolean | null) => ({ logins: [], skill: false, default: null, gateway: null, vims });
 
   it("is true only when the machine holds the vims token, the project has a template and its owner is listed", () => {
     expect(vimsOffered(project, withHost("tpl"), held(true))).toBe(true);

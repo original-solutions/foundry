@@ -95,6 +95,7 @@ export function Utilisation({ machines }: { machines: { id: string; name: string
           ))}
         </div>
       </div>
+      <p className="text-xs text-neutral-500">Sessions on Vims are not counted here: they run on Vims, not on these machines.</p>
       {loading ? (
         <p role="status" className="text-xs text-neutral-500">
           Loading utilisation…

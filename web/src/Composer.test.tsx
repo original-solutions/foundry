@@ -588,7 +588,7 @@ describe("Composer attachments", () => {
 
 describe("Composer on Vims", () => {
   const shop = { id: "p1", name: "shop", repo: "https://github.com/o/shop" };
-  const held = (vims: boolean | null) => ({ logins: [], skill: false, default: false, gateway: false, vims });
+  const held = (vims: boolean | null) => ({ logins: [], skill: false, default: null, gateway: null, vims });
   const shared = (template: string, owners = ["o"]) =>
     settings({
       projects: [shop],

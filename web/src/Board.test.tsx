@@ -2068,6 +2068,7 @@ describe("A manual Vims session on the board", () => {
         if (url === "/api/attention") return json(200, { items: [] });
         if (url === "/api/placements") return json(200, { requests: [] });
         if (init.method === "POST") {
+          if (!/^\/api\/(sessions\/sv1|workspaces\/wv1)\//.test(url)) return new Response(null, { status: 204 });
           posts.push({ url, body: init.body === undefined ? undefined : JSON.parse(String(init.body)) });
           return answer(url);
         }
@@ -2174,7 +2175,7 @@ describe("A manual Vims session on the board", () => {
   });
 
   it("archives, and on blockers shows them with Archive anyway, which archives with force", async () => {
-    const posts = posting((url) => (posts.length === 1 ? json(409, { error: "it has work archiving would lose", uncommitted: ["a.txt"] }) : new Response(null, { status: 204 })));
+    const posts = posting(() => (posts.length === 1 ? json(409, { error: "it has work archiving would lose", uncommitted: ["a.txt"] }) : new Response(null, { status: 204 })));
     await showRelay();
     fireEvent.click(within(relayCard()).getByRole("button", { name: "Archive" }));
     await waitFor(() => expect(posts).toEqual([{ url: "/api/workspaces/wv1/archive", body: { force: false } }]));
