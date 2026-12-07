@@ -316,6 +316,24 @@ describe("Timeline of the whole fleet", () => {
     expect(readsOf("s4")).toBe(2);
   });
 
+  it("reads a session whose trail answered once, not twice, when the Timeline opens after its state changed while it was closed", async () => {
+    trails = { s4: [m("prompt", "ship the fix", 20), m("done", "", 15)] };
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const client = new QueryClient();
+    const at = (state: SessionState) => (
+      <QueryClientProvider client={client}>
+        <Timeline machines={fleet(theirs(state), listed())} onSteps={vi.fn()} />
+      </QueryClientProvider>
+    );
+    const first = render(at("working"));
+    await waitFor(() => expect(readsOf("s4")).toBe(1));
+    first.unmount();
+    render(at("idle"));
+    await waitFor(() => expect(readsOf("s4")).toBe(2));
+    await wait(STEPS_EVERY + 100);
+    expect(readsOf("s4")).toBe(2);
+  });
+
   it("does not let a view that cannot read a trail take its state change, so the Timeline still reads it when it opens", async () => {
     refuse = { s4: 404 };
     vi.useFakeTimers({ shouldAdvanceTime: true });
