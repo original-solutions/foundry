@@ -1043,6 +1043,25 @@ impl Log {
             | Step::FeedbackRead { .. }
             | Step::ClaimMoved { .. }
             | Step::ClaimMovedGivenUp { .. }
+            | Step::LaunchSending
+            | Step::LaunchSendingResumed { .. }
+            | Step::LaunchPullRequest { .. }
+            | Step::LaunchBase { .. }
+            | Step::LaunchModel { .. }
+            | Step::LaunchResuming { .. }
+            | Step::LaunchResending { .. }
+            | Step::LaunchEndingSessions
+            | Step::LaunchTaken { .. }
+            | Step::LaunchResent { .. }
+            | Step::WorkspaceRequested { .. }
+            | Step::WorkspaceCreated { .. }
+            | Step::Approved { .. }
+            | Step::ApprovalWithdrawn
+            | Step::ApprovalRechecked
+            | Step::StuckCommenting { .. }
+            | Step::StuckStop { .. }
+            | Step::StuckDetail { .. }
+            | Step::QuestionsCommenting { .. }
             | Step::Unknown(_) => {}
         }
     }

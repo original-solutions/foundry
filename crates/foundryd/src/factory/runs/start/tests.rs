@@ -6424,3 +6424,41 @@ mod the_launch {
         }
     }
 }
+
+mod typed_launch_step {
+    use foundry_proto::factory::RunEvent;
+    use serde_json::json;
+
+    use super::launch_typed;
+    use crate::factory::ledger::events::names;
+    use crate::factory::ledger::steps::launch_forms::{ACCEPTED, LENIENT, REJECTED};
+    use crate::factory::ledger::testing::run;
+
+    fn event_of(text: &str) -> RunEvent {
+        RunEvent {
+            run: run(8),
+            generation: 1,
+            ts: String::new(),
+            ms: 0,
+            event: names::STEP_CHANGED.into(),
+            data: json!({ "step": text }),
+            cause: None,
+        }
+    }
+
+    #[test]
+    fn only_an_accepted_launch_taken_or_resent_step_says_the_launch_was_typed() {
+        for (name, text) in ACCEPTED.iter().chain(LENIENT) {
+            let typed = matches!(*name, "LaunchTaken" | "LaunchResent");
+            assert_eq!(launch_typed(&[event_of(text)]), typed, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_rejected_step_does_not_say_the_launch_was_typed() {
+        assert!(!REJECTED.is_empty());
+        for (_, text) in REJECTED {
+            assert!(!launch_typed(&[event_of(text)]), "{text:?}");
+        }
+    }
+}
