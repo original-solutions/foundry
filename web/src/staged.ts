@@ -1,11 +1,11 @@
 import { useQueries } from "@tanstack/react-query";
 import { useState } from "react";
 import type { Shipping } from "./api";
-import { changesQuery } from "./ChangesPanel";
+import { changesQuery } from "./changesRead";
 import { totals } from "./changes";
 import type { Card } from "./lanes";
 import { BOARD_BUSY_EVERY, pollEvery } from "./poll";
-import { CHECKS_EVERY, shippingQuery } from "./Shipping";
+import { CHECKS_EVERY, SHIPPING_STALE, shippingQuery } from "./shippingRead";
 import { stageIndex, stageOf, stages, type Stage } from "./stage";
 
 export type ShipLane = Stage | "none" | "unread";
@@ -40,7 +40,7 @@ export function useStaged(cards: Card[], here: string | undefined, on: boolean, 
     queries: mine.map((c) => ({
       ...shippingQuery(c.workspace.id),
       enabled: !leaving.has(c.workspace.id),
-      staleTime: 30_000,
+      staleTime: SHIPPING_STALE,
       retry: false,
       refetchInterval: (query: { state: { data: Shipping | undefined; status: string; error: Error | null } }) => pollEvery(CHECKS_EVERY, pending(query.state.data))(query),
     })),

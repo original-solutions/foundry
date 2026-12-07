@@ -2,7 +2,7 @@ import { MutationObserver, useMutationState, useQuery, useQueryClient } from "@t
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Dialog } from "radix-ui";
 import { ApiError, archiveWorkspace, type Blockers, type FileChange } from "./api";
-import { changesQuery } from "./ChangesPanel";
+import { changesQuery } from "./changesRead";
 import { splitPath } from "./changes";
 import { Stop } from "./FactoryStop";
 import { builtByFactory, rows, runStage, type FactoryRun, type MachineView, type WorkspaceView } from "./fleet";

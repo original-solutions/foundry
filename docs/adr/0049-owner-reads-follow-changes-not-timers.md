@@ -20,7 +20,7 @@ A shipping read stays fresh for `SHIPPING_STALE`, 30 s. A board card's `useCardP
 - `web/src/labels.ts`: `addsSteps`
 - `web/src/StepsPanel.tsx`: `StepsPanel`
 - `web/src/Timeline.tsx`: `useRereadOnChange`
-- `web/src/Shipping.tsx`: `SHIPPING_STALE`
+- `web/src/shippingRead.ts`: `SHIPPING_STALE`
 - `web/src/cardChanges.ts`: `useCardPr`
 - `web/src/TerminalHeader.tsx`: `ChangesButton`
 - `web/src/FactoryView.tsx`: `FactoryView`

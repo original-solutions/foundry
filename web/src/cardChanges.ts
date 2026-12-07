@@ -1,11 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLeaving } from "./Archive";
-import { changesQuery } from "./ChangesPanel";
+import { changesQuery } from "./changesRead";
 import type { PullRequest } from "./api";
 import type { Card } from "./lanes";
 import { BOARD_BUSY_EVERY, gone, pollEvery } from "./poll";
-import { SHIPPING_STALE, shippingQuery } from "./Shipping";
+import { SHIPPING_STALE, shippingQuery } from "./shippingRead";
 import { useTerminalActions } from "./TerminalMenu";
 
 export function useOnScreen<T extends Element>() {

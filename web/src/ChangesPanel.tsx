@@ -1,8 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { workspaceChanges, workspaceCommit, type Changes, type Commit, type FileChange } from "./api";
+import { workspaceCommit, type Changes, type Commit, type FileChange } from "./api";
 import { diffLines, splitPath, totals } from "./changes";
+import { CHANGES_EVERY, changesQuery } from "./changesRead";
 import { CodeLine } from "./CodeLine";
 import { branchOf, type FactoryRun, type SessionView } from "./fleet";
 import { couldNot, plural } from "./labels";
@@ -14,15 +15,9 @@ import { pollEvery } from "./poll";
 import { ShipLine } from "./Shipping";
 import { freshLines, loadViewed, nextUnviewed, progress, saveViewed, seen, standing, type Seen, type Standing, type Viewed } from "./review";
 
-export const CHANGES_EVERY = 3000;
-
 const SHIPPING_EVERY = 30_000;
 
 const FOLDED_PAST = 400;
-
-export const GLANCE_EVERY = 15_000;
-
-export const changesQuery = (workspace: string) => ({ queryKey: ["changes", workspace], queryFn: () => workspaceChanges(workspace) });
 
 export const fileStatus: Record<FileChange["status"], { letter: string; title: string; tone: string }> = {
   added: { letter: "A", title: "Added", tone: "bg-emerald-400/15 text-emerald-300" },
