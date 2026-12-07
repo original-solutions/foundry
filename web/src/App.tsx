@@ -209,7 +209,7 @@ function Layout() {
   const stale = link.lostAt !== undefined || remembering;
   const frozen = { "data-fleet": true, "data-stale": stale || undefined };
   const workspaces = machines.flatMap((m) => m.workspaces);
-  const firstRun = !terminalId && !onMachines && !onFactory && !onSettings && state.synced && (workspaces.length === 0 || launch.create.isPending || (launch.made && launch.create.isError));
+  const firstRun = !terminalId && !onMachines && !onFactory && !onSettings && state.synced && ((workspaces.length === 0 && !Object.values(state.factory ?? {}).some((status) => status.runs.length > 0)) || launch.create.isPending || (launch.made && launch.create.isError));
   const board = !terminalId && !onMachines && !onFactory && !onSettings && !firstRun && !sessionsPage;
   const lanesShown = board && lens === "lanes";
 

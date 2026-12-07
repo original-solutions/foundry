@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Changes, HeldUp, LiveRun } from "./api";
-import { cards, glance, hostRuns, lanes, openPrs, topFiles } from "./lanes";
+import { cards, glance, hostRuns, laneOrder, lanes, openPrs, topFiles } from "./lanes";
 import { needing } from "./needing";
 import { factoryLetsGo, factoryRuns, fleet, QUIET, withFactory } from "./fleet";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
@@ -207,9 +207,9 @@ describe("lanes of a factory run's stages", () => {
     expect(laneOf(at("pr-open"))).toBe("review");
   });
 
-  it("orders the lanes as a run moves, needs you first and the workspaces by hand after the factory's", () => {
+  it("orders the lanes needs you first, then the workspaces by hand, then the factory's as a run moves", () => {
     const result = lanes(withFactory(board, at("building", true)));
-    expect(result.map((l) => l.lane)).toEqual(["gate", "working"]);
+    expect(result.map((l) => l.lane)).toEqual(["working", "gate"]);
   });
 
   it("puts a run's gate workspace, named for the run, in the gate lane with the run's mark, and so its build workspace too", () => {
@@ -263,7 +263,7 @@ describe("lanes of a factory run's stages", () => {
     expect([gate.name, gate.factory?.gate, factoryLetsGo(gate)]).toEqual(["fac/162-1-g1", true, true]);
   });
 
-  it("counts a run on its way, from triage to its gate, as working in the glance, and a run ready for review on its own", () => {
+  it("counts a run on its way, from triage to its gate, as working in the glance, and a run waiting for merge on its own", () => {
     const many = fleet(
       [
         ...records,
@@ -281,12 +281,12 @@ describe("lanes of a factory run's stages", () => {
     statuses.p1.runs[2].gating = true;
     statuses.p1.runs[3].step = "pr-open";
     const board = lanes(withFactory(many, statuses));
-    expect(board.map((l) => l.lane)).toEqual(["triage", "building", "gate", "review", "working"]);
-    expect(glance(board, 0)).toBe("Nothing needs you · 4 working · 1 ready for review");
+    expect(board.map((l) => l.lane)).toEqual(["working", "triage", "building", "gate", "review"]);
+    expect(glance(board, 0)).toBe("Nothing needs you · 4 working · 1 waiting for merge");
     const left = { run: "o__r__170__1", issue: 170, url: "u", title: "t", project: "demo", machine: ME, minutes: 1 };
     const withRuns = lanes(withFactory(many, statuses), undefined, [left, { ...left, run: "o__r__171__1", issue: 171 }]);
     expect(withRuns.find((l) => l.lane === "review")?.runs.map((r) => r.issue)).toEqual([170, 171]);
-    expect(glance(withRuns, 0)).toBe("Nothing needs you · 4 working · 3 ready for review");
+    expect(glance(withRuns, 0)).toBe("Nothing needs you · 4 working · 3 waiting for merge");
     expect(lanes(fleet([sample(ME, 1)], settings({ machines: [] })), undefined, [left]).map((l) => [l.lane, l.cards.length, l.runs.length])).toEqual([["review", 0, 1]]);
   });
 
@@ -362,11 +362,11 @@ describe("hostRuns", () => {
     const hosts = hostRuns(statuses, all, projects);
     const result = lanes(board, all, openPrs(statuses, all, projects), hosts);
     expect(result.map((l) => [l.lane, l.hosts.map((h) => h.host.workspace), l.runs.map((r) => r.issue)])).toEqual([
+      ["working", ["fac-166"], []],
       ["triage", ["fac-161"], []],
       ["building", ["fac-162"], []],
       ["gate", ["fac-163"], []],
       ["review", ["fac-164"], [165]],
-      ["working", ["fac-166"], []],
     ]);
   });
 
@@ -410,6 +410,12 @@ describe("hostRuns", () => {
   it("counts runs on a host in the glance", () => {
     const statuses = onVims();
     const all = cards(withFactory(board, statuses));
-    expect(glance(lanes(board, all, openPrs(statuses, all, projects), hostRuns(statuses, all, projects)), 0)).toBe("Nothing needs you · 4 working · 2 ready for review");
+    expect(glance(lanes(board, all, openPrs(statuses, all, projects), hostRuns(statuses, all, projects)), 0)).toBe("Nothing needs you · 4 working · 2 waiting for merge");
+  });
+});
+
+describe("laneOrder", () => {
+  it("puts Working above the factory's lanes, and Waiting for merge after its gate", () => {
+    expect(laneOrder).toEqual(["needs", "working", "triage", "building", "gate", "review", "quiet"]);
   });
 });

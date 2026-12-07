@@ -215,7 +215,7 @@ describe("Timeline", () => {
     await waitFor(() => expect(readsOf("s1")).toBe(1));
     expect(within(lane(/^opus .*fix login/)).getByText("Building")).toBeDefined();
     view.rerender(at("pr-open"));
-    expect(within(lane(/^opus .*fix login/)).getByText("Ready for review")).toBeDefined();
+    expect(within(lane(/^opus .*fix login/)).getByText("Waiting for merge")).toBeDefined();
     await wait(60_000);
     expect(readsOf("s1")).toBe(1);
   });
