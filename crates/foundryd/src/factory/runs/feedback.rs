@@ -7199,4 +7199,147 @@ mod tests {
         assert_eq!(round.target, Some(Target::Machine(MachineId(id(a)))));
         assert_eq!(round.workspace, Some(WorkspaceId(id(w))));
     }
+
+    mod typed_round_step {
+        use super::*;
+        use crate::factory::ledger::steps::round_forms::{ACCEPTED, LENIENT, REJECTED};
+        use crate::factory::ledger::testing::run;
+
+        const M0: &str = "00000000-0000-0000-0000-0000000000a0";
+        const W0: &str = "00000000-0000-0000-0000-0000000000b0";
+        const KS: &[u32] = &[0, 1, 2, 5, u32::MAX];
+        const READ_BY_THE_ROUND: &[&str] = &[
+            "RoundArchiving",
+            "RoundArchiveAsked",
+            "RoundMachine",
+            "RoundMachineGivenUp",
+            "RoundRequested",
+            "RoundWorkspace",
+            "RoundEndingSessions",
+            "RoundSending",
+        ];
+
+        fn event(name: &str, data: Value) -> RunEvent {
+            RunEvent {
+                run: run(8),
+                generation: 1,
+                ts: String::new(),
+                ms: 7,
+                event: name.into(),
+                data,
+                cause: None,
+            }
+        }
+
+        fn event_of(text: &str) -> RunEvent {
+            let event = event("step_changed", json!({ "step": text }));
+            assert_eq!(step_text(&event), Some(text));
+            event
+        }
+
+        fn accepted() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+            ACCEPTED.iter().chain(LENIENT)
+        }
+
+        fn count_of(text: &str) -> u32 {
+            text.split(' ').nth(1).unwrap().parse().unwrap()
+        }
+
+        fn primed(n: u32) -> Vec<RunEvent> {
+            vec![
+                event(
+                    names::FEEDBACK_RELAUNCHING,
+                    json!({ "n": n, "branch": "fac/8-1", "message": "Look again." }),
+                ),
+                event_of(&format!("feedback-machine {n} {M0}")),
+                event_of(&format!("feedback-workspace {n} {W0}")),
+            ]
+        }
+
+        fn round_after(n: u32, text: &str) -> String {
+            let mut events = primed(n);
+            events.push(event_of(text));
+            format!("{:?}", Round::read(&events).unwrap())
+        }
+
+        fn round_of(n: u32) -> String {
+            format!("{:?}", Round::read(&primed(n)).unwrap())
+        }
+
+        #[test]
+        fn an_accepted_round_step_of_a_feedback_round_is_read_by_its_round() {
+            let mut read = 0;
+            for (variant, text) in accepted() {
+                if !READ_BY_THE_ROUND.contains(variant) || !text.starts_with("feedback-") {
+                    continue;
+                }
+                let n = count_of(text);
+                assert_ne!(round_after(n, text), round_of(n), "{text:?}");
+                read += 1;
+            }
+            assert!(read > 0);
+        }
+
+        #[test]
+        fn a_round_step_of_a_resume_is_not_read_by_a_feedback_round() {
+            let mut passed = 0;
+            for (variant, text) in accepted() {
+                if !READ_BY_THE_ROUND.contains(variant) || !text.starts_with("resume-") {
+                    continue;
+                }
+                let n = count_of(text);
+                assert_eq!(round_after(n, text), round_of(n), "{text:?}");
+                passed += 1;
+            }
+            assert!(passed > 0);
+        }
+
+        #[test]
+        fn a_rejected_step_is_not_read_by_a_feedback_round_of_any_number() {
+            assert!(!REJECTED.is_empty());
+            for (_, text) in REJECTED {
+                for &n in KS {
+                    assert_eq!(round_after(n, text), round_of(n), "{text:?} {n}");
+                }
+            }
+        }
+
+        #[test]
+        fn an_accepted_feedback_read_step_is_the_newest_read() {
+            let mut read = 0;
+            for (variant, text) in accepted() {
+                if *variant != "FeedbackRead" {
+                    continue;
+                }
+                let parts: Vec<&str> = text.split(' ').collect();
+                let log = ReadLog::read(&[event_of(text)]);
+                assert_eq!(
+                    log.last,
+                    Some((parts[1].parse().unwrap(), parts[2].parse().unwrap())),
+                    "{text:?}"
+                );
+                assert_eq!(log.found, parts.get(3) == Some(&"found"), "{text:?}");
+                assert_eq!(
+                    log.clean,
+                    (parts.get(3) == Some(&"clean")).then_some(7),
+                    "{text:?}"
+                );
+                read += 1;
+            }
+            assert!(read > 0);
+        }
+
+        #[test]
+        fn a_rejected_step_and_any_other_round_step_is_no_read() {
+            for (variant, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
+                if *variant == "FeedbackRead" && !REJECTED.contains(&(*variant, *text)) {
+                    continue;
+                }
+                let log = ReadLog::read(&[event_of(text)]);
+                assert_eq!(log.last, None, "{text:?}");
+                assert!(!log.found, "{text:?}");
+                assert_eq!(log.clean, None, "{text:?}");
+            }
+        }
+    }
 }

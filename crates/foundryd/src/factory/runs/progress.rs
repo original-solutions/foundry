@@ -5468,4 +5468,183 @@ mod tests {
             }
         }
     }
+
+    mod typed_round_step {
+        use super::*;
+        use crate::factory::ledger::steps::round_forms::{ACCEPTED, LENIENT, REJECTED};
+
+        const A: &str = "00000000-0000-0000-0000-00000000000a";
+        const W: &str = "00000000-0000-0000-0000-0000000000f0";
+        const KS: &[u32] = &[0, 1, 2, 5, u32::MAX];
+
+        fn event_of(text: &str) -> RunEvent {
+            let event = RunEvent {
+                run: run_of(8),
+                generation: 1,
+                ts: String::new(),
+                ms: 0,
+                event: "step_changed".into(),
+                data: json!({ "step": text }),
+                cause: None,
+            };
+            assert_eq!(step_text(&event), Some(text));
+            event
+        }
+
+        fn events_of(texts: &[String]) -> Vec<RunEvent> {
+            texts.iter().map(|text| event_of(text)).collect()
+        }
+
+        fn rows(
+            table: &'static [(&'static str, &'static str)],
+            variant: &str,
+        ) -> Vec<&'static str> {
+            let rows: Vec<&'static str> = table
+                .iter()
+                .filter(|(name, _)| *name == variant)
+                .map(|(_, text)| *text)
+                .collect();
+            assert!(!rows.is_empty(), "{variant}");
+            rows
+        }
+
+        fn accepted(variant: &str) -> Vec<&'static str> {
+            [ACCEPTED, LENIENT]
+                .into_iter()
+                .flat_map(|table| table.iter())
+                .filter(|(name, _)| *name == variant)
+                .map(|(_, text)| *text)
+                .collect()
+        }
+
+        fn kind_and_count(text: &str) -> (&str, u32) {
+            let (name, rest) = text.split_once(' ').unwrap();
+            let count = rest.split(' ').next().unwrap().parse().unwrap();
+            (name.split('-').next().unwrap(), count)
+        }
+
+        fn tail(text: &str) -> Option<&str> {
+            text.splitn(3, ' ').nth(2)
+        }
+
+        fn rounds(texts: &[String]) -> Vec<(String, Option<String>)> {
+            read_progress(&events_of(texts))
+                .round_workspaces
+                .into_iter()
+                .map(|round| (round.workspace, round.machine))
+                .collect()
+        }
+
+        #[test]
+        fn a_round_machine_step_names_the_machine_of_its_rounds_workspace() {
+            let forms = accepted("RoundMachine");
+            assert!(!forms.is_empty());
+            for text in forms {
+                let (kind, k) = kind_and_count(text);
+                let texts = [text.to_owned(), format!("{kind}-workspace {k} {W}")];
+                let machine = tail(text).unwrap_or("").to_owned();
+                assert_eq!(rounds(&texts), [(W.to_owned(), Some(machine))], "{text:?}");
+            }
+        }
+
+        #[test]
+        fn a_round_machine_given_up_step_drops_the_machine_of_its_round() {
+            let forms = accepted("RoundMachineGivenUp");
+            assert!(!forms.is_empty());
+            for text in forms {
+                let (kind, k) = kind_and_count(text);
+                let texts = [
+                    format!("{kind}-machine {k} {A}"),
+                    text.to_owned(),
+                    format!("{kind}-workspace {k} {W}"),
+                ];
+                assert_eq!(rounds(&texts), [(W.to_owned(), None)], "{text:?}");
+            }
+        }
+
+        #[test]
+        fn a_round_workspace_step_with_a_tail_is_its_rounds_workspace() {
+            let forms = accepted("RoundWorkspace");
+            assert!(!forms.is_empty());
+            for text in forms {
+                let (kind, k) = kind_and_count(text);
+                let texts = [format!("{kind}-machine {k} {A}"), text.to_owned()];
+                let expected: Vec<(String, Option<String>)> = tail(text)
+                    .map(|id| (id.to_owned(), Some(A.to_owned())))
+                    .into_iter()
+                    .collect();
+                assert_eq!(rounds(&texts), expected, "{text:?}");
+            }
+        }
+
+        #[test]
+        fn a_rejected_round_step_leaves_every_rounds_workspace_as_it_was() {
+            let primed: Vec<String> = KS
+                .iter()
+                .flat_map(|k| {
+                    ["resume", "feedback"].map(|kind| {
+                        [
+                            format!("{kind}-machine {k} {A}"),
+                            format!("{kind}-workspace {k} {W}"),
+                        ]
+                    })
+                })
+                .flatten()
+                .collect();
+            let before = rounds(&primed);
+            assert_eq!(before.len(), 2 * KS.len());
+            assert!(!REJECTED.is_empty());
+            for (_, text) in REJECTED {
+                let texts = [primed.clone(), vec![(*text).to_owned()]].concat();
+                assert_eq!(rounds(&texts), before, "{text:?}");
+            }
+        }
+
+        #[test]
+        fn an_accepted_placement_step_is_a_placement_and_a_rejected_one_is_none() {
+            for variant in ["RoundMachine", "ClaimMoved"] {
+                for text in accepted(variant) {
+                    let placement = read_placement(&events_of(&[text.to_owned()]));
+                    assert_eq!(placement.count, 1, "{text:?}");
+                    assert!(!placement.given_up, "{text:?}");
+                }
+            }
+            for variant in ["RoundMachineGivenUp", "ClaimMovedGivenUp"] {
+                for text in accepted(variant) {
+                    let placement = read_placement(&events_of(&[text.to_owned()]));
+                    assert_eq!(placement.count, 0, "{text:?}");
+                    assert!(placement.given_up, "{text:?}");
+                }
+            }
+            for variant in [
+                "RoundMachine",
+                "RoundMachineGivenUp",
+                "ClaimMoved",
+                "ClaimMovedGivenUp",
+            ] {
+                for text in rows(REJECTED, variant) {
+                    let placement = read_placement(&events_of(&[text.to_owned()]));
+                    assert_eq!(placement, Placement::default(), "{text:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn no_other_round_step_is_a_placement() {
+            for (variant, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
+                if [
+                    "RoundMachine",
+                    "RoundMachineGivenUp",
+                    "ClaimMoved",
+                    "ClaimMovedGivenUp",
+                ]
+                .contains(variant)
+                {
+                    continue;
+                }
+                let placement = read_placement(&events_of(&[(*text).to_owned()]));
+                assert_eq!(placement, Placement::default(), "{text:?}");
+            }
+        }
+    }
 }

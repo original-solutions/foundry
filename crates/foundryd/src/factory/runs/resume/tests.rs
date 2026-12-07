@@ -5869,3 +5869,226 @@ fn the_resume_round_reader_ignores_the_machine_steps_of_a_feedback_round() {
     assert_eq!(round.workspace, Some(WorkspaceId(id(w))));
     assert!(round.gave_up.is_empty());
 }
+
+mod typed_round_step {
+    use serde_json::json;
+
+    use super::*;
+    use crate::factory::ledger::steps::round_forms::{ACCEPTED, LENIENT, REJECTED};
+    use crate::factory::ledger::testing::run;
+
+    type Since = fn(&[RunEvent], SessionId, u64) -> Option<(u64, u64)>;
+
+    const M0: &str = "00000000-0000-0000-0000-0000000000a0";
+    const W0: &str = "00000000-0000-0000-0000-0000000000b0";
+    const KS: &[u32] = &[0, 1, 2, 5, u32::MAX];
+    const READ_BY_THE_ROUND: &[&str] = &[
+        "RoundArchiving",
+        "RoundArchiveAsked",
+        "RoundMachine",
+        "RoundMachineGivenUp",
+        "RoundRequested",
+        "RoundWorkspace",
+        "RoundEndingSessions",
+        "RoundSending",
+    ];
+
+    fn event(name: &str, data: Value) -> RunEvent {
+        RunEvent {
+            run: run(8),
+            generation: 1,
+            ts: String::new(),
+            ms: 0,
+            event: name.into(),
+            data,
+            cause: None,
+        }
+    }
+
+    fn event_of(text: &str) -> RunEvent {
+        let event = event("step_changed", json!({ "step": text }));
+        assert_eq!(step_text(&event), Some(text));
+        event
+    }
+
+    fn accepted() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+        ACCEPTED.iter().chain(LENIENT)
+    }
+
+    fn count_of(text: &str) -> u32 {
+        text.split(' ').nth(1).unwrap().parse().unwrap()
+    }
+
+    fn primed(k: u32) -> Vec<RunEvent> {
+        vec![
+            event(names::SESSION_INTERRUPTED, json!({ "resumes": k })),
+            event_of(&format!("resume-machine {k} {M0}")),
+            event_of(&format!("resume-workspace {k} {W0}")),
+        ]
+    }
+
+    fn round_after(k: u32, text: &str) -> String {
+        let mut events = primed(k);
+        events.push(event_of(text));
+        format!("{:?}", read_round(&events).unwrap())
+    }
+
+    fn round_of(k: u32) -> String {
+        format!("{:?}", read_round(&primed(k)).unwrap())
+    }
+
+    fn session_and_turn(text: &str) -> (SessionId, u64) {
+        let parts: Vec<&str> = text.split(' ').collect();
+        (
+            SessionId(uuid::Uuid::parse_str(parts[1]).unwrap()),
+            parts[2].parse().unwrap(),
+        )
+    }
+
+    #[test]
+    fn an_accepted_round_step_of_a_resume_is_read_by_its_round() {
+        let mut read = 0;
+        for (variant, text) in accepted() {
+            if !READ_BY_THE_ROUND.contains(variant) || !text.starts_with("resume-") {
+                continue;
+            }
+            let k = count_of(text);
+            assert_ne!(round_after(k, text), round_of(k), "{text:?}");
+            read += 1;
+        }
+        assert!(read > 0);
+    }
+
+    #[test]
+    fn a_round_step_of_a_feedback_round_is_not_read_by_a_resume() {
+        let mut passed = 0;
+        for (variant, text) in accepted() {
+            if !READ_BY_THE_ROUND.contains(variant) || !text.starts_with("feedback-") {
+                continue;
+            }
+            let k = count_of(text);
+            assert_eq!(round_after(k, text), round_of(k), "{text:?}");
+            passed += 1;
+        }
+        assert!(passed > 0);
+    }
+
+    #[test]
+    fn a_rejected_step_is_not_read_by_a_resume_of_any_count() {
+        assert!(!REJECTED.is_empty());
+        for (_, text) in REJECTED {
+            for &k in KS {
+                assert_eq!(round_after(k, text), round_of(k), "{text:?} {k}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_accepted_claim_step_moves_the_claim_or_gives_its_machine_up() {
+        let mut read = 0;
+        for (variant, text) in accepted() {
+            let machine = text.split_once(' ').map(|(_, rest)| rest);
+            match *variant {
+                "ClaimMoved" => {
+                    let (moved, gave_up) = moved_to(&[event_of(text)]);
+                    assert_eq!(moved, machine.and_then(parse_machine), "{text:?}");
+                    assert!(gave_up.is_empty(), "{text:?}");
+                }
+                "ClaimMovedGivenUp" => {
+                    let (moved, gave_up) = moved_to(&[event_of(text)]);
+                    assert_eq!(moved, None, "{text:?}");
+                    let expected: Vec<MachineId> =
+                        machine.and_then(parse_machine).into_iter().collect();
+                    assert_eq!(gave_up, expected, "{text:?}");
+                }
+                _ => continue,
+            }
+            read += 1;
+        }
+        assert!(read > 0);
+    }
+
+    #[test]
+    fn a_rejected_step_does_not_move_the_claim() {
+        let claimed = event_of(&format!("claim-moved {M0}"));
+        let before = moved_to(std::slice::from_ref(&claimed));
+        assert!(before.0.is_some());
+        for (_, text) in REJECTED {
+            assert_eq!(
+                moved_to(&[claimed.clone(), event_of(text)]),
+                before,
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_accepted_turn_failing_or_waiting_step_is_its_turns_first_answer() {
+        let mut read = 0;
+        for (variant, text) in accepted() {
+            let since: Since = match *variant {
+                "ResumeTurnFailing" => failing_since,
+                "ResumeTurnWaiting" => waiting_since,
+                _ => continue,
+            };
+            let parts: Vec<&str> = text.split(' ').collect();
+            let (session, turn) = session_and_turn(text);
+            let expected = (parts[3].parse().unwrap(), parts[4].parse().unwrap());
+            assert_eq!(
+                since(&[event_of(text)], session, turn),
+                Some(expected),
+                "{text:?}"
+            );
+            read += 1;
+        }
+        assert!(read > 0);
+    }
+
+    #[test]
+    fn an_accepted_turn_answered_or_shown_step_clears_its_turns_first_answer() {
+        let mut read = 0;
+        for (variant, text) in accepted() {
+            let (since, first): (Since, &str) = match *variant {
+                "ResumeTurnAnswered" => (failing_since, "resume-turn-failing"),
+                "ResumeTurnShown" => (waiting_since, "resume-turn-waiting"),
+                _ => continue,
+            };
+            let (session, turn) = session_and_turn(text);
+            let earlier = event_of(&format!("{first} {session} {turn} 1 1"));
+            assert_eq!(
+                since(std::slice::from_ref(&earlier), session, turn),
+                Some((1, 1))
+            );
+            assert_eq!(
+                since(&[earlier, event_of(text)], session, turn),
+                None,
+                "{text:?}"
+            );
+            read += 1;
+        }
+        assert!(read > 0);
+    }
+
+    #[test]
+    fn a_rejected_step_is_no_answer_to_any_turn_and_clears_none() {
+        let session = SessionId(
+            uuid::Uuid::parse_str(crate::factory::ledger::steps::round_forms::SESSION).unwrap(),
+        );
+        for (_, text) in REJECTED {
+            for turn in 0..=5 {
+                for (since, first) in [
+                    (failing_since as Since, "resume-turn-failing"),
+                    (waiting_since, "resume-turn-waiting"),
+                ] {
+                    assert_eq!(since(&[event_of(text)], session, turn), None, "{text:?}");
+                    let earlier = event_of(&format!("{first} {session} {turn} 1 1"));
+                    assert_eq!(
+                        since(&[earlier, event_of(text)], session, turn),
+                        Some((1, 1)),
+                        "{text:?} {turn}"
+                    );
+                }
+            }
+        }
+    }
+}
