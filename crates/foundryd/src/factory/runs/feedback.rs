@@ -292,12 +292,13 @@ use foundry_proto::state::{SessionState, TerminalState};
 use serde_json::Value;
 
 use super::progress::{
-    Fixes, Live, PlacementStep, Seen, feedback_name, live_workspaces, numbered, pending_relaunch,
-    placement_step, read_progress, step_text, text_stop,
+    Fixes, Live, Seen, feedback_name, live_workspaces, pending_relaunch, read_progress, step_text,
+    text_stop,
 };
 use super::resume::BRANCH_REFUSED;
 use super::round::{
-    Records, archive_old, decision_detail, model_of, note, run_base, stuck_step, unreachable_long,
+    Records, archive_old, decision_detail, model_of, note, note_step, run_base, stuck_step,
+    unreachable_long,
 };
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
 use super::{
@@ -314,12 +315,8 @@ use crate::factory::github::{OtherKind, TrackerError};
 use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom, names,
 };
-use crate::factory::ledger::steps::feedback::{
-    ARCHIVE_ASKED, ARCHIVING, ENDING_SESSIONS, MACHINE, MACHINE_GIVEN_UP, READ, REQUESTED,
-    RESENDING, SENDING, WORKSPACE,
-};
 use crate::factory::ledger::steps::{
-    BODY_EDIT_DROPPED, BODY_EDIT_FORWARDED, COMMENT_DROPPED, RoundKind,
+    BODY_EDIT_DROPPED, BODY_EDIT_FORWARDED, COMMENT_DROPPED, ReadResult, RoundKind, Step,
 };
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{
@@ -812,13 +809,6 @@ fn tell_issue(ctx: &RunContext<'_>, run: &RunId, notices: &[Notice]) -> Result<(
     Ok(())
 }
 
-fn canonical(text: &str) -> Option<u64> {
-    let plain = !text.is_empty()
-        && text.bytes().all(|b| b.is_ascii_digit())
-        && (text == "0" || !text.starts_with('0'));
-    if plain { text.parse().ok() } else { None }
-}
-
 /// The sleep-counting clock's reading, in milliseconds.
 fn clock_ms(ctx: &RunContext<'_>) -> u64 {
     u64::try_from(ctx.clock.now().as_millis()).unwrap_or(u64::MAX)
@@ -838,18 +828,6 @@ fn issue_comment_feedback_id(id: &str) -> String {
 
 // ----- what the ledger says of the reads -----
 
-/// What a read of the feedback came to, as its step records it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    /// A read that failed, or that found feedback and started a round on it.
-    Read,
-    /// A read that found nothing new: its time is where the next read stops paging.
-    Clean,
-    /// A read that found feedback and could not start a round on it: no slot, or no machine.
-    /// It is no clean read, so the floor does not move; the round is waited for.
-    Found,
-}
-
 /// The reads of the feedback a ledger records.
 #[derive(Debug, Default)]
 struct ReadLog {
@@ -865,22 +843,17 @@ impl ReadLog {
     fn read(events: &[RunEvent]) -> Self {
         let mut log = ReadLog::default();
         for event in events {
-            let Some(rest) = step_text(event).and_then(|step| step.strip_prefix(READ)) else {
+            let Some(Step::FeedbackRead {
+                generation,
+                ms,
+                result,
+            }) = step_text(event).map(Step::parse)
+            else {
                 continue;
             };
-            let parts: Vec<&str> = rest.split(' ').collect();
-            let (generation, at, kind) = match parts.as_slice() {
-                [generation, at] => (generation, at, Kind::Read),
-                [generation, at, "clean"] => (generation, at, Kind::Clean),
-                [generation, at, "found"] => (generation, at, Kind::Found),
-                _ => continue,
-            };
-            let (Some(generation), Some(at)) = (canonical(generation), canonical(at)) else {
-                continue;
-            };
-            log.last = Some((generation, at));
-            log.found = kind == Kind::Found;
-            if kind == Kind::Clean {
+            log.last = Some((generation, ms));
+            log.found = result == Some(ReadResult::Found);
+            if result == Some(ReadResult::Clean) {
                 log.clean = Some(event.ms);
             }
         }
@@ -987,43 +960,62 @@ impl Round {
                 round.launches += 1;
                 continue;
             }
-            let Some(step) = step_text(event) else {
+            let Some(step) = step_text(event).map(Step::parse) else {
                 continue;
             };
-            if let Some(rest) = numbered(step, ARCHIVING, n) {
-                round.archiving = Some(rest.to_owned());
-            } else if numbered(step, ARCHIVE_ASKED, n).is_some() {
-                round.archive_asked = true;
-            } else if let Some(PlacementStep::RoundGivenUp {
-                round: MACHINE,
-                count,
-                ..
-            }) = placement_step(step)
-                && count == n
-            {
-                round.target = None;
-                round.requested = false;
-                round.workspace = None;
-                round.sending = false;
-            } else if let Some(PlacementStep::Round {
-                round: MACHINE,
-                count,
-                target,
-            }) = placement_step(step)
-                && count == n
-            {
-                round.target = target.parse().ok();
-                round.requested = false;
-                round.workspace = None;
-                round.sending = false;
-            } else if numbered(step, REQUESTED, n).is_some() {
-                round.requested = true;
-            } else if let Some(rest) = numbered(step, WORKSPACE, n) {
-                round.workspace = uuid::Uuid::parse_str(rest).ok().map(WorkspaceId);
-            } else if numbered(step, SENDING, n).is_some()
-                || numbered(step, ENDING_SESSIONS, n).is_some()
-            {
-                round.sending = true;
+            match step {
+                Step::RoundArchiving {
+                    kind: RoundKind::Feedback,
+                    k,
+                    workspace,
+                } if k == n => round.archiving = Some(workspace.unwrap_or_default()),
+                Step::RoundArchiveAsked {
+                    kind: RoundKind::Feedback,
+                    k,
+                } if k == n => round.archive_asked = true,
+                Step::RoundMachineGivenUp {
+                    kind: RoundKind::Feedback,
+                    k,
+                    ..
+                } if k == n => {
+                    round.target = None;
+                    round.requested = false;
+                    round.workspace = None;
+                    round.sending = false;
+                }
+                Step::RoundMachine {
+                    kind: RoundKind::Feedback,
+                    k,
+                    machine,
+                } if k == n => {
+                    round.target = machine.and_then(|machine| machine.parse().ok());
+                    round.requested = false;
+                    round.workspace = None;
+                    round.sending = false;
+                }
+                Step::RoundRequested {
+                    kind: RoundKind::Feedback,
+                    k,
+                    ..
+                } if k == n => round.requested = true,
+                Step::RoundWorkspace {
+                    kind: RoundKind::Feedback,
+                    k,
+                    workspace,
+                } if k == n => {
+                    round.workspace = workspace
+                        .and_then(|id| uuid::Uuid::parse_str(&id).ok())
+                        .map(WorkspaceId);
+                }
+                Step::RoundSending {
+                    kind: RoundKind::Feedback,
+                    k,
+                }
+                | Step::RoundEndingSessions {
+                    kind: RoundKind::Feedback,
+                    k,
+                } if k == n => round.sending = true,
+                _ => {}
             }
         }
         Some(round)
@@ -1141,21 +1133,21 @@ fn read_and_decide(
         Ok(items) => items,
         // A read that fails waits for the next one too.
         Err(error) => {
-            let _ = record_read(ctx, run, generation, now, Kind::Read);
+            let _ = record_read(ctx, run, generation, now, None);
             return Err(error);
         }
     };
     if items.is_empty() {
-        record_read(ctx, run, generation, now, Kind::Clean)?;
+        record_read(ctx, run, generation, now, Some(ReadResult::Clean))?;
         return Ok(FeedbackStep::None);
     }
     // A round that cannot start writes the read's step and nothing else: the items are not
     // kept, and are read again when the next read is due or a slot and a machine are free.
     if let Some(reason) = cannot_start(ctx, shared, slots, reserved) {
-        record_read(ctx, run, generation, now, Kind::Found)?;
+        record_read(ctx, run, generation, now, Some(ReadResult::Found))?;
         return Ok(FeedbackStep::Waiting { reason });
     }
-    record_read(ctx, run, generation, now, Kind::Read)?;
+    record_read(ctx, run, generation, now, None)?;
 
     let issue = run.issue();
     let pull = ctx.tracker()?.pull_request(ctx.repo(), last.pr)?;
@@ -1209,11 +1201,15 @@ fn read_and_decide(
     };
     ctx.held()?;
     record_decision(ctx, run, &round)?;
-    note(
+    note_step(
         ctx,
         run,
         RoundKind::Feedback,
-        &format!("{MACHINE}{n} {target}"),
+        &Step::RoundMachine {
+            kind: RoundKind::Feedback,
+            k: n,
+            machine: Some(target.to_string()),
+        },
         "feedback-machine",
     )?;
     let round = Round {
@@ -1263,18 +1259,17 @@ fn record_read(
     run: &RunId,
     generation: u64,
     now: u64,
-    kind: Kind,
+    result: Option<ReadResult>,
 ) -> Result<(), RunError> {
-    let tail = match kind {
-        Kind::Read => "",
-        Kind::Clean => " clean",
-        Kind::Found => " found",
-    };
-    note(
+    note_step(
         ctx,
         run,
         RoundKind::Feedback,
-        &format!("{READ}{generation} {now}{tail}"),
+        &Step::FeedbackRead {
+            generation,
+            ms: now,
+            result,
+        },
         "feedback-read",
     )
 }
@@ -1584,11 +1579,15 @@ fn carry_on(
                     });
                 }
             };
-            note(
+            note_step(
                 ctx,
                 run,
                 RoundKind::Feedback,
-                &format!("{MACHINE}{n} {target}"),
+                &Step::RoundMachine {
+                    kind: RoundKind::Feedback,
+                    k: n,
+                    machine: Some(target.to_string()),
+                },
                 "feedback-machine",
             )?;
             target
@@ -1630,21 +1629,29 @@ fn carry_on(
     }
     // A machine that stays away for 15 minutes before the session started is given up.
     if unreachable_long(ctx, fleet_machine(target)?) {
-        note(
+        note_step(
             ctx,
             run,
             RoundKind::Feedback,
-            &format!("{MACHINE_GIVEN_UP}{n} {target}"),
+            &Step::RoundMachineGivenUp {
+                kind: RoundKind::Feedback,
+                k: n,
+                machine: Some(target.to_string()),
+            },
             "feedback-machine-given-up",
         )?;
         let next = placing::place_run(ctx.view, shared, &ctx.project.login, reserved);
         return match next {
             Ok(target) => {
-                note(
+                note_step(
                     ctx,
                     run,
                     RoundKind::Feedback,
-                    &format!("{MACHINE}{n} {target}"),
+                    &Step::RoundMachine {
+                        kind: RoundKind::Feedback,
+                        k: n,
+                        machine: Some(target.to_string()),
+                    },
                     "feedback-machine",
                 )?;
                 Ok(FeedbackStep::Preparing(Wait::Workspace))
@@ -1664,11 +1671,15 @@ fn carry_on(
         },
         None => {
             if !round.requested {
-                note(
+                note_step(
                     ctx,
                     run,
                     RoundKind::Feedback,
-                    &format!("{REQUESTED}{n} {name}"),
+                    &Step::RoundRequested {
+                        kind: RoundKind::Feedback,
+                        k: n,
+                        name: Some(name.clone()),
+                    },
                     "feedback-requested",
                 )?;
             }
@@ -1694,11 +1705,15 @@ fn carry_on(
                     },
                 )?,
             };
-            note(
+            note_step(
                 ctx,
                 run,
                 RoundKind::Feedback,
-                &format!("{WORKSPACE}{n} {id}"),
+                &Step::RoundWorkspace {
+                    kind: RoundKind::Feedback,
+                    k: n,
+                    workspace: Some(id.to_string()),
+                },
                 "feedback-workspace",
             )?;
             return Ok(FeedbackStep::Preparing(Wait::Workspace));
@@ -1759,20 +1774,26 @@ fn carry_on(
     // lost, and the worker's start is not idempotent: the workspace's sessions are ended,
     // recorded before they are, and only then is it started again.
     if round.sending {
-        note(
+        note_step(
             ctx,
             run,
             RoundKind::Feedback,
-            &format!("{ENDING_SESSIONS}{n}"),
+            &Step::RoundEndingSessions {
+                kind: RoundKind::Feedback,
+                k: n,
+            },
             "feedback-ending-sessions",
         )?;
         ctx.end_sessions(workspace)?;
     } else {
-        note(
+        note_step(
             ctx,
             run,
             RoundKind::Feedback,
-            &format!("{SENDING}{n}"),
+            &Step::RoundSending {
+                kind: RoundKind::Feedback,
+                k: n,
+            },
             "feedback-sending",
         )?;
     }
@@ -1878,11 +1899,15 @@ fn resend(
     if !(idle && untouched) {
         return Ok(FeedbackStep::None);
     }
-    note(
+    note_step(
         ctx,
         run,
         RoundKind::Feedback,
-        &format!("{RESENDING}{} {FIRST_PROMPT_COUNT}", round.n),
+        &Step::RoundResending {
+            kind: RoundKind::Feedback,
+            k: round.n,
+            count: FIRST_PROMPT_COUNT,
+        },
         "feedback-resend",
     )?;
     match ctx.send(
@@ -7198,5 +7223,162 @@ mod tests {
         let round = Round::read(&rig.events(&run)).unwrap();
         assert_eq!(round.target, Some(Target::Machine(MachineId(id(a)))));
         assert_eq!(round.workspace, Some(WorkspaceId(id(w))));
+    }
+
+    mod typed_round_step {
+        use super::*;
+        use crate::factory::ledger::steps::round_forms::{ACCEPTED, LENIENT, REJECTED};
+        use crate::factory::ledger::testing::run;
+
+        const M0: &str = "00000000-0000-0000-0000-0000000000a0";
+        const W0: &str = "00000000-0000-0000-0000-0000000000b0";
+        const KS: &[u32] = &[0, 1, 2, 5, u32::MAX];
+        const READ_BY_THE_ROUND: &[&str] = &[
+            "RoundArchiving",
+            "RoundArchiveAsked",
+            "RoundMachine",
+            "RoundMachineGivenUp",
+            "RoundRequested",
+            "RoundWorkspace",
+            "RoundEndingSessions",
+            "RoundSending",
+        ];
+
+        fn event(name: &str, data: Value) -> RunEvent {
+            RunEvent {
+                run: run(8),
+                generation: 1,
+                ts: String::new(),
+                ms: 7,
+                event: name.into(),
+                data,
+                cause: None,
+            }
+        }
+
+        fn event_of(text: &str) -> RunEvent {
+            let event = event("step_changed", json!({ "step": text }));
+            assert_eq!(step_text(&event), Some(text));
+            event
+        }
+
+        fn accepted() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+            ACCEPTED.iter().chain(LENIENT)
+        }
+
+        fn count_of(text: &str) -> u32 {
+            text.split(' ').nth(1).unwrap().parse().unwrap()
+        }
+
+        fn primed(n: u32) -> Vec<RunEvent> {
+            vec![
+                event(
+                    names::FEEDBACK_RELAUNCHING,
+                    json!({ "n": n, "branch": "fac/8-1", "message": "Look again." }),
+                ),
+                event_of(&format!("feedback-machine {n} {M0}")),
+                event_of(&format!("feedback-workspace {n} {W0}")),
+            ]
+        }
+
+        fn round_after(n: u32, text: &str) -> String {
+            let mut events = primed(n);
+            events.push(event_of(text));
+            format!("{:?}", Round::read(&events).unwrap())
+        }
+
+        fn round_of(n: u32) -> String {
+            format!("{:?}", Round::read(&primed(n)).unwrap())
+        }
+
+        #[test]
+        fn an_accepted_round_step_of_a_feedback_round_is_read_by_its_round() {
+            let mut read = 0;
+            for (variant, text) in accepted() {
+                if !READ_BY_THE_ROUND.contains(variant) || !text.starts_with("feedback-") {
+                    continue;
+                }
+                let n = count_of(text);
+                assert_ne!(round_after(n, text), round_of(n), "{text:?}");
+                read += 1;
+            }
+            assert!(read > 0);
+        }
+
+        #[test]
+        fn an_accepted_round_step_of_another_count_is_not_read_by_a_feedback_round() {
+            let mut passed = 0;
+            for (variant, text) in accepted() {
+                if !READ_BY_THE_ROUND.contains(variant) || !text.starts_with("feedback-") {
+                    continue;
+                }
+                let other = count_of(text).wrapping_add(1);
+                assert_eq!(round_after(other, text), round_of(other), "{text:?}");
+                passed += 1;
+            }
+            assert!(passed > 0);
+        }
+
+        #[test]
+        fn a_round_step_of_a_resume_is_not_read_by_a_feedback_round() {
+            let mut passed = 0;
+            for (variant, text) in accepted() {
+                if !READ_BY_THE_ROUND.contains(variant) || !text.starts_with("resume-") {
+                    continue;
+                }
+                let n = count_of(text);
+                assert_eq!(round_after(n, text), round_of(n), "{text:?}");
+                passed += 1;
+            }
+            assert!(passed > 0);
+        }
+
+        #[test]
+        fn a_rejected_step_is_not_read_by_a_feedback_round_of_any_number() {
+            assert!(!REJECTED.is_empty());
+            for (_, text) in REJECTED {
+                for &n in KS {
+                    assert_eq!(round_after(n, text), round_of(n), "{text:?} {n}");
+                }
+            }
+        }
+
+        #[test]
+        fn an_accepted_feedback_read_step_is_the_newest_read() {
+            let mut read = 0;
+            for (variant, text) in accepted() {
+                if *variant != "FeedbackRead" {
+                    continue;
+                }
+                let parts: Vec<&str> = text.split(' ').collect();
+                let log = ReadLog::read(&[event_of(text)]);
+                assert_eq!(
+                    log.last,
+                    Some((parts[1].parse().unwrap(), parts[2].parse().unwrap())),
+                    "{text:?}"
+                );
+                assert_eq!(log.found, parts.get(3) == Some(&"found"), "{text:?}");
+                assert_eq!(
+                    log.clean,
+                    (parts.get(3) == Some(&"clean")).then_some(7),
+                    "{text:?}"
+                );
+                read += 1;
+            }
+            assert!(read > 0);
+        }
+
+        #[test]
+        fn a_rejected_step_and_any_other_round_step_is_no_read() {
+            for (variant, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
+                if *variant == "FeedbackRead" && !REJECTED.contains(&(*variant, *text)) {
+                    continue;
+                }
+                let log = ReadLog::read(&[event_of(text)]);
+                assert_eq!(log.last, None, "{text:?}");
+                assert!(!log.found, "{text:?}");
+                assert_eq!(log.clean, None, "{text:?}");
+            }
+        }
     }
 }

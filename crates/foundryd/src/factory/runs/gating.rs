@@ -1027,6 +1027,22 @@ impl Log {
             | Step::ReconcileArchiving { .. }
             | Step::ReconcileArchived { .. }
             | Step::ReconcileLeft { .. }
+            | Step::RoundArchiving { .. }
+            | Step::RoundArchiveAsked { .. }
+            | Step::RoundMachine { .. }
+            | Step::RoundMachineGivenUp { .. }
+            | Step::RoundRequested { .. }
+            | Step::RoundWorkspace { .. }
+            | Step::RoundEndingSessions { .. }
+            | Step::RoundSending { .. }
+            | Step::RoundResending { .. }
+            | Step::ResumeTurnFailing { .. }
+            | Step::ResumeTurnAnswered { .. }
+            | Step::ResumeTurnWaiting { .. }
+            | Step::ResumeTurnShown { .. }
+            | Step::FeedbackRead { .. }
+            | Step::ClaimMoved { .. }
+            | Step::ClaimMovedGivenUp { .. }
             | Step::Unknown(_) => {}
         }
     }

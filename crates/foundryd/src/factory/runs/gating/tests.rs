@@ -7971,7 +7971,6 @@ mod ci_gate {
 
 mod a_failure_owed_to_a_session_that_has_ended {
     use super::*;
-    use crate::factory::ledger::steps;
     use crate::factory::messages::{GATE_FAILED_AFTER_END, ResumeFrom};
     use crate::factory::runs::building;
     use crate::factory::runs::progress::resume_name;
@@ -8109,11 +8108,7 @@ mod a_failure_owed_to_a_session_that_has_ended {
             assert_eq!(interruptions(&rig, &run), 1, "{state:?}");
             assert!(has_step(&rig, &run, "gate-failing 1 command"), "{state:?}");
             assert!(
-                has_step(
-                    &rig,
-                    &run,
-                    &format!("{}1 {WORKSPACE}", steps::resume::ARCHIVING)
-                ),
+                has_step(&rig, &run, &format!("resume-archiving 1 {WORKSPACE}")),
                 "{state:?}"
             );
             assert!(calls(&rig).contains(&archive_of(workspace())), "{state:?}");
