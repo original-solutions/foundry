@@ -6748,11 +6748,12 @@ mod split_fleet_takeover {
             (written.steps, written.sent),
             (
                 SessionSteps {
-                    launch: 2,
-                    capture: 1,
-                    ..SessionSteps::default()
+                    launch: 4,
+                    capture: 3,
+                    kill: 2,
+                    wake: 1,
                 },
-                Some(1)
+                Some(6)
             ),
             "{written:?}"
         );
@@ -6800,6 +6801,90 @@ mod split_fleet_takeover {
             "{written:?}"
         );
         assert_eq!((written.steps, written.sent), (counters, Some(3)));
+    }
+
+    #[test]
+    fn a_takeover_that_drops_every_record_starts_its_counters_at_the_highest_a_dropped_record_holds()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let counters = SessionSteps {
+            launch: PROBES + 8,
+            capture: PROBES + 8,
+            kill: 0,
+            wake: 1,
+        };
+        let dropped = HostSession {
+            steps: counters,
+            sent: Some(3),
+            ..record(session, 1, a(), Some(FENCE_FAILURE))
+        };
+        put(&rig, dropped.clone());
+        fence_ran(&rig, session, 1, a(), 1, 1);
+        for k in 1..=PROBES + 8 {
+            step_exited(&rig, session, &SessionStep::Launch(k), 0);
+            step_exited(&rig, session, &SessionStep::Capture(k), 0);
+        }
+        for step in [
+            SessionStep::Wake(1),
+            SessionStep::Send(1),
+            SessionStep::Send(2),
+            SessionStep::Send(3),
+        ] {
+            step_exited(&rig, session, &step, 0);
+        }
+
+        takeover(&rig, session, 2, 4);
+
+        let written = rig.records_by(c());
+        let written = written.first().expect("the takeover wrote its record");
+        assert_eq!(written.failure, None, "{written:?}");
+        assert_eq!(
+            (written.steps, written.sent),
+            (counters, Some(3)),
+            "{written:?}"
+        );
+        let spent = spent_by(session, &dropped);
+        let sent = keys_sent(&rig);
+        assert!(
+            !sent.iter().any(|key| spent.contains(key)),
+            "a spent step key was sent again: {sent:?}"
+        );
+    }
+
+    #[test]
+    fn a_kept_record_whose_writer_s_fence_lists_no_operation_is_warned_of_once_while_settle_waits_on_another_step()
+     {
+        let logged = Logged::default();
+        let _guard = logged.capture();
+        let rig = Rig::new();
+        let session = SessionId::random();
+        put(&rig, record(session, 1, a(), Some(FENCE_FAILURE)));
+        for _ in 0..2 {
+            rig.vims.when(
+                "operation list",
+                &keys::session_key(session, &SessionStep::Launch(1), 1),
+                Reply::ok(json!([{"id": "op_launch", "status": "running"}]).to_string()),
+            );
+        }
+
+        takeover(&rig, session, 2, 4);
+
+        let written = rig.records_by(c());
+        let written = written.last().expect("the takeover wrote its record");
+        assert_eq!(
+            written.failure.as_deref(),
+            Some(FENCE_FAILURE),
+            "{written:?}"
+        );
+        let warned = logged
+            .warnings()
+            .into_iter()
+            .filter(|line| {
+                line.contains(&session.to_string()) && line.contains("lists no operation")
+            })
+            .count();
+        assert_eq!(warned, 1);
     }
 
     #[test]

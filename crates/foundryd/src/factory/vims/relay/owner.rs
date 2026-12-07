@@ -120,6 +120,7 @@ enum FailedRecord {
     Wait,
     Drop,
     Keep,
+    Unlisted,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -885,6 +886,9 @@ impl Owner {
         let mut dropped: HashSet<(u64, MachineId)> = HashSet::new();
         let mut last_dropped: Option<HostSession> = None;
         let mut dropped_attempts: BTreeMap<String, u32> = BTreeMap::new();
+        let mut dropped_steps = SessionSteps::default();
+        let mut dropped_sent = None;
+        let mut unlisted = None;
         let previous = loop {
             let read = lock(&ctx.store).newest_host_session_generation(self.plan.session, |host| {
                 (host.generation == generation && host.owner != me && host.failure.is_some())
@@ -921,22 +925,29 @@ impl Owner {
                         let highest = dropped_attempts.entry(key.clone()).or_insert(*attempt);
                         *highest = (*highest).max(*attempt);
                     }
+                    dropped_steps.launch = dropped_steps.launch.max(held.steps.launch);
+                    dropped_steps.capture = dropped_steps.capture.max(held.steps.capture);
+                    dropped_steps.kill = dropped_steps.kill.max(held.steps.kill);
+                    dropped_steps.wake = dropped_steps.wake.max(held.steps.wake);
+                    dropped_sent = dropped_sent.max(held.sent);
                     last_dropped = Some(held.clone());
                 }
                 FailedRecord::Keep => break previous,
+                FailedRecord::Unlisted => {
+                    unlisted = Some((held.generation, held.owner));
+                    break previous;
+                }
             }
         };
-        let mut steps = previous
-            .as_ref()
-            .map_or_else(SessionSteps::default, |p| p.steps);
-        let mut sent = previous.as_ref().and_then(|p| p.sent);
+        let resumed_after = read_resumed(&ctx.session_dir(self.plan.session), self.plan.generation);
+        let after = resumed_after.unwrap_or(0);
+        let mut launched = previous.as_ref().is_some_and(|p| p.steps.launch > after);
+        let mut steps = previous.as_ref().map_or(dropped_steps, |p| p.steps);
+        let mut sent = previous.as_ref().map_or(dropped_sent, |p| p.sent);
         let recorded_attempts = previous
             .as_ref()
             .map_or(dropped_attempts, |previous| previous.attempts.clone());
         let mut attempts = HashMap::new();
-        let resumed_after = read_resumed(&ctx.session_dir(self.plan.session), self.plan.generation);
-        let after = resumed_after.unwrap_or(0);
-        let mut launched = steps.launch > after;
         let mut prompted = false;
         let session = self.plan.session;
         let fence = self.fence_step(ctx);
@@ -1022,6 +1033,12 @@ impl Owner {
             n += 1;
         }
 
+        if let Some((kept_generation, writer)) = unlisted {
+            tracing::warn!(
+                "relay: session {} keeps the failed record of generation {kept_generation} written by {writer}, whose fence lists no operation",
+                self.plan.session
+            );
+        }
         let previous = match previous {
             None if self.plan.launch.is_none() && !launched => {
                 if let Some(kept) = &last_dropped {
@@ -1031,17 +1048,6 @@ impl Owner {
                         kept.generation,
                         kept.owner
                     );
-                    let SessionSteps {
-                        launch,
-                        capture,
-                        kill,
-                        wake,
-                    } = kept.steps;
-                    steps.launch = steps.launch.max(launch);
-                    steps.capture = steps.capture.max(capture);
-                    steps.kill = steps.kill.max(kill);
-                    steps.wake = steps.wake.max(wake);
-                    sent = sent.max(kept.sent);
                 }
                 last_dropped
             }
@@ -1132,13 +1138,7 @@ impl Owner {
             return FailedRecord::Wait;
         };
         if !found.any {
-            tracing::warn!(
-                "relay: session {} keeps the failed record of generation {} written by {}, whose fence lists no operation",
-                self.plan.session,
-                failed.generation,
-                failed.owner
-            );
-            return FailedRecord::Keep;
+            return FailedRecord::Unlisted;
         }
         let exited_non_zero = found
             .finished
