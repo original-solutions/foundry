@@ -52,7 +52,11 @@ fn with_marker(body: &str, marker: &str) -> String {
 /// then `marker` after both. The hider runs first, so a secret it knows goes whole before
 /// `for_comment` can hide part of it and leave the rest unrecognised.
 fn comment_body<G: Commenting + ?Sized>(gh: &G, body: &str, marker: &str) -> String {
-    with_marker(&text::for_comment(&gh.hide(body)), marker)
+    with_marker(&cleaned(gh, body), marker)
+}
+
+fn cleaned<G: Commenting + ?Sized>(gh: &G, body: &str) -> String {
+    text::for_comment(&gh.hide(body))
 }
 
 /// `parts` and then `--repo <repo>`.
@@ -271,9 +275,23 @@ pub fn post_comment<G: Commenting + ?Sized>(
     issue: u64,
     body: &str,
 ) -> Result<(), TrackerError> {
+    post_comment_if(gh, repo, issue, body, |_| true).map(drop)
+}
+
+pub fn post_comment_if<G: Commenting + ?Sized>(
+    gh: &G,
+    repo: &str,
+    issue: u64,
+    body: &str,
+    keep: impl FnOnce(&str) -> bool,
+) -> Result<bool, TrackerError> {
+    let hidden = cleaned(gh, body);
+    if !keep(&hidden) {
+        return Ok(false);
+    }
     let mut args = repo_args(&["issue", "comment", &issue.to_string()], repo);
-    args.extend(["--body".to_string(), comment_body(gh, body, MARKER)]);
-    call(gh, &args)
+    args.extend(["--body".to_string(), with_marker(&hidden, MARKER)]);
+    call(gh, &args).map(|()| true)
 }
 
 /// Posts a comment on pull request `pr`, hidden, ending with [`MARKER`].
