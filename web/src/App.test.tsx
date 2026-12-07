@@ -1751,6 +1751,14 @@ describe("App", () => {
 
       expect(await screen.findByRole("heading", { name: "What should Claude work on?" })).toBeDefined();
     });
+
+    it("shows the first-run page when the only runs are held up", async () => {
+      await open("/", firstRun);
+      const held = { run: "original-solutions__foundry__178__1", kind: "stuck", reason: "gate red", workspaces: [] };
+      act(() => sockets("/api/events").at(-1)!.deliver(JSON.stringify({ type: "factory_status", protocol: 5, status: { ...heldStatus(2), runs: [], held_up: [held] } })));
+
+      expect(await screen.findByRole("heading", { name: "What should Claude work on?" })).toBeDefined();
+    });
   });
 
   it("shows no first-run page before the daemon's state arrives", async () => {
