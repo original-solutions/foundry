@@ -365,14 +365,33 @@ impl Gate<'_, '_> {
         detail: Option<&str>,
         saved: Option<(&Saved, &[String])>,
     ) -> Result<GateStep, RunError> {
-        let reason = words(stuck);
+        let mut reason = words(stuck).to_owned();
+        if let Some((saved, findings)) = saved {
+            let line = gate::review_line(saved.round, &saved.score, &saved.comment);
+            reason.push_str(&format!(". {line}"));
+            let ids: Vec<String> = findings
+                .iter()
+                .filter_map(|finding| finding.split(" | ").next())
+                .map(|id| {
+                    id.chars()
+                        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+                        .take(16)
+                        .collect::<String>()
+                })
+                .filter(|id| !id.is_empty())
+                .take(20)
+                .collect();
+            if !ids.is_empty() {
+                reason.push_str(&format!(", open findings {}", ids.join(", ")));
+            }
+        }
         let session_text = saved
             .map(|(saved, findings)| prepare_output_tail(&summary(saved, findings)))
             .filter(|text| !text.is_empty());
         self.stuck(
             stuck.reason(),
             Stop {
-                reason: reason.into(),
+                reason: reason.clone(),
                 detail: detail.map(|detail| format!("{reason}: {detail}")),
                 session_text,
                 ..Stop::default()

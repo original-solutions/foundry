@@ -9462,6 +9462,18 @@ mod review_stage {
             "review-rounds-spent",
             "review-gate still had open findings when the review rounds ran out",
         );
+        let comment = rig
+            .sim
+            .comments()
+            .into_iter()
+            .find(|comment| comment.contains("could not finish"))
+            .unwrap();
+        assert!(
+            comment.contains(&format!(
+                "[review-gate: round 5, 3/5]({COMMENT}), open findings F1"
+            )),
+            "{comment}"
+        );
         assert_eq!(step_count(&rig, &run, "gate-requested "), 5);
     }
 
