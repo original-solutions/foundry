@@ -960,6 +960,43 @@ mod one_carry_on {
         assert_eq!(cause["reason"], "resumed-from-branch");
     }
 
+    fn ready_to_launch_with_no_approval() -> (Rig, RunId) {
+        let (mut written, run) = archived_and_waiting_for_a_machine();
+        resume_workspace_made(&mut written, &run);
+        let mut rig = Rig::new();
+        for event in written.events(&run) {
+            if event.event == "step_changed"
+                && event.data["step"]
+                    .as_str()
+                    .is_some_and(|step| step.starts_with("approved "))
+            {
+                continue;
+            }
+            let replayed: Event = serde_json::from_value(serde_json::json!({
+                "event": event.event,
+                "data": event.data,
+            }))
+            .unwrap();
+            rig.write(&run, replayed);
+        }
+        rig.view = with_resume_workspace("fac/8-1-r1", None).build();
+        rig.sim.set_labels(&["factory:building"]);
+        rig.sim.set_assignees(&[LOGIN]);
+        (rig, run)
+    }
+
+    #[test]
+    fn a_resume_reaching_its_launch_with_no_recorded_approval_is_invalid_and_starts_nothing() {
+        let (rig, run) = ready_to_launch_with_no_approval();
+        rig.worker.on_start_session(Ok(resumed_session()));
+        let outcome = advance(&rig.ctx(), &run);
+        assert!(
+            matches!(&outcome, Err(RunError::Invalid(why)) if why.contains("records no approval")),
+            "{outcome:?}"
+        );
+        assert!(start_calls(&rig).is_empty());
+    }
+
     #[test]
     fn a_resume_sent_its_first_message_again_is_caused_resume_resend() {
         let (mut rig, run) = interrupted();
