@@ -290,7 +290,7 @@ impl VimsWorker<'_> {
             .with(session, |owner, ctx| {
                 let sent = owner.sent().unwrap_or(0);
                 if acted >= target || sent > target {
-                    owner.set_keyboard(ctx, Keyboard::Factory);
+                    owner.write_keyboard(ctx, Keyboard::Factory);
                     return (true, false);
                 }
                 let idle = owner

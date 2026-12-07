@@ -203,6 +203,7 @@ pub enum VimsError {
         command: String,
         reason: String,
         code: Option<String>,
+        status: Option<i32>,
     },
 }
 
@@ -348,6 +349,30 @@ pub struct Exec {
     pub stdin: Vec<u8>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct Tty {
+    pub program: std::path::PathBuf,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+impl Tty {
+    pub fn argv(&self) -> Vec<String> {
+        let mut argv = vec![self.program.to_string_lossy().into_owned()];
+        argv.extend(self.args.iter().cloned());
+        argv
+    }
+}
+
+impl fmt::Debug for Tty {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Tty")
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The `vims` command line. Each provided method is one command P2c uses.
 pub trait Vims: Send + Sync {
     /// Runs `vims` once for `call` and answers its stdout, or why it gave none.
@@ -380,6 +405,18 @@ pub trait Vims: Send + Sync {
     fn run(&self, workspace: &str, exec: &Exec) -> Result<Operation, VimsError> {
         let call = exec_call(workspace, exec);
         read(&call, self.call(&call)?, Operation::read, "an operation")
+    }
+
+    fn output(&self, workspace: &str, exec: &Exec) -> Result<String, VimsError> {
+        self.call(&exec_call(workspace, exec))
+    }
+
+    fn tty(&self, workspace: &str, exec: &Exec) -> Result<Tty, VimsError> {
+        let _ = (workspace, exec);
+        Err(VimsError::NotRun {
+            command: "vims exec --tty".into(),
+            reason: "this client cannot open a terminal".into(),
+        })
     }
 
     /// `vims operation show <operation>`.
@@ -482,6 +519,7 @@ pub trait Vims: Send + Sync {
                     command: call.text(),
                     reason: "it gave the same page cursor twice".into(),
                     code: None,
+                    status: None,
                 });
             }
             call = Call::new("ls").arg("--cursor").arg(next);
@@ -581,6 +619,21 @@ pub trait Vims: Send + Sync {
     }
 }
 
+pub fn tty_args(workspace: &str, exec: &Exec) -> Vec<String> {
+    let mut args = vec!["exec".to_owned(), workspace.to_owned(), "--tty".to_owned()];
+    if let Some(cwd) = &exec.cwd {
+        args.push("--cwd".into());
+        args.push(cwd.trim_start_matches('/').to_owned());
+    }
+    if let Some(seconds) = exec.timeout_seconds {
+        args.push("--timeout".into());
+        args.push(seconds.to_string());
+    }
+    args.push("--".into());
+    args.extend(exec.argv.iter().cloned());
+    args
+}
+
 /// The `exec` call for `exec` in `workspace`, with no key.
 fn exec_call(workspace: &str, exec: &Exec) -> Call {
     let mut call = Call::new("exec").arg(workspace);
@@ -632,6 +685,7 @@ fn read<T>(
             stdout.len()
         ),
         code: None,
+        status: None,
     })
 }
 

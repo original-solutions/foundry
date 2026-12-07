@@ -58,6 +58,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::store::{Store, StoreError};
+pub use crate::terminals::RelaySessions;
 use crate::terminals::Terminals;
 
 pub mod call;
@@ -118,10 +119,6 @@ impl Conn {
             },
         )
     }
-}
-
-pub trait RelaySessions: Send + Sync + 'static {
-    fn owns(&self, session: foundry_proto::ids::SessionId) -> bool;
 }
 
 /// Opens a link to a peer: a WebSocket in the daemon ([`ws::WsDialer`]), an in-memory

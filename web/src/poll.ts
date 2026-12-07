@@ -1,9 +1,25 @@
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { ApiError } from "./api";
 
 export const RETRY_EVERY = 10_000;
 
 export function gone(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 404 || error.status === 400);
+}
+
+export const GONE_KEPT = 60 * 60_000;
+
+const notGone = (query: { state: { error: Error | null } }) => !gone(query.state.error);
+
+export function readAgainOnlyOnChange(client: QueryClient, queryKey: QueryKey) {
+  const ended = gone(client.getQueryState(queryKey)?.error);
+  return {
+    retryOnMount: !ended,
+    refetchOnMount: notGone,
+    refetchOnWindowFocus: notGone,
+    refetchOnReconnect: notGone,
+    ...(ended && { gcTime: GONE_KEPT }),
+  };
 }
 
 export function pollEvery(every: number, live: boolean) {

@@ -1,13 +1,13 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { trailQuery, type AnyRecord, type Mark, type SessionState } from "./api";
 import { fleet, withFactory } from "./fleet";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
-import { RETRY_EVERY } from "./poll";
+import { GONE_KEPT, RETRY_EVERY } from "./poll";
 import { STEPS_EVERY } from "./StepsPanel";
 import { json } from "./test-utils";
-import { Timeline } from "./Timeline";
+import { Timeline, useRereadOnChange } from "./Timeline";
 
 const MIN = 60_000;
 let now = 0;
@@ -62,14 +62,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const traced = new Set(["s1", "s2", "s3"]);
-
 const listed = () => settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
 
 function show(onSteps = vi.fn(), all = records) {
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <Timeline machines={fleet(all, listed())} traced={traced} onSteps={onSteps} />
+      <Timeline machines={fleet(all, listed())} onSteps={onSteps} />
     </QueryClientProvider>,
   );
   return onSteps;
@@ -82,7 +80,7 @@ async function watch(state: SessionState) {
   const client = new QueryClient();
   const at = (s: SessionState) => (
     <QueryClientProvider client={client}>
-      <Timeline machines={fleet(withS1(s), listed())} traced={traced} onSteps={vi.fn()} />
+      <Timeline machines={fleet(withS1(s), listed())} onSteps={vi.fn()} />
     </QueryClientProvider>
   );
   const view = render(at(state));
@@ -106,7 +104,6 @@ describe("Timeline", () => {
       "“now check the session”, 1 edit, running for 3m 0s",
     ]);
     expect(screen.getByText("3 more sessions took no turns in the last hour")).toBeDefined();
-    expect(reads.some((url) => url.includes("/s4/"))).toBe(false);
   });
 
   it("says a held-up run's stage on its lane, with the whole reason on hover", async () => {
@@ -114,7 +111,7 @@ describe("Timeline", () => {
     const machines = withFactory(fleet(withS1("idle"), listed()), factoryStatus("p1", {}, { "o__r__1027__2": { kind: "stuck", workspaces: ["w1"], reason } }));
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <Timeline machines={machines} traced={traced} onSteps={vi.fn()} />
+        <Timeline machines={machines} onSteps={vi.fn()} />
       </QueryClientProvider>,
     );
     const head = await waitFor(() => within(lane(/^opus .*fix login/)).getByRole("button", { name: /^opus/ }));
@@ -185,6 +182,7 @@ describe("Timeline", () => {
     trails = { s1: [], s2: [], s3: [] };
     show();
     await waitFor(() => expect(screen.getByText(/No agent took a turn in the last hour/)).toBeDefined());
+    expect(screen.getByText(/No agent took a turn/).textContent).toBe("No agent took a turn in the last hour. Each prompt shows here as a bar while it runs; turns are kept from when each machine's daemon started.");
     expect(screen.queryAllByRole("group")).toHaveLength(0);
   });
 
@@ -209,7 +207,7 @@ describe("Timeline", () => {
       statuses.p1.runs[0].step = step;
       return (
         <QueryClientProvider client={client}>
-          <Timeline machines={withFactory(fleet(withS1("finished"), listed()), statuses)} traced={traced} onSteps={vi.fn()} />
+          <Timeline machines={withFactory(fleet(withS1("finished"), listed()), statuses)} onSteps={vi.fn()} />
         </QueryClientProvider>
       );
     };
@@ -234,5 +232,184 @@ describe("Timeline", () => {
     expect(readsOf("s1")).toBe(3);
     await wait(60_000);
     expect(readsOf("s1")).toBe(3);
+  });
+});
+
+describe("Timeline of the whole fleet", () => {
+  const theirs = (state: SessionState) => records.map((r) => (r.kind === "session" && r.body.id === "s4" ? { ...r, body: { ...r.body, state } } : r));
+
+  it("reads the trail of a session another machine owns, through its owner, and draws its turn", async () => {
+    trails = { s4: [m("prompt", "ship the fix", 20), tool("Bash", "$ cargo test", 19), m("done", "", 15)] };
+    show(vi.fn(), theirs("idle"));
+    await waitFor(() => expect(screen.getAllByRole("group")).toHaveLength(1));
+    expect(barsOf(/opus · elsewhere/).map((b) => b.getAttribute("aria-label"))).toEqual(["“ship the fix”, 1 command, took 5m 0s, 20m ago"]);
+    expect(screen.getByText("1 turn · 5m 0s of agent work · 1 tool call")).toBeDefined();
+    expect(readsOf("s4")).toBe(1);
+  });
+
+  it.each([404, 400])("reads a session whose owner answers %i once, and still draws the others", async (status) => {
+    refuse = { s4: status };
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    show(vi.fn(), theirs("working"));
+    await waitFor(() => expect(readsOf("s4")).toBe(1));
+    await wait(2 * RETRY_EVERY + STEPS_EVERY);
+    expect(readsOf("s4")).toBe(1);
+    expect(barsOf(/opus · fix login/)).toHaveLength(2);
+  });
+
+  it.each([
+    [404, "never answered"],
+    [400, "never answered"],
+    [404, "answered before"],
+  ])("reads a session whose owner answers %i (%s) again only when its state changes, not when the Timeline opens again, the window takes focus or the network comes back", async (status, before) => {
+    if (before === "never answered") refuse = { s4: status };
+    else trails = { s4: [m("prompt", "ship the fix", 20), m("done", "", 15)] };
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const client = new QueryClient();
+    const at = (state: SessionState) => (
+      <QueryClientProvider client={client}>
+        <Timeline machines={fleet(theirs(state), listed())} onSteps={vi.fn()} />
+      </QueryClientProvider>
+    );
+    const first = render(at("working"));
+    await waitFor(() => expect(readsOf("s4")).toBe(1));
+    if (before === "answered before") {
+      refuse = { s4: status };
+      await wait(STEPS_EVERY + 100);
+      expect(readsOf("s4")).toBe(2);
+    }
+    const read = readsOf("s4");
+    first.unmount();
+    await wait(10 * MIN);
+    const view = render(at("working"));
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
+    });
+    await wait(STEPS_EVERY + 100);
+    expect(readsOf("s4")).toBe(read);
+    view.rerender(at("idle"));
+    await waitFor(() => expect(readsOf("s4")).toBe(read + 1));
+    focusManager.setFocused(undefined);
+  });
+
+  it.each([404, 400])("reads a session whose owner answered %i again when the Timeline opens after its state changed while it was closed", async (status) => {
+    refuse = { s4: status };
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const client = new QueryClient();
+    const at = (state: SessionState) => (
+      <QueryClientProvider client={client}>
+        <Timeline machines={fleet(theirs(state), listed())} onSteps={vi.fn()} />
+      </QueryClientProvider>
+    );
+    const first = render(at("working"));
+    await waitFor(() => expect(readsOf("s4")).toBe(1));
+    first.unmount();
+    refuse = {};
+    trails = { s4: [m("prompt", "ship the fix", 20), m("done", "", 15)] };
+    render(at("idle"));
+    await waitFor(() => expect(readsOf("s4")).toBe(2));
+    await waitFor(() => expect(barsOf(/opus · elsewhere/)).toHaveLength(1));
+    await wait(STEPS_EVERY + 100);
+    expect(readsOf("s4")).toBe(2);
+  });
+
+  it("reads a session whose trail answered once, not twice, when the Timeline opens after its state changed while it was closed", async () => {
+    trails = { s4: [m("prompt", "ship the fix", 20), m("done", "", 15)] };
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const client = new QueryClient();
+    const at = (state: SessionState) => (
+      <QueryClientProvider client={client}>
+        <Timeline machines={fleet(theirs(state), listed())} onSteps={vi.fn()} />
+      </QueryClientProvider>
+    );
+    const first = render(at("working"));
+    await waitFor(() => expect(readsOf("s4")).toBe(1));
+    first.unmount();
+    render(at("idle"));
+    await waitFor(() => expect(readsOf("s4")).toBe(2));
+    await wait(STEPS_EVERY + 100);
+    expect(readsOf("s4")).toBe(2);
+  });
+
+  it("does not let a view that cannot read a trail take its state change, so the Timeline still reads it when it opens", async () => {
+    refuse = { s4: 404 };
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const client = new QueryClient();
+    const at = (state: SessionState) => (
+      <QueryClientProvider client={client}>
+        <Timeline machines={fleet(theirs(state), listed())} onSteps={vi.fn()} />
+      </QueryClientProvider>
+    );
+    function Unread({ state }: { state: string }) {
+      useQuery({ ...trailQuery("s4"), enabled: false });
+      useRereadOnChange(`s4=${state}`);
+      return null;
+    }
+    const first = render(at("working"));
+    await waitFor(() => expect(readsOf("s4")).toBe(1));
+    first.unmount();
+    const glance = render(
+      <QueryClientProvider client={client}>
+        <Unread state="ready" />
+      </QueryClientProvider>,
+    );
+    glance.unmount();
+    expect(readsOf("s4")).toBe(1);
+    render(at("idle"));
+    await waitFor(() => expect(readsOf("s4")).toBe(2));
+  });
+
+  it("forgets a trail whose owner answered 404 an hour after the Timeline closed, and reads it once when it opens", async () => {
+    refuse = { s4: 404 };
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const client = new QueryClient();
+    const at = () => (
+      <QueryClientProvider client={client}>
+        <Timeline machines={fleet(theirs("idle"), listed())} onSteps={vi.fn()} />
+      </QueryClientProvider>
+    );
+    const first = render(at());
+    await waitFor(() => expect(readsOf("s4")).toBe(1));
+    first.unmount();
+    await wait(GONE_KEPT - MIN);
+    render(at()).unmount();
+    expect(readsOf("s4")).toBe(1);
+    await wait(GONE_KEPT + MIN);
+    render(at());
+    await waitFor(() => expect(readsOf("s4")).toBe(2));
+  });
+
+  it.each([
+    [503, "fails for now"],
+    [200, "answered"],
+  ])("reads a quiet session whose owner answered %i (%s) again when the Timeline opens again, the window takes focus and the network comes back", async (status) => {
+    if (status === 503) refuse = { s4: status };
+    else trails = { s4: [m("prompt", "ship the fix", 20), m("done", "", 15)] };
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const client = new QueryClient();
+    const at = () => (
+      <QueryClientProvider client={client}>
+        <Timeline machines={fleet(theirs("idle"), listed())} onSteps={vi.fn()} />
+      </QueryClientProvider>
+    );
+    const first = render(at());
+    await waitFor(() => expect(readsOf("s4")).toBe(1));
+    first.unmount();
+    render(at());
+    await waitFor(() => expect(readsOf("s4")).toBe(2));
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await waitFor(() => expect(readsOf("s4")).toBe(3));
+    act(() => {
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
+    });
+    await waitFor(() => expect(readsOf("s4")).toBe(4));
+    focusManager.setFocused(undefined);
   });
 });

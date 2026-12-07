@@ -460,6 +460,7 @@ mod view {
                 prompt_unconfirmed: false,
                 fresh_resume: false,
                 failure: None,
+                attempts: Default::default(),
             };
             record.state = state;
             record
@@ -1186,7 +1187,7 @@ mod hold {
     pub fn grip(relayed: &Relayed, keyboard: Keyboard) {
         relayed
             .relay
-            .with(session(), |owner, ctx| owner.set_keyboard(ctx, keyboard))
+            .with(session(), |owner, ctx| owner.write_keyboard(ctx, keyboard))
             .unwrap();
     }
 

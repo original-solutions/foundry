@@ -78,7 +78,6 @@ export function Board({
   onChanges,
   onSteps,
   onCreated,
-  traced,
   stale = false,
 }: {
   machines: MachineView[];
@@ -88,7 +87,6 @@ export function Board({
   onCreated: (session: string, warning: string | null) => void;
   onChanges: (workspace: string) => void;
   onSteps: (terminal: string) => void;
-  traced: Set<string>;
   stale?: boolean;
 }) {
   const lens = useRouterState({ select: (s) => lensOf(s.location.pathname) ?? "lanes" });
@@ -160,7 +158,7 @@ export function Board({
             </div>
           </div>
           {lens === "timeline" ? (
-            <Timeline machines={machines} traced={traced} onSteps={onSteps} />
+            <Timeline machines={machines} onSteps={onSteps} />
           ) : (
             <>
               <GroupBar shipping={lens === "shipping"} staged={staged} layout={layout} onLayout={relayout} />

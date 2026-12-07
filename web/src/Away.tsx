@@ -1,11 +1,11 @@
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
 import { trailQuery, type AnyRecord, type Mark } from "./api";
 import { AWAY_MS, keepLeft, leaving, moved, since, takeLeft, type Left, type Moved } from "./absence";
 import type { MachineView } from "./fleet";
 import { addsSteps, plural } from "./labels";
 import { Named, Now } from "./Now";
-import { pollEvery } from "./poll";
+import { pollEvery, readAgainOnlyOnChange } from "./poll";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { STEPS_EVERY } from "./StepsPanel";
 import { useRereadOnChange } from "./Timeline";
@@ -15,25 +15,24 @@ export function Away({
   records,
   synced,
   machines,
-  traced,
   onOpen,
   onShown,
 }: {
   records: AnyRecord[];
   synced: boolean;
   machines: MachineView[];
-  traced: Set<string>;
   onOpen: (terminal: string) => void;
   onShown?: (sessions: string[]) => void;
 }) {
+  const client = useQueryClient();
   const left = useLeft(records, synced);
   const [gone, setGone] = useState<{ of?: number; ids: string[] }>({ ids: [] });
   const dismissed = gone.of === left.since?.at ? gone.ids : [];
   const list = left.since && synced ? moved(left.since, records, machines).filter((m) => !dismissed.includes(m.row.session)) : [];
   const trails = useQueries({
     queries: list.map((m) => ({
-      enabled: traced.has(m.row.session),
       ...trailQuery(m.row.session),
+      ...readAgainOnlyOnChange(client, trailQuery(m.row.session).queryKey),
       retry: false,
       refetchInterval: pollEvery(STEPS_EVERY, addsSteps.includes(m.row.glyph)),
     })),

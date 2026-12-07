@@ -9249,7 +9249,7 @@ mod feedback_and_the_fleets_slots {
     fn a_round_whose_step_fails_before_it_records_its_machine_holds_nothing() {
         let book = Arc::new(Book::default());
         let (mut rig, mut other, run) = round_beside_another(&book);
-        fail_writes_of_3_holding(&rig, steps::feedback::MACHINE);
+        fail_writes_of_3_holding(&rig, "feedback-machine ");
         let report = pass_finding(&mut rig, &book, vec![review()]);
         assert!(
             report
@@ -9262,7 +9262,7 @@ mod feedback_and_the_fleets_slots {
             !rig.ledger.read(&run).unwrap().iter().any(|event| {
                 event.data["step"]
                     .as_str()
-                    .is_some_and(|step| step.starts_with(steps::feedback::MACHINE))
+                    .is_some_and(|step| step.starts_with("feedback-machine "))
             }),
             "the round recorded no machine"
         );
@@ -10372,7 +10372,7 @@ mod one_machine_s_session_limit_across_projects {
             x.ledger.read(&run).unwrap().iter().any(|event| {
                 event.data["step"]
                     .as_str()
-                    .is_some_and(|step| step.starts_with(steps::resume::CLAIM_MOVED))
+                    .is_some_and(|step| step.starts_with("claim-moved "))
             }),
             "the claim moved: {ours:?}"
         );
@@ -10413,28 +10413,28 @@ mod one_machine_s_session_limit_across_projects {
         let b = builder_machine();
         assert_eq!(placements_after(&[]), (1, false, Some((gone, true))));
         assert_eq!(
-            placements_after(&[format!("{}{b}", steps::resume::CLAIM_MOVED)]),
+            placements_after(&[format!("claim-moved {b}")]),
             (2, false, Some((b, true)))
         );
         assert_eq!(
             placements_after(&[
-                format!("{}{b}", steps::resume::CLAIM_MOVED),
-                format!("{}{b}", steps::resume::CLAIM_GIVEN_UP),
+                format!("claim-moved {b}"),
+                format!("claim-moved-given-up {b}"),
             ]),
             (2, true, None)
         );
         assert_eq!(
             placements_after(&[
-                format!("{}1 {b}", steps::resume::MACHINE),
-                format!("{}1 {b}", steps::resume::MACHINE_GIVEN_UP),
+                format!("resume-machine 1 {b}"),
+                format!("resume-machine-given-up 1 {b}"),
             ]),
             (2, true, None)
         );
         assert_eq!(
             placements_after(&[
-                format!("{}1 {b}", steps::feedback::MACHINE),
-                format!("{}1 {b}", steps::feedback::MACHINE_GIVEN_UP),
-                format!("{}1 {gone}", steps::feedback::MACHINE),
+                format!("feedback-machine 1 {b}"),
+                format!("feedback-machine-given-up 1 {b}"),
+                format!("feedback-machine 1 {gone}"),
             ]),
             (3, false, Some((gone, false)))
         );
@@ -12902,10 +12902,36 @@ mod which_step_acts {
     }
 
     #[test]
-    fn a_stuck_run_is_the_build_s() {
+    fn a_stuck_run_with_no_stuck_event_is_skipped_by_the_build_s() {
         let mut rig = Rig::new();
         let run = live(&rig, 5, State::Stuck);
-        acts(&mut rig, &run, "build: ", &[]);
+        acts(&mut rig, &run, "build: Skipped", &[]);
+    }
+
+    #[test]
+    fn a_stuck_path_cut_short_is_finished_by_the_build_s() {
+        let mut rig = Rig::new();
+        let run = rig.run_in(5, 1, State::Building);
+        write(
+            &rig,
+            &run,
+            Event::Stuck {
+                reason: "The issue names no file to change.".into(),
+                branch: None,
+                commits_ahead: None,
+            },
+        );
+        write(
+            &rig,
+            &run,
+            Event::StateChanged {
+                from: State::Building,
+                to: State::Stuck,
+            },
+        );
+        rig.hub.issue(5, &[State::Stuck.label()]);
+        rig.hub.edit(5, |i| i.assignees = vec![LOGIN.into()]);
+        acts(&mut rig, &run, "build: Stuck", &["finished"]);
     }
 
     #[test]

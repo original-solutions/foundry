@@ -5,7 +5,7 @@ use serde_json::Value;
 use super::progress::{Seen, UNREACHABLE_FOR, step_text};
 use super::{RunContext, RunError, StuckEnd};
 use crate::factory::ledger::events::Cause;
-use crate::factory::ledger::steps::{RoundKind, STUCK_DETAIL, STUCK_STOP};
+use crate::factory::ledger::steps::{RoundKind, STUCK_DETAIL, STUCK_STOP, Step};
 use crate::factory::worker::{Target, WorkerError};
 
 pub(super) fn unreachable_long(ctx: &RunContext<'_>, machine: MachineId) -> bool {
@@ -55,6 +55,17 @@ pub(super) fn note(
     ctx.record_step(run, step, &Cause::new(kind.cause_step(), reason))
 }
 
+pub(super) fn note_step(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    kind: RoundKind,
+    step: &Step,
+    reason: &str,
+) -> Result<(), RunError> {
+    ctx.held()?;
+    ctx.write_step(run, step, &Cause::new(kind.cause_step(), reason))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Records {
     Both,
@@ -72,13 +83,16 @@ pub(super) fn archive_old(
 ) -> Result<(), RunError> {
     if records == Records::Both {
         let named = old.map_or_else(|| "none".to_owned(), |id| id.to_string());
-        let prefix = kind.archiving();
-        note(
+        note_step(
             ctx,
             run,
             kind,
-            &format!("{prefix}{k} {named}"),
-            prefix.trim_end(),
+            &Step::RoundArchiving {
+                kind,
+                k,
+                workspace: Some(named),
+            },
+            kind.archiving().trim_end(),
         )?;
     }
     if let Some(old) = old {
@@ -88,8 +102,13 @@ pub(super) fn archive_old(
         }
     }
     if records != Records::Nothing {
-        let prefix = kind.archive_asked();
-        note(ctx, run, kind, &format!("{prefix}{k}"), prefix.trim_end())?;
+        note_step(
+            ctx,
+            run,
+            kind,
+            &Step::RoundArchiveAsked { kind, k },
+            kind.archive_asked().trim_end(),
+        )?;
     }
     Ok(())
 }

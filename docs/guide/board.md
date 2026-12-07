@@ -52,7 +52,7 @@ Two of the board's links sort the cards, and each has an address of its own, so 
 - **Needs you.** A session asked something, is stuck or failed.
 - **Triage.** The factory claimed the issue and is setting up its workspace.
 - **Building.** An agent builds the issue, or fixes what the gate or a review sent back.
-- **Gate.** The session opened a draft pull request, and the factory is gating it or waiting on its required checks. The gate's own workspace, named `fac/<issue>-<attempt>-g<k>`, sits here beside the build's. A failed gate sends the run back to **Building**, in the same session.
+- **Gate.** The session opened a draft pull request, and the factory is gating it or waiting on its required checks. The gate's own workspace, named `fac/<issue>-<attempt>-g<k>`, sits here beside the build's, and its shell is named **gate**, not **shell**. A failed gate sends the run back to **Building**, in the same session.
 - **Ready for review.** The factory's work is done. The gate and the required checks passed, and the factory took the pull request out of draft and archived the build workspace. The card comes from the run: its title opens the pull request, as does **PR #N**, and the **#N** badge opens the issue. It also shows the project, the minutes the run took and, when the fleet has more than one machine, the machine it built on. The run holds no slot or session here, and nothing stops a review, a merge or a push to the branch. An instructor's comment on the pull request or the issue starts a feedback round, which puts the pull request back in draft and the run back in **Building**, then **Gate**. The card leaves when the pull request merges or the issue closes.
 - **Working.** An agent is working or starting.
 - **Quiet.** Nothing is happening.
@@ -114,7 +114,7 @@ On a narrow screen the top bar keeps only the mark, **Jump to**, **New task** an
 
 ## Timeline
 
-The timeline answers "what has each agent been doing". Each session on this machine that took a turn in the window gets a row, and each turn is a bar from its prompt to its end. Sessions on other machines do not show.
+The timeline answers "what has each agent been doing". Each session in the fleet that took a turn in the window gets a row, whichever machine it runs on, and each turn is a bar from its prompt to its end.
 
 ![The timeline: a row per session with a bar for each turn and tick marks along the clock](images/board-timeline.png)
 
@@ -127,7 +127,7 @@ The timeline answers "what has each agent been doing". Each session on this mach
 - **15m**, **1h**, **4h** and **12h** pick the window. The choice is kept in this browser.
 - Sessions with no turn in the window are counted below, for example "1 more session took no turns in the last hour".
 
-The timeline only has turns from after this machine's daemon started.
+The timeline keeps turns from when each machine's daemon started.
 
 ## The Sessions list
 

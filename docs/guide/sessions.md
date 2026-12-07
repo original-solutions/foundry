@@ -39,7 +39,7 @@ Press **+**, then choose:
 
 ### Rename a session
 
-A session shows its first prompt beside its model until you name it. Double-click the name in the tab strip, or pick **Rename** in the terminal's menu anywhere it is listed. Type the name and press `Enter`, or click away; `Esc` puts the old one back. The name shows everywhere the session is listed, on every machine. Clear the field and press `Enter` to go back to the first prompt. A shell keeps its name.
+A session shows its first prompt beside its model until you name it. Double-click the name in the tab strip, or pick **Rename** in the terminal's menu anywhere it is listed. Type the name and press `Enter`, or click away; `Esc` puts the old one back. The name shows everywhere the session is listed, on every machine. Clear the field and press `Enter` to go back to the first prompt. A shell keeps its name. It is **shell**, or **gate** in a factory run's gate workspace, numbered when the workspace has more than one, such as **shell 2**.
 
 ## Go through what needs you
 

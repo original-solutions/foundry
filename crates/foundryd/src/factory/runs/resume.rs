@@ -303,12 +303,13 @@ use serde_json::Value;
 
 use super::gating::{self, Interrupted};
 use super::progress::{
-    self, Current, PlacementStep, Seen, TEXT_CODE, UNREACHABLE_FOR, UNVERIFIED_CODE, build_name,
-    feedback_name, highest, numbered, parse_machine, pending_relaunch, placement_step,
-    read_progress, resume_interrupted, resume_name, step_text,
+    self, Current, Seen, TEXT_CODE, UNREACHABLE_FOR, UNVERIFIED_CODE, build_name, feedback_name,
+    highest, parse_machine, pending_relaunch, read_progress, resume_interrupted, resume_name,
+    step_text,
 };
 use super::round::{
-    Records, archive_old, decision_detail, model_of, note, run_base, stuck_step, unreachable_long,
+    Records, archive_old, decision_detail, model_of, note, note_step, run_base, stuck_step,
+    unreachable_long,
 };
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
 use super::{
@@ -321,13 +322,8 @@ use crate::factory::github::{OtherKind, TrackerError};
 use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom, names,
 };
-use crate::factory::ledger::steps::resume::{
-    ARCHIVE_ASKED, ARCHIVING, CLAIM_GIVEN_UP, CLAIM_MOVED, ENDING_SESSIONS, MACHINE,
-    MACHINE_GIVEN_UP, REQUESTED, RESENDING, SENDING, TURN_ANSWERED, TURN_FAILING, TURN_SHOWN,
-    TURN_WAITING, WORKSPACE,
-};
 use crate::factory::ledger::steps::{
-    RESULT_LINE_REMINDING, RoundKind, TURN_READ, WORKSPACE_CREATED, WORKSPACE_REQUESTED,
+    RESULT_LINE_REMINDING, RoundKind, Step, TURN_READ, WORKSPACE_CREATED, WORKSPACE_REQUESTED,
 };
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::TextCheck;
@@ -781,47 +777,69 @@ pub(super) fn read_round(events: &[RunEvent]) -> Option<Round> {
             last = Some(index);
             continue;
         }
-        let Some(step) = step_text(event) else {
+        let Some(step) = step_text(event).map(Step::parse) else {
             continue;
         };
-        if let Some(rest) = numbered(step, ARCHIVING, k) {
-            round.archiving = Some(rest.to_owned());
-        } else if numbered(step, ARCHIVE_ASKED, k).is_some() {
-            round.archive_asked = true;
-        } else if let Some(PlacementStep::RoundGivenUp {
-            round: MACHINE,
-            count,
-            target,
-        }) = placement_step(step)
-            && count == k
-        {
-            // What the machine was asked is its own: the next machine starts the round again.
-            round.gave_up.extend(parse_machine(target));
-            round.target = None;
-            round.requested = false;
-            round.workspace = None;
-            round.sending = false;
-            round.ending_sessions = false;
-        } else if let Some(PlacementStep::Round {
-            round: MACHINE,
-            count,
-            target,
-        }) = placement_step(step)
-            && count == k
-        {
-            round.target = target.parse().ok();
-            round.requested = false;
-            round.workspace = None;
-            round.sending = false;
-            round.ending_sessions = false;
-        } else if numbered(step, REQUESTED, k).is_some() {
-            round.requested = true;
-        } else if let Some(rest) = numbered(step, WORKSPACE, k) {
-            round.workspace = uuid::Uuid::parse_str(rest).ok().map(WorkspaceId);
-        } else if numbered(step, SENDING, k).is_some() {
-            round.sending = true;
-        } else if numbered(step, ENDING_SESSIONS, k).is_some() {
-            round.ending_sessions = true;
+        match step {
+            Step::RoundArchiving {
+                kind: RoundKind::Resume,
+                k: n,
+                workspace,
+            } if n == k => round.archiving = Some(workspace.unwrap_or_default()),
+            Step::RoundArchiveAsked {
+                kind: RoundKind::Resume,
+                k: n,
+            } if n == k => round.archive_asked = true,
+            Step::RoundMachineGivenUp {
+                kind: RoundKind::Resume,
+                k: n,
+                machine,
+            } if n == k => {
+                round
+                    .gave_up
+                    .extend(machine.as_deref().and_then(parse_machine));
+                round.target = None;
+                round.requested = false;
+                round.workspace = None;
+                round.sending = false;
+                round.ending_sessions = false;
+            }
+            Step::RoundMachine {
+                kind: RoundKind::Resume,
+                k: n,
+                machine,
+            } if n == k => {
+                round.target = machine.and_then(|machine| machine.parse().ok());
+                round.requested = false;
+                round.workspace = None;
+                round.sending = false;
+                round.ending_sessions = false;
+            }
+            Step::RoundRequested {
+                kind: RoundKind::Resume,
+                k: n,
+                ..
+            } if n == k => round.requested = true,
+            Step::RoundWorkspace {
+                kind: RoundKind::Resume,
+                k: n,
+                workspace,
+            } if n == k => {
+                round.workspace = workspace
+                    .and_then(|id| uuid::Uuid::parse_str(&id).ok())
+                    .map(WorkspaceId);
+            }
+            Step::RoundSending {
+                kind: RoundKind::Resume,
+                k: n,
+            } if n == k => round.sending = true,
+            Step::RoundEndingSessions {
+                kind: RoundKind::Resume,
+                k: n,
+            } if n == k => {
+                round.ending_sessions = true;
+            }
+            _ => {}
         }
     }
     round.launched = first.is_some() && first == last;
@@ -836,15 +854,19 @@ pub(super) fn moved_to(events: &[RunEvent]) -> (Option<MachineId>, Vec<MachineId
         if step.starts_with(WORKSPACE_REQUESTED) {
             moved = None;
             gave_up.clear();
-        } else if let Some(PlacementStep::ClaimMoved(machine)) = placement_step(step) {
-            moved = parse_machine(machine);
-        } else if let Some(PlacementStep::ClaimGivenUp(machine)) = placement_step(step)
-            && let Some(machine) = parse_machine(machine)
-        {
-            gave_up.push(machine);
-            if moved == Some(machine) {
-                moved = None;
+            continue;
+        }
+        match Step::parse(step) {
+            Step::ClaimMoved { machine } => moved = parse_machine(&machine),
+            Step::ClaimMovedGivenUp { machine } => {
+                if let Some(machine) = parse_machine(&machine) {
+                    gave_up.push(machine);
+                    if moved == Some(machine) {
+                        moved = None;
+                    }
+                }
             }
+            _ => {}
         }
     }
     (moved, gave_up)
@@ -1401,11 +1423,11 @@ fn ended(
             // Its turn has shown since the first one was waited for: the wait is cleared, and the
             // turn is read as any other.
             if waiting.is_some() {
-                note(
+                note_step(
                     ctx,
                     run,
                     RoundKind::Resume,
-                    &format!("{TURN_SHOWN}{session} 1"),
+                    &Step::ResumeTurnShown { session, turn: 1 },
                     "resume-turn-shown",
                 )?;
             }
@@ -1468,41 +1490,100 @@ fn ended(
 /// `turn` of `session` that is still on record: the newest `resume-turn-failing` line of that
 /// turn with no `resume-turn-answered` line of it after, in the ledger's order.
 fn failing_since(events: &[RunEvent], session: SessionId, turn: u64) -> Option<(u64, u64)> {
-    first_since(events, TURN_FAILING, TURN_ANSWERED, session, turn)
+    first_since(events, Probe::Failing, session, turn)
 }
 
 /// The lease generation and clock reading of the first answer to the probe of turn `turn` of
 /// `session`, a session that never got going, that is still on record: the newest
 /// `resume-turn-waiting` line of that turn with no `resume-turn-shown` line of it after.
 fn waiting_since(events: &[RunEvent], session: SessionId, turn: u64) -> Option<(u64, u64)> {
-    first_since(events, TURN_WAITING, TURN_SHOWN, session, turn)
+    first_since(events, Probe::Waiting, session, turn)
 }
 
-/// The lease generation and clock reading on the newest `first` line of turn `turn` of
-/// `session` with no `cleared` line of that turn after it, in the ledger's order.
 fn first_since(
     events: &[RunEvent],
-    first: &str,
-    cleared: &str,
+    probe: Probe,
     session: SessionId,
     turn: u64,
 ) -> Option<(u64, u64)> {
-    let key = format!("{session} {turn}");
     let mut since = None;
-    for step in events.iter().filter_map(step_text) {
-        if let Some(rest) = step.strip_prefix(first) {
-            let parts: Vec<&str> = rest.split(' ').collect();
-            if let [id, n, generation, ms] = parts.as_slice()
-                && format!("{id} {n}") == key
-                && let (Ok(generation), Ok(ms)) = (generation.parse(), ms.parse())
-            {
-                since = Some((generation, ms));
+    for step in events.iter().filter_map(step_text).map(Step::parse) {
+        match (probe, step) {
+            (
+                Probe::Failing,
+                Step::ResumeTurnFailing {
+                    session: id,
+                    turn: n,
+                    generation,
+                    ms,
+                },
+            )
+            | (
+                Probe::Waiting,
+                Step::ResumeTurnWaiting {
+                    session: id,
+                    turn: n,
+                    generation,
+                    ms,
+                },
+            ) if (id, n) == (session, turn) => since = Some((generation, ms)),
+            (
+                Probe::Failing,
+                Step::ResumeTurnAnswered {
+                    session: id,
+                    turn: n,
+                },
+            )
+            | (
+                Probe::Waiting,
+                Step::ResumeTurnShown {
+                    session: id,
+                    turn: n,
+                },
+            ) if (id, n) == (session, turn) => {
+                since = None;
             }
-        } else if step.strip_prefix(cleared) == Some(key.as_str()) {
-            since = None;
+            _ => {}
         }
     }
     since
+}
+
+#[derive(Clone, Copy)]
+enum Probe {
+    Failing,
+    Waiting,
+}
+
+impl Probe {
+    fn since(
+        self,
+        session: SessionId,
+        turn: u64,
+        generation: u64,
+        ms: u64,
+    ) -> (Step, &'static str) {
+        match self {
+            Probe::Failing => (
+                Step::ResumeTurnFailing {
+                    session,
+                    turn,
+                    generation,
+                    ms,
+                },
+                "resume-turn-failing",
+            ),
+            Probe::Waiting => (
+                Step::ResumeTurnWaiting {
+                    session,
+                    turn,
+                    generation,
+                    ms,
+                },
+                "resume-turn-waiting",
+            ),
+        }
+    }
 }
 
 /// A `Failed` answer to the probe of turn `turn` of `session`: whether the call has failed
@@ -1519,7 +1600,7 @@ fn probe_failed(
     session: SessionId,
     turn: u64,
 ) -> Result<bool, RunError> {
-    counted_out(ctx, run, since, generation, TURN_FAILING, session, turn)
+    counted_out(ctx, run, since, generation, Probe::Failing, session, turn)
 }
 
 /// An answer to the probe of turn `turn` of `session`, a session that never got going, whose
@@ -1535,7 +1616,7 @@ fn turn_waited_out(
     session: SessionId,
     turn: u64,
 ) -> Result<bool, RunError> {
-    counted_out(ctx, run, since, generation, TURN_WAITING, session, turn)
+    counted_out(ctx, run, since, generation, Probe::Waiting, session, turn)
 }
 
 /// Whether [`TURN_FAILING_FOR`] has passed since `since` under `generation`, on the
@@ -1546,7 +1627,7 @@ fn counted_out(
     run: &RunId,
     since: Option<(u64, u64)>,
     generation: u64,
-    line: &str,
+    probe: Probe,
     session: SessionId,
     turn: u64,
 ) -> Result<bool, RunError> {
@@ -1554,13 +1635,8 @@ fn counted_out(
     if let Some(waited) = super::time_waited(since, generation, now) {
         return Ok(waited >= TURN_FAILING_FOR);
     }
-    note(
-        ctx,
-        run,
-        RoundKind::Resume,
-        &format!("{line}{session} {turn} {generation} {now}"),
-        line.trim_end(),
-    )?;
+    let (line, reason) = probe.since(session, turn, generation, now);
+    note_step(ctx, run, RoundKind::Resume, &line, reason)?;
     Ok(false)
 }
 
@@ -1576,11 +1652,11 @@ fn probe_answered(
     if since.is_none() {
         return Ok(());
     }
-    note(
+    note_step(
         ctx,
         run,
         RoundKind::Resume,
-        &format!("{TURN_ANSWERED}{session} {turn}"),
+        &Step::ResumeTurnAnswered { session, turn },
         "resume-turn-answered",
     )
 }
@@ -1929,11 +2005,15 @@ fn carry_on(
                     "run {run} gave up on machine {machine} for resume {k}"
                 )));
             }
-            note(
+            note_step(
                 ctx,
                 run,
                 RoundKind::Resume,
-                &format!("{MACHINE}{k} {target}"),
+                &Step::RoundMachine {
+                    kind: RoundKind::Resume,
+                    k,
+                    machine: Some(target.to_string()),
+                },
                 "resume-machine",
             )?;
             target
@@ -1943,11 +2023,15 @@ fn carry_on(
     // A machine that stays away for 15 minutes before the session started is given up: nothing
     // ran, so no resume is spent, and what it made is for [`orphans`] when it is heard from.
     if unreachable_long(ctx, worker::fleet_machine(target)?) {
-        note(
+        note_step(
             ctx,
             run,
             RoundKind::Resume,
-            &format!("{MACHINE_GIVEN_UP}{k} {target}"),
+            &Step::RoundMachineGivenUp {
+                kind: RoundKind::Resume,
+                k,
+                machine: Some(target.to_string()),
+            },
             "resume-machine-given-up",
         )?;
         return Ok(ResumeStep::NeedsMachine(Placing::Resume { resumes: k }));
@@ -1962,11 +2046,15 @@ fn carry_on(
         },
         None => {
             if !round.requested {
-                note(
+                note_step(
                     ctx,
                     run,
                     RoundKind::Resume,
-                    &format!("{REQUESTED}{k} {name}"),
+                    &Step::RoundRequested {
+                        kind: RoundKind::Resume,
+                        k,
+                        name: Some(name.clone()),
+                    },
                     "resume-requested",
                 )?;
             }
@@ -2001,11 +2089,15 @@ fn carry_on(
                     )?
                 }
             };
-            note(
+            note_step(
                 ctx,
                 run,
                 RoundKind::Resume,
-                &format!("{WORKSPACE}{k} {id}"),
+                &Step::RoundWorkspace {
+                    kind: RoundKind::Resume,
+                    k,
+                    workspace: Some(id.to_string()),
+                },
                 "resume-workspace",
             )?;
             return Ok(ResumeStep::Waiting(Wait::Workspace));
@@ -2089,20 +2181,26 @@ fn carry_on(
     // lost, and the worker's start is not idempotent: the workspace's sessions are ended,
     // recorded before they are, and only then is it started again.
     if round.sending {
-        note(
+        note_step(
             ctx,
             run,
             RoundKind::Resume,
-            &format!("{ENDING_SESSIONS}{k}"),
+            &Step::RoundEndingSessions {
+                kind: RoundKind::Resume,
+                k,
+            },
             "resume-ending-sessions",
         )?;
         ctx.end_sessions(workspace)?;
     } else {
-        note(
+        note_step(
             ctx,
             run,
             RoundKind::Resume,
-            &format!("{SENDING}{k}"),
+            &Step::RoundSending {
+                kind: RoundKind::Resume,
+                k,
+            },
             "resume-sending",
         )?;
     }
@@ -2230,11 +2328,15 @@ fn resend(
         return skipped(run, "has a session that took its first message");
     }
     let message = launch_message(ctx, run, events, seen, interruption.branch.as_deref())?;
-    note(
+    note_step(
         ctx,
         run,
         RoundKind::Resume,
-        &format!("{RESENDING}{} {FIRST_PROMPT_COUNT}", round.k),
+        &Step::RoundResending {
+            kind: RoundKind::Resume,
+            k: round.k,
+            count: FIRST_PROMPT_COUNT,
+        },
         "resume-resend",
     )?;
     match ctx.send(session, message, Some(FIRST_PROMPT_COUNT)) {
@@ -2312,11 +2414,13 @@ fn moved_claim(
     let target = match (moved, placed) {
         (Some(machine), _) => machine,
         (None, Some(machine)) => {
-            note(
+            note_step(
                 ctx,
                 run,
                 RoundKind::Resume,
-                &format!("{CLAIM_MOVED}{machine}"),
+                &Step::ClaimMoved {
+                    machine: machine.to_string(),
+                },
                 "claim-moved",
             )?;
             machine
@@ -2326,11 +2430,13 @@ fn moved_claim(
     // The machine it moved to stays away for 15 minutes before it answered: given up, and the
     // pass places another.
     if unreachable_long(ctx, target) {
-        note(
+        note_step(
             ctx,
             run,
             RoundKind::Resume,
-            &format!("{CLAIM_GIVEN_UP}{target}"),
+            &Step::ClaimMovedGivenUp {
+                machine: target.to_string(),
+            },
             "claim-moved-given-up",
         )?;
         return Ok(needs_a_machine);

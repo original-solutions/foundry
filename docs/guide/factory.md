@@ -142,4 +142,6 @@ A run that is held up, and a factory that cannot work, show on the Factory view;
 
 These clear themselves once the cause is gone.
 
-With `limits.stuck_rounds` set above 0, an issue whose runs have ended stuck that many times within `stuck_window_hours` (default 24) is not claimed. It keeps `factory:ready` and waits in the Factory view's Ready list with a `held:` reason that gives the count and, when there is one, the time the hold ends. It becomes eligible for ordinary claiming once enough of them age out. Setting `factory:ready` does not release it.
+With `limits.stuck_rounds` set above 0, an issue whose runs have ended stuck that many times within `stuck_window_hours` (default 24) is not claimed. It keeps `factory:ready` and waits in the Factory view's Ready list with a `held:` reason that gives the count and either `eligible from` a UTC time or `does not age out under the present settings`. It becomes eligible for ordinary claiming once enough of them age out. Setting `factory:ready` does not release it.
+
+While an issue is held, the factory comments on it once for its newest stuck attempt. A later hold, after a new stuck ending, gets a comment of its own. The comment lists each ending it counts by attempt and time, and says when the issue can be claimed again or that it does not age out. It also names five ways to act sooner. You can close the issue, take the work over by hand, set `stuck_rounds` to 0, raise it past the count, or shorten `stuck_window_hours`.

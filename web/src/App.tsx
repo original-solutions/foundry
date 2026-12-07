@@ -55,7 +55,6 @@ function Layout() {
   const onSettings = useRouterState({ select: (s) => s.location.pathname.startsWith("/settings") });
   const briefs = useBriefs(state.records);
   const { data: here } = useQuery(machineQuery);
-  const traced = useMemo(() => new Set(Object.keys(briefs)), [briefs]);
   const machines = useMemo(
     () => withFactory(fleet(state.records, state.settings, briefs, state.online, here, { status: state.status, acting: state.acting }), state.factory, state.settings.project_factory),
     [state.records, state.settings, briefs, state.online, here, state.status, state.acting, state.factory],
@@ -89,7 +88,7 @@ function Layout() {
   };
   const launch = useCreateWorkspace();
   const navigate = useNavigate();
-  const located = terminalId ? locate(machines, terminalId) : undefined;
+  const located = terminalId ? locate(machines, terminalId, state.hostSessions, state.hostWorkspaces) : undefined;
   const stepsOf: StepsOf | undefined = !located
     ? undefined
     : located.session
@@ -277,7 +276,7 @@ function Layout() {
                         <div key={id} className="contents" onPointerDown={focusPane(id)}>
                           <TerminalHeader
                             id={id}
-                            located={id === terminalId ? located : locate(machines, id)}
+                            located={id === terminalId ? located : locate(machines, id, state.hostSessions, state.hostWorkspaces)}
                             onSessions={openSessionsPage}
                             onJump={openJump}
                             onChanges={openChanges}
@@ -299,7 +298,7 @@ function Layout() {
                       const side = pair && (id === pair.left ? "left" : id === pair.right ? "right" : undefined);
                       const place = side === "left" ? "inset-y-0 left-0 right-0 md:right-1/2" : side === "right" ? "inset-y-0 right-0 left-0 md:left-1/2 md:border-l md:border-neutral-800" : "inset-0";
                       const seen = id === terminalId ? "" : side ? "invisible md:visible" : "invisible";
-                      const where = locate(machines, id);
+                      const where = locate(machines, id, state.hostSessions, state.hostWorkspaces);
                       return (
                         <div key={id} data-testid={`pane-${id}`} onPointerDownCapture={side && focusPane(id)} onFocusCapture={side && focusPane(id)} className={`absolute ${place} ${seen}`}>
                           <TerminalPane
@@ -311,10 +310,10 @@ function Layout() {
                             glyph={where?.glyph}
                             finding={id === terminalId ? finding : 0}
                             onFindClose={() => setFinding(0)}
-                            here={!!where && where.machine.id === here}
-                            workspace={where?.session ? where.workspace.id : undefined}
-                            changesOf={where?.workspace.id}
-                            onFile={where && ((file) => openChanges(where.workspace.id, file))}
+                            here={!!where && !where.relay && where.machine.id === here}
+                            workspace={where?.session && !where.relay ? where.workspace.id : undefined}
+                            changesOf={where?.relay ? undefined : where?.workspace.id}
+                            onFile={where && !where.relay ? (file) => openChanges(where.workspace.id, file) : undefined}
                           />
                         </div>
                       );
@@ -333,7 +332,6 @@ function Layout() {
                           onJump={openJump}
                           onCreated={started}
                           onChanges={openChanges}
-                          traced={traced}
                           stale={stale}
                           onSteps={(id) => {
                             setStepsOpen(true);
@@ -388,7 +386,7 @@ function Layout() {
               <Announcer spoken={spoken} />
               <div className="pointer-events-none fixed inset-x-2 top-14 z-40 flex flex-col gap-2 md:inset-x-auto md:right-4 md:w-[24rem]">
                 <LinkBanner link={link} remembered={remembering ? memory.at : undefined} />
-                {notify.notify.away && <Away records={sent.records} synced={sent.synced} machines={machines} traced={traced} onOpen={show} onShown={setCaughtUp} />}
+                {notify.notify.away && <Away records={sent.records} synced={sent.synced} machines={machines} onOpen={show} onShown={setCaughtUp} />}
                 {taskWarning && (
                   <div
                     role="alert"
