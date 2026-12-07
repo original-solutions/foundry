@@ -303,6 +303,25 @@ impl Trackers {
         served.or_else(|| self.login_credential(logins)).map(given)
     }
 
+    pub(crate) fn review_poster(
+        &self,
+        repo: &str,
+        logins: &[String],
+    ) -> Result<github::Poster, String> {
+        match self.credential(repo, logins) {
+            Some(Credential::App { owner, .. }) => self
+                .app_tokens
+                .fresh(&owner)
+                .map(|held| github::Poster {
+                    login: held.bot,
+                    token: held.token,
+                })
+                .map_err(|error| error.to_string()),
+            Some(Credential::Login { login, token }) => Ok(github::Poster { login, token }),
+            None => Err(format!("no GitHub App or login can post on {repo}")),
+        }
+    }
+
     pub fn app_tokens(&self) -> &Arc<github::app::AppTokens> {
         &self.app_tokens
     }

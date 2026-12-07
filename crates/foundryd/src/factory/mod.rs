@@ -1425,8 +1425,14 @@ impl Host for Daemon {
 
     fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
         let (gh, acting) = self.trackers.tracker(&watched.repo, &watched.logins)?;
+        let (trackers, repo, logins) = (
+            self.trackers.clone(),
+            watched.repo.clone(),
+            watched.logins.clone(),
+        );
+        let poster: github::Posting = Arc::new(move || trackers.review_poster(&repo, &logins));
         Some((
-            Arc::new(github::Hiding::new(Arc::new(gh), self.hide())),
+            Arc::new(github::Hiding::new(Arc::new(gh), self.hide()).with_poster(poster)),
             acting,
         ))
     }

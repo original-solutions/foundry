@@ -304,6 +304,13 @@ impl AppTokens {
         Ok(self.current(owner)?.token)
     }
 
+    pub fn fresh(&self, owner: &str) -> Result<AppToken, MintError> {
+        let app = self.app(owner)?;
+        let held = self.mint(owner, &app, fingerprint(&app), (self.wall)())?;
+        lock(&self.held).insert(owner.to_owned(), held.clone());
+        Ok(held.token)
+    }
+
     /// The bot login of the App held for `owner`, `<slug>[bot]`: the author GitHub names for
     /// what the App's tokens write, and so the factory itself on `owner`'s repos. The slug is
     /// read from `GET /app` once for each App and kept, the same slug a mint reads and keeps,
@@ -829,6 +836,62 @@ mod tests {
         for bearer in github.bearers() {
             assert_signed_at(&bearer, NOW / 1000);
         }
+    }
+
+    #[test]
+    fn a_fresh_token_is_minted_past_a_kept_one_and_kept_in_its_place() {
+        let wall = Wall::at(NOW);
+        let github = Arc::new(github(&wall));
+        let tokens = minter(holding(&["original-solutions"]), github.clone(), &wall);
+        let kept = tokens.token("original-solutions").unwrap();
+        let fresh = tokens.fresh("original-solutions").unwrap();
+        assert_ne!(fresh.token, kept.token);
+        assert_eq!(fresh.bot, "original-solutions-foundry[bot]");
+        assert_eq!(
+            github.calls(),
+            ["GET /app", PAGE_ONE, MINT_11, PAGE_ONE, MINT_11]
+        );
+        assert_eq!(
+            tokens.token("original-solutions").unwrap().token,
+            fresh.token
+        );
+    }
+
+    #[test]
+    fn the_review_poster_of_an_app_repo_is_its_bot_with_a_token_newer_than_the_kept_one() {
+        let wall = Wall::at(NOW);
+        let github = Arc::new(github(&wall));
+        let secrets = holding(&["original-solutions"]);
+        let minter = Arc::new(minter(secrets.clone(), github, &wall));
+        let trackers = crate::factory::credential::Trackers::with_app_tokens(
+            secrets.clone(),
+            Arc::new(crate::clock::FakeClock::new()),
+            minter.clone(),
+        );
+        let repo = "original-solutions/foundry";
+        let Some(crate::factory::credential::Credential::App { token: kept, .. }) =
+            trackers.credential(repo, &[])
+        else {
+            panic!("the App is the credential");
+        };
+        let poster = trackers.review_poster(repo, &[]).unwrap();
+        assert_eq!(poster.login, "original-solutions-foundry[bot]");
+        assert_ne!(poster.token, kept);
+        assert_eq!(
+            minter.token("original-solutions").unwrap().token,
+            poster.token
+        );
+        assert!(!format!("{poster:?}").contains(&poster.token));
+
+        secrets
+            .set("github:softfac-bot", "ghp_loginTokenValue0123456789")
+            .unwrap();
+        let poster = trackers
+            .review_poster("acme/thing", &["softfac-bot".into()])
+            .unwrap();
+        assert_eq!(poster.login, "softfac-bot");
+        assert_eq!(poster.token, "ghp_loginTokenValue0123456789");
+        assert!(trackers.review_poster("acme/thing", &[]).is_err());
     }
 
     #[test]
