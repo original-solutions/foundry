@@ -10,11 +10,15 @@
 #   test     cargo nextest run --workspace, split over eight runners; the doc tests
 #            (cargo test --workspace --doc), which nextest does not run, are in the e2e job
 #   web      npm --prefix web run check
-#   macos-check  cargo nextest run --workspace split over two macOS runners, with cargo clippy and
-#            the doc tests on the first, so the #[cfg(target_os = "macos")] code and tests are
-#            checked in CI too. Two, not more: the free plan runs at most five macOS jobs at once
-#            across every pull request. It is not named macos: release.yml has a job of that name,
-#            and required check names must be unique across workflows
+#   macos-check  cargo clippy, and the tests of the code that behaves differently on macOS, on one
+#            macOS runner. Clippy covers every #[cfg(target_os = "macos")] line. The tests are the
+#            foundryd library modules that hold such code or drive processes and terminals
+#            (MACOS_MODULES), the daemon, cli, service and update test binaries, and the holder's
+#            tests; the rest are platform-neutral and run in the test job. A module that gains
+#            macOS-only code joins MACOS_MODULES. One job, not a matrix: the free plan runs at
+#            most five macOS jobs at once across every pull request. It is not named macos:
+#            release.yml has a job of that name, and required check names must be unique across
+#            workflows
 #
 # Three things are CI only and not in factory.gate:
 #
@@ -152,25 +156,20 @@ jobs:
   macos-check:
     runs-on: macos-15
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        partition: [1, 2]
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-        with:
-          save-cache: ${{ matrix.partition == 1 }}
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-nextest@0.9.151
       - name: cargo clippy --workspace --all-targets --locked -- -D warnings
-        if: matrix.partition == 1
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: cargo nextest run --workspace --locked --partition hash:${{ matrix.partition }}/2
-        run: cargo nextest run --workspace --locked --partition hash:${{ matrix.partition }}/2
-      - name: cargo test --workspace --doc --locked
-        if: matrix.partition == 1
-        run: cargo test --workspace --doc --locked
+      - name: cargo nextest run on the macOS-sensitive tests
+        env:
+          MACOS_MODULES: secrets|service|clock|update|tailscale|dashboard|daemon|workspaces|terminals|process|sessions
+        run: >-
+          cargo nextest run --workspace --locked --lib --bins
+          --test daemon --test cli --test service --test update --test holder
+          -E "not binary_id(foundryd) or test(/^($MACOS_MODULES)::/)"
