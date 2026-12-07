@@ -927,7 +927,7 @@ mod tests {
         let wall = Wall::at(NOW);
         let github = Arc::new(github(&wall));
         let secrets = holding(&["original-solutions"]);
-        let minter = Arc::new(minter(secrets.clone(), github, &wall));
+        let minter = Arc::new(minter(secrets.clone(), github.clone(), &wall));
         let trackers = crate::factory::credential::Trackers::with_app_tokens(
             secrets.clone(),
             Arc::new(crate::clock::FakeClock::new()),
@@ -942,6 +942,15 @@ mod tests {
         let poster = trackers.review_poster(repo, &[]).unwrap();
         assert_eq!(poster.login, "original-solutions-foundry[bot]");
         assert_ne!(poster.token, kept);
+        let minted: serde_json::Value = serde_json::from_str(
+            github
+                .bodies()
+                .last()
+                .and_then(Option::as_deref)
+                .expect("the review mint has a body"),
+        )
+        .unwrap();
+        assert_eq!(minted["repositories"], serde_json::json!(["foundry"]));
         assert_eq!(minter.token("original-solutions").unwrap().token, kept);
         assert!(!format!("{poster:?}").contains(&poster.token));
 

@@ -94,6 +94,7 @@ const OPEN: i64 = 10;
 const HANDED_OFF: i64 = 12;
 const FILE_CHANGED: i64 = 13;
 const NO_CHANGE: i64 = 14;
+pub const STALE: i64 = 15;
 
 const VERDICT_LINE: &str = "review-gate:";
 

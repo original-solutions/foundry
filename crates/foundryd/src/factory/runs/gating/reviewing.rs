@@ -3,8 +3,6 @@ use foundry_proto::state::TerminalState;
 
 use crate::factory::gate;
 use crate::factory::gate_spend;
-use crate::factory::ledger::cut_output;
-use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::Step;
 use crate::factory::messages::{self, Message, prepare_output_tail};
 use crate::factory::placing::{self, Slots};
@@ -119,7 +117,7 @@ impl Gate<'_, '_> {
                 Ok(target) => target,
                 Err(reasons) => {
                     let reason = format!("no machine can review now: {}", reasons.join("; "));
-                    return self.review_could_not_run(&now, attempt, k, &reason, None);
+                    return self.could_not_run_as(true, &now, attempt, k, &reason, None);
                 }
             };
         slots.gates_free -= 1;
@@ -197,29 +195,7 @@ impl Gate<'_, '_> {
         let Some((TerminalState::Exited, Some(code))) = ctx.view.terminal(terminal) else {
             return Ok(None);
         };
-        let tail = match log.tail_of(req.k) {
-            Some(tail) => tail.clone(),
-            None => {
-                let Ok(tail) = ctx.tail(terminal) else {
-                    return Ok(None);
-                };
-                let tail = cut_output(&tail).to_owned();
-                self.record(
-                    Event::GateCleanupFailed {
-                        dir: name,
-                        error: tail.clone(),
-                    },
-                    "gate-output",
-                    req.attempt,
-                )?;
-                tail
-            }
-        };
-        self.write(
-            &Step::GateEnded { k: req.k, code },
-            "gate-ended",
-            Some(req.attempt),
-        )?;
+        let tail = self.record_end(req, log, &name, code, || ctx.tail(terminal))?;
         Ok(Some((code, tail)))
     }
 
@@ -294,52 +270,6 @@ impl Gate<'_, '_> {
         }))
     }
 
-    pub(super) fn review_could_not_run(
-        &self,
-        log: &Log,
-        attempt: u32,
-        k: u32,
-        reason: &str,
-        left: Option<&str>,
-    ) -> Result<GateStep, RunError> {
-        let reason = reason.replace('\n', " ");
-        let failures = u32::try_from(
-            log.review_cnrs
-                .iter()
-                .filter(|cnr| cnr.attempt == attempt)
-                .count(),
-        )
-        .unwrap_or(u32::MAX)
-            + 1;
-        let wait = gate::backoff(failures);
-        self.write(
-            &Step::ReviewCouldNotRun {
-                attempt,
-                k,
-                failures,
-                wait: wait.map_or("-".to_owned(), |wait| wait.to_string()),
-                reason: reason.clone(),
-            },
-            "review-could-not-run",
-            Some(attempt),
-        )?;
-        if let Some(why) = left {
-            self.write(
-                &Step::GateLeft {
-                    k,
-                    workspace: "-".into(),
-                    why: why.to_owned(),
-                },
-                "gate-left",
-                None,
-            )?;
-        }
-        match wait {
-            Some(passes_left) => Ok(GateStep::BackingOff { passes_left }),
-            None => self.review_stuck(Stuck::CouldNotRun, Some(&reason), None),
-        }
-    }
-
     pub(super) fn settle_review(&self, req: Req, turn: Option<u64>) -> Result<GateStep, RunError> {
         let Some((code, tail)) = req.ended.clone() else {
             return Err(RunError::Invalid("the review has no verdict".into()));
@@ -369,9 +299,10 @@ impl Gate<'_, '_> {
                 .is_some_and(|file| file.exit == i64::from(code))
         });
         let findings = file.as_ref().map_or(&[][..], |file| &file.findings[..]);
+        let stale = file.as_ref().is_some_and(|file| file.exit == review::STALE);
         let outcome = outcome.map(|outcome| match outcome {
             Outcome::CouldNotRun { saved: Some(saved) }
-                if saved.head.eq_ignore_ascii_case(&req.sha) =>
+                if !stale && saved.head.eq_ignore_ascii_case(&req.sha) =>
             {
                 match saved.status.as_str() {
                     "done" if saved.score == "5" => Outcome::Pass(saved),
@@ -415,11 +346,11 @@ impl Gate<'_, '_> {
                     self.save_round(&log, &req, &saved)?;
                 }
                 let reason = format!("the review round exited {code}");
-                self.review_could_not_run(&log, req.attempt, req.k, &reason, None)
+                self.could_not_run_as(true, &log, req.attempt, req.k, &reason, None)
             }
             Some(Outcome::HeadMoved { .. }) | None => {
                 let reason = format!("the review round exited {code}");
-                self.review_could_not_run(&log, req.attempt, req.k, &reason, None)
+                self.could_not_run_as(true, &log, req.attempt, req.k, &reason, None)
             }
             Some(outcome) => {
                 let stuck = outcome.stuck().unwrap_or(Stuck::CouldNotRun);

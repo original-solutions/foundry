@@ -2096,26 +2096,84 @@ impl Gate<'_, '_> {
         reason: &str,
         left: Option<&str>,
     ) -> Result<GateStep, RunError> {
-        if log.is_review(k) {
-            return self.review_could_not_run(log, attempt, k, reason, left);
-        }
+        self.could_not_run_as(log.is_review(k), log, attempt, k, reason, left)
+    }
+
+    fn record_end(
+        &self,
+        req: &Req,
+        log: &Log,
+        dir: &str,
+        code: i32,
+        read: impl FnOnce() -> Result<String, RunError>,
+    ) -> Result<String, RunError> {
+        let tail = match log.tail_of(req.k) {
+            Some(tail) => tail.clone(),
+            None => {
+                let tail = cut_output(&read()?).to_owned();
+                self.record(
+                    Event::GateCleanupFailed {
+                        dir: dir.to_owned(),
+                        error: tail.clone(),
+                    },
+                    "gate-output",
+                    req.attempt,
+                )?;
+                tail
+            }
+        };
+        self.write(
+            &Step::GateEnded { k: req.k, code },
+            "gate-ended",
+            Some(req.attempt),
+        )?;
+        Ok(tail)
+    }
+
+    fn could_not_run_as(
+        &self,
+        of_review: bool,
+        log: &Log,
+        attempt: u32,
+        k: u32,
+        reason: &str,
+        left: Option<&str>,
+    ) -> Result<GateStep, RunError> {
         let reason = reason.replace('\n', " ");
-        let failures = u32::try_from(log.cnrs.iter().filter(|c| c.attempt == attempt).count())
+        let cnrs = if of_review {
+            &log.review_cnrs
+        } else {
+            &log.cnrs
+        };
+        let failures = u32::try_from(cnrs.iter().filter(|c| c.attempt == attempt).count())
             .unwrap_or(u32::MAX)
             + 1;
         let wait = gate::backoff(failures);
         let shown = wait.map_or("-".to_owned(), |wait| wait.to_string());
-        self.write(
-            &Step::GateCouldNotRun {
-                attempt,
-                k,
-                failures,
-                wait: shown,
-                reason: reason.clone(),
-            },
-            "gate-could-not-run",
-            Some(attempt),
-        )?;
+        let (step, label) = if of_review {
+            (
+                Step::ReviewCouldNotRun {
+                    attempt,
+                    k,
+                    failures,
+                    wait: shown,
+                    reason: reason.clone(),
+                },
+                "review-could-not-run",
+            )
+        } else {
+            (
+                Step::GateCouldNotRun {
+                    attempt,
+                    k,
+                    failures,
+                    wait: shown,
+                    reason: reason.clone(),
+                },
+                "gate-could-not-run",
+            )
+        };
+        self.write(&step, label, Some(attempt))?;
         if let Some(why) = left {
             self.write(
                 &Step::GateLeft {
@@ -2129,6 +2187,7 @@ impl Gate<'_, '_> {
         }
         match wait {
             Some(passes_left) => Ok(GateStep::BackingOff { passes_left }),
+            None if of_review => self.review_stuck(review::Stuck::CouldNotRun, Some(&reason), None),
             None => self.stuck("gate-could-not-run", could_not_run_stop(&reason)),
         }
     }
@@ -2284,22 +2343,7 @@ impl Gate<'_, '_> {
         // The output first, then the verdict: the verdict is what settles the gate, and the
         // output is read from the worker once.
         let (_, before) = self.fresh()?;
-        if before.tail_of(req.k).is_none() {
-            let tail = ctx.tail(terminal)?;
-            self.record(
-                Event::GateCleanupFailed {
-                    dir: name.clone(),
-                    error: cut_output(&tail).to_owned(),
-                },
-                "gate-output",
-                req.attempt,
-            )?;
-        }
-        self.write(
-            &Step::GateEnded { k: req.k, code },
-            "gate-ended",
-            Some(req.attempt),
-        )?;
+        self.record_end(&req, &before, &name, code, || ctx.tail(terminal))?;
         let (_, log) = self.fresh()?;
         let Some(ended) = log
             .reqs

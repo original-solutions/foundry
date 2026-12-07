@@ -10154,21 +10154,20 @@ mod review_stage {
     }
 
     #[test]
-    fn a_saved_done_round_on_the_reviewed_head_passes_whatever_the_code_and_one_on_another_head_does_not()
+    fn a_saved_done_round_on_the_reviewed_head_passes_on_a_code_that_is_not_stale_and_one_on_another_head_does_not()
      {
-        for code in [11, 15] {
-            let (mut rig, run, hub) = on();
-            assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
-            let tail = round_tail(code, "done", 1, (0, 0), "");
-            assert_eq!(
-                reviewed(&mut rig, &run, 1, 2, code, &tail),
-                GateStep::Passed { pr: 12 },
-                "{code}"
-            );
-            assert!(has_step(&rig, &run, "review-saved 2 done 1 5 "), "{code}");
-            assert!(has_step(&rig, &run, "review-passed 2"), "{code}");
-            assert!(!hub.lock().pulls[&12].draft, "{code}");
+        let (mut rig, run, hub) = on();
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+        let tail = round_tail(11, "done", 1, (0, 0), "");
+        assert_eq!(
+            reviewed(&mut rig, &run, 1, 2, 11, &tail),
+            GateStep::Passed { pr: 12 }
+        );
+        assert!(has_step(&rig, &run, "review-saved 2 done 1 5 "));
+        assert!(has_step(&rig, &run, "review-passed 2"));
+        assert!(!hub.lock().pulls[&12].draft);
 
+        for code in [11, 15] {
             let (mut rig, run, hub) = on();
             assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
             let tail = format!(
@@ -10182,6 +10181,24 @@ mod review_stage {
             assert!(!has_step(&rig, &run, "review-saved "), "{code}");
             assert!(!has_step(&rig, &run, "review-passed "), "{code}");
             assert!(hub.lock().pulls[&12].draft, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_stale_post_on_an_unmoved_head_could_not_run_whatever_its_round_says() {
+        for status in ["done", "open"] {
+            let (mut rig, run, hub) = on();
+            assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+            let open = if status == "done" { (0, 0) } else { (1, 0) };
+            let stale = round_tail(15, status, 1, open, "");
+            assert_eq!(
+                reviewed(&mut rig, &run, 1, 2, 15, &stale),
+                GateStep::BackingOff { passes_left: 1 }
+            );
+            assert!(has_step(&rig, &run, "review-could-not-run 1 2 1 1 "));
+            assert!(!has_step(&rig, &run, "review-passed "));
+            assert!(hub.lock().pulls[&12].draft);
+            assert!(sends(&rig).is_empty());
         }
     }
 
