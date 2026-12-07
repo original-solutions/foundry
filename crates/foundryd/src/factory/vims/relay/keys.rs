@@ -158,6 +158,34 @@ mod tests {
     }
 
     #[test]
+    fn a_create_key_parses_back_to_its_workspace_and_attempt_and_no_other_step_s_key_does() {
+        for attempt in [1, 2, 17] {
+            assert_eq!(
+                create_key_of(&workspace_key(workspace(), &WorkspaceStep::Create, attempt)),
+                Some((workspace(), attempt))
+            );
+        }
+        for step in [
+            WorkspaceStep::Fetch,
+            WorkspaceStep::Branch,
+            WorkspaceStep::Provision,
+            WorkspaceStep::Check(3),
+            WorkspaceStep::Remove,
+        ] {
+            assert_eq!(create_key_of(&workspace_key(workspace(), &step, 1)), None);
+        }
+        assert_eq!(
+            create_key_of(&session_key(session(), &SessionStep::Launch(1), 1)),
+            None
+        );
+        assert_eq!(create_key_of("foundry/not-a-uuid/create/1"), None);
+        assert_eq!(
+            create_key_of(&format!("foundry/{WORKSPACE}/create/one")),
+            None
+        );
+    }
+
+    #[test]
     fn a_manual_workspace_s_id_is_minted_at_random() {
         let one = new_workspace();
         let two = new_workspace();
