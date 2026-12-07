@@ -472,10 +472,8 @@ mod tests {
     }
 
     #[test]
-    fn refused_runs_are_carried_from_protocol_17_the_protocol_after_the_pool_and_this_build_speaks_it()
-     {
+    fn refused_runs_are_carried_from_the_protocol_after_the_pool_and_this_build_speaks_it() {
         assert_eq!(REFUSED_RUNS_SINCE, POOL_SINCE + 1);
-        assert_eq!(REFUSED_RUNS_SINCE, 17);
         assert_eq!(PROTOCOL, REFUSED_RUNS_SINCE);
     }
 

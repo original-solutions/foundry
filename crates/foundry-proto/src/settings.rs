@@ -1819,7 +1819,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_refusal_lists_its_runs_only_on_a_link_at_protocol_17_or_later() {
+    fn a_refusal_lists_its_runs_only_on_a_link_at_refused_runs_since_or_later() {
         let runs = vec![crate::factory::UnendedRun {
             run: crate::factory::RunId::new("Trilogy-Care/portal", 5, 1).unwrap(),
             step: "stuck".into(),
