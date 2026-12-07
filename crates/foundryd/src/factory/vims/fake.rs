@@ -20,8 +20,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use foundry_proto::ids::SessionId;
 use serde_json::{Value, json};
 
-use super::cli::{Outcome, finish};
-use super::{Call, KEY_FLAG, Vims, VimsError};
+use super::cli::{Outcome, TOKEN_VAR, finish};
+use super::{Call, Exec, KEY_FLAG, Tty, Vims, VimsError};
 
 mod workspace;
 
@@ -102,6 +102,9 @@ struct State {
     calls: Vec<Call>,
     kept: Kept,
     lost: Vec<String>,
+    ttys: Vec<(String, Exec)>,
+    children: VecDeque<Vec<String>>,
+    tty_fails: bool,
 }
 
 impl FakeVims {
@@ -166,6 +169,25 @@ impl FakeVims {
         self
     }
 
+    pub fn end_session(&self, id: &str, session: SessionId) -> &Self {
+        self.lock().kept.session(id, session).running = false;
+        self
+    }
+
+    pub fn screen_shows(&self, id: &str, session: SessionId, text: &str) -> &Self {
+        self.lock()
+            .kept
+            .session(id, session)
+            .typed
+            .push(text.to_owned());
+        self
+    }
+
+    pub fn fail_tty(&self) -> &Self {
+        self.lock().tty_fails = true;
+        self
+    }
+
     pub fn kept_session(&self, id: &str, session: SessionId) -> Option<KeptSession> {
         self.lock().kept.session_of(id, session)
     }
@@ -178,6 +200,17 @@ impl FakeVims {
     /// Every call so far, in order.
     pub fn calls(&self) -> Vec<Call> {
         self.lock().calls.clone()
+    }
+
+    pub fn tty_child(&self, argv: &[&str]) -> &Self {
+        self.lock()
+            .children
+            .push_back(argv.iter().map(|word| (*word).to_owned()).collect());
+        self
+    }
+
+    pub fn ttys(&self) -> Vec<(String, Exec)> {
+        self.lock().ttys.clone()
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -311,6 +344,30 @@ impl Vims for FakeVims {
             Outcome::NotStarted(format!("no answer scripted for `{}`", call.command()))
         });
         finish(call, outcome)
+    }
+
+    fn tty(&self, workspace: &str, exec: &Exec) -> Result<Tty, VimsError> {
+        let mut state = self.lock();
+        state.ttys.push((workspace.to_owned(), exec.clone()));
+        if state.tty_fails {
+            return Err(VimsError::NotRun {
+                command: "vims exec --tty".into(),
+                reason: "the fake was told to fail".into(),
+            });
+        }
+        let env = vec![(TOKEN_VAR.to_owned(), "fake-token".to_owned())];
+        Ok(match state.children.pop_front() {
+            Some(mut argv) => Tty {
+                program: argv.remove(0).into(),
+                args: argv,
+                env,
+            },
+            None => Tty {
+                program: "sleep".into(),
+                args: vec!["30".to_owned()],
+                env,
+            },
+        })
     }
 }
 

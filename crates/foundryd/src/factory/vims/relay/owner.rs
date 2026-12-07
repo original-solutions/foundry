@@ -20,6 +20,7 @@ use super::scripts::{
     self, Caller, EXIT_NOT_OWNER, EXIT_NOT_READY, EXIT_SENT_ALREADY, EXIT_SESSION_EXISTS, Kind,
     Launch, Reading,
 };
+use super::terminal::Viewing;
 use crate::factory::ledger::Hide;
 use crate::factory::text::{for_comment, sanitize, tail};
 use crate::factory::vims::admission::{Admitted, AskKind, Asker, RoomAsk};
@@ -38,6 +39,10 @@ const NO_ASKER: &str = "no acting coordinator can be asked for room on Vims";
 
 pub trait Holder: Send + Sync {
     fn close(&self);
+
+    fn open(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone)]
@@ -200,7 +205,21 @@ impl Owner {
         if self.stopped() {
             holder.close();
         } else {
+            self.holders.retain(|held| held.open());
             self.holders.push(holder);
+        }
+    }
+
+    pub fn viewing(&self, ctx: &Ctx) -> Viewing {
+        Viewing {
+            workspace: self.plan.vims.clone(),
+            caller: self.caller(ctx),
+            task: self.plan.task.clone(),
+            state: self.session.state,
+            keyboard: self.session.keyboard,
+            power: self.session.power,
+            waiting: self.waiting.clone(),
+            screen: self.screen(ctx),
         }
     }
 
@@ -231,6 +250,16 @@ impl Owner {
 
     pub fn power(&self) -> Power {
         self.session.power
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_keyboard(&mut self, keyboard: Keyboard) {
+        self.session.keyboard = keyboard;
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_state(&mut self, state: SessionState) {
+        self.session.state = state;
     }
 
     pub fn retire(&mut self) {
@@ -802,7 +831,7 @@ impl Owner {
         }
     }
 
-    fn facts(&self) -> Facts {
+    pub(super) fn facts(&self) -> Facts {
         let need = match self.need {
             Need::None if self.pending() => Need::Exec,
             need => need,
@@ -815,7 +844,7 @@ impl Owner {
         Facts {
             state,
             power: self.session.power,
-            terminals: 0,
+            terminals: self.holders.iter().filter(|holder| holder.open()).count(),
             background: self.background,
             send: false,
             first_prompt: self.first_prompt().is_some_and(|prompt| !prompt.confirmed),
@@ -952,6 +981,16 @@ impl Owner {
         }
     }
 
+    fn wake_kind(&self) -> AskKind {
+        let facts = self.facts();
+        let working = matches!(facts.state, SessionState::Starting | SessionState::Working);
+        if facts.terminals > 0 && facts.need == Need::None && !facts.send && !working {
+            AskKind::TerminalOpen
+        } else {
+            AskKind::Wake
+        }
+    }
+
     fn wake(&mut self, ctx: &Ctx) {
         let k = self.session.steps.wake + 1;
         let step = SessionStep::Wake(k);
@@ -975,7 +1014,7 @@ impl Owner {
         };
         let ask = RoomAsk {
             key: key.clone(),
-            kind: AskKind::Wake,
+            kind: self.wake_kind(),
             vcpu: self.plan.vcpu,
         };
         if let Admitted::Waiting(reason) = asker.ask(ask) {

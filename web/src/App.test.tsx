@@ -3,7 +3,7 @@ import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/rea
 import { Terminal, type ILink, type ILinkProvider } from "@xterm/xterm";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { machineQuery, type AnyRecord, type Briefs, type Changes, type Shipping, type UiMessage } from "./api";
+import { machineQuery, type AnyRecord, type Briefs, type Changes, type HostSession, type Shipping, type UiMessage } from "./api";
 import { router, routeTree } from "./App";
 import { button, dangerButton, pressed, viewLook } from "./Modal";
 import { keep, KEEP_AFTER, recall } from "./memory";
@@ -2146,6 +2146,30 @@ describe("App", () => {
     await act(() => router.navigate({ to: "/terminals/$terminalId", params: { terminalId: "t1" } }));
     fireEvent.dragEnter(await pane("t1"), { dataTransfer: drag });
     expect(await screen.findByText(/^Drop to hand .* this file$/)).toBeDefined();
+  });
+
+  it("gives a relay session's pane on its owner no file drops and no next steps", async () => {
+    await open("/terminals/s9", live);
+    const relay: HostSession = {
+      session: "s9",
+      generation: 1,
+      owner: ME,
+      workspace: "w9",
+      project: "p1",
+      task: { kind: "manual" },
+      state: "idle",
+      offset: 0,
+      prompts: 0,
+      steps: { launch: 0, capture: 0, kill: 0, wake: 0 },
+      keyboard: { holder: "person" },
+      power: "running",
+    };
+    act(() => sockets("/api/events").at(-1)!.deliver(JSON.stringify({ type: "host_records", protocol: 1, sessions: [relay], workspaces: [] })));
+    const pane = within(await screen.findByTestId("pane-s9")).getByTestId("terminal-pane");
+
+    fireEvent.dragEnter(pane, { dataTransfer: { types: ["Files"], files: [], items: [{ kind: "file" }] } });
+    expect(screen.getByText("Files go only to terminals on this machine")).toBeDefined();
+    expect(screen.queryByRole("group", { name: /^Next for/ })).toBeNull();
   });
 
   it("marks a tab in the background whose state changed since you looked, until you look", async () => {
