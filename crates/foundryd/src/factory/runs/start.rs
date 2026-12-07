@@ -1073,7 +1073,7 @@ fn launch_message(
     resumed: Option<&Resumed>,
 ) -> Message {
     let named = (base != ctx.config.base).then_some(base);
-    match resumed {
+    let first = match resumed {
         None => messages::launch(
             ctx.repo(),
             run.issue(),
@@ -1089,7 +1089,8 @@ fn launch_message(
             named,
             BODY_PATH,
         ),
-    }
+    };
+    messages::reviewed(first, ctx.config.review_gate)
 }
 
 /// What the ledger recorded a launch was decided on: the base, and what it continues from.

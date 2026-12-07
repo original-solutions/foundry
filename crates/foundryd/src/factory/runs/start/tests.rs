@@ -1513,6 +1513,20 @@ mod the_launch {
         assert!(!rig.finished(&run));
     }
 
+    #[test]
+    fn with_review_gate_on_the_launch_says_the_factory_reviews_the_pull_request() {
+        let (mut rig, run) = workspace_shown();
+        rig.config.review_gate = true;
+        assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
+        match &start_sessions(&rig)[..] {
+            [Call::StartSession { first, .. }] => {
+                assert_eq!(first, &messages::reviewed(launch_message(), true));
+                assert_ne!(first, &launch_message());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
     fn launch_message() -> Message {
         messages::launch(REPO, ISSUE, LOGIN, None, BODY_PATH)
     }

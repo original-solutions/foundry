@@ -1186,14 +1186,17 @@ fn read_and_decide(
     slots.runs_free = slots.runs_free.saturating_sub(1);
     let n = seen.feedback_relaunches + 1;
     let converted: Vec<messages::Feedback> = items.iter().map(to_message).collect();
-    let first = messages::feedback(
-        ctx.repo(),
-        issue,
-        &ctx.project.login,
-        &pull.head_ref,
-        &last.url,
-        &converted,
-        BODY_PATH,
+    let first = messages::reviewed(
+        messages::feedback(
+            ctx.repo(),
+            issue,
+            &ctx.project.login,
+            &pull.head_ref,
+            &last.url,
+            &converted,
+            BODY_PATH,
+        ),
+        ctx.config.review_gate,
     );
     let round = Round {
         n,

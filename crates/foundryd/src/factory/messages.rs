@@ -445,6 +445,18 @@ const STAY_ON_BRANCH: &str = "Stay on the branch the worktree was launched on: n
 /// identity the session acts as (`login`) with what to do when `gh` says otherwise. Foundry set
 /// `GH_TOKEN` for `login` when it started the session. The login and the base are one line each,
 /// cut short, so no name can add a line or push the body's own words out.
+const GATE_SENTENCE: &str = "runs its own gate after your draft PR.";
+
+const REVIEW_LINE: &str = "The factory reviews this pull request with review-gate after its gate passes. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`.";
+
+pub fn reviewed(message: Message, review_gate: bool) -> Message {
+    let Some(body) = message.body.as_deref().filter(|_| review_gate) else {
+        return message;
+    };
+    let body = body.replacen(GATE_SENTENCE, &format!("{GATE_SENTENCE} {REVIEW_LINE}"), 1);
+    Message::new(message.line, body)
+}
+
 fn launch_body(login: &str, resume: Option<String>, base: Option<&str>) -> String {
     let login = login_text(login);
     let base = base.map_or(String::new(), |base| {
@@ -456,7 +468,7 @@ fn launch_body(login: &str, resume: Option<String>, base: Option<&str>) -> Strin
     let resume = resume.map_or(String::new(), |paragraph| format!("\n\n{paragraph}"));
     let token = token_sentence(&login);
     format!(
-        "The factory daemon launched this session unattended, in a worktree it created for you. Nobody is in the chat. The daemon owns the issue's labels and comments and runs its own gate after your draft PR. {STAY_ON_BRANCH}{base}{resume}\n\nYou act on GitHub as {login}. {token} Before anything else run gh api user --jq .login exactly as written, in the environment you were started with. Never set GH_CONFIG_DIR, GH_TOKEN or GH_HOST, and never use gh auth token or gh auth switch, on any command. If it prints any other login, end with FACTORY-STOP: stuck and make the first line of your message \"{WRONG_ACCOUNT_PREFIX}<x>, not {login}\"."
+        "The factory daemon launched this session unattended, in a worktree it created for you. Nobody is in the chat. The daemon owns the issue's labels and comments and {GATE_SENTENCE} {STAY_ON_BRANCH}{base}{resume}\n\nYou act on GitHub as {login}. {token} Before anything else run gh api user --jq .login exactly as written, in the environment you were started with. Never set GH_CONFIG_DIR, GH_TOKEN or GH_HOST, and never use gh auth token or gh auth switch, on any command. If it prints any other login, end with FACTORY-STOP: stuck and make the first line of your message \"{WRONG_ACCOUNT_PREFIX}<x>, not {login}\"."
     )
 }
 
@@ -1177,6 +1189,53 @@ mod tests {
     use super::*;
     use crate::factory::lifecycle::State;
     use crate::factory::lifecycle::approval::{Refusal, unapproved_comment};
+
+    mod review_line {
+        use super::*;
+
+        const LINE: &str = "The factory reviews this pull request with review-gate after its gate passes. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`.";
+
+        fn firsts() -> Vec<Message> {
+            vec![
+                launch("acme/w", 7, "bot", None, "p"),
+                resumed(
+                    "acme/w",
+                    7,
+                    "bot",
+                    &ResumeFrom::Interrupted {
+                        run: RunId::new("acme/w", 7, 1).unwrap(),
+                        branch: "fac/7-1".into(),
+                    },
+                    Some("dev"),
+                    "p",
+                ),
+                feedback("acme/w", 7, "bot", "fac/7-1", "https://x/pull/3", &[], "p"),
+            ]
+        }
+
+        #[test]
+        fn a_first_message_names_the_review_once_with_review_gate_on_and_is_unchanged_without() {
+            for first in firsts() {
+                let off = reviewed(first.clone(), false);
+                assert_eq!(off, first);
+                assert!(!off.body.as_deref().unwrap().contains("review-gate"));
+
+                let on = reviewed(first.clone(), true);
+                assert_eq!(on.line, first.line);
+                let body = on.body.unwrap();
+                assert_eq!(body.matches(LINE).count(), 1, "{body}");
+                assert!(
+                    body.contains(&format!("after your draft PR. {LINE} Stay on the branch")),
+                    "{body}"
+                );
+                assert!(!body.contains("persona"), "{body}");
+                assert_eq!(
+                    body.replacen(&format!(" {LINE}"), "", 1),
+                    first.body.unwrap()
+                );
+            }
+        }
+    }
 
     const PATH: &str = "/var/lib/foundry/sessions/s1/message-1.md";
 
