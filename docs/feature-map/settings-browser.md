@@ -48,7 +48,7 @@ Preconditions:
 - Nothing in these pages is sent to the daemon. State lives in this browser's localStorage (`foundry.notify`, `foundry.theme`), so a new profile starts at the defaults and another browser is unaffected.
 - No `Save` bar: unlike the fleet categories, a change here saves on click. A reload is the only persistence check.
 - Cards, desktop alerts and the catch-up card are not driven here. What they show on the board is outside this file (see `board.md`; its `Notification choices` step covers the three switches' defaults and one persisted change).
-- The keyboard page cannot rebind keys, and `Cmd+,` and `?` do nothing while a field or the terminal has focus. Click a plain link (such as `Foundry` in banner) first.
+- The keyboard page cannot rebind keys. `?` types into a focused field or terminal instead of opening the list, so click a plain link (such as `Foundry` in banner) first. `⌘` shortcuts such as `⌘K` still work with the terminal focused (see [terminal](terminal.md)).
 - `/settings` itself lands on the `Factory` page, not on a browser setting.
 - The three switches' stored value is `foundry.notify` (`{"cards":true,"desktop":false,"away":true}` after any click) and `foundry.theme` is `dark` or `light`; both are absent until a first change, so Cleanup leaves them at the defaults rather than absent.
 - The theme help line reads `Switch to light theme in the jump palette (<key>)` and flips with the theme, so match it by pattern.
