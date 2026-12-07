@@ -516,9 +516,8 @@ pub fn ci_waiting_of(step: &Step) -> Option<CiWaiting> {
     }
 }
 
-/// The number at `key` of an event's `data`; `None` when it is not a whole number that fits.
-fn number(data: &Value, key: &str) -> Option<u32> {
-    field(data, key)?
+fn cause_number(cause: &Value, key: &str) -> Option<u32> {
+    field(cause, key)?
         .as_u64()
         .and_then(|n| u32::try_from(n).ok())
 }
@@ -743,12 +742,12 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
     let mut last_checkout: Option<(u32, String)> = None;
 
     for event in events {
-        let decoded = Event::from_parts(&event.event, &event.data);
+        let decoded = || Event::from_parts(&event.event, &event.data);
         let ms = event.ms;
         match event.event.as_str() {
             names::CLAIMED => {
                 if !seen.claimed {
-                    let (github_user, machine) = match decoded {
+                    let (github_user, machine) = match decoded() {
                         Some(Event::Claimed {
                             machine,
                             github_user,
@@ -762,10 +761,10 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.claimed = true;
             }
             names::STEP_CHANGED => {
-                let Some(Event::StepChanged { step }) = &decoded else {
+                let Some(Event::StepChanged { step }) = decoded() else {
                     continue;
                 };
-                let typed = Step::parse(step);
+                let typed = Step::parse(&step);
                 match &typed {
                     Step::Approved { at } if seen.approved_at.is_none() => {
                         seen.approved_at = Some(at.clone());
@@ -999,7 +998,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     let from_cause = event
                         .cause
                         .as_ref()
-                        .and_then(|cause| number(cause, "attempt"));
+                        .and_then(|cause| cause_number(cause, "attempt"));
                     let attempt = from_cause.or_else(|| command_run.last().map(|c| c.attempt));
                     if let Some(attempt) = attempt {
                         seen.passed_attempts.insert(attempt);
@@ -1023,7 +1022,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 }
             }
             names::STATE_CHANGED => {
-                let to = match decoded {
+                let to = match decoded() {
                     Some(Event::StateChanged { to, .. }) => Some(to),
                     _ => None,
                 };
@@ -1057,7 +1056,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 }
             }
             names::SESSION_LAUNCHED => {
-                let (thread_id, worktree, branch, model, resumed_from, base) = match decoded {
+                let (thread_id, worktree, branch, model, resumed_from, base) = match decoded() {
                     Some(Event::SessionLaunched {
                         thread_id,
                         worktree,
@@ -1114,14 +1113,14 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
             }
             names::WORKTREE_REMOVED | names::WORKTREE_REMOVE_FAILED => seen.worktree_done = true,
             names::STUCK => {
-                seen.stuck = Some(match decoded {
+                seen.stuck = Some(match decoded() {
                     Some(Event::Stuck { reason, .. }) => reason,
                     _ => String::new(),
                 });
             }
             names::STOP_REQUESTED => seen.stop_requested = true,
             names::COMMENT_FORWARDED => {
-                if let Some(Event::CommentForwarded { comment_id }) = decoded {
+                if let Some(Event::CommentForwarded { comment_id }) = decoded() {
                     seen.forwarded.insert(comment_id);
                 }
                 seen.idle_forward_wait = None;
@@ -1131,7 +1130,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.questions_commenting = None;
             }
             names::PR_OPENED => {
-                if let Some(Event::PrOpened { pr, url }) = decoded {
+                if let Some(Event::PrOpened { pr, url }) = decoded() {
                     if !seen.opened.contains(&pr) {
                         seen.opened.push(pr);
                     }
@@ -1142,13 +1141,13 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 }
             }
             names::PR_LEFT => {
-                if let Some(Event::PrLeft { pr, url }) = decoded {
+                if let Some(Event::PrLeft { pr, url }) = decoded() {
                     seen.left.push(PullRequest { pr, url });
                 }
             }
             names::PR_READY_OUTSIDE => seen.ready_outside = true,
             names::BRANCH_BOUND => {
-                if let Some(Event::BranchBound { branch, .. }) = decoded
+                if let Some(Event::BranchBound { branch, .. }) = decoded()
                     && !seen.bound_branches.contains(&branch)
                 {
                     seen.bound_branches.push(branch);
@@ -1161,7 +1160,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     run_ordinal: ordinal,
                     branch,
                     ..
-                }) = decoded
+                }) = decoded()
                 else {
                     continue;
                 };
@@ -1189,7 +1188,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     branch,
                     resumes,
                     model: moved_to,
-                }) = decoded
+                }) = decoded()
                 else {
                     continue;
                 };
@@ -1213,7 +1212,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
             }
             names::SESSION_PAUSED => {
                 seen.paused = Some(Paused {
-                    run_ordinal: match decoded {
+                    run_ordinal: match decoded() {
                         Some(Event::SessionPaused { run_ordinal }) => run_ordinal,
                         _ => None,
                     },
@@ -1222,7 +1221,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
             names::GATE_CHECKOUT => {
                 let Some(Event::GateCheckout {
                     attempt, base_sha, ..
-                }) = decoded
+                }) = decoded()
                 else {
                     continue;
                 };
@@ -1239,7 +1238,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     command,
                     exit_code,
                     duration_ms,
-                }) = decoded
+                }) = decoded()
                 else {
                     continue;
                 };
@@ -1255,7 +1254,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 });
             }
             names::GATE_SENT_BACK => {
-                let (attempt, ordinal) = match decoded {
+                let (attempt, ordinal) = match decoded() {
                     Some(Event::GateSentBack {
                         attempt,
                         run_ordinal,
@@ -1286,7 +1285,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 }
             }
             names::GATE_REGATE => {
-                let (sha, base_sha, previous, conflict) = match decoded {
+                let (sha, base_sha, previous, conflict) = match decoded() {
                     Some(Event::GateRegate {
                         sha,
                         base_sha,
@@ -1317,7 +1316,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.regate_sent_back = false;
             }
             names::CHECKS_READ => {
-                let Some(Event::ChecksRead { sha, checks }) = decoded else {
+                let Some(Event::ChecksRead { sha, checks }) = decoded() else {
                     seen.checks_passed = None;
                     seen.checks_passed_read.clear();
                     continue;
@@ -1342,7 +1341,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 let attempt = event
                     .cause
                     .as_ref()
-                    .and_then(|cause| number(cause, "attempt"));
+                    .and_then(|cause| cause_number(cause, "attempt"));
                 let failed: Vec<CheckStatus> = checks
                     .iter()
                     .filter(|check| is(check, "failed"))
@@ -1373,7 +1372,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     attempt,
                     branch,
                     message,
-                }) = decoded
+                }) = decoded()
                 else {
                     continue;
                 };
@@ -1397,7 +1396,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     branch,
                     items,
                     message,
-                }) = decoded
+                }) = decoded()
                 else {
                     continue;
                 };
@@ -1413,12 +1412,12 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.feedback_relaunches = seen.feedback_relaunches.max(n);
             }
             names::FEEDBACK_FORWARDING => {
-                if let Some(Event::FeedbackForwarding { items, .. }) = decoded {
+                if let Some(Event::FeedbackForwarding { items, .. }) = decoded() {
                     seen.feedback_sent.extend(items);
                 }
             }
             names::GATE_CLEANUP_FAILED => {
-                if let Some(Event::GateCleanupFailed { dir, .. }) = decoded {
+                if let Some(Event::GateCleanupFailed { dir, .. }) = decoded() {
                     seen.cleanup_failed.insert(dir);
                 }
             }
@@ -1563,7 +1562,15 @@ pub(super) fn step_text(event: &RunEvent) -> Option<&str> {
     if event.event != names::STEP_CHANGED {
         return None;
     }
-    event.data.get("step").and_then(Value::as_str)
+    let Some(Event::StepChanged { step }) = Event::from_parts(&event.event, &event.data) else {
+        return None;
+    };
+    event
+        .data
+        .as_object()?
+        .values()
+        .filter_map(Value::as_str)
+        .find(|text| *text == step)
 }
 
 pub(super) fn resume_interrupted(event: &RunEvent) -> bool {
@@ -1760,9 +1767,14 @@ pub(super) fn highest(events: &[RunEvent], event: &str, field: &str) -> u32 {
     events
         .iter()
         .filter(|line| line.event == event)
-        .filter_map(|line| line.data.get(field).and_then(Value::as_u64))
+        .filter_map(
+            |line| match (Event::from_parts(&line.event, &line.data)?, field) {
+                (Event::SessionInterrupted { resumes, .. }, "resumes") => Some(resumes),
+                (Event::FeedbackRelaunching { n, .. }, "n") => Some(n),
+                _ => None,
+            },
+        )
         .max()
-        .and_then(|n| u32::try_from(n).ok())
         .unwrap_or(0)
 }
 
@@ -4978,11 +4990,27 @@ mod tests {
         #[test]
         fn highest_is_the_largest_count_of_the_event_and_0_for_none() {
             let events = read_lines(&[
-                line(0, names::SESSION_INTERRUPTED, json!({ "resumes": 2 })),
-                line(1, names::SESSION_INTERRUPTED, json!({ "resumes": 5 })),
-                line(2, names::SESSION_INTERRUPTED, json!({ "resumes": 3 })),
+                line(
+                    0,
+                    names::SESSION_INTERRUPTED,
+                    json!({ "resumes": 2, "relaunch": false, "ended_in_pass": 0 }),
+                ),
+                line(
+                    1,
+                    names::SESSION_INTERRUPTED,
+                    json!({ "resumes": 5, "relaunch": false, "ended_in_pass": 0 }),
+                ),
+                line(
+                    2,
+                    names::SESSION_INTERRUPTED,
+                    json!({ "resumes": 3, "relaunch": false, "ended_in_pass": 0 }),
+                ),
                 line(3, names::SESSION_INTERRUPTED, json!({ "resumes": "7" })),
-                line(4, names::FEEDBACK_RELAUNCHING, json!({ "n": 9 })),
+                line(
+                    4,
+                    names::FEEDBACK_RELAUNCHING,
+                    json!({ "n": 9, "branch": "fac/8-1", "items": [], "message": "Look again." }),
+                ),
             ]);
             assert_eq!(highest(&events, names::SESSION_INTERRUPTED, "resumes"), 5);
             assert_eq!(highest(&events, names::FEEDBACK_RELAUNCHING, "n"), 9);
@@ -4995,9 +5023,28 @@ mod tests {
             let events = read_lines(&[line(
                 0,
                 names::FEEDBACK_RELAUNCHING,
-                json!({ "n": u64::from(u32::MAX) + 5 }),
+                json!({ "n": u64::from(u32::MAX) + 5, "branch": "fac/8-1", "items": [], "message": "Look again." }),
             )]);
             assert_eq!(highest(&events, names::FEEDBACK_RELAUNCHING, "n"), 0);
+        }
+
+        mod typed_counts {
+            use super::*;
+
+            #[test]
+            fn highest_counts_no_line_that_does_not_decode() {
+                let events = read_lines(&[
+                    line(
+                        0,
+                        names::SESSION_INTERRUPTED,
+                        json!({ "resumes": 2, "relaunch": false, "ended_in_pass": 0 }),
+                    ),
+                    line(1, names::SESSION_INTERRUPTED, json!({ "resumes": 7 })),
+                    line(2, names::FEEDBACK_RELAUNCHING, json!({ "n": 4 })),
+                ]);
+                assert_eq!(highest(&events, names::SESSION_INTERRUPTED, "resumes"), 2);
+                assert_eq!(highest(&events, names::FEEDBACK_RELAUNCHING, "n"), 0);
+            }
         }
 
         #[test]

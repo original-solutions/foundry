@@ -97,10 +97,10 @@ impl Facts {
     fn of(events: &[RunEvent]) -> Self {
         let mut facts = Facts::default();
         for event in events {
-            let decoded = Event::from_parts(&event.event, &event.data);
+            let decoded = || Event::from_parts(&event.event, &event.data);
             match event.event.as_str() {
                 names::STEP_CHANGED => {
-                    let Some(Event::StepChanged { step }) = decoded else {
+                    let Some(Event::StepChanged { step }) = decoded() else {
                         continue;
                     };
                     match Step::parse(&step) {
@@ -112,7 +112,7 @@ impl Facts {
                     }
                 }
                 names::STATE_CHANGED => {
-                    let to = match decoded {
+                    let to = match decoded() {
                         Some(Event::StateChanged { to, .. }) => Some(to),
                         _ => None,
                     };
@@ -122,7 +122,7 @@ impl Facts {
                     }
                 }
                 names::SESSION_LAUNCHED => {
-                    if let Some(Event::SessionLaunched { base, .. }) = decoded {
+                    if let Some(Event::SessionLaunched { base, .. }) = decoded() {
                         facts.thread = true;
                         if let Some(base) = base {
                             facts.base = Some(base);
@@ -130,7 +130,7 @@ impl Facts {
                     }
                 }
                 names::PR_OPENED => {
-                    if let Some(Event::PrOpened { .. }) = decoded {
+                    if let Some(Event::PrOpened { .. }) = decoded() {
                         facts.pr_reported = true;
                     }
                 }
