@@ -246,6 +246,13 @@ describe("VimsPool manual workspaces", () => {
     ...extra,
   });
 
+  it("says a running manual workspace with no vCPU known is not counted, and leaves it out of the vCPU in use", () => {
+    render(<VimsPool statuses={status("p1", [])} settings={vimsOn(8)} now={NOW} manual={[manual("foundry-manual-ab12"), manual("foundry-manual-ef56", { vcpu: undefined })]} />);
+    expect(within(pool()).getByText("No vCPU known for foundry-manual-ef56, so it is not counted")).toBeDefined();
+    expect(within(pool()).getByText("2 of 8 vCPU in use")).toBeDefined();
+    expect(within(pool()).queryByText("Vims has room")).toBeNull();
+  });
+
   it("lists each manual workspace with its power, project, role, vCPU and age, and counts the running ones in use", () => {
     render(<VimsPool statuses={status("p1", [])} settings={vimsOn(8)} now={NOW} manual={[manual("foundry-manual-ab12"), manual("foundry-manual-cd34", { power: "asleep", vcpu: 4 })]} />);
     const [first, second] = rows();

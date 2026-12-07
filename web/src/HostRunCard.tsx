@@ -269,8 +269,6 @@ export function attachCommand(vimsId: string, session: HostSession): string {
 
 const powerWord: Record<Exclude<HostSession["power"], "running">, string> = { asleep: "asleep", paused: "asleep", stopped: "stopped", unknown: "unknown" };
 
-const small = "rounded px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-800 disabled:opacity-50 border border-neutral-700";
-
 const reasons = (blockers: Blockers): string[] => [
   ...(blockers.error ? [blockers.error] : []),
   ...(blockers.uncommitted.length > 0 ? [`Uncommitted: ${blockers.uncommitted.join(", ")}`] : []),
@@ -393,20 +391,20 @@ export function RelayCard({
       <span className="flex flex-wrap items-center gap-1.5 pt-1">
         {open && (
           <>
-            <Link to="/terminals/$terminalId" params={{ terminalId: session.session }} className={small}>
+            <Link to="/terminals/$terminalId" params={{ terminalId: session.session }} className={button}>
               Open terminal
             </Link>
             {!ended && (
-              <button type="button" className={small} disabled={stop.isPending} onClick={doStop}>
+              <button type="button" className={button} disabled={stop.isPending} onClick={doStop}>
                 Stop
               </button>
             )}
             {ended && (
-              <button type="button" className={small} disabled={resume.isPending} onClick={doResume}>
+              <button type="button" className={button} disabled={resume.isPending} onClick={doResume}>
                 Resume
               </button>
             )}
-            <button type="button" className={small} disabled={archive.isPending} onClick={() => doArchive(false)}>
+            <button type="button" className={button} disabled={archive.isPending} onClick={() => doArchive(false)}>
               Archive
             </button>
             {blockers && (
@@ -414,7 +412,7 @@ export function RelayCard({
                 <button type="button" className={dangerButton} disabled={archive.isPending} onClick={() => doArchive(true)}>
                   Archive anyway
                 </button>
-                <button type="button" className={small} onClick={() => setBlockers(undefined)}>
+                <button type="button" className={button} onClick={() => setBlockers(undefined)}>
                   Cancel
                 </button>
               </>

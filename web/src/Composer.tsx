@@ -312,7 +312,7 @@ export function Composer({
           if (session) {
             drafts.clear(id);
             onCreated(session, warning);
-          } else done();
+          } else if (!warning) done();
         },
       },
     );

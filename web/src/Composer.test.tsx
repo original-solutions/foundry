@@ -595,9 +595,9 @@ describe("Composer on Vims", () => {
       host: { vims: { kind: "vims", owners, login: "", vcpu_limit: 8 } },
       project_host: { p1: { kind: "vims", on: false, paused: false, login: "", template, gate_template: "" } },
     });
-  function OnVims({ shown, has }: { shown: ReturnType<typeof settings>; has: ReturnType<typeof held> | undefined }) {
+  function OnVims({ shown, has, onDone }: { shown: ReturnType<typeof settings>; has: ReturnType<typeof held> | undefined; onDone?: () => void }) {
     const launch = useCreateWorkspace();
-    return <Composer mode="page" id="task" projects={[shop]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" settings={shown} held={has} />;
+    return <Composer mode="page" id="task" projects={[shop]} workspaces={[]} launch={launch} onCreated={() => {}} onDone={onDone} doneLabel="Close" settings={shown} held={has} />;
   }
   const machine = () => screen.queryByRole("combobox", { name: "Machine" });
 
@@ -606,6 +606,7 @@ describe("Composer on Vims", () => {
     await renderApp(<OnVims shown={shared("tpl")} has={held(true)} />);
     const select = await screen.findByRole("combobox", { name: "Machine" });
     expect(within(select).getByRole("option", { name: "Vims" })).toBeDefined();
+    expect(within(select).queryByRole("option", { name: "let Foundry choose" })).toBeNull();
   });
 
   it("offers no Vims without the vims token, without a template, or when the owner is not listed", async () => {
@@ -636,6 +637,37 @@ describe("Composer on Vims", () => {
     expect((calls[0].body as { model: string }).model).not.toBe("");
     await new Promise((r) => setTimeout(r, 50));
     expect(calls).toHaveLength(1);
+  });
+
+  it("keeps the create's warning and error on screen until Close, and closes on Close", async () => {
+    for (const [answer, said] of [
+      [{ id: "w9", warning: "the template is slow" }, "the template is slow"],
+      [{ id: "w9", error: "the first prompt was not sent" }, "the first prompt was not sent"],
+      [{ id: "w9", error: "the first prompt was not sent", warning: "the template is slow" }, "the first prompt was not sent the template is slow"],
+    ] as const) {
+      mockFetch(json(201, answer));
+      const onDone = vi.fn();
+      const view = await renderApp(<OnVims shown={shared("tpl")} has={held(true)} onDone={onDone} />);
+      fireEvent.change(await screen.findByRole("combobox", { name: "Machine" }), { target: { value: "vims" } });
+      fireEvent.change(taskBox(), { target: { value: "Fix it" } });
+      fireEvent.click(screen.getByRole("button", { name: "Start" }));
+      expect((await screen.findByRole("status")).textContent).toContain(said);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(onDone).not.toHaveBeenCalled();
+      fireEvent.click(within(screen.getByRole("status")).getByRole("button", { name: "Close" }));
+      expect(onDone).toHaveBeenCalledTimes(1);
+      view.unmount();
+    }
+  });
+
+  it("closes at once when the create says nothing more", async () => {
+    mockFetch(json(201, { id: "w9" }));
+    const onDone = vi.fn();
+    await renderApp(<OnVims shown={shared("tpl")} has={held(true)} onDone={onDone} />);
+    fireEvent.change(await screen.findByRole("combobox", { name: "Machine" }), { target: { value: "vims" } });
+    fireEvent.change(taskBox(), { target: { value: "Fix it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
   });
 
   it("disables Start and asks for a machine when files are attached and Vims is chosen", async () => {
