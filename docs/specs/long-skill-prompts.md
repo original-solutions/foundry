@@ -8,7 +8,7 @@ Status: approved by council 2026-12-01 (claude, grok and sol approve draft 5; ge
 
 A scheduled task uses a skill by naming it at the start of its prompt, as in `/weekly-deps bump everything, then ...`. Foundry types a session's first prompt into the terminal as one bracketed paste (`claude::typed_prompt`). Claude Code reports a paste of more than three lines or about 800 characters as `<pasted_content>` (`docs/claude-code-contract.md`, "The first prompt"). The leading `/weekly-deps` then sits inside the paste, and Claude Code does not read it as a command. When a scheduled prompt is wrapped this way, the session runs without the skill and nothing reports an error.
 
-New task, New session and schedules all start a session through `start_here` (`crates/foundryd/src/api/mod.rs`), which calls `Sessions::start_with` (`sessions/mod.rs`), so all three have the bug. Attached files (#588) make it more likely, because they put the files' paths on a new line after the task.
+New task, New session and schedules all start a session through `start_here` (`crates/foundryd/src/api/actions.rs`), which calls `Sessions::start_with` (`sessions/mod.rs`), so all three have the bug. Attached files (#588) make it more likely, because they put the files' paths on a new line after the task.
 
 The factory already avoids it. It types one short line, `/factory-build <owner>/<repo>#<N> <path>`, and writes the body to a private file (`docs/specs/P2-factory.md`, F12 and the "Architecture" section).
 

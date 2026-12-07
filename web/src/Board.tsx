@@ -4,7 +4,7 @@ import { ARCHIVE_ICON, startsIn, TerminalMenu, useTerminalActions, WorkspaceMenu
 import { Children, useCallback, useId, useState } from "react";
 import { cards, emptyLane, glance, hostRuns, laneOrder, laneSize, lanes, openPrs, type Card, type Lane, type OpenPr } from "./lanes";
 import { HostRunCard, newestHostSessions, RelayCard, RunCard } from "./HostRunCard";
-import { viewLook } from "./Modal";
+import { buttonShape, viewLook } from "./Modal";
 import { StepChips } from "./NextSteps";
 import { nextSteps } from "./next";
 import { needing } from "./needing";
@@ -49,13 +49,13 @@ export { BOARD_BUSY_EVERY };
 
 const ROWS_SHOWN = 4;
 
-const laneTitle: Record<Lane, string> = { needs: "Needs you", triage: "Triage", building: "Building", gate: "Gate", review: "Ready for review", working: "Working", quiet: "Quiet" };
+const laneTitle: Record<Lane, string> = { needs: "Needs you", triage: "Triage", building: "Building", gate: "Gate", review: "Waiting for merge", working: "Working", quiet: "Quiet" };
 const laneHint: Record<Lane, string> = {
   needs: "Asked you something, stuck or failed",
   triage: "The factory claimed the issue and is setting up its workspace",
   building: "An agent builds the issue, or fixes what the gate or a review sent back",
   gate: "The draft pull request is being gated, or waits on its required checks",
-  review: "Done on the factory's side: gate and checks passed, out of draft. An instructor's comment sends it back to Building",
+  review: "The factory's work is done. Merging or closing the pull request ends the run",
   working: "An agent is working or starting",
   quiet: "Nothing is happening",
 };
@@ -248,7 +248,21 @@ export function Board({
 
 function PrRun({ pr, machine, list }: { pr: OpenPr; machine?: string; list: boolean }) {
   const mark: FactoryRun = { run: pr.run, issue: pr.issue, url: pr.url, step: "pr-open", ...(pr.pr && { prUrl: pr.pr.url }) };
-  return <RunCard mark={mark} title={pr.title} project={pr.project} minutes={pr.minutes} machine={machine} list={list} accent="bg-emerald-500/70" />;
+  return (
+    <RunCard mark={mark} title={pr.title} project={pr.project} minutes={pr.minutes} machine={machine} list={list} accent="bg-emerald-500/70">
+      {pr.pr && (
+        <a
+          href={pr.pr.url}
+          target="_blank"
+          rel="noreferrer"
+          title={`Open PR #${pr.pr.number} on GitHub to review and merge it`}
+          className={`${buttonShape} mt-1 self-start border-emerald-500/40 font-medium text-emerald-200 hover:bg-emerald-500/10`}
+        >
+          Merge on GitHub
+        </a>
+      )}
+    </RunCard>
+  );
 }
 
 function GroupBar({ shipping, staged, layout, onLayout }: { shipping: boolean; staged: ReturnType<typeof useStaged>; layout: Layout; onLayout: (layout: Layout) => void }) {

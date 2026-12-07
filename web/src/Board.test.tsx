@@ -16,7 +16,7 @@ import { factoryStatus, factoryStatuses, ME, onCommit, OTHER, sample, session, s
 import { RETRY_EVERY } from "./poll";
 import { SHIPPING_STALE } from "./Shipping";
 import { TerminalActions } from "./TerminalMenu";
-import { FakeSocket, json } from "./test-utils";
+import { expectButtonShape, FakeSocket, json } from "./test-utils";
 
 const { typed } = vi.hoisted(() => ({ typed: [] as string[] }));
 vi.mock("./TerminalPane", () => ({
@@ -1188,18 +1188,32 @@ describe("Board and the factory", () => {
     expect(within(run).getByRole("link", { name: "PR #12" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/pull/12");
   });
 
-  it("keeps a run whose pull request is open in Ready for review by its issue, once its build workspace has left the board", async () => {
+  it("keeps a run whose pull request is open in Waiting for merge by its issue, once its build workspace has left the board", async () => {
     const statuses = factoryStatus("p1", { "original-solutions__foundry__175__1": ["archived"] });
     statuses.p1.runs[0].step = "pr-open";
     statuses.p1.runs[0].title = "feat: the clock";
     statuses.p1.runs[0].pr_url = "https://github.com/original-solutions/foundry/pull/12";
     await show(fleet(factoryRecords(), settings()), vi.fn(), { factory: statuses });
-    const prs = screen.getByRole("region", { name: "Ready for review" });
+    const prs = screen.getByRole("region", { name: "Waiting for merge" });
     const run = within(prs).getByRole("article", { name: "feat: the clock" });
     expect(within(run).getByRole("link", { name: "factory #175" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/issues/175");
     expect(within(run).getByText("demo")).toBeDefined();
     expect(within(run).getByRole("link", { name: "feat: the clock" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/pull/12");
     expect(within(run).getByRole("link", { name: "PR #12" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/pull/12");
+  });
+
+  it("offers to merge a run waiting for merge on GitHub, and says what ends the run", async () => {
+    const statuses = factoryStatus("p1", { "original-solutions__foundry__175__1": ["archived"] });
+    statuses.p1.runs[0].step = "pr-open";
+    statuses.p1.runs[0].title = "feat: the clock";
+    statuses.p1.runs[0].pr_url = "https://github.com/original-solutions/foundry/pull/12";
+    await show(fleet(factoryRecords(), settings()), vi.fn(), { factory: statuses });
+    const run = within(screen.getByRole("region", { name: "Waiting for merge" })).getByRole("article", { name: "feat: the clock" });
+    const merge = within(run).getByRole("link", { name: "Merge on GitHub" });
+    expect(merge.getAttribute("href")).toBe("https://github.com/original-solutions/foundry/pull/12");
+    expect(merge.getAttribute("title")).toBe("Open PR #12 on GitHub to review and merge it");
+    expectButtonShape(merge);
+    expect(screen.getByTitle("The factory's work is done. Merging or closing the pull request ends the run")).toBeDefined();
   });
 
   const readyForReview = () => {
@@ -1210,50 +1224,51 @@ describe("Board and the factory", () => {
     return statuses;
   };
 
-  it("marks a run ready for review as every factory card is, and counts it with the lane's cards and in the glance", async () => {
+  it("marks a run waiting for merge as every factory card is, and counts it with the lane's cards and in the glance", async () => {
     const statuses = readyForReview();
     await show(withFactory(fleet(factoryRecords(), settings()), statuses), vi.fn(), { factory: statuses });
-    const prs = screen.getByRole("region", { name: "Ready for review" });
+    const prs = screen.getByRole("region", { name: "Waiting for merge" });
     expect(within(prs).getByRole("article", { name: "fac 162" })).toBeDefined();
     const run = within(prs).getByRole("article", { name: "feat: the clock" });
     expect(within(prs).getByText("2")).toBeDefined();
-    expect(screen.getByText(/· 2 ready for review/)).toBeDefined();
-    expect(within(run).getByRole("link", { name: "factory #175" }).getAttribute("title")).toBe("Factory run, Ready for review: open its issue");
+    expect(screen.getByText(/· 2 waiting for merge/)).toBeDefined();
+    expect(within(run).getByRole("link", { name: "factory #175" }).getAttribute("title")).toBe("Factory run, Waiting for merge: open its issue");
     const project = within(run).getByText("demo");
     expect(project.parentElement?.contains(within(run).getByRole("link", { name: "PR #12" }))).toBe(false);
     expect(within(run).getByRole("link", { name: "PR #12" }).getAttribute("title")).toBe("Open its pull request");
   });
 
-  it("draws a run ready for review as a line in the list, its title and its number opening its pull request", async () => {
+  it("draws a run waiting for merge as a line in the list, its title and its number opening its pull request", async () => {
     localStorage.setItem("foundry.layout", "list");
     const statuses = readyForReview();
     await show(withFactory(fleet(factoryRecords(), settings()), statuses), vi.fn(), { factory: statuses });
-    const run = within(screen.getByRole("region", { name: "Ready for review" })).getByRole("article", { name: "feat: the clock" });
+    const run = within(screen.getByRole("region", { name: "Waiting for merge" })).getByRole("article", { name: "feat: the clock" });
     expect(within(run).getByRole("link", { name: "feat: the clock" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/pull/12");
     expect(within(run).getByRole("link", { name: "PR #12" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/pull/12");
     expect(within(run).getByRole("link", { name: "factory #175" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/issues/175");
   });
 
-  it("shows a run ready for review only on the board of the machine it built on, on ?machine=", async () => {
+  it("shows a run waiting for merge only on the board of the machine it built on, on ?machine=", async () => {
     const statuses = readyForReview();
     const two = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
     const machines = withFactory(fleet([...factoryRecords(), sample(OTHER, 1)], two), statuses);
     await show(machines, vi.fn(), { factory: statuses }, false, `/?machine=${OTHER}`);
     expect(screen.queryByRole("article", { name: "feat: the clock" })).toBeNull();
-    expect(screen.queryByRole("region", { name: "Ready for review" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Waiting for merge" })).toBeNull();
     cleanup();
     await show(machines, vi.fn(), { factory: statuses }, false, `/?machine=${ME}`);
-    expect(within(screen.getByRole("region", { name: "Ready for review" })).getByRole("article", { name: "feat: the clock" })).toBeDefined();
+    expect(within(screen.getByRole("region", { name: "Waiting for merge" })).getByRole("article", { name: "feat: the clock" })).toBeDefined();
   });
 
-  it("names a run ready for review from an older daemon by its issue, with no pull request to link", async () => {
+  it("names a run waiting for merge from an older daemon by its issue, with no pull request to link", async () => {
     const statuses = factoryStatus("p1", { "original-solutions__foundry__175__1": ["archived"] });
     statuses.p1.runs[0].step = "pr-open";
     statuses.p1.runs[0].title = "";
     await show(fleet(factoryRecords(), settings()), vi.fn(), { factory: statuses });
-    const run = within(screen.getByRole("region", { name: "Ready for review" })).getByRole("article", { name: "Issue 175" });
+    const run = within(screen.getByRole("region", { name: "Waiting for merge" })).getByRole("article", { name: "Issue 175" });
     expect(within(run).queryByRole("link", { name: "Issue 175" })).toBeNull();
     expect(within(run).queryByRole("link", { name: /^PR #/ })).toBeNull();
+    expect(within(run).queryByText("Merge on GitHub")).toBeNull();
     expect(within(run).getByRole("link", { name: "factory #175" })).toBeDefined();
   });
 
@@ -1265,10 +1280,10 @@ describe("Board and the factory", () => {
     const machines = withFactory(fleet([...factoryRecords(), sample(OTHER, 1), workspace(OTHER, "w9", "fac 175"), terminal(OTHER, "t9", "w9")], two), statuses);
     await show(machines, vi.fn(), { factory: statuses }, false, `/?machine=${ME}`);
     expect(screen.queryByRole("article", { name: "feat: the clock" })).toBeNull();
-    expect(screen.queryByRole("region", { name: "Ready for review" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Waiting for merge" })).toBeNull();
     cleanup();
     await show(machines, vi.fn(), { factory: statuses }, false, `/?machine=${OTHER}`);
-    expect(within(screen.getByRole("region", { name: "Ready for review" })).getByRole("article", { name: "fac 175" })).toBeDefined();
+    expect(within(screen.getByRole("region", { name: "Waiting for merge" })).getByRole("article", { name: "fac 175" })).toBeDefined();
     expect(screen.queryByRole("article", { name: "feat: the clock" })).toBeNull();
   });
 
@@ -1981,7 +1996,7 @@ describe("A Vims run on the board", () => {
       ["Triage", "feat: claimed", "fac-161", "running"],
       ["Building", "feat: building", "fac-162", "asleep"],
       ["Gate", "feat: gating", "fac-163", "paused"],
-      ["Ready for review", "feat: in review", "fac-164", "unknown"],
+      ["Waiting for merge", "feat: in review", "fac-164", "unknown"],
     ];
     for (const [lane, title, name, power] of placed) {
       const run = within(screen.getByRole("region", { name: lane })).getByRole("article", { name: title });
@@ -1992,14 +2007,14 @@ describe("A Vims run on the board", () => {
     expect(within(card("feat: building")).getByText("Waits on the quota")).toBeDefined();
     expect((await within(card("feat: building")).findByRole("region", { name: "Gate output" })).textContent).toContain("test login ... FAILED");
     expect((await within(card("feat: gating")).findByRole("region", { name: "Gate output" })).textContent).toContain("cargo fmt --check");
-    expect(within(screen.getByRole("region", { name: "Ready for review" })).getByText("1")).toBeDefined();
+    expect(within(screen.getByRole("region", { name: "Waiting for merge" })).getByText("1")).toBeDefined();
     expect(reads.filter((url) => url !== "/api/machine").sort()).toEqual(["/api/factory/runs/original-solutions__foundry__162__1", "/api/factory/runs/original-solutions__foundry__163__1"]);
   });
 
   it("counts Vims runs in the glance", async () => {
     const statuses = vimsRuns();
     await show(withFactory(fleet([sample(ME, 1)], settings()), statuses), vi.fn(), { factory: statuses });
-    expect(screen.getByText("Nothing needs you · 3 working · 1 ready for review")).toBeDefined();
+    expect(screen.getByText("Nothing needs you · 3 working · 1 waiting for merge")).toBeDefined();
   });
 
   it("draws a Vims run as a line in the list", async () => {
