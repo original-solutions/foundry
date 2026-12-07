@@ -232,18 +232,25 @@ impl Gate<'_, '_> {
             .is_some_and(|(state, _)| state == TerminalState::Running)
     }
 
-    pub(super) fn save_named_round(&self, req: &Req, log: &Log) -> Result<(), RunError> {
+    pub(super) fn ended_by_its_tail(&self, req: &Req, log: &Log) -> Result<bool, RunError> {
         let Some(tail) = log.tail_of(req.k) else {
-            return Ok(());
+            return Ok(false);
         };
         let text = self.review_text(tail)?;
-        if let Some(saved) = review::parse(text.as_bytes())
-            .and_then(|file| file.last)
-            .filter(|saved| saved.head.eq_ignore_ascii_case(&req.sha))
-        {
-            self.save_round(log, req, &saved)?;
-        }
-        Ok(())
+        let Some(file) = review::parse(text.as_bytes()).filter(|file| {
+            file.last
+                .as_ref()
+                .is_some_and(|saved| saved.head.eq_ignore_ascii_case(&req.sha))
+        }) else {
+            return Ok(false);
+        };
+        let code = i32::try_from(file.exit).unwrap_or(i32::MAX);
+        self.write(
+            &Step::GateEnded { k: req.k, code },
+            "gate-ended",
+            Some(req.attempt),
+        )?;
+        Ok(true)
     }
 
     pub(super) fn review_request(

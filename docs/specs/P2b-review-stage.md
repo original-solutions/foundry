@@ -123,7 +123,7 @@ Each pass while a review runs reads its terminal, as a gate's is read. Then, the
 - **Exit 13.** Stuck, `review-file-changed`.
 - **Exit 14.** Stuck, `review-no-change`.
 
-Each saved round's round, head and pair of open blockers and actions go in the run's events. The review workspace is archived by force when its result is read, as a gate's is. When the build session is interrupted while a review runs, the resume waits for the review to exit, and the round it leaves is acted on as above. A review on a machine unreachable for 5 minutes could not run, once any round its read tail names is saved.
+Each saved round's round, head and pair of open blockers and actions go in the run's events. The review workspace is archived by force when its result is read, as a gate's is. When the build session is interrupted while a review runs, the resume waits for the review to exit, and the round it leaves is acted on as above. A review on a machine unreachable for 5 minutes whose read tail names a round on the reviewed head ends with that round, which is acted on as above. With no such round it could not run.
 
 ### Sending findings back
 

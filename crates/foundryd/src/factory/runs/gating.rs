@@ -624,7 +624,9 @@ pub fn interrupted(
         if gone.is_none() && gate.review_runs(&req) {
             return Ok(Interrupted::Waiting);
         }
-        gate.save_named_round(&req, &log)?;
+        if gate.ended_by_its_tail(&req, &log)? {
+            return Ok(Interrupted::Clear);
+        }
     }
     if gone.is_none() {
         match gate.archive_gate(&req, Mode::Place)? {

@@ -9789,8 +9789,8 @@ mod review_stage {
     }
 
     #[test]
-    fn an_interruption_while_the_review_machine_is_gone_saves_the_round_its_tail_names_first() {
-        let (mut rig, run, _hub) = on();
+    fn a_review_cut_off_on_a_gone_machine_acts_on_the_round_its_tail_names() {
+        let (mut rig, run, hub) = on();
         reviewing(&mut rig, &run);
         rig.write(
             &run,
@@ -9805,17 +9805,40 @@ mod review_stage {
             interrupted(&rig.ctx(), &run, &events).unwrap(),
             Interrupted::Clear
         );
-        let steps = rig.steps(&run);
-        let saved = steps
-            .iter()
-            .position(|step| step.starts_with(&format!("review-saved 2 open 1 3 {HEAD} 1 0 0 ")));
-        let failed = steps
-            .iter()
-            .position(|step| step.starts_with("review-could-not-run 1 2 1 1 "));
-        assert!(
-            matches!((saved, failed), (Some(saved), Some(failed)) if saved < failed),
-            "{steps:?}"
+        assert!(!has_step(&rig, &run, "review-could-not-run "));
+        let mut step = GateStep::NotReady;
+        for _ in 0..4 {
+            review_gone(&mut rig, &run, 2, Duration::from_secs(6 * 60));
+            step = go(&rig, &run);
+            if step != GateStep::NotReady {
+                break;
+            }
+        }
+        assert_eq!(
+            step,
+            GateStep::SentBack { attempt: 1 },
+            "{:?}",
+            rig.steps(&run)
         );
+        assert!(has_step(
+            &rig,
+            &run,
+            &format!("review-saved 2 open 1 3 {HEAD} 1 0 0 ")
+        ));
+        assert!(has_step(&rig, &run, "gate-failing 1 review"));
+        assert_eq!(sends(&rig), vec![sent(1, found(1, (1, 0)))]);
+        assert!(!has_step(&rig, &run, "review-could-not-run "));
+
+        reported_again(&mut rig, &run, &hub, 2);
+        assert_eq!(gate_passes(&mut rig, &run, 2, 3), GateStep::Running);
+        let state = format!("review-gate-state: round 1 head {HEAD} settled 0\n");
+        let tail = round_tail(0, "done", 2, (0, 0), &state);
+        assert_eq!(
+            reviewed(&mut rig, &run, 2, 4, 0, &tail),
+            GateStep::Passed { pr: 12 }
+        );
+        assert!(!has_step(&rig, &run, "review-could-not-run "));
+        assert_eq!(rig.sim.labels(), ["factory:pr-open"]);
     }
 
     #[test]
