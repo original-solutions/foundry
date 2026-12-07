@@ -3657,7 +3657,7 @@ mod stuck_rounds {
         let (to, outcome) = match how {
             How::Stuck => {
                 write(Event::Stuck {
-                    reason: "the gate failed".into(),
+                    reason: "the session reported PR #12 but its branch someone/else is not this session's branch\n\nDone.".into(),
                     branch: None,
                     commits_ahead: None,
                 });
@@ -3961,7 +3961,15 @@ mod stuck_rounds {
             );
             assert_spent_nothing(&rig, &report, 5);
         }
-        assert!(rig.hub.writes().is_empty(), "{:?}", rig.hub.writes());
+        assert_eq!(hold_posts(&rig, 5), 1, "{:?}", rig.hub.writes());
+        assert!(
+            rig.hub
+                .writes()
+                .iter()
+                .all(|w| w.starts_with("issue comment 5 ")),
+            "{:?}",
+            rig.hub.writes()
+        );
     }
 
     #[test]
@@ -4295,6 +4303,513 @@ mod stuck_rounds {
         assert_eq!(read_warnings(&logged, &run), 1, "{}", logged.text());
         assert_eq!(rig.status().finished.len(), 1);
         assert_eq!(done_ms(&rig, &run), None);
+    }
+
+    fn comment_reads(rig: &Rig, issue: u64) -> usize {
+        rig.hub
+            .calls()
+            .iter()
+            .filter(|args| args.join(" ").contains(&format!("issues/{issue}/comments")))
+            .count()
+    }
+
+    fn hold_posts(rig: &Rig, issue: u64) -> usize {
+        rig.hub
+            .writes()
+            .iter()
+            .filter(|w| w.starts_with(&format!("issue comment {issue} ")))
+            .count()
+    }
+
+    fn hold_comments(rig: &Rig, issue: u64) -> Vec<String> {
+        rig.hub
+            .lock()
+            .comments
+            .iter()
+            .filter(|(_, n, author, body)| {
+                *n == issue && author == LOGIN && body.contains("foundry:held")
+            })
+            .map(|(_, _, _, body)| body.clone())
+            .collect()
+    }
+
+    fn the_hold(rig: &mut Rig, wall: &AtomicU64) -> PassReport {
+        rig.hub.ready(5);
+        wedges(rig, wall, 5, &[3, 2, 1]);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        report
+    }
+
+    #[test]
+    fn a_held_issue_gets_one_hold_comment_naming_each_wedge_and_the_newest_attempt() {
+        let (mut rig, wall) = capped(3);
+        let report = the_hold(&mut rig, &wall);
+        assert_eq!(
+            waiting_reason(&report, 5),
+            Some(held(3, 3, T0 - 3 * HOUR + 24 * HOUR))
+        );
+        assert_spent_nothing(&rig, &report, 5);
+        assert_eq!(hold_posts(&rig, 5), 1, "{:?}", rig.hub.writes());
+        let bodies = hold_comments(&rig, 5);
+        assert_eq!(bodies.len(), 1);
+        let body = &bodies[0];
+        let t = utc(T0 - 3 * HOUR + 24 * HOUR);
+        assert!(
+            body.starts_with(&format!(
+                "The factory is holding this issue: its runs have ended stuck 3 times in the last 24 \
+                 hours, and this project's `stuck_rounds` is 3. It will not be claimed until fewer \
+                 than 3 of those endings are inside the window; under the present settings that \
+                 happens at {t} (UTC)."
+            )),
+            "{body}"
+        );
+        for (attempt, age) in [(1, 3), (2, 2), (3, 1)] {
+            assert!(
+                body.contains(&format!("- attempt {attempt}, {}\n", utc(T0 - age * HOUR))),
+                "{body}"
+            );
+        }
+        assert!(!body.contains("someone/else"), "{body}");
+        assert!(!body.contains("the session reported"), "{body}");
+        assert!(body.contains("\n\n<!-- foundry:held 3 -->"), "{body}");
+        assert!(
+            !rig.hub
+                .writes()
+                .iter()
+                .any(|w| w.starts_with("api") && w.contains("comments/")),
+            "{:?}",
+            rig.hub.writes()
+        );
+    }
+
+    #[test]
+    fn a_second_pass_posts_no_second_comment_and_reads_no_comments() {
+        let (mut rig, wall) = capped(3);
+        the_hold(&mut rig, &wall);
+        let reads = comment_reads(&rig, 5);
+        assert_eq!(reads, 1);
+        for _ in 0..3 {
+            rig.clock.advance(Duration::from_secs(61));
+            rig.hub.issue(5, &["factory:ready"]);
+            let report = rig.pass();
+            assert_eq!(
+                waiting_reason(&report, 5),
+                Some(held(3, 3, T0 - 3 * HOUR + 24 * HOUR))
+            );
+        }
+        assert_eq!(comment_reads(&rig, 5), reads);
+        assert_eq!(hold_posts(&rig, 5), 1);
+    }
+
+    #[test]
+    fn two_held_issues_each_get_their_own_hold_comment_once() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.ready(5);
+        rig.hub.ready(6);
+        wedges(&rig, &wall, 5, &[3, 2, 1]);
+        wedges(&rig, &wall, 6, &[3, 2, 1]);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        for issue in [5, 6] {
+            assert_eq!(
+                waiting_reason(&report, issue),
+                Some(held(3, 3, T0 - 3 * HOUR + 24 * HOUR))
+            );
+            assert_eq!(
+                hold_posts(&rig, issue),
+                1,
+                "{issue}: {:?}",
+                rig.hub.writes()
+            );
+            let bodies = hold_comments(&rig, issue);
+            assert_eq!(bodies.len(), 1, "{issue}: {bodies:?}");
+            assert!(
+                bodies[0].contains("\n\n<!-- foundry:held 3 -->"),
+                "{}",
+                bodies[0]
+            );
+            assert_eq!(comment_reads(&rig, issue), 1, "{issue}");
+        }
+        rig.clock.advance(Duration::from_secs(61));
+        rig.pass();
+        for issue in [5, 6] {
+            assert_eq!(comment_reads(&rig, issue), 1, "{issue}");
+            assert_eq!(hold_posts(&rig, issue), 1, "{issue}");
+        }
+    }
+
+    #[test]
+    fn a_new_lease_holder_reads_the_comments_once_and_finds_the_marker() {
+        let (mut rig, wall) = capped(3);
+        the_hold(&mut rig, &wall);
+        rig.memo = Memo::default();
+        rig.clock.advance(Duration::from_secs(61));
+        let report = rig.pass();
+        assert_eq!(
+            waiting_reason(&report, 5),
+            Some(held(3, 3, T0 - 3 * HOUR + 24 * HOUR))
+        );
+        assert_eq!(comment_reads(&rig, 5), 2);
+        assert_eq!(hold_posts(&rig, 5), 1);
+        rig.clock.advance(Duration::from_secs(61));
+        rig.pass();
+        assert_eq!(comment_reads(&rig, 5), 2);
+        assert_eq!(hold_posts(&rig, 5), 1);
+    }
+
+    #[test]
+    fn a_marker_in_another_logins_comment_does_not_count() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.comment_as(
+            5,
+            "mallory",
+            "The factory is holding this issue: earlier.\n\n<!-- foundry:held 3 -->",
+        );
+        the_hold(&mut rig, &wall);
+        assert_eq!(hold_posts(&rig, 5), 1);
+        assert_eq!(hold_comments(&rig, 5).len(), 1);
+    }
+
+    #[test]
+    fn a_marker_for_attempt_30_is_not_the_marker_for_attempt_3() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.comment_as(
+            5,
+            LOGIN,
+            "The factory is holding this issue: earlier.\n\n<!-- foundry:held 30 -->",
+        );
+        the_hold(&mut rig, &wall);
+        assert_eq!(hold_posts(&rig, 5), 1);
+        assert!(hold_comments(&rig, 5)[1].contains("<!-- foundry:held 3 -->"));
+    }
+
+    #[test]
+    fn a_marker_in_a_factory_comment_that_is_not_a_hold_comment_does_not_count() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.comment_as(
+            5,
+            LOGIN,
+            "The run ended stuck: expected foundry:held 3 in the body",
+        );
+        rig.hub.comment_as(
+            5,
+            LOGIN,
+            "- attempt 2, time unknown: saw <!-- foundry:held 3 --> in a reply",
+        );
+        rig.hub.comment_as(
+            5,
+            LOGIN,
+            "The factory stopped this run: stuck.\n\n```text\n<!-- foundry:held 3 -->\n```",
+        );
+        the_hold(&mut rig, &wall);
+        assert_eq!(hold_posts(&rig, 5), 1, "{:?}", rig.hub.writes());
+        assert!(hold_comments(&rig, 5)[3].contains("\n\n<!-- foundry:held 3 -->"));
+    }
+
+    #[test]
+    fn the_factorys_own_marker_for_the_attempt_posts_nothing_and_is_remembered() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.comment_as(
+            5,
+            LOGIN,
+            "The factory is holding this issue: earlier.\n\n<!-- foundry:held 3 -->",
+        );
+        the_hold(&mut rig, &wall);
+        assert_eq!(hold_posts(&rig, 5), 0);
+        rig.clock.advance(Duration::from_secs(61));
+        rig.pass();
+        assert_eq!(comment_reads(&rig, 5), 1);
+        assert_eq!(hold_posts(&rig, 5), 0);
+    }
+
+    #[test]
+    fn a_failed_read_stores_nothing_keeps_the_hold_and_the_next_pass_reads_again() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.ready(7);
+        rig.hub.fail("issues/5/comments", 1);
+        let report = the_hold(&mut rig, &wall);
+        assert_eq!(
+            waiting_reason(&report, 5),
+            Some(held(3, 3, T0 - 3 * HOUR + 24 * HOUR))
+        );
+        assert_eq!(rig.claimed_issues(), vec![7], "{report:?}");
+        assert_eq!(comment_reads(&rig, 5), 1);
+        assert_eq!(hold_posts(&rig, 5), 0);
+        rig.clock.advance(Duration::from_secs(61));
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(comment_reads(&rig, 5), 2);
+        assert_eq!(hold_posts(&rig, 5), 1);
+    }
+
+    #[test]
+    fn a_failed_post_stores_nothing_keeps_the_hold_and_the_next_pass_reads_and_posts() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.ready(7);
+        rig.hub.fail("issue comment 5 ", 1);
+        let report = the_hold(&mut rig, &wall);
+        assert_eq!(
+            waiting_reason(&report, 5),
+            Some(held(3, 3, T0 - 3 * HOUR + 24 * HOUR))
+        );
+        assert_eq!(rig.claimed_issues(), vec![7], "{report:?}");
+        assert!(hold_comments(&rig, 5).is_empty());
+        rig.clock.advance(Duration::from_secs(61));
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(comment_reads(&rig, 5), 2);
+        assert_eq!(hold_comments(&rig, 5).len(), 1);
+    }
+
+    #[test]
+    fn a_hold_comment_the_hider_would_blank_is_not_posted_and_the_next_pass_tries_again() {
+        let (mut rig, wall) = capped(3);
+        rig.tracker = Hiding::new(
+            rig.hub.clone(),
+            Arc::new(|_: &str| crate::secrets::HIDDEN_UNREADABLE.to_string()),
+        );
+        let report = the_hold(&mut rig, &wall);
+        assert_eq!(
+            waiting_reason(&report, 5),
+            Some(held(3, 3, T0 - 3 * HOUR + 24 * HOUR))
+        );
+        assert_eq!(hold_posts(&rig, 5), 0, "{:?}", rig.hub.writes());
+        assert_eq!(comment_reads(&rig, 5), 1);
+        rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(|text: &str| text.to_string()));
+        rig.clock.advance(Duration::from_secs(61));
+        rig.pass();
+        assert_eq!(comment_reads(&rig, 5), 2);
+        assert_eq!(hold_posts(&rig, 5), 1);
+        let bodies = hold_comments(&rig, 5);
+        assert_eq!(bodies.len(), 1, "{bodies:?}");
+        assert!(
+            bodies[0].contains("\n\n<!-- foundry:held 3 -->"),
+            "{}",
+            bodies[0]
+        );
+    }
+
+    #[test]
+    fn a_hold_comment_is_hidden_once_and_posted_as_it_was_checked() {
+        let (mut rig, wall) = capped(3);
+        let seen = Arc::new(AtomicBool::new(false));
+        let hider = {
+            let seen = seen.clone();
+            move |text: &str| {
+                if text.starts_with("The factory is holding this issue:")
+                    && seen.swap(true, Ordering::SeqCst)
+                {
+                    crate::secrets::HIDDEN_UNREADABLE.to_string()
+                } else {
+                    text.to_string()
+                }
+            }
+        };
+        rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(hider));
+        the_hold(&mut rig, &wall);
+        assert_eq!(hold_posts(&rig, 5), 1, "{:?}", rig.hub.writes());
+        let bodies = hold_comments(&rig, 5);
+        assert_eq!(bodies.len(), 1, "{:?}", rig.hub.writes());
+        assert!(
+            bodies[0].contains("\n\n<!-- foundry:held 3 -->"),
+            "{}",
+            bodies[0]
+        );
+    }
+
+    #[test]
+    fn a_post_whose_response_is_lost_is_found_by_the_next_passs_fresh_read() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.fail("issue comment 5 ", 1);
+        the_hold(&mut rig, &wall);
+        rig.hub.comment_as(
+            5,
+            LOGIN,
+            "The factory is holding this issue: earlier.\n\n<!-- foundry:held 3 -->",
+        );
+        rig.clock.advance(Duration::from_secs(61));
+        rig.pass();
+        assert_eq!(comment_reads(&rig, 5), 2);
+        assert_eq!(hold_posts(&rig, 5), 1);
+        assert_eq!(hold_comments(&rig, 5).len(), 1);
+        rig.clock.advance(Duration::from_secs(61));
+        rig.pass();
+        assert_eq!(comment_reads(&rig, 5), 2);
+    }
+
+    #[test]
+    fn a_new_wedge_after_release_makes_a_new_newest_attempt_and_posts_one_new_comment() {
+        let (mut rig, wall) = capped(3);
+        rig.fleet_settings(|f| f.max_runs = 0);
+        the_hold(&mut rig, &wall);
+        assert_eq!(hold_comments(&rig, 5).len(), 1);
+        wall.store(T0 + 21 * HOUR + HOUR / 2, Ordering::SeqCst);
+        rig.clock.advance(Duration::from_secs(61));
+        let report = rig.pass();
+        assert_eq!(
+            waiting_reason(&report, 5).as_deref(),
+            Some(NO_SLOT),
+            "{report:?}"
+        );
+        wedge(&rig, &wall, 5, 4, T0 + 21 * HOUR + HOUR / 2);
+        rig.hub.ready(5);
+        rig.clock.advance(Duration::from_secs(61));
+        let report = rig.pass();
+        assert_eq!(
+            waiting_reason(&report, 5),
+            Some(held(3, 3, T0 - 2 * HOUR + 24 * HOUR))
+        );
+        let bodies = hold_comments(&rig, 5);
+        assert_eq!(bodies.len(), 2, "{bodies:?}");
+        assert!(
+            bodies[1].contains("<!-- foundry:held 4 -->"),
+            "{}",
+            bodies[1]
+        );
+        assert!(!bodies[1].contains("- attempt 1,"), "{}", bodies[1]);
+        rig.clock.advance(Duration::from_secs(61));
+        rig.pass();
+        assert_eq!(hold_comments(&rig, 5).len(), 2);
+    }
+
+    #[test]
+    fn the_comment_lists_wedges_in_attempt_order_with_time_unknown_and_no_reason() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.ready(5);
+        let first = wedge(&rig, &wall, 5, 1, T0 - 3 * HOUR);
+        wedge(&rig, &wall, 5, 2, T0 - 2 * HOUR);
+        let third = RunId::new(REPO, 5, 3).unwrap();
+        wall.store(T0 - HOUR, Ordering::SeqCst);
+        let cause = Cause::new(CauseStep::Start, "test");
+        for event in [
+            Event::StepChanged {
+                step: format!("approved {LABELED_AT}"),
+            },
+            Event::Stuck {
+                reason: "  ".into(),
+                branch: None,
+                commits_ahead: None,
+            },
+            Event::StateChanged {
+                from: State::Building,
+                to: State::Stuck,
+            },
+            Event::Finished {
+                outcome: Outcome::Stuck,
+                total_ms: 0,
+                gate_attempts: 0,
+                review_cycles: None,
+                pr_url: None,
+                pr_end: None,
+            },
+        ] {
+            rig.ledger.write(&third, &event, &cause).unwrap();
+        }
+        wall.store(T0, Ordering::SeqCst);
+        spoil(&rig, &first);
+        rig.pass();
+        let bodies = hold_comments(&rig, 5);
+        assert_eq!(bodies.len(), 1, "{bodies:?}");
+        let lines: Vec<&str> = bodies[0].lines().filter(|l| l.starts_with("- ")).collect();
+        assert_eq!(
+            lines,
+            [
+                "- attempt 1, time unknown".to_string(),
+                format!("- attempt 2, {}", utc(T0 - 2 * HOUR)),
+                format!("- attempt 3, {}", utc(T0 - HOUR)),
+            ]
+        );
+    }
+
+    #[test]
+    fn under_the_cap_or_with_a_cap_of_zero_no_comment_is_read_or_posted() {
+        for (rounds, ages) in [(3, &[2, 1][..]), (0, &[3, 2, 1][..])] {
+            let (mut rig, wall) = capped(rounds);
+            rig.fleet_settings(|f| f.pool = PoolMode::DeferBulk);
+            rig.pool = Pool::Spent {
+                horizon: Some(Duration::from_secs(90 * 60)),
+                no_accounts: false,
+            };
+            rig.hub.ready(5);
+            wedges(&rig, &wall, 5, ages);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(rig.claimed_issues().is_empty());
+            assert_eq!(comment_reads(&rig, 5), 0, "{:?}", rig.hub.calls());
+            assert_eq!(hold_posts(&rig, 5), 0);
+        }
+    }
+
+    struct LostAtTheRead(Arc<Hub>);
+
+    impl Guard for LostAtTheRead {
+        fn check(&self) -> Result<u64, LeaseLost> {
+            let read = self
+                .0
+                .calls()
+                .iter()
+                .any(|call| call.join(" ").contains("issues/5/comments"));
+            if read {
+                self.0.lost.store(true, Ordering::SeqCst);
+                return Err(LeaseLost {
+                    reason: "the lease was lost during the comment read".into(),
+                });
+            }
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn a_lease_lost_during_the_comment_read_posts_no_comment() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.ready(5);
+        wedges(&rig, &wall, 5, &[3, 2, 1]);
+        rig.guard = Box::new(LostAtTheRead(rig.hub.clone()));
+        rig.pass();
+        assert_eq!(comment_reads(&rig, 5), 1, "{:?}", rig.hub.calls());
+        assert_eq!(hold_posts(&rig, 5), 0, "{:?}", rig.hub.writes());
+        assert!(
+            rig.hub.late_writes().is_empty(),
+            "{:?}",
+            rig.hub.late_writes()
+        );
+    }
+
+    #[test]
+    fn the_apps_bot_marker_for_the_attempt_posts_nothing_and_is_remembered() {
+        const BOT: &str = "original-solutions-foundry[bot]";
+        let (mut rig, wall) = capped(3);
+        rig.project.bot = Some(BOT.into());
+        rig.hub.ready(5);
+        rig.hub.comment_as(
+            5,
+            BOT,
+            "The factory is holding this issue: earlier.\n\n<!-- foundry:held 3 -->",
+        );
+        the_hold(&mut rig, &wall);
+        assert_eq!(comment_reads(&rig, 5), 1);
+        assert_eq!(hold_posts(&rig, 5), 0, "{:?}", rig.hub.writes());
+        rig.clock.advance(Duration::from_secs(61));
+        rig.pass();
+        assert_eq!(comment_reads(&rig, 5), 1);
+        assert_eq!(hold_posts(&rig, 5), 0);
+    }
+
+    #[test]
+    fn a_lease_lost_before_the_post_writes_no_comment() {
+        for checks in 0..40 {
+            let (mut rig, wall) = capped(3);
+            rig.hub.ready(5);
+            wedges(&rig, &wall, 5, &[3, 2, 1]);
+            rig.guard_for(checks);
+            rig.pass();
+            assert!(
+                rig.hub.late_writes().is_empty(),
+                "after {checks} checks: {:?}",
+                rig.hub.late_writes()
+            );
+        }
     }
 }
 
