@@ -948,7 +948,13 @@ impl Log {
                 .saved
                 .iter()
                 .rev()
-                .find(|round| round.attempt < attempt)
+                .find(|round| {
+                    round.attempt < attempt
+                        && self
+                            .failing
+                            .get(&round.attempt)
+                            .is_some_and(|kind| Kind::of(kind) == Some(Kind::Review))
+                })
                 .map(|round| round.saved.open),
         }
     }

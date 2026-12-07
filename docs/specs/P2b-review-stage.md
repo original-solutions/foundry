@@ -56,7 +56,7 @@ Out:
 |---|---|---|
 | R1 | Where the round runs | In Foundry, after the gate passes, in its own workspace on a fleet machine. The GitHub Action was ruled out: it lives in a private Trilogy-Care repo that `original-solutions` repos cannot call, its job stays green when findings are open, and it skips drafts. Factory pull requests are drafts until they reach `pr-open` |
 | R2 | Who settles a finding the session disputes | A person. The session never settles. A finding it disagrees with, or cannot fix without more information, ends the run `FACTORY-STOP: stuck` with the finding ids and its reasons. A person settles them on the pull request and readies the issue again |
-| R3 | How many rounds a run may spend | At most `limits.review_rounds` (5 by default) rounds per round of the run. When the last allowed round ends `open`, the run is stuck. A round that does not improve on the last saved round of the same run round also ends it stuck |
+| R3 | How many rounds a run may spend | At most `limits.review_rounds` (5 by default) rounds per round of the run. When the last allowed round ends `open`, the run is stuck. A round that does not improve on the last round of the same run round that went back to the build session also ends it stuck |
 | R4 | What the reviewers see | The pull request's title, and its body followed by the issue's body under `## Issue #<N>`, so findings that the issue already decided are not raised. Plus the repo's `.review.md`, which review-gate reads from the reviewed head, so a pull request that changes it is not reviewed by the factory (see Stops) |
 | R5 | Which model reviews | review-gate's default. Foundry passes no `--maker-model`. Passing the fleet model (`opus`) would move the reviewers to `sonnet` (`runner.py`, `pick_model`) and make the factory's review weaker than the one a person runs |
 | R6 | What a review machine needs | The review-gate checkout behind `~/.claude/skills/review-gate`, at a version with `--poster`, and Python 3.11 or later. This copies the `factory-build` install check (`MachineHeld.skill`). The CLI is not part of Foundry's binary, and its checkout is a private repo the factory login cannot fetch. It is the second exception to "One binary per machine, with no runtime to install", beside V2, and `AGENTS.md` says so |
@@ -140,7 +140,7 @@ It takes the gate failure's path, interruptions and resumes included. A head the
 Each stop makes the run stuck. When a saved round exists, the stuck comment names its open finding ids and links review-gate's comment.
 
 - **Rounds spent.** The `review_rounds`-th round of this run round ends `open`: `review-rounds-spent`.
-- **No progress.** A saved round that does not improve on the last saved round of the same run round: `review-no-progress`. A round improves when it has fewer open blockers, or the same open blockers and fewer open actions. A blocker where there was none is never progress.
+- **No progress.** A saved round that does not improve on the last round of the same run round that went back to the build session: `review-no-progress`. A round saved for a head that moved never reached the session, so it is no baseline. A round improves when it has fewer open blockers, or the same open blockers and fewer open actions. A blocker where there was none is never progress.
 - **Unchanged head** with open findings: `review-no-change`. A round on a head already reviewed can mark open findings fixed that nobody fixed (`review.py` warns of it), so none runs.
 - **`.review.md` changed**: `review-file-changed`, before any round. Its reviewers would read the session's own instructions to them. A person reviews it.
 - **Review state changed under the run**: `review-state-changed`.
@@ -233,7 +233,7 @@ Gating tests, through the fake tracker:
 - Exit 0 marks the pull request ready and moves it to `pr-open`, and the results comment has the review line.
 - Exit 10 sends the findings back once and spends one review round. The gate after the session's push spends no gate retry.
 - The fifth round ending `open` is stuck with `review-rounds-spent`.
-- A round that does not improve on the run round's last is stuck with `review-no-progress`. A feedback round's first open round is not compared with the round before `pr-open`.
+- A round that does not improve on the run round's last one sent back is stuck with `review-no-progress`, and a round dropped for a moved head is not compared with. A feedback round's first open round is not compared with the round before `pr-open`.
 - Exit 11 backs off 1, 2, 4 and 8 passes, and the fifth is stuck with `review-could-not-run`. So is a review that finds no machine five times. Neither spends a gate retry.
 - Exits 12, 13 and 14 are stuck with their reasons.
 - A `review-gate-state:` line that does not match the run's last saved round is stuck with `review-state-changed`. Exits 12 and 13 with no such line stop with their own reasons.

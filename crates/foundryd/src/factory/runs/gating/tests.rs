@@ -7981,11 +7981,11 @@ mod a_failure_owed_to_a_session_that_has_ended {
     use crate::factory::runs::resume::{self, ResumeStep, Wait, gate_failure_unsent};
     use crate::sessions::turns::TurnText;
 
-    fn resume_workspace() -> WorkspaceId {
+    pub(super) fn resume_workspace() -> WorkspaceId {
         WorkspaceId(uuid::Uuid::from_u128(0xc01))
     }
 
-    fn resumed_session() -> SessionId {
+    pub(super) fn resumed_session() -> SessionId {
         SessionId(uuid::Uuid::from_u128(0x5e7))
     }
 
@@ -7996,7 +7996,7 @@ mod a_failure_owed_to_a_session_that_has_ended {
             .count()
     }
 
-    fn sent_back(rig: &Rig, run: &RunId) -> Vec<(u64, u64)> {
+    pub(super) fn sent_back(rig: &Rig, run: &RunId) -> Vec<(u64, u64)> {
         rig.events(run)
             .iter()
             .filter(|event| event.event == "gate_sent_back")
@@ -8051,7 +8051,7 @@ mod a_failure_owed_to_a_session_that_has_ended {
         rig.view = view.build();
     }
 
-    fn placed(rig: &mut Rig, run: &RunId) {
+    pub(super) fn placed(rig: &mut Rig, run: &RunId) {
         assert!(matches!(
             resume::advance(&rig.ctx(), run).unwrap(),
             ResumeStep::NeedsMachine(_)
@@ -8087,7 +8087,7 @@ mod a_failure_owed_to_a_session_that_has_ended {
         )
     }
 
-    fn firsts(rig: &Rig) -> Vec<(WorkspaceId, messages::Message)> {
+    pub(super) fn firsts(rig: &Rig) -> Vec<(WorkspaceId, messages::Message)> {
         rig.worker
             .calls()
             .into_iter()
@@ -8285,7 +8285,7 @@ mod a_failure_owed_to_a_session_that_has_ended {
         assert!(firsts(&rig).is_empty());
     }
 
-    fn launch_of(run: &RunId) -> messages::Message {
+    pub(super) fn launch_of(run: &RunId) -> messages::Message {
         messages::resumed(
             REPO,
             run.issue(),
@@ -9199,6 +9199,18 @@ mod review_stage {
     }
 
     fn view(rig: &mut Rig, run: &RunId, turn: u64, gates: &[G], reviews: &[G], can: bool) {
+        view_in(rig, run, turn, gates, reviews, can, SessionState::Idle);
+    }
+
+    fn view_in(
+        rig: &mut Rig,
+        run: &RunId,
+        turn: u64,
+        gates: &[G],
+        reviews: &[G],
+        can: bool,
+        state: SessionState,
+    ) {
         let mut view = gate_machine(StoreView::builder())
             .speaks(machine(), foundry_proto::messages::PROTOCOL)
             .held(
@@ -9210,7 +9222,7 @@ mod review_stage {
                     ..Default::default()
                 },
             )
-            .session(session_record(SessionState::Idle))
+            .session(session_record(state))
             .turn(SessionTurn {
                 session: session(),
                 workspace: workspace(),
@@ -10132,6 +10144,40 @@ mod review_stage {
     }
 
     #[test]
+    fn a_round_dropped_for_a_moved_head_is_no_baseline_for_progress() {
+        let (mut rig, run, hub) = on();
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+        hub.set_head(MOVED);
+        hub.set_file(MOVED, DEFAULT_CONFIG);
+        view(&mut rig, &run, 1, &[], &[exited(2, 10)], true);
+        rig.worker
+            .on_tail(Ok(round_tail(10, "open", 1, (1, 0), "")));
+        rig.worker.on_create(Ok(gate_ws(3)));
+        let mut step = go(&rig, &run);
+        for _ in 0..4 {
+            if step == GateStep::Running {
+                break;
+            }
+            view(&mut rig, &run, 1, &[], &[], true);
+            step = go(&rig, &run);
+        }
+        assert_eq!(step, GateStep::Running);
+        assert!(has_step(&rig, &run, "review-saved 2 open 1 3 "));
+        assert!(sends(&rig).is_empty());
+        view(&mut rig, &run, 1, &[exited(3, 0)], &[], true);
+        rig.worker.on_tail(Ok(PASS_TAIL.into()));
+        rig.worker.on_create(Ok(gate_ws(4)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        let tail = format!(
+            "commit: {MOVED}\nexit: 10\nreview-gate-state: round 1 head {HEAD} settled 0\nfinding: {FINDING}\nlast: review-gate: open round 2 score 3/5 head {MOVED} open 1/0 comment {COMMENT}\n"
+        );
+        assert_eq!(
+            reviewed(&mut rig, &run, 1, 4, 10, &tail),
+            GateStep::SentBack { attempt: 2 }
+        );
+    }
+
+    #[test]
     fn a_review_that_could_not_run_after_saving_its_round_acts_on_that_round() {
         let (mut rig, run, hub) = on();
         assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
@@ -10245,6 +10291,49 @@ mod review_stage {
         assert!(!has_step(&rig, &run, "review-passed "));
         assert!(sends(&rig).is_empty());
         assert!(hub.lock().pulls[&12].draft);
+    }
+
+    #[test]
+    fn findings_owed_to_a_finished_session_resume_it_with_the_review_after_the_launch() {
+        use super::a_failure_owed_to_a_session_that_has_ended::{
+            firsts, launch_of, placed, resume_workspace, resumed_session, sent_back,
+        };
+        use crate::factory::messages::GATE_FAILED_AFTER_END;
+        use crate::factory::runs::resume::{self, ResumeStep};
+        let (mut rig, run, _hub) = on();
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+        view_in(
+            &mut rig,
+            &run,
+            1,
+            &[],
+            &[exited(2, 10)],
+            true,
+            SessionState::Finished,
+        );
+        rig.worker.on_tail(Ok(open(1, (1, 0))));
+        assert_eq!(go(&rig, &run), GateStep::Resuming { attempt: 1 });
+        assert!(has_step(&rig, &run, "gate-failing 1 review"));
+        assert!(sends(&rig).is_empty());
+        placed(&mut rig, &run);
+        assert_eq!(
+            resume::advance(&rig.ctx(), &run).unwrap(),
+            ResumeStep::Started {
+                resumes: 1,
+                session: resumed_session()
+            }
+        );
+        let launch = messages::reviewed(launch_of(&run), true);
+        let expected = messages::Message::new(
+            launch.line,
+            format!(
+                "{}\n\n{GATE_FAILED_AFTER_END}\n\n{}",
+                launch.body.unwrap(),
+                found(1, (1, 0)).body.unwrap()
+            ),
+        );
+        assert_eq!(firsts(&rig), [(resume_workspace(), expected)]);
+        assert_eq!(sent_back(&rig, &run), [(1, 0)]);
     }
 
     #[test]

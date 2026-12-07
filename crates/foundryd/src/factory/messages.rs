@@ -1155,32 +1155,51 @@ pub fn check_failed(sha: &str, failed: &[FailedCheck], body_path: &str) -> Messa
 }
 
 pub fn review_found(saved: &Saved, findings: &[String], body_path: &str) -> Message {
-    let mut text = format!(
+    review_found_within(saved, findings, body_path, BODY_LIMIT)
+}
+
+pub fn review_found_within(
+    saved: &Saved,
+    findings: &[String],
+    body_path: &str,
+    room: usize,
+) -> Message {
+    let head = format!(
         "review-gate round {} scored {}/5 on commit {}. Fix each finding you agree with, commit and push. Do not settle a finding, and do not edit `.review.md`. If you disagree with a finding, or cannot fix it without more information, push what you fixed first, then end with `FACTORY-STOP: stuck` and name each such finding's id with your reason. Otherwise reply `FACTORY-DONE: <PR URL>`. The full review is at {}.",
         saved.round,
         check_field(&saved.score),
         short_sha(&saved.head),
         check_field(&saved.comment)
     );
-    if !findings.is_empty() {
-        text.push('\n');
-    }
-    for finding in findings.iter().take(MAX_LISTED_CHECKS) {
-        text.push('\n');
-        text.push_str(&check_field(finding));
-    }
-    if findings.len() > MAX_LISTED_CHECKS {
-        text.push_str(&format!(
-            "\n\nand {} more",
-            findings.len() - MAX_LISTED_CHECKS
-        ));
-    }
+    let listed: Vec<String> = findings
+        .iter()
+        .take(MAX_LISTED_CHECKS)
+        .map(|finding| check_field(finding))
+        .collect();
+    let body = |shown: usize| {
+        let mut text = format!("{END_WITH_DONE}\n\n{head}");
+        if shown > 0 {
+            text.push('\n');
+        }
+        for finding in &listed[..shown] {
+            text.push('\n');
+            text.push_str(finding);
+        }
+        if findings.len() > shown {
+            text.push_str(&format!("\n\nand {} more", findings.len() - shown));
+        }
+        text
+    };
+    let shown = (0..=listed.len())
+        .rev()
+        .find(|&shown| body(shown).len() <= room)
+        .unwrap_or(0);
     Message::new(
         format!(
             "The factory review found open findings. Read {}",
             on_the_line(body_path)
         ),
-        format!("{END_WITH_DONE}\n\n{text}"),
+        body(shown),
     )
 }
 
@@ -2196,6 +2215,32 @@ mod tests {
             assert!(text.contains("\nF7 | action\n"));
             assert!(!text.contains("F8 | action"));
             assert!(text.ends_with("\nF7 | action\n\nand 6 more"), "{text}");
+        }
+
+        #[test]
+        fn findings_that_do_not_fit_the_room_are_counted_instead_of_listed() {
+            let findings: Vec<String> = (0..10)
+                .map(|i| format!("F{i} {}", "x".repeat(150)))
+                .collect();
+            let all = body(&review_found(&saved("4", URL), &findings, PATH)).to_string();
+            let room = all.len() - 400;
+            let text = body(&review_found_within(
+                &saved("4", URL),
+                &findings,
+                PATH,
+                room,
+            ))
+            .to_string();
+            assert!(text.len() <= room, "{} > {room}", text.len());
+            assert!(
+                text.starts_with(&format!("{END_WITH_DONE}\n\n{WORDS}\n\nF0 ")),
+                "{text}"
+            );
+            assert!(text.contains("\nF6 "), "{text}");
+            assert!(!text.contains("F7 "), "{text}");
+            assert!(text.ends_with("\n\nand 3 more"), "{text}");
+            let none = body(&review_found_within(&saved("4", URL), &findings, PATH, 0)).to_string();
+            assert_eq!(none, format!("{END_WITH_DONE}\n\n{WORDS}\n\nand 10 more"));
         }
 
         #[test]

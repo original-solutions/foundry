@@ -410,7 +410,12 @@ impl Gate<'_, '_> {
         Ok(start.map_or_else(String::new, |at| hidden[at..].to_owned()))
     }
 
-    pub(super) fn review_found(&self, log: &Log, attempt: u32) -> Result<Message, RunError> {
+    pub(super) fn review_found(
+        &self,
+        log: &Log,
+        attempt: u32,
+        room: usize,
+    ) -> Result<Message, RunError> {
         let not_on_record = || RunError::Invalid("the review's findings are not on record".into());
         let (_, tail) = log
             .reviews
@@ -422,6 +427,11 @@ impl Gate<'_, '_> {
         let text = self.review_text(&tail)?;
         let file = review::parse(text.as_bytes()).ok_or_else(not_on_record)?;
         let saved = file.last.ok_or_else(not_on_record)?;
-        Ok(messages::review_found(&saved, &file.findings, BODY_PATH))
+        Ok(messages::review_found_within(
+            &saved,
+            &file.findings,
+            BODY_PATH,
+            room,
+        ))
     }
 }

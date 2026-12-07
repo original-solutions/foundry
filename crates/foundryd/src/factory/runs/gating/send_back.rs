@@ -274,7 +274,7 @@ impl Gate<'_, '_> {
                 let list = self.failed_checks(log.is_ci(attempt), &failed.sha, &failed.failed)?;
                 messages::check_failed(&failed.sha, &list, BODY_PATH)
             }
-            Kind::Review => self.review_found(log, attempt)?,
+            Kind::Review => self.review_found(log, attempt, room)?,
         };
         if note {
             return Ok(Message::new(
