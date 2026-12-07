@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,13 +19,15 @@ use super::owner::Plan;
 use super::schedule::READ_EVERY;
 use super::scripts::{self, Kind, Launch};
 use super::{POLL, Relay, UNSIZED_VCPU, hook, lock};
+use crate::clock::SystemClock;
 use crate::factory::text::{for_comment, sanitize, tail};
 use crate::factory::vims::admission::{Admitted, AskKind, RoomAsk};
 use crate::factory::vims::worker::GIT;
 use crate::factory::vims::{
-    Egress, Exec, OpState, Operation, PRECONDITION_FAILED, Vims, VimsError, cli, rules,
+    Egress, Exec, KEY_FLAG, OpState, Operation, PRECONDITION_FAILED, Vims, VimsError, cli, rules,
 };
 use crate::placement::{Outcome, Queue, Want, vims_reason};
+use crate::process;
 use crate::store::Applied;
 use crate::workspaces::{branch_refused, safe_branch};
 
@@ -34,6 +37,7 @@ const MOST_ATTEMPTS: u32 = 5;
 const MOST_CREATES: u32 = 64;
 const CREATES: &str = "creates";
 const SETTLE_AFTER: Duration = cli::LIMIT.saturating_mul(2);
+const PS_BYTES: usize = 16 * 1024 * 1024;
 const NO_ASKER: &str = "no acting coordinator can be asked for room on Vims";
 const NO_TOKEN: &str = "this machine holds no Vims token, so it cannot start a task on Vims";
 const BASE_REF: &str = "refs/foundry/base";
@@ -203,6 +207,12 @@ enum Cut {
     SetupFailed,
 }
 
+enum Walked {
+    Settle(Cut),
+    Pending,
+    Unknown,
+}
+
 pub struct Manual {
     relay: Arc<Relay>,
     queue: Arc<Queue>,
@@ -253,13 +263,9 @@ impl Relay {
         };
         if let Err(error) = self.keep_sent(record.workspace, 0) {
             tracing::warn!(
-                "relay: the create attempts of manual workspace {} could not be kept: {error}",
+                "relay: the create attempts of manual workspace {} could not be kept, so its create is not sent until they can be: {error}",
                 record.workspace
             );
-            return Err(Refused::of(
-                "the workspace could not be recorded, so nothing was started",
-                None,
-            ));
         }
         lock(&STARTS).insert(record.workspace);
         let mut manual = Manual {
@@ -376,31 +382,44 @@ impl Relay {
 }
 
 impl Relay {
-    pub(super) fn settle_cut_off(&self) {
+    pub(super) fn settle_cut_off(&self) -> BTreeSet<WorkspaceId> {
+        self.settle_these(None)
+    }
+
+    fn settle_these(&self, only: Option<&BTreeSet<WorkspaceId>>) -> BTreeSet<WorkspaceId> {
+        let mut pending = BTreeSet::new();
         let held = match lock(&self.store).manual_workspaces() {
             Ok(held) => held,
             Err(error) => {
                 tracing::warn!(
                     "relay: the manual workspaces cut off before launch could not be read: {error}"
                 );
-                return;
+                return pending;
             }
         };
         let vims = (self.vims)();
+        let mut live = None;
         for record in held {
-            if !self.unsettled(&record) || self.taken_up(record.workspace) {
+            if only.is_some_and(|only| !only.contains(&record.workspace))
+                || !self.unsettled(&record)
+                || self.taken_up(record.workspace)
+            {
                 continue;
             }
-            let cut = match &record.vims_id {
-                Some(_) => Some(Cut::SetupFailed),
-                None => vims
-                    .as_deref()
-                    .and_then(|vims| self.walk_creates(vims, record.workspace)),
+            let walked = match (&record.vims_id, vims.as_deref()) {
+                (Some(_), _) => Walked::Settle(Cut::SetupFailed),
+                (None, Some(vims)) => self.walk_creates(vims, record.workspace, &mut live),
+                (None, None) => Walked::Unknown,
             };
-            if let Some(cut) = cut {
-                self.settle(record.workspace, cut);
+            match walked {
+                Walked::Settle(cut) => self.settle(record.workspace, cut),
+                Walked::Pending => {
+                    pending.insert(record.workspace);
+                }
+                Walked::Unknown => {}
             }
         }
+        pending
     }
 
     fn unsettled(&self, record: &ManualWorkspace) -> bool {
@@ -412,10 +431,37 @@ impl Relay {
             || lock(&self.owners).contains_key(&keys::session_of(workspace))
     }
 
-    fn walk_creates(&self, vims: &dyn Vims, workspace: WorkspaceId) -> Option<Cut> {
-        let last = self.sent_creates(workspace).unwrap_or(MOST_CREATES);
-        for attempt in 1..=last {
-            let key = keys::workspace_key(workspace, &WorkspaceStep::Create, attempt);
+    fn walk_creates(
+        &self,
+        vims: &dyn Vims,
+        workspace: WorkspaceId,
+        live: &mut Option<Option<HashSet<String>>>,
+    ) -> Walked {
+        let kept = match self.sent_creates(workspace) {
+            Ok(kept) => kept,
+            Err(error) => {
+                tracing::warn!(
+                    "relay: the create attempts of manual workspace {workspace} could not be read, so it is left for the next start: {error}"
+                );
+                return Walked::Unknown;
+            }
+        };
+        let sent: Vec<String> = (1..=kept.unwrap_or(MOST_CREATES))
+            .map(|attempt| keys::workspace_key(workspace, &WorkspaceStep::Create, attempt))
+            .collect();
+        if !sent.is_empty() {
+            match live.get_or_insert_with(live_keys) {
+                Some(live) if sent.iter().any(|key| live.contains(key)) => return Walked::Pending,
+                Some(_) => {}
+                None => {
+                    tracing::warn!(
+                        "relay: the running processes could not be read, so manual workspace {workspace} is left for the next start"
+                    );
+                    return Walked::Unknown;
+                }
+            }
+        }
+        for key in sent {
             let found = match vims.operations_by_key(&key) {
                 Ok(found) => found,
                 Err(error) => {
@@ -423,27 +469,39 @@ impl Relay {
                         "relay: the create of manual workspace {workspace} could not be read, so it is left for the next start: {}",
                         self.failure(&error.to_string())
                     );
-                    return None;
+                    return Walked::Unknown;
                 }
             };
-            if let Some(made) = found.iter().find_map(|entry| {
-                if entry.id.starts_with("wsp_") {
-                    Some(entry.id.clone())
-                } else {
-                    entry.workspace.clone()
-                }
-            }) {
-                return Some(Cut::Named(made));
+            if let Some(made) =
+                made_in(&found).or_else(|| found.iter().find_map(|entry| entry.workspace.clone()))
+            {
+                return Walked::Settle(Cut::Named(made));
             }
-            let ended = taken(found).iter().all(|operation| {
+            let taken = taken(found);
+            if kept.is_none() && taken.is_empty() {
+                tracing::warn!(
+                    "relay: manual workspace {workspace} kept no create attempts, so it is not marked removed"
+                );
+                return Walked::Unknown;
+            }
+            if taken.iter().any(|operation| {
+                !refusal_state(operation)
+                    && matches!(operation.state, OpState::Running | OpState::Other(_))
+            }) {
+                return Walked::Pending;
+            }
+            if !taken.iter().all(|operation| {
                 refusal_state(operation)
                     || matches!(operation.state, OpState::Failed | OpState::Cancelled)
-            });
-            if !ended {
-                return None;
+            }) {
+                return Walked::Unknown;
             }
         }
-        Some(Cut::Removed)
+        if kept.is_some() {
+            Walked::Settle(Cut::Removed)
+        } else {
+            Walked::Unknown
+        }
     }
 
     fn creates(&self) -> PathBuf {
@@ -458,12 +516,12 @@ impl Relay {
         )
     }
 
-    fn sent_creates(&self, workspace: WorkspaceId) -> Option<u32> {
-        std::fs::read_to_string(self.creates().join(workspace.to_string()))
-            .ok()?
-            .trim()
-            .parse()
-            .ok()
+    fn sent_creates(&self, workspace: WorkspaceId) -> std::io::Result<Option<u32>> {
+        match std::fs::read_to_string(self.creates().join(workspace.to_string())) {
+            Ok(text) => text.trim().parse().map(Some).map_err(std::io::Error::other),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     fn forget_creates(&self, workspace: WorkspaceId) {
@@ -478,13 +536,31 @@ impl Relay {
     }
 
     pub(super) async fn settle_cut_off_after(self: Arc<Self>, began: Duration) {
-        while self.clock.now().saturating_sub(began) < SETTLE_AFTER {
-            tokio::time::sleep(POLL).await;
-        }
-        if let Err(error) = tokio::task::spawn_blocking(move || self.settle_cut_off()).await {
-            tracing::warn!(
-                "relay: settling the manual starts cut off before launch failed: {error}"
-            );
+        let mut since = began;
+        let mut wait = SETTLE_AFTER;
+        let mut only: Option<BTreeSet<WorkspaceId>> = None;
+        loop {
+            while self.clock.now().saturating_sub(since) < wait {
+                tokio::time::sleep(POLL).await;
+            }
+            since = self.clock.now();
+            wait = READ_EVERY;
+            let relay = self.clone();
+            let these = only.take();
+            let settled = tokio::task::spawn_blocking(move || match these {
+                None => relay.settle_cut_off(),
+                Some(these) => relay.settle_these(Some(&these)),
+            });
+            match settled.await {
+                Ok(pending) if pending.is_empty() => return,
+                Ok(pending) => only = Some(pending),
+                Err(error) => {
+                    tracing::warn!(
+                        "relay: settling the manual starts cut off before launch failed: {error}"
+                    );
+                    return;
+                }
+            }
         }
     }
 
@@ -552,6 +628,39 @@ fn keep_text(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
     drop(file);
     std::fs::rename(&partial, dir.join(name))?;
     std::fs::File::open(dir)?.sync_all()
+}
+
+fn live_keys() -> Option<HashSet<String>> {
+    let mut command = Command::new("ps");
+    command.args(["-A", "-ww", "-o", "args="]);
+    match process::run_bounded(&mut command, cli::LIMIT, PS_BYTES, &SystemClock, None) {
+        process::Ran::Exit {
+            code: Some(0),
+            stdout,
+            truncated: false,
+            ..
+        } => Some(
+            String::from_utf8_lossy(&stdout)
+                .lines()
+                .flat_map(|line| {
+                    let words: Vec<&str> = line.split_whitespace().collect();
+                    words
+                        .windows(2)
+                        .filter(|pair| pair[0] == KEY_FLAG)
+                        .map(|pair| pair[1].to_owned())
+                        .collect::<Vec<_>>()
+                })
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+fn made_in(found: &[Operation]) -> Option<String> {
+    found
+        .iter()
+        .find(|entry| entry.id.starts_with("wsp_"))
+        .map(|entry| entry.id.clone())
 }
 
 pub(crate) fn refusal_state(operation: &Operation) -> bool {
@@ -836,8 +945,8 @@ impl Manual {
                     if let Some(operation) = taken(found.clone()).pop() {
                         return Heard::Op(operation);
                     }
-                    if let Some(made) = found.iter().find(|entry| entry.id.starts_with("wsp_")) {
-                        return Heard::Made(made.id.clone());
+                    if let Some(made) = made_in(&found) {
+                        return Heard::Made(made);
                     }
                     self.inflight.remove(key);
                 }
@@ -950,8 +1059,8 @@ impl Manual {
         if self.record.vims_id.is_none() {
             match vims.operations_by_key(&key) {
                 Ok(found) => {
-                    if let Some(made) = found.iter().find(|entry| entry.id.starts_with("wsp_")) {
-                        self.name_workspace(made.id.clone());
+                    if let Some(made) = made_in(&found) {
+                        self.name_workspace(made);
                     }
                 }
                 Err(error) => {
@@ -3268,11 +3377,7 @@ mod tests {
                 1,
                 found(json!([{"id": "op_1", "status": "running"}])),
             );
-            let settling = tokio::spawn(
-                rig.relay
-                    .clone()
-                    .settle_cut_off_after(rig.clock.now()),
-            );
+            let settling = tokio::spawn(rig.relay.clone().settle_cut_off_after(rig.clock.now()));
             rig.clock.advance(SETTLE_AFTER);
             until(|| list_calls(&rig) == 1).await;
             assert_eq!(now(&rig, record.workspace), record);
@@ -3340,6 +3445,7 @@ mod tests {
             );
             let record = held(None);
             keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
             let running = tokio::spawn(rig.relay.clone().run());
             for _ in 0..250 {
                 if rounds.load(std::sync::atomic::Ordering::SeqCst) > 0 {
