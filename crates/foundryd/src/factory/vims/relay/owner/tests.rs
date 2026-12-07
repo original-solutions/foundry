@@ -4557,3 +4557,496 @@ mod refused_attempts {
         assert!(record.attempts.is_empty(), "{record:?}");
     }
 }
+
+mod ending {
+    use super::*;
+
+    const UNNAMED_START: &str = r#"{"hook_event_name":"SessionStart"}"#;
+
+    fn resumes(command: &[String], id: &str) -> bool {
+        command
+            .windows(2)
+            .any(|pair| pair[0] == "--resume" && pair[1] == id)
+    }
+
+    fn calls_of(rig: &Rig, command: &str) -> Vec<Call> {
+        rig.vims
+            .calls()
+            .into_iter()
+            .filter(|call| call.command() == command)
+            .collect()
+    }
+
+    fn read_started(rig: &Rig, session: SessionId, start: &str) -> Owner {
+        let mut owner = started(rig, session, 1);
+        rig.append(session, start);
+        rig.ticks(&mut owner, a(), 2);
+        owner
+    }
+
+    fn ran_and_failed(rig: &Rig, step: &str, logs: &str) {
+        rig.vims.when(
+            "exec",
+            &format!("foundry-relay-{step}"),
+            Reply::ok(
+                json!({"id": format!("op_{step}"), "status": "succeeded", "exitCode": 1})
+                    .to_string(),
+            ),
+        );
+        for _ in 0..20 {
+            rig.vims.on("operation logs", Reply::ok(logs.to_owned()));
+        }
+    }
+
+    fn failed_at_its_first_prompt(rig: &Rig, session: SessionId) -> Owner {
+        let mut owner = Owner::new(Plan {
+            prompt: Some("fix the flaky test".into()),
+            ..plan(session, 1)
+        });
+        rig.ticks(&mut owner, a(), 2);
+        rig.append(session, START);
+        ran_and_failed(rig, "prompt", "tmux: can't find session\n");
+        rig.ticks(&mut owner, a(), 5);
+        assert_eq!(rig.execs("prompt").len(), 1);
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Failed);
+        owner
+    }
+
+    fn stopped_by_hand(rig: &Rig, session: SessionId, start: &str) -> Owner {
+        let mut owner = read_started(rig, session, start);
+        owner.stop(&rig.ctx(a())).unwrap();
+        rig.ticks(&mut owner, a(), 6);
+        assert_eq!(rig.execs("kill").len(), 1, "{:?}", rig.vims.calls());
+        owner
+    }
+
+    #[test]
+    fn a_manual_stop_captures_then_kills_under_their_keys_and_leaves_the_workspace() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = read_started(&rig, session, START);
+
+        owner.stop(&rig.ctx(a())).unwrap();
+        assert!(rig.record(session).unwrap().stop_pending);
+        rig.ticks(&mut owner, a(), 6);
+
+        let captures = rig.execs("capture");
+        let kills = rig.execs("kill");
+        assert_eq!(captures.len(), 1);
+        assert_eq!(kills.len(), 1);
+        assert_eq!(
+            captures[0].key(),
+            Some(keys::session_key(session, &SessionStep::Capture(1), 1).as_str())
+        );
+        assert_eq!(
+            kills[0].key(),
+            Some(keys::session_key(session, &SessionStep::Kill(1), 1).as_str())
+        );
+        let calls = rig.vims.calls();
+        let at = |name: &str| {
+            calls
+                .iter()
+                .position(|call| call.argv().iter().any(|arg| arg == name))
+                .unwrap()
+        };
+        assert!(at("foundry-relay-capture") < at("foundry-relay-kill"));
+        assert!(!rig.kept(session).running);
+        let record = rig.record(session).unwrap();
+        assert!(!record.stop_pending);
+        assert_eq!(record.state, SessionState::Finished);
+        assert_eq!(record.steps.kill, 1);
+        for command in ["remove", "stop", "pause"] {
+            assert!(calls_of(&rig, command).is_empty(), "the workspace stays");
+        }
+    }
+
+    #[test]
+    fn a_manual_stop_on_a_sleeping_workspace_is_pending_until_its_wake_then_captures_and_kills() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = read_started(&rig, session, START);
+        *rig.room.granted.lock().unwrap() = false;
+        rig.vims.sleep(WS);
+        owner.set_power(Power::Asleep, &rig.ctx(a()));
+
+        owner.stop(&rig.ctx(a())).unwrap();
+        rig.ticks(&mut owner, a(), 4);
+
+        assert!(calls_of(&rig, "start").is_empty(), "no room, no wake");
+        assert!(rig.execs("capture").is_empty());
+        assert!(rig.execs("kill").is_empty());
+        assert!(rig.record(session).unwrap().stop_pending);
+        assert!(
+            owner
+                .waiting()
+                .is_some_and(|reason| reason.contains("Vims is full")),
+            "{:?}",
+            owner.waiting()
+        );
+
+        *rig.room.granted.lock().unwrap() = true;
+        rig.ticks(&mut owner, a(), 6);
+
+        assert_eq!(calls_of(&rig, "start").len(), 1);
+        assert_eq!(rig.execs("capture").len(), 1);
+        assert_eq!(rig.execs("kill").len(), 1);
+        let record = rig.record(session).unwrap();
+        assert!(!record.stop_pending);
+        assert_eq!(record.state, SessionState::Finished);
+        assert_eq!(
+            rig.kept(session).launches,
+            1,
+            "a wake to stop launches nothing"
+        );
+    }
+
+    #[test]
+    fn an_owner_restarted_while_a_stop_is_pending_captures_and_kills() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut first = read_started(&rig, session, START);
+        first.stop(&rig.ctx(a())).unwrap();
+        drop(first);
+
+        let mut owner = Owner::new(plan(session, 1));
+        rig.ticks(&mut owner, a(), 8);
+
+        assert_eq!(rig.execs("capture").len(), 1);
+        assert_eq!(rig.execs("kill").len(), 1);
+        assert!(!rig.kept(session).running);
+        let record = rig.record(session).unwrap();
+        assert!(!record.stop_pending);
+        assert_eq!(record.state, SessionState::Finished);
+    }
+
+    #[test]
+    fn a_stop_is_refused_once_the_session_has_finished_and_on_a_factory_session() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = stopped_by_hand(&rig, session, START);
+        assert!(owner.stop(&rig.ctx(a())).is_err());
+
+        let factory = SessionId::random();
+        let mut owner = Owner::new(factory_plan(factory, 1));
+        rig.ticks(&mut owner, a(), 2);
+        assert!(owner.stop(&rig.ctx(a())).is_err());
+        assert!(!rig.record(factory).unwrap().stop_pending);
+    }
+
+    #[test]
+    fn resume_of_a_stopped_session_is_the_next_launch_with_claude_code_s_session_id_and_no_first_prompt()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = Owner::new(Plan {
+            prompt: Some("build it".into()),
+            ..plan(session, 1)
+        });
+        rig.ticks(&mut owner, a(), 2);
+        rig.append(session, START);
+        rig.ticks(&mut owner, a(), 3);
+        assert_eq!(rig.execs("prompt").len(), 1);
+        owner.stop(&rig.ctx(a())).unwrap();
+        rig.ticks(&mut owner, a(), 6);
+        assert_eq!(rig.execs("kill").len(), 1);
+
+        owner.resume(&rig.ctx(a())).unwrap();
+        rig.ticks(&mut owner, a(), 3);
+
+        let launches = rig.execs("launch");
+        assert_eq!(launches.len(), 2);
+        assert_eq!(
+            launches[1].key(),
+            Some(keys::session_key(session, &SessionStep::Launch(2), 1).as_str())
+        );
+        let kept = rig.kept(session);
+        assert_eq!(kept.launches, 2);
+        assert!(resumes(&kept.command, "cc-1"), "{:?}", kept.command);
+        assert_eq!(
+            rig.execs("prompt").len(),
+            1,
+            "the first prompt is not sent again"
+        );
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.steps.launch, 2);
+        assert!(!record.fresh_resume);
+        assert_ne!(record.state, SessionState::Finished);
+    }
+
+    #[test]
+    fn resume_with_no_claude_code_session_id_in_the_journal_launches_a_fresh_session_and_says_so() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = stopped_by_hand(&rig, session, UNNAMED_START);
+
+        owner.resume(&rig.ctx(a())).unwrap();
+        rig.ticks(&mut owner, a(), 3);
+
+        let kept = rig.kept(session);
+        assert_eq!(kept.launches, 2);
+        assert!(
+            !kept.command.iter().any(|arg| arg == "--resume"),
+            "{:?}",
+            kept.command
+        );
+        assert!(rig.record(session).unwrap().fresh_resume);
+    }
+
+    #[test]
+    fn resume_is_refused_while_the_session_runs() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = read_started(&rig, session, START);
+
+        assert!(owner.resume(&rig.ctx(a())).is_err());
+        rig.ticks(&mut owner, a(), 3);
+        assert_eq!(rig.kept(session).launches, 1);
+    }
+
+    #[test]
+    fn a_restarted_owner_resumes_a_finished_session_from_the_launch_its_disk_kept() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        drop(stopped_by_hand(&rig, session, START));
+
+        let mut owner = Owner::new(Plan {
+            launch: None,
+            ..plan(session, 1)
+        });
+        owner.resume(&rig.ctx(a())).unwrap();
+        rig.ticks(&mut owner, a(), 4);
+
+        let launches = rig.execs("launch");
+        assert_eq!(launches.len(), 2);
+        assert_eq!(
+            launches[1].key(),
+            Some(keys::session_key(session, &SessionStep::Launch(2), 1).as_str())
+        );
+        assert!(resumes(&rig.kept(session).command, "cc-1"));
+    }
+
+    #[test]
+    fn resume_of_a_session_that_failed_with_no_session_end_launches_with_claude_code_s_session_id()
+    {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = working(&rig, session);
+        rig.vims
+            .exec(WS, &kill_exec(&caller(session, 1, a())), "test/gone")
+            .unwrap();
+        rig.ticks(&mut owner, a(), 3);
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Failed);
+
+        owner.resume(&rig.ctx(a())).unwrap();
+        rig.ticks(&mut owner, a(), 3);
+
+        let launches = rig.execs("launch");
+        assert_eq!(launches.len(), 2, "{:?}", rig.vims.calls());
+        assert_eq!(
+            launches[1].key(),
+            Some(keys::session_key(session, &SessionStep::Launch(2), 1).as_str())
+        );
+        assert!(
+            resumes(&launches[1].argv(), "cc-1"),
+            "{:?}",
+            launches[1].argv()
+        );
+        assert!(resumes(&rig.kept(session).command, "cc-1"));
+    }
+
+    #[test]
+    fn resume_on_a_sleeping_workspace_with_no_room_waits_then_wakes_and_launches_once_room_is_granted()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = stopped_by_hand(&rig, session, START);
+        *rig.room.granted.lock().unwrap() = false;
+        rig.vims.sleep(WS);
+        owner.set_power(Power::Asleep, &rig.ctx(a()));
+
+        owner.resume(&rig.ctx(a())).unwrap();
+        rig.ticks(&mut owner, a(), 4);
+
+        assert!(calls_of(&rig, "start").is_empty(), "no room, no wake");
+        assert_eq!(rig.execs("launch").len(), 1);
+        assert!(
+            owner
+                .waiting()
+                .is_some_and(|reason| reason.contains("Vims is full")),
+            "{:?}",
+            owner.waiting()
+        );
+
+        *rig.room.granted.lock().unwrap() = true;
+        rig.ticks(&mut owner, a(), 6);
+
+        let starts = calls_of(&rig, "start");
+        assert_eq!(starts.len(), 1);
+        assert_eq!(
+            starts[0].key(),
+            Some(keys::session_key(session, &SessionStep::Wake(1), 1).as_str())
+        );
+        let launches = rig.execs("launch");
+        assert_eq!(launches.len(), 2);
+        assert_eq!(
+            launches[1].key(),
+            Some(keys::session_key(session, &SessionStep::Launch(2), 1).as_str())
+        );
+        let calls = rig.vims.calls();
+        let woke = calls
+            .iter()
+            .position(|call| call.command() == "start")
+            .unwrap();
+        let relaunched = calls
+            .iter()
+            .rposition(|call| call.argv().iter().any(|arg| arg == "foundry-relay-launch"))
+            .unwrap();
+        assert!(woke < relaunched);
+    }
+
+    #[test]
+    fn resume_of_a_factory_session_is_refused_and_sends_no_launch() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = Owner::new(factory_plan(session, 1));
+        rig.ticks(&mut owner, a(), 2);
+        assert_eq!(rig.execs("launch").len(), 1);
+
+        assert!(owner.resume(&rig.ctx(a())).is_err());
+        rig.ticks(&mut owner, a(), 3);
+
+        assert_eq!(rig.execs("launch").len(), 1);
+        assert_eq!(rig.kept(session).launches, 1);
+    }
+
+    #[test]
+    fn a_stop_while_the_first_launch_s_answer_is_lost_captures_and_kills_once_the_launch_is_found()
+    {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        rig.vims.lose("foundry-relay-launch");
+        let mut owner = Owner::new(plan(session, 1));
+        rig.tick(&mut owner, a());
+        assert_eq!(
+            rig.kept(session).launches,
+            1,
+            "the launch ran, its answer lost"
+        );
+
+        owner.stop(&rig.ctx(a())).unwrap();
+        assert!(rig.record(session).unwrap().stop_pending);
+        rig.ticks(&mut owner, a(), 8);
+
+        assert_eq!(rig.execs("launch").len(), 1, "the launch is not sent again");
+        let captures = rig.execs("capture");
+        let kills = rig.execs("kill");
+        assert_eq!(captures.len(), 1, "{:?}", rig.vims.calls());
+        assert_eq!(kills.len(), 1, "{:?}", rig.vims.calls());
+        assert_eq!(
+            captures[0].key(),
+            Some(keys::session_key(session, &SessionStep::Capture(1), 1).as_str())
+        );
+        assert_eq!(
+            kills[0].key(),
+            Some(keys::session_key(session, &SessionStep::Kill(1), 1).as_str())
+        );
+        assert!(!rig.kept(session).running);
+        let record = rig.record(session).unwrap();
+        assert!(!record.stop_pending);
+        assert_eq!(record.state, SessionState::Finished);
+    }
+
+    #[test]
+    fn a_session_resumed_after_its_first_prompt_failed_is_not_failed_again_by_a_later_restart() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = failed_at_its_first_prompt(&rig, session);
+
+        owner.resume(&rig.ctx(a())).unwrap();
+        rig.ticks(&mut owner, a(), 3);
+        assert_eq!(rig.execs("launch").len(), 2);
+        assert_eq!(
+            kept(&rig.ctx(a()).dir, session, 1),
+            (None, None),
+            "nothing is owed once the resume launched"
+        );
+        drop(owner);
+
+        let mut again = Owner::new(Plan {
+            launch: None,
+            ..plan(session, 1)
+        });
+        rig.ticks(&mut again, a(), 4);
+
+        let record = rig.record(session).unwrap();
+        assert_ne!(record.state, SessionState::Failed, "{record:?}");
+        assert!(record.failure.is_none(), "{record:?}");
+        assert_eq!(rig.execs("launch").len(), 2);
+        assert_eq!(
+            rig.execs("prompt").len(),
+            1,
+            "the first prompt is not sent again"
+        );
+    }
+
+    #[test]
+    fn a_resume_after_a_failed_first_prompt_kept_across_a_restart_launches_with_claude_code_s_session_id()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = failed_at_its_first_prompt(&rig, session);
+
+        owner.resume(&rig.ctx(a())).unwrap();
+        drop(owner);
+        let (launch, prompt) = kept(&rig.ctx(a()).dir, session, 1);
+        let mut again = Owner::new(Plan {
+            launch,
+            prompt,
+            ..plan(session, 1)
+        });
+        rig.ticks(&mut again, a(), 4);
+
+        let launches = rig.execs("launch");
+        assert_eq!(launches.len(), 2, "{:?}", rig.vims.calls());
+        assert_eq!(
+            launches[1].key(),
+            Some(keys::session_key(session, &SessionStep::Launch(2), 1).as_str())
+        );
+        assert!(
+            resumes(&launches[1].argv(), "cc-1"),
+            "{:?}",
+            launches[1].argv()
+        );
+        let record = rig.record(session).unwrap();
+        assert_ne!(record.state, SessionState::Failed, "{record:?}");
+        assert_eq!(
+            rig.execs("prompt").len(),
+            1,
+            "the first prompt is not sent again"
+        );
+    }
+
+    #[test]
+    fn a_restarted_owner_resumes_a_session_whose_launch_failed_from_the_launch_its_disk_kept() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        ran_and_failed(&rig, "launch", "no such file: claude\n");
+        let mut owner = Owner::new(plan(session, 1));
+        rig.ticks(&mut owner, a(), 4);
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Failed);
+        drop(owner);
+
+        let mut again = Owner::new(Plan {
+            launch: None,
+            ..plan(session, 1)
+        });
+        again.resume(&rig.ctx(a())).unwrap();
+        rig.ticks(&mut again, a(), 4);
+
+        assert_eq!(rig.execs("launch").len(), 2, "{:?}", rig.vims.calls());
+        assert_eq!(rig.kept(session).launches, 1);
+        let record = rig.record(session).unwrap();
+        assert_ne!(record.state, SessionState::Failed, "{record:?}");
+        assert!(record.fresh_resume);
+    }
+}
