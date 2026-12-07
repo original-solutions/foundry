@@ -130,7 +130,12 @@ impl View {
         let access = access(&viewing.task, viewing.keyboard);
         let seed = match vims.output(&viewing.workspace, &seed_exec(&viewing.caller)) {
             Ok(text) => text.into_bytes(),
-            Err(error) if exited(&error, EXIT_NOT_OWNER) => return Look::Gone,
+            Err(error) if exited(&error, EXIT_NOT_OWNER) => {
+                return Look::Wait {
+                    reason: viewing.waiting,
+                    screen: std::fs::read(&viewing.screen).ok(),
+                };
+            }
             Err(error) if exited(&error, EXIT_NOT_RUNNING) => {
                 return Look::Ended {
                     reason: "the session is not running".into(),
