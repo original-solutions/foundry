@@ -113,8 +113,8 @@ describe("composerPlan for a single task", () => {
     expect(idle.shown).toBe("fix the login redirect");
   });
 
-  it("keeps the words of a task whose name has no free branch", () => {
-    expect(taskName("Fix the login redirect, please now and then more")).toBe("fix the login redirect, please now");
+  it("takes the first five words of a task for its name", () => {
+    expect(taskName("Fix the login redirect, please now and then more")).toBe("fix the login redirect, please");
   });
 });
 

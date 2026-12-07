@@ -2,18 +2,17 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { AttachButton, addFiles, FileChips } from "./Attachments";
 import { cannotFetch, listMachines, MAX_CARRIED_FILE, type MachineHeld, type Project, type SharedSettings, type When } from "./api";
-import { safeBranch, sameBranch } from "./branch";
 import { useComposerDraft, useComposerDrafts, type Draft } from "./composerDraft";
-import { promptOf, sendKey, SparkIcon } from "./FirstPrompt";
+import { composerPlan, filesNeedMachine, filesNeedTask, filesTooBig, machineOf } from "./composerPlan";
+import { sendKey, SparkIcon } from "./FirstPrompt";
 import type { WorkspaceView } from "./fleet";
 import { jumpKey, SearchIcon } from "./JumpPalette";
 import { inlineField, primaryButton } from "./Modal";
 import { makeWorkspace, SessionNotStarted, vimsOffered, whereOf, type CreateInput } from "./launch";
 import { Projects } from "./Projects";
-import { BranchIcon, leftOver, PlannedList, SplitButton, useStartEach, type Planned } from "./SplitTasks";
-import { ITEM, listOf } from "./tasks";
+import { BranchIcon, leftOver, PlannedList, SplitButton, useStartEach } from "./SplitTasks";
 import { ProjectFace } from "./ProjectFace";
-import { browserZone, createSchedule, days, scheduleStem, slotText, whenOf, type Day, type NewSchedule } from "./scheduleApi";
+import { browserZone, createSchedule, days, slotText, whenOf, type Day, type NewSchedule } from "./scheduleApi";
 
 export function useCreateWorkspace() {
   const [step, setStep] = useState<"branch" | "session">("branch");
@@ -32,79 +31,8 @@ export function useCreateWorkspace() {
 
 export type Launch = ReturnType<typeof useCreateWorkspace>;
 
-const filesNeedTask = "Say what Claude should do with the files";
-const filesNeedMachine = "Pick a machine to send files with the task";
-const filesTooBig = (name: string) => `${name} is over ${MAX_CARRIED_FILE >> 20} MB, the most sent to another machine`;
+export { taskName } from "./composerPlan";
 
-const NAME_WORDS = 5;
-const NAME_AT_MOST = 40;
-
-const githubLink = /^https?:\/\/(?:www\.)?github\.com\/[^/]+\/[^/]+\/(pull|issues)\/(\d+)(?:[/?#]\S*)?$/;
-const reference = /^(pr|issue)#(\d+)$/;
-const number = /^#(\d+)$/;
-
-const bare = (word: string) => word.replace(/^[(<[]+/, "").replace(/[)>\].!?,;:…]+$/u, "");
-
-function nameWords(line: string): string[] {
-  const words = line.trim().toLowerCase().split(/\s+/);
-  if (words[0]?.startsWith("/")) words[0] = words[0].slice(1);
-  const kept: string[] = [];
-  for (let i = 0; i < words.length; i++) {
-    const word = bare(words[i]);
-    const link = githubLink.exec(word);
-    const ref = reference.exec(word);
-    const next = number.exec(bare(words[i + 1] ?? ""));
-    if (link) kept.push(link[1] === "pull" ? "pr" : "issue", link[2]);
-    else if (ref) kept.push(ref[1], ref[2]);
-    else if ((word === "pr" || word === "issue") && next) {
-      kept.push(word, next[1]);
-      i++;
-    } else if (!/^https?:\/\//.test(word) && words[i]) kept.push(words[i]);
-  }
-  return kept;
-}
-
-export function taskName(task: string): string {
-  const line = task.split("\n").find((l) => l.trim() !== "") ?? "";
-  let name = "";
-  for (const word of nameWords(line.trim().replace(ITEM, "")).slice(0, NAME_WORDS)) {
-    const next = name ? `${name} ${word}` : word;
-    if (next.length > NAME_AT_MOST) break;
-    name = next;
-  }
-  return name.replace(/[.!?,;:…]+$/u, "");
-}
-
-function holder(name: string, project: Project | undefined, workspaces: WorkspaceView[]) {
-  const branch = safeBranch(name);
-  return project ? workspaces.find((w) => w.project === project.name && w.branch !== null && sameBranch(w.branch, branch)) : undefined;
-}
-
-const NAME_TRIES = 20;
-
-function freeNames(name: string, project: Project | undefined, workspaces: WorkspaceView[]): string[] {
-  if (!name) return [];
-  const names: string[] = [];
-  const branches: string[] = [];
-  for (let n = 1; n <= NAME_TRIES + workspaces.length && names.length < NAME_TRIES; n++) {
-    const next = n === 1 ? name : `${name} ${n}`;
-    const branch = safeBranch(next);
-    if (branches.some((b) => sameBranch(b, branch))) continue;
-    branches.push(branch);
-    if (!holder(next, project, workspaces)) names.push(next);
-  }
-  return names;
-}
-
-function planOf(items: string[], project: Project | undefined, workspaces: WorkspaceView[]): Planned[] {
-  const plan: Planned[] = [];
-  for (const prompt of items) {
-    const before = plan.map((p) => safeBranch(p.name));
-    const [name = "", ...then] = freeNames(taskName(prompt), project, workspaces).filter((next) => !before.some((b) => sameBranch(b, safeBranch(next))));
-    plan.push({ name, then, prompt });
-  }
-  return plan;
-}
 
 export function Composer({
   mode,
@@ -163,21 +91,11 @@ export function Composer({
   const attaching = files.length > 0;
   const project = projects.find((p) => p.id === projectId) ?? projects[0];
   const vims = project !== undefined && vimsOffered(project, settings, held);
-  const machine = drafted === "vims" && !vims ? undefined : drafted;
-  const prompt = promptOf(task);
-  const suggestions = repeating ? [scheduleStem(taskName(task))].filter(Boolean) : freeNames(taskName(task), project, workspaces);
-  const suggested = suggestions[0] ?? "";
-  const chosen = name.trim() || suggested;
-  const unfree = !suggested && taskName(task) ? taskName(task) : "";
-  const taken = repeating ? undefined : name.trim() ? holder(name.trim(), project, workspaces) : unfree ? holder(unfree, project, workspaces) : undefined;
+  const machine = machineOf(drafted, vims);
   const { create, step, made } = launch;
   const warning = create.data?.warning ?? null;
   const models = [...new Set(["opus", "sonnet", ...workspaces.flatMap((w) => w.sessions.map((s) => s.model))])];
-  const shown = (create.isPending || made) && launch.name ? launch.name : chosen;
-  const branch = repeating ? `${safeBranch(shown)}-YYMMDD-HHMM` : safeBranch(shown);
-  const items = listOf(task);
   const sent = each.run.isPending ? each.run.variables : undefined;
-  const plan = sent ? sent.map((input) => ({ name: input.name, then: input.then, prompt: input.prompt ?? "" })) : split && items && !attaching ? planOf(items, project, workspaces) : undefined;
   const busy = create.isPending || each.run.isPending || schedule.isPending;
   const tooBig = attaching && machine !== undefined && machine !== "choose" && machine !== "vims" ? files.find((f) => f.size > MAX_CARRIED_FILE) : undefined;
   const takesFiles = attachable && !repeating && !busy && !made;
@@ -189,38 +107,12 @@ export function Composer({
     if (next.files.length > 0) setSplit(false);
   };
   const when = repeating ? whenOf(repeat, time, day) : undefined;
+  const planning = { draft, machine, repeating, split, attaching, busy, made, tooBig, sent, project, workspaces, launch: { pending: create.isPending, name: launch.name } };
+  const unscheduled = composerPlan({ ...planning, scheduled: false, sending: undefined });
   const sending: NewSchedule | undefined =
-    project && prompt && chosen && model.trim() && when ? { project: project.id, base: base.trim(), name: chosen, model: model.trim(), prompt, when, zone: browserZone() } : undefined;
+    project && unscheduled.prompt && unscheduled.chosen && model.trim() && when ? { project: project.id, base: base.trim(), name: unscheduled.chosen, model: model.trim(), prompt: unscheduled.prompt, when, zone: browserZone() } : undefined;
   const scheduled = repeating && schedule.isSuccess && sending !== undefined && JSON.stringify(schedule.variables) === JSON.stringify(sending);
-  const ready = repeating
-    ? sending !== undefined && !busy && !scheduled
-    : plan
-      ? Boolean(project && model.trim()) && plan.every((p) => p.name) && !busy
-      : Boolean(project && chosen && model.trim()) && !taken && !busy && !made && (!attaching || (Boolean(prompt) && machine !== "choose" && machine !== "vims" && !tooBig));
-  const startOff =
-    ready || busy || made || !project || scheduled
-      ? undefined
-      : repeating
-        ? !prompt
-          ? "Write the task to schedule"
-          : !chosen
-            ? "Name the workspace to schedule it"
-            : !model.trim()
-              ? "Name the model to run"
-              : !when
-                ? "Set the time it runs at"
-                : undefined
-        : attaching && !prompt
-          ? filesNeedTask
-          : attaching && (machine === "choose" || machine === "vims")
-            ? filesNeedMachine
-            : tooBig
-              ? filesTooBig(tooBig.name)
-        : !plan && !chosen
-          ? "Write a task, or name the workspace, to start"
-          : !model.trim()
-            ? "Name the model to run"
-            : undefined;
+  const { prompt, suggestions, suggested, chosen, taken, shown, branch, items, plan, ready, startOff } = composerPlan({ ...planning, scheduled, sending });
   const filesHint = startOff === filesNeedTask || startOff === filesNeedMachine || (tooBig && startOff === filesTooBig(tooBig.name)) ? startOff : undefined;
   const bar = mode === "bar";
   const open = !bar || focused || managing || task !== "" || name !== "" || busy || create.isError || each.run.isSuccess || schedule.isError || schedule.isSuccess;
