@@ -1406,21 +1406,14 @@ impl Manual {
         let Some(vims_id) = self.record.vims_id.clone() else {
             return;
         };
-        match self.marked() {
-            Some(true) => self.done = true,
-            Some(false) => self.own_session(vims_id),
-            None => {}
-        }
-    }
-
-    fn marked(&self) -> Option<bool> {
         let workspace = self.record.workspace;
-        let read = lock(&self.relay.store).manual_workspace(workspace);
-        match read {
-            Ok(stored) => Some(stored.is_some_and(|stored| stored.removal_asked || stored.removed)),
-            Err(error) => {
-                tracing::warn!("relay: manual workspace {workspace} could not be read: {error}");
-                None
+        match self.relay.marked(workspace) {
+            Ok(true) => self.done = true,
+            Ok(false) => self.own_session(vims_id),
+            Err(refusal) => {
+                tracing::warn!(
+                    "relay: manual workspace {workspace} could not be read: {refusal:?}"
+                );
             }
         }
     }
@@ -1449,8 +1442,15 @@ impl Manual {
             }),
             prompt: self.start.prompt.clone(),
         });
-        if self.marked() == Some(true) {
-            self.relay.retire_on(workspace);
+        match self.relay.marked(workspace) {
+            Ok(false) => {}
+            Ok(true) => self.relay.retire_on(workspace),
+            Err(refusal) => {
+                tracing::warn!(
+                    "relay: manual workspace {workspace} could not be read after its owner was made, so the owner is retired: {refusal:?}"
+                );
+                self.relay.retire_on(workspace);
+            }
         }
         self.done = true;
     }
@@ -4124,25 +4124,52 @@ mod tests {
                 .unwrap()
         }
 
+        fn provision_failed(rig: &Rig) -> (WorkspaceId, Manual) {
+            rig.script("factory:\n  provision:\n    - make setup\n", 1);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            let workspace = manual.workspace();
+            for _ in 0..200 {
+                if stored(rig, workspace).setup_failed {
+                    break;
+                }
+                assert!(
+                    !manual.step(),
+                    "the start ended before its provision failed"
+                );
+                rig.clock.advance(READ_EVERY);
+            }
+            assert!(stored(rig, workspace).setup_failed);
+            (workspace, manual)
+        }
+
+        fn unreadable(rig: &Rig) {
+            rusqlite::Connection::open(rig._dir.path().join("a.db"))
+                .unwrap()
+                .execute(
+                    "UPDATE factory_records SET record = '{}' WHERE kind = 'host_workspace'",
+                    [],
+                )
+                .unwrap();
+        }
+
+        fn unreadable_rows(rig: &Rig) -> i64 {
+            rusqlite::Connection::open(rig._dir.path().join("a.db"))
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM factory_records \
+                     WHERE kind = 'host_workspace' AND record = '{}'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        }
+
         #[test]
         fn an_archive_between_a_failed_provision_and_the_launch_ends_the_start_with_no_launch() {
             for (removal, removed) in [(Reply::ok("{}"), true), (Reply::timeout(), false)] {
                 let rig = Rig::new();
-                rig.script("factory:\n  provision:\n    - make setup\n", 1);
                 rig.vims.on("remove", removal);
-                let (_, mut manual) = rig.begin(start()).unwrap();
-                let workspace = manual.workspace();
-                for _ in 0..200 {
-                    if stored(&rig, workspace).setup_failed {
-                        break;
-                    }
-                    assert!(
-                        !manual.step(),
-                        "the start ended before its provision failed"
-                    );
-                    rig.clock.advance(READ_EVERY);
-                }
-                assert!(stored(&rig, workspace).setup_failed);
+                let (workspace, mut manual) = provision_failed(&rig);
                 assert!(rig.execs("relay-launch").is_empty());
 
                 rig.relay.archive(workspace, true).unwrap();
@@ -4173,21 +4200,8 @@ mod tests {
         fn an_archive_after_the_launch_check_retires_the_owner_before_it_launches() {
             for (removal, removed) in [(Reply::ok("{}"), true), (Reply::timeout(), false)] {
                 let rig = Rig::new();
-                rig.script("factory:\n  provision:\n    - make setup\n", 1);
                 rig.vims.on("remove", removal);
-                let (_, mut manual) = rig.begin(start()).unwrap();
-                let workspace = manual.workspace();
-                for _ in 0..200 {
-                    if stored(&rig, workspace).setup_failed {
-                        break;
-                    }
-                    assert!(
-                        !manual.step(),
-                        "the start ended before its provision failed"
-                    );
-                    rig.clock.advance(READ_EVERY);
-                }
-                assert!(stored(&rig, workspace).setup_failed);
+                let (workspace, mut manual) = provision_failed(&rig);
 
                 rig.relay.archive(workspace, true).unwrap();
                 let vims_id = manual.record.vims_id.clone().unwrap();
@@ -4247,6 +4261,58 @@ mod tests {
             assert!(manual.unwritten);
             assert!(manual.record.setup_failed);
             assert!(!stored(&rig, workspace).setup_failed);
+        }
+
+        #[test]
+        fn a_mark_that_cannot_be_read_before_the_launch_holds_the_start_with_no_owner() {
+            let rig = Rig::new();
+            let (workspace, mut manual) = provision_failed(&rig);
+            unreadable(&rig);
+
+            for _ in 0..4 {
+                assert!(!manual.step(), "the start ended on an unreadable mark");
+                rig.clock.advance(READ_EVERY);
+                rig.relay.tick();
+            }
+
+            assert!(rig.relay.standing(keys::session_of(workspace)).is_none());
+            assert!(
+                rig.execs("relay-launch").is_empty(),
+                "{:?}",
+                rig.vims.calls()
+            );
+        }
+
+        #[test]
+        fn a_mark_that_cannot_be_read_after_the_owner_is_made_retires_it_before_it_launches() {
+            let rig = Rig::new();
+            let (workspace, mut manual) = provision_failed(&rig);
+            unreadable(&rig);
+
+            let vims_id = manual.record.vims_id.clone().unwrap();
+            manual.own_session(vims_id);
+            rig.relay.tick();
+
+            assert!(
+                rig.execs("relay-launch").is_empty(),
+                "{:?}",
+                rig.vims.calls()
+            );
+            assert!(!rig.relay.owns(keys::session_of(workspace)));
+            assert!(manual.done);
+        }
+
+        #[test]
+        fn a_write_whose_stored_mark_cannot_be_read_stores_nothing_and_is_left_unwritten() {
+            let rig = Rig::new();
+            let (_, mut manual) = rig.ready_and_started();
+            unreadable(&rig);
+
+            assert!(!manual.write(|record| record.setup_failed = true));
+
+            assert!(manual.unwritten);
+            assert!(manual.record.setup_failed);
+            assert_eq!(unreadable_rows(&rig), 1);
         }
     }
 }
