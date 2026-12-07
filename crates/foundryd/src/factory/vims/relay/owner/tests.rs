@@ -4092,6 +4092,44 @@ mod first_fence {
     }
 
     #[test]
+    fn a_restarted_split_fleet_owner_whose_failure_is_written_beside_another_machine_s_live_record_writes_it_no_more()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        started(&rig, session, 1);
+        let held = rig.record(session).unwrap();
+        fence_exits(&rig, 1);
+        let mut second = Owner::new(plan(session, 1));
+        rig.ticks(&mut second, b(), 4);
+        let written = written_by(&rig, b());
+        assert_eq!(written.len(), 1, "{written:?}");
+        let writes = rig.writes(b());
+        let logs = |rig: &Rig| {
+            rig.vims
+                .calls()
+                .into_iter()
+                .filter(|call| call.command() == "operation logs")
+                .count()
+        };
+        let fetched = logs(&rig);
+        second.retire();
+        let mut again = restarted(plan(session, 1));
+
+        rig.ticks(&mut again, b(), 4);
+
+        assert_eq!(rig.writes(b()), writes, "written once");
+        assert_eq!(written_by(&rig, b()), written);
+        assert_eq!(
+            logs(&rig),
+            fetched,
+            "the written failure's output is not read again"
+        );
+        assert!(again.record().is_none(), "{:?}", again.record());
+        assert_eq!(rig.record(session).unwrap(), held, "the live record wins");
+        assert_eq!(rig.execs("fence").len(), 2, "the fence is not sent again");
+    }
+
+    #[test]
     fn an_owner_that_cannot_read_the_record_when_its_first_fence_fails_still_writes_its_failure() {
         let rig = Rig::new();
         let session = SessionId::random();
