@@ -1,0 +1,62 @@
+# Terminal
+
+A user works in one terminal of a workspace at `/terminals/<id>`: types into a session or shell, reads its changes and steps, nudges an idle session, finds text, splits the view, and ends, clears or archives.
+
+Source: web/src/TerminalPane.tsx, web/src/TerminalHeader.tsx, web/src/TabStrip.tsx, web/src/TerminalMenu.tsx, web/src/ChangesPanel.tsx, web/src/StepsPanel.tsx, web/src/NextSteps.tsx, web/src/FindBar.tsx, web/src/KeySheet.tsx, web/src/KeyBar.tsx, web/src/Archive.tsx
+
+## Sub-features
+
+- **Type**: a session takes prompts and a shell takes commands.
+- **Tabs**: tablist `Terminals in <workspace>` holds the workspace's sessions, then its shells.
+- **New shell**: button `New in <workspace>`, then menuitem `New shell`.
+- **Changes**: dialog `Changes in <workspace>` lists every file changed since the base branch, with a diff and a `Viewed` checkbox per file.
+- **Next steps**: group `Next for <session>` holds buttons such as `Commit 1 file` for a `Ready` session whose workspace has something to ship.
+- **Steps**: complementary `Steps` lists the session's turns, by `Turns` or by `Files`.
+- **Find**: searchbox `Find in <terminal>` over the terminal, with a match count.
+- **Keyboard sheet**: dialog `Keyboard` lists every shortcut.
+- **Split**: button `Open beside` puts a second terminal beside this one.
+- **End**: stops a running terminal after a question.
+- **Clear**: removes an ended or failed terminal, without a question.
+- **Archive**: stops the workspace's terminals and removes its folder, keeping the branch.
+- **Key bar**: a touch-only bar of keys under the terminal.
+- **Rename**: menuitem `Rename` on a session.
+- **Hand a file to Claude**: drop or paste a file on the terminal to type its path.
+
+## How to get to it (user POV)
+
+- Starting a task (see [new-task](new-task.md)), a link in region `Sessions`, or a row on a board card. The URL is `/terminals/<id>`.
+- Header buttons: `Changes`, `Steps`, `Find`, `Open beside`, `More`.
+- Button `More`, or right-click a tab, for `Steps`, `Rename`, `Changes in …`, `New session in …`, `New shell in …`, `End …`, `Clear` and `Archive …`.
+- `⌘F` finds, `⌘\` splits, and `?` with nothing focused opens the keyboard sheet.
+
+## Driving it
+
+Preconditions:
+
+- The app from the README's `Run the app`, with no `fm-terminal-*` workspace.
+- One session started from dialog `New task` with task `fm-terminal-start` and project `demo` (see [new-task](new-task.md)). The browser lands on its terminal, which shows `fake agent ready` and `PROMPT="fm-terminal-start"`.
+
+- **New shell.** Click button `New in fm-terminal-start`, then menuitem `New shell`. The URL changes to a new `/terminals/<id>` and tablist `Terminals in fm-terminal-start` gains tab `shell`.
+- **Type.** Click in the shell's terminal, type `echo fm-terminal-$((6*7))` and press `Enter`. The terminal shows `fm-terminal-42`.
+- **Changes.** In the shell, run `echo hi > fm-terminal-file.txt`. Click button `Changes`. Dialog `Changes in fm-terminal-start` reads `1 uncommitted` and lists `fm-terminal-file.txt`, marked `New` and `Uncommitted`, `+1 −0`, with checkbox `Viewed`. Click button `Close changes`.
+- **Next steps.** Click the session's tab (`opus fm-terminal-start Ready`). Group `Next for opus` has button `Commit 1 file`. Click it. The session's terminal shows the typed prompt `Commit the uncommitted changes, with a message that says what they do.` and the button turns disabled.
+- **Steps.** Click button `Steps`. Complementary `Steps` has heading `Steps`, group `Show steps by` with `Turns` pressed, and a turn `“fm-terminal-start” no tools`. Click `Files`; it reads `No files or commands yet.` Click `Turns`. Click the `shell` tab; the column says `A shell has no hooks`. Click button `Close steps`.
+- **Find.** On the shell, click button `Find`. Searchbox `Find in shell` takes focus. Type `fm-terminal-4`. The status reads `1 of 1`. Press `Escape`.
+- **Keyboard sheet.** With no field or terminal focused, press `?`. Dialog `Keyboard` opens. Press `Escape`.
+- **Split.** Click button `Open beside`. Dialog `Open beside fm-terminal-start / shell` lists option `fm-terminal-start / opus Ready`. Press `Enter`. Two panes show, each with button `Close pane`. Click one `Close pane`; one pane remains.
+- **Persistence.** Reload. The tabs are still there, and the shell's terminal still shows `fm-terminal-42`.
+- **End.** On the shell, click button `More`, then menuitem `End shell…`. Dialog `End shell?` asks. Click button `End`. The shell's tab goes and the session's tab is selected.
+- **Clear.** Start another shell from `New in fm-terminal-start`, type `exit` and press `Enter`. Its tab reads `shell Failed · exit 1`. Click `More`, then menuitem `Clear`. The tab goes, with no question.
+- **Cleanup.** Click `More`, then menuitem `Archive fm-terminal-start…`. Dialog `Archive fm-terminal-start?` lists `fm-terminal-file.txt`. Click button `Archive`. The dialog comes back with button `Archive anyway`, because the file is uncommitted. Click it. The browser returns to `/` and no `fm-terminal` workspace remains.
+
+## Gotchas
+
+- The terminal is a canvas unless WebGL is off. Read its text from `.xterm-rows` only in a browser started with `--disable-webgl` (see the README's Conventions).
+- The terminal takes keys only after a click in it. `?`, `⌘K` and `⌘B` go to the terminal while it has focus. After `Escape` closes Find, focus is back in the terminal.
+- The next-steps group is named for the session (`Next for opus`), not the workspace.
+- The fake agent never commits, so after `Commit 1 file` the change stays and the button stays disabled until the session works again.
+- Ending a shell with `End` removes its tab at once. An ended or failed shell stays only when it exits by itself, as with `exit`.
+- A plain `exit` in a shell reads `Failed · exit 1`, not `Ended`.
+- Archive asks twice when the workspace has uncommitted files: first `Archive`, then `Archive anyway`.
+- The key bar shows only on a touch screen, so it is not driven here.
+- Steps, Changes and files for another machine need a second machine. `Push`, `Open a PR` and review next steps need GitHub.
