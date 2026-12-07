@@ -110,7 +110,8 @@ use foundry_proto::settings::{
 use foundry_proto::units::EpochMs;
 use tokio::time::Instant;
 
-use crate::factory::ledger::events::names::FINISHED;
+use crate::factory::ledger::events::names::{FINISHED, STATE_CHANGED};
+use crate::factory::lifecycle::State;
 use crate::factory::vims::Listed;
 use crate::factory::vims::Vims;
 use crate::factory::vims::admission::{Book, Count, Grant, Placed, Reply, RoomAsk};
@@ -1967,18 +1968,26 @@ fn owner_in_use(held: &SharedSettings, new: &foundry_proto::factory::VimsSetting
         .any(|owner| rules::owner_listed(&was, &owner) && !rules::owner_listed(&new.owners, &owner))
 }
 
-/// Whether the project has a run that has not ended: one with no `finished` event, which a run
-/// that waits on a pull request or is stuck has not. Read of the repo, `url` its clone URL.
-fn run_not_ended(store: &Store, url: &str) -> Result<bool, StoreError> {
+fn runs_not_ended(store: &Store, url: &str) -> Result<Vec<(u64, &'static str)>, StoreError> {
     let Some(repo) = github_repo(url) else {
-        return Ok(false);
+        return Ok(Vec::new());
     };
+    let mut unended = Vec::new();
     for run in store.runs_of(&repo)? {
-        if !store.run_has_event(&run, FINISHED)? {
-            return Ok(true);
+        if store.run_has_event(&run, FINISHED)? {
+            continue;
         }
+        let step = store
+            .run_events(&run)?
+            .iter()
+            .filter(|event| event.event == STATE_CHANGED)
+            .filter_map(|event| event.data.get("to").and_then(|to| to.as_str()))
+            .filter_map(State::from_name)
+            .next_back()
+            .map_or("claimed", State::name);
+        unended.push((run.issue(), step));
     }
-    Ok(false)
+    Ok(unended)
 }
 
 /// Whether a workspace of `project` is still to be removed from a host: a `host_run` record of
@@ -2089,7 +2098,7 @@ fn project_host(
         } else {
             field::TEMPLATE
         };
-        if run_not_ended(store, &entry.repo)? {
+        if !runs_not_ended(store, &entry.repo)?.is_empty() {
             return breaks(
                 format!(
                     "cannot turn {kind} off or change its templates while the project has a run \
@@ -2149,10 +2158,17 @@ fn project_host(
                 Some(field::ON),
             );
         }
-        if run_not_ended(store, &entry.repo)? {
+        let unended = runs_not_ended(store, &entry.repo)?;
+        if !unended.is_empty() {
+            let named = unended
+                .iter()
+                .map(|(issue, step)| format!("#{issue} ({step})"))
+                .collect::<Vec<_>>()
+                .join(", ");
             return breaks(
                 format!(
-                    "cannot turn {kind} on while the project has a fleet run that has not ended"
+                    "cannot turn {kind} on while the project has fleet runs that have not ended: \
+                     {named}"
                 ),
                 Some(field::ON),
             );
@@ -5330,7 +5346,10 @@ mod tests {
         run_event(&h, 4, "finished");
         let (why, field) = refusal(&h, &turn_on("portal")).await;
         assert_eq!(field, Some("on"));
-        assert!(why.contains("fleet runs that have not ended: #3 ("), "{why}");
+        assert!(
+            why.contains("fleet runs that have not ended: #3 ("),
+            "{why}"
+        );
         assert!(h.vims.calls().is_empty());
     }
 
