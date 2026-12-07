@@ -4,6 +4,9 @@ use std::convert::Infallible;
 use std::fmt;
 use std::str::FromStr;
 
+use foundry_proto::ids::SessionId;
+use uuid::Uuid;
+
 use crate::factory::text::is_commit_id;
 
 pub(crate) fn canonical<T: FromStr>(text: &str) -> Option<T> {
@@ -129,7 +132,86 @@ pub enum Step {
         workspace: String,
         why: String,
     },
+    RoundArchiving {
+        kind: RoundKind,
+        k: u32,
+        workspace: Option<String>,
+    },
+    RoundArchiveAsked {
+        kind: RoundKind,
+        k: u32,
+    },
+    RoundMachine {
+        kind: RoundKind,
+        k: u32,
+        machine: Option<String>,
+    },
+    RoundMachineGivenUp {
+        kind: RoundKind,
+        k: u32,
+        machine: Option<String>,
+    },
+    RoundRequested {
+        kind: RoundKind,
+        k: u32,
+        name: Option<String>,
+    },
+    RoundWorkspace {
+        kind: RoundKind,
+        k: u32,
+        workspace: Option<String>,
+    },
+    RoundEndingSessions {
+        kind: RoundKind,
+        k: u32,
+    },
+    RoundSending {
+        kind: RoundKind,
+        k: u32,
+    },
+    RoundResending {
+        kind: RoundKind,
+        k: u32,
+        count: u64,
+    },
+    ResumeTurnFailing {
+        session: SessionId,
+        turn: u64,
+        generation: u64,
+        ms: u64,
+    },
+    ResumeTurnAnswered {
+        session: SessionId,
+        turn: u64,
+    },
+    ResumeTurnWaiting {
+        session: SessionId,
+        turn: u64,
+        generation: u64,
+        ms: u64,
+    },
+    ResumeTurnShown {
+        session: SessionId,
+        turn: u64,
+    },
+    FeedbackRead {
+        generation: u64,
+        ms: u64,
+        result: Option<ReadResult>,
+    },
+    ClaimMoved {
+        machine: String,
+    },
+    ClaimMovedGivenUp {
+        machine: String,
+    },
     Unknown(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadResult {
+    Clean,
+    Found,
 }
 
 impl Step {
@@ -155,6 +237,56 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("build-archive-failed", None) => Some(Step::BuildArchiveFailed),
         ("reconcile-session-ended", None) => Some(Step::ReconcileSessionEnded),
         (_, None) => None,
+        ("resume-turn-failing", Some(rest)) => {
+            let (session, turn, generation, ms) = turn_since(rest)?;
+            Some(Step::ResumeTurnFailing {
+                session,
+                turn,
+                generation,
+                ms,
+            })
+        }
+        ("resume-turn-waiting", Some(rest)) => {
+            let (session, turn, generation, ms) = turn_since(rest)?;
+            Some(Step::ResumeTurnWaiting {
+                session,
+                turn,
+                generation,
+                ms,
+            })
+        }
+        ("resume-turn-answered", Some(rest)) => {
+            let (session, turn) = turn_of(rest)?;
+            Some(Step::ResumeTurnAnswered { session, turn })
+        }
+        ("resume-turn-shown", Some(rest)) => {
+            let (session, turn) = turn_of(rest)?;
+            Some(Step::ResumeTurnShown { session, turn })
+        }
+        ("feedback-read", Some(rest)) => {
+            let mut part = rest.split(' ');
+            let (generation, ms) = (canonical(part.next()?)?, canonical(part.next()?)?);
+            let result = match part.next() {
+                None => None,
+                Some("clean") => Some(ReadResult::Clean),
+                Some("found") => Some(ReadResult::Found),
+                Some(_) => return None,
+            };
+            if part.next().is_some() {
+                return None;
+            }
+            Some(Step::FeedbackRead {
+                generation,
+                ms,
+                result,
+            })
+        }
+        ("claim-moved", Some(rest)) => Some(Step::ClaimMoved {
+            machine: rest.to_owned(),
+        }),
+        ("claim-moved-given-up", Some(rest)) => Some(Step::ClaimMovedGivenUp {
+            machine: rest.to_owned(),
+        }),
         ("gate-requested", Some(rest)) => {
             let mut part = rest.split(' ');
             Some(Step::GateRequested {
@@ -315,7 +447,90 @@ fn parse_gate(text: &str) -> Option<Step> {
                 why: why.to_owned(),
             })
         }
+        (name, Some(rest)) => parse_round(name, rest),
+    }
+}
+
+fn parse_round(name: &str, rest: &str) -> Option<Step> {
+    let (kind, step) = match name.split_once('-')? {
+        ("resume", step) => (RoundKind::Resume, step),
+        ("feedback", step) => (RoundKind::Feedback, step),
+        _ => return None,
+    };
+    if step == "resending" {
+        let (k, count) = rest.split_once(' ')?;
+        return Some(Step::RoundResending {
+            kind,
+            k: canonical(k)?,
+            count: canonical(count)?,
+        });
+    }
+    let (k, tail) = match rest.split_once(' ') {
+        Some((k, tail)) => (k, Some(tail.to_owned())),
+        None => (rest, None),
+    };
+    let k = canonical(k)?;
+    match step {
+        "archiving" => Some(Step::RoundArchiving {
+            kind,
+            k,
+            workspace: tail,
+        }),
+        "archive-asked" => Some(Step::RoundArchiveAsked { kind, k }),
+        "machine" => Some(Step::RoundMachine {
+            kind,
+            k,
+            machine: tail,
+        }),
+        "machine-given-up" => Some(Step::RoundMachineGivenUp {
+            kind,
+            k,
+            machine: tail,
+        }),
+        "requested" => Some(Step::RoundRequested {
+            kind,
+            k,
+            name: tail,
+        }),
+        "workspace" => Some(Step::RoundWorkspace {
+            kind,
+            k,
+            workspace: tail,
+        }),
+        "ending-sessions" => Some(Step::RoundEndingSessions { kind, k }),
+        "sending" => Some(Step::RoundSending { kind, k }),
         _ => None,
+    }
+}
+
+fn session(text: &str) -> Option<SessionId> {
+    let id = Uuid::parse_str(text).ok()?;
+    (id.to_string() == text).then_some(SessionId(id))
+}
+
+fn turn_of(rest: &str) -> Option<(SessionId, u64)> {
+    let (id, turn) = rest.split_once(' ')?;
+    Some((session(id)?, canonical(turn)?))
+}
+
+fn turn_since(rest: &str) -> Option<(SessionId, u64, u64, u64)> {
+    let mut part = rest.split(' ');
+    let (id, turn, generation, ms) = (part.next()?, part.next()?, part.next()?, part.next()?);
+    if part.next().is_some() {
+        return None;
+    }
+    Some((
+        session(id)?,
+        canonical(turn)?,
+        lenient(generation)?,
+        lenient(ms)?,
+    ))
+}
+
+fn tail(f: &mut fmt::Formatter<'_>, tail: &Option<String>) -> fmt::Result {
+    match tail {
+        Some(tail) => write!(f, " {tail}"),
+        None => Ok(()),
     }
 }
 
@@ -400,6 +615,66 @@ impl fmt::Display for Step {
             Step::ReconcileLeft { workspace, why } => {
                 write!(f, "reconcile-left {workspace} {why}")
             }
+            Step::RoundArchiving { kind, k, workspace } => {
+                write!(f, "{}{k}", kind.archiving())?;
+                tail(f, workspace)
+            }
+            Step::RoundArchiveAsked { kind, k } => write!(f, "{}{k}", kind.archive_asked()),
+            Step::RoundMachine { kind, k, machine } => {
+                write!(f, "{}{k}", kind.machine())?;
+                tail(f, machine)
+            }
+            Step::RoundMachineGivenUp { kind, k, machine } => {
+                write!(f, "{}{k}", kind.machine_given_up())?;
+                tail(f, machine)
+            }
+            Step::RoundRequested { kind, k, name } => {
+                write!(f, "{}{k}", kind.requested())?;
+                tail(f, name)
+            }
+            Step::RoundWorkspace { kind, k, workspace } => {
+                write!(f, "{}{k}", kind.workspace())?;
+                tail(f, workspace)
+            }
+            Step::RoundEndingSessions { kind, k } => {
+                write!(f, "{}{k}", kind.ending_sessions())
+            }
+            Step::RoundSending { kind, k } => write!(f, "{}{k}", kind.sending()),
+            Step::RoundResending { kind, k, count } => {
+                write!(f, "{}{k} {count}", kind.resending())
+            }
+            Step::ResumeTurnFailing {
+                session,
+                turn,
+                generation,
+                ms,
+            } => write!(f, "resume-turn-failing {session} {turn} {generation} {ms}"),
+            Step::ResumeTurnAnswered { session, turn } => {
+                write!(f, "resume-turn-answered {session} {turn}")
+            }
+            Step::ResumeTurnWaiting {
+                session,
+                turn,
+                generation,
+                ms,
+            } => write!(f, "resume-turn-waiting {session} {turn} {generation} {ms}"),
+            Step::ResumeTurnShown { session, turn } => {
+                write!(f, "resume-turn-shown {session} {turn}")
+            }
+            Step::FeedbackRead {
+                generation,
+                ms,
+                result,
+            } => {
+                write!(f, "feedback-read {generation} {ms}")?;
+                match result {
+                    None => Ok(()),
+                    Some(ReadResult::Clean) => f.write_str(" clean"),
+                    Some(ReadResult::Found) => f.write_str(" found"),
+                }
+            }
+            Step::ClaimMoved { machine } => write!(f, "claim-moved {machine}"),
+            Step::ClaimMovedGivenUp { machine } => write!(f, "claim-moved-given-up {machine}"),
             Step::Unknown(text) => f.write_str(text),
         }
     }
@@ -441,38 +716,7 @@ pub const COMMENT_DROPPED: &str = "comment-dropped";
 pub const LAUNCH_TAKEN: &str = "launch-taken ";
 pub const LAUNCH_RESENT: &str = "launch-resent ";
 
-pub mod resume {
-    pub const ARCHIVING: &str = "resume-archiving ";
-    pub const ARCHIVE_ASKED: &str = "resume-archive-asked ";
-    pub const MACHINE: &str = "resume-machine ";
-    pub const REQUESTED: &str = "resume-requested ";
-    pub const WORKSPACE: &str = "resume-workspace ";
-    pub const ENDING_SESSIONS: &str = "resume-ending-sessions ";
-    pub const SENDING: &str = "resume-sending ";
-    pub const RESENDING: &str = "resume-resending ";
-    pub const MACHINE_GIVEN_UP: &str = "resume-machine-given-up ";
-    pub const CLAIM_MOVED: &str = "claim-moved ";
-    pub const CLAIM_GIVEN_UP: &str = "claim-moved-given-up ";
-    pub const TURN_FAILING: &str = "resume-turn-failing ";
-    pub const TURN_ANSWERED: &str = "resume-turn-answered ";
-    pub const TURN_WAITING: &str = "resume-turn-waiting ";
-    pub const TURN_SHOWN: &str = "resume-turn-shown ";
-}
-
-pub mod feedback {
-    pub const READ: &str = "feedback-read ";
-    pub const MACHINE: &str = "feedback-machine ";
-    pub const MACHINE_GIVEN_UP: &str = "feedback-machine-given-up ";
-    pub const ARCHIVING: &str = "feedback-archiving ";
-    pub const ARCHIVE_ASKED: &str = "feedback-archive-asked ";
-    pub const REQUESTED: &str = "feedback-requested ";
-    pub const WORKSPACE: &str = "feedback-workspace ";
-    pub const ENDING_SESSIONS: &str = "feedback-ending-sessions ";
-    pub const SENDING: &str = "feedback-sending ";
-    pub const RESENDING: &str = "feedback-resending ";
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RoundKind {
     Resume,
     Feedback,
@@ -481,64 +725,64 @@ pub enum RoundKind {
 impl RoundKind {
     pub fn archiving(self) -> &'static str {
         match self {
-            Self::Resume => resume::ARCHIVING,
-            Self::Feedback => feedback::ARCHIVING,
+            Self::Resume => "resume-archiving ",
+            Self::Feedback => "feedback-archiving ",
         }
     }
 
     pub fn archive_asked(self) -> &'static str {
         match self {
-            Self::Resume => resume::ARCHIVE_ASKED,
-            Self::Feedback => feedback::ARCHIVE_ASKED,
+            Self::Resume => "resume-archive-asked ",
+            Self::Feedback => "feedback-archive-asked ",
         }
     }
 
     pub fn machine(self) -> &'static str {
         match self {
-            Self::Resume => resume::MACHINE,
-            Self::Feedback => feedback::MACHINE,
+            Self::Resume => "resume-machine ",
+            Self::Feedback => "feedback-machine ",
         }
     }
 
     pub fn machine_given_up(self) -> &'static str {
         match self {
-            Self::Resume => resume::MACHINE_GIVEN_UP,
-            Self::Feedback => feedback::MACHINE_GIVEN_UP,
+            Self::Resume => "resume-machine-given-up ",
+            Self::Feedback => "feedback-machine-given-up ",
         }
     }
 
     pub fn requested(self) -> &'static str {
         match self {
-            Self::Resume => resume::REQUESTED,
-            Self::Feedback => feedback::REQUESTED,
+            Self::Resume => "resume-requested ",
+            Self::Feedback => "feedback-requested ",
         }
     }
 
     pub fn workspace(self) -> &'static str {
         match self {
-            Self::Resume => resume::WORKSPACE,
-            Self::Feedback => feedback::WORKSPACE,
+            Self::Resume => "resume-workspace ",
+            Self::Feedback => "feedback-workspace ",
         }
     }
 
     pub fn ending_sessions(self) -> &'static str {
         match self {
-            Self::Resume => resume::ENDING_SESSIONS,
-            Self::Feedback => feedback::ENDING_SESSIONS,
+            Self::Resume => "resume-ending-sessions ",
+            Self::Feedback => "feedback-ending-sessions ",
         }
     }
 
     pub fn sending(self) -> &'static str {
         match self {
-            Self::Resume => resume::SENDING,
-            Self::Feedback => feedback::SENDING,
+            Self::Resume => "resume-sending ",
+            Self::Feedback => "feedback-sending ",
         }
     }
 
     pub fn resending(self) -> &'static str {
         match self {
-            Self::Resume => resume::RESENDING,
-            Self::Feedback => feedback::RESENDING,
+            Self::Resume => "resume-resending ",
+            Self::Feedback => "feedback-resending ",
         }
     }
 
@@ -605,31 +849,6 @@ mod tests {
             COMMENT_DROPPED => "comment-dropped 7340045757",
             LAUNCH_TAKEN => "launch-taken 1",
             LAUNCH_RESENT => "launch-resent 0",
-            resume::ARCHIVING => "resume-archiving 1 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
-            resume::ARCHIVE_ASKED => "resume-archive-asked 1",
-            resume::MACHINE => "resume-machine 1 6321ff09-b303-4af7-8813-1bad1aa02f83",
-            resume::REQUESTED => "resume-requested 1 o-r-853-1-resume-1",
-            resume::WORKSPACE => "resume-workspace 1 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
-            resume::ENDING_SESSIONS => "resume-ending-sessions 1",
-            resume::SENDING => "resume-sending 1",
-            resume::RESENDING => "resume-resending 1 0",
-            resume::MACHINE_GIVEN_UP => "resume-machine-given-up 1 6321ff09-b303-4af7-8813-1bad1aa02f83",
-            resume::CLAIM_MOVED => "claim-moved 6321ff09-b303-4af7-8813-1bad1aa02f83",
-            resume::CLAIM_GIVEN_UP => "claim-moved-given-up 6321ff09-b303-4af7-8813-1bad1aa02f83",
-            resume::TURN_FAILING => "resume-turn-failing 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 3 1 60000",
-            resume::TURN_ANSWERED => "resume-turn-answered 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 3",
-            resume::TURN_WAITING => "resume-turn-waiting 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 1 1 60000",
-            resume::TURN_SHOWN => "resume-turn-shown 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 1",
-            feedback::READ => "feedback-read 1 60000 clean",
-            feedback::MACHINE => "feedback-machine 1 6321ff09-b303-4af7-8813-1bad1aa02f83",
-            feedback::MACHINE_GIVEN_UP => "feedback-machine-given-up 1 6321ff09-b303-4af7-8813-1bad1aa02f83",
-            feedback::ARCHIVING => "feedback-archiving 1 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
-            feedback::ARCHIVE_ASKED => "feedback-archive-asked 1",
-            feedback::REQUESTED => "feedback-requested 1 o-r-853-1-feedback-1",
-            feedback::WORKSPACE => "feedback-workspace 1 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
-            feedback::ENDING_SESSIONS => "feedback-ending-sessions 1",
-            feedback::SENDING => "feedback-sending 1",
-            feedback::RESENDING => "feedback-resending 1 0",
         }
     }
 
@@ -694,9 +913,10 @@ mod tests {
     }
 
     mod typed {
-        use super::super::Step;
-        use super::super::{end_forms, gate_forms};
+        use super::super::{ReadResult, RoundKind, Step};
+        use super::super::{end_forms, gate_forms, round_forms};
         use super::{reads, table};
+        use foundry_proto::ids::SessionId;
 
         fn variant(step: &Step) -> &'static str {
             match step {
@@ -732,6 +952,22 @@ mod tests {
                 Step::ReconcileArchiving { .. } => "ReconcileArchiving",
                 Step::ReconcileArchived { .. } => "ReconcileArchived",
                 Step::ReconcileLeft { .. } => "ReconcileLeft",
+                Step::RoundArchiving { .. } => "RoundArchiving",
+                Step::RoundArchiveAsked { .. } => "RoundArchiveAsked",
+                Step::RoundMachine { .. } => "RoundMachine",
+                Step::RoundMachineGivenUp { .. } => "RoundMachineGivenUp",
+                Step::RoundRequested { .. } => "RoundRequested",
+                Step::RoundWorkspace { .. } => "RoundWorkspace",
+                Step::RoundEndingSessions { .. } => "RoundEndingSessions",
+                Step::RoundSending { .. } => "RoundSending",
+                Step::RoundResending { .. } => "RoundResending",
+                Step::ResumeTurnFailing { .. } => "ResumeTurnFailing",
+                Step::ResumeTurnAnswered { .. } => "ResumeTurnAnswered",
+                Step::ResumeTurnWaiting { .. } => "ResumeTurnWaiting",
+                Step::ResumeTurnShown { .. } => "ResumeTurnShown",
+                Step::FeedbackRead { .. } => "FeedbackRead",
+                Step::ClaimMoved { .. } => "ClaimMoved",
+                Step::ClaimMovedGivenUp { .. } => "ClaimMovedGivenUp",
                 Step::Unknown(_) => "Unknown",
             }
         }
@@ -742,7 +978,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 32);
+            assert_eq!(distinct.len(), 48);
             for (tag, text) in gate_forms::ACCEPTED
                 .iter()
                 .chain(gate_forms::LENIENT)
@@ -750,6 +986,9 @@ mod tests {
                 .chain(end_forms::ACCEPTED)
                 .chain(end_forms::LENIENT)
                 .chain(end_forms::REJECTED)
+                .chain(round_forms::ACCEPTED)
+                .chain(round_forms::LENIENT)
+                .chain(round_forms::REJECTED)
             {
                 assert!(names.contains(tag), "{tag}: {text:?}");
             }
@@ -758,6 +997,7 @@ mod tests {
                     gate_forms::ACCEPTED
                         .iter()
                         .chain(end_forms::ACCEPTED)
+                        .chain(round_forms::ACCEPTED)
                         .any(|(tag, _)| tag == name),
                     "{name}"
                 );
@@ -765,6 +1005,130 @@ mod tests {
         }
 
         fn examples() -> Vec<Step> {
+            let mut steps = gate_and_end_examples();
+            for kind in [RoundKind::Resume, RoundKind::Feedback] {
+                steps.extend(round_examples(kind));
+            }
+            steps.extend(turn_read_and_claim_examples());
+            steps
+        }
+
+        fn round_examples(kind: RoundKind) -> Vec<Step> {
+            let machine = "6321ff09-b303-4af7-8813-1bad1aa02f83";
+            let workspace = "4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+            vec![
+                Step::RoundArchiving {
+                    kind,
+                    k: 1,
+                    workspace: Some(workspace.into()),
+                },
+                Step::RoundArchiving {
+                    kind,
+                    k: 2,
+                    workspace: Some("none".into()),
+                },
+                Step::RoundArchiving {
+                    kind,
+                    k: 3,
+                    workspace: None,
+                },
+                Step::RoundArchiveAsked { kind, k: 1 },
+                Step::RoundMachine {
+                    kind,
+                    k: 1,
+                    machine: Some(machine.into()),
+                },
+                Step::RoundMachine {
+                    kind,
+                    k: 0,
+                    machine: None,
+                },
+                Step::RoundMachineGivenUp {
+                    kind,
+                    k: 1,
+                    machine: Some(machine.into()),
+                },
+                Step::RoundMachineGivenUp {
+                    kind,
+                    k: 7,
+                    machine: None,
+                },
+                Step::RoundRequested {
+                    kind,
+                    k: 1,
+                    name: Some("o-r-853-1-resume-1".into()),
+                },
+                Step::RoundRequested {
+                    kind,
+                    k: 1,
+                    name: None,
+                },
+                Step::RoundWorkspace {
+                    kind,
+                    k: 1,
+                    workspace: Some(workspace.into()),
+                },
+                Step::RoundWorkspace {
+                    kind,
+                    k: 1,
+                    workspace: None,
+                },
+                Step::RoundEndingSessions { kind, k: 1 },
+                Step::RoundSending { kind, k: 1 },
+                Step::RoundResending {
+                    kind,
+                    k: 1,
+                    count: 0,
+                },
+            ]
+        }
+
+        fn turn_read_and_claim_examples() -> Vec<Step> {
+            let session = SessionId(uuid::Uuid::parse_str(round_forms::SESSION).unwrap());
+            let machine = "6321ff09-b303-4af7-8813-1bad1aa02f83";
+            vec![
+                Step::ResumeTurnFailing {
+                    session,
+                    turn: 3,
+                    generation: 1,
+                    ms: 60000,
+                },
+                Step::ResumeTurnAnswered { session, turn: 3 },
+                Step::ResumeTurnWaiting {
+                    session,
+                    turn: 1,
+                    generation: 1,
+                    ms: 60000,
+                },
+                Step::ResumeTurnShown { session, turn: 1 },
+                Step::FeedbackRead {
+                    generation: 1,
+                    ms: 60000,
+                    result: None,
+                },
+                Step::FeedbackRead {
+                    generation: 1,
+                    ms: 60000,
+                    result: Some(ReadResult::Clean),
+                },
+                Step::FeedbackRead {
+                    generation: 2,
+                    ms: 0,
+                    result: Some(ReadResult::Found),
+                },
+                Step::ClaimMoved {
+                    machine: machine.into(),
+                },
+                Step::ClaimMoved {
+                    machine: String::new(),
+                },
+                Step::ClaimMovedGivenUp {
+                    machine: machine.into(),
+                },
+            ]
+        }
+
+        fn gate_and_end_examples() -> Vec<Step> {
             let head = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567".to_owned();
             vec![
                 Step::GateRequested {
@@ -868,7 +1232,11 @@ mod tests {
 
         #[test]
         fn every_accepted_form_parses_to_its_variant_and_prints_back_byte_for_byte() {
-            for (name, text) in gate_forms::ACCEPTED.iter().chain(end_forms::ACCEPTED) {
+            for (name, text) in gate_forms::ACCEPTED
+                .iter()
+                .chain(end_forms::ACCEPTED)
+                .chain(round_forms::ACCEPTED)
+            {
                 let step = Step::parse(text);
                 assert_eq!(variant(&step), *name, "{text:?}");
                 assert_eq!(step.to_string(), *text);
@@ -878,14 +1246,22 @@ mod tests {
 
         #[test]
         fn every_lenient_form_parses_to_its_variant() {
-            for (name, text) in gate_forms::LENIENT.iter().chain(end_forms::LENIENT) {
+            for (name, text) in gate_forms::LENIENT
+                .iter()
+                .chain(end_forms::LENIENT)
+                .chain(round_forms::LENIENT)
+            {
                 assert_eq!(variant(&Step::parse(text)), *name, "{text:?}");
             }
         }
 
         #[test]
         fn every_rejected_form_is_unknown_and_prints_back_whole() {
-            for (_, text) in gate_forms::REJECTED.iter().chain(end_forms::REJECTED) {
+            for (_, text) in gate_forms::REJECTED
+                .iter()
+                .chain(end_forms::REJECTED)
+                .chain(round_forms::REJECTED)
+            {
                 let step = Step::parse(text);
                 assert_eq!(step, Step::Unknown((*text).to_owned()), "{text:?}");
                 assert_eq!(step.to_string(), *text);
@@ -1678,6 +2054,429 @@ pub(crate) mod end_forms {
     #[test]
     fn every_form_is_tagged_with_one_of_the_twenty_names_and_every_name_has_an_accepted_form() {
         assert_eq!(NAMES.len(), 20);
+        for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
+            assert!(NAMES.contains(tag), "{tag}: {text:?}");
+        }
+        for name in NAMES {
+            assert!(ACCEPTED.iter().any(|(tag, _)| tag == name), "{name}");
+            assert!(REJECTED.iter().any(|(tag, _)| tag == name), "{name}");
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod round_forms {
+    pub(crate) const NAMES: &[&str] = &[
+        "RoundArchiving",
+        "RoundArchiveAsked",
+        "RoundMachine",
+        "RoundMachineGivenUp",
+        "RoundRequested",
+        "RoundWorkspace",
+        "RoundEndingSessions",
+        "RoundSending",
+        "RoundResending",
+        "ResumeTurnFailing",
+        "ResumeTurnAnswered",
+        "ResumeTurnWaiting",
+        "ResumeTurnShown",
+        "FeedbackRead",
+        "ClaimMoved",
+        "ClaimMovedGivenUp",
+    ];
+
+    pub(crate) const SESSION: &str = "7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d";
+
+    pub(crate) const ACCEPTED: &[(&str, &str)] = &[
+        (
+            "RoundArchiving",
+            "resume-archiving 1 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
+        ),
+        ("RoundArchiving", "resume-archiving 1 none"),
+        (
+            "RoundArchiving",
+            "feedback-archiving 1 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
+        ),
+        ("RoundArchiving", "feedback-archiving 2 none"),
+        ("RoundArchiving", "resume-archiving 1"),
+        ("RoundArchiving", "resume-archiving 1 "),
+        ("RoundArchiving", "feedback-archiving 0 a b"),
+        ("RoundArchiving", "resume-archiving 4294967295 x"),
+        ("RoundArchiveAsked", "resume-archive-asked 1"),
+        ("RoundArchiveAsked", "feedback-archive-asked 1"),
+        ("RoundArchiveAsked", "resume-archive-asked 0"),
+        ("RoundArchiveAsked", "feedback-archive-asked 4294967295"),
+        (
+            "RoundMachine",
+            "resume-machine 1 6321ff09-b303-4af7-8813-1bad1aa02f83",
+        ),
+        (
+            "RoundMachine",
+            "feedback-machine 1 6321ff09-b303-4af7-8813-1bad1aa02f83",
+        ),
+        ("RoundMachine", "resume-machine 1 A"),
+        ("RoundMachine", "resume-machine 1 B"),
+        ("RoundMachine", "resume-machine 1 M2"),
+        ("RoundMachine", "resume-machine 1 M3"),
+        ("RoundMachine", "resume-machine 1 not-a-machine"),
+        ("RoundMachine", "resume-machine 1 vims"),
+        ("RoundMachine", "resume-machine 2 B"),
+        ("RoundMachine", "resume-machine 2 m"),
+        ("RoundMachine", "feedback-machine 0 m"),
+        ("RoundMachine", "feedback-machine 1 A"),
+        ("RoundMachine", "feedback-machine 1 B"),
+        ("RoundMachine", "feedback-machine 1 vims"),
+        ("RoundMachine", "feedback-machine 2 M2"),
+        ("RoundMachine", "resume-machine 1"),
+        ("RoundMachine", "feedback-machine 3 "),
+        ("RoundMachine", "resume-machine 1 x y"),
+        ("RoundMachine", "resume-machine 4294967295 x"),
+        (
+            "RoundMachineGivenUp",
+            "resume-machine-given-up 1 6321ff09-b303-4af7-8813-1bad1aa02f83",
+        ),
+        (
+            "RoundMachineGivenUp",
+            "feedback-machine-given-up 1 6321ff09-b303-4af7-8813-1bad1aa02f83",
+        ),
+        ("RoundMachineGivenUp", "resume-machine-given-up 1 M2"),
+        ("RoundMachineGivenUp", "resume-machine-given-up 2 B"),
+        ("RoundMachineGivenUp", "resume-machine-given-up 2 m"),
+        ("RoundMachineGivenUp", "feedback-machine-given-up 1 B"),
+        ("RoundMachineGivenUp", "feedback-machine-given-up 2 M2"),
+        ("RoundMachineGivenUp", "feedback-machine-given-up 7"),
+        ("RoundMachineGivenUp", "resume-machine-given-up 1 "),
+        ("RoundMachineGivenUp", "resume-machine-given-up 0 x y"),
+        ("RoundRequested", "resume-requested 1 fac/8-1-r1"),
+        ("RoundRequested", "resume-requested 1 o-r-853-1-resume-1"),
+        ("RoundRequested", "feedback-requested 1 fac/8-1-f1"),
+        (
+            "RoundRequested",
+            "feedback-requested 1 o-r-853-1-feedback-1",
+        ),
+        ("RoundRequested", "feedback-requested 2 fac/8-1-f2"),
+        ("RoundRequested", "resume-requested 1"),
+        ("RoundRequested", "feedback-requested 3 "),
+        ("RoundRequested", "resume-requested 0 a b"),
+        (
+            "RoundWorkspace",
+            "resume-workspace 1 00000000-0000-0000-0000-000000000b22",
+        ),
+        (
+            "RoundWorkspace",
+            "resume-workspace 1 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
+        ),
+        ("RoundWorkspace", "resume-workspace 1 W1"),
+        ("RoundWorkspace", "resume-workspace 1 W2"),
+        ("RoundWorkspace", "resume-workspace 1 W3"),
+        ("RoundWorkspace", "resume-workspace 1 abc"),
+        ("RoundWorkspace", "resume-workspace 1 w"),
+        ("RoundWorkspace", "resume-workspace 1 x"),
+        ("RoundWorkspace", "resume-workspace 12 abc"),
+        ("RoundWorkspace", "resume-workspace 2 W2"),
+        ("RoundWorkspace", "resume-workspace 2 abc"),
+        (
+            "RoundWorkspace",
+            "feedback-workspace 1 00000000-0000-0000-0000-000000000b22",
+        ),
+        (
+            "RoundWorkspace",
+            "feedback-workspace 1 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
+        ),
+        ("RoundWorkspace", "feedback-workspace 1 F1"),
+        ("RoundWorkspace", "feedback-workspace 1 W1"),
+        ("RoundWorkspace", "feedback-workspace 1 W2"),
+        ("RoundWorkspace", "feedback-workspace 2 W2"),
+        ("RoundWorkspace", "feedback-workspace 2 abc"),
+        ("RoundWorkspace", "resume-workspace 1"),
+        ("RoundWorkspace", "feedback-workspace 1 "),
+        ("RoundWorkspace", "resume-workspace 0 a b"),
+        ("RoundEndingSessions", "resume-ending-sessions 1"),
+        ("RoundEndingSessions", "feedback-ending-sessions 1"),
+        ("RoundEndingSessions", "resume-ending-sessions 0"),
+        ("RoundSending", "resume-sending 1"),
+        ("RoundSending", "resume-sending 2"),
+        ("RoundSending", "feedback-sending 1"),
+        ("RoundSending", "feedback-sending 4294967295"),
+        ("RoundResending", "resume-resending 1 0"),
+        ("RoundResending", "feedback-resending 1 0"),
+        ("RoundResending", "resume-resending 2 18446744073709551615"),
+        (
+            "ResumeTurnFailing",
+            "resume-turn-failing 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 3 1 60000",
+        ),
+        (
+            "ResumeTurnFailing",
+            "resume-turn-failing 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 0 0 0",
+        ),
+        (
+            "ResumeTurnFailing",
+            "resume-turn-failing 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 18446744073709551615 18446744073709551615 18446744073709551615",
+        ),
+        (
+            "ResumeTurnAnswered",
+            "resume-turn-answered 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 3",
+        ),
+        (
+            "ResumeTurnAnswered",
+            "resume-turn-answered 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 0",
+        ),
+        (
+            "ResumeTurnWaiting",
+            "resume-turn-waiting 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 1 1 60000",
+        ),
+        (
+            "ResumeTurnWaiting",
+            "resume-turn-waiting 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 2 3 0",
+        ),
+        (
+            "ResumeTurnShown",
+            "resume-turn-shown 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 1",
+        ),
+        (
+            "ResumeTurnShown",
+            "resume-turn-shown 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 3",
+        ),
+        ("FeedbackRead", "feedback-read 1 0"),
+        ("FeedbackRead", "feedback-read 1 0 clean"),
+        ("FeedbackRead", "feedback-read 1 0 found"),
+        ("FeedbackRead", "feedback-read 1 1000000000"),
+        ("FeedbackRead", "feedback-read 1 120000 clean"),
+        ("FeedbackRead", "feedback-read 1 1200000"),
+        ("FeedbackRead", "feedback-read 1 60000 clean"),
+        ("FeedbackRead", "feedback-read 1 600000 clean"),
+        ("FeedbackRead", "feedback-read 1 600000 found"),
+        ("FeedbackRead", "feedback-read 2 59000"),
+        ("FeedbackRead", "feedback-read 0 18446744073709551615"),
+        (
+            "ClaimMoved",
+            "claim-moved 6321ff09-b303-4af7-8813-1bad1aa02f83",
+        ),
+        ("ClaimMoved", "claim-moved m"),
+        ("ClaimMoved", "claim-moved "),
+        ("ClaimMoved", "claim-moved a b"),
+        ("ClaimMoved", "claim-moved  x"),
+        (
+            "ClaimMovedGivenUp",
+            "claim-moved-given-up 6321ff09-b303-4af7-8813-1bad1aa02f83",
+        ),
+        ("ClaimMovedGivenUp", "claim-moved-given-up m"),
+        ("ClaimMovedGivenUp", "claim-moved-given-up "),
+        ("ClaimMovedGivenUp", "claim-moved-given-up a b"),
+    ];
+
+    pub(crate) const LENIENT: &[(&str, &str)] = &[
+        ("RoundArchiveAsked", "resume-archive-asked 1 x"),
+        ("RoundArchiveAsked", "resume-archive-asked 1 "),
+        ("RoundArchiveAsked", "feedback-archive-asked 2 a b"),
+        ("RoundEndingSessions", "resume-ending-sessions 1 x"),
+        ("RoundEndingSessions", "feedback-ending-sessions 1 "),
+        ("RoundSending", "resume-sending 1 x"),
+        ("RoundSending", "feedback-sending 2 "),
+        (
+            "ResumeTurnFailing",
+            "resume-turn-failing 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 3 01 60000",
+        ),
+        (
+            "ResumeTurnFailing",
+            "resume-turn-failing 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 3 +1 060000",
+        ),
+        (
+            "ResumeTurnWaiting",
+            "resume-turn-waiting 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 1 +1 01",
+        ),
+    ];
+
+    pub(crate) const REJECTED: &[(&str, &str)] = &[
+        ("RoundArchiving", "resume-archiving"),
+        ("RoundArchiving", "resume-archiving "),
+        ("RoundArchiving", "feedback-archiving"),
+        ("RoundArchiving", "feedback-archiving "),
+        ("RoundArchiving", "resume-archiving 01 x"),
+        ("RoundArchiving", "resume-archiving +1 x"),
+        ("RoundArchiving", "resume-archiving  1 x"),
+        ("RoundArchiving", "resume-archiving x"),
+        ("RoundArchiving", "resume-archiving 4294967296 x"),
+        ("RoundArchiving", "resume-archivingx 1 x"),
+        ("RoundArchiving", "Resume-archiving 1 x"),
+        ("RoundArchiveAsked", "resume-archive-asked"),
+        ("RoundArchiveAsked", "resume-archive-asked "),
+        ("RoundArchiveAsked", "feedback-archive-asked"),
+        ("RoundArchiveAsked", "feedback-archive-asked "),
+        ("RoundArchiveAsked", "resume-archive-asked 01"),
+        ("RoundArchiveAsked", "resume-archive-asked x"),
+        ("RoundArchiveAsked", "resume-archive-asked -1"),
+        ("RoundArchiveAsked", "resume-archive-askedx 1"),
+        ("RoundMachine", "resume-machine"),
+        ("RoundMachine", "resume-machine "),
+        ("RoundMachine", "feedback-machine"),
+        ("RoundMachine", "feedback-machine "),
+        ("RoundMachine", "resume-machine +1 x"),
+        ("RoundMachine", "resume-machine 01 x"),
+        ("RoundMachine", "resume-machine x y"),
+        ("RoundMachine", "resume-machine  1 x"),
+        ("RoundMachine", "resume-machine 4294967296 x"),
+        ("RoundMachine", "resume-machinex 1 x"),
+        ("RoundMachine", "Resume-machine 1 x"),
+        ("RoundMachine", "review-machine 1 x"),
+        ("RoundMachineGivenUp", "resume-machine-given-up"),
+        ("RoundMachineGivenUp", "resume-machine-given-up "),
+        ("RoundMachineGivenUp", "feedback-machine-given-up"),
+        ("RoundMachineGivenUp", "feedback-machine-given-up "),
+        ("RoundMachineGivenUp", "resume-machine-given-up 01 x"),
+        ("RoundMachineGivenUp", "feedback-machine-given-up x"),
+        ("RoundMachineGivenUp", "resume-machine-given-upx 1 x"),
+        ("RoundRequested", "resume-requested"),
+        ("RoundRequested", "resume-requested "),
+        ("RoundRequested", "feedback-requested"),
+        ("RoundRequested", "feedback-requested "),
+        ("RoundRequested", "resume-requested 01 x"),
+        ("RoundRequested", "feedback-requested x"),
+        ("RoundWorkspace", "resume-workspace"),
+        ("RoundWorkspace", "resume-workspace "),
+        ("RoundWorkspace", "feedback-workspace"),
+        ("RoundWorkspace", "feedback-workspace "),
+        ("RoundWorkspace", "resume-workspace 01 x"),
+        ("RoundWorkspace", "resume-workspace +1 x"),
+        ("RoundWorkspace", "feedback-workspace x"),
+        ("RoundWorkspace", "resume-workspace 4294967296 x"),
+        ("RoundWorkspace", "resume-workspacex 1 x"),
+        ("RoundEndingSessions", "resume-ending-sessions"),
+        ("RoundEndingSessions", "resume-ending-sessions "),
+        ("RoundEndingSessions", "feedback-ending-sessions"),
+        ("RoundEndingSessions", "feedback-ending-sessions "),
+        ("RoundEndingSessions", "resume-ending-sessions 01"),
+        ("RoundEndingSessions", "feedback-ending-sessions x"),
+        ("RoundSending", "resume-sending"),
+        ("RoundSending", "resume-sending "),
+        ("RoundSending", "feedback-sending"),
+        ("RoundSending", "feedback-sending "),
+        ("RoundSending", "resume-sending 01"),
+        ("RoundSending", "resume-sending  1"),
+        ("RoundSending", "feedback-sending x"),
+        ("RoundResending", "resume-resending"),
+        ("RoundResending", "resume-resending "),
+        ("RoundResending", "feedback-resending "),
+        ("RoundResending", "resume-resending 1"),
+        ("RoundResending", "resume-resending 1 "),
+        ("RoundResending", "resume-resending 01 0"),
+        ("RoundResending", "resume-resending 1 00"),
+        ("RoundResending", "resume-resending 1 +0"),
+        ("RoundResending", "resume-resending 1 0 x"),
+        ("RoundResending", "feedback-resending x 0"),
+        ("ResumeTurnFailing", "resume-turn-failing"),
+        ("ResumeTurnFailing", "resume-turn-failing "),
+        (
+            "ResumeTurnFailing",
+            "resume-turn-failing 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 3 1",
+        ),
+        (
+            "ResumeTurnFailing",
+            "resume-turn-failing 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 3 1 60000 ",
+        ),
+        (
+            "ResumeTurnFailing",
+            "resume-turn-failing 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 03 1 60000",
+        ),
+        (
+            "ResumeTurnFailing",
+            "resume-turn-failing 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 3 -1 60000",
+        ),
+        (
+            "ResumeTurnFailing",
+            "resume-turn-failing 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 3 1 x",
+        ),
+        (
+            "ResumeTurnFailing",
+            "resume-turn-failing 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 3  60000",
+        ),
+        (
+            "ResumeTurnFailing",
+            "resume-turn-failing 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 3 18446744073709551616 0",
+        ),
+        (
+            "ResumeTurnFailing",
+            "resume-turn-failing 7A8B9C0D-1E2F-4A3B-8C4D-5E6F7A8B9C0D 3 1 60000",
+        ),
+        (
+            "ResumeTurnFailing",
+            "resume-turn-failing 7a8b9c0d1e2f4a3b8c4d5e6f7a8b9c0d 3 1 60000",
+        ),
+        ("ResumeTurnFailing", "resume-turn-failing x 3 1 60000"),
+        ("ResumeTurnFailing", "resume-turn-failing  3 1 60000"),
+        (
+            "ResumeTurnFailing",
+            "feedback-turn-failing 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 3 1 60000",
+        ),
+        ("ResumeTurnAnswered", "resume-turn-answered"),
+        ("ResumeTurnAnswered", "resume-turn-answered "),
+        (
+            "ResumeTurnAnswered",
+            "resume-turn-answered 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d",
+        ),
+        (
+            "ResumeTurnAnswered",
+            "resume-turn-answered 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 03",
+        ),
+        (
+            "ResumeTurnAnswered",
+            "resume-turn-answered 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d +3",
+        ),
+        (
+            "ResumeTurnAnswered",
+            "resume-turn-answered 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 3 ",
+        ),
+        (
+            "ResumeTurnAnswered",
+            "resume-turn-answered 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 3 1",
+        ),
+        (
+            "ResumeTurnAnswered",
+            "resume-turn-answered 7A8B9C0D-1E2F-4A3B-8C4D-5E6F7A8B9C0D 3",
+        ),
+        ("ResumeTurnWaiting", "resume-turn-waiting "),
+        (
+            "ResumeTurnWaiting",
+            "resume-turn-waiting 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 01 1 60000",
+        ),
+        (
+            "ResumeTurnWaiting",
+            "resume-turn-waiting 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 1 1",
+        ),
+        ("ResumeTurnShown", "resume-turn-shown"),
+        ("ResumeTurnShown", "resume-turn-shown "),
+        (
+            "ResumeTurnShown",
+            "resume-turn-shown 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 01",
+        ),
+        (
+            "ResumeTurnShown",
+            "resume-turn-shown 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 1 ",
+        ),
+        ("FeedbackRead", "feedback-read"),
+        ("FeedbackRead", "feedback-read "),
+        ("FeedbackRead", "feedback-read 1"),
+        ("FeedbackRead", "feedback-read 1 -5"),
+        ("FeedbackRead", "feedback-read 1 0 "),
+        ("FeedbackRead", "feedback-read 1 0 clean again"),
+        ("FeedbackRead", "feedback-read 1 0 soon"),
+        ("FeedbackRead", "feedback-read 1 0 Clean"),
+        ("FeedbackRead", "feedback-read 1 00001"),
+        ("FeedbackRead", "feedback-read 01 0"),
+        ("FeedbackRead", "feedback-read +1 0"),
+        ("FeedbackRead", "feedback-read soon"),
+        ("FeedbackRead", "feedback-read 1 18446744073709551616"),
+        ("FeedbackRead", "resume-read 1 0"),
+        ("ClaimMoved", "claim-moved"),
+        ("ClaimMoved", "claim-movedx"),
+        ("ClaimMoved", "Claim-moved m"),
+        ("ClaimMovedGivenUp", "claim-moved-given-up"),
+        ("ClaimMovedGivenUp", "claim-moved-given-upx m"),
+    ];
+
+    #[test]
+    fn every_form_is_tagged_with_one_of_the_sixteen_names_and_every_name_has_an_accepted_form() {
+        assert_eq!(NAMES.len(), 16);
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");
         }
