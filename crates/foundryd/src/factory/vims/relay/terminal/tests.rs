@@ -715,6 +715,46 @@ mod driving {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn output_keeps_flowing_while_the_owner_is_busy_with_a_slow_step() {
+        let rig = Rig::new();
+        let session = rig.session(SessionTask::Manual, Power::Running);
+        let (terminals, _data) = terminals(&rig);
+        rig.vims
+            .tty_child(&["sh", "-c", "while true; do printf x; sleep 0.02; done"]);
+        let open = open(rig.relay.clone(), terminals.clone(), session)
+            .await
+            .unwrap();
+        let mut output = open.output;
+        text(&mut output, "xxx").await;
+
+        let relay = rig.relay.clone();
+        let (taken, busy) = std::sync::mpsc::channel();
+        let slow = std::thread::spawn(move || {
+            relay.with(session, |_, _| {
+                taken.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(1500));
+            })
+        });
+        busy.recv().unwrap();
+        let began = Instant::now();
+        let mut during = 0;
+        while began.elapsed() < Duration::from_millis(1200) {
+            if let Ok(Some(Ok(bytes))) =
+                tokio::time::timeout(Duration::from_millis(50), output.next()).await
+                && began.elapsed() > Duration::from_millis(500)
+            {
+                during += bytes.len();
+            }
+        }
+        slow.join().unwrap();
+
+        assert!(
+            during > 0,
+            "no output reached the viewer while the owner was busy"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_reattach_in_one_open_view_shows_the_notice_again_with_the_new_access() {
         let rig = Rig::new();
         let session = rig.session(factory(), Power::Running);
