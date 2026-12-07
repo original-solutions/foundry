@@ -73,6 +73,7 @@ pub struct Request {
     pub method: Method,
     pub path: String,
     pub bearer: String,
+    pub body: Option<String>,
 }
 
 impl std::fmt::Debug for Request {
@@ -81,6 +82,7 @@ impl std::fmt::Debug for Request {
             .field("method", &self.method)
             .field("path", &self.path)
             .field("bearer", &"[hidden]")
+            .field("body", &self.body)
             .finish()
     }
 }
@@ -152,7 +154,12 @@ impl Http for UreqHttp {
         let bearer = format!("Bearer {}", request.bearer);
         let answer = match request.method {
             Method::Get => with_headers(self.agent.get(&url), &bearer).call(),
-            Method::Post => with_headers(self.agent.post(&url), &bearer).send_empty(),
+            Method::Post => match &request.body {
+                Some(body) => with_headers(self.agent.post(&url), &bearer)
+                    .header("Content-Type", "application/json")
+                    .send(body.as_str()),
+                None => with_headers(self.agent.post(&url), &bearer).send_empty(),
+            },
         };
         // ureq's errors name the URL, never a header; the bearer is taken out all the same.
         let why = |error: ureq::Error| {
@@ -304,10 +311,24 @@ impl AppTokens {
         Ok(self.current(owner)?.token)
     }
 
-    pub fn fresh(&self, owner: &str) -> Result<AppToken, MintError> {
+    pub fn review(&self, owner: &str, repo: &str) -> Result<AppToken, MintError> {
         let app = self.app(owner)?;
-        let held = self.mint(owner, &app, fingerprint(&app), (self.wall)())?;
-        lock(&self.held).insert(owner.to_owned(), held.clone());
+        let scope = serde_json::json!({
+            "repositories": [repo],
+            "permissions": {
+                "issues": "write",
+                "pull_requests": "write",
+                "contents": "read",
+                "metadata": "read",
+            },
+        });
+        let held = self.mint_scoped(
+            owner,
+            &app,
+            fingerprint(&app),
+            (self.wall)(),
+            Some(scope.to_string()),
+        )?;
         Ok(held.token)
     }
 
@@ -406,12 +427,23 @@ impl AppTokens {
     /// A new token for `owner`'s installation of `app`, whose fingerprint is `mark`, at `now`
     /// (Unix epoch milliseconds).
     fn mint(&self, owner: &str, app: &GithubApp, mark: u64, now: u64) -> Result<Held, MintError> {
+        self.mint_scoped(owner, app, mark, now, None)
+    }
+
+    fn mint_scoped(
+        &self,
+        owner: &str,
+        app: &GithubApp,
+        mark: u64,
+        now: u64,
+        scope: Option<String>,
+    ) -> Result<Held, MintError> {
         let jwt = app_jwt(owner, app, now)?;
         let slug = self.slug(owner, mark, &jwt)?;
         let installation = self.installation(owner, &jwt)?;
         let call = "minting an installation token";
         let path = format!("/app/installations/{}/access_tokens", installation.id);
-        let minted: Minted = self.read(owner, Method::Post, &path, &jwt, call)?;
+        let minted: Minted = self.send(owner, Method::Post, &path, &jwt, scope, call)?;
         let unreadable = || MintError::Answer {
             owner: owner.to_owned(),
             call,
@@ -489,10 +521,23 @@ impl AppTokens {
         bearer: &str,
         call: &'static str,
     ) -> Result<T, MintError> {
+        self.send(owner, method, path, bearer, None, call)
+    }
+
+    fn send<T: DeserializeOwned>(
+        &self,
+        owner: &str,
+        method: Method,
+        path: &str,
+        bearer: &str,
+        body: Option<String>,
+        call: &'static str,
+    ) -> Result<T, MintError> {
         let request = Request {
             method,
             path: path.to_owned(),
             bearer: bearer.to_owned(),
+            body,
         };
         let reply = self
             .http
@@ -665,6 +710,7 @@ mod tests {
     struct FakeGitHub {
         script: Script,
         calls: Mutex<Vec<(String, String)>>,
+        bodies: Mutex<Vec<Option<String>>>,
     }
     impl FakeGitHub {
         fn new(
@@ -673,7 +719,11 @@ mod tests {
             Self {
                 script: Box::new(script),
                 calls: Mutex::default(),
+                bodies: Mutex::default(),
             }
+        }
+        fn bodies(&self) -> Vec<Option<String>> {
+            self.bodies.lock().unwrap().clone()
         }
         fn calls(&self) -> Vec<String> {
             self.calls
@@ -706,6 +756,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((call.clone(), request.bearer.clone()));
+            self.bodies.lock().unwrap().push(request.body.clone());
             (self.script)(&call, &request.bearer)
         }
 
@@ -839,22 +890,36 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_token_is_minted_past_a_kept_one_and_kept_in_its_place() {
+    fn a_review_token_is_minted_for_one_repo_with_only_the_reviews_permissions_and_never_kept() {
         let wall = Wall::at(NOW);
         let github = Arc::new(github(&wall));
         let tokens = minter(holding(&["original-solutions"]), github.clone(), &wall);
         let kept = tokens.token("original-solutions").unwrap();
-        let fresh = tokens.fresh("original-solutions").unwrap();
-        assert_ne!(fresh.token, kept.token);
-        assert_eq!(fresh.bot, "original-solutions-foundry[bot]");
+        let review = tokens.review("original-solutions", "foundry").unwrap();
+        assert_ne!(review.token, kept.token);
+        assert_eq!(review.bot, "original-solutions-foundry[bot]");
         assert_eq!(
             github.calls(),
             ["GET /app", PAGE_ONE, MINT_11, PAGE_ONE, MINT_11]
         );
+        let bodies = github.bodies();
+        assert_eq!(bodies[2], None);
+        let body: serde_json::Value =
+            serde_json::from_str(bodies[4].as_deref().expect("a scoped mint has a body")).unwrap();
         assert_eq!(
-            tokens.token("original-solutions").unwrap().token,
-            fresh.token
+            body,
+            serde_json::json!({
+                "repositories": ["foundry"],
+                "permissions": {
+                    "issues": "write",
+                    "pull_requests": "write",
+                    "contents": "read",
+                    "metadata": "read",
+                },
+            })
         );
+        assert_eq!(tokens.token("original-solutions").unwrap(), kept);
+        assert_eq!(github.count(MINT_11), 2);
     }
 
     #[test]
@@ -877,10 +942,7 @@ mod tests {
         let poster = trackers.review_poster(repo, &[]).unwrap();
         assert_eq!(poster.login, "original-solutions-foundry[bot]");
         assert_ne!(poster.token, kept);
-        assert_eq!(
-            minter.token("original-solutions").unwrap().token,
-            poster.token
-        );
+        assert_eq!(minter.token("original-solutions").unwrap().token, kept);
         assert!(!format!("{poster:?}").contains(&poster.token));
 
         secrets
@@ -1571,6 +1633,7 @@ mod tests {
             method: Method::Get,
             path: "/app".into(),
             bearer: jwt.clone(),
+            body: None,
         };
         for debug in [
             format!("{token:?}"),
@@ -1630,6 +1693,7 @@ mod tests {
                 method: Method::Post,
                 path: "/app/installations/11/access_tokens".into(),
                 bearer: "the-jwt".into(),
+                body: Some(r#"{"repositories":["foundry"]}"#.into()),
             })
             .unwrap();
         assert_eq!(
@@ -1641,6 +1705,7 @@ mod tests {
                 method: Method::Get,
                 path: "/app".into(),
                 bearer: "the-token".into(),
+                body: None,
             })
             .unwrap();
         assert_eq!(missing.status, 404);
@@ -1661,6 +1726,15 @@ mod tests {
             assert_eq!(header("accept"), Some("application/vnd.github+json"));
             assert_eq!(header("x-github-api-version"), Some("2022-11-28"));
         }
+        let content_type = |at: usize| {
+            seen[at]
+                .1
+                .iter()
+                .find(|(n, _)| n == "content-type")
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(content_type(0).as_deref(), Some("application/json"));
+        assert_eq!(content_type(1), None);
     }
 
     #[test]
@@ -1674,6 +1748,7 @@ mod tests {
                 method: Method::Get,
                 path: "/app".into(),
                 bearer: "the-jwt-0123456789".into(),
+                body: None,
             })
             .unwrap_err();
         assert!(!reason.is_empty());

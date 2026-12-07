@@ -311,7 +311,7 @@ impl Trackers {
         match self.credential(repo, logins) {
             Some(Credential::App { owner, .. }) => self
                 .app_tokens
-                .fresh(&owner)
+                .review(&owner, repo.split_once('/').map_or(repo, |(_, name)| name))
                 .map(|held| github::Poster {
                     login: held.bot,
                     token: held.token,
