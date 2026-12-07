@@ -807,7 +807,7 @@ impl Recorded {
     fn read(events: &[RunEvent]) -> Self {
         let mut recorded = Self::default();
         for step in events.iter().filter_map(step_text) {
-            match Step::parse(step) {
+            match Step::parse(&step) {
                 Step::ReconcileSessionEnded => recorded.session_ended = true,
                 Step::ReconcileArchiving { workspace } => {
                     recorded.archiving.insert(workspace);
@@ -3804,7 +3804,7 @@ mod tests {
                 data: json!({ "step": text }),
                 cause: None,
             };
-            assert_eq!(step_text(&event), Some(text));
+            assert_eq!(step_text(&event).as_deref(), Some(text));
             event
         }
 

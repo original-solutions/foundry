@@ -8917,7 +8917,7 @@ mod typed_step {
             data: json!({ "step": text }),
             cause: None,
         };
-        assert_eq!(step_text(&event), Some(text));
+        assert_eq!(step_text(&event).as_deref(), Some(text));
         event
     }
 
@@ -9026,7 +9026,7 @@ mod typed_end_step {
             data: json!({ "step": text }),
             cause: None,
         };
-        assert_eq!(step_text(&event), Some(text));
+        assert_eq!(step_text(&event).as_deref(), Some(text));
         event
     }
 

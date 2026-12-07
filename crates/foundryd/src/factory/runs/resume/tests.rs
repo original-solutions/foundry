@@ -5293,7 +5293,7 @@ mod a_reported_pull_request_cut_off_at_work {
         let expected = format!("gate-could-not-run 1 1 1 1 {reason}");
         let could_not_run = events
             .iter()
-            .position(|e| step_text(e) == Some(expected.as_str()))
+            .position(|e| step_text(e).as_deref() == Some(expected.as_str()))
             .expect("the gate could not run");
         let interrupted = events
             .iter()
@@ -5318,7 +5318,7 @@ mod a_reported_pull_request_cut_off_at_work {
         let expected = format!("gate-could-not-run 1 1 1 1 {GATE_CUT_OFF}");
         let could_not_run = events
             .iter()
-            .position(|e| step_text(e) == Some(expected.as_str()))
+            .position(|e| step_text(e).as_deref() == Some(expected.as_str()))
             .expect("the gate could not run");
         let interrupted = events
             .iter()
@@ -5557,7 +5557,7 @@ mod a_reported_pull_request_cut_off_at_work {
         let expected = format!("gate-could-not-run 1 1 1 1 {GATE_CUT_OFF}");
         let could_not_run = events
             .iter()
-            .position(|e| step_text(e) == Some(expected.as_str()))
+            .position(|e| step_text(e).as_deref() == Some(expected.as_str()))
             .expect("the gate could not run");
         let interrupted = events
             .iter()
@@ -6093,7 +6093,7 @@ mod typed_round_step {
 
     fn event_of(text: &str) -> RunEvent {
         let event = event("step_changed", json!({ "step": text }));
-        assert_eq!(step_text(&event), Some(text));
+        assert_eq!(step_text(&event).as_deref(), Some(text));
         event
     }
 

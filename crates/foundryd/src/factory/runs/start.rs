@@ -1886,7 +1886,14 @@ pub(super) fn launched(
     let resending = Step::LaunchResending {
         count: FIRST_PROMPT_COUNT,
     };
-    if events.iter().rev().find_map(step_text).map(Step::parse) != Some(resending.clone()) {
+    if events
+        .iter()
+        .rev()
+        .find_map(step_text)
+        .as_deref()
+        .map(Step::parse)
+        != Some(resending.clone())
+    {
         ctx.write_step(
             run,
             &resending,
@@ -1925,7 +1932,7 @@ pub(super) fn launched(
 fn launch_typed(events: &[RunEvent]) -> bool {
     events.iter().filter_map(step_text).any(|step| {
         matches!(
-            Step::parse(step),
+            Step::parse(&step),
             Step::LaunchTaken { .. } | Step::LaunchResent { .. }
         )
     })

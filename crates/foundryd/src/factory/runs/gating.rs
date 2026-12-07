@@ -1254,7 +1254,7 @@ fn resume_interruption(events: &[RunEvent]) -> Option<usize> {
 }
 
 fn failing_of(event: &RunEvent) -> Option<(u32, Kind)> {
-    match Step::parse(step_text(event)?) {
+    match Step::parse(&step_text(event)?) {
         Step::GateFailing { attempt, kind } => Some((attempt, Kind::of(&kind)?)),
         _ => None,
     }

@@ -1558,19 +1558,14 @@ impl SendTries {
 // ----- the readers the run steps share -----
 
 /// The text of a `step_changed` event.
-pub(super) fn step_text(event: &RunEvent) -> Option<&str> {
+pub(super) fn step_text(event: &RunEvent) -> Option<String> {
     if event.event != names::STEP_CHANGED {
         return None;
     }
-    let Some(Event::StepChanged { step }) = Event::from_parts(&event.event, &event.data) else {
-        return None;
-    };
-    event
-        .data
-        .as_object()?
-        .values()
-        .filter_map(Value::as_str)
-        .find(|text| *text == step)
+    match Event::from_parts(&event.event, &event.data)? {
+        Event::StepChanged { step } => Some(step),
+        _ => None,
+    }
 }
 
 pub(super) fn resume_interrupted(event: &RunEvent) -> bool {
@@ -1659,6 +1654,7 @@ pub(crate) fn read_placement(events: &[RunEvent]) -> Placement {
                 (machine, true)
             }
             _ => match step_text(event)
+                .as_deref()
                 .map(Step::parse)
                 .as_ref()
                 .and_then(placement_step)
@@ -1839,7 +1835,7 @@ pub(super) fn live_workspaces(ctx: &RunContext<'_>, run: &RunId, events: &[RunEv
     let gates = events
         .iter()
         .filter_map(step_text)
-        .filter_map(|step| match Step::parse(step) {
+        .filter_map(|step| match Step::parse(&step) {
             Step::GateRequested { k, .. } => Some(k),
             _ => None,
         })
@@ -4993,8 +4989,8 @@ mod tests {
                 line(1, "session_launched", json!({ "step": "not a step" })),
                 line(2, "step_changed", json!({ "step": 3 })),
             ]);
-            let texts: Vec<Option<&str>> = events.iter().map(step_text).collect();
-            assert_eq!(texts, [Some("resume-workspace 1 abc"), None, None]);
+            let texts: Vec<Option<String>> = events.iter().map(step_text).collect();
+            assert_eq!(texts, [Some("resume-workspace 1 abc".into()), None, None]);
         }
 
         #[test]
@@ -5490,7 +5486,7 @@ mod tests {
                 data: json!({ "step": text }),
                 cause: None,
             };
-            assert_eq!(step_text(&event), Some(text));
+            assert_eq!(step_text(&event).as_deref(), Some(text));
             event
         }
 

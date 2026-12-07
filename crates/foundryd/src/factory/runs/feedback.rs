@@ -849,7 +849,7 @@ impl ReadLog {
                 generation,
                 ms,
                 result,
-            }) = step_text(event).map(Step::parse)
+            }) = step_text(event).as_deref().map(Step::parse)
             else {
                 continue;
             };
@@ -968,7 +968,7 @@ impl Round {
                 round.launches += 1;
                 continue;
             }
-            let Some(step) = step_text(event).map(Step::parse) else {
+            let Some(step) = step_text(event).as_deref().map(Step::parse) else {
                 continue;
             };
             match step {
@@ -7146,7 +7146,7 @@ mod tests {
 
         fn event_of(text: &str) -> RunEvent {
             let event = event("step_changed", json!({ "step": text }));
-            assert_eq!(step_text(&event), Some(text));
+            assert_eq!(step_text(&event).as_deref(), Some(text));
             event
         }
 

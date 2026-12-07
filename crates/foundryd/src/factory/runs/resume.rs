@@ -770,7 +770,7 @@ pub(super) fn read_round(events: &[RunEvent]) -> Option<Round> {
             last = Some(index);
             continue;
         }
-        let Some(step) = step_text(event).map(Step::parse) else {
+        let Some(step) = step_text(event).as_deref().map(Step::parse) else {
             continue;
         };
         match step {
@@ -844,7 +844,7 @@ pub(super) fn read_round(events: &[RunEvent]) -> Option<Round> {
 pub(super) fn moved_to(events: &[RunEvent]) -> (Option<MachineId>, Vec<MachineId>) {
     let (mut moved, mut gave_up) = (None, Vec::new());
     for step in events.iter().filter_map(step_text) {
-        match Step::parse(step) {
+        match Step::parse(&step) {
             Step::WorkspaceRequested { .. } => {
                 moved = None;
                 gave_up.clear();
@@ -1130,7 +1130,7 @@ fn resumed_unread(events: &[RunEvent]) -> bool {
     let since: Vec<Step> = events[interrupted..]
         .iter()
         .filter_map(step_text)
-        .map(Step::parse)
+        .map(|step| Step::parse(&step))
         .collect();
     let reminded: BTreeSet<u64> = since
         .iter()
@@ -1511,7 +1511,11 @@ fn first_since(
     turn: u64,
 ) -> Option<(u64, u64)> {
     let mut since = None;
-    for step in events.iter().filter_map(step_text).map(Step::parse) {
+    for step in events
+        .iter()
+        .filter_map(step_text)
+        .map(|step| Step::parse(&step))
+    {
         match (probe, step) {
             (
                 Probe::Failing,
