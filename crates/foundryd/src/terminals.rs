@@ -128,9 +128,9 @@ pub trait RelaySessions: Send + Sync + 'static {
         terminals: Arc<Terminals>,
         session: SessionId,
     ) -> BoxFuture<'static, Result<Relayed, TerminalError>> {
-        let _ = (terminals, session);
+        let _ = terminals;
         Box::pin(futures::future::ready(Err(TerminalError::Unknown(
-            TerminalId(uuid::Uuid::nil()),
+            TerminalId(session.0),
         ))))
     }
 }
@@ -3320,6 +3320,28 @@ mod tests {
                     Err(TerminalError::Unknown(_))
                 ));
             }
+        }
+
+        struct OwnsOnly(SessionId);
+
+        impl RelaySessions for OwnsOnly {
+            fn owns(&self, session: SessionId) -> bool {
+                session == self.0
+            }
+        }
+
+        #[tokio::test]
+        async fn a_relay_that_owns_a_session_but_opens_no_terminal_names_the_terminal_asked() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let terminals = Arc::new(terminals);
+            let id = TerminalId::random();
+            let relay: Arc<dyn RelaySessions> = Arc::new(OwnsOnly(SessionId(id.0)));
+
+            assert!(matches!(
+                terminals.open(Some(relay), id).await,
+                Err(TerminalError::Unknown(unknown)) if unknown == id
+            ));
         }
 
         #[tokio::test]

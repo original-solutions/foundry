@@ -6,12 +6,13 @@ use std::time::Duration;
 use bytes::Bytes;
 use foundry_proto::factory::{Keyboard, Power, SessionTask};
 use foundry_proto::ids::{SessionId, TerminalId};
+use foundry_proto::state::SessionState;
 use futures::StreamExt as _;
 use tokio::sync::{Notify, mpsc};
 
 use super::Relay;
 use super::owner::Holder;
-use super::scripts::{Access, Caller, EXIT_NOT_OWNER, attach_exec, seed_exec};
+use super::scripts::{Access, Caller, EXIT_NOT_OWNER, EXIT_NOT_RUNNING, attach_exec, seed_exec};
 use crate::factory::vims::{Tty, Vims, VimsError};
 use crate::terminals::{Output, Relayed, Snapshot, TerminalError, Terminals, Typed};
 
@@ -22,7 +23,6 @@ pub const RENEW_EVERY: Duration = Duration::from_secs(60);
 pub const RETRY_AFTER: Duration = Duration::from_secs(2);
 pub const RETRY_AT_MOST: Duration = Duration::from_secs(30);
 pub const LIVED: Duration = Duration::from_secs(30);
-const EXIT_NOT_RUNNING: i32 = 1;
 const POLL: Duration = Duration::from_millis(200);
 const TYPED_BUFFER: usize = 64;
 const OUTPUT_BUFFER: usize = 64;
@@ -31,6 +31,7 @@ pub struct Viewing {
     pub workspace: String,
     pub caller: Caller,
     pub task: SessionTask,
+    pub state: SessionState,
     pub keyboard: Keyboard,
     pub power: Power,
     pub waiting: Option<String>,
@@ -53,6 +54,10 @@ pub enum Look {
     },
     Failed(String),
     Wait {
+        reason: Option<String>,
+        screen: Option<Vec<u8>>,
+    },
+    Later {
         reason: Option<String>,
         screen: Option<Vec<u8>>,
     },
@@ -130,8 +135,12 @@ impl View {
         let access = access(&viewing.task, viewing.keyboard);
         let seed = match vims.output(&viewing.workspace, &seed_exec(&viewing.caller)) {
             Ok(text) => text.into_bytes(),
-            Err(error) if exited(&error, EXIT_NOT_OWNER) => {
-                return Look::Wait {
+            Err(error)
+                if exited(&error, EXIT_NOT_OWNER)
+                    || (exited(&error, EXIT_NOT_RUNNING)
+                        && viewing.state == SessionState::Starting) =>
+            {
+                return Look::Later {
                     reason: viewing.waiting,
                     screen: std::fs::read(&viewing.screen).ok(),
                 };
@@ -205,8 +214,7 @@ impl Drop for View {
 }
 
 fn exited(error: &VimsError, code: i32) -> bool {
-    matches!(error, VimsError::Unknown { reason, .. }
-        if reason.starts_with(&format!("it exited with status {code}")))
+    matches!(error, VimsError::Unknown { status: Some(status), .. } if *status == code)
 }
 
 pub fn lines(text: &[u8]) -> Vec<u8> {
@@ -408,6 +416,12 @@ async fn drive(
                     if !rest(&out, &mut typing, &mut size, &view).await {
                         break;
                     }
+                }
+                Some(Look::Later { reason, screen }) => {
+                    if !show(&out, &mut shown, reason, screen).await {
+                        break;
+                    }
+                    retry.later(view.now());
                 }
                 Some(Look::Attach { seed, tty, access }) => {
                     shown = None;

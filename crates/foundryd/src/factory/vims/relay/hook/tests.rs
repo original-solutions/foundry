@@ -13,6 +13,7 @@ use crate::factory::lifecycle::result_line::{
     self, NEEDS_INFO_LINE, STUCK_LINE, SessionResult, split_last_line,
 };
 use crate::factory::text::for_comment;
+use crate::factory::vims::Exec;
 use crate::factory::vims::relay::scripts::{self, Caller, Kind, Owner};
 use crate::sessions::claude;
 use crate::sessions::state::Hook;
@@ -1074,10 +1075,13 @@ esac
         }
 
         fn run_with(&self, setup: impl FnOnce(&mut Command)) -> Output {
+            self.run_exec(&scripts::capture_exec(&self.caller), setup)
+        }
+
+        fn run_exec(&self, exec: &Exec, setup: impl FnOnce(&mut Command)) -> Output {
             let mut path = vec![self.root.path().join("bin")];
             path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
             let path = std::env::join_paths(path).unwrap();
-            let exec = scripts::capture_exec(&self.caller);
             let mut command = Command::new("bash");
             command
                 .args(&exec.argv[1..])
@@ -1094,6 +1098,83 @@ esac
             assert!(out.status.success(), "{}", text(&out));
             String::from_utf8(out.stdout).unwrap()
         }
+
+        fn seed(&self) -> Output {
+            self.run_exec(&scripts::seed_exec(&self.caller), |_| {})
+        }
+
+        fn seeded(&self) -> String {
+            let out = self.seed();
+            assert!(out.status.success(), "{}", text(&out));
+            String::from_utf8(out.stdout).unwrap()
+        }
+
+        fn python_fails(&self) {
+            let python = self.root.path().join("bin/python3");
+            fs::write(&python, "#!/bin/bash\ncat > /dev/null\nexit 1\n").unwrap();
+            fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_seed_takes_the_scrollback_hides_its_secrets_and_keeps_its_colours() {
+        let pane = Pane::new();
+        pane.state("history", &format!("an old row with {KEY}\n"));
+        pane.screen("\u{1b}[1mclaude\u{1b}[0m> \n");
+        assert_eq!(
+            pane.seeded(),
+            "an old row with •••\n\u{1b}[1mclaude\u{1b}[0m> \n"
+        );
+        let calls = pane.calls();
+        assert!(
+            calls.contains("-e") && calls.contains("-S -10000"),
+            "{calls}"
+        );
+    }
+
+    #[test]
+    fn the_seed_keeps_the_colours_of_a_screen_with_nothing_to_hide() {
+        let pane = Pane::new();
+        let screen = "\u{1b}[1m\u{23fa}\u{1b}[0m \u{1b}[38;2;255;0;0mcargo test\u{1b}[0m\n";
+        pane.screen(screen);
+        assert_eq!(pane.seeded(), screen);
+    }
+
+    #[test]
+    fn the_seed_hides_a_word_tmux_wraps() {
+        let pane = Pane::new();
+        pane.state(
+            "rows",
+            "  key ghp_Ab1Cd2Ef3Gh4Ij\n5Kl6Mn7Op8Qr9St0Uv1Wx2Y.\n",
+        );
+        pane.state(
+            "joined",
+            "  key ghp_Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv1Wx2Y.\n",
+        );
+        let shown = pane.seeded();
+        assert!(!shown.contains("ghp_Ab1Cd2Ef3Gh4Ij"), "{shown}");
+        assert!(!shown.contains("5Kl6Mn7Op8Qr9St0Uv1Wx2Y"), "{shown}");
+    }
+
+    #[test]
+    fn the_seed_hides_a_secret_a_colour_change_splits() {
+        let pane = Pane::new();
+        pane.screen(
+            "  key \u{1b}[1mghp_Ab1Cd2Ef3Gh4Ij\u{1b}[22m5Kl6Mn7Op8Qr9St0Uv1Wx2Y\u{1b}[0m.\n",
+        );
+        let shown = pane.seeded();
+        assert!(!shown.contains("ghp_Ab1Cd2Ef3Gh4Ij"), "{shown:?}");
+        assert!(!shown.contains("5Kl6Mn7Op8Qr9St0Uv1Wx2Y"), "{shown:?}");
+    }
+
+    #[test]
+    fn a_seed_whose_hider_fails_fails_and_shows_nothing() {
+        let pane = Pane::new();
+        pane.screen(&format!("> export TOKEN={KEY};\n"));
+        pane.python_fails();
+        let out = pane.seed();
+        assert!(!out.status.success(), "{}", text(&out));
+        assert!(out.stdout.is_empty(), "{}", text(&out));
     }
 
     #[test]

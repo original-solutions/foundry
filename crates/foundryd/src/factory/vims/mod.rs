@@ -203,6 +203,7 @@ pub enum VimsError {
         command: String,
         reason: String,
         code: Option<String>,
+        status: Option<i32>,
     },
 }
 
@@ -518,6 +519,7 @@ pub trait Vims: Send + Sync {
                     command: call.text(),
                     reason: "it gave the same page cursor twice".into(),
                     code: None,
+                    status: None,
                 });
             }
             call = Call::new("ls").arg("--cursor").arg(next);
@@ -683,6 +685,7 @@ fn read<T>(
             stdout.len()
         ),
         code: None,
+        status: None,
     })
 }
 

@@ -29,7 +29,7 @@ crates/foundryd/src/api/mod.rs 266
 crates/foundryd/src/api/pr.rs 3
 crates/foundryd/src/api/projects.rs 48
 crates/foundryd/src/api/schedules.rs 50
-crates/foundryd/src/api/terminals.rs 30
+crates/foundryd/src/api/terminals.rs 11
 crates/foundryd/src/api/tests.rs 195
 crates/foundryd/src/api/trail.rs 4
 crates/foundryd/src/attention.rs 324

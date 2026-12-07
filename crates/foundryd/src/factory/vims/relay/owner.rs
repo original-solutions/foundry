@@ -215,6 +215,7 @@ impl Owner {
             workspace: self.plan.vims.clone(),
             caller: self.caller(ctx),
             task: self.plan.task.clone(),
+            state: self.session.state,
             keyboard: self.session.keyboard,
             power: self.session.power,
             waiting: self.waiting.clone(),

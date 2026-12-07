@@ -79,6 +79,7 @@ pub fn finish(call: &Call, outcome: Outcome) -> Result<String, VimsError> {
             command,
             reason: format!("it printed more than {OUTPUT_LIMIT} bytes"),
             code: None,
+            status: None,
         }),
         Outcome::Exit {
             status: Some(0),
@@ -125,6 +126,7 @@ pub fn finish(call: &Call, outcome: Outcome) -> Result<String, VimsError> {
                 command,
                 reason: reason.trim_end_matches([':', ' ']).to_owned(),
                 code: coded.map(|coded| coded.code),
+                status,
             })
         }
     }
@@ -1289,6 +1291,76 @@ mod tests {
                 cli.tty("wsp_1", &attach()),
                 Err(VimsError::NotRun { .. })
             ));
+        }
+
+        fn signed_in(token: Option<&str>) -> SignedIn {
+            let secrets = Arc::new(crate::secrets::MemorySecrets::default());
+            if let Some(token) = token {
+                secrets.set(crate::secrets::VIMS, token).unwrap();
+            }
+            SignedIn::new(secrets, Arc::new(FakeClock::new()))
+                .with_program(Path::new("/usr/bin/vims"))
+        }
+
+        #[test]
+        fn a_signed_in_tty_reads_the_stored_token_into_the_environment_only() {
+            let tty = signed_in(Some(TOKEN)).tty("wsp_1", &attach()).unwrap();
+
+            assert_eq!(tty.program, PathBuf::from("/usr/bin/vims"));
+            assert_eq!(
+                tty.args[..5],
+                ["--token-ref", TOKEN_REF, "exec", "wsp_1", "--tty"]
+            );
+            assert!(tty.args.iter().all(|arg| !arg.contains(TOKEN)));
+            assert_eq!(tty.env, [(TOKEN_VAR.to_owned(), TOKEN.to_owned())]);
+            assert!(!format!("{tty:?}").contains(TOKEN));
+        }
+
+        #[test]
+        fn a_signed_in_tty_with_no_token_or_a_blank_one_is_not_run() {
+            for token in [None, Some(""), Some("  ")] {
+                assert!(
+                    matches!(
+                        signed_in(token).tty("wsp_1", &attach()),
+                        Err(VimsError::NotRun { .. })
+                    ),
+                    "{token:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn an_attached_exec_that_fails_keeps_its_command_s_exit_status() {
+            let dir = tempfile::tempdir().unwrap();
+            let program = fake_vims(dir.path(), "echo 'the session is not running'\nexit 13");
+            let vims = vims_at(&program, Arc::new(SystemClock));
+
+            let error = vims.output("wsp_1", &attach()).unwrap_err();
+
+            assert!(
+                matches!(
+                    error,
+                    VimsError::Unknown {
+                        status: Some(13),
+                        ..
+                    }
+                ),
+                "{error:?}"
+            );
+        }
+
+        #[test]
+        fn a_vims_a_signal_ends_has_no_exit_status() {
+            let dir = tempfile::tempdir().unwrap();
+            let program = fake_vims(dir.path(), "kill -TERM $$");
+            let vims = vims_at(&program, Arc::new(SystemClock));
+
+            let error = vims.output("wsp_1", &attach()).unwrap_err();
+
+            assert!(
+                matches!(error, VimsError::Unknown { status: None, .. }),
+                "{error:?}"
+            );
         }
     }
 }

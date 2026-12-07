@@ -12,6 +12,7 @@ pub const EXIT_SESSION_EXISTS: i32 = 4;
 pub const EXIT_NOT_READY: i32 = 5;
 pub const EXIT_WORK_FOUND: i32 = 6;
 pub const EXIT_SENT_ALREADY: i32 = 7;
+pub const EXIT_NOT_RUNNING: i32 = 8;
 
 pub const READ_LIMIT: u64 = 65536;
 
@@ -118,7 +119,7 @@ owned() {
   fi
 }
 running() {
-  t has-session -t "$name" 2> /dev/null || { echo "the session is not running"; exit 1; }
+  t has-session -t "$name" 2> /dev/null || { echo "the session is not running"; exit "${1:-1}"; }
 }
 put() {
   if [ -d "$2" ]; then
@@ -421,12 +422,25 @@ pub const SEED_SCRIPT: &str = concat!(
     "# foundry:relay-seed\n",
     prelude!(),
     "hider=$(cat <<'FOUNDRY_HIDER'\n",
-    super::hook::hide_program!(),
-    r#"FOUNDRY_HIDER
+    super::hook::hider!(),
+    r#"
+
+import re
+import sys
+
+ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+screen = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
+shown = []
+for line in screen.splitlines(keepends=True):
+    bare = ESCAPE.sub("", line)
+    hidden = hide(bare, "")
+    shown.append(line if hidden == bare else hidden)
+sys.stdout.buffer.write("".join(shown).encode("utf-8", "surrogateescape"))
+FOUNDRY_HIDER
 )
 owned
-running
-t capture-pane -p -e -S -10000 -t "$name" 2>&1 | python3 -I -c "$hider"
+running 8
+t capture-pane -p -J -e -S -10000 -t "$name" 2>&1 | python3 -I -c "$hider"
 [ "${PIPESTATUS[0]}${PIPESTATUS[1]}" = 00 ] || exit 1
 "#
 );

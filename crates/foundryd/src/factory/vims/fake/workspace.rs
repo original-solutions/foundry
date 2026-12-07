@@ -8,8 +8,8 @@ use uuid::Uuid;
 
 use super::{Reply, real};
 use crate::factory::vims::relay::scripts::{
-    EXIT_NOT_OWNER, EXIT_NOT_READY, EXIT_SENT_ALREADY, EXIT_SESSION_EXISTS, HOOKS, Owner,
-    session_dir,
+    EXIT_NOT_OWNER, EXIT_NOT_READY, EXIT_NOT_RUNNING, EXIT_SENT_ALREADY, EXIT_SESSION_EXISTS,
+    HOOKS, Owner, session_dir,
 };
 use crate::factory::vims::{Call, PRECONDITION_FAILED};
 use crate::sessions::state::{Event, Hook, next_state};
@@ -236,9 +236,13 @@ impl KeptSession {
             "prompt" => self.prompt(who, stdin),
             "send" => self.send(who, args, stdin),
             "attach" => self.attach(who, args),
-            "capture" | "seed" => self
+            "capture" => self
                 .owned(who)
                 .and_then(|()| self.alive())
+                .map(|()| self.typed.join("\n")),
+            "seed" => self
+                .owned(who)
+                .and_then(|()| self.alive().map_err(|(_, said)| (EXIT_NOT_RUNNING, said)))
                 .map(|()| self.typed.join("\n")),
             "kill" => self.kill(who),
             "read" => self.read(who, args),

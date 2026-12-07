@@ -1,23 +1,3 @@
-//! The terminal WebSocket, `GET /api/terminals/{id}`. A terminal that is not live here, but
-//! whose record names another machine, is carried from that machine over a relay link
-//! ([`crate::sync::relay`]); the socket behaves the same either way.
-//!
-//! The first frame is binary: the terminal's kept screen and scrollback. Each binary frame
-//! after it is the child's live output. A binary frame from the UI is typed input, and a text
-//! frame `{"type":"resize","cols":C,"rows":R}` resizes the terminal. Input the terminal refuses
-//! is answered with a text frame `{"type":"error","error":"..."}` and the socket stays open.
-//!
-//! The socket closes with code 1000 once the child has exited and its last byte is sent, 1013
-//! when the holder cut this client off for falling behind (attach again), and 1011 with the
-//! reason for any other end. A client that attaches again after a 1013 gets the whole kept
-//! screen again as its first frame, so it must reset its screen before writing that frame. A
-//! terminal that is not live here and is not another machine's is `404` before the upgrade.
-//!
-//! For another machine's terminal, the socket also closes with 1013 and the reason `the link
-//! to <name> is down` when the link to that machine goes, and an attach while it is down is
-//! `503` with that reason before the upgrade. An attach the owner refuses is `502` with its
-//! reason.
-
 use std::sync::Arc;
 
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;

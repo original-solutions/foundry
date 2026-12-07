@@ -394,6 +394,7 @@ fn every_script_but_the_fence_is_refused_before_any_fence() {
         send_exec(&caller, 1, 0, "line", None),
         attach_exec(&caller, Access::ReadWrite),
         capture_exec(&caller),
+        seed_exec(&caller),
         kill_exec(&caller),
         read_exec(&caller, 0),
         check_exec(&caller, "/workspace/widgets", "main"),
@@ -942,6 +943,15 @@ fn the_capture_prints_the_visible_pane_with_tmux_s_wraps_joined() {
 }
 
 #[test]
+fn a_seed_with_no_tmux_session_says_the_session_is_not_running_and_captures_nothing() {
+    let rig = Rig::new();
+    let me = owner(1, 1);
+    passed(&rig.fence(me));
+    refused(&rig.run(&seed_exec(&rig.caller(me))), EXIT_NOT_RUNNING);
+    assert!(rig.calls_of("capture-pane").is_empty());
+}
+
+#[test]
 fn the_kill_ends_the_session_and_leaves_the_folder() {
     let rig = Rig::new();
     let me = launched(&rig);
@@ -1285,6 +1295,7 @@ fn each_script_takes_its_folder_its_tmux_session_and_its_caller_first() {
             CAPTURE_SCRIPT,
             "foundry-relay-capture",
         ),
+        (seed_exec(&caller), SEED_SCRIPT, "foundry-relay-seed"),
         (kill_exec(&caller), KILL_SCRIPT, "foundry-relay-kill"),
         (read_exec(&caller, 0), READ_SCRIPT, "foundry-relay-read"),
         (
@@ -1322,6 +1333,7 @@ fn an_older_generation_is_refused_once_its_own_machine_fenced_a_newer_one() {
         prompt_exec(&caller, "a prompt"),
         attach_exec(&caller, Access::ReadWrite),
         capture_exec(&caller),
+        seed_exec(&caller),
         kill_exec(&caller),
         read_exec(&caller, 0),
         check_exec(&caller, "/workspace/widgets", "main"),

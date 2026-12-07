@@ -15,7 +15,7 @@ use crate::factory::vims::admission::{Asker, Carry};
 use crate::factory::vims::relay::owner::Plan;
 use crate::factory::vims::relay::schedule::{Action, Facts, Gate, Need, READ_EVERY, Schedule};
 use crate::factory::vims::relay::scripts::{Kind, Launch};
-use crate::factory::vims::{Call, FakeVims, Vims};
+use crate::factory::vims::{Call, FakeVims, Reply, Vims};
 use crate::store::Store;
 use crate::sync::call::{Answer, CallError};
 
@@ -284,6 +284,72 @@ mod looking {
         let asked = rig.room.asked.lock().unwrap().join("\n");
         assert!(asked.contains("terminal_open"), "{asked}");
         assert!(!asked.contains("\"wake\""), "{asked}");
+    }
+
+    #[test]
+    fn a_seed_that_finds_no_tmux_session_while_the_session_starts_looks_again_later() {
+        let rig = Rig::new();
+        let session = rig.session(SessionTask::Manual, Power::Running);
+        let view = View::open(&rig.relay, session).unwrap();
+        rig.vims.end_session(WS, session);
+
+        assert!(
+            matches!(view.look(), Look::Later { .. }),
+            "{:?}",
+            view.look()
+        );
+        rig.relay
+            .with(session, |owner, _| owner.set_state(SessionState::Idle))
+            .unwrap();
+        assert!(
+            matches!(view.look(), Look::Ended { .. }),
+            "{:?}",
+            view.look()
+        );
+        assert!(rig.vims.ttys().is_empty());
+    }
+
+    #[test]
+    fn a_seed_another_owner_refuses_looks_again_later() {
+        let rig = Rig::new();
+        let session = rig.session(SessionTask::Manual, Power::Running);
+        let view = View::open(&rig.relay, session).unwrap();
+        rig.vims.when(
+            "exec",
+            "foundry-relay-seed",
+            Reply::exit(EXIT_NOT_OWNER, "generation 2 owns this session", ""),
+        );
+
+        assert!(
+            matches!(view.look(), Look::Later { .. }),
+            "{:?}",
+            view.look()
+        );
+        assert!(rig.vims.ttys().is_empty());
+    }
+
+    #[test]
+    fn a_seed_that_fails_for_any_other_reason_attaches_with_the_newest_capture() {
+        let rig = Rig::new();
+        let session = rig.session(SessionTask::Manual, Power::Running);
+        let screen = rig.screen(session);
+        std::fs::create_dir_all(screen.parent().unwrap()).unwrap();
+        std::fs::write(&screen, "the newest capture\n").unwrap();
+        let view = View::open(&rig.relay, session).unwrap();
+        for status in [1, 13, 18, 127] {
+            rig.vims.when(
+                "exec",
+                "foundry-relay-seed",
+                Reply::exit(status, "", "the session's lock could not be taken"),
+            );
+
+            match view.look() {
+                Look::Attach { seed, .. } => {
+                    assert_eq!(seed, b"the newest capture\n", "{status}");
+                }
+                other => panic!("{status}: {other:?}"),
+            }
+        }
     }
 
     #[test]
@@ -929,6 +995,9 @@ mod driving {
             .unwrap();
         let mut output = open.output;
         text(&mut output, "up").await;
+        rig.relay
+            .with(session, |owner, _| owner.set_state(SessionState::Idle))
+            .unwrap();
         rig.vims.end_session(WS, session);
 
         let mut seen = String::new();
@@ -948,6 +1017,79 @@ mod driving {
         }
         assert!(seen.contains("not running"), "{seen}");
         no_more_than(&rig, 1).await;
+    }
+
+    fn seeds(rig: &Rig) -> usize {
+        rig.calls("exec")
+            .iter()
+            .filter(|call| call.argv().iter().any(|arg| arg == "foundry-relay-seed"))
+            .count()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_seed_another_owner_refuses_is_run_again_only_after_a_growing_wait() {
+        let rig = Rig::new();
+        let session = rig.session(SessionTask::Manual, Power::Running);
+        let (terminals, _data) = terminals(&rig);
+        for _ in 0..8 {
+            rig.vims.when(
+                "exec",
+                "foundry-relay-seed",
+                Reply::exit(EXIT_NOT_OWNER, "generation 2 owns this session", ""),
+            );
+        }
+        let open = open(rig.relay.clone(), terminals.clone(), session)
+            .await
+            .unwrap();
+
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(seeds(&rig), 1);
+        rig.clock.advance(RETRY_AFTER);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while seeds(&rig) < 2 {
+            assert!(Instant::now() < deadline, "the seed was never run again");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        rig.clock.advance(RETRY_AFTER);
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(seeds(&rig), 2);
+        assert!(rig.vims.ttys().is_empty());
+        drop(open);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_view_whose_keyboard_goes_back_to_the_factory_reattaches_read_only_and_drops_input() {
+        let rig = Rig::new();
+        let session = rig.session(factory(), Power::Running);
+        rig.relay
+            .with(session, |owner, _| owner.set_keyboard(Keyboard::Person))
+            .unwrap();
+        let (terminals, _data) = terminals(&rig);
+        rig.vims.tty_child(&["sh", "-c", "printf one; sleep 30"]);
+        rig.vims.tty_child(&[
+            "sh",
+            "-c",
+            "stty -echo; printf two; read line; printf \"got:$line\"; sleep 30",
+        ]);
+        let mut open = open(rig.relay.clone(), terminals.clone(), session)
+            .await
+            .unwrap();
+        text(&mut open.output, "one").await;
+        assert_eq!(attached(&rig, 0), "read-write");
+
+        rig.relay
+            .with(session, |owner, _| owner.set_keyboard(Keyboard::Factory))
+            .unwrap();
+
+        text(&mut open.output, "two").await;
+        assert_eq!(attached(&rig, 1), "read-only");
+        open.typed
+            .send(Typed::Input(Bytes::from("no\n")))
+            .await
+            .unwrap();
+        let quiet =
+            tokio::time::timeout(Duration::from_millis(800), text(&mut open.output, "got:")).await;
+        assert!(quiet.is_err());
     }
 
     #[tokio::test(flavor = "multi_thread")]
