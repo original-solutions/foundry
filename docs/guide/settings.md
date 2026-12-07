@@ -86,6 +86,8 @@ Under the projects, **Add a project** takes a **Name** and a **Repo URL**. Click
 
 **Pause** stops a schedule from starting runs. **Resume** starts it again from its next time, and skips the times that passed while it was paused. A schedule whose project was removed runs no more, and has no **Pause**.
 
+**Run now** starts one run of the schedule's task straight away, in a fresh workspace named like a fired run, such as `nightly-deps-261207-0805` for its zone's date and time. It asks `Do you want to choose the machine to run on or let Foundry choose?`: **Let Foundry choose** starts it on any machine with room, and it may wait for one; **Choose a machine** lets you pick this machine or another online one, then **Run**; **Cancel** starts nothing. The row then says `Started` or `Waiting for a machine with room`. Run now leaves the schedule as it was: its next run and when it last fired do not change. A paused schedule can be run now too; one whose project was removed cannot.
+
 **Remove** asks first. Click **Remove schedule** to confirm, or **Cancel**. A removed schedule is gone from every machine.
 
 Pause, Resume and Remove are sent at once, not through the bar. If Foundry refuses one, the reason shows on the schedule's row.
