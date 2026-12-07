@@ -185,6 +185,7 @@ describe("Timeline", () => {
     trails = { s1: [], s2: [], s3: [] };
     show();
     await waitFor(() => expect(screen.getByText(/No agent took a turn in the last hour/)).toBeDefined());
+    expect(screen.getByText(/No agent took a turn/).textContent).toBe("No agent took a turn in the last hour. Each prompt shows here as a bar while it runs; turns are kept from when each machine's daemon started.");
     expect(screen.queryAllByRole("group")).toHaveLength(0);
   });
 
