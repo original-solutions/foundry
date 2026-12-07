@@ -199,7 +199,6 @@ pub struct RoundWorkspace {
     /// The newest `resume-machine <k> <id>` or `feedback-machine <n> <id>` of that round before
     /// the step, unless a `-machine-given-up` step dropped it; `None` for none.
     pub machine: Option<String>,
-    /// The round it belongs to: its kind and its count.
     round: (RoundKind, u32),
 }
 
@@ -1593,7 +1592,6 @@ pub(super) enum PlacementStep<'a> {
     ClaimGivenUp(&'a str),
     /// `resume-machine <k> <target>` or `feedback-machine <n> <target>`: a round picked a machine.
     Round {
-        /// The round's kind.
         kind: RoundKind,
         /// The round's count.
         count: u32,
@@ -1603,7 +1601,6 @@ pub(super) enum PlacementStep<'a> {
     /// `resume-machine-given-up <k> <target>` or `feedback-machine-given-up <n> <target>`: a
     /// round gave up the machine it picked.
     RoundGivenUp {
-        /// The round's kind.
         kind: RoundKind,
         /// The round's count.
         count: u32,
