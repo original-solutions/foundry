@@ -2708,6 +2708,7 @@ mod tests {
 
     mod cut_off_starts {
         use super::*;
+        use crate::clock::Clock as _;
         use crate::coordinator::Coordinator;
         use crate::sync::{Conn, Dialer, Peers};
         use foundry_proto::factory::{FactoryBody, FactoryRecord, HostSession};
@@ -2791,6 +2792,10 @@ mod tests {
             let refused_then_never_sent = held(None);
             keep(&rig, &never_sent);
             keep(&rig, &refused_then_never_sent);
+            rig.relay.keep_sent(never_sent.workspace, 1).unwrap();
+            rig.relay
+                .keep_sent(refused_then_never_sent.workspace, 3)
+                .unwrap();
             lists(&rig, never_sent.workspace, 1, found(json!([])));
             lists(
                 &rig,
@@ -2819,6 +2824,7 @@ mod tests {
             let rig = Rig::new();
             let record = held(None);
             keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
             lists(
                 &rig,
                 record.workspace,
@@ -2962,6 +2968,7 @@ mod tests {
             let succeeded = held(None);
             for record in [&errors, &running, &succeeded] {
                 keep(&rig, record);
+                rig.relay.keep_sent(record.workspace, 1).unwrap();
             }
             lists(&rig, errors.workspace, 1, Reply::exit(1, "", "boom"));
             lists(
@@ -3035,6 +3042,7 @@ mod tests {
             let rig = Rig::new();
             let record = held(None);
             keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
             let coordinator = Coordinator::new(
                 me(),
                 rig.store.clone(),
@@ -3160,17 +3168,129 @@ mod tests {
         }
 
         #[test]
-        fn a_start_whose_attempts_cannot_be_kept_is_refused_with_nothing_recorded() {
+        fn a_start_whose_attempts_cannot_be_kept_begins_and_sends_no_create() {
             let rig = Rig::new();
             rig.script("", 0);
             std::fs::create_dir_all(rig._dir.path().join("relay")).unwrap();
             std::fs::write(creates_dir(&rig), "in the way").unwrap();
-            let refused = rig.begin(start()).err().unwrap();
-            assert!(
-                refused.to_string().contains("could not be recorded"),
-                "{refused}"
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            let workspace = manual.workspace();
+            for _ in 0..3 {
+                assert!(!manual.step());
+                rig.clock.advance(READ_EVERY);
+            }
+            assert_eq!(rig.calls("new").len(), 0);
+            let before = now(&rig, workspace);
+            assert!(!before.removed, "{before:?}");
+            drop(manual);
+            rig.relay.settle_cut_off();
+            assert_eq!(now(&rig, workspace), before);
+            assert_eq!(list_calls(&rig), 0);
+        }
+
+        #[test]
+        fn a_record_that_kept_no_attempts_is_never_marked_removed() {
+            let rig = Rig::new();
+            let unkept = held(None);
+            let unread = held(None);
+            keep(&rig, &unkept);
+            keep(&rig, &unread);
+            std::fs::create_dir_all(creates_dir(&rig)).unwrap();
+            std::fs::write(
+                creates_dir(&rig).join(unread.workspace.to_string()),
+                "garbled",
+            )
+            .unwrap();
+            lists(
+                &rig,
+                unkept.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "refused"}])),
             );
-            assert!(rig.records().is_empty());
+            lists(&rig, unkept.workspace, 2, found(json!([])));
+            let pending = rig.relay.settle_cut_off();
+            assert_eq!(now(&rig, unkept.workspace), unkept);
+            assert_eq!(now(&rig, unread.workspace), unread);
+            assert_eq!(list_calls(&rig), 2);
+            assert!(pending.is_empty(), "{pending:?}");
+        }
+
+        #[test]
+        fn a_create_call_still_alive_in_a_process_leaves_the_record_until_it_exits() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 2).unwrap();
+            let mut call = std::process::Command::new("sh")
+                .args([
+                    "-c",
+                    "read line",
+                    "sh",
+                    "new",
+                    "--idempotency-key",
+                    &create(record.workspace, 2),
+                ])
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let pending = rig.relay.settle_cut_off();
+            drop(call.stdin.take());
+            call.wait().unwrap();
+            assert_eq!(now(&rig, record.workspace), record);
+            assert!(pending.contains(&record.workspace), "{pending:?}");
+            assert_eq!(list_calls(&rig), 0);
+            lists(&rig, record.workspace, 1, found(json!([])));
+            lists(&rig, record.workspace, 2, found(json!([])));
+            let pending = rig.relay.settle_cut_off();
+            assert!(now(&rig, record.workspace).removed);
+            assert!(pending.is_empty(), "{pending:?}");
+        }
+
+        async fn until(done: impl Fn() -> bool) {
+            for _ in 0..250 {
+                if done() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!("never happened");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_create_still_running_when_settled_is_named_without_a_restart() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            lists(
+                &rig,
+                record.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "running"}])),
+            );
+            let settling = tokio::spawn(
+                rig.relay
+                    .clone()
+                    .settle_cut_off_after(rig.clock.now()),
+            );
+            rig.clock.advance(SETTLE_AFTER);
+            until(|| list_calls(&rig) == 1).await;
+            assert_eq!(now(&rig, record.workspace), record);
+            lists(
+                &rig,
+                record.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "succeeded", "workspaceId": "wsp_late"}])),
+            );
+            rig.clock.advance(READ_EVERY);
+            until(|| now(&rig, record.workspace).vims_id.is_some()).await;
+            let settled = now(&rig, record.workspace);
+            assert_eq!(settled.vims_id.as_deref(), Some("wsp_late"), "{settled:?}");
+            assert!(settled.setup_failed, "{settled:?}");
+            tokio::time::timeout(Duration::from_secs(5), settling)
+                .await
+                .expect("the settle went on after nothing was left")
+                .unwrap();
         }
 
         #[test]
