@@ -52,9 +52,9 @@ use foundry_proto::settings::Machine;
 
 use super::config::ProjectConfig;
 use super::github::read::{factory_state, gh_pages};
-use super::github::write::is_own_comment;
 use super::github::{
-    Commenting, IssueDetail, IssueSnapshot, MARKER, PullRequest, SnapshotIssue, TrackerError,
+    Commenting, FactoryIdentity, IssueDetail, IssueSnapshot, MARKER, PullRequest, SnapshotIssue,
+    TrackerError,
 };
 use super::ledger::events::{Cause, CauseStep, Event, Outcome, PrEnd};
 use super::ledger::{Ledger, LedgerError};
@@ -112,9 +112,6 @@ pub struct RunProject {
     /// The GitHub login the factory acts as on this project: the assignee of a claimed issue,
     /// the author of its claim comment and the account a session starts as.
     pub login: String,
-    /// Every login of the project's factory, in order. The acting login is the first of them
-    /// this machine holds a token for, so it can change under a run that was claimed as an
-    /// earlier one: an assignee in this list is still the factory ([`Self::is_own_login`]).
     pub logins: Vec<String>,
     /// The bot login (`<slug>[bot]`) of the GitHub App held for the repo's owner, which is the
     /// factory as the login is: its comments, its claim and its pull requests are the
@@ -130,14 +127,17 @@ pub struct RunProject {
 }
 
 impl RunProject {
-    /// Whether `login` is the factory on this project: its acting login or any other login of
-    /// its list, in any ASCII case.
-    pub fn is_own_login(&self, login: &str) -> bool {
-        login.eq_ignore_ascii_case(&self.login)
-            || self
-                .logins
-                .iter()
-                .any(|own| own.eq_ignore_ascii_case(login))
+    pub fn identity(&self) -> FactoryIdentity {
+        let mut logins: Vec<String> = Vec::new();
+        for login in std::iter::once(&self.login).chain(&self.logins) {
+            if !logins.iter().any(|seen| seen.eq_ignore_ascii_case(login)) {
+                logins.push(login.clone());
+            }
+        }
+        FactoryIdentity {
+            logins,
+            bot: self.bot.clone(),
+        }
     }
 }
 
@@ -359,17 +359,12 @@ impl<'a> RunContext<'a> {
     /// call each, so a fallback login GitHub cannot assign there is never asked off it.
     pub fn unassign(&self, issue: u64) -> Result<(), RunError> {
         let tracker = self.calls.tracker()?;
-        let mut own: Vec<&str> = Vec::new();
-        for login in std::iter::once(&self.project.login).chain(&self.project.logins) {
-            if !own.iter().any(|seen| seen.eq_ignore_ascii_case(login)) {
-                own.push(login);
-            }
-        }
+        let own = self.project.identity().logins;
         if let [login] = own.as_slice() {
             return Ok(tracker.unassign(self.repo(), issue, login)?);
         }
         let assignees = tracker.issue(self.repo(), issue)?.assignees;
-        for login in own {
+        for login in &own {
             if assignees.iter().any(|on| on.eq_ignore_ascii_case(login)) {
                 self.calls.tracker()?.unassign(self.repo(), issue, login)?;
             }
@@ -390,8 +385,7 @@ impl<'a> RunContext<'a> {
         Ok(self.calls.tracker()?.upsert_status_comment(
             self.repo(),
             issue,
-            &self.project.login,
-            self.project.bot.as_deref(),
+            &self.project.identity(),
             body,
         )?)
     }
@@ -1091,10 +1085,6 @@ pub(crate) struct OwnComment {
     pub created_at: String,
 }
 
-/// The newest comment of the factory on `issue` (or pull request), by the project's login or
-/// its App bot ([`is_own_comment`]), that ends with the factory's marker. Anyone can paste the
-/// marker, so only the factory's own comment counts. The one reading of "has the factory
-/// already said this" for every comment it posts once.
 pub(crate) fn newest_own(ctx: &RunContext<'_>, issue: u64) -> Result<Option<OwnComment>, RunError> {
     let args = vec![
         "api".to_string(),
@@ -1102,15 +1092,10 @@ pub(crate) fn newest_own(ctx: &RunContext<'_>, issue: u64) -> Result<Option<OwnC
         "--paginate".to_string(),
     ];
     let rows: Vec<CommentRow> = gh_pages(ctx.tracker()?, &args, "JSON arrays of comments")?;
+    let identity = ctx.project.identity();
     Ok(rows
         .into_iter()
-        .filter(|row| {
-            is_own_comment(
-                row.user.as_ref().map(|user| user.login.as_str()),
-                &ctx.project.login,
-                ctx.project.bot.as_deref(),
-            )
-        })
+        .filter(|row| identity.is_own_comment(row.user.as_ref().map(|user| user.login.as_str())))
         .filter_map(|row| {
             let body = normal(&row.body.unwrap_or_default());
             body.ends_with(MARKER).then(|| OwnComment {

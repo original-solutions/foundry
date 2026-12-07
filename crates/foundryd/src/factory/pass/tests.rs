@@ -9432,8 +9432,7 @@ mod the_book_follows_the_ledger {
             &self,
             _: &str,
             _: u64,
-            _: &str,
-            _: Option<&str>,
+            _: &crate::factory::github::FactoryIdentity,
             _: &str,
         ) -> Result<(), TrackerError> {
             Err(TrackerError::Other {
@@ -13091,7 +13090,10 @@ mod factory_identity {
         rig.project.logins = vec![LOGIN.into(), "Second".into()];
         rig.project.bot = Some("acme-foundry[bot]".into());
         let identity = rig.project.identity();
-        assert_eq!(identity.logins, vec!["second".to_string(), LOGIN.to_string()]);
+        assert_eq!(
+            identity.logins,
+            vec!["second".to_string(), LOGIN.to_string()]
+        );
         assert_eq!(identity.bot.as_deref(), Some("acme-foundry[bot]"));
     }
 }
