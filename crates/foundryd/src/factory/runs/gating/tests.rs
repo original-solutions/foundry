@@ -10008,6 +10008,38 @@ mod review_stage {
     }
 
     #[test]
+    fn a_saved_done_round_on_the_reviewed_head_passes_whatever_the_code_and_one_on_another_head_does_not()
+     {
+        for code in [11, 15] {
+            let (mut rig, run, hub) = on();
+            assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+            let tail = round_tail(code, "done", 1, (0, 0), "");
+            assert_eq!(
+                reviewed(&mut rig, &run, 1, 2, code, &tail),
+                GateStep::Passed { pr: 12 },
+                "{code}"
+            );
+            assert!(has_step(&rig, &run, "review-saved 2 done 1 5 "), "{code}");
+            assert!(has_step(&rig, &run, "review-passed 2"), "{code}");
+            assert!(!hub.lock().pulls[&12].draft, "{code}");
+
+            let (mut rig, run, hub) = on();
+            assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+            let tail = format!(
+                "commit: {HEAD}\nexit: {code}\nlast: review-gate: done round 1 score 5/5 head {MOVED} open 0/0 comment {COMMENT}\n"
+            );
+            assert_eq!(
+                reviewed(&mut rig, &run, 1, 2, code, &tail),
+                GateStep::BackingOff { passes_left: 1 },
+                "{code}"
+            );
+            assert!(!has_step(&rig, &run, "review-saved "), "{code}");
+            assert!(!has_step(&rig, &run, "review-passed "), "{code}");
+            assert!(hub.lock().pulls[&12].draft, "{code}");
+        }
+    }
+
+    #[test]
     fn a_review_whose_code_disagrees_with_its_tail_could_not_run_and_the_pr_stays_draft() {
         for code in [10, 11] {
             let (mut rig, run, hub) = on();
