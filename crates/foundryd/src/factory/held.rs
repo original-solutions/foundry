@@ -14,7 +14,7 @@
 //! alone cannot be read.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -155,7 +155,7 @@ pub(crate) async fn run_with(
         match tokio::task::spawn_blocking(move || {
             let review = link.zip(probed).map(|(link, probed)| {
                 probed.and_then(|probed| {
-                    (review_checkout(&link) == Some(probed))
+                    (crate::workspaces::review_checkout(&link) == Some(probed))
                         .then_some(())
                         .ok_or_else(|| {
                             format!(
@@ -278,21 +278,8 @@ fn check(
     }
 }
 
-pub(crate) fn review_checkout(link: &Path) -> Option<PathBuf> {
-    let folder = std::fs::canonicalize(link).ok()?;
-    if !folder.is_dir() {
-        return None;
-    }
-    let checkout = folder.parent()?.parent()?;
-    checkout
-        .join("review_gate")
-        .join("__main__.py")
-        .is_file()
-        .then(|| checkout.to_path_buf())
-}
-
 fn probe(review: &ReviewCheck, clock: &dyn Clock) -> Result<PathBuf, String> {
-    let checkout = review_checkout(&review.link).ok_or_else(|| {
+    let checkout = crate::workspaces::review_checkout(&review.link).ok_or_else(|| {
         format!(
             "{} does not lead to a folder two levels below a checkout holding review_gate/__main__.py",
             review.link.display()

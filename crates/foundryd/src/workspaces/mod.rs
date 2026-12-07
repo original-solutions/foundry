@@ -677,7 +677,7 @@ impl Workspaces {
                 removing: Mutex::default(),
                 factory,
                 gateway_url: None,
-                review_link: crate::factory::held::review_link(std::env::var_os("HOME")),
+                review_link: None,
                 review_program: std::env::current_exe().unwrap_or_else(|_| "foundryd".into()),
             }),
         }
@@ -687,6 +687,13 @@ impl Workspaces {
         Arc::get_mut(&mut self.inner)
             .expect("set before the workspaces are shared")
             .gateway_url = url;
+        self
+    }
+
+    pub fn with_review_link(mut self, link: Option<PathBuf>) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("set before the workspaces are shared")
+            .review_link = link;
         self
     }
 
@@ -1261,6 +1268,19 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// [`Workspaces::factory_project`]: what it answers, from memory, for workspaces made with a
 /// factory tag and without, and after a restart, an archive or a failed create.
+pub(crate) fn review_checkout(link: &Path) -> Option<PathBuf> {
+    let folder = std::fs::canonicalize(link).ok()?;
+    if !folder.is_dir() {
+        return None;
+    }
+    let checkout = folder.parent()?.parent()?;
+    checkout
+        .join("review_gate")
+        .join("__main__.py")
+        .is_file()
+        .then(|| checkout.to_path_buf())
+}
+
 #[cfg(test)]
 mod factory_project {
     use std::process::Command;

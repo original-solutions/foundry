@@ -297,7 +297,7 @@ impl Inner {
         tokio::task::spawn_blocking(move || {
             let checkout = link
                 .as_deref()
-                .and_then(crate::factory::held::review_checkout)
+                .and_then(super::review_checkout)
                 .ok_or_else(|| {
                     WorkspaceError::ReviewNotReady("it has no review-gate checkout".into())
                 })?;

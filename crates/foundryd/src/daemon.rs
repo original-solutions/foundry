@@ -363,7 +363,8 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let workspaces = Arc::new(
         Workspaces::new(me, store.clone(), &home, terminals.clone())
             .with_secrets(secrets.clone())
-            .with_gateway_url(gateway_url.clone()),
+            .with_gateway_url(gateway_url.clone())
+            .with_review_link(crate::factory::held::review_link(std::env::var_os("HOME"))),
     );
     workspaces.sweep().await?;
 
