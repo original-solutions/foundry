@@ -484,6 +484,10 @@ pub fn gate_running(events: &[RunEvent]) -> bool {
     Log::read(events).in_flight().next().is_some()
 }
 
+pub fn review_running(events: &[RunEvent]) -> bool {
+    Log::read(events).in_flight().any(|req| req.review)
+}
+
 /// Whether `events` show a gate that holds one of the fleet's gate slots: one in flight
 /// ([`gate_running`]) that is made, or that was placed on a machine of the fleet. A gate placed
 /// at a host holds none while it waits for room or for its build workspace's pause, before its

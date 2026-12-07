@@ -9669,6 +9669,42 @@ mod review_stage {
     }
 
     #[test]
+    fn a_run_stopped_by_hand_while_its_review_runs_archives_the_review() {
+        let (mut rig, run, _hub) = on();
+        reviewing(&mut rig, &run);
+        rig.write(&run, Event::StopRequested { by: "tom".into() });
+        let step = go(&rig, &run);
+        stuck_with(&rig, &run, &step, "stop-requested", STOPPED_BY_HAND);
+        assert!(archived(&rig).contains(&gate_ws(2)));
+        assert!(!gate_holds_slot(&rig.events(&run)));
+    }
+
+    #[test]
+    fn a_run_past_its_minutes_waits_for_its_review_and_stops_with_the_review_archived() {
+        use crate::factory::runs::building::{LimitStep, time_limit};
+        let (mut rig, run, hub) = on();
+        std::thread::sleep(Duration::from_millis(5));
+        reviewing(&mut rig, &run);
+        let live =
+            crate::factory::runs::progress::live_workspaces(&rig.ctx(), &run, &rig.events(&run));
+        assert!(live.iter().any(|live| live.id == gate_ws(2) && live.gate));
+        rig.config.limits.minutes = 0;
+        let step = time_limit(&rig.ctx(), &run, &[]).unwrap();
+        assert!(matches!(step, LimitStep::Skipped { .. }), "{step:?}");
+        assert!(!archived(&rig).contains(&gate_ws(2)));
+        assert_eq!(
+            reviewed(&mut rig, &run, 1, 2, 10, &open(1, (1, 0))),
+            GateStep::SentBack { attempt: 1 }
+        );
+        assert!(archived(&rig).contains(&gate_ws(2)));
+        std::thread::sleep(Duration::from_millis(5));
+        let step = time_limit(&rig.ctx(), &run, &[]).unwrap();
+        assert!(matches!(step, LimitStep::Stopped { .. }), "{step:?}");
+        assert!(!gate_holds_slot(&rig.events(&run)));
+        assert!(hub.lock().pulls[&12].draft);
+    }
+
+    #[test]
     fn an_interruption_while_the_review_machine_is_gone_is_a_review_that_could_not_run() {
         let (mut rig, run, _hub) = on();
         reviewing(&mut rig, &run);
