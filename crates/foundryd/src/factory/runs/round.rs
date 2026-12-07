@@ -55,6 +55,17 @@ pub(super) fn note(
     ctx.record_step(run, step, &Cause::new(kind.cause_step(), reason))
 }
 
+pub(super) fn note_step(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    kind: RoundKind,
+    step: &Step,
+    reason: &str,
+) -> Result<(), RunError> {
+    ctx.held()?;
+    ctx.write_step(run, step, &Cause::new(kind.cause_step(), reason))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Records {
     Both,
@@ -72,7 +83,7 @@ pub(super) fn archive_old(
 ) -> Result<(), RunError> {
     if records == Records::Both {
         let named = old.map_or_else(|| "none".to_owned(), |id| id.to_string());
-        note(
+        note_step(
             ctx,
             run,
             kind,
@@ -80,8 +91,7 @@ pub(super) fn archive_old(
                 kind,
                 k,
                 workspace: Some(named),
-            }
-            .to_string(),
+            },
             kind.archiving().trim_end(),
         )?;
     }
@@ -92,11 +102,11 @@ pub(super) fn archive_old(
         }
     }
     if records != Records::Nothing {
-        note(
+        note_step(
             ctx,
             run,
             kind,
-            &Step::RoundArchiveAsked { kind, k }.to_string(),
+            &Step::RoundArchiveAsked { kind, k },
             kind.archive_asked().trim_end(),
         )?;
     }

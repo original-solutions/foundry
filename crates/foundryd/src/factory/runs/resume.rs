@@ -308,7 +308,8 @@ use super::progress::{
     step_text,
 };
 use super::round::{
-    Records, archive_old, decision_detail, model_of, note, run_base, stuck_step, unreachable_long,
+    Records, archive_old, decision_detail, model_of, note, note_step, run_base, stuck_step,
+    unreachable_long,
 };
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
 use super::{
@@ -1423,11 +1424,11 @@ fn ended(
             // Its turn has shown since the first one was waited for: the wait is cleared, and the
             // turn is read as any other.
             if waiting.is_some() {
-                note(
+                note_step(
                     ctx,
                     run,
                     RoundKind::Resume,
-                    &Step::ResumeTurnShown { session, turn: 1 }.to_string(),
+                    &Step::ResumeTurnShown { session, turn: 1 },
                     "resume-turn-shown",
                 )?;
             }
@@ -1500,8 +1501,8 @@ fn waiting_since(events: &[RunEvent], session: SessionId, turn: u64) -> Option<(
     first_since(events, Probe::Waiting, session, turn)
 }
 
-/// The lease generation and clock reading on the newest `first` line of turn `turn` of
-/// `session` with no `cleared` line of that turn after it, in the ledger's order.
+/// The lease generation and clock reading on the newest line `probe` starts for turn `turn`
+/// of `session` with no line that clears it after it, in the ledger's order.
 fn first_since(
     events: &[RunEvent],
     probe: Probe,
@@ -1638,7 +1639,7 @@ fn counted_out(
         return Ok(waited >= TURN_FAILING_FOR);
     }
     let (line, reason) = probe.since(session, turn, generation, now);
-    note(ctx, run, RoundKind::Resume, &line.to_string(), reason)?;
+    note_step(ctx, run, RoundKind::Resume, &line, reason)?;
     Ok(false)
 }
 
@@ -1654,11 +1655,11 @@ fn probe_answered(
     if since.is_none() {
         return Ok(());
     }
-    note(
+    note_step(
         ctx,
         run,
         RoundKind::Resume,
-        &Step::ResumeTurnAnswered { session, turn }.to_string(),
+        &Step::ResumeTurnAnswered { session, turn },
         "resume-turn-answered",
     )
 }
@@ -2007,7 +2008,7 @@ fn carry_on(
                     "run {run} gave up on machine {machine} for resume {k}"
                 )));
             }
-            note(
+            note_step(
                 ctx,
                 run,
                 RoundKind::Resume,
@@ -2015,8 +2016,7 @@ fn carry_on(
                     kind: RoundKind::Resume,
                     k,
                     machine: Some(target.to_string()),
-                }
-                .to_string(),
+                },
                 "resume-machine",
             )?;
             target
@@ -2026,7 +2026,7 @@ fn carry_on(
     // A machine that stays away for 15 minutes before the session started is given up: nothing
     // ran, so no resume is spent, and what it made is for [`orphans`] when it is heard from.
     if unreachable_long(ctx, worker::fleet_machine(target)?) {
-        note(
+        note_step(
             ctx,
             run,
             RoundKind::Resume,
@@ -2034,8 +2034,7 @@ fn carry_on(
                 kind: RoundKind::Resume,
                 k,
                 machine: Some(target.to_string()),
-            }
-            .to_string(),
+            },
             "resume-machine-given-up",
         )?;
         return Ok(ResumeStep::NeedsMachine(Placing::Resume { resumes: k }));
@@ -2050,7 +2049,7 @@ fn carry_on(
         },
         None => {
             if !round.requested {
-                note(
+                note_step(
                     ctx,
                     run,
                     RoundKind::Resume,
@@ -2058,8 +2057,7 @@ fn carry_on(
                         kind: RoundKind::Resume,
                         k,
                         name: Some(name.clone()),
-                    }
-                    .to_string(),
+                    },
                     "resume-requested",
                 )?;
             }
@@ -2094,7 +2092,7 @@ fn carry_on(
                     )?
                 }
             };
-            note(
+            note_step(
                 ctx,
                 run,
                 RoundKind::Resume,
@@ -2102,8 +2100,7 @@ fn carry_on(
                     kind: RoundKind::Resume,
                     k,
                     workspace: Some(id.to_string()),
-                }
-                .to_string(),
+                },
                 "resume-workspace",
             )?;
             return Ok(ResumeStep::Waiting(Wait::Workspace));
@@ -2187,28 +2184,26 @@ fn carry_on(
     // lost, and the worker's start is not idempotent: the workspace's sessions are ended,
     // recorded before they are, and only then is it started again.
     if round.sending {
-        note(
+        note_step(
             ctx,
             run,
             RoundKind::Resume,
             &Step::RoundEndingSessions {
                 kind: RoundKind::Resume,
                 k,
-            }
-            .to_string(),
+            },
             "resume-ending-sessions",
         )?;
         ctx.end_sessions(workspace)?;
     } else {
-        note(
+        note_step(
             ctx,
             run,
             RoundKind::Resume,
             &Step::RoundSending {
                 kind: RoundKind::Resume,
                 k,
-            }
-            .to_string(),
+            },
             "resume-sending",
         )?;
     }
@@ -2336,7 +2331,7 @@ fn resend(
         return skipped(run, "has a session that took its first message");
     }
     let message = launch_message(ctx, run, events, seen, interruption.branch.as_deref())?;
-    note(
+    note_step(
         ctx,
         run,
         RoundKind::Resume,
@@ -2344,8 +2339,7 @@ fn resend(
             kind: RoundKind::Resume,
             k: round.k,
             count: FIRST_PROMPT_COUNT,
-        }
-        .to_string(),
+        },
         "resume-resend",
     )?;
     match ctx.send(session, message, Some(FIRST_PROMPT_COUNT)) {
@@ -2423,14 +2417,13 @@ fn moved_claim(
     let target = match (moved, placed) {
         (Some(machine), _) => machine,
         (None, Some(machine)) => {
-            note(
+            note_step(
                 ctx,
                 run,
                 RoundKind::Resume,
                 &Step::ClaimMoved {
                     machine: machine.to_string(),
-                }
-                .to_string(),
+                },
                 "claim-moved",
             )?;
             machine
@@ -2440,14 +2433,13 @@ fn moved_claim(
     // The machine it moved to stays away for 15 minutes before it answered: given up, and the
     // pass places another.
     if unreachable_long(ctx, target) {
-        note(
+        note_step(
             ctx,
             run,
             RoundKind::Resume,
             &Step::ClaimMovedGivenUp {
                 machine: target.to_string(),
-            }
-            .to_string(),
+            },
             "claim-moved-given-up",
         )?;
         return Ok(needs_a_machine);

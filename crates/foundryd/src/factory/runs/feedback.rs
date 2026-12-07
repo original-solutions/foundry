@@ -297,7 +297,8 @@ use super::progress::{
 };
 use super::resume::BRANCH_REFUSED;
 use super::round::{
-    Records, archive_old, decision_detail, model_of, note, run_base, stuck_step, unreachable_long,
+    Records, archive_old, decision_detail, model_of, note, note_step, run_base, stuck_step,
+    unreachable_long,
 };
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
 use super::{
@@ -827,18 +828,6 @@ fn issue_comment_feedback_id(id: &str) -> String {
 
 // ----- what the ledger says of the reads -----
 
-/// What a read of the feedback came to, as its step records it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    /// A read that failed, or that found feedback and started a round on it.
-    Read,
-    /// A read that found nothing new: its time is where the next read stops paging.
-    Clean,
-    /// A read that found feedback and could not start a round on it: no slot, or no machine.
-    /// It is no clean read, so the floor does not move; the round is waited for.
-    Found,
-}
-
 /// The reads of the feedback a ledger records.
 #[derive(Debug, Default)]
 struct ReadLog {
@@ -1144,21 +1133,21 @@ fn read_and_decide(
         Ok(items) => items,
         // A read that fails waits for the next one too.
         Err(error) => {
-            let _ = record_read(ctx, run, generation, now, Kind::Read);
+            let _ = record_read(ctx, run, generation, now, None);
             return Err(error);
         }
     };
     if items.is_empty() {
-        record_read(ctx, run, generation, now, Kind::Clean)?;
+        record_read(ctx, run, generation, now, Some(ReadResult::Clean))?;
         return Ok(FeedbackStep::None);
     }
     // A round that cannot start writes the read's step and nothing else: the items are not
     // kept, and are read again when the next read is due or a slot and a machine are free.
     if let Some(reason) = cannot_start(ctx, shared, slots, reserved) {
-        record_read(ctx, run, generation, now, Kind::Found)?;
+        record_read(ctx, run, generation, now, Some(ReadResult::Found))?;
         return Ok(FeedbackStep::Waiting { reason });
     }
-    record_read(ctx, run, generation, now, Kind::Read)?;
+    record_read(ctx, run, generation, now, None)?;
 
     let issue = run.issue();
     let pull = ctx.tracker()?.pull_request(ctx.repo(), last.pr)?;
@@ -1212,7 +1201,7 @@ fn read_and_decide(
     };
     ctx.held()?;
     record_decision(ctx, run, &round)?;
-    note(
+    note_step(
         ctx,
         run,
         RoundKind::Feedback,
@@ -1220,8 +1209,7 @@ fn read_and_decide(
             kind: RoundKind::Feedback,
             k: n,
             machine: Some(target.to_string()),
-        }
-        .to_string(),
+        },
         "feedback-machine",
     )?;
     let round = Round {
@@ -1271,14 +1259,9 @@ fn record_read(
     run: &RunId,
     generation: u64,
     now: u64,
-    kind: Kind,
+    result: Option<ReadResult>,
 ) -> Result<(), RunError> {
-    let result = match kind {
-        Kind::Read => None,
-        Kind::Clean => Some(ReadResult::Clean),
-        Kind::Found => Some(ReadResult::Found),
-    };
-    note(
+    note_step(
         ctx,
         run,
         RoundKind::Feedback,
@@ -1286,8 +1269,7 @@ fn record_read(
             generation,
             ms: now,
             result,
-        }
-        .to_string(),
+        },
         "feedback-read",
     )
 }
@@ -1597,7 +1579,7 @@ fn carry_on(
                     });
                 }
             };
-            note(
+            note_step(
                 ctx,
                 run,
                 RoundKind::Feedback,
@@ -1605,8 +1587,7 @@ fn carry_on(
                     kind: RoundKind::Feedback,
                     k: n,
                     machine: Some(target.to_string()),
-                }
-                .to_string(),
+                },
                 "feedback-machine",
             )?;
             target
@@ -1648,7 +1629,7 @@ fn carry_on(
     }
     // A machine that stays away for 15 minutes before the session started is given up.
     if unreachable_long(ctx, fleet_machine(target)?) {
-        note(
+        note_step(
             ctx,
             run,
             RoundKind::Feedback,
@@ -1656,14 +1637,13 @@ fn carry_on(
                 kind: RoundKind::Feedback,
                 k: n,
                 machine: Some(target.to_string()),
-            }
-            .to_string(),
+            },
             "feedback-machine-given-up",
         )?;
         let next = placing::place_run(ctx.view, shared, &ctx.project.login, reserved);
         return match next {
             Ok(target) => {
-                note(
+                note_step(
                     ctx,
                     run,
                     RoundKind::Feedback,
@@ -1671,8 +1651,7 @@ fn carry_on(
                         kind: RoundKind::Feedback,
                         k: n,
                         machine: Some(target.to_string()),
-                    }
-                    .to_string(),
+                    },
                     "feedback-machine",
                 )?;
                 Ok(FeedbackStep::Preparing(Wait::Workspace))
@@ -1692,7 +1671,7 @@ fn carry_on(
         },
         None => {
             if !round.requested {
-                note(
+                note_step(
                     ctx,
                     run,
                     RoundKind::Feedback,
@@ -1700,8 +1679,7 @@ fn carry_on(
                         kind: RoundKind::Feedback,
                         k: n,
                         name: Some(name.clone()),
-                    }
-                    .to_string(),
+                    },
                     "feedback-requested",
                 )?;
             }
@@ -1727,7 +1705,7 @@ fn carry_on(
                     },
                 )?,
             };
-            note(
+            note_step(
                 ctx,
                 run,
                 RoundKind::Feedback,
@@ -1735,8 +1713,7 @@ fn carry_on(
                     kind: RoundKind::Feedback,
                     k: n,
                     workspace: Some(id.to_string()),
-                }
-                .to_string(),
+                },
                 "feedback-workspace",
             )?;
             return Ok(FeedbackStep::Preparing(Wait::Workspace));
@@ -1797,28 +1774,26 @@ fn carry_on(
     // lost, and the worker's start is not idempotent: the workspace's sessions are ended,
     // recorded before they are, and only then is it started again.
     if round.sending {
-        note(
+        note_step(
             ctx,
             run,
             RoundKind::Feedback,
             &Step::RoundEndingSessions {
                 kind: RoundKind::Feedback,
                 k: n,
-            }
-            .to_string(),
+            },
             "feedback-ending-sessions",
         )?;
         ctx.end_sessions(workspace)?;
     } else {
-        note(
+        note_step(
             ctx,
             run,
             RoundKind::Feedback,
             &Step::RoundSending {
                 kind: RoundKind::Feedback,
                 k: n,
-            }
-            .to_string(),
+            },
             "feedback-sending",
         )?;
     }
@@ -1924,7 +1899,7 @@ fn resend(
     if !(idle && untouched) {
         return Ok(FeedbackStep::None);
     }
-    note(
+    note_step(
         ctx,
         run,
         RoundKind::Feedback,
@@ -1932,8 +1907,7 @@ fn resend(
             kind: RoundKind::Feedback,
             k: round.n,
             count: FIRST_PROMPT_COUNT,
-        }
-        .to_string(),
+        },
         "feedback-resend",
     )?;
     match ctx.send(
@@ -7329,6 +7303,20 @@ mod tests {
                 read += 1;
             }
             assert!(read > 0);
+        }
+
+        #[test]
+        fn an_accepted_round_step_of_another_count_is_not_read_by_a_feedback_round() {
+            let mut passed = 0;
+            for (variant, text) in accepted() {
+                if !READ_BY_THE_ROUND.contains(variant) || !text.starts_with("feedback-") {
+                    continue;
+                }
+                let other = count_of(text).wrapping_add(1);
+                assert_eq!(round_after(other, text), round_of(other), "{text:?}");
+                passed += 1;
+            }
+            assert!(passed > 0);
         }
 
         #[test]

@@ -6,7 +6,7 @@
 //! into a [`Seen`]. Nothing here orders anything by `ts` or `ms`; those only measure time.
 //!
 //! It also holds the readers the run steps share, once: a step's text ([`step_text`],
-//! [`numbered`], [`highest`]), the names of a run's workspaces, the ones the fleet shows
+//! [`highest`]), the names of a run's workspaces, the ones the fleet shows
 //! ([`live_workspaces`]), whether the issue text still stands ([`text_stop`]) and the machine
 //! a run's comments name ([`run_machine`]).
 //!
