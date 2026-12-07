@@ -1623,13 +1623,13 @@ async fn archive_workspace(
         })?
     };
     if let Some(relay) = api.relay.clone() {
-        let manual = api
-            .store
-            .lock()
-            .map_or(None, |store| store.manual_workspace(id).ok().flatten());
+        let manual = on_store(&api.store, move |store| store.manual_workspace(id)).await?;
         if manual.is_some() {
             let force = archive.force;
-            return ending(move || relay.archive(id, force)).await;
+            return answer_ending(StatusCode::UNPROCESSABLE_ENTITY, move || {
+                relay.archive(id, force)
+            })
+            .await;
         }
     }
     let sessions = api.sessions.clone();
@@ -1649,7 +1649,7 @@ async fn stop_session(
             "no Vims session {id} on this machine"
         )));
     };
-    ending(move || relay.stop(id)).await
+    answer_ending(StatusCode::CONFLICT, move || relay.stop(id)).await
 }
 
 async fn resume_session(
@@ -1662,10 +1662,11 @@ async fn resume_session(
             "no Vims session {id} on this machine"
         )));
     };
-    ending(move || relay.resume(id)).await
+    answer_ending(StatusCode::CONFLICT, move || relay.resume(id)).await
 }
 
-async fn ending(
+async fn answer_ending(
+    refused: StatusCode,
     act: impl FnOnce() -> Result<(), ending::Refusal> + Send + 'static,
 ) -> Result<Response, ApiError> {
     let done = tokio::task::spawn_blocking(act)
@@ -1674,9 +1675,7 @@ async fn ending(
     match done {
         Ok(()) => Ok(StatusCode::NO_CONTENT.into_response()),
         Err(ending::Refusal::Unknown(message)) => Err(ApiError::NotFound(message)),
-        Err(ending::Refusal::Refused(message)) => {
-            Err(ApiError::Rejected(StatusCode::CONFLICT, message))
-        }
+        Err(ending::Refusal::Refused(message)) => Err(ApiError::Rejected(refused, message)),
         Err(ending::Refusal::Anyway { reason, found }) => {
             let body = Blockers {
                 error: redact(&reason),
@@ -2511,7 +2510,6 @@ mod factory_events {
     }
 }
 
-/// A secret store for the API's tests that can be made unreadable, now or after some reads.
 #[cfg(test)]
 mod session_ending {
     use std::time::Duration;
@@ -2823,8 +2821,30 @@ mod session_ending {
         let workspace = served.manual(plan.workspace);
         assert!(workspace.removal_asked && workspace.removed);
     }
+
+    #[tokio::test]
+    async fn an_archive_the_relay_refuses_outright_is_422_with_no_archive_anyway_offer() {
+        let served = Served::new().await;
+        let plan = served.plan();
+        served.workspace(&plan);
+        let path = format!("/api/workspaces/{}/archive", plan.workspace);
+
+        for body in ["", r#"{"force":true}"#] {
+            let (status, answer) = served.post(&path, body).await;
+            assert_eq!(status, 422, "{body}: {answer}");
+            assert!(
+                answer["error"]
+                    .as_str()
+                    .is_some_and(|e| e.contains("still being set up")),
+                "{answer}"
+            );
+            assert!(answer.get("uncommitted").is_none(), "{answer}");
+        }
+        assert!(!served.manual(plan.workspace).removal_asked);
+    }
 }
 
+/// A secret store for the API's tests that can be made unreadable, now or after some reads.
 #[cfg(test)]
 pub(crate) mod test_secrets {
     use std::collections::BTreeMap;

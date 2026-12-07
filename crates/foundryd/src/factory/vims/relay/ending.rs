@@ -1,12 +1,15 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
 use foundry_proto::factory::{FactoryBody, FactoryRecord, HostSession, ManualWorkspace, Power};
 use foundry_proto::ids::{SessionId, WorkspaceId};
+use foundry_proto::state::SessionState;
 
 use super::keys::{self, WorkspaceStep};
 use super::owner::{Ctx, Owner, Plan};
 use super::scripts::{self, Caller, EXIT_NOT_OWNER, EXIT_WORK_FOUND};
 use super::{POLL, Relay, UNSIZED_VCPU, lock};
+use crate::clock::Clock;
 use crate::factory::vims::{Change, OpState, Operation, VimsError, WorkspaceState};
 
 #[cfg(test)]
@@ -14,13 +17,14 @@ mod tests;
 
 const REMOVE_ATTEMPT: &str = "remove-attempt";
 const NOT_FOUND: &str = "NOT_FOUND";
-const CHECK_POLLS: u32 = 1200;
+const CHECK_WAIT: Duration = Duration::from_secs(120);
 const CHECK_KEYS: u32 = 1000;
 const NO_SESSION: &str = "no session has run on this workspace, so its work cannot be checked";
 const NO_CHECKOUT: &str = "the checkout of this workspace is not known on this machine";
 const NOT_SIGNED_IN: &str = "Vims is not signed in on this machine";
 const MARKED: &str = "the workspace is being archived";
 const REFUSED: &str = "refused";
+const AT_WORK: &str = "the workspace's session is still at work; stop it first, or archive anyway";
 const STARTING: &str =
     "the workspace is still being set up; archive it once its start has finished";
 
@@ -156,6 +160,7 @@ impl Relay {
                 return Err(Refusal::Refused(STARTING.to_owned()));
             }
             if !force {
+                self.at_rest(&manual)?;
                 self.check(&manual)?;
             }
             let marked = self.mark(&manual)?;
@@ -163,6 +168,22 @@ impl Relay {
             return Ok(());
         }
         self.remove(&manual);
+        Ok(())
+    }
+
+    fn at_rest(&self, manual: &ManualWorkspace) -> Result<(), Refusal> {
+        let newest = self
+            .newest_record(manual.workspace)
+            .map_err(Refusal::Refused)?;
+        let at_work = newest.is_some_and(|record| {
+            matches!(
+                record.state,
+                SessionState::Starting | SessionState::Working | SessionState::WaitingForYou
+            )
+        });
+        if at_work {
+            return Err(Refusal::anyway(AT_WORK));
+        }
         Ok(())
     }
 
@@ -247,7 +268,7 @@ impl Relay {
         let operation = ctx
             .vims
             .exec(&vims_id, &exec, &key)
-            .and_then(|operation| ended(&ctx, operation))
+            .and_then(|operation| ended(&ctx, &*self.clock, operation))
             .map_err(|error| Refusal::anyway((self.hide)(&error.to_string())))?;
         let logs = || {
             ctx.vims
@@ -298,12 +319,9 @@ impl Relay {
         if let Some((session, _)) = driven {
             return Ok(session);
         }
-        let read = lock(&self.store).host_sessions();
-        let newest = read
-            .map_err(|error| Refusal::anyway(error.to_string()))?
-            .into_iter()
-            .filter(|record| record.workspace == manual.workspace && record.owner == self.me)
-            .max_by_key(|record| record.generation);
+        let newest = self
+            .newest_record(manual.workspace)
+            .map_err(Refusal::anyway)?;
         let Some(record) = newest else {
             return Err(Refusal::anyway(NO_SESSION));
         };
@@ -498,6 +516,15 @@ impl Relay {
         read.map_err(|error| Refusal::Refused(error.to_string()))
     }
 
+    fn newest_record(&self, workspace: WorkspaceId) -> Result<Option<HostSession>, String> {
+        let read = lock(&self.store).host_sessions();
+        Ok(read
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .filter(|record| record.workspace == workspace && record.owner == self.me)
+            .max_by_key(|record| record.generation))
+    }
+
     fn driven_workspace(&self, session: SessionId) -> Option<WorkspaceId> {
         let driven = lock(&self.owners).get(&session).cloned()?;
         Some(driven.act(|owner| owner.plan().workspace))
@@ -529,11 +556,9 @@ fn power_of(state: &WorkspaceState) -> Power {
     }
 }
 
-fn ended(ctx: &Ctx, mut operation: Operation) -> Result<Operation, VimsError> {
-    for _ in 0..CHECK_POLLS {
-        if operation.state != OpState::Running {
-            return Ok(operation);
-        }
+fn ended(ctx: &Ctx, clock: &dyn Clock, mut operation: Operation) -> Result<Operation, VimsError> {
+    let deadline = clock.now().saturating_add(CHECK_WAIT);
+    while operation.state == OpState::Running && clock.now() < deadline {
         std::thread::sleep(POLL);
         operation = ctx.vims.operation(&operation.id)?;
     }

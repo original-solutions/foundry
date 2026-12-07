@@ -639,6 +639,77 @@ mod archive {
         ));
         assert!(rig.calls_of("remove").is_empty());
     }
+
+    #[test]
+    fn archive_without_force_offers_archive_anyway_while_the_session_is_at_work() {
+        let rig = Rig::new();
+        let plan = plan(SessionId::random());
+        rig.put(
+            a(),
+            FactoryBody::ManualWorkspace(manual_workspace(&plan, a())),
+        );
+        let relay = rig.relay();
+        relay.own(plan.clone());
+        rig.ticks(&relay, 2);
+        rig.vims.append(WS, plan.session, START);
+        rig.vims.append(
+            WS,
+            plan.session,
+            r#"{"hook_event_name":"UserPromptSubmit"}"#,
+        );
+        rig.ticks(&relay, 2);
+        assert_eq!(rig.record(plan.session).state, SessionState::Working);
+        rig.vims.on("remove", removed());
+
+        let refused = relay.archive(plan.workspace, false);
+
+        let Err(Refusal::Anyway { reason, found }) = refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(
+            reason,
+            "the workspace's session is still at work; stop it first, or archive anyway"
+        );
+        assert_eq!(found, Found::default());
+        assert!(rig.execs("check").is_empty());
+        assert!(rig.calls_of("remove").is_empty());
+        assert!(!rig.workspace(plan.workspace).removal_asked);
+
+        relay.archive(plan.workspace, true).unwrap();
+        assert!(rig.workspace(plan.workspace).removed);
+    }
+
+    #[test]
+    fn a_check_still_running_two_minutes_on_the_relay_s_clock_offers_archive_anyway() {
+        let rig = Rig::new();
+        let (relay, plan) = launched(&rig);
+        rig.vims.when(
+            "exec",
+            "foundry-relay-check",
+            Reply::ok(json!({"id": "op_check", "status": "running"}).to_string()),
+        );
+        for _ in 0..400 {
+            rig.vims.on(
+                "operation show",
+                Reply::ok(json!({"id": "op_check", "status": "running"}).to_string()),
+            );
+        }
+        let clock = rig.clock.clone();
+        let advancing = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            clock.advance(std::time::Duration::from_secs(121));
+        });
+
+        let refused = relay.archive(plan.workspace, false);
+        advancing.join().unwrap();
+
+        let Err(Refusal::Anyway { reason, .. }) = refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(reason, "the check of the workspace did not end in time");
+        assert!(rig.calls_of("remove").is_empty());
+        assert!(!rig.workspace(plan.workspace).removal_asked);
+    }
 }
 
 mod session {
@@ -700,5 +771,106 @@ mod session {
             kept.command
         );
         assert_eq!(rig.record(plan.session).steps.launch, 2);
+    }
+
+    #[test]
+    fn a_resume_kept_before_its_launch_is_launched_by_the_next_relay_after_a_restart() {
+        let rig = Rig::new();
+        let (first, plan) = launched(&rig);
+        first.stop(plan.session).unwrap();
+        rig.ticks(&first, 6);
+        assert_eq!(rig.record(plan.session).state, SessionState::Finished);
+        drop(first);
+
+        let second = rig.relay();
+        second.resume(plan.session).unwrap();
+        assert_eq!(rig.record(plan.session).state, SessionState::Starting);
+        drop(second);
+
+        let third = rig.relay();
+        third.adopt();
+        rig.ticks(&third, 4);
+
+        let kept = rig.kept(plan.session);
+        assert_eq!(kept.launches, 2);
+        assert!(
+            kept.command
+                .windows(2)
+                .any(|pair| pair[0] == "--resume" && pair[1] == "cc-1"),
+            "{:?}",
+            kept.command
+        );
+        assert_eq!(rig.record(plan.session).steps.launch, 2);
+    }
+
+    #[test]
+    fn a_stop_before_the_session_was_ever_fenced_asks_to_try_again() {
+        let rig = Rig::new();
+        let plan = plan(SessionId::random());
+        rig.put(
+            a(),
+            FactoryBody::ManualWorkspace(manual_workspace(&plan, a())),
+        );
+        let relay = rig.relay();
+        relay.own(plan.clone());
+
+        let Err(Refusal::Refused(reason)) = relay.stop(plan.session) else {
+            panic!("a stop of an unfenced session is refused");
+        };
+
+        assert!(reason.contains("try again"), "{reason}");
+        rig.ticks(&relay, 2);
+        assert_eq!(rig.kept(plan.session).launches, 1);
+    }
+
+    #[test]
+    fn a_failed_kill_is_sent_again_no_sooner_than_thirty_seconds_later() {
+        let rig = Rig::new();
+        let (relay, plan) = launched(&rig);
+        rig.vims.when(
+            "exec",
+            "foundry-relay-kill",
+            Reply::ok(json!({"id": "op_kill", "status": "succeeded", "exitCode": 1}).to_string()),
+        );
+        rig.vims.on("operation logs", Reply::ok("kill failed"));
+
+        relay.stop(plan.session).unwrap();
+        rig.ticks(&relay, 6);
+        assert_eq!(rig.execs("kill").len(), 1);
+        rig.ticks(&relay, 10);
+        assert_eq!(rig.execs("kill").len(), 1);
+        rig.ticks(&relay, 6);
+
+        assert_eq!(rig.execs("kill").len(), 2);
+        assert_eq!(rig.record(plan.session).state, SessionState::Finished);
+    }
+
+    #[test]
+    fn a_stop_before_the_launch_ran_finishes_the_session_with_no_launch_capture_or_kill() {
+        let rig = Rig::new();
+        let plan = plan(SessionId::random());
+        rig.put(
+            a(),
+            FactoryBody::ManualWorkspace(manual_workspace(&plan, a())),
+        );
+        rig.vims.when(
+            "exec",
+            "foundry-relay-launch",
+            Reply::refused("FORBIDDEN", "the member's limit is reached"),
+        );
+        let relay = rig.relay();
+        relay.own(plan.clone());
+        rig.ticks(&relay, 2);
+        assert_eq!(rig.execs("launch").len(), 1);
+
+        relay.stop(plan.session).unwrap();
+        rig.ticks(&relay, 20);
+
+        assert_eq!(rig.execs("launch").len(), 1);
+        assert!(rig.execs("capture").is_empty());
+        assert!(rig.execs("kill").is_empty());
+        let record = rig.record(plan.session);
+        assert_eq!(record.state, SessionState::Finished);
+        assert!(!record.stop_pending);
     }
 }

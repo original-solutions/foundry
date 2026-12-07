@@ -33,8 +33,6 @@ const FAILURE_CHARS: usize = 2000;
 const TURNS: &str = "turns";
 const SCREEN: &str = "screen.txt";
 const KEPT: &str = "plan.json";
-const LAUNCHED: &str = "launch.json";
-const CLAUDE_SESSION: &str = "claude-session";
 const AT_WORK: [&str; 2] = ["running", "pending"];
 const NO_ASKER: &str = "no acting coordinator can be asked for room on Vims";
 
@@ -260,6 +258,7 @@ impl Owner {
             }
             return;
         }
+        self.stop_unlaunched(ctx);
         let runs = matches!(self.session.power, Power::Running | Power::Unknown);
         if runs {
             if self.standing == Standing::Settling && !self.fence(ctx) {
@@ -327,8 +326,10 @@ impl Owner {
         {
             return Err("the session has already ended".to_owned());
         }
-        self.change(ctx, |session| session.stop_pending = true);
-        self.end();
+        self.change(ctx, |session| session.stop_pending = true)?;
+        if !self.stop_unlaunched(ctx) {
+            self.end();
+        }
         Ok(())
     }
 
@@ -345,24 +346,46 @@ impl Owner {
             return Err("only a finished or failed session is resumed".to_owned());
         }
         let dir = ctx.session_dir(self.plan.session);
-        let Some(mut launch) = self.plan.launch.clone().or_else(|| read_launched(&dir)) else {
+        let generation = self.plan.generation;
+        let Some(mut launch) = self
+            .plan
+            .launch
+            .clone()
+            .or_else(|| read_launched(&dir, generation))
+        else {
             return Err("the launch of this session is not known on this machine".to_owned());
         };
-        let id = read_claude_session(&dir);
+        let id = read_claude_session(&dir, generation);
         launch.resume.clone_from(&id);
-        self.plan.launch = Some(launch);
-        self.plan.prompt = None;
-        self.reach(Stage::Unlaunched);
-        self.need = Need::None;
-        self.waiting = None;
-        self.schedule.owe();
+        let kept = Kept {
+            generation,
+            launch: Some(KeptLaunch::from(&launch)),
+            prompt: None,
+            after: Some(self.session.steps.launch),
+        };
+        serde_json::to_string(&kept)
+            .map_err(std::io::Error::other)
+            .and_then(|json| store_text(&dir, KEPT, &json))
+            .map_err(|error| {
+                tracing::warn!(
+                    "relay: the resume of session {} could not be kept: {error}",
+                    self.plan.session
+                );
+                "the resume could not be kept on this machine; try again".to_owned()
+            })?;
         let fresh = id.is_none();
         self.change(ctx, |session| {
             session.fresh_resume = fresh;
             session.state = SessionState::Starting;
             session.failure = None;
             session.stop_pending = false;
-        });
+        })?;
+        self.plan.launch = Some(launch);
+        self.plan.prompt = None;
+        self.reach(Stage::Unlaunched);
+        self.need = Need::None;
+        self.waiting = None;
+        self.schedule.owe();
         Ok(())
     }
 
@@ -386,7 +409,10 @@ impl Owner {
             .launch
             .as_ref()
             .map(|launch| launch.checkout.clone())
-            .or_else(|| read_launched(&ctx.session_dir(self.plan.session)).map(|l| l.checkout))
+            .or_else(|| {
+                read_launched(&ctx.session_dir(self.plan.session), self.plan.generation)
+                    .map(|launch| launch.checkout)
+            })
     }
 
     pub fn kill(&mut self, ctx: &Ctx) -> Progress {
@@ -435,18 +461,50 @@ impl Owner {
         Ok(())
     }
 
-    fn change(&mut self, ctx: &Ctx, change: impl FnOnce(&mut HostSession)) {
-        if self.standing == Standing::Owned {
-            self.write(ctx, change);
-        } else {
-            change(&mut self.session);
+    fn change(&mut self, ctx: &Ctx, change: impl FnOnce(&mut HostSession)) -> Result<(), String> {
+        if self.standing != Standing::Owned && !self.ours() {
+            return Err("the session is still settling; try again".to_owned());
         }
+        let before = (self.session.clone(), self.unwritten);
+        if self.write(ctx, change) {
+            return Ok(());
+        }
+        (self.session, self.unwritten) = before;
+        Err("the session could not be stored on this machine; try again".to_owned())
+    }
+
+    fn launch_in_flight(&self) -> bool {
+        let step = SessionStep::Launch(self.session.steps.launch + 1);
+        let key = keys::session_key(self.plan.session, &step, self.attempt(&step));
+        self.inflight.contains_key(&key)
+    }
+
+    fn stop_unlaunched(&mut self, ctx: &Ctx) -> bool {
+        if !self.session.stop_pending
+            || self.stage() != Some(&Stage::Unlaunched)
+            || (self.standing != Standing::Owned && !self.ours())
+            || self.launch_in_flight()
+        {
+            return false;
+        }
+        self.need = Need::None;
+        self.waiting = None;
+        self.reach(Stage::Ended {
+            failure: None,
+            prompt: None,
+        });
+        self.write(ctx, |session| {
+            session.stop_pending = false;
+            session.state = SessionState::Finished;
+        });
+        true
     }
 
     fn stop_by_hand(&mut self, ctx: &Ctx) {
         if !self.session.stop_pending || !self.ready_to_end() {
             return;
         }
+        let step = SessionStep::Kill(self.session.steps.kill + 1);
         match self.kill(ctx) {
             Progress::Done => {
                 self.write(ctx, |session| {
@@ -455,7 +513,7 @@ impl Owner {
                 });
                 self.end_if_over();
             }
-            Progress::Failed(reason) => self.waiting = Some(reason),
+            Progress::Failed(reason) => self.wait_out(ctx, &step, &reason),
             Progress::Waiting | Progress::Overtaken => {}
         }
     }
@@ -588,6 +646,7 @@ impl Owner {
             generation,
             launch: self.plan.launch.as_ref().map(KeptLaunch::from),
             prompt: self.plan.prompt.clone(),
+            after: None,
         };
         let done = match (wanted, mine) {
             (true, false) => serde_json::to_string(&kept)
@@ -624,7 +683,11 @@ impl Owner {
             .map_or_else(SessionSteps::default, |p| p.steps);
         let mut sent = previous.as_ref().and_then(|p| p.sent);
         let mut attempts = HashMap::new();
-        let mut launched = steps.launch > 0;
+        let resumed_after = read_kept(&ctx.session_dir(self.plan.session))
+            .filter(|kept| kept.generation == self.plan.generation)
+            .and_then(|kept| kept.after);
+        let after = resumed_after.unwrap_or(0);
+        let mut launched = steps.launch > after;
         let mut prompted = false;
 
         let fence = self.fence_step(ctx);
@@ -642,7 +705,9 @@ impl Owner {
         if found.ran(0) || found.ran(EXIT_SENT_ALREADY) {
             prompted = true;
         }
-        let prompt_failure = found.failure(&[0, EXIT_NOT_OWNER, EXIT_NOT_READY, EXIT_SENT_ALREADY]);
+        let prompt_failure = found
+            .failure(&[0, EXIT_NOT_OWNER, EXIT_NOT_READY, EXIT_SENT_ALREADY])
+            .filter(|_| resumed_after.is_none());
         let mut launch_failure = None;
 
         for (counter, make) in [
@@ -666,7 +731,7 @@ impl Owner {
                     break;
                 }
                 attempts.insert(step.to_string(), found.attempts + 1);
-                if matches!(step, SessionStep::Launch(_)) {
+                if matches!(step, SessionStep::Launch(k) if k > after) {
                     if found
                         .finished
                         .iter()
@@ -852,7 +917,7 @@ impl Owner {
                 let dir = ctx.session_dir(self.plan.session);
                 let kept = serde_json::to_string(&KeptLaunch::from(&launch))
                     .map_err(std::io::Error::other)
-                    .and_then(|json| store_text(&dir, LAUNCHED, &json));
+                    .and_then(|json| store_text(&dir, &launched_name(self.plan.generation), &json));
                 if let Err(error) = kept {
                     tracing::warn!(
                         "relay: the launch of session {} could not be kept: {error}",
@@ -1015,9 +1080,10 @@ impl Owner {
             match Hook::from_payload(&payload) {
                 Some(Hook::SessionStart) => {
                     started = true;
-                    if let Some(id) = payload.get("session_id").and_then(|id| id.as_str()) {
+                    if let Some(id) = &parsed.session_id {
                         let dir = ctx.session_dir(self.plan.session);
-                        if let Err(error) = store_text(&dir, CLAUDE_SESSION, id) {
+                        let name = claude_session_name(self.plan.generation);
+                        if let Err(error) = store_text(&dir, &name, id) {
                             tracing::warn!(
                                 "relay: the Claude Code session of session {} could not be kept: {error}",
                                 self.plan.session
@@ -1389,6 +1455,8 @@ struct Kept {
     launch: Option<KeptLaunch>,
     #[serde(default)]
     prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1446,15 +1514,23 @@ pub fn kept(dir: &Path, session: SessionId, generation: u64) -> (Option<Launch>,
     }
 }
 
-fn read_launched(dir: &Path) -> Option<Launch> {
-    let json = std::fs::read_to_string(dir.join(LAUNCHED)).ok()?;
+fn launched_name(generation: u64) -> String {
+    format!("launch-{generation}.json")
+}
+
+fn claude_session_name(generation: u64) -> String {
+    format!("claude-session-{generation}")
+}
+
+fn read_launched(dir: &Path, generation: u64) -> Option<Launch> {
+    let json = std::fs::read_to_string(dir.join(launched_name(generation))).ok()?;
     serde_json::from_str::<KeptLaunch>(&json)
         .ok()
         .map(Launch::from)
 }
 
-fn read_claude_session(dir: &Path) -> Option<String> {
-    std::fs::read_to_string(dir.join(CLAUDE_SESSION))
+fn read_claude_session(dir: &Path, generation: u64) -> Option<String> {
+    std::fs::read_to_string(dir.join(claude_session_name(generation)))
         .ok()
         .map(|id| id.trim().to_owned())
         .filter(|id| !id.is_empty())
