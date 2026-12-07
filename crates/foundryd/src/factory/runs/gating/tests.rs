@@ -9788,6 +9788,91 @@ mod review_stage {
         assert!(!has_step(&rig, &run, "gate-could-not-run "));
     }
 
+    fn cut_off_on_a_gone_machine(rig: &mut Rig, run: &RunId, tail: String) -> Interrupted {
+        reviewing(rig, run);
+        rig.write(
+            run,
+            Event::GateCleanupFailed {
+                dir: gate::review_name(run, 2),
+                error: tail,
+            },
+        );
+        review_gone(rig, run, 2, Duration::from_secs(6 * 60));
+        let events = rig.events(run);
+        interrupted(&rig.ctx(), run, &events).unwrap()
+    }
+
+    #[test]
+    fn a_done_round_on_the_head_of_a_review_cut_off_on_a_gone_machine_passes() {
+        let (mut rig, run, hub) = on();
+        assert_eq!(
+            cut_off_on_a_gone_machine(&mut rig, &run, passing(1)),
+            Interrupted::Clear
+        );
+        assert!(has_step(&rig, &run, "gate-ended 2 0"));
+        let mut step = GateStep::NotReady;
+        for _ in 0..4 {
+            review_gone(&mut rig, &run, 2, Duration::from_secs(6 * 60));
+            step = go(&rig, &run);
+            if step != GateStep::NotReady {
+                break;
+            }
+        }
+        assert_eq!(step, GateStep::Passed { pr: 12 }, "{:?}", rig.steps(&run));
+        assert!(has_step(&rig, &run, "review-passed 2"));
+        assert!(has_step(
+            &rig,
+            &run,
+            &format!("gate-left 2 {} its machine is gone", gate_ws(2))
+        ));
+        assert!(!gate_holds_slot(&rig.events(&run)));
+        assert!(!hub.lock().pulls[&12].draft);
+        assert!(!has_step(&rig, &run, "review-could-not-run "));
+    }
+
+    #[test]
+    fn a_round_on_another_head_of_a_review_cut_off_on_a_gone_machine_could_not_run() {
+        let (mut rig, run, hub) = on();
+        let tail = format!(
+            "commit: {HEAD}\nexit: 10\nfinding: {FINDING}\nlast: review-gate: open round 1 score 3/5 head {MOVED} open 1/0 comment {COMMENT}\n"
+        );
+        assert_eq!(
+            cut_off_on_a_gone_machine(&mut rig, &run, tail),
+            Interrupted::Clear
+        );
+        assert!(has_step(&rig, &run, "review-could-not-run 1 2 1 1 "));
+        assert!(!has_step(&rig, &run, "gate-ended 2 "));
+        assert!(!has_step(&rig, &run, "review-saved "));
+        assert!(sends(&rig).is_empty());
+        assert!(hub.lock().pulls[&12].draft);
+    }
+
+    #[test]
+    fn a_review_whose_terminal_is_not_running_on_a_reachable_machine_is_archived_and_frees_its_slot()
+     {
+        let (mut rig, run, _hub) = on();
+        reviewing(&mut rig, &run);
+        let stopped = G {
+            k: 2,
+            state: TerminalState::Exited,
+            code: None,
+        };
+        let mut answer = Interrupted::Waiting;
+        for _ in 0..4 {
+            view(&mut rig, &run, 1, &[], &[stopped], true);
+            let events = rig.events(&run);
+            answer = interrupted(&rig.ctx(), &run, &events).unwrap();
+            if answer != Interrupted::Waiting {
+                break;
+            }
+        }
+        assert_eq!(answer, Interrupted::Clear, "{:?}", rig.steps(&run));
+        assert!(archived(&rig).contains(&gate_ws(2)));
+        assert!(!gate_holds_slot(&rig.events(&run)));
+        assert!(has_step(&rig, &run, "review-could-not-run 1 2 1 1 "));
+        assert!(!has_step(&rig, &run, "gate-ended 2 "));
+    }
+
     #[test]
     fn a_review_cut_off_on_a_gone_machine_acts_on_the_round_its_tail_names() {
         let (mut rig, run, hub) = on();
