@@ -9162,3 +9162,60 @@ mod typed_end_step {
         assert_eq!(log_of("build-archive-failed").build_failed, 1);
     }
 }
+
+mod the_gate_log_reads_a_checkout {
+    use foundry_proto::factory::RunEvent;
+
+    use super::super::Log;
+    use crate::factory::ledger::events::Event;
+    use crate::factory::ledger::testing::run;
+
+    fn event_of(event: &Event) -> RunEvent {
+        let (name, data) = event.parts();
+        RunEvent {
+            run: run(8),
+            generation: 1,
+            ts: String::new(),
+            ms: 0,
+            event: name.into(),
+            data,
+            cause: None,
+        }
+    }
+
+    fn checkout(attempt: u32) -> RunEvent {
+        event_of(&Event::GateCheckout {
+            attempt,
+            dir: "fac-8-1-g1".into(),
+            sha: "89abcdef".into(),
+            base_sha: "aaaaaaaa".into(),
+        })
+    }
+
+    #[test]
+    fn a_checkout_after_a_finished_attempt_is_the_newest_attempt() {
+        let log = Log::read(&[
+            event_of(&Event::GateCommand {
+                attempt: 1,
+                command: "cargo test".into(),
+                exit_code: 1,
+                duration_ms: 5,
+            }),
+            event_of(&Event::GateFinished {
+                attempt: 1,
+                total_ms: 9,
+            }),
+            checkout(2),
+        ]);
+        assert_eq!(log.max_attempt, 2);
+        assert_eq!(log.lines, [(1, "cargo test".to_owned(), 1)]);
+    }
+
+    #[test]
+    fn a_checkout_before_any_command_notes_its_attempt_with_no_lines() {
+        let log = Log::read(&[checkout(3)]);
+        assert_eq!(log.max_attempt, 3);
+        assert!(log.lines.is_empty());
+        assert!(log.finished.is_empty());
+    }
+}

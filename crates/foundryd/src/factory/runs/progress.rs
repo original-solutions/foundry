@@ -5223,6 +5223,21 @@ mod tests {
             assert_eq!(read(&lines), placed(2, false, None));
         }
 
+        mod a_typed_claim {
+            use super::*;
+
+            #[test]
+            fn a_claim_line_that_does_not_decode_counts_clears_a_give_up_and_names_no_machine() {
+                let (a, b) = (machine(1), machine(2));
+                let lines = [
+                    claimed(0, a),
+                    step(1, &format!("claim-moved-given-up {b}")),
+                    line(2, "claimed", json!({ "machine": 7 })),
+                ];
+                assert_eq!(read(&lines), placed(2, false, None));
+            }
+        }
+
         #[test]
         fn placement_step_reads_each_kind() {
             assert_eq!(
