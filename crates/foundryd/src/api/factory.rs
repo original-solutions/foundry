@@ -4730,7 +4730,7 @@ mod view_tests {
     mod keyboard {
         use super::*;
         use crate::api::ApiError;
-        use crate::api::factory::{hand_back_session, take_over_session};
+        use crate::api::factory::{hand_back_session, take_over_session, view_router};
         use crate::clock::FakeClock;
         use crate::factory::vims::relay::Relay;
         use crate::factory::vims::relay::owner::Plan;
@@ -4895,6 +4895,42 @@ mod view_tests {
             assert_eq!(status_of(take(&view, id).await).await, 204);
             assert_eq!(status_of(hand(&view, id).await).await, 204);
             assert_eq!(status_of(take(&view, id).await).await, 409);
+        }
+
+        async fn post_over_tcp(addr: std::net::SocketAddr, path: &str) -> u16 {
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let request = format!(
+                "POST {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            );
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut response = Vec::new();
+            tokio::time::timeout(WAIT, stream.read_to_end(&mut response))
+                .await
+                .expect("the routes answer in time")
+                .unwrap();
+            let response = String::from_utf8(response).unwrap();
+            response.split(' ').nth(1).unwrap().parse().unwrap()
+        }
+
+        #[tokio::test]
+        async fn the_take_over_and_hand_back_routes_answer_204_and_409_over_tcp() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let rig = rig(&fleet[0]);
+            let id = rig.idle();
+            let view = view_of(&fleet[0], Some(rig.relay.clone()));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let app = view_router(Arc::try_unwrap(view).ok().unwrap());
+            let server = tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            let take = format!("/api/sessions/{}/take-over", id.0);
+            let hand = format!("/api/sessions/{}/hand-back", id.0);
+
+            assert_eq!(post_over_tcp(addr, &hand).await, 409);
+            assert_eq!(post_over_tcp(addr, &take).await, 204);
+            assert_eq!(post_over_tcp(addr, &hand).await, 204);
+            server.abort();
         }
 
         #[tokio::test(start_paused = true)]
