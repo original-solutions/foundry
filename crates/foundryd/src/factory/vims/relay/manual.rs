@@ -4081,4 +4081,120 @@ mod tests {
             assert_eq!(list_calls(&rig), 0);
         }
     }
+
+    mod archive_mark {
+        use super::*;
+
+        fn mark(rig: &Rig, workspace: WorkspaceId, removed: bool) {
+            let mut store = rig.store.lock().unwrap();
+            let marked = ManualWorkspace {
+                removal_asked: true,
+                removed,
+                ..store.manual_workspace(workspace).unwrap().unwrap()
+            };
+            let version = store.own_next_factory_version().unwrap();
+            store
+                .apply_factory(
+                    &FactoryRecord {
+                        owner: me(),
+                        version,
+                        body: FactoryBody::ManualWorkspace(marked),
+                    },
+                    me(),
+                )
+                .unwrap();
+        }
+
+        fn stored(rig: &Rig, workspace: WorkspaceId) -> ManualWorkspace {
+            rig.store
+                .lock()
+                .unwrap()
+                .manual_workspace(workspace)
+                .unwrap()
+                .unwrap()
+        }
+
+        #[test]
+        fn an_archive_between_a_failed_provision_and_the_launch_ends_the_start_with_no_launch() {
+            for (removal, removed) in [(Reply::ok("{}"), true), (Reply::timeout(), false)] {
+                let rig = Rig::new();
+                rig.script("factory:\n  provision:\n    - make setup\n", 1);
+                rig.vims.on("remove", removal);
+                let (_, mut manual) = rig.begin(start()).unwrap();
+                let workspace = manual.workspace();
+                for _ in 0..200 {
+                    if stored(&rig, workspace).setup_failed {
+                        break;
+                    }
+                    assert!(
+                        !manual.step(),
+                        "the start ended before its provision failed"
+                    );
+                    rig.clock.advance(READ_EVERY);
+                }
+                assert!(stored(&rig, workspace).setup_failed);
+                assert!(rig.execs("relay-launch").is_empty());
+
+                rig.relay.archive(workspace, true).unwrap();
+                rig.finish(&mut manual);
+                for _ in 0..4 {
+                    rig.clock.advance(READ_EVERY);
+                    rig.relay.tick();
+                }
+
+                assert!(
+                    rig.execs("relay-launch").is_empty(),
+                    "{removed}: {:?}",
+                    rig.vims.calls()
+                );
+                assert!(!rig.relay.owns(keys::session_of(workspace)), "{removed}");
+                let record = stored(&rig, workspace);
+                assert!(record.removal_asked, "{record:?}");
+                assert_eq!(record.removed, removed, "{record:?}");
+                assert!(record.setup_failed, "{record:?}");
+            }
+        }
+
+        #[test]
+        fn a_write_after_an_archive_mark_keeps_the_mark_as_stored() {
+            for removed in [false, true] {
+                let rig = Rig::new();
+                let (workspace, mut manual) = rig.ready_and_started();
+                mark(&rig, workspace, removed);
+
+                assert!(manual.write(|record| record.setup_failed = true));
+
+                let record = stored(&rig, workspace);
+                assert!(record.removal_asked, "{removed}: {record:?}");
+                assert_eq!(record.removed, removed, "{record:?}");
+                assert!(record.setup_failed, "{record:?}");
+                assert!(!manual.unwritten);
+            }
+        }
+
+        #[test]
+        fn a_write_that_is_not_stored_keeps_its_copy_and_is_left_unwritten() {
+            let rig = Rig::new();
+            let (workspace, mut manual) = rig.ready_and_started();
+            let ahead = stored(&rig, workspace);
+            rig.store
+                .lock()
+                .unwrap()
+                .apply_factory(
+                    &FactoryRecord {
+                        owner: me(),
+                        version: 1_000_000,
+                        body: FactoryBody::ManualWorkspace(ahead),
+                    },
+                    me(),
+                )
+                .unwrap();
+
+            assert!(!manual.write(|record| record.setup_failed = true));
+
+            assert!(manual.unwritten);
+            assert!(manual.record.setup_failed);
+            assert!(!stored(&rig, workspace).setup_failed);
+        }
+    }
 }
