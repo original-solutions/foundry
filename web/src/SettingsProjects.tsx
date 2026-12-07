@@ -4,8 +4,9 @@ import { Fragment, useId, useRef, useState, type FC, type FormEvent, type ReactN
 import { ApiError, type FactoryStatus, type Priority, type Project, type ProjectFactory, type ProjectHost, type RunParts } from "./api";
 import { useComposerDrafts } from "./composerDraft";
 import { coverage } from "./coverage";
+import { PrLink } from "./FactoryMark";
 import { Issue, RunPlace } from "./FactoryRun";
-import { FACTORY_OFF, factoryKey, keepAnswer, runParts, stillKept, useProjectFactory, type KeptAnswer } from "./factory";
+import { FACTORY_OFF, factoryKey, keepAnswer, prNumber, runParts, stillKept, useProjectFactory, type KeptAnswer } from "./factory";
 import { machineName, type MachineView } from "./fleet";
 import { button, dangerButton, field, primaryButton } from "./Modal";
 import { vimsSettings, repoOwner } from "./integrations";
@@ -95,7 +96,7 @@ function Machines({ ids, machines }: { ids: string[]; machines: MachineView[] })
 
 const withoutMachine = (message: string) => message.replace(/: [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} /i, ": ");
 
-type Unended = { run: string; parts?: RunParts; step: string; place: ReactNode; pr?: string };
+type Unended = { run: string; parts?: RunParts; step: string; place: ReactNode; pr?: string; number?: number };
 
 const DRAIN_GUIDANCE =
   "These runs end only while this project's Factory is on. In one save, tick this project's Pause claims and turn Factory on. On the Factory view, stop each building run, merge or close each open pull request, and close the issue of any run still in triage (reopen that issue only once Vims is on). Leave stuck and needs-info issues open; the next pass ends those runs. When the Factory view's Building and In review stations show none of this project's runs, turn Factory off and Vims on in one save, leaving Pause claims ticked. If this list is still here after that save, a run is still open: turn Factory back on and repeat. Once Vims is on, untick Pause claims.";
@@ -103,7 +104,7 @@ const DRAIN_GUIDANCE =
 function unendedRuns(status: FactoryStatus | undefined, name: (id: string) => string): Unended[] {
   if (!status) return [];
   const issue = (run: Unended) => run.parts?.issue ?? Number.MAX_SAFE_INTEGER;
-  return status.runs.map((run): Unended => ({ run: run.run, parts: runParts(run), step: run.step, place: <RunPlace run={run} name={name} />, pr: run.pr_url })).sort((a, b) => issue(a) - issue(b));
+  return status.runs.map((run): Unended => ({ run: run.run, parts: runParts(run), step: run.step, place: <RunPlace run={run} name={name} />, pr: run.pr_url, number: prNumber(run.pr_url) })).sort((a, b) => issue(a) - issue(b));
 }
 
 function UnendedRuns({ runs }: { runs: Unended[] }) {
@@ -115,11 +116,7 @@ function UnendedRuns({ runs }: { runs: Unended[] }) {
             {run.parts ? <Issue number={run.parts.issue} repo={run.parts} /> : <span>{run.run}</span>}
             <span className="text-sky-300">{run.step}</span>
             {run.place}
-            {run.pr && (
-              <a href={run.pr} target="_blank" rel="noreferrer" className="text-sky-300 hover:underline">
-                pull request
-              </a>
-            )}
+            {run.pr && run.number !== undefined && <PrLink url={run.pr} number={run.number} />}
           </li>
         ))}
       </ul>

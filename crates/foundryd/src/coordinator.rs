@@ -1969,11 +1969,38 @@ fn owner_in_use(held: &SharedSettings, new: &foundry_proto::factory::VimsSetting
         .any(|owner| rules::owner_listed(&was, &owner) && !rules::owner_listed(&new.owners, &owner))
 }
 
+fn run_not_ended(store: &Store, url: &str) -> Result<bool, StoreError> {
+    let Some(repo) = github_repo(url) else {
+        return Ok(false);
+    };
+    for run in store.runs_of(&repo)? {
+        if !store.run_has_event(&run, FINISHED)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn runs_not_ended(store: &Store, url: &str) -> Result<Vec<RunInfo>, StoreError> {
     let Some(repo) = github_repo(url) else {
         return Ok(Vec::new());
     };
     list::runs_in(store, &repo)
+}
+
+fn named_runs(mut runs: Vec<RunInfo>) -> String {
+    runs.sort_by_key(|run| run.id.issue());
+    runs.iter()
+        .map(|run| {
+            let step = if run.unreadable {
+                "unreadable"
+            } else {
+                run.state.map_or("claimed", State::name)
+            };
+            format!("#{} ({step})", run.id.issue())
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Whether a workspace of `project` is still to be removed from a host: a `host_run` record of
@@ -2084,7 +2111,7 @@ fn project_host(
         } else {
             field::TEMPLATE
         };
-        if !runs_not_ended(store, &entry.repo)?.is_empty() {
+        if run_not_ended(store, &entry.repo)? {
             return breaks(
                 format!(
                     "cannot turn {kind} off or change its templates while the project has a run \
@@ -2146,17 +2173,7 @@ fn project_host(
         }
         let unended = runs_not_ended(store, &entry.repo)?;
         if !unended.is_empty() {
-            let named = unended
-                .iter()
-                .map(|run| {
-                    format!(
-                        "#{} ({})",
-                        run.id.issue(),
-                        run.state.map_or("claimed", State::name)
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
+            let named = named_runs(unended);
             return breaks(
                 format!(
                     "cannot turn {kind} on while the project has fleet runs that have not ended: \
@@ -7747,6 +7764,31 @@ mod tests {
             assert_eq!(
                 why,
                 "cannot turn vims on while the project has fleet runs that have not ended: #5 (claimed)"
+            );
+        }
+
+        fn listed(issue: u64, state: Option<State>, unreadable: bool) -> RunInfo {
+            RunInfo {
+                id: RunId::new("Trilogy-Care/portal", issue, 1).unwrap(),
+                state,
+                unreadable,
+                confirmed: false,
+                session: false,
+                pr_reported: false,
+                base: None,
+            }
+        }
+
+        #[test]
+        fn an_unreadable_run_is_named_unreadable_in_its_issue_order() {
+            let runs = vec![
+                listed(915, Some(State::PrOpen), false),
+                listed(2340, None, false),
+                listed(3, None, true),
+            ];
+            assert_eq!(
+                named_runs(runs),
+                "#3 (unreadable), #915 (pr-open), #2340 (claimed)"
             );
         }
 

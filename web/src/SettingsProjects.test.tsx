@@ -1117,11 +1117,11 @@ describe("SettingsProjects: runs that have not ended", () => {
     expect(items[0].textContent).toContain("pr-open");
     expect(items[0].textContent).toContain("studio");
     expect(items[0].textContent).not.toContain("m1");
-    expect(first.getByRole("link", { name: /pull request/i }).getAttribute("href")).toBe("https://github.com/O/foundry/pull/916");
+    expect(first.getByRole("link", { name: "PR #916" }).getAttribute("href")).toBe("https://github.com/O/foundry/pull/916");
     expect(second.getByRole("link", { name: "#2340" }).getAttribute("href")).toBe("https://github.com/O/foundry/issues/2340");
     expect(items[1].textContent).toContain("building");
     expect(items[1].textContent).toContain("laptop");
-    expect(second.queryByRole("link", { name: /pull request/i })).toBeNull();
+    expect(second.queryByRole("link", { name: /^PR #/ })).toBeNull();
     expect(vimsRow().textContent).not.toContain("#7");
     expect(vimsRow().textContent).not.toContain("ends when");
     expect(within(vimsRow()).queryByRole("button", { name: /^Stop/ })).toBeNull();
