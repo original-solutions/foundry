@@ -6811,8 +6811,8 @@ mod split_fleet_takeover {
         let counters = SessionSteps {
             launch: PROBES + 8,
             capture: PROBES + 8,
-            kill: 0,
-            wake: 1,
+            kill: 2,
+            wake: 2,
         };
         let dropped = HostSession {
             steps: counters,
@@ -6826,10 +6826,9 @@ mod split_fleet_takeover {
             step_exited(&rig, session, &SessionStep::Capture(k), 0);
         }
         for step in [
+            SessionStep::Kill(1),
             SessionStep::Wake(1),
             SessionStep::Send(1),
-            SessionStep::Send(2),
-            SessionStep::Send(3),
         ] {
             step_exited(&rig, session, &step, 0);
         }
