@@ -17,8 +17,8 @@ use crate::sessions::state::{Event, Hook, next_state};
 type Exit = (i32, String);
 
 const STEP_PREFIX: &str = "foundry-relay-";
-const STEPS: [&str; 9] = [
-    "fence", "launch", "prompt", "send", "attach", "capture", "kill", "read", "check",
+const STEPS: [&str; 10] = [
+    "fence", "launch", "prompt", "send", "attach", "capture", "seed", "kill", "read", "check",
 ];
 
 fn word(power: Power) -> &'static str {
@@ -191,8 +191,13 @@ impl Workspace {
             "workspaceId": id,
         })
         .to_string();
-        operations.insert(operation, (shown.clone(), output));
-        Some(Reply::ok(shown))
+        let answered = if call.key().is_none() && step == "capture" {
+            json!({"id": operation, "status": "running", "workspaceId": id}).to_string()
+        } else {
+            shown.clone()
+        };
+        operations.insert(operation, (shown, output));
+        Some(Reply::ok(answered))
     }
 }
 
@@ -236,7 +241,7 @@ impl KeptSession {
             "prompt" => self.prompt(who, stdin),
             "send" => self.send(who, args, stdin),
             "attach" => self.attach(who, args),
-            "capture" => self
+            "capture" | "seed" => self
                 .owned(who)
                 .and_then(|()| self.alive())
                 .map(|()| self.typed.join("\n")),

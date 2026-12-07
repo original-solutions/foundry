@@ -406,6 +406,10 @@ pub trait Vims: Send + Sync {
         read(&call, self.call(&call)?, Operation::read, "an operation")
     }
 
+    fn output(&self, workspace: &str, exec: &Exec) -> Result<String, VimsError> {
+        self.call(&exec_call(workspace, exec))
+    }
+
     fn tty(&self, workspace: &str, exec: &Exec) -> Result<Tty, VimsError> {
         let _ = (workspace, exec);
         Err(VimsError::NotRun {

@@ -7,12 +7,12 @@ use bytes::Bytes;
 use foundry_proto::factory::{Keyboard, Power, SessionTask};
 use foundry_proto::ids::{SessionId, TerminalId};
 use futures::StreamExt as _;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
+use super::Relay;
 use super::owner::Holder;
-use super::scripts::{Access, Caller, attach_exec, capture_exec};
-use super::{Relay, lock};
-use crate::factory::vims::{OpState, Tty, Vims};
+use super::scripts::{Access, Caller, EXIT_NOT_OWNER, attach_exec, seed_exec};
+use crate::factory::vims::{Tty, Vims, VimsError};
 use crate::terminals::{Output, Relayed, Snapshot, TerminalError, Terminals, Typed};
 
 pub const NOTICE: &str = "Vims keeps the end of what this terminal shows for 7 days, readable by its organisation's admins.";
@@ -20,6 +20,9 @@ pub const RECONNECTING: &str = "reconnecting";
 pub const VIEW_HOLD: &str = "foundry-view";
 pub const RENEW_EVERY: Duration = Duration::from_secs(60);
 pub const RETRY_AFTER: Duration = Duration::from_secs(2);
+pub const RETRY_AT_MOST: Duration = Duration::from_secs(30);
+pub const LIVED: Duration = Duration::from_secs(30);
+const EXIT_NOT_RUNNING: i32 = 1;
 const POLL: Duration = Duration::from_millis(200);
 const TYPED_BUFFER: usize = 64;
 const OUTPUT_BUFFER: usize = 64;
@@ -43,7 +46,12 @@ pub fn access(task: &SessionTask, keyboard: Keyboard) -> Access {
 
 #[derive(Debug)]
 pub enum Look {
-    Gone(String),
+    Gone,
+    Ended {
+        reason: String,
+        screen: Option<Vec<u8>>,
+    },
+    Failed(String),
     Wait {
         reason: Option<String>,
         screen: Option<Vec<u8>>,
@@ -57,11 +65,13 @@ pub enum Look {
 
 struct Viewer {
     open: AtomicBool,
+    closed: Notify,
 }
 
 impl Holder for Viewer {
     fn close(&self) {
         self.open.store(false, Ordering::SeqCst);
+        self.closed.notify_one();
     }
 
     fn open(&self) -> bool {
@@ -74,12 +84,14 @@ pub struct View {
     session: SessionId,
     viewer: Arc<Viewer>,
     renewed: Mutex<Option<Duration>>,
+    failing: AtomicBool,
 }
 
 impl View {
     pub fn open(relay: &Arc<Relay>, session: SessionId) -> Option<Self> {
         let viewer = Arc::new(Viewer {
             open: AtomicBool::new(true),
+            closed: Notify::new(),
         });
         let held: Arc<dyn Holder> = viewer.clone();
         relay.with(session, |owner, _| owner.hold(held))?;
@@ -88,7 +100,14 @@ impl View {
             session,
             viewer,
             renewed: Mutex::new(None),
+            failing: AtomicBool::new(false),
         })
+    }
+
+    pub async fn closed(&self) {
+        if self.is_open() {
+            self.viewer.closed.notified().await;
+        }
     }
 
     pub fn is_open(&self) -> bool {
@@ -97,10 +116,10 @@ impl View {
 
     pub fn look(&self) -> Look {
         if !self.is_open() {
-            return Look::Gone("this machine no longer runs the session".into());
+            return Look::Gone;
         }
         let Some((viewing, vims)) = self.viewing() else {
-            return Look::Gone("this machine no longer runs the session".into());
+            return Look::Gone;
         };
         if viewing.power != Power::Running {
             return Look::Wait {
@@ -109,19 +128,27 @@ impl View {
             };
         }
         let access = access(&viewing.task, viewing.keyboard);
-        let seed = capture(&*vims, &viewing)
-            .or_else(|| std::fs::read(&viewing.screen).ok())
-            .unwrap_or_default();
+        let seed = match vims.output(&viewing.workspace, &seed_exec(&viewing.caller)) {
+            Ok(text) => text.into_bytes(),
+            Err(error) if exited(&error, EXIT_NOT_OWNER) => return Look::Gone,
+            Err(error) if exited(&error, EXIT_NOT_RUNNING) => {
+                return Look::Ended {
+                    reason: "the session is not running".into(),
+                    screen: std::fs::read(&viewing.screen).ok(),
+                };
+            }
+            Err(_) => std::fs::read(&viewing.screen).unwrap_or_default(),
+        };
         match vims.tty(&viewing.workspace, &attach_exec(&viewing.caller, access)) {
             Ok(tty) => Look::Attach { seed, tty, access },
-            Err(error) => Look::Wait {
-                reason: Some(format!("the terminal could not be opened: {error}")),
-                screen: None,
-            },
+            Err(error) => Look::Failed(format!("the terminal could not be opened: {error}")),
         }
     }
 
     pub fn access(&self) -> Option<Access> {
+        if !self.is_open() {
+            return None;
+        }
         let (viewing, _) = self.viewing()?;
         Some(access(&viewing.task, viewing.keyboard))
     }
@@ -134,15 +161,25 @@ impl View {
             return false;
         };
         let now = self.relay.clock.now();
-        let mut renewed = lock(&self.renewed);
+        let Ok(mut renewed) = self.renewed.try_lock() else {
+            return false;
+        };
         if renewed.is_some_and(|at| now.saturating_sub(at) < RENEW_EVERY) {
             return false;
         }
-        if vims.hold(&viewing.workspace, VIEW_HOLD, true).is_err() {
-            return false;
-        }
         *renewed = Some(now);
-        true
+        match vims.hold(&viewing.workspace, VIEW_HOLD, true) {
+            Ok(()) => {
+                self.failing.store(false, Ordering::SeqCst);
+                true
+            }
+            Err(error) => {
+                if !self.failing.swap(true, Ordering::SeqCst) {
+                    tracing::warn!("relay: a viewer's hold could not be renewed: {error}");
+                }
+                false
+            }
+        }
     }
 
     pub fn now(&self) -> Duration {
@@ -162,16 +199,9 @@ impl Drop for View {
     }
 }
 
-fn capture(vims: &dyn Vims, viewing: &Viewing) -> Option<Vec<u8>> {
-    let operation = vims
-        .run(&viewing.workspace, &capture_exec(&viewing.caller))
-        .ok()?;
-    if operation.state == OpState::Running || operation.exit_code != Some(0) {
-        return None;
-    }
-    vims.operation_logs(&operation.id)
-        .ok()
-        .map(String::into_bytes)
+fn exited(error: &VimsError, code: i32) -> bool {
+    matches!(error, VimsError::Unknown { reason, .. }
+        if reason.starts_with(&format!("it exited with status {code}")))
 }
 
 pub fn lines(text: &[u8]) -> Vec<u8> {
@@ -246,7 +276,10 @@ struct Live {
     id: TerminalId,
     output: Output,
     access: Access,
+    since: Duration,
 }
+
+type Sink = mpsc::Sender<Result<Bytes, TerminalError>>;
 
 async fn blocking<R: Send + 'static>(
     view: &Arc<View>,
@@ -256,51 +289,123 @@ async fn blocking<R: Send + 'static>(
     tokio::task::spawn_blocking(move || read(&view)).await.ok()
 }
 
+fn renew_apart(view: &Arc<View>) {
+    let view = view.clone();
+    drop(tokio::task::spawn_blocking(move || view.renew()));
+}
+
+struct Retry {
+    at: Option<Duration>,
+    delay: Duration,
+    told: bool,
+}
+
+impl Retry {
+    fn new() -> Self {
+        Self {
+            at: None,
+            delay: RETRY_AFTER,
+            told: false,
+        }
+    }
+
+    fn lived(&mut self, now: Duration, since: Duration) {
+        if now.saturating_sub(since) >= LIVED {
+            self.delay = RETRY_AFTER;
+            self.told = false;
+        }
+    }
+
+    fn later(&mut self, now: Duration) {
+        self.at = Some(now + self.delay);
+        self.delay = (self.delay * 2).min(RETRY_AT_MOST);
+    }
+
+    fn waiting(&self, now: Duration) -> bool {
+        self.at.is_some_and(|at| now < at)
+    }
+}
+
+async fn rest(
+    out: &Sink,
+    typing: &mut mpsc::Receiver<Typed>,
+    size: &mut Option<(u16, u16)>,
+    view: &View,
+) -> bool {
+    let sleep = tokio::time::sleep(POLL);
+    tokio::pin!(sleep);
+    loop {
+        tokio::select! {
+            () = &mut sleep => return true,
+            () = out.closed() => return false,
+            () = view.closed() => return true,
+            typed = typing.recv() => match typed {
+                None => return false,
+                Some(Typed::Input(_)) => {}
+                Some(Typed::Resize { cols, rows }) => *size = Some((cols, rows)),
+            },
+        }
+    }
+}
+
 async fn drive(
     view: Arc<View>,
     terminals: Arc<Terminals>,
     id: TerminalId,
-    out: mpsc::Sender<Result<Bytes, TerminalError>>,
+    out: Sink,
     mut typing: mpsc::Receiver<Typed>,
 ) {
     let mut live: Option<Live> = None;
     let mut shown: Option<(Option<String>, bool)> = None;
-    let mut retry_at: Option<Duration> = None;
+    let mut retry = Retry::new();
     let mut size: Option<(u16, u16)> = None;
+    let mut poll = tokio::time::interval_at(tokio::time::Instant::now() + POLL, POLL);
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         if out.is_closed() {
             break;
         }
+        if !view.is_open() {
+            let _ = out.send(Err(TerminalError::Gone(id))).await;
+            break;
+        }
         let Some(current) = live.as_mut() else {
-            if retry_at.is_some_and(|at| view.now() < at) {
-                if !pause(&out).await {
+            if retry.waiting(view.now()) {
+                if !rest(&out, &mut typing, &mut size, &view).await {
                     break;
                 }
                 continue;
             }
-            retry_at = None;
+            retry.at = None;
             match blocking(&view, View::look).await {
-                None | Some(Look::Gone(_)) => {
+                None | Some(Look::Gone) => {
                     let _ = out.send(Err(TerminalError::Gone(id))).await;
                     break;
                 }
-                Some(Look::Wait { reason, screen }) => {
-                    let seen = (reason.clone(), screen.is_some());
-                    if shown.as_ref() != Some(&seen) {
-                        let text = waiting(reason.as_deref(), screen.as_deref());
-                        shown = Some(seen);
-                        if out.send(Ok(Bytes::from(text))).await.is_err() {
-                            break;
-                        }
+                Some(Look::Ended { reason, screen }) => {
+                    let text = waiting(Some(&reason), screen.as_deref());
+                    let _ = out.send(Ok(Bytes::from(text))).await;
+                    let _ = out.send(Err(TerminalError::Gone(id))).await;
+                    break;
+                }
+                Some(Look::Failed(reason)) => {
+                    tracing::warn!("relay: a session's terminal was not opened: {reason}");
+                    if !show(&out, &mut shown, Some(reason), None).await {
+                        break;
                     }
-                    if !pause(&out).await {
+                    retry.later(view.now());
+                }
+                Some(Look::Wait { reason, screen }) => {
+                    if !show(&out, &mut shown, reason, screen).await {
+                        break;
+                    }
+                    if !rest(&out, &mut typing, &mut size, &view).await {
                         break;
                     }
                 }
                 Some(Look::Attach { seed, tty, access }) => {
                     shown = None;
-                    let attached = attach(&terminals, &tty).await;
-                    match attached {
+                    match attach(&terminals, &tty).await {
                         Ok((held, output, first)) => {
                             let mut text = opening(&seed);
                             text.extend_from_slice(&first);
@@ -315,12 +420,13 @@ async fn drive(
                                 id: held,
                                 output,
                                 access,
+                                since: view.now(),
                             });
-                            let _ = blocking(&view, View::renew).await;
+                            renew_apart(&view);
                         }
                         Err(error) => {
                             tracing::warn!("relay: a session's terminal did not attach: {error}");
-                            retry_at = Some(view.now() + RETRY_AFTER);
+                            retry.later(view.now());
                         }
                     }
                 }
@@ -338,10 +444,15 @@ async fn drive(
                 }
                 Some(Err(_)) | None => {
                     let _ = terminals.close(held).await;
+                    retry.lived(view.now(), current.since);
                     live = None;
-                    retry_at = Some(view.now() + RETRY_AFTER);
-                    if out.send(Ok(Bytes::from(lines(RECONNECTING.as_bytes())))).await.is_err() {
-                        break;
+                    retry.later(view.now());
+                    if !retry.told {
+                        retry.told = true;
+                        let text = Bytes::from(lines(RECONNECTING.as_bytes()));
+                        if out.send(Ok(text)).await.is_err() {
+                            break;
+                        }
                     }
                 }
             },
@@ -354,14 +465,16 @@ async fn drive(
                 }
                 Some(Typed::Resize { cols, rows }) => {
                     size = Some((cols, rows));
-                    if access == Access::ReadWrite {
-                        let _ = terminals.resize(held, cols, rows).await;
-                    }
+                    let _ = terminals.resize(held, cols, rows).await;
                 }
             },
             () = out.closed() => break,
-            () = tokio::time::sleep(POLL) => {
-                let _ = blocking(&view, View::renew).await;
+            () = view.closed() => {
+                let _ = out.send(Err(TerminalError::Gone(id))).await;
+                break;
+            }
+            _ = poll.tick() => {
+                renew_apart(&view);
                 match blocking(&view, View::access).await.flatten() {
                     Some(now) if now == access => {}
                     Some(_) => {
@@ -381,11 +494,19 @@ async fn drive(
     }
 }
 
-async fn pause(out: &mpsc::Sender<Result<Bytes, TerminalError>>) -> bool {
-    tokio::select! {
-        () = tokio::time::sleep(POLL) => true,
-        () = out.closed() => false,
+async fn show(
+    out: &Sink,
+    shown: &mut Option<(Option<String>, bool)>,
+    reason: Option<String>,
+    screen: Option<Vec<u8>>,
+) -> bool {
+    let seen = (reason.clone(), screen.is_some());
+    if shown.as_ref() == Some(&seen) {
+        return true;
     }
+    let text = waiting(reason.as_deref(), screen.as_deref());
+    *shown = Some(seen);
+    out.send(Ok(Bytes::from(text))).await.is_ok()
 }
 
 async fn attach(

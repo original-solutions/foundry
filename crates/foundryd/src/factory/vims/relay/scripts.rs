@@ -417,6 +417,20 @@ t capture-pane -p -J -t "$name" 2>&1 | python3 -I -c "$hider"
 "#
 );
 
+pub const SEED_SCRIPT: &str = concat!(
+    "# foundry:relay-seed\n",
+    prelude!(),
+    "hider=$(cat <<'FOUNDRY_HIDER'\n",
+    super::hook::hide_program!(),
+    r#"FOUNDRY_HIDER
+)
+owned
+running
+t capture-pane -p -e -S -10000 -t "$name" 2>&1 | python3 -I -c "$hider"
+[ "${PIPESTATUS[0]}${PIPESTATUS[1]}" = 00 ] || exit 1
+"#
+);
+
 pub const KILL_SCRIPT: &str = concat!(
     "# foundry:relay-kill\n",
     prelude!(),
@@ -645,6 +659,20 @@ pub fn capture_exec(caller: &Caller) -> Exec {
         Vec::new(),
         Vec::new(),
     )
+}
+
+pub fn seed_exec(caller: &Caller) -> Exec {
+    Exec {
+        timeout_seconds: None,
+        no_wait: false,
+        ..exec_of(
+            SEED_SCRIPT,
+            "foundry-relay-seed",
+            caller,
+            Vec::new(),
+            Vec::new(),
+        )
+    }
 }
 
 pub fn kill_exec(caller: &Caller) -> Exec {
