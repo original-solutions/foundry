@@ -365,7 +365,7 @@ pub struct Memo {
     /// What the run steps keep from one pass to the next, by run: each run's context shares
     /// it. A run that is no longer unfinished loses its entry.
     reads: Arc<Mutex<RunReads>>,
-    /// The newest claim comment of the factory (the login or its App bot) the comments of an
+    /// The newest claim comment of the factory (any of its logins or its App bot) the comments of an
     /// issue in `triage` or `building` that no run holds last showed, by issue number: reused while the issue's
     /// `updatedAt` in the snapshot is the one they were read at, for [`RUN_READS_BACKSTOP`]. An
     /// issue that leaves both listings loses its entry.

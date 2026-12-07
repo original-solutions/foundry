@@ -103,7 +103,7 @@ pub enum RunError {
 }
 
 /// The project a run belongs to: its id in P1, its repo and who the factory is there: the login
-/// it acts as and, when the repo owner's GitHub App is held, that App's bot.
+/// it acts as, the project's other logins and, when the repo owner's GitHub App is held, its bot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunProject {
     pub id: ProjectId,
@@ -5576,6 +5576,61 @@ mod tests {
             let rig = Rig::new();
             rig.sim.comment_as(APP_BOT, &marked);
             assert!(newest_own(&rig.ctx(), ISSUE).unwrap().is_none());
+        }
+    }
+
+    mod factory_identity_after_a_fallback {
+        use super::*;
+
+        fn fallen_back() -> Rig {
+            let mut rig = Rig::new();
+            rig.project.login = "second".into();
+            rig.project.logins = vec![LOGIN.into(), "second".into()];
+            rig
+        }
+
+        #[test]
+        fn the_newest_own_comment_may_be_an_earlier_logins() {
+            let marked = format!("said\n\n{MARKER}");
+            let rig = fallen_back();
+            let id = rig.sim.comment_as(LOGIN, &marked);
+            rig.sim.comment_as("mallory", &marked);
+            let found = newest_own(&rig.ctx(), ISSUE).unwrap();
+            assert_eq!(found.map(|own| own.id), Some(id));
+        }
+
+        #[test]
+        fn a_strangers_marked_comment_is_still_no_ones() {
+            let marked = format!("said\n\n{MARKER}");
+            let rig = fallen_back();
+            rig.sim.comment_as("mallory", &marked);
+            assert!(newest_own(&rig.ctx(), ISSUE).unwrap().is_none());
+        }
+
+        #[test]
+        fn an_earlier_logins_status_comment_is_edited_in_place() {
+            let old = format!("old\n\n{STATUS_MARKER}");
+            let rig = fallen_back();
+            let id = rig.sim.comment_as(LOGIN, &old);
+            rig.ctx().upsert_status(ISSUE, "new").unwrap();
+            assert_eq!(rig.sim.comments().len(), 1);
+            assert!(rig.sim.comments()[0].starts_with("new"));
+            let writes = rig.sim.writes();
+            assert_eq!(writes.len(), 1, "{writes:?}");
+            assert!(
+                writes[0].contains(&format!("PATCH repos/{REPO}/issues/comments/{id}")),
+                "{writes:?}"
+            );
+        }
+
+        #[test]
+        fn a_strangers_status_comment_is_left_and_a_new_one_posted() {
+            let old = format!("old\n\n{STATUS_MARKER}");
+            let rig = fallen_back();
+            rig.sim.comment_as("mallory", &old);
+            rig.ctx().upsert_status(ISSUE, "new").unwrap();
+            assert_eq!(rig.sim.comments().len(), 2);
+            assert_eq!(rig.sim.comments()[0], old);
         }
     }
 }

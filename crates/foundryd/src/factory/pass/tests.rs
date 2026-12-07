@@ -4522,6 +4522,41 @@ mod stuck_rounds {
         assert_eq!(hold_posts(&rig, 5), 0);
     }
 
+    mod factory_identity {
+        use super::*;
+
+        fn fallen_back(rig: &mut Rig) {
+            rig.project.login = "second".into();
+            rig.project.logins = vec![LOGIN.into(), "second".into()];
+        }
+
+        #[test]
+        fn an_earlier_logins_marker_for_the_attempt_posts_nothing_after_a_fallback() {
+            let (mut rig, wall) = capped(3);
+            fallen_back(&mut rig);
+            rig.hub.comment_as(
+                5,
+                LOGIN,
+                "The factory is holding this issue: earlier.\n\n<!-- foundry:held 3 -->",
+            );
+            the_hold(&mut rig, &wall);
+            assert_eq!(hold_posts(&rig, 5), 0, "{:?}", rig.hub.writes());
+        }
+
+        #[test]
+        fn a_strangers_marker_for_the_attempt_still_does_not_count_after_a_fallback() {
+            let (mut rig, wall) = capped(3);
+            fallen_back(&mut rig);
+            rig.hub.comment_as(
+                5,
+                "mallory",
+                "The factory is holding this issue: earlier.\n\n<!-- foundry:held 3 -->",
+            );
+            the_hold(&mut rig, &wall);
+            assert_eq!(hold_posts(&rig, 5), 1, "{:?}", rig.hub.writes());
+        }
+    }
+
     #[test]
     fn a_failed_read_stores_nothing_keeps_the_hold_and_the_next_pass_reads_again() {
         let (mut rig, wall) = capped(3);
@@ -13079,7 +13114,9 @@ mod factory_identity {
         rig.project.login = "second".into();
         rig.project.logins = vec!["second".into()];
         claimed_by_the_first_login(&rig, &run);
-        rig.pass();
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(rig.creates().is_empty());
         assert!(rig.ledger.read(&run).unwrap().is_empty());
     }
 
