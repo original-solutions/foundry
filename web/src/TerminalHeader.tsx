@@ -1,11 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
-import { useRef } from "react";
+import { useContext, useRef } from "react";
 import { useLeaving } from "./Archive";
 import { changesQuery, GLANCE_EVERY } from "./ChangesPanel";
 import { findKey } from "./FindBar";
 import { totals } from "./changes";
-import { branchOf, type Located } from "./fleet";
+import { branchOf, newestHostSessions, type Located } from "./fleet";
 import { machineQuery } from "./api";
+import { buildingNow, KeyboardButton, Keyboards } from "./HostRunCard";
 import { useWidth } from "./media";
 import { pollEvery } from "./poll";
 import { jumpKey, SearchIcon } from "./JumpPalette";
@@ -64,6 +65,11 @@ export function TerminalHeader({
   const bar = useRef<HTMLElement>(null);
   const fit = headerFit(useWidth(bar));
   const apart = !!onClosePane || fit === "tight";
+  const { sessions, factory } = useContext(Keyboards);
+  const held = located?.relay && id ? newestHostSessions(sessions).find((s) => s.session === id) : undefined;
+  const task = held?.task;
+  const run = task?.kind === "factory" ? Object.values(factory ?? {}).flatMap((s) => s.runs).find((r) => r.run === task.run) : undefined;
+  const building = buildingNow(run);
   return (
     <header
       ref={bar}
@@ -112,6 +118,7 @@ export function TerminalHeader({
               <span className={fit === "wide" ? undefined : "sr-only"}>Steps</span>
             </button>
           )}
+          {held && <KeyboardButton session={held} building={building} />}
           {onFind && (
             <button
               type="button"

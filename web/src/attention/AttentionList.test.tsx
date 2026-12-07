@@ -122,6 +122,21 @@ describe("Fleet alerts rows", () => {
     expect(within(list).queryByRole("link", { name: "Open terminal" })).toBeNull();
   });
 
+  it("lists the keyboard a person holds of a factory session", async () => {
+    const held: AttentionItem = {
+      ...waiting,
+      id: "keyboard_held:s1",
+      kind: "keyboard_held",
+      what: "You hold the keyboard of #31",
+      todo: "Hand it back from its card or its terminal once you are done",
+      terminal: null,
+    };
+    lists = [[held]];
+    await renderApp(<Alerts />);
+    const list = await screen.findByRole("region", { name: "Fleet alerts" });
+    expect(within(list).getByText("You hold the keyboard of #31")).toBeTruthy();
+  });
+
   it("shows nothing while only sessions need you", async () => {
     lists = [[waiting]];
     const { container } = await renderApp(<Alerts />);
