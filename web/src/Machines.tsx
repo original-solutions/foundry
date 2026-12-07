@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { placementPreview, type FactoryStatus, type ManualWorkspace, type Room, type SharedSettings } from "./api";
+import { placementPreview, type FactoryStatus, type HostSession, type ManualWorkspace, type Room, type SharedSettings } from "./api";
 import { Link } from "@tanstack/react-router";
 import { rows, type MachineView } from "./fleet";
 import { plural, urgency, type Glyph } from "./labels";
@@ -37,6 +37,7 @@ interface Props {
   factory?: Record<string, FactoryStatus>;
   settings?: SharedSettings;
   hostWorkspaces?: ManualWorkspace[];
+  hostSessions?: HostSession[];
 }
 
 export function MachinesPage(props: Props) {
@@ -50,7 +51,7 @@ export function MachinesPage(props: Props) {
   );
 }
 
-export function Machines({ machines, history, here, connected, onCreate, factory, settings, hostWorkspaces }: Props) {
+export function Machines({ machines, history, here, connected, onCreate, factory, settings, hostWorkspaces, hostSessions }: Props) {
   const now = useNow(1000);
   const ranked = machines.filter((m) => m.rank !== undefined).sort((a, b) => a.rank! - b.rank!);
   const sorted = [...ranked, ...machines.filter((m) => m.rank === undefined)];
@@ -94,7 +95,7 @@ export function Machines({ machines, history, here, connected, onCreate, factory
             onCreate={createOn(machine)}
           />
         ))}
-        {settings && <VimsPool statuses={factory} settings={settings} now={now} manual={hostWorkspaces} />}
+        {settings && <VimsPool statuses={factory} settings={settings} now={now} manual={hostWorkspaces} sessions={hostSessions} />}
       </div>
       <Utilisation machines={sorted.filter((m) => m.listed || m.id === here).map((m) => ({ id: m.id, name: m.name }))} />
     </section>

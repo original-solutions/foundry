@@ -1,14 +1,15 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { archiveWorkspace, resumeSession, runEvents, stopSession, type Blockers, type HostSession, type ManualWorkspace, type RunEvent } from "./api";
+import { resumeSession, runEvents, stopSession, type Blockers, type HostSession, type ManualWorkspace, type RunEvent } from "./api";
 import { FactoryMark, RunPr } from "./FactoryMark";
 import { parseRun } from "./factory";
 import type { FactoryRun } from "./fleet";
 import { integrationOf } from "./integrations";
-import { plural, sessionGlyph, sessionLabel } from "./labels";
+import { archiveOf } from "./Archive";
+import { couldNot, plural, sessionGlyph, sessionLabel } from "./labels";
 import type { HostRunItem, Lane } from "./lanes";
-import { button } from "./Modal";
+import { button, dangerButton } from "./Modal";
 import { pollEvery } from "./poll";
 import { ProjectFace } from "./ProjectFace";
 import { glyphText, StateGlyph } from "./StateGlyph";
@@ -285,19 +286,40 @@ export function RelayCard({
   list?: boolean;
 }) {
   const id = useId();
-  const [blockers, setBlockers] = useState<Blockers>();
+  const standing = `${session.state}:${session.generation}:${workspace.removal_asked === true}:${workspace.removed === true}`;
+  const [refused, setBlockers] = useState<{ blockers: Blockers; at: string }>();
+  const blockers = refused?.at === standing ? refused.blockers : undefined;
   const stop = useMutation({ mutationFn: () => stopSession(session.session) });
   const resume = useMutation({ mutationFn: () => resumeSession(session.session) });
   const archive = useMutation({
-    mutationFn: (force: boolean) => archiveWorkspace(workspace.workspace, force),
-    onSuccess: (found) => setBlockers(found ?? undefined),
+    ...archiveOf(workspace.workspace),
+    onSuccess: (found) => setBlockers(found ? { blockers: found, at: standing } : undefined),
   });
   const state = unreachable ? "unreachable" : session.state;
   const glyph = sessionGlyph[state];
   const ended = session.state === "failed" || session.state === "finished";
   const gone = workspace.removed === true;
   const leaving = workspace.removal_asked === true && !gone;
-  const error = [stop, resume, archive].find((m) => m.isError)?.error;
+  const failed = [
+    { mutation: stop, what: "stop" },
+    { mutation: resume, what: "resume" },
+    { mutation: archive, what: "archive" },
+  ].find(({ mutation }) => mutation.isError);
+  const doStop = () => {
+    resume.reset();
+    archive.reset();
+    stop.mutate();
+  };
+  const doResume = () => {
+    stop.reset();
+    archive.reset();
+    resume.mutate();
+  };
+  const doArchive = (force: boolean) => {
+    stop.reset();
+    resume.reset();
+    archive.mutate(force);
+  };
   const labels = [
     session.stop_pending && "Stop pending",
     session.prompt_unconfirmed && "First prompt unconfirmed",
@@ -345,42 +367,49 @@ export function RelayCard({
           <span className="text-xs text-neutral-500">Vims keeps the end of what the terminal shows for 7 days, readable by its organisation's admins.</span>
         </>
       )}
-      {error !== undefined && (
+      {failed && (
         <p role="alert" className="text-xs text-red-400">
-          {error instanceof Error ? error.message : String(error)}
+          {couldNot(`${failed.what} ${workspace.name}`, failed.mutation.error)}
         </p>
       )}
       {blockers && (
-        <ul className="flex flex-col gap-0.5 text-xs text-amber-300">
-          {reasons(blockers).map((reason) => (
-            <li key={reason}>{reason}</li>
-          ))}
-        </ul>
+        <section className="flex flex-col gap-0.5">
+          <span className="text-xs font-medium text-red-400">Archiving now would lose this work</span>
+          <ul className="flex flex-col gap-0.5 text-xs text-amber-300">
+            {reasons(blockers).map((reason) => (
+              <li key={reason}>{reason}</li>
+            ))}
+          </ul>
+        </section>
       )}
       <span className="flex flex-wrap items-center gap-1.5 pt-1">
-        <Link to="/terminals/$terminalId" params={{ terminalId: session.session }} className={small}>
-          Open terminal
-        </Link>
         {!gone && !leaving && (
           <>
+            <Link to="/terminals/$terminalId" params={{ terminalId: session.session }} className={small}>
+              Open terminal
+            </Link>
             {!ended && (
-              <button type="button" className={small} disabled={stop.isPending} onClick={() => stop.mutate()}>
+              <button type="button" className={small} disabled={stop.isPending} onClick={doStop}>
                 Stop
               </button>
             )}
             {ended && (
-              <button type="button" className={small} disabled={resume.isPending} onClick={() => resume.mutate()}>
+              <button type="button" className={small} disabled={resume.isPending} onClick={doResume}>
                 Resume
               </button>
             )}
-            {blockers ? (
-              <button type="button" className={small} disabled={archive.isPending} onClick={() => archive.mutate(true)}>
-                Archive anyway
-              </button>
-            ) : (
-              <button type="button" className={small} disabled={archive.isPending} onClick={() => archive.mutate(false)}>
-                Archive
-              </button>
+            <button type="button" className={small} disabled={archive.isPending} onClick={() => doArchive(false)}>
+              Archive
+            </button>
+            {blockers && (
+              <>
+                <button type="button" className={dangerButton} disabled={archive.isPending} onClick={() => doArchive(true)}>
+                  Archive anyway
+                </button>
+                <button type="button" className={small} onClick={() => setBlockers(undefined)}>
+                  Cancel
+                </button>
+              </>
             )}
           </>
         )}

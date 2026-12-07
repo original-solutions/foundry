@@ -2287,7 +2287,7 @@ describe("A manual Vims session on the board", () => {
     expect(within(relayCard()).queryByRole("link", { name: "Open terminal" })).toBeNull();
     cleanup();
     await showRelay({}, { removal_asked: true });
-    expect(within(relayCard()).queryByRole("button")).toBeNull();
+    expect(within(relayCard()).queryByRole("button", { name: /^(Stop|Resume|Archive|Archive anyway|Cancel)$/ })).toBeNull();
     expect(within(relayCard()).queryByRole("link", { name: "Open terminal" })).toBeNull();
   });
 });

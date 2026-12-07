@@ -23,9 +23,9 @@ export function whereOf(machine: string | undefined): Placing {
 
 export function vimsOffered(project: { id: string; repo: string }, settings: SharedSettings | undefined, held: MachineHeld | undefined): boolean {
   if (!settings || held?.vims !== true) return false;
-  if (!settings.project_host?.[project.id]?.template) return false;
+  if (!settings.project_host?.[project.id]?.template?.trim()) return false;
   const owner = repoOwner(project.repo)?.toLowerCase();
-  return owner !== undefined && vimsSettings(settings.host).owners.some((o) => o.toLowerCase() === owner);
+  return owner !== undefined && vimsSettings(settings.host).owners.some((o) => o.trim().toLowerCase() === owner);
 }
 
 export function withPaths(task: string, paths: string[]): string {

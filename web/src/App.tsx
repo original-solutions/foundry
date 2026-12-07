@@ -323,7 +323,7 @@ function Layout() {
                       {firstRun && !sessionsPage && <Launchpad projects={state.settings.projects} workspaces={workspaces} launch={launch} onCreated={started} onMenu={openSessionsPage} settings={state.settings} held={here ? state.held[here] : undefined} />}
                       {!terminalId && !sessionsPage && onFactory && state.synced && <FactoryView statuses={state.factory} settings={state.settings} machines={machines} onChanges={openChanges} records={state.records} synced={sent.synced} />}
                       {!terminalId && !sessionsPage && onSettings && state.synced && <SettingsPage notify={notify} machines={machines} here={here} state={state} />}
-                      {!terminalId && !sessionsPage && onMachines && <MachinesPage machines={machines} history={samples} here={here} connected={connected} onCreate={(machine) => openCreate("", machine)} factory={state.factory} settings={state.settings} hostWorkspaces={state.hostWorkspaces} />}
+                      {!terminalId && !sessionsPage && onMachines && <MachinesPage machines={machines} history={samples} here={here} connected={connected} onCreate={(machine) => openCreate("", machine)} factory={state.factory} settings={state.settings} hostWorkspaces={state.hostWorkspaces} hostSessions={state.hostSessions} />}
                       {board && state.synced && (
                         <Board
                           machines={machines}
