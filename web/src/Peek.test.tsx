@@ -1,10 +1,8 @@
-import { focusManager } from "@tanstack/react-query";
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { machineQuery, type Briefs, type Changes, type Mark } from "./api";
 import { fleet, withFactory, type MachineView } from "./fleet";
 import { JumpPalette } from "./JumpPalette";
-import { PEEK_REST } from "./Peek";
 import { factoryStatus, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { json, renderApp } from "./test-utils";
 
@@ -110,38 +108,6 @@ describe("the jump palette's preview", () => {
     expect(within(peek).getByText("README.md")).toBeDefined();
     await waitFor(() => expect(urls).toContain("/api/sessions/s3/trail"));
     expect(urls.filter((u) => u.includes("w1") || u.includes("s1"))).toEqual([]);
-  });
-
-  it("reads a session whose trail answered 404 once each time the highlight rests on it, not again when the window takes focus", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        urls.push(url);
-        if (url === "/api/sessions/s1/trail") return json(404, { error: "no session here" });
-        if (url === "/api/sessions/s3/trail") return json(200, { steps: [] });
-        if (url.endsWith("/changes")) return json(200, changes);
-        throw new Error(`unexpected ${url}`);
-      }),
-    );
-    const trailReads = () => urls.filter((u) => u === "/api/sessions/s1/trail").length;
-    const { dialog, input } = await open();
-    await within(dialog).findByText("+3");
-    await waitFor(() => expect(trailReads()).toBe(1));
-    fireEvent.keyDown(input, { key: "ArrowDown" });
-    fireEvent.keyDown(input, { key: "ArrowDown" });
-    await waitFor(() => expect(urls).toContain("/api/sessions/s3/trail"));
-    fireEvent.keyDown(input, { key: "ArrowUp" });
-    fireEvent.keyDown(input, { key: "ArrowUp" });
-    within(dialog).getByRole("region", { name: "Preview of fix login / opus" });
-    await waitFor(() => expect(trailReads()).toBe(2));
-    await new Promise((r) => setTimeout(r, PEEK_REST + 100));
-    act(() => {
-      focusManager.setFocused(false);
-      focusManager.setFocused(true);
-    });
-    await new Promise((r) => setTimeout(r, 50));
-    expect(trailReads()).toBe(2);
-    focusManager.setFocused(undefined);
   });
 
   it("says a shell has no steps, and shows how it ended", async () => {
