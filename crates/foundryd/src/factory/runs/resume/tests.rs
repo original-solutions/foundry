@@ -16,7 +16,7 @@ use crate::factory::worker::{
     Call, CreateWorkspace, FleetView, FleetViewBuilder, HostCall, Lost, StoreView, Target,
     WorkerError,
 };
-use crate::sessions::factory::BODY_PATH;
+use crate::sessions::factory::{BODY_PATH, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
