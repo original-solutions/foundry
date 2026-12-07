@@ -212,12 +212,14 @@ enum Cut {
 enum Walked {
     Settle(Cut),
     Pending,
+    Unnamed,
     Unknown,
 }
 
 #[derive(Default)]
 struct Pass {
     pending: BTreeSet<WorkspaceId>,
+    unnamed: BTreeSet<WorkspaceId>,
     left: BTreeSet<WorkspaceId>,
 }
 
@@ -392,7 +394,8 @@ impl Relay {
 impl Relay {
     #[cfg(test)]
     pub(super) fn settle_cut_off(&self) -> BTreeSet<WorkspaceId> {
-        self.settle_these(None).pending
+        let passed = self.settle_these(None);
+        passed.pending.union(&passed.unnamed).copied().collect()
     }
 
     fn settle_these(&self, only: Option<&BTreeSet<WorkspaceId>>) -> Pass {
@@ -427,6 +430,9 @@ impl Relay {
                 Walked::Settle(cut) => self.settle(record.workspace, cut),
                 Walked::Pending => {
                     pass.pending.insert(record.workspace);
+                }
+                Walked::Unnamed => {
+                    pass.unnamed.insert(record.workspace);
                 }
                 Walked::Unknown => {
                     pass.left.insert(record.workspace);
@@ -491,11 +497,21 @@ impl Relay {
             {
                 return Walked::Settle(Cut::Named(made));
             }
-            if taken(found).iter().any(|operation| {
-                !refusal_state(operation)
-                    && !matches!(operation.state, OpState::Failed | OpState::Cancelled)
-            }) {
+            let open: Vec<Operation> = taken(found)
+                .into_iter()
+                .filter(|operation| {
+                    !refusal_state(operation)
+                        && !matches!(operation.state, OpState::Failed | OpState::Cancelled)
+                })
+                .collect();
+            if open
+                .iter()
+                .any(|operation| !matches!(operation.state, OpState::Finished))
+            {
                 return Walked::Pending;
+            }
+            if !open.is_empty() {
+                return Walked::Unnamed;
             }
         }
         Walked::Settle(Cut::Removed)
@@ -551,19 +567,24 @@ impl Relay {
             let settled = tokio::task::spawn_blocking(move || relay.settle_these(these.as_ref()));
             match settled.await {
                 Ok(passed) => {
-                    misses.retain(|workspace, _| passed.left.contains(workspace));
+                    misses.retain(|workspace, _| {
+                        passed.left.contains(workspace) || passed.unnamed.contains(workspace)
+                    });
                     let mut next = passed.pending;
-                    if following {
-                        for workspace in passed.left {
-                            let missed = misses.entry(workspace).or_insert(0);
-                            *missed += 1;
-                            if *missed < MOST_ATTEMPTS {
-                                next.insert(workspace);
-                            } else {
-                                tracing::warn!(
-                                    "relay: manual workspace {workspace} cut off before launch could not be read, so it is left for the next start"
-                                );
-                            }
+                    let missed: Vec<WorkspaceId> = if following {
+                        passed.left.into_iter().chain(passed.unnamed).collect()
+                    } else {
+                        passed.unnamed.into_iter().collect()
+                    };
+                    for workspace in missed {
+                        let missed = misses.entry(workspace).or_insert(0);
+                        *missed += 1;
+                        if *missed < MOST_ATTEMPTS {
+                            next.insert(workspace);
+                        } else {
+                            tracing::warn!(
+                                "relay: manual workspace {workspace} cut off before launch could not be read or named, so it is left for the next start"
+                            );
                         }
                     }
                     if next.is_empty() {
