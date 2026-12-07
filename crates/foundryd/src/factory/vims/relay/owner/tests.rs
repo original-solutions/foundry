@@ -2211,7 +2211,14 @@ mod review_three {
                 .failure
                 .is_some_and(|failure| failure.contains("no space left on device"))
         );
-        assert_ne!(taken.standing(), Standing::Elsewhere);
+        assert_eq!(taken.standing(), Standing::Settling);
+        assert!(
+            taken
+                .waiting()
+                .is_some_and(|output| output.contains("no space left on device")),
+            "{:?}",
+            taken.waiting()
+        );
         assert_eq!(rig.execs("launch").len(), 1, "no resume is spent");
     }
 
@@ -3356,6 +3363,7 @@ mod lifecycle {
 
         rig.ticks(&mut again, a(), 6);
 
+        assert!(again.record().is_none(), "{:?}", again.record());
         assert!(rig.asks().is_empty(), "{:?}", rig.asks());
         assert!(
             starts(&rig).is_empty(),
@@ -3892,6 +3900,20 @@ mod first_fence {
         })
     }
 
+    fn written_by(rig: &Rig, machine: MachineId) -> Vec<HostSession> {
+        rig.store
+            .lock()
+            .unwrap()
+            .factory_since(machine, 0, usize::MAX)
+            .unwrap()
+            .into_iter()
+            .filter_map(|record| match record.body {
+                FactoryBody::HostSession(session) => Some(session),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn failure_of(record: &HostSession) -> String {
         let failure = record
             .failure
@@ -4015,7 +4037,7 @@ mod first_fence {
     }
 
     #[test]
-    fn a_split_fleet_fence_that_fails_beside_another_machine_s_live_record_of_its_generation_writes_nothing()
+    fn a_split_fleet_fence_that_fails_beside_another_machine_s_live_record_of_its_generation_writes_its_failure_and_the_live_record_outranks_it()
      {
         let rig = Rig::new();
         let session = SessionId::random();
@@ -4028,13 +4050,16 @@ mod first_fence {
 
         assert_ne!(second.standing(), Standing::Elsewhere, "only exit 3 is");
         assert!(second.record().is_none(), "{:?}", second.record());
-        assert!(rig.records_by(b()).is_empty(), "{:?}", rig.records_by(b()));
-        assert_eq!(rig.writes(b()), 0, "b writes nothing");
-        assert_eq!(rig.record(session).unwrap(), held);
+        let written = written_by(&rig, b());
+        assert_eq!(written.len(), 1, "{written:?}");
+        assert_eq!(written[0].generation, 1);
+        assert_eq!(written[0].state, SessionState::Failed);
+        failure_of(&written[0]);
+        assert_eq!(rig.record(session).unwrap(), held, "the live record wins");
     }
 
     #[test]
-    fn a_restarted_split_fleet_owner_whose_failed_fence_is_found_by_key_writes_nothing_beside_another_machine_s_live_record()
+    fn a_restarted_split_fleet_owner_whose_failed_fence_is_found_by_key_writes_its_failure_beside_another_machine_s_live_record()
      {
         let rig = Rig::new();
         let session = SessionId::random();
@@ -4047,14 +4072,17 @@ mod first_fence {
 
         assert_ne!(second.standing(), Standing::Elsewhere, "only exit 3 is");
         assert!(second.record().is_none(), "{:?}", second.record());
-        assert!(rig.records_by(b()).is_empty(), "{:?}", rig.records_by(b()));
-        assert_eq!(rig.writes(b()), 0, "b writes nothing");
-        assert_eq!(rig.record(session).unwrap(), held);
+        let written = written_by(&rig, b());
+        assert_eq!(written.len(), 1, "{written:?}");
+        assert_eq!(written[0].generation, 1);
+        assert_eq!(written[0].state, SessionState::Failed);
+        failure_of(&written[0]);
+        assert_eq!(rig.record(session).unwrap(), held, "the live record wins");
         assert_eq!(rig.execs("fence").len(), 1, "only the first owner's fence");
     }
 
     #[test]
-    fn an_owner_that_cannot_read_the_record_when_its_first_fence_fails_writes_nothing_until_it_can()
+    fn an_owner_that_cannot_read_the_record_when_its_first_fence_fails_still_writes_its_failure()
     {
         let rig = Rig::new();
         let session = SessionId::random();
@@ -4092,18 +4120,11 @@ mod first_fence {
         rig.ticks(&mut owner, a(), 3);
 
         assert_ne!(owner.standing(), Standing::Elsewhere);
-        assert_eq!(rig.writes(a()), 0, "nothing written without the read");
-
-        db.execute(
-            "DELETE FROM factory_records WHERE kind = 'host_session' AND id = ?1",
-            rusqlite::params![damaged],
-        )
-        .unwrap();
-        rig.ticks(&mut owner, a(), 2);
-
-        let record = rig.record(session).expect("the reason is written");
-        assert_eq!(record.state, SessionState::Stuck);
-        failure_of(&record);
+        let written = written_by(&rig, a());
+        assert_eq!(written.len(), 1, "{written:?}");
+        assert_eq!(written[0].state, SessionState::Stuck);
+        failure_of(&written[0]);
+        assert_eq!(owner.record(), Some(&written[0]));
         assert_eq!(rig.execs("fence").len(), 1, "the fence is not sent again");
         assert!(rig.execs("launch").is_empty());
     }
@@ -4442,9 +4463,10 @@ mod first_fence {
         assert_eq!(record.state, SessionState::Failed);
         failure_of(&record);
         assert_eq!(takeover.record(), Some(&record));
-        assert!(
-            rig.execs("launch").len() <= 1,
-            "the takeover launches nothing"
+        assert_eq!(
+            rig.execs("launch").len(),
+            1,
+            "only the older owner launched"
         );
         let writes = rig.writes(a());
 
