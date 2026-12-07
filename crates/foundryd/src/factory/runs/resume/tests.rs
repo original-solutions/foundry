@@ -5996,10 +5996,13 @@ mod a_reported_pull_request_cut_off_at_work {
 
         #[test]
         fn a_turn_read_step_for_a_rejected_reminder_of_it_is_the_gates() {
-            for (_, text) in REJECTED
+            let rows: Vec<&str> = REJECTED
                 .iter()
                 .filter(|(tag, _)| *tag == "ResultLineReminding")
-            {
+                .map(|(_, text)| *text)
+                .collect();
+            assert!(!rows.is_empty());
+            for text in rows {
                 let (rig, run) = resumed_after_cut_off();
                 let digits: String = text.chars().filter(char::is_ascii_digit).collect();
                 let turn = digits.parse::<u64>().unwrap_or(1);

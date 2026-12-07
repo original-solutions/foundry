@@ -3081,6 +3081,8 @@ pub(crate) mod send_forms {
             "result-line-reminding 18446744073709551616",
         ),
         ("ResultLineReminding", "result-line-reminding5"),
+        ("ResultLineReminding", "result-line-reminding 5 "),
+        ("ResultLineReminding", "result-line-reminding  5"),
         ("ResultLineReminded", "result-line-reminded "),
         ("ResultLineReminded", "result-line-reminded x"),
         ("ResultLineReminded", "result-line-remindedx"),
