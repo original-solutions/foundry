@@ -4384,3 +4384,127 @@ mod protocol_across_restart {
         assert_eq!(links[&good], 13);
     }
 }
+
+mod failed_fence_rank {
+    use foundry_proto::factory::{FactoryBody, HostSession};
+    use foundry_proto::ids::{MachineId, SessionId};
+    use foundry_proto::state::SessionState;
+
+    use super::host_session_reads::{session, store_as};
+    use super::open;
+
+    fn failed(id: SessionId, generation: u64, owner: MachineId) -> HostSession {
+        HostSession {
+            state: SessionState::Failed,
+            failure: Some("flock: no space left on device".into()),
+            offset: 0,
+            prompts: 0,
+            ..session(id, generation, owner, 0)
+        }
+    }
+
+    #[test]
+    fn one_generation_written_by_two_machines_where_the_lower_failed_reads_as_the_others() {
+        let (low, high) = (
+            MachineId(uuid::Uuid::from_u128(1)),
+            MachineId(uuid::Uuid::from_u128(2)),
+        );
+        let id = SessionId(uuid::Uuid::from_u128(1));
+        let live = session(id, 5, high, 3);
+        for low_first in [true, false] {
+            let (_dir, mut store) = open();
+            let writes = [
+                (low, FactoryBody::HostSession(failed(id, 5, low))),
+                (high, FactoryBody::HostSession(live.clone())),
+            ];
+            let order: Vec<_> = if low_first {
+                writes.into_iter().collect()
+            } else {
+                writes.into_iter().rev().collect()
+            };
+            for (owner, body) in order {
+                store_as(&mut store, owner, 1, body);
+            }
+            assert_eq!(store.newest_host_session(id).unwrap(), Some(live.clone()));
+            assert_eq!(store.host_sessions().unwrap(), std::slice::from_ref(&live));
+        }
+    }
+
+    #[test]
+    fn one_generation_failed_on_two_machines_reads_as_the_lower_machines() {
+        let (_dir, mut store) = open();
+        let (low, high) = (
+            MachineId(uuid::Uuid::from_u128(1)),
+            MachineId(uuid::Uuid::from_u128(2)),
+        );
+        let id = SessionId(uuid::Uuid::from_u128(1));
+        store_as(
+            &mut store,
+            low,
+            1,
+            FactoryBody::HostSession(failed(id, 5, low)),
+        );
+        store_as(
+            &mut store,
+            high,
+            1,
+            FactoryBody::HostSession(failed(id, 5, high)),
+        );
+        assert_eq!(
+            store.newest_host_session(id).unwrap(),
+            Some(failed(id, 5, low))
+        );
+        assert_eq!(store.host_sessions().unwrap(), [failed(id, 5, low)]);
+    }
+
+    #[test]
+    fn a_failed_record_of_a_newer_generation_still_outranks_a_live_one_below_it() {
+        let (_dir, mut store) = open();
+        let (low, high) = (
+            MachineId(uuid::Uuid::from_u128(1)),
+            MachineId(uuid::Uuid::from_u128(2)),
+        );
+        let id = SessionId(uuid::Uuid::from_u128(1));
+        store_as(
+            &mut store,
+            low,
+            1,
+            FactoryBody::HostSession(session(id, 5, low, 3)),
+        );
+        store_as(
+            &mut store,
+            high,
+            1,
+            FactoryBody::HostSession(failed(id, 6, high)),
+        );
+        assert_eq!(
+            store.newest_host_session(id).unwrap(),
+            Some(failed(id, 6, high))
+        );
+        assert_eq!(store.host_sessions().unwrap(), [failed(id, 6, high)]);
+    }
+
+    #[test]
+    fn a_generation_whose_every_record_is_skipped_reads_as_the_generation_below_it() {
+        let (_dir, mut store) = open();
+        let (low, high) = (
+            MachineId(uuid::Uuid::from_u128(1)),
+            MachineId(uuid::Uuid::from_u128(2)),
+        );
+        let id = SessionId(uuid::Uuid::from_u128(1));
+        let below = session(id, 5, low, 3);
+        store_as(&mut store, low, 1, FactoryBody::HostSession(below.clone()));
+        store_as(
+            &mut store,
+            high,
+            1,
+            FactoryBody::HostSession(failed(id, 6, high)),
+        );
+
+        let read = store
+            .newest_host_session_generation(id, |host| host.failure.is_some())
+            .unwrap();
+
+        assert_eq!(read, [below]);
+    }
+}

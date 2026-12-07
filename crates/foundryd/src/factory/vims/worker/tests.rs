@@ -219,6 +219,7 @@ impl Rig {
             me: me(),
             repo: "acme/widgets".into(),
             project: project(),
+            login: "tomkaczocha".into(),
             options: VimsOptions {
                 template: "widgets".into(),
                 gate_template: String::new(),
@@ -5558,6 +5559,7 @@ fn a_run_that_ended_leaves_nothing_of_its_waits_behind() {
     assert_eq!(Worker::host_place(&rig.paced(100, 400), &run()), None);
 }
 
+mod relay;
 mod turns;
 
 #[test]

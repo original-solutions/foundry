@@ -61,11 +61,7 @@ use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, Outcome, ResumedFrom, names,
 };
 use crate::factory::ledger::read::{field, text};
-use crate::factory::ledger::steps::{
-    APPROVAL_RECHECKED, APPROVED, LAUNCH_BASE, LAUNCH_ENDING_SESSIONS, LAUNCH_MODEL,
-    LAUNCH_PULL_REQUEST, LAUNCH_RESENDING, LAUNCH_RESENT, LAUNCH_RESUMING, LAUNCH_SENDING,
-    LAUNCH_SENDING_RESUMED, LAUNCH_TAKEN, WORKSPACE_CREATED, WORKSPACE_REQUESTED,
-};
+use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::approval::{Approval, Refusal, TextCheck, refusal_reason};
 use crate::factory::lifecycle::base;
 use crate::factory::lifecycle::{
@@ -266,7 +262,13 @@ pub fn record_approval(
     if let Some(by) = labeled_by {
         cause = cause.actor(by);
     }
-    ctx.record_step(run, &format!("{APPROVED}{labeled_at}"), &cause)
+    ctx.write_step(
+        run,
+        &Step::Approved {
+            at: labeled_at.to_owned(),
+        },
+        &cause,
+    )
 }
 
 /// Whether the issue's newest factory comment already says `text` for the label it was judged
@@ -1460,9 +1462,11 @@ fn build(
         // The worker answered, and the fleet does not show the record yet: wait, never ask again.
         (Some(_), None) => return Ok(StartStep::Waiting(Wait::Workspace)),
         (None, Some(record)) if record.body.setup.is_some() => {
-            ctx.record_step(
+            ctx.write_step(
                 run,
-                &format!("{WORKSPACE_CREATED}{}", record.body.id),
+                &Step::WorkspaceCreated {
+                    workspace: record.body.id.to_string(),
+                },
                 &Cause::new(CauseStep::Start, "workspace-found"),
             )?;
             record
@@ -1500,9 +1504,11 @@ fn build(
             // A create that fails with no answer is asked again next pass, and the worker's
             // create answers with the first by tag and name.
             let id = ctx.create(target, request)?;
-            ctx.record_step(
+            ctx.write_step(
                 run,
-                &format!("{WORKSPACE_CREATED}{id}"),
+                &Step::WorkspaceCreated {
+                    workspace: id.to_string(),
+                },
                 &Cause::new(CauseStep::Start, cause),
             )?;
             return Ok(StartStep::Waiting(Wait::Workspace));
@@ -1616,9 +1622,9 @@ fn build(
     // `approval-rechecked` is the runner's name for its check of the text since the approval.
     // Foundry records it here, before the session starts; the runner records it after the launch.
     if !seen.rechecked {
-        ctx.record_step(
+        ctx.write_step(
             run,
-            APPROVAL_RECHECKED,
+            &Step::ApprovalRechecked,
             &Cause::new(CauseStep::Start, "approval-rechecked"),
         )?;
     }
@@ -1636,29 +1642,48 @@ fn record_decision(
     name: &str,
     cause: &Cause,
 ) -> Result<(), RunError> {
-    ctx.record_step(
+    ctx.write_step(
         run,
-        &format!("{LAUNCH_MODEL}{}", ctx.settings.fleet.model),
+        &Step::LaunchModel {
+            model: ctx.settings.fleet.model.clone(),
+        },
         cause,
     )?;
     if base != ctx.config.base {
-        ctx.record_step(run, &format!("{LAUNCH_BASE}{base}"), cause)?;
-    }
-    if let Some(resumed) = resumed {
-        if let Some(pr_url) = resumed.pr_url() {
-            ctx.record_step(
-                run,
-                &format!("{LAUNCH_PULL_REQUEST}{} {pr_url}", resumed.branch()),
-                cause,
-            )?;
-        }
-        ctx.record_step(
+        ctx.write_step(
             run,
-            &format!("{LAUNCH_RESUMING}{}", resumed.branch()),
+            &Step::LaunchBase {
+                branch: base.to_owned(),
+            },
             cause,
         )?;
     }
-    ctx.record_step(run, &format!("{WORKSPACE_REQUESTED}{name}"), cause)
+    if let Some(resumed) = resumed {
+        if let Some(pr_url) = resumed.pr_url() {
+            ctx.write_step(
+                run,
+                &Step::LaunchPullRequest {
+                    branch: resumed.branch().to_owned(),
+                    url: Some(pr_url.to_owned()),
+                },
+                cause,
+            )?;
+        }
+        ctx.write_step(
+            run,
+            &Step::LaunchResuming {
+                branch: resumed.branch().to_owned(),
+            },
+            cause,
+        )?;
+    }
+    ctx.write_step(
+        run,
+        &Step::WorkspaceRequested {
+            name: name.to_owned(),
+        },
+        cause,
+    )
 }
 
 /// The run ends as the runner refuses an unapproved issue, finishing a withdraw the ledger
@@ -1721,19 +1746,21 @@ fn start_session(
     // recorded before they are, and only then is it started again.
     let earlier_sent = at.seen.launch_sent;
     if earlier_sent {
-        ctx.record_step(
+        ctx.write_step(
             run,
-            LAUNCH_ENDING_SESSIONS,
+            &Step::LaunchEndingSessions,
             &Cause::new(CauseStep::Start, "launch-ending-sessions"),
         )?;
         ctx.end_sessions(workspace)?;
     }
     if !at.seen.launch_sent {
         let step = match resumed {
-            None => LAUNCH_SENDING.to_owned(),
-            Some(resumed) => format!("{LAUNCH_SENDING_RESUMED}{}", resumed.branch()),
+            None => Step::LaunchSending,
+            Some(resumed) => Step::LaunchSendingResumed {
+                branch: resumed.branch().to_owned(),
+            },
         };
-        ctx.record_step(run, &step, &Cause::new(CauseStep::Start, "launch-sending"))?;
+        ctx.write_step(run, &step, &Cause::new(CauseStep::Start, "launch-sending"))?;
         at.seen.launch_sent = true;
         at.launch_sent = true;
     }
@@ -1822,10 +1849,6 @@ fn record_launched(
     )
 }
 
-/// A run whose session is launched: the label, and the launch asked for again by count when the
-/// session is idle a pass after it started, until the worker takes it ([`LAUNCH_RESENT`]) or
-/// refuses it because the count rose ([`LAUNCH_TAKEN`]). `building` asks through this too, with the
-/// ledger `events` its pass has read already, once the label has moved.
 pub(super) fn launched(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -1854,9 +1877,11 @@ pub(super) fn launched(
     // One line for asks in a row that typed nothing: when the ledger's newest step is this one,
     // the ask before it was refused as busy or its send failed, and nothing has happened since,
     // so a view that stays behind the worker's does not grow the ledger by a line a pass.
-    let resending = format!("{LAUNCH_RESENDING}{FIRST_PROMPT_COUNT}");
-    if events.iter().rev().find_map(step_text) != Some(resending.as_str()) {
-        ctx.record_step(
+    let resending = Step::LaunchResending {
+        count: FIRST_PROMPT_COUNT,
+    };
+    if events.iter().rev().find_map(step_text).map(Step::parse) != Some(resending.clone()) {
+        ctx.write_step(
             run,
             &resending,
             &Cause::new(CauseStep::Start, "launch-resend"),
@@ -1864,9 +1889,11 @@ pub(super) fn launched(
     }
     match ctx.send(session, message, Some(FIRST_PROMPT_COUNT)) {
         Ok(_) => {
-            ctx.record_step(
+            ctx.write_step(
                 run,
-                &format!("{LAUNCH_RESENT}{FIRST_PROMPT_COUNT}"),
+                &Step::LaunchResent {
+                    count: FIRST_PROMPT_COUNT.to_string(),
+                },
                 &Cause::new(CauseStep::Start, "launch-resent"),
             )?;
             Ok(StartStep::Resent { session })
@@ -1874,9 +1901,11 @@ pub(super) fn launched(
         // The worker decides: its count rose, so the message was typed, and the ledger says so
         // that no later pass asks again while the session's turn record is late.
         Err(RunError::Send(SendRefused::CountRose { now })) => {
-            ctx.record_step(
+            ctx.write_step(
                 run,
-                &format!("{LAUNCH_TAKEN}{now}"),
+                &Step::LaunchTaken {
+                    count: now.to_string(),
+                },
                 &Cause::new(CauseStep::Start, "launch-taken"),
             )?;
             Ok(StartStep::Started { session })
@@ -1887,13 +1916,13 @@ pub(super) fn launched(
     }
 }
 
-/// Whether the ledger shows the worker took the launch asked for again ([`LAUNCH_RESENT`]) or
-/// refused it because the session's count rose ([`LAUNCH_TAKEN`]): it was typed either way.
 fn launch_typed(events: &[RunEvent]) -> bool {
-    events
-        .iter()
-        .filter_map(step_text)
-        .any(|step| step.starts_with(LAUNCH_TAKEN) || step.starts_with(LAUNCH_RESENT))
+    events.iter().filter_map(step_text).any(|step| {
+        matches!(
+            Step::parse(step),
+            Step::LaunchTaken { .. } | Step::LaunchResent { .. }
+        )
+    })
 }
 
 #[cfg(test)]

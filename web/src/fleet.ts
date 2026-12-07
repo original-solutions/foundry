@@ -455,7 +455,7 @@ function cut(text: string, room: number): string {
   return `${(space > room / 2 ? head.slice(0, space) : head).trimEnd()}…`;
 }
 
-const stepWords: Record<string, string> = { "pr-open": "Ready for review" };
+const stepWords: Record<string, string> = { "pr-open": "Waiting for merge" };
 
 export function runStage(run: FactoryRun): { label: string; full: string } | undefined {
   if (run.held) {

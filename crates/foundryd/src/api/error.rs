@@ -1,0 +1,198 @@
+use axum::Json;
+use axum::extract::rejection::JsonRejection;
+use axum::extract::ws::rejection::WebSocketUpgradeRejection;
+use axum::extract::{FromRequest, Request};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use foundry_proto::ids::SessionId;
+use serde::Serialize;
+
+use crate::coordinator::CoordinatorError;
+use crate::secrets::redact;
+use crate::sessions::SessionError;
+use crate::store::StoreError;
+use crate::terminals::TerminalError;
+use crate::workspaces::WorkspaceError;
+
+use super::redacted;
+
+pub(super) enum ApiError {
+    NotFound(String),
+    Workspace(WorkspaceError),
+    Session(SessionError),
+    Terminal(TerminalError),
+    Store(StoreError),
+    Rejected(StatusCode, String),
+    Refused {
+        status: StatusCode,
+        message: String,
+        field: Option<String>,
+        runs: Vec<crate::coordinator::UnendedRun>,
+    },
+}
+
+impl From<JsonRejection> for ApiError {
+    fn from(e: JsonRejection) -> Self {
+        Self::Rejected(e.status(), e.body_text())
+    }
+}
+
+impl From<WebSocketUpgradeRejection> for ApiError {
+    fn from(e: WebSocketUpgradeRejection) -> Self {
+        Self::Rejected(e.status(), e.body_text())
+    }
+}
+
+pub(super) struct Body<T>(pub(super) T);
+
+impl<T, S> FromRequest<S> for Body<T>
+where
+    Json<T>: FromRequest<S, Rejection = JsonRejection>,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, ApiError> {
+        Ok(Self(Json::<T>::from_request(request, state).await?.0))
+    }
+}
+
+impl From<WorkspaceError> for ApiError {
+    fn from(e: WorkspaceError) -> Self {
+        Self::Workspace(e)
+    }
+}
+
+impl From<SessionError> for ApiError {
+    fn from(e: SessionError) -> Self {
+        Self::Session(e)
+    }
+}
+
+impl From<TerminalError> for ApiError {
+    fn from(e: TerminalError) -> Self {
+        Self::Terminal(e)
+    }
+}
+
+impl From<StoreError> for ApiError {
+    fn from(e: StoreError) -> Self {
+        Self::Store(e)
+    }
+}
+
+fn terminal_status(e: &TerminalError) -> StatusCode {
+    match e {
+        TerminalError::Unknown(_) => StatusCode::NOT_FOUND,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Blockers {
+    pub(super) error: String,
+    pub(super) uncommitted: Vec<String>,
+    pub(super) unpushed: Vec<String>,
+    pub(super) submodules: Vec<String>,
+    pub(super) detached: bool,
+    pub(super) factory_sessions: Vec<SessionId>,
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, message) = match &self {
+            Self::Workspace(WorkspaceError::Dirty(dirty)) => {
+                let body = Blockers {
+                    error: redact(&dirty.to_string()),
+                    uncommitted: redacted(&dirty.uncommitted),
+                    unpushed: redacted(&dirty.unpushed),
+                    submodules: redacted(&dirty.submodules),
+                    detached: dirty.detached,
+                    factory_sessions: dirty.factory_sessions.clone(),
+                };
+                return (StatusCode::CONFLICT, Json(body)).into_response();
+            }
+            Self::Workspace(e) => (
+                match e {
+                    WorkspaceError::Unknown(_)
+                    | WorkspaceError::UnknownCommit(_)
+                    | WorkspaceError::Detached(_) => StatusCode::NOT_FOUND,
+                    WorkspaceError::UnknownProject(_)
+                    | WorkspaceError::UnknownBase(_)
+                    | WorkspaceError::NoDefaultBase
+                    | WorkspaceError::BranchRefused(_)
+                    | WorkspaceError::NotACommitId(_)
+                    | WorkspaceError::UnknownCommitId(_) => StatusCode::UNPROCESSABLE_ENTITY,
+                    WorkspaceError::NoToken(crate::git_auth::NoToken::Unset { .. }) => {
+                        StatusCode::UNPROCESSABLE_ENTITY
+                    }
+                    WorkspaceError::BranchExists(_) | WorkspaceError::BranchCheckedOut(_) => {
+                        StatusCode::CONFLICT
+                    }
+                    WorkspaceError::Terminal(e) => terminal_status(e),
+                    _ => StatusCode::INTERNAL_SERVER_ERROR,
+                },
+                e.to_string(),
+            ),
+            Self::Session(e) => (
+                match e {
+                    SessionError::Terminal(e) => terminal_status(e),
+                    SessionError::Refused(_) => StatusCode::SERVICE_UNAVAILABLE,
+                    _ => StatusCode::INTERNAL_SERVER_ERROR,
+                },
+                e.to_string(),
+            ),
+            Self::NotFound(message) => (StatusCode::NOT_FOUND, message.clone()),
+            Self::Terminal(e) => (terminal_status(e), e.to_string()),
+            Self::Store(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+            Self::Rejected(status, message) => (*status, message.clone()),
+            Self::Refused {
+                status, message, ..
+            } => (*status, message.clone()),
+        };
+        let message = redact(&message);
+        if status.is_server_error() {
+            tracing::warn!("api: {message}");
+        }
+        match &self {
+            Self::Workspace(WorkspaceError::Git {
+                command: "fetch", ..
+            }) => (
+                status,
+                Json(serde_json::json!({ "error": message, "reason": "git_fetch" })),
+            )
+                .into_response(),
+            Self::Refused {
+                field: Some(field),
+                runs,
+                ..
+            } => {
+                let mut body = serde_json::json!({ "error": message, "field": field });
+                if !runs.is_empty() {
+                    body["runs"] = serde_json::json!(runs);
+                }
+                (status, Json(body)).into_response()
+            }
+            _ => error(status, message),
+        }
+    }
+}
+
+pub(super) fn error(status: StatusCode, message: String) -> Response {
+    (status, Json(serde_json::json!({ "error": message }))).into_response()
+}
+
+pub(crate) fn edit_status(error: &CoordinatorError) -> StatusCode {
+    match error {
+        CoordinatorError::Refused { .. } => StatusCode::BAD_GATEWAY,
+        CoordinatorError::Conflict { .. } => StatusCode::CONFLICT,
+        CoordinatorError::NoAnswer { .. } => StatusCode::GATEWAY_TIMEOUT,
+        CoordinatorError::NotLinked(_)
+        | CoordinatorError::Older { .. }
+        | CoordinatorError::Unsettled { .. } => StatusCode::SERVICE_UNAVAILABLE,
+        CoordinatorError::Unwritable(_) | CoordinatorError::Store(_) => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    }
+}

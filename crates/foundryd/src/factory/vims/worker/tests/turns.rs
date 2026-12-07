@@ -115,6 +115,29 @@ fn launched(rig: &Rig) -> SessionId {
         .expect("the session starts")
 }
 
+#[test]
+fn a_headless_start_names_the_login_the_worker_acts_as_whatever_the_start_says() {
+    let rig = Rig::new();
+    set_up(&rig);
+    say(&rig, "exec", "foundry:body", OP_BODY1);
+    say(&rig, "operation show", "op_body1", BODY1_DONE);
+    say(&rig, "exec", "foundry:turn", OP_TURN1);
+    rig.on("show", RUNNING);
+    let start = FactoryStart {
+        login: "octo-bot".into(),
+        ..start()
+    };
+    rig.worker()
+        .start_session(build_id(), start, first())
+        .expect("the session starts");
+    let body = &execs(&rig, "foundry:body")[0];
+    let text = String::from_utf8(body.stdin().to_vec()).unwrap();
+    assert!(
+        text.contains("The GitHub token in this workspace is Vims's, for tomkaczocha"),
+        "{text}"
+    );
+}
+
 fn view_with(rig: &Rig, state: &VimsState) -> VimsView {
     let runs = rig.store.lock().unwrap().host_runs("acme/widgets").unwrap();
     VimsView::read(

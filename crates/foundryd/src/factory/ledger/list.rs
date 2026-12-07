@@ -18,7 +18,7 @@ use foundry_proto::factory::{RunEvent, RunId};
 use super::Ledger;
 use super::events::{PrEnd, names};
 use super::read::{events, field, text};
-use super::steps::{APPROVED, LAUNCH_SENDING, LAUNCH_SENDING_RESUMED};
+use super::steps::Step;
 use crate::factory::lifecycle::State;
 use crate::store::{Store, StoreError};
 
@@ -103,11 +103,12 @@ impl Facts {
                     let Some(step) = text(data, "step") else {
                         continue;
                     };
-                    if step.starts_with(APPROVED) {
-                        facts.approved = true;
-                    }
-                    if step == LAUNCH_SENDING || step.starts_with(LAUNCH_SENDING_RESUMED) {
-                        facts.launch_sent = true;
+                    match Step::parse(step) {
+                        Step::Approved { .. } => facts.approved = true,
+                        Step::LaunchSending | Step::LaunchSendingResumed { .. } => {
+                            facts.launch_sent = true;
+                        }
+                        _ => {}
                     }
                 }
                 names::STATE_CHANGED => {
@@ -1529,5 +1530,48 @@ mod tests {
             );
         }
         assert_eq!(listed(&store, "rawphp/softfac"), []);
+    }
+
+    mod typed_launch_step {
+        use foundry_proto::factory::RunEvent;
+        use serde_json::json;
+
+        use super::super::Facts;
+        use super::softfac;
+        use crate::factory::ledger::events::names;
+        use crate::factory::ledger::steps::launch_forms::{ACCEPTED, LENIENT, REJECTED};
+
+        fn facts_of(text: &str) -> (bool, bool) {
+            let event = RunEvent {
+                run: softfac(8),
+                generation: 1,
+                ts: String::new(),
+                ms: 0,
+                event: names::STEP_CHANGED.into(),
+                data: json!({ "step": text }),
+                cause: None,
+            };
+            let facts = Facts::of(&[event]);
+            (facts.approved, facts.launch_sent)
+        }
+
+        #[test]
+        fn an_accepted_approved_step_approves_and_an_accepted_launch_sending_step_sends() {
+            for (name, text) in ACCEPTED.iter().chain(LENIENT) {
+                let expected = (
+                    *name == "Approved",
+                    matches!(*name, "LaunchSending" | "LaunchSendingResumed"),
+                );
+                assert_eq!(facts_of(text), expected, "{text:?}");
+            }
+        }
+
+        #[test]
+        fn a_rejected_step_neither_approves_nor_sends() {
+            assert!(!REJECTED.is_empty());
+            for (_, text) in REJECTED {
+                assert_eq!(facts_of(text), (false, false), "{text:?}");
+            }
+        }
     }
 }
