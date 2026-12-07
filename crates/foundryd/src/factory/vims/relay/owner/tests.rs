@@ -6852,6 +6852,66 @@ mod split_fleet_takeover {
     }
 
     #[test]
+    fn a_takeover_that_settles_from_a_record_below_a_dropped_one_starts_at_the_dropped_copy_s_higher_attempts_and_counters()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let below = HostSession {
+            steps: SessionSteps {
+                launch: 1,
+                capture: 1,
+                ..SessionSteps::default()
+            },
+            sent: Some(1),
+            ..record(session, 1, b(), None)
+        };
+        put(&rig, below);
+        put(
+            &rig,
+            HostSession {
+                steps: SessionSteps {
+                    launch: 1,
+                    capture: 3,
+                    ..SessionSteps::default()
+                },
+                sent: Some(2),
+                attempts: BTreeMap::from([("send:3".to_owned(), 2)]),
+                ..record(session, 2, d(), Some(FENCE_FAILURE))
+            },
+        );
+        fence_ran(&rig, session, 2, d(), 1, 1);
+        step_exited(&rig, session, &SessionStep::Send(1), 0);
+        for message in [2, 3] {
+            rig.vims.when(
+                "operation list",
+                &keys::session_key(session, &SessionStep::Send(message), 2),
+                Reply::ok(
+                    json!([{"id": format!("op_send_{message}"), "status": "succeeded", "exitCode": 0}])
+                        .to_string(),
+                ),
+            );
+        }
+
+        takeover(&rig, session, 3, 4);
+
+        let written = rig.records_by(c());
+        let written = written.first().expect("the takeover wrote its record");
+        assert_eq!(written.failure, None, "{written:?}");
+        assert_eq!(
+            (written.steps.capture, written.sent),
+            (3, Some(3)),
+            "{written:?}"
+        );
+        let sent = keys_sent(&rig);
+        for message in [2, 3] {
+            for attempt in 1..=3 {
+                let key = keys::session_key(session, &SessionStep::Send(message), attempt);
+                assert!(!sent.contains(&key), "a sent message went again: {sent:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_kept_record_whose_writer_s_fence_lists_no_operation_is_warned_of_once_while_settle_waits_on_another_step()
      {
         let logged = Logged::default();
