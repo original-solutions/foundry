@@ -1,0 +1,920 @@
+use std::sync::Arc;
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
+use serde::{Deserialize, Serialize};
+
+use crate::factory::vims::relay::ending;
+use crate::placement::Want;
+use crate::secrets::redact;
+use crate::sync::call::CallError;
+use crate::workspaces::WorkspaceError;
+
+use super::{Api, ApiError, Blockers, Body, carry, created, error, on_store, parse_id, redacted};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pick {
+    Choose,
+    Vims,
+    Machine(MachineId),
+}
+
+impl<'de> Deserialize<'de> for Pick {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        if text == "choose" {
+            return Ok(Self::Choose);
+        }
+        if text == "vims" {
+            return Ok(Self::Vims);
+        }
+        text.parse()
+            .map(|id| Self::Machine(MachineId(id)))
+            .map_err(|_| {
+                serde::de::Error::custom(format!(
+                    "machine is a machine id, \"choose\" or \"vims\", not {text:?}"
+                ))
+            })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Create {
+    project: ProjectId,
+    base: String,
+    name: String,
+    #[serde(default)]
+    machine: Option<Pick>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    prompt: Option<String>,
+}
+
+pub(super) fn unprocessable(message: String) -> ApiError {
+    ApiError::Rejected(StatusCode::UNPROCESSABLE_ENTITY, message)
+}
+
+pub(super) fn unprocessable_field(message: String, field: &str) -> ApiError {
+    ApiError::Refused {
+        status: StatusCode::UNPROCESSABLE_ENTITY,
+        message,
+        field: Some(field.to_owned()),
+    }
+}
+
+pub(super) async fn create_workspace(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    Body(create): Body<Create>,
+) -> Result<Response, ApiError> {
+    let carried = headers.contains_key(crate::sync::call::CARRIED);
+    let takes_session = matches!(create.machine, Some(Pick::Choose | Pick::Vims));
+    if !takes_session && (create.model.is_some() || create.prompt.is_some()) {
+        return Err(unprocessable(
+            "only a create with \"machine\": \"choose\" or \"vims\" takes a model and a \
+             prompt; the caller of any other starts its session itself"
+                .to_owned(),
+        ));
+    }
+    if create.machine == Some(Pick::Vims) {
+        return vims_create(&api, create).await;
+    }
+    if create.machine == Some(Pick::Choose) && !carried {
+        return choose(&api, create).await;
+    }
+    let me = api.peers.me();
+    let machine = match create.machine {
+        Some(Pick::Machine(machine)) => Some(machine),
+        Some(Pick::Choose | Pick::Vims) | None => None,
+    };
+    if machine.is_some_and(|m| m != me) || (carried && machine != Some(me)) {
+        let named = machine.map_or_else(|| "no machine".to_owned(), |m| format!("machine {m}"));
+        return Ok(error(
+            StatusCode::MISDIRECTED_REQUEST,
+            format!("this call names {named}, not this one, and is not carried on"),
+        ));
+    }
+    let warning = if carried {
+        None
+    } else {
+        api.placements.warning(&api, me).await?
+    };
+    let (status, mut made) = create_here(&api, create.project, &create.base, &create.name).await?;
+    made.warning = warning;
+    Ok((status, Json(made)).into_response())
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Made {
+    id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    warning: Option<String>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Chosen<T> {
+    machine: MachineId,
+    #[serde(flatten)]
+    #[cfg_attr(test, ts(flatten))]
+    answer: T,
+}
+
+async fn create_here(
+    api: &Api,
+    project: ProjectId,
+    base: &str,
+    name: &str,
+) -> Result<(StatusCode, Made), ApiError> {
+    match api.workspaces.create(project, base, name).await {
+        Ok(id) => Ok((
+            StatusCode::CREATED,
+            Made {
+                id: id.to_string(),
+                error: None,
+                warning: None,
+            },
+        )),
+        Err(
+            e @ (WorkspaceError::SetupNotStarted { workspace, .. }
+            | WorkspaceError::SetupNotRecorded { workspace, .. }),
+        ) => {
+            let message = redact(&e.to_string());
+            tracing::warn!("api: {message}");
+            Ok((
+                StatusCode::CREATED,
+                Made {
+                    id: workspace.to_string(),
+                    error: Some(message),
+                    warning: None,
+                },
+            ))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "PlacementWaiting"))]
+pub(crate) struct Waiting {
+    #[cfg_attr(test, ts(type = "string"))]
+    request: uuid::Uuid,
+    reasons: Vec<String>,
+}
+
+async fn vims_create(api: &Api, create: Create) -> Result<Response, ApiError> {
+    let Some(model) = create.model.filter(|model| !model.trim().is_empty()) else {
+        return Err(unprocessable_field(
+            "a create with \"machine\": \"vims\" names the model of the session it starts"
+                .to_owned(),
+            "model",
+        ));
+    };
+    check_prompt(create.prompt.as_deref())?;
+    let Some(relay) = api.relay.clone() else {
+        return Err(unprocessable(
+            "this machine runs no relay, so it cannot start a task on Vims".to_owned(),
+        ));
+    };
+    let queue = Arc::clone(&api.placements);
+    let start = crate::factory::vims::relay::manual::Start {
+        project: create.project,
+        base: create.base,
+        name: create.name,
+        model,
+        prompt: create.prompt,
+    };
+    let (tell, told) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let begun = tokio::task::spawn_blocking(move || relay.start_manual(&queue, start)).await;
+        match begun {
+            Ok(Ok((begun, manual))) => {
+                let _ = tell.send(Ok(begun));
+                crate::factory::vims::relay::manual::drive(manual).await;
+            }
+            Ok(Err(refused)) => {
+                let _ = tell.send(Err(ApiError::Refused {
+                    status: StatusCode::UNPROCESSABLE_ENTITY,
+                    message: refused.why,
+                    field: refused.field.map(str::to_owned),
+                }));
+            }
+            Err(error) => {
+                let _ = tell.send(Err(ApiError::Rejected(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("the start on Vims did not finish: {error}"),
+                )));
+            }
+        }
+    });
+    let begun = told.await.map_err(|_| {
+        ApiError::Rejected(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the start on Vims ended without an answer".to_owned(),
+        )
+    })??;
+    Ok(match begun {
+        crate::factory::vims::relay::manual::Begun::Going { workspace } => (
+            StatusCode::CREATED,
+            Json(Made {
+                id: workspace.to_string(),
+                error: None,
+                warning: None,
+            }),
+        )
+            .into_response(),
+        crate::factory::vims::relay::manual::Begun::Waiting { request, reasons } => {
+            (StatusCode::ACCEPTED, Json(Waiting { request, reasons })).into_response()
+        }
+    })
+}
+
+async fn choose(api: &Api, create: Create) -> Result<Response, ApiError> {
+    let Some(model) = create.model.filter(|model| !model.trim().is_empty()) else {
+        return Err(unprocessable(
+            "a create with \"machine\": \"choose\" names the model of the session it starts \
+             when it is placed later"
+                .to_owned(),
+        ));
+    };
+    check_prompt(create.prompt.as_deref())?;
+    let settings = on_store(&api.store, |store| store.settings()).await?;
+    if !settings.projects.iter().any(|p| p.id == create.project) {
+        return Err(WorkspaceError::UnknownProject(create.project).into());
+    }
+    let placements = Arc::clone(&api.placements);
+    match placements
+        .create(api, create.project, &create.base, &create.name)
+        .await?
+    {
+        Ok(sent) => {
+            let made = matches!(sent.answer, Ok((StatusCode::CREATED, _)));
+            placements
+                .settle(api, sent.machine, sent.pending, made)
+                .await;
+            let (status, answer) = match sent.answer {
+                Ok(answer) => answer,
+                Err(lost) => read(carry::not_carried(&lost)).await,
+            };
+            Ok(match answer {
+                serde_json::Value::Object(answer) => (
+                    status,
+                    Json(Chosen {
+                        machine: sent.machine,
+                        answer,
+                    }),
+                )
+                    .into_response(),
+                answer => (status, Json(answer)).into_response(),
+            })
+        }
+        Err(reasons) => {
+            let want = Want {
+                project: create.project,
+                base: create.base,
+                name: create.name,
+                model,
+                prompt: create.prompt,
+            };
+            let request = api.placements.wait(want, reasons.clone());
+            Ok((StatusCode::ACCEPTED, Json(Waiting { request, reasons })).into_response())
+        }
+    }
+}
+
+pub(crate) async fn create_on(
+    api: &Api,
+    machine: MachineId,
+    project: ProjectId,
+    base: &str,
+    name: &str,
+) -> Result<(StatusCode, serde_json::Value), CallError> {
+    if machine == api.peers.me() {
+        return Ok(match create_here(api, project, base, name).await {
+            Ok((status, made)) => (status, serde_json::json!(made)),
+            Err(e) => read(e.into_response()).await,
+        });
+    }
+    let body =
+        serde_json::json!({"project": project, "base": base, "name": name, "machine": machine});
+    call_on(api, machine, "/api/workspaces", &body).await
+}
+
+pub(crate) async fn start_on(
+    api: &Api,
+    machine: MachineId,
+    workspace: WorkspaceId,
+    model: &str,
+    prompt: Option<&str>,
+) -> Result<(StatusCode, serde_json::Value), CallError> {
+    if machine == api.peers.me() {
+        let started = start_here(api, workspace, model.to_owned(), prompt.map(str::to_owned));
+        return Ok(match started.await {
+            Ok(session) => (
+                StatusCode::CREATED,
+                serde_json::json!({ "id": session.to_string() }),
+            ),
+            Err(e) => read(e.into_response()).await,
+        });
+    }
+    let path = format!("/api/workspaces/{workspace}/sessions");
+    let body = match prompt {
+        Some(prompt) => serde_json::json!({"model": model, "prompt": prompt}),
+        None => serde_json::json!({"model": model}),
+    };
+    call_on(api, machine, &path, &body).await
+}
+
+async fn call_on(
+    api: &Api,
+    owner: MachineId,
+    path: &str,
+    body: &serde_json::Value,
+) -> Result<(StatusCode, serde_json::Value), CallError> {
+    let body = body.to_string();
+    let answer = api
+        .peers
+        .call(owner, path, Some("application/json"), body.as_bytes())
+        .await?;
+    let status = StatusCode::from_u16(answer.status).unwrap_or(StatusCode::BAD_GATEWAY);
+    let answer = serde_json::from_slice(&answer.body).unwrap_or(serde_json::Value::Null);
+    Ok((status, answer))
+}
+
+async fn read(response: Response) -> (StatusCode, serde_json::Value) {
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap_or_default();
+    (
+        status,
+        serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Archive {
+    #[serde(default)]
+    force: bool,
+}
+
+pub(super) async fn archive_workspace(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let id = parse_id(&id, "workspace", WorkspaceId)?;
+    let archive: Archive = if body.is_empty() {
+        Archive::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|e| {
+            let status = if e.is_data() {
+                StatusCode::UNPROCESSABLE_ENTITY
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            ApiError::Rejected(
+                status,
+                format!("the body is not what an archive takes: {e}"),
+            )
+        })?
+    };
+    if let Some(relay) = api.relay.clone() {
+        let manual = on_store(&api.store, move |store| store.manual_workspace(id)).await?;
+        if manual.is_some() {
+            let force = archive.force;
+            return answer_ending(StatusCode::UNPROCESSABLE_ENTITY, move || {
+                relay.archive(id, force)
+            })
+            .await;
+        }
+    }
+    let sessions = api.sessions.clone();
+    api.workspaces
+        .archive_unless_running(id, archive.force, move || sessions.all_factory_sessions())
+        .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+pub(super) async fn stop_session(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = parse_id(&id, "session", SessionId)?;
+    let Some(relay) = api.relay.clone() else {
+        return Err(ApiError::NotFound(format!(
+            "no Vims session {id} on this machine"
+        )));
+    };
+    answer_ending(StatusCode::CONFLICT, move || relay.stop(id)).await
+}
+
+pub(super) async fn resume_session(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = parse_id(&id, "session", SessionId)?;
+    let Some(relay) = api.relay.clone() else {
+        return Err(ApiError::NotFound(format!(
+            "no Vims session {id} on this machine"
+        )));
+    };
+    answer_ending(StatusCode::CONFLICT, move || relay.resume(id)).await
+}
+
+async fn answer_ending(
+    refused: StatusCode,
+    act: impl FnOnce() -> Result<(), ending::Refusal> + Send + 'static,
+) -> Result<Response, ApiError> {
+    let done = tokio::task::spawn_blocking(act)
+        .await
+        .map_err(|e| ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    match done {
+        Ok(()) => Ok(StatusCode::NO_CONTENT.into_response()),
+        Err(ending::Refusal::Unknown(message)) => Err(ApiError::NotFound(message)),
+        Err(ending::Refusal::Refused(message)) => Err(ApiError::Rejected(refused, message)),
+        Err(ending::Refusal::Anyway { reason, found }) => {
+            let body = Blockers {
+                error: redact(&reason),
+                uncommitted: redacted(&found.uncommitted),
+                unpushed: redacted(&found.unpushed),
+                submodules: redacted(&found.submodules),
+                detached: false,
+                factory_sessions: Vec::new(),
+            };
+            Ok((StatusCode::CONFLICT, Json(body)).into_response())
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Start {
+    model: String,
+    #[serde(default)]
+    prompt: Option<String>,
+}
+
+const MOST_PROMPT: usize = 20_000;
+
+pub(super) fn check_prompt(prompt: Option<&str>) -> Result<(), ApiError> {
+    match prompt {
+        Some(prompt) if prompt.contains('\0') || prompt.chars().count() > MOST_PROMPT => {
+            Err(unprocessable(format!(
+                "a first prompt is at most {MOST_PROMPT} characters, with no NUL"
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(super) async fn start_session(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    Body(start): Body<Start>,
+) -> Result<Response, ApiError> {
+    let id = parse_id(&id, "workspace", WorkspaceId)?;
+    check_prompt(start.prompt.as_deref())?;
+    let session = start_here(&api, id, start.model, start.prompt).await?;
+    Ok(created(session))
+}
+
+async fn start_here(
+    api: &Api,
+    id: WorkspaceId,
+    model: String,
+    prompt: Option<String>,
+) -> Result<SessionId, ApiError> {
+    let sessions = Arc::clone(&api.sessions);
+    api.workspaces
+        .start_in(id, move |worktree| async move {
+            Ok::<_, ApiError>(
+                sessions
+                    .start_with(id, &worktree, &model, prompt.as_deref())
+                    .await?,
+            )
+        })
+        .await
+}
+
+fn shell() -> Vec<String> {
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/bin/sh".to_owned());
+    vec![shell, "-l".to_owned()]
+}
+
+pub(super) async fn start_shell(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = parse_id(&id, "workspace", WorkspaceId)?;
+    let terminals = Arc::clone(&api.terminals);
+    let terminal = api
+        .workspaces
+        .start_in(id, move |worktree| async move {
+            Ok::<_, ApiError>(terminals.start(id, &worktree, &shell(), &[]).await?)
+        })
+        .await?;
+    Ok(created(terminal))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Rename {
+    name: String,
+}
+
+pub(super) async fn rename_session(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    Body(rename): Body<Rename>,
+) -> Result<Response, ApiError> {
+    let id = parse_id(&id, "session", SessionId)?;
+    if !api.sessions.rename(id, &rename.name).await? {
+        return Err(ApiError::NotFound(format!(
+            "no session {id} on this machine"
+        )));
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+pub(super) async fn close_terminal(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = parse_id(&id, "terminal", TerminalId)?;
+    api.terminals.close(id).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[cfg(test)]
+mod session_ending {
+    use std::time::Duration;
+
+    use foundry_proto::factory::{FactoryBody, FactoryRecord, Power, SessionTask};
+    use foundry_proto::state::SessionState;
+    use futures::future::BoxFuture;
+    use serde_json::json;
+    use tempfile::TempDir;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    use std::net::SocketAddr;
+    use std::sync::Mutex;
+
+    use foundry_proto::factory::{HostSession, ManualWorkspace};
+
+    use super::*;
+    use crate::api::{bind, router};
+    use crate::clock::FakeClock;
+    use crate::factory::vims::relay::Relay;
+    use crate::factory::vims::relay::owner::Plan;
+    use crate::factory::vims::relay::schedule::READ_EVERY;
+    use crate::factory::vims::relay::scripts::{Kind, Launch};
+    use crate::factory::vims::{FakeVims, Reply, Vims};
+    use crate::sessions;
+    use crate::sessions::Sessions;
+    use crate::store::Store;
+    use crate::sync::Peers;
+    use crate::sync::{Conn, Dialer};
+    use crate::terminals::Terminals;
+    use crate::workspaces::Workspaces;
+
+    const WAIT: Duration = Duration::from_secs(20);
+    const WS: &str = "wsp_api_ending";
+
+    struct NoDial;
+
+    impl Dialer for NoDial {
+        fn dial(
+            &self,
+            _: &foundry_proto::settings::Machine,
+        ) -> BoxFuture<'static, std::io::Result<Conn>> {
+            Box::pin(async { Err(std::io::Error::other("no peers in these tests")) })
+        }
+    }
+
+    struct Served {
+        me: MachineId,
+        store: Arc<Mutex<Store>>,
+        vims: Arc<FakeVims>,
+        clock: Arc<FakeClock>,
+        relay: Arc<Relay>,
+        addr: SocketAddr,
+        server: tokio::task::JoinHandle<()>,
+        _dir: TempDir,
+    }
+
+    impl Drop for Served {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    impl Served {
+        async fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let me = MachineId::random();
+            let store = Arc::new(Mutex::new(
+                Store::open(dir.path().join("foundry.db")).unwrap(),
+            ));
+            let terminals = Arc::new(Terminals::new(
+                me,
+                store.clone(),
+                dir.path(),
+                dir.path().join("no-holder"),
+            ));
+            let workspaces = Arc::new(Workspaces::new(
+                me,
+                store.clone(),
+                dir.path(),
+                terminals.clone(),
+            ));
+            let sessions = Arc::new(Sessions::new(
+                me,
+                store.clone(),
+                terminals.clone(),
+                dir.path(),
+                sessions::Config {
+                    claude: vec!["claude".into()],
+                    claude_json: dir.path().join(".claude.json"),
+                    hook_port: 9,
+                    gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+                },
+            ));
+            let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+            let vims = Arc::new(FakeVims::new());
+            vims.workspace(WS);
+            let clock = Arc::new(FakeClock::new());
+            let client: Arc<dyn Vims> = vims.clone();
+            let relay = Arc::new(Relay::new(
+                me,
+                store.clone(),
+                dir.path().join("relay"),
+                clock.clone(),
+                Box::new(move || Some(client.clone())),
+                None,
+                Arc::new(|text: &str| text.to_owned()),
+            ));
+            let mut api = Api::new(
+                store.clone(),
+                peers,
+                terminals,
+                workspaces,
+                sessions,
+                Vec::new(),
+            );
+            api.relay = Some(relay.clone());
+            let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                axum::serve(listener, router(api)).await.unwrap();
+            });
+            Self {
+                me,
+                store,
+                vims,
+                clock,
+                relay,
+                addr,
+                server,
+                _dir: dir,
+            }
+        }
+
+        fn plan(&self) -> Plan {
+            Plan {
+                session: SessionId::random(),
+                workspace: WorkspaceId::random(),
+                vims: WS.into(),
+                project: ProjectId::random(),
+                task: SessionTask::Manual,
+                generation: 1,
+                vcpu: 4,
+                power: Power::Running,
+                launch: Some(Launch {
+                    checkout: "/workspace/foundry".into(),
+                    model: "claude-opus-5-5".into(),
+                    resume: None,
+                    kind: Kind::Manual,
+                    hooks: "{}".into(),
+                }),
+                prompt: None,
+            }
+        }
+
+        fn workspace(&self, plan: &Plan) {
+            let mut store = self.store.lock().unwrap();
+            let version = store.own_next_factory_version().unwrap();
+            store
+                .apply_factory(
+                    &FactoryRecord {
+                        owner: self.me,
+                        version,
+                        body: FactoryBody::ManualWorkspace(ManualWorkspace {
+                            workspace: plan.workspace,
+                            owner: self.me,
+                            vims_id: Some(plan.vims.clone()),
+                            name: "foundry-manual-1".into(),
+                            project: plan.project,
+                            branch: "tom/x".into(),
+                            source: "golden:aa".into(),
+                            vcpu: Some(4),
+                            power: Power::Running,
+                            created: None,
+                            setup_failed: false,
+                            removal_asked: false,
+                            removed: false,
+                        }),
+                    },
+                    self.me,
+                )
+                .unwrap();
+        }
+
+        fn launched(&self) -> Plan {
+            let plan = self.plan();
+            self.workspace(&plan);
+            self.relay.own(plan.clone());
+            self.ticks(2);
+            self.vims.append(
+                WS,
+                plan.session,
+                r#"{"hook_event_name":"SessionStart","session_id":"cc-1"}"#,
+            );
+            self.ticks(2);
+            plan
+        }
+
+        fn ticks(&self, n: usize) {
+            for _ in 0..n {
+                self.clock.advance(READ_EVERY);
+                self.relay.tick();
+            }
+        }
+
+        fn session(&self, session: SessionId) -> HostSession {
+            self.store
+                .lock()
+                .unwrap()
+                .newest_host_session(session)
+                .unwrap()
+                .unwrap()
+        }
+
+        fn manual(&self, workspace: WorkspaceId) -> ManualWorkspace {
+            self.store
+                .lock()
+                .unwrap()
+                .manual_workspace(workspace)
+                .unwrap()
+                .unwrap()
+        }
+
+        async fn post(&self, path: &str, body: &str) -> (u16, serde_json::Value) {
+            let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
+            let request = format!(
+                "POST {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\
+                 Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                self.addr,
+                body.len()
+            );
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut response = Vec::new();
+            tokio::time::timeout(WAIT, stream.read_to_end(&mut response))
+                .await
+                .expect("answered in time")
+                .unwrap();
+            let response = String::from_utf8(response).unwrap();
+            let (head, body) = response.split_once("\r\n\r\n").unwrap();
+            let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+            (status, serde_json::from_str(body).unwrap_or_default())
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_and_resume_of_a_session_no_relay_owner_knows_are_404_saying_so() {
+        let served = Served::new().await;
+        let unknown = SessionId::random();
+        for action in ["stop", "resume"] {
+            let (status, body) = served
+                .post(&format!("/api/sessions/{unknown}/{action}"), "")
+                .await;
+            assert_eq!(status, 404, "{action}: {body}");
+            assert!(
+                body["error"]
+                    .as_str()
+                    .is_some_and(|e| e.contains("session")),
+                "{action}: {body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_is_204_and_shows_pending_then_the_relay_captures_and_kills() {
+        let served = Served::new().await;
+        let plan = served.launched();
+
+        let (status, body) = served
+            .post(&format!("/api/sessions/{}/resume", plan.session), "")
+            .await;
+        assert_eq!(status, 409, "a running session is not resumed: {body}");
+        let (status, body) = served
+            .post(&format!("/api/sessions/{}/stop", plan.session), "")
+            .await;
+
+        assert_eq!(status, 204, "{body}");
+        assert!(served.session(plan.session).stop_pending);
+        served.ticks(6);
+        let sent = |name: &str| {
+            served
+                .vims
+                .calls()
+                .into_iter()
+                .filter(|call| {
+                    call.command() == "exec" && call.argv().iter().any(|arg| arg == name)
+                })
+                .count()
+        };
+        assert_eq!(sent("foundry-relay-capture"), 1);
+        assert_eq!(sent("foundry-relay-kill"), 1);
+        let record = served.session(plan.session);
+        assert!(!record.stop_pending);
+        assert_eq!(record.state, SessionState::Finished);
+
+        let (status, body) = served
+            .post(&format!("/api/sessions/{}/resume", plan.session), "")
+            .await;
+        assert_eq!(status, 204, "{body}");
+        assert_eq!(served.session(plan.session).state, SessionState::Starting);
+    }
+
+    #[tokio::test]
+    async fn an_archive_of_a_manual_workspace_goes_to_the_relay_and_answers_its_work_found() {
+        let served = Served::new().await;
+        let plan = served.launched();
+        served.vims.when(
+            "exec",
+            "foundry-relay-check",
+            Reply::ok(json!({"id": "op_check", "status": "succeeded", "exitCode": 6}).to_string()),
+        );
+        served
+            .vims
+            .on(
+                "operation logs",
+                Reply::ok("uncommitted src/a.rs\nunpushed abc123 wip\n"),
+            )
+            .on("remove", Reply::ok("{}"));
+        let path = format!("/api/workspaces/{}/archive", plan.workspace);
+
+        let (status, body) = served.post(&path, "").await;
+        assert_eq!(status, 409, "{body}");
+        assert_eq!(body["uncommitted"], json!(["src/a.rs"]));
+        assert_eq!(body["unpushed"], json!(["abc123 wip"]));
+        assert_eq!(body["submodules"], json!([]));
+        assert!(
+            body["error"].as_str().is_some_and(|e| !e.is_empty()),
+            "{body}"
+        );
+        assert!(!served.manual(plan.workspace).removal_asked);
+
+        let (status, body) = served.post(&path, r#"{"force":true}"#).await;
+        assert_eq!(status, 204, "{body}");
+        let workspace = served.manual(plan.workspace);
+        assert!(workspace.removal_asked && workspace.removed);
+    }
+
+    #[tokio::test]
+    async fn an_archive_the_relay_refuses_outright_is_422_with_no_archive_anyway_offer() {
+        let served = Served::new().await;
+        let plan = served.plan();
+        served.workspace(&plan);
+        let path = format!("/api/workspaces/{}/archive", plan.workspace);
+
+        for body in ["", r#"{"force":true}"#] {
+            let (status, answer) = served.post(&path, body).await;
+            assert_eq!(status, 422, "{body}: {answer}");
+            assert!(
+                answer["error"]
+                    .as_str()
+                    .is_some_and(|e| e.contains("still being set up")),
+                "{answer}"
+            );
+            assert!(answer.get("uncommitted").is_none(), "{answer}");
+        }
+        assert!(!served.manual(plan.workspace).removal_asked);
+    }
+}
