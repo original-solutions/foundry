@@ -337,7 +337,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
         const saved = savedOf(p.id);
         const savedHost = hostOf(p.id);
         const note = refused[p.id];
-        const unended = note?.key === keyVims(p.id) || saved?.on === false ? unendedRuns(state.factory?.[p.id], machineName) : [];
+        const unended = savedHost?.on !== true && (note?.key === keyVims(p.id) || saved?.on === false) ?unendedRuns(state.factory?.[p.id], machineName) : [];
         const listRuns = unended.length > 0;
         const isChanged = (key: string) => changes.some((c) => c.key === key);
         const isStale = (key: string) => stale.includes(key);
