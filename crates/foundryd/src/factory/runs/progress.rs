@@ -5592,4 +5592,189 @@ mod tests {
             }
         }
     }
+
+    mod typed_launch_step {
+        use super::*;
+        use crate::factory::ledger::steps::launch_forms::{ACCEPTED, LENIENT, REJECTED};
+
+        const PRIMED: &[&str] = &[
+            "approved 2026-12-01T00:00:00Z",
+            "stuck-commenting 3",
+            "stuck-stop {}",
+            "stuck-detail kept",
+            "questions-commenting 4",
+            "workspace-requested o-r-1-1",
+            "workspace-created w1",
+            "launch-model m",
+            "launch-base b",
+            "launch-pull-request fac/1-1 https://github.com/o/r/pull/1",
+        ];
+
+        fn rest(text: &str) -> String {
+            text.split_once(' ').map_or("", |(_, rest)| rest).to_owned()
+        }
+
+        fn seen_after(before: &[&str], text: &str, after: &[&str]) -> Seen {
+            let lines: Vec<Line> = before
+                .iter()
+                .chain([&text])
+                .chain(after)
+                .zip(1..)
+                .map(|(text, ms)| step(ms, text))
+                .collect();
+            seen_of(&lines)
+        }
+
+        fn alone(text: &str) -> Seen {
+            seen_after(&[], text, &[])
+        }
+
+        fn read_alone(name: &str, text: &str) -> Seen {
+            let mut seen = alone("not-a-step");
+            let rest = rest(text);
+            match name {
+                "LaunchSending" => seen.launch_sent = true,
+                "LaunchSendingResumed" => {
+                    seen.launch_sent = true;
+                    seen.launch_resumed_from =
+                        Some(rest.strip_prefix("resumed-from ").unwrap().to_owned());
+                }
+                "LaunchBase" => seen.launch_base = Some(rest),
+                "LaunchModel" => seen.launch_model = Some(rest),
+                "LaunchResuming" => seen.launch_resumed_from = Some(rest),
+                "WorkspaceRequested" => seen.workspace_requested = Some(rest),
+                "WorkspaceCreated" => {
+                    seen.workspace = Some(rest.clone());
+                    seen.current = Some(Current {
+                        workspace: rest,
+                        session: None,
+                        launch_sent: false,
+                    });
+                }
+                "Approved" => seen.approved_at = Some(rest),
+                "ApprovalWithdrawn" => seen.withdrawn = true,
+                "ApprovalRechecked" => seen.rechecked = true,
+                "StuckCommenting" => seen.stuck_commenting = Some(rest.parse().unwrap_or(0)),
+                "StuckStop" => seen.stuck_stop = Some(rest),
+                "StuckDetail" => seen.stuck_detail = Some(rest),
+                "QuestionsCommenting" => {
+                    seen.questions_intent_since_launch = true;
+                    seen.questions_commenting = if text == "questions-commenting" {
+                        Some(0)
+                    } else {
+                        rest.parse().ok()
+                    };
+                }
+                "LaunchPullRequest"
+                | "LaunchResending"
+                | "LaunchEndingSessions"
+                | "LaunchTaken"
+                | "LaunchResent" => {}
+                other => panic!("{other} has no reading here"),
+            }
+            seen
+        }
+
+        #[test]
+        fn an_accepted_launch_step_alone_is_read_into_its_field_and_no_other() {
+            let rows: Vec<_> = ACCEPTED.iter().chain(LENIENT).collect();
+            assert!(!rows.is_empty());
+            for (name, text) in rows {
+                assert_eq!(alone(text), read_alone(name, text), "{text:?}");
+            }
+        }
+
+        #[test]
+        fn an_accepted_launch_pull_request_step_is_the_pull_request_of_the_branch_it_names() {
+            let rows: Vec<&str> = ACCEPTED
+                .iter()
+                .chain(LENIENT)
+                .filter(|(name, _)| *name == "LaunchPullRequest")
+                .map(|(_, text)| *text)
+                .collect();
+            assert!(!rows.is_empty());
+            for text in rows {
+                let rest = rest(text);
+                let (branch, url) = match rest.split_once(' ') {
+                    Some((branch, url)) => (branch.to_owned(), Some(url.to_owned())),
+                    None => (rest.clone(), None),
+                };
+                let resuming = format!("launch-resuming {branch}");
+                let seen = seen_after(&[], text, &[&resuming]);
+                assert_eq!(seen.launch_resumed_from, Some(branch.clone()), "{text:?}");
+                assert_eq!(seen.launch_resumed_pr, url, "{text:?}");
+                let sending = format!("launch-sending resumed-from {branch}");
+                let seen = seen_after(&[], text, &[&sending]);
+                assert_eq!(seen.launch_resumed_pr, url, "{text:?}");
+            }
+        }
+
+        #[test]
+        fn a_later_accepted_launch_pull_request_step_replaces_a_pending_one() {
+            let resuming = ["launch-resuming fac/1-1"];
+            let primed = seen_after(PRIMED, "not-a-step", &resuming);
+            assert_eq!(
+                primed.launch_resumed_pr.as_deref(),
+                Some("https://github.com/o/r/pull/1")
+            );
+            for (name, text) in ACCEPTED.iter().chain(LENIENT) {
+                if *name != "LaunchPullRequest" {
+                    continue;
+                }
+                let seen = seen_after(PRIMED, text, &resuming);
+                let expected = rest(text).strip_prefix("fac/1-1 ").map(str::to_owned);
+                assert_eq!(seen.launch_resumed_pr, expected, "{text:?}");
+            }
+        }
+
+        #[test]
+        fn a_rejected_launch_step_reads_as_no_step() {
+            assert!(!REJECTED.is_empty());
+            let nothing = alone("not-a-step");
+            for (_, text) in REJECTED {
+                assert_eq!(alone(text), nothing, "{text:?}");
+            }
+        }
+
+        #[test]
+        fn a_rejected_launch_step_leaves_a_read_ledger_as_it_was() {
+            let after: &[&[&str]] = &[
+                &[],
+                &["launch-resuming fac/1-1"],
+                &["launch-sending resumed-from fac/1-1"],
+            ];
+            for after in after {
+                let before = seen_after(PRIMED, "not-a-step", after);
+                for (_, text) in REJECTED {
+                    assert_eq!(seen_after(PRIMED, text, after), before, "{text:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn only_the_first_accepted_approved_step_is_the_approval_and_its_actor_is_the_approver() {
+            let rows: Vec<&str> = ACCEPTED
+                .iter()
+                .chain(LENIENT)
+                .filter(|(name, _)| *name == "Approved")
+                .map(|(_, text)| *text)
+                .collect();
+            assert!(!rows.is_empty());
+            for text in rows {
+                let lines = [
+                    with_cause(
+                        step(1, text),
+                        json!({"step": "start", "reason": "approved", "actor": "octo"}),
+                    ),
+                    with_cause(
+                        step(2, "approved later"),
+                        json!({"step": "start", "reason": "approved", "actor": "other"}),
+                    ),
+                ];
+                let seen = seen_of(&lines);
+                assert_eq!(seen.approved_at, Some(rest(text)), "{text:?}");
+                assert_eq!(seen.approved_by.as_deref(), Some("octo"), "{text:?}");
+            }
+        }
+    }
 }

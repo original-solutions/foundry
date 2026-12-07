@@ -813,4 +813,80 @@ mod owner {
             );
         }
     }
+
+    mod typed_launch_step {
+        use foundry_proto::factory::{RunEvent, RunId};
+        use serde_json::json;
+
+        use super::super::decision_detail;
+        use crate::factory::ledger::events::names;
+        use crate::factory::ledger::steps::launch_forms::{ACCEPTED, LENIENT, REJECTED};
+
+        const CODE: &str = "session-stuck";
+
+        fn step(text: &str) -> RunEvent {
+            RunEvent {
+                run: RunId::new("rawphp/softfac", 10, 1).unwrap(),
+                generation: 1,
+                ts: String::new(),
+                ms: 0,
+                event: names::STEP_CHANGED.into(),
+                data: json!({ "step": text }),
+                cause: Some(json!({ "step": "advance", "reason": CODE })),
+            }
+        }
+
+        fn forms(
+            rows: &'static [(&'static str, &'static str)],
+            name: &'static str,
+        ) -> impl Iterator<Item = &'static str> {
+            rows.iter()
+                .filter(move |(tag, _)| *tag == name)
+                .map(|(_, text)| *text)
+        }
+
+        fn accepted(name: &'static str) -> Vec<&'static str> {
+            forms(ACCEPTED, name).chain(forms(LENIENT, name)).collect()
+        }
+
+        #[test]
+        fn an_accepted_detail_right_before_an_accepted_decision_is_its_detail() {
+            let (details, stops) = (accepted("StuckDetail"), accepted("StuckStop"));
+            assert!(!details.is_empty() && !stops.is_empty());
+            for detail in &details {
+                for stop in &stops {
+                    let words = detail.split_once(' ').map(|(_, rest)| rest.to_owned());
+                    assert_eq!(
+                        decision_detail(&[step(detail), step(stop)], CODE),
+                        words,
+                        "{detail:?} {stop:?}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn a_rejected_detail_or_decision_is_no_detail() {
+            let detail = accepted("StuckDetail")[0];
+            let stop = accepted("StuckStop")[0];
+            let mut read = 0;
+            for text in forms(REJECTED, "StuckDetail") {
+                assert_eq!(
+                    decision_detail(&[step(text), step(stop)], CODE),
+                    None,
+                    "{text:?}"
+                );
+                read += 1;
+            }
+            for text in forms(REJECTED, "StuckStop") {
+                assert_eq!(
+                    decision_detail(&[step(detail), step(text)], CODE),
+                    None,
+                    "{text:?}"
+                );
+                read += 1;
+            }
+            assert!(read > 0);
+        }
+    }
 }

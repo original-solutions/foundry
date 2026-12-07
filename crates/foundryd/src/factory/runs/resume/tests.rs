@@ -6219,3 +6219,57 @@ mod typed_round_step {
         }
     }
 }
+
+mod typed_launch_step {
+    use serde_json::json;
+
+    use super::*;
+    use crate::factory::ledger::steps::launch_forms::{ACCEPTED, LENIENT, REJECTED};
+    use crate::factory::ledger::testing::run;
+
+    const M0: &str = "00000000-0000-0000-0000-0000000000a0";
+
+    fn event_of(text: &str) -> RunEvent {
+        RunEvent {
+            run: run(8),
+            generation: 1,
+            ts: String::new(),
+            ms: 0,
+            event: "step_changed".into(),
+            data: json!({ "step": text }),
+            cause: None,
+        }
+    }
+
+    fn moved_after(text: &str) -> (Option<MachineId>, Vec<MachineId>) {
+        moved_to(&[
+            event_of(&format!("claim-moved {M0}")),
+            event_of(&format!("claim-moved-given-up {M0}")),
+            event_of(&format!("claim-moved {M0}")),
+            event_of(text),
+        ])
+    }
+
+    #[test]
+    fn only_an_accepted_workspace_requested_step_forgets_where_the_claim_moved() {
+        let kept = moved_after("not-a-step");
+        assert!(kept.0.is_some() && !kept.1.is_empty());
+        for (name, text) in ACCEPTED.iter().chain(LENIENT) {
+            let expected = if *name == "WorkspaceRequested" {
+                (None, Vec::new())
+            } else {
+                kept.clone()
+            };
+            assert_eq!(moved_after(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_rejected_step_keeps_where_the_claim_moved() {
+        let kept = moved_after("not-a-step");
+        assert!(!REJECTED.is_empty());
+        for (_, text) in REJECTED {
+            assert_eq!(moved_after(text), kept, "{text:?}");
+        }
+    }
+}
