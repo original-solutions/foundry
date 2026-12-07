@@ -29,8 +29,9 @@ use crate::sessions::state::Hook;
 use crate::store::{Applied, Store};
 
 const PROBES: u32 = 32;
-const REFUSED_WAIT: Duration = Duration::from_secs(30);
+pub(super) const REFUSED_WAIT: Duration = Duration::from_secs(30);
 const FAILURE_CHARS: usize = 2000;
+const NOT_RESUMABLE: &str = "the launch of this session was not kept on this machine, so it cannot be resumed; start a new task instead";
 const TURNS: &str = "turns";
 const SCREEN: &str = "screen.txt";
 const KEPT: &str = "plan.json";
@@ -292,6 +293,7 @@ impl Owner {
             }
             return;
         }
+        self.stop_unlaunched(ctx);
         let runs = matches!(self.session.power, Power::Running | Power::Unknown);
         if runs {
             if self.standing == Standing::Settling && !self.fence(ctx) {
@@ -339,6 +341,122 @@ impl Owner {
             }
             Action::Stuck | Action::Nothing => {}
         }
+        self.stop_by_hand(ctx);
+    }
+
+    pub fn stop(&mut self, ctx: &Ctx) -> Result<(), String> {
+        self.settled_by_hand(ctx)?;
+        if !matches!(self.plan.task, SessionTask::Manual) {
+            return Err("only a manual session is stopped by hand".to_owned());
+        }
+        if self.session.stop_pending {
+            self.end();
+            return Ok(());
+        }
+        if self.over()
+            || matches!(
+                self.session.state,
+                SessionState::Finished | SessionState::Failed
+            )
+        {
+            return Err("the session has already ended".to_owned());
+        }
+        self.change(ctx, |session| session.stop_pending = true)?;
+        if !self.stop_unlaunched(ctx) {
+            self.end();
+        }
+        Ok(())
+    }
+
+    pub fn resume(&mut self, ctx: &Ctx) -> Result<(), String> {
+        self.settled_by_hand(ctx)?;
+        if !matches!(self.plan.task, SessionTask::Manual) {
+            return Err("only a manual session is resumed by hand".to_owned());
+        }
+        let ended = matches!(
+            self.session.state,
+            SessionState::Finished | SessionState::Failed
+        ) || self.over();
+        if self.session.stop_pending || !ended {
+            return Err("only a finished or failed session is resumed".to_owned());
+        }
+        let dir = ctx.session_dir(self.plan.session);
+        let generation = self.plan.generation;
+        let Some(mut launch) = self
+            .plan
+            .launch
+            .clone()
+            .or_else(|| read_launched(&dir, generation))
+        else {
+            return Err(NOT_RESUMABLE.to_owned());
+        };
+        let id = read_claude_session(&dir, generation);
+        launch.resume.clone_from(&id);
+        let kept = Kept {
+            generation,
+            launch: Some(KeptLaunch::from(&launch)),
+            prompt: None,
+        };
+        let floor = resumed_name(generation);
+        let earlier = read_resumed(&dir, generation);
+        store_text(&dir, &floor, &self.session.steps.launch.to_string())
+            .and_then(|()| serde_json::to_string(&kept).map_err(std::io::Error::other))
+            .and_then(|json| store_text(&dir, KEPT, &json))
+            .map_err(|error| {
+                tracing::warn!(
+                    "relay: the resume of session {} could not be kept: {error}",
+                    self.plan.session
+                );
+                "the resume could not be kept on this machine; try again".to_owned()
+            })?;
+        let fresh = id.is_none();
+        let changed = self.change(ctx, |session| {
+            session.fresh_resume = fresh;
+            session.state = SessionState::Starting;
+            session.failure = None;
+            session.stop_pending = false;
+        });
+        if let Err(error) = changed {
+            let _ = match earlier {
+                Some(after) => store_text(&dir, &floor, &after.to_string()),
+                None => std::fs::remove_file(dir.join(&floor)),
+            };
+            let _ = std::fs::remove_file(dir.join(KEPT));
+            return Err(error);
+        }
+        self.plan.launch = Some(launch);
+        self.plan.prompt = None;
+        self.reach(Stage::Unlaunched);
+        self.need = Need::None;
+        self.waiting = None;
+        self.schedule.owe();
+        Ok(())
+    }
+
+    pub fn rouse(&mut self, power: Power, ctx: &Ctx) -> Result<(), String> {
+        self.settled_by_hand(ctx)?;
+        self.set_power(power, ctx);
+        if self.session.power != Power::Running {
+            self.wake(ctx);
+        }
+        if self.session.power == Power::Running {
+            return Ok(());
+        }
+        Err(self
+            .waiting
+            .clone()
+            .unwrap_or_else(|| "the workspace is not awake yet".to_owned()))
+    }
+
+    pub fn checkout(&self, ctx: &Ctx) -> Option<String> {
+        self.plan
+            .launch
+            .as_ref()
+            .map(|launch| launch.checkout.clone())
+            .or_else(|| {
+                read_launched(&ctx.session_dir(self.plan.session), self.plan.generation)
+                    .map(|launch| launch.checkout)
+            })
     }
 
     pub fn kill(&mut self, ctx: &Ctx) -> Progress {
@@ -375,6 +493,73 @@ impl Owner {
 
     fn stopped(&self) -> bool {
         matches!(self.standing, Standing::Elsewhere | Standing::Overtaken)
+    }
+
+    fn settled_by_hand(&mut self, ctx: &Ctx) -> Result<(), String> {
+        if self.stopped() || self.newer_known(ctx) {
+            return Err("the session is not owned here".to_owned());
+        }
+        if self.lifecycle == Lifecycle::Unsettled && !self.settle(ctx) {
+            return Err("the session is still settling; try again".to_owned());
+        }
+        Ok(())
+    }
+
+    fn change(&mut self, ctx: &Ctx, change: impl FnOnce(&mut HostSession)) -> Result<(), String> {
+        if self.standing != Standing::Owned && !self.ours() {
+            return Err("the session is still settling; try again".to_owned());
+        }
+        let before = (self.session.clone(), self.unwritten);
+        if self.write(ctx, change) {
+            return Ok(());
+        }
+        (self.session, self.unwritten) = before;
+        Err("the session could not be stored on this machine; try again".to_owned())
+    }
+
+    fn launch_in_flight(&self) -> bool {
+        let step = SessionStep::Launch(self.session.steps.launch + 1);
+        let key = keys::session_key(self.plan.session, &step, self.attempt(&step));
+        self.inflight.contains_key(&key)
+    }
+
+    fn stop_unlaunched(&mut self, ctx: &Ctx) -> bool {
+        if !self.session.stop_pending
+            || self.stage() != Some(&Stage::Unlaunched)
+            || (self.standing != Standing::Owned && !self.ours())
+            || self.launch_in_flight()
+        {
+            return false;
+        }
+        self.need = Need::None;
+        self.waiting = None;
+        self.reach(Stage::Ended {
+            failure: None,
+            prompt: None,
+        });
+        self.write(ctx, |session| {
+            session.stop_pending = false;
+            session.state = SessionState::Finished;
+        });
+        true
+    }
+
+    fn stop_by_hand(&mut self, ctx: &Ctx) {
+        if !self.session.stop_pending || !self.ready_to_end() {
+            return;
+        }
+        let step = SessionStep::Kill(self.session.steps.kill + 1);
+        match self.kill(ctx) {
+            Progress::Done => {
+                self.write(ctx, |session| {
+                    session.stop_pending = false;
+                    session.state = SessionState::Finished;
+                });
+                self.end_if_over();
+            }
+            Progress::Failed(reason) => self.wait_out(ctx, &step, &reason),
+            Progress::Waiting | Progress::Overtaken => {}
+        }
     }
 
     fn overtaken(&mut self) {
@@ -506,6 +691,20 @@ impl Owner {
             launch: self.plan.launch.as_ref().map(KeptLaunch::from),
             prompt: self.plan.prompt.clone(),
         };
+        if let Some(launch) = &self.plan.launch {
+            let name = launched_name(generation);
+            if !dir.join(&name).exists() {
+                let stored = serde_json::to_string(&KeptLaunch::from(launch))
+                    .map_err(std::io::Error::other)
+                    .and_then(|json| store_text(&dir, &name, &json));
+                if let Err(error) = stored {
+                    tracing::warn!(
+                        "relay: the launch of session {} could not be kept: {error}",
+                        self.plan.session
+                    );
+                }
+            }
+        }
         let done = match (wanted, mine) {
             (true, false) => serde_json::to_string(&kept)
                 .map_err(std::io::Error::other)
@@ -545,7 +744,9 @@ impl Owner {
             .map(|previous| previous.attempts.clone())
             .unwrap_or_default();
         let mut attempts = HashMap::new();
-        let mut launched = steps.launch > 0;
+        let resumed_after = read_resumed(&ctx.session_dir(self.plan.session), self.plan.generation);
+        let after = resumed_after.unwrap_or(0);
+        let mut launched = steps.launch > after;
         let mut prompted = false;
         let session = self.plan.session;
         let fence = self.fence_step(ctx);
@@ -573,7 +774,9 @@ impl Owner {
         if found.ran(0) || found.ran(EXIT_SENT_ALREADY) {
             prompted = true;
         }
-        let prompt_failure = found.failure(&[0, EXIT_NOT_OWNER, EXIT_NOT_READY, EXIT_SENT_ALREADY]);
+        let prompt_failure = found
+            .failure(&[0, EXIT_NOT_OWNER, EXIT_NOT_READY, EXIT_SENT_ALREADY])
+            .filter(|_| resumed_after.is_none());
         let mut launch_failure = None;
 
         for (counter, make) in [
@@ -595,7 +798,7 @@ impl Owner {
                 if !found.any {
                     break;
                 }
-                if matches!(step, SessionStep::Launch(_)) {
+                if matches!(step, SessionStep::Launch(k) if k > after) {
                     if found
                         .finished
                         .iter()
@@ -696,6 +899,9 @@ impl Owner {
         };
         self.attempts = attempts;
         self.listed.clear();
+        if self.session.stop_pending {
+            self.end();
+        }
         true
     }
 
@@ -779,6 +985,16 @@ impl Owner {
                 ..
             } => {
                 self.reach(Stage::Launched);
+                let dir = ctx.session_dir(self.plan.session);
+                let kept = serde_json::to_string(&KeptLaunch::from(&launch))
+                    .map_err(std::io::Error::other)
+                    .and_then(|json| store_text(&dir, &launched_name(self.plan.generation), &json));
+                if let Err(error) = kept {
+                    tracing::warn!(
+                        "relay: the launch of session {} could not be kept: {error}",
+                        self.plan.session
+                    );
+                }
                 self.write(ctx, |session| {
                     session.steps.launch = k;
                     session.state = SessionState::Starting;
@@ -933,7 +1149,19 @@ impl Owner {
                 continue;
             };
             match Hook::from_payload(&payload) {
-                Some(Hook::SessionStart) => started = true,
+                Some(Hook::SessionStart) => {
+                    started = true;
+                    if let Some(id) = &parsed.session_id {
+                        let dir = ctx.session_dir(self.plan.session);
+                        let name = claude_session_name(self.plan.generation);
+                        if let Err(error) = store_text(&dir, &name, id) {
+                            tracing::warn!(
+                                "relay: the Claude Code session of session {} could not be kept: {error}",
+                                self.plan.session
+                            );
+                        }
+                    }
+                }
                 Some(Hook::Stop | Hook::StopFailure | Hook::StopAwaitingBackground) => {
                     background = parsed.background_tasks.iter().flatten().any(|task| {
                         task.status
@@ -1434,6 +1662,38 @@ pub fn kept(dir: &Path, session: SessionId, generation: u64) -> (Option<Launch>,
         Some(kept) if kept.generation == generation => (kept.launch.map(Launch::from), kept.prompt),
         _ => (None, None),
     }
+}
+
+fn launched_name(generation: u64) -> String {
+    format!("launch-{generation}.json")
+}
+
+fn claude_session_name(generation: u64) -> String {
+    format!("claude-session-{generation}")
+}
+
+fn resumed_name(generation: u64) -> String {
+    format!("resumed-{generation}")
+}
+
+fn read_resumed(dir: &Path, generation: u64) -> Option<u32> {
+    std::fs::read_to_string(dir.join(resumed_name(generation)))
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+}
+
+fn read_launched(dir: &Path, generation: u64) -> Option<Launch> {
+    let json = std::fs::read_to_string(dir.join(launched_name(generation))).ok()?;
+    serde_json::from_str::<KeptLaunch>(&json)
+        .ok()
+        .map(Launch::from)
+}
+
+fn read_claude_session(dir: &Path, generation: u64) -> Option<String> {
+    std::fs::read_to_string(dir.join(claude_session_name(generation)))
+        .ok()
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty())
 }
 
 fn read_kept(dir: &Path) -> Option<Kept> {
