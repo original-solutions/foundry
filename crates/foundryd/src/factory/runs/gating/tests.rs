@@ -9644,6 +9644,52 @@ mod review_stage {
     }
 
     #[test]
+    fn a_round_saved_before_the_head_moved_is_recorded_and_the_next_review_may_name_it() {
+        for code in [15, 10] {
+            let (mut rig, run, hub) = on();
+            assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+            hub.set_head(MOVED);
+            hub.set_file(MOVED, DEFAULT_CONFIG);
+            view(&mut rig, &run, 1, &[], &[exited(2, code)], true);
+            rig.worker
+                .on_tail(Ok(round_tail(code, "open", 1, (1, 0), "")));
+            rig.worker.on_create(Ok(gate_ws(3)));
+            let mut step = go(&rig, &run);
+            for _ in 0..4 {
+                if step == GateStep::Running {
+                    break;
+                }
+                view(&mut rig, &run, 1, &[], &[], true);
+                step = go(&rig, &run);
+            }
+            assert_eq!(step, GateStep::Running, "{code}");
+            assert!(
+                has_step(
+                    &rig,
+                    &run,
+                    &format!("review-saved 2 open 1 3 {HEAD} 1 0 0 ")
+                ),
+                "{code}: {:?}",
+                rig.steps(&run)
+            );
+            assert!(archived(&rig).contains(&gate_ws(2)));
+            assert!(has_step(&rig, &run, &format!("gate-requested 2 3 {MOVED}")));
+            view(&mut rig, &run, 1, &[exited(3, 0)], &[], true);
+            rig.worker.on_tail(Ok(PASS_TAIL.into()));
+            rig.worker.on_create(Ok(gate_ws(4)));
+            assert_eq!(go(&rig, &run), GateStep::Running);
+            let tail = format!(
+                "commit: {MOVED}\nexit: 0\nreview-gate-state: round 1 head {HEAD} settled 0\nlast: review-gate: done round 2 score 5/5 head {MOVED} open 0/0 comment {COMMENT}\n"
+            );
+            assert_eq!(
+                reviewed(&mut rig, &run, 1, 4, 0, &tail),
+                GateStep::Passed { pr: 12 },
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
     fn a_review_that_could_not_run_after_saving_its_round_acts_on_that_round() {
         let (mut rig, run, hub) = on();
         assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);

@@ -1,6 +1,10 @@
 use super::{Archive, Gate, GateStep, Kind, Log, Mode, Req};
+use foundry_proto::state::TerminalState;
+
 use crate::factory::gate;
 use crate::factory::gate_spend::{self, Tally};
+use crate::factory::ledger::cut_output;
+use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::Step;
 use crate::factory::messages::{self, Message, prepare_output_tail};
 use crate::factory::placing::{self, Slots};
@@ -151,10 +155,10 @@ impl Gate<'_, '_> {
             .iter()
             .filter(|req| req.attempt == pass.attempt && !req.archived && req.left.is_none())
         {
-            if let Some((_, tail)) = &req.ended
-                && !log.saved.iter().any(|round| round.k == req.k)
+            if !log.saved.iter().any(|round| round.k == req.k)
+                && let Some((_, tail)) = self.ended_review(req, log)?
             {
-                let text = self.review_text(tail)?;
+                let text = self.review_text(&tail)?;
                 let round = review::Round {
                     gated: &req.sha,
                     head,
@@ -171,6 +175,48 @@ impl Gate<'_, '_> {
             }
         }
         Ok(None)
+    }
+
+    fn ended_review(&self, req: &Req, log: &Log) -> Result<Option<(i32, String)>, RunError> {
+        if let Some(ended) = &req.ended {
+            return Ok(Some(ended.clone()));
+        }
+        let ctx = self.ctx;
+        let name = gate::review_name(self.run, req.k);
+        let Some(terminal) = ctx
+            .view
+            .workspace_named(ctx.project.id, &name)
+            .and_then(|record| record.body.setup)
+        else {
+            return Ok(None);
+        };
+        let Some((TerminalState::Exited, Some(code))) = ctx.view.terminal(terminal) else {
+            return Ok(None);
+        };
+        let tail = match log.tail_of(req.k) {
+            Some(tail) => tail.clone(),
+            None => {
+                let Ok(tail) = ctx.tail(terminal) else {
+                    return Ok(None);
+                };
+                let tail = cut_output(&tail).to_owned();
+                self.record(
+                    Event::GateCleanupFailed {
+                        dir: name,
+                        error: tail.clone(),
+                    },
+                    "gate-output",
+                    req.attempt,
+                )?;
+                tail
+            }
+        };
+        self.write(
+            &Step::GateEnded { k: req.k, code },
+            "gate-ended",
+            Some(req.attempt),
+        )?;
+        Ok(Some((code, tail)))
     }
 
     pub(super) fn review_request(
