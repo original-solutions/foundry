@@ -349,6 +349,10 @@ impl Relay {
     }
 }
 
+impl Relay {
+    pub(super) fn settle_cut_off(&self) {}
+}
+
 pub(crate) fn refusal_state(operation: &Operation) -> bool {
     matches!(&operation.state, OpState::Other(state) if state == "refused" || state == "rejected")
 }
@@ -2477,6 +2481,371 @@ mod tests {
             let listed = rig.queue.list();
             assert_eq!(listed.len(), 1);
             assert_ne!(listed[0].state, Phase::Failed);
+        }
+    }
+
+    mod cut_off_starts {
+        use super::*;
+        use crate::coordinator::Coordinator;
+        use crate::sync::{Conn, Dialer, Peers};
+        use foundry_proto::factory::{FactoryBody, FactoryRecord, HostSession};
+        use futures::future::BoxFuture;
+
+        struct NoDial;
+
+        impl Dialer for NoDial {
+            fn dial(&self, _: &Machine) -> BoxFuture<'static, std::io::Result<Conn>> {
+                Box::pin(async { Err(std::io::Error::other("no peers here")) })
+            }
+        }
+
+        fn held(vims_id: Option<&str>) -> ManualWorkspace {
+            ManualWorkspace {
+                workspace: keys::new_workspace(),
+                owner: me(),
+                vims_id: vims_id.map(str::to_owned),
+                name: "fix the flaky test".into(),
+                project: project(),
+                branch: "fix-the-flaky-test".into(),
+                source: "golden:abc".into(),
+                vcpu: Some(4),
+                power: Power::Unknown,
+                created: None,
+                setup_failed: false,
+                removal_asked: false,
+                removed: false,
+            }
+        }
+
+        fn put(rig: &Rig, body: FactoryBody) {
+            let mut store = rig.store.lock().unwrap();
+            let version = store.own_next_factory_version().unwrap();
+            store
+                .apply_factory(
+                    &FactoryRecord {
+                        owner: me(),
+                        version,
+                        body,
+                    },
+                    me(),
+                )
+                .unwrap();
+        }
+
+        fn keep(rig: &Rig, record: &ManualWorkspace) {
+            put(rig, FactoryBody::ManualWorkspace(record.clone()));
+        }
+
+        fn create(workspace: WorkspaceId, attempt: u32) -> String {
+            keys::workspace_key(workspace, &WorkspaceStep::Create, attempt)
+        }
+
+        fn lists(rig: &Rig, workspace: WorkspaceId, attempt: u32, reply: Reply) {
+            rig.vims
+                .when("operation list", &create(workspace, attempt), reply);
+        }
+
+        fn found(entries: serde_json::Value) -> Reply {
+            Reply::ok(entries.to_string())
+        }
+
+        fn now(rig: &Rig, workspace: WorkspaceId) -> ManualWorkspace {
+            rig.store
+                .lock()
+                .unwrap()
+                .manual_workspace(workspace)
+                .unwrap()
+                .unwrap()
+        }
+
+        fn list_calls(rig: &Rig) -> usize {
+            rig.calls("operation list").len()
+        }
+
+        #[test]
+        fn a_create_vims_never_took_is_marked_removed() {
+            let rig = Rig::new();
+            let never_sent = held(None);
+            let refused_then_never_sent = held(None);
+            keep(&rig, &never_sent);
+            keep(&rig, &refused_then_never_sent);
+            lists(&rig, never_sent.workspace, 1, found(json!([])));
+            lists(
+                &rig,
+                refused_then_never_sent.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "refused"}])),
+            );
+            lists(
+                &rig,
+                refused_then_never_sent.workspace,
+                2,
+                found(json!([{"id": "op_2", "status": "rejected"}])),
+            );
+            lists(&rig, refused_then_never_sent.workspace, 3, found(json!([])));
+            rig.relay.settle_cut_off();
+            for record in [never_sent, refused_then_never_sent] {
+                let settled = now(&rig, record.workspace);
+                assert!(settled.removed, "{settled:?}");
+                assert!(!settled.setup_failed, "{settled:?}");
+                assert_eq!(settled.vims_id, None);
+            }
+        }
+
+        #[test]
+        fn a_create_that_failed_naming_no_workspace_is_marked_removed() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            lists(
+                &rig,
+                record.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "failed"}])),
+            );
+            rig.relay.settle_cut_off();
+            assert!(now(&rig, record.workspace).removed);
+        }
+
+        #[test]
+        fn a_key_that_lists_a_workspace_names_it_on_the_record_and_marks_setup_failed() {
+            let rig = Rig::new();
+            let entry = held(None);
+            let named = held(None);
+            let later = held(None);
+            keep(&rig, &entry);
+            keep(&rig, &named);
+            keep(&rig, &later);
+            lists(
+                &rig,
+                entry.workspace,
+                1,
+                found(json!([
+                    {"id": "op_1", "status": "failed"},
+                    {"id": "wsp_entry", "status": "ready"}
+                ])),
+            );
+            lists(
+                &rig,
+                named.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "succeeded", "workspaceId": "wsp_named"}])),
+            );
+            lists(
+                &rig,
+                later.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "refused"}])),
+            );
+            lists(
+                &rig,
+                later.workspace,
+                2,
+                found(json!([{"id": "op_2", "status": "running", "workspaceId": "wsp_later"}])),
+            );
+            rig.relay.settle_cut_off();
+            for (record, id) in [
+                (entry, "wsp_entry"),
+                (named, "wsp_named"),
+                (later, "wsp_later"),
+            ] {
+                let settled = now(&rig, record.workspace);
+                assert_eq!(settled.vims_id.as_deref(), Some(id), "{settled:?}");
+                assert!(settled.setup_failed, "{settled:?}");
+                assert!(!settled.removed, "{settled:?}");
+            }
+        }
+
+        #[test]
+        fn a_named_workspace_with_no_launched_session_is_marked_setup_failed() {
+            let rig = Rig::new();
+            let record = held(Some(MADE));
+            keep(&rig, &record);
+            rig.relay.settle_cut_off();
+            let settled = now(&rig, record.workspace);
+            assert!(settled.setup_failed, "{settled:?}");
+            assert!(!settled.removed, "{settled:?}");
+            assert_eq!(settled.vims_id.as_deref(), Some(MADE));
+            assert_eq!(list_calls(&rig), 0);
+        }
+
+        #[test]
+        fn a_workspace_whose_session_was_launched_is_left_as_it_is() {
+            let rig = Rig::new();
+            let record = held(Some(MADE));
+            keep(&rig, &record);
+            let session: HostSession = serde_json::from_value(json!({
+                "session": keys::session_of(record.workspace),
+                "generation": 1,
+                "owner": me(),
+                "workspace": record.workspace,
+                "project": project(),
+                "task": {"kind": "manual"},
+                "state": "finished",
+                "offset": 0,
+                "prompts": 1
+            }))
+            .unwrap();
+            put(&rig, FactoryBody::HostSession(session));
+            rig.relay.settle_cut_off();
+            assert_eq!(now(&rig, record.workspace), record);
+        }
+
+        #[test]
+        fn a_record_another_machine_owns_or_one_already_settled_is_left_as_it_is() {
+            let rig = Rig::new();
+            let removed = ManualWorkspace {
+                removed: true,
+                ..held(None)
+            };
+            let removing = ManualWorkspace {
+                removal_asked: true,
+                ..held(Some(MADE))
+            };
+            let failed = ManualWorkspace {
+                setup_failed: true,
+                ..held(Some(MADE))
+            };
+            for record in [&removed, &removing, &failed] {
+                keep(&rig, record);
+            }
+            let theirs = ManualWorkspace {
+                owner: peer(),
+                ..held(Some(MADE))
+            };
+            rig.store
+                .lock()
+                .unwrap()
+                .apply_factory(
+                    &FactoryRecord {
+                        owner: peer(),
+                        version: 1,
+                        body: FactoryBody::ManualWorkspace(theirs.clone()),
+                    },
+                    peer(),
+                )
+                .unwrap();
+            rig.relay.settle_cut_off();
+            for record in [removed, removing, failed, theirs] {
+                assert_eq!(now(&rig, record.workspace), record);
+            }
+            assert_eq!(list_calls(&rig), 0);
+        }
+
+        #[test]
+        fn a_key_read_that_errors_or_gives_no_answer_is_left_and_tried_on_the_next_start() {
+            let rig = Rig::new();
+            let errors = held(None);
+            let running = held(None);
+            let succeeded = held(None);
+            for record in [&errors, &running, &succeeded] {
+                keep(&rig, record);
+            }
+            lists(&rig, errors.workspace, 1, Reply::exit(1, "", "boom"));
+            lists(
+                &rig,
+                running.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "running"}])),
+            );
+            lists(
+                &rig,
+                succeeded.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "succeeded"}])),
+            );
+            rig.relay.settle_cut_off();
+            for record in [&errors, &running, &succeeded] {
+                assert_eq!(&now(&rig, record.workspace), record);
+            }
+            for record in [&errors, &running, &succeeded] {
+                lists(&rig, record.workspace, 1, found(json!([])));
+            }
+            rig.relay.settle_cut_off();
+            for record in [errors, running, succeeded] {
+                assert!(now(&rig, record.workspace).removed);
+            }
+        }
+
+        #[test]
+        fn a_relay_with_no_vims_token_leaves_an_unnamed_record_and_settles_a_named_one() {
+            let vims = Arc::new(FakeVims::new());
+            let rig = Rig::with(vims, Box::new(|| None), ready());
+            let unnamed = held(None);
+            let named = held(Some(MADE));
+            keep(&rig, &unnamed);
+            keep(&rig, &named);
+            rig.relay.settle_cut_off();
+            assert_eq!(now(&rig, unnamed.workspace), unnamed);
+            assert!(now(&rig, named.workspace).setup_failed);
+        }
+
+        #[test]
+        fn a_start_still_running_in_this_daemon_is_not_touched() {
+            let rig = Rig::new();
+            rig.grant(false);
+            rig.script("", 0);
+            let (_, manual) = rig.begin(start()).unwrap();
+            let workspace = manual.workspace();
+            let before = now(&rig, workspace);
+            lists(&rig, workspace, 1, found(json!([])));
+            rig.relay.settle_cut_off();
+            assert_eq!(now(&rig, workspace), before);
+            assert_eq!(list_calls(&rig), 0);
+            drop(manual);
+            rig.relay.settle_cut_off();
+            assert!(now(&rig, workspace).removed);
+        }
+
+        #[test]
+        fn a_start_that_launched_is_left_to_its_session() {
+            let rig = Rig::new();
+            let (workspace, mut manual) = rig.ready_and_started();
+            rig.finish(&mut manual);
+            drop(manual);
+            let before = now(&rig, workspace);
+            rig.relay.settle_cut_off();
+            assert_eq!(now(&rig, workspace), before);
+        }
+
+        #[test]
+        fn a_record_released_as_removed_adds_no_operation_list_call_on_the_next_pass() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            let coordinator = Coordinator::new(
+                me(),
+                rig.store.clone(),
+                Peers::new(me(), rig.store.clone(), Arc::new(NoDial)),
+            );
+            let vims: Arc<dyn Vims> = rig.vims.clone();
+            let probed = || {
+                rig.calls("operation list")
+                    .iter()
+                    .filter(|call| call.argv().contains(&create(record.workspace, 1)))
+                    .count()
+            };
+            let pass = |at: u64| {
+                rig.vims.on("ls", Reply::ok(real::list(&[])));
+                coordinator.room(RoomAsk {
+                    key: create(keys::new_workspace(), 1),
+                    kind: AskKind::ManualCreate,
+                    vcpu: 4,
+                });
+                coordinator.grant_room(&[], Some(&*vims), 8, Duration::from_secs(at));
+            };
+            lists(&rig, record.workspace, 1, found(json!([])));
+            pass(1_000);
+            let before = probed();
+            assert!(before > 0);
+            pass(1_002);
+            assert!(probed() > before);
+            lists(&rig, record.workspace, 1, found(json!([])));
+            rig.relay.settle_cut_off();
+            assert!(now(&rig, record.workspace).removed);
+            let settled = probed();
+            pass(1_005);
+            assert_eq!(probed(), settled);
         }
     }
 }
