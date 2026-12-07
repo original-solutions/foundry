@@ -662,55 +662,29 @@ mod archive {
     }
 
     #[test]
-    fn archive_is_refused_while_the_workspace_s_start_is_under_way_before_vims_made_it() {
+    fn archive_is_refused_while_the_workspace_s_start_is_under_way() {
         let rig = Rig::new();
         let relay = rig.relay();
         let plan = plan(SessionId::random());
-        rig.put(
-            a(),
-            FactoryBody::ManualWorkspace(ManualWorkspace {
-                vims_id: None,
-                ..manual_workspace(&plan, a())
-            }),
-        );
-        for force in [true, false] {
-            let refused = relay.archive(plan.workspace, force);
-            let Err(Refusal::Refused(reason)) = refused else {
-                panic!("{refused:?}");
-            };
-            assert!(reason.contains("still being set up"), "{reason}");
+        for vims_id in [None, Some(WS.to_owned())] {
+            rig.put(
+                a(),
+                FactoryBody::ManualWorkspace(ManualWorkspace {
+                    vims_id,
+                    ..manual_workspace(&plan, a())
+                }),
+            );
+            for force in [true, false] {
+                let refused = relay.archive(plan.workspace, force);
+                let Err(Refusal::Refused(reason)) = refused else {
+                    panic!("{refused:?}");
+                };
+                assert!(reason.contains("still being set up"), "{reason}");
+            }
+            assert!(!rig.workspace(plan.workspace).removal_asked);
         }
-        assert!(!rig.workspace(plan.workspace).removal_asked);
-        assert!(rig.vims.calls().is_empty(), "{:?}", rig.vims.calls());
-    }
-
-    #[test]
-    fn a_workspace_vims_made_with_no_session_record_offers_archive_anyway_which_removes_it() {
-        let rig = Rig::new();
-        let relay = rig.relay();
-        let plan = plan(SessionId::random());
-        rig.put(
-            a(),
-            FactoryBody::ManualWorkspace(manual_workspace(&plan, a())),
-        );
-        rig.vims.on("remove", removed());
-
-        let refused = relay.archive(plan.workspace, false);
-
-        let Err(Refusal::Anyway { reason, found }) = refused else {
-            panic!("{refused:?}");
-        };
-        assert!(reason.contains("archive anyway"), "{reason}");
-        assert_eq!(found, Found::default());
-        assert!(rig.execs("check").is_empty());
         assert!(rig.calls_of("remove").is_empty());
-        assert!(!rig.workspace(plan.workspace).removal_asked);
-
-        relay.archive(plan.workspace, true).unwrap();
-
-        assert_eq!(keyed(&rig.calls_of("remove")), [remove_key(&plan, 1)]);
-        let workspace = rig.workspace(plan.workspace);
-        assert!(workspace.removal_asked && workspace.removed);
+        assert!(rig.execs("check").is_empty());
     }
 
     #[test]
@@ -1122,6 +1096,33 @@ mod session {
             kept.command
         );
         assert_eq!(rig.record(plan.session).steps.launch, 2);
+    }
+
+    #[test]
+    fn resume_of_a_finished_session_whose_launch_this_machine_never_kept_says_to_start_a_new_task()
+    {
+        let rig = Rig::new();
+        let (first, plan) = launched(&rig);
+        first.stop(plan.session).unwrap();
+        rig.ticks(&first, 6);
+        assert_eq!(rig.record(plan.session).state, SessionState::Finished);
+        drop(first);
+        let kept = rig
+            .disk
+            .join(plan.session.to_string())
+            .join(format!("launch-{}.json", plan.generation));
+        std::fs::remove_file(&kept).unwrap();
+
+        let second = rig.relay();
+        let refused = second.resume(plan.session);
+        rig.ticks(&second, 4);
+
+        let Err(Refusal::Refused(reason)) = refused else {
+            panic!("{refused:?}");
+        };
+        assert!(reason.contains("start a new task"), "{reason}");
+        assert_eq!(rig.execs("launch").len(), 1);
+        assert_eq!(rig.record(plan.session).state, SessionState::Finished);
     }
 
     #[test]

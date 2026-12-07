@@ -28,7 +28,6 @@ const REFUSED: &str = "refused";
 const AT_WORK: &str = "the workspace's session is still at work; stop it first, or archive anyway";
 const STARTING: &str =
     "the workspace is still being set up; archive it once its start has finished";
-const UNSETTLED: &str = "the workspace's start has not finished and no session has run on it; archive it once its start has finished, or archive anyway";
 const UNLISTED: &str = "Vims does not list the workspace, so its work cannot be checked";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -166,15 +165,10 @@ impl Relay {
             self.remove(&manual);
             return Ok(());
         }
-        let marked = if self.starting(&manual)? {
-            if manual.vims_id.is_none() {
-                return Err(Refusal::Refused(STARTING.to_owned()));
-            }
-            if !force {
-                return Err(Refusal::anyway(UNSETTLED));
-            }
-            self.mark(&manual)?
-        } else if force {
+        if self.starting(&manual)? {
+            return Err(Refusal::Refused(STARTING.to_owned()));
+        }
+        let marked = if force {
             self.mark(&manual)?
         } else {
             self.at_rest(&manual)?;

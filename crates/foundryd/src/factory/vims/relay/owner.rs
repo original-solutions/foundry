@@ -30,6 +30,7 @@ use crate::store::{Applied, Store};
 const PROBES: u32 = 32;
 pub(super) const REFUSED_WAIT: Duration = Duration::from_secs(30);
 const FAILURE_CHARS: usize = 2000;
+const NOT_RESUMABLE: &str = "the launch of this session was not kept on this machine, so it cannot be resumed; start a new task instead";
 const TURNS: &str = "turns";
 const SCREEN: &str = "screen.txt";
 const KEPT: &str = "plan.json";
@@ -353,7 +354,7 @@ impl Owner {
             .clone()
             .or_else(|| read_launched(&dir, generation))
         else {
-            return Err("the launch of this session is not known on this machine".to_owned());
+            return Err(NOT_RESUMABLE.to_owned());
         };
         let id = read_claude_session(&dir, generation);
         launch.resume.clone_from(&id);

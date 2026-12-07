@@ -2839,24 +2839,6 @@ mod session_ending {
         let served = Served::new().await;
         let plan = served.plan();
         served.workspace(&plan);
-        let unmade = ManualWorkspace {
-            vims_id: None,
-            ..served.manual(plan.workspace)
-        };
-        {
-            let mut store = served.store.lock().unwrap();
-            let version = store.own_next_factory_version().unwrap();
-            store
-                .apply_factory(
-                    &FactoryRecord {
-                        owner: served.me,
-                        version,
-                        body: FactoryBody::ManualWorkspace(unmade),
-                    },
-                    served.me,
-                )
-                .unwrap();
-        }
         let path = format!("/api/workspaces/{}/archive", plan.workspace);
 
         for body in ["", r#"{"force":true}"#] {
