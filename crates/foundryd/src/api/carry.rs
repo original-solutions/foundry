@@ -204,9 +204,11 @@ fn target(path: &str) -> Option<Target> {
             Some(Target::Workspace(WorkspaceId(id.parse().ok()?)))
         }
         ["terminals", id, "close"] => Some(Target::Terminal(TerminalId(id.parse().ok()?))),
-        ["sessions", id, "rename" | "trail" | "stop" | "resume"] => {
-            Some(Target::Session(SessionId(id.parse().ok()?)))
-        }
+        [
+            "sessions",
+            id,
+            "rename" | "trail" | "stop" | "resume" | "take-over" | "hand-back",
+        ] => Some(Target::Session(SessionId(id.parse().ok()?))),
         ["machines", id, "update"]
         | ["machines", id, "secrets"]
         | ["machines", id, "usage"]
@@ -952,6 +954,8 @@ mod tests {
             let app = Router::new()
                 .route("/api/sessions/{id}/stop", post(answer.clone()))
                 .route("/api/sessions/{id}/resume", post(answer.clone()))
+                .route("/api/sessions/{id}/take-over", post(answer.clone()))
+                .route("/api/sessions/{id}/hand-back", post(answer.clone()))
                 .route("/api/workspaces/{id}/archive", post(answer))
                 .layer(axum::middleware::from_fn_with_state(api, carry));
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1296,6 +1300,42 @@ mod tests {
                 assert_eq!(body["ran_on"], me.to_string(), "{path}");
             }
             assert_eq!(owning.ran.load(Ordering::SeqCst), 0);
+        }
+
+        mod keyboard {
+            use super::*;
+
+            #[test]
+            fn take_over_and_hand_back_are_carried_session_routes() {
+                let id = uuid::Uuid::new_v4();
+                for action in ["take-over", "hand-back"] {
+                    let path = format!("/api/sessions/{id}/{action}");
+                    assert!(matches!(target(&path), Some(Target::Session(s)) if s.0 == id));
+                    assert!(carries(&path), "{path}");
+                    assert!(
+                        target(&format!("/api/sessions/not-an-id/{action}")).is_none(),
+                        "{action}"
+                    );
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn take_over_and_hand_back_are_carried_to_the_owner_the_record_names() {
+                let (calling, owner, owning) = pair(true).await;
+                let owning = owning.unwrap();
+                let session = relay_session(owner);
+                let id = session.session;
+                hold(&calling, owner, 1, FactoryBody::HostSession(session));
+                for action in ["take-over", "hand-back"] {
+                    let (status, body) =
+                        post_to(&calling, &format!("/api/sessions/{id}/{action}")).await;
+                    assert_eq!(status, 202, "{action}: {body}");
+                    assert_eq!(body["ran_on"], owner.to_string(), "{action}");
+                    assert_eq!(body["id"], id.to_string(), "{action}");
+                }
+                assert_eq!(owning.ran.load(Ordering::SeqCst), 2);
+                assert_eq!(calling.ran.load(Ordering::SeqCst), 0);
+            }
         }
     }
 }

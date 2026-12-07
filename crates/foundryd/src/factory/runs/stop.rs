@@ -733,7 +733,7 @@ fn persons_move(
     if detail
         .assignees
         .iter()
-        .any(|assignee| !ctx.project.is_own_login(assignee))
+        .any(|assignee| !ctx.project.identity().is_own_login(assignee))
     {
         return Some((ASSIGNEE_CODE, ASSIGNEE_CHANGED));
     }
@@ -3087,9 +3087,9 @@ mod tests {
                 rig.project.logins = vec![LOGIN.into(), "second".into()];
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
                 assert!(!rig.finished(&run));
-                assert!(rig.project.is_own_login("SECOND"));
-                assert!(rig.project.is_own_login(LOGIN));
-                assert!(!rig.project.is_own_login("mallory"));
+                assert!(rig.project.identity().is_own_login("SECOND"));
+                assert!(rig.project.identity().is_own_login(LOGIN));
+                assert!(!rig.project.identity().is_own_login("mallory"));
                 rig.sim.set_assignees(&[LOGIN, "mallory"]);
                 stopped(&rig, &run, ASSIGNEE_CHANGED);
             }

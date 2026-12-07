@@ -425,7 +425,8 @@ fn release_old_claim(
         Some(read) => read.live(ctx)?,
         None => ctx.tracker()?.issue(ctx.repo(), issue)?,
     };
-    let ours = detail.assignees.len() == 1 && ctx.project.is_own_login(&detail.assignees[0]);
+    let ours =
+        detail.assignees.len() == 1 && ctx.project.identity().is_own_login(&detail.assignees[0]);
     if detail.state == Some(State::Building) && ours && !detail.closed {
         ctx.set_state(issue, State::NeedsInfo)?;
         ctx.unassign(issue)?;

@@ -81,8 +81,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::factory::{
-    FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings, ManualWorkspace, NotHolding,
-    RunId, SessionTask, Target,
+    FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings, Keyboard, ManualWorkspace,
+    NotHolding, RunId, SessionTask, Target,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Session, Terminal};
@@ -128,6 +128,7 @@ pub enum Kind {
     GateInfra,
     SkillMissing,
     ClaudeLoggedOut,
+    KeyboardHeld,
 }
 
 impl fmt::Display for Kind {
@@ -150,6 +151,7 @@ impl fmt::Display for Kind {
             Self::GateInfra => "gate_infra",
             Self::SkillMissing => "skill_missing",
             Self::ClaudeLoggedOut => "claude_logged_out",
+            Self::KeyboardHeld => "keyboard_held",
         })
     }
 }
@@ -710,6 +712,27 @@ pub fn relay_items(
     for session in sessions {
         if !fleet.online.contains(&session.owner) {
             continue;
+        }
+        if let SessionTask::Factory { run } = &session.task
+            && matches!(
+                session.keyboard,
+                Keyboard::Person | Keyboard::HandingBack { .. }
+            )
+            && !matches!(session.state, SessionState::Finished | SessionState::Failed)
+        {
+            items.push(fleet.item(
+                Kind::KeyboardHeld,
+                session.session,
+                session.owner,
+                format!("You hold the keyboard of #{}", run.issue()),
+                match session.keyboard {
+                    Keyboard::HandingBack { .. } => {
+                        "It is being handed back; the factory takes the keyboard once the session is idle"
+                    }
+                    _ => "Hand it back from its card or its terminal once you are done",
+                }
+                .to_owned(),
+            ));
         }
         if matches!(session.task, SessionTask::Factory { .. }) && on.contains(&session.project) {
             continue;
@@ -5829,6 +5852,7 @@ mod tests {
             let session = HostSession {
                 project,
                 task: SessionTask::Factory { run: run(31) },
+                keyboard: Keyboard::Factory,
                 ..relay_session(world.peer, SessionState::Stuck, Power::Running)
             };
             assert_eq!(
@@ -5843,6 +5867,108 @@ mod tests {
                     .collect::<Vec<_>>(),
                 [Kind::SessionStuck]
             );
+        }
+
+        mod keyboard {
+            use super::*;
+
+            fn held(world: &World, keyboard: Keyboard, state: SessionState) -> HostSession {
+                HostSession {
+                    task: SessionTask::Factory { run: run(31) },
+                    keyboard,
+                    ..relay_session(world.peer, state, Power::Running)
+                }
+            }
+
+            fn kinds(world: &World, session: HostSession) -> Vec<Kind> {
+                relay_items(&fleet_of(world), &[session], &[])
+                    .into_iter()
+                    .map(|i| i.kind)
+                    .collect()
+            }
+
+            #[test]
+            fn a_factory_session_the_person_holds_raises_you_hold_the_keyboard_of_its_issue() {
+                let world = World::new();
+                let session = held(&world, Keyboard::Person, SessionState::Idle);
+                let items = relay_items(&fleet_of(&world), std::slice::from_ref(&session), &[]);
+                assert_eq!(items.len(), 1, "{items:?}");
+                let item = &items[0];
+                assert_eq!(item.kind, Kind::KeyboardHeld);
+                assert_eq!(item.id, format!("keyboard_held:{}", session.session));
+                assert_eq!(item.machine, world.peer);
+                assert_eq!(item.what, "You hold the keyboard of #31");
+                assert!(item.todo.contains("Hand it back"), "{item:?}");
+                assert_eq!(Kind::KeyboardHeld.to_string(), "keyboard_held");
+            }
+
+            #[test]
+            fn a_hand_back_that_has_not_finished_still_raises_it() {
+                let world = World::new();
+                let session = held(
+                    &world,
+                    Keyboard::HandingBack { target: 3 },
+                    SessionState::Working,
+                );
+                let items = relay_items(&fleet_of(&world), std::slice::from_ref(&session), &[]);
+                assert_eq!(kinds(&world, session), [Kind::KeyboardHeld]);
+                assert!(!items[0].todo.contains("Hand it back"), "{items:?}");
+                assert!(items[0].todo.contains("idle"), "{items:?}");
+            }
+
+            #[test]
+            fn a_session_the_factory_holds_raises_none() {
+                let world = World::new();
+                let session = held(&world, Keyboard::Factory, SessionState::Idle);
+                assert_eq!(kinds(&world, session), []);
+            }
+
+            #[test]
+            fn a_manual_session_raises_none_though_its_keyboard_is_the_persons() {
+                let world = World::new();
+                let session = relay_session(world.peer, SessionState::Idle, Power::Running);
+                assert_eq!(session.keyboard, Keyboard::Person);
+                assert_eq!(kinds(&world, session), []);
+            }
+
+            #[test]
+            fn a_session_that_has_ended_raises_none_whoever_holds_its_keyboard() {
+                let world = World::new();
+                for state in [SessionState::Finished, SessionState::Failed] {
+                    for keyboard in [Keyboard::Person, Keyboard::HandingBack { target: 3 }] {
+                        let session = held(&world, keyboard, state);
+                        assert!(
+                            !kinds(&world, session).contains(&Kind::KeyboardHeld),
+                            "{state:?} {keyboard:?}"
+                        );
+                    }
+                }
+            }
+
+            #[test]
+            fn an_offline_owner_raises_none() {
+                let mut world = World::new();
+                world.online.remove(&world.peer);
+                let session = held(&world, Keyboard::Person, SessionState::Idle);
+                assert_eq!(relay_items(&fleet_of(&world), &[session], &[]), []);
+            }
+
+            #[test]
+            fn it_is_raised_while_the_projects_factory_is_on_and_its_other_items_stay_left_to_the_run()
+             {
+                let mut world = World::new();
+                let project = world.factory_project(true);
+                let session = HostSession {
+                    project,
+                    ..held(&world, Keyboard::Person, SessionState::Stuck)
+                };
+                assert_eq!(kinds(&world, session.clone()), [Kind::KeyboardHeld]);
+                world.turn(project, false);
+                assert_eq!(
+                    kinds(&world, session),
+                    [Kind::KeyboardHeld, Kind::SessionStuck]
+                );
+            }
         }
 
         fn vims_host(on: bool) -> foundry_proto::factory::ProjectHost {
@@ -5865,6 +5991,7 @@ mod tests {
             let session = HostSession {
                 project,
                 task: SessionTask::Factory { run: run(32) },
+                keyboard: Keyboard::Factory,
                 ..relay_session(world.peer, SessionState::WaitingForYou, Power::Asleep)
             };
             assert_eq!(
@@ -5881,6 +6008,7 @@ mod tests {
             let world = World::new();
             let factory = HostSession {
                 task: SessionTask::Factory { run: run(34) },
+                keyboard: Keyboard::Factory,
                 ..relay_session(world.peer, SessionState::Failed, Power::Running)
             };
             let items = relay_items(&fleet_of(&world), &[factory], &[]);
@@ -5908,6 +6036,7 @@ mod tests {
             let session = HostSession {
                 project,
                 task: SessionTask::Factory { run: run(33) },
+                keyboard: Keyboard::Factory,
                 ..relay_session(world.peer, SessionState::Stuck, Power::Running)
             };
             assert_eq!(
