@@ -55,12 +55,32 @@ impl fmt::Display for WorkspaceStep {
     }
 }
 
+const ROOT: &str = "foundry";
+const SEPARATOR: char = '/';
+
 pub fn session_key(session: SessionId, step: &SessionStep, attempt: u32) -> String {
-    format!("foundry/{session}/{step}/{attempt}")
+    format!("{ROOT}{SEPARATOR}{session}{SEPARATOR}{step}{SEPARATOR}{attempt}")
 }
 
 pub fn workspace_key(workspace: WorkspaceId, step: &WorkspaceStep, attempt: u32) -> String {
-    format!("foundry/{workspace}/{step}/{attempt}")
+    format!("{ROOT}{SEPARATOR}{workspace}{SEPARATOR}{step}{SEPARATOR}{attempt}")
+}
+
+pub(crate) fn create_key_of(key: &str) -> Option<(WorkspaceId, u32)> {
+    let mut parts = key.split(SEPARATOR);
+    let (Some(ROOT), Some(id), Some(step), Some(attempt), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return None;
+    };
+    if step != WorkspaceStep::Create.to_string() {
+        return None;
+    }
+    Some((WorkspaceId(id.parse().ok()?), attempt.parse().ok()?))
 }
 
 pub fn new_workspace() -> WorkspaceId {
@@ -155,6 +175,34 @@ mod tests {
         let two = session_key(session(), &SessionStep::Launch(1), 2);
         assert_ne!(one, two);
         assert!(two.ends_with("/launch:1/2"), "{two}");
+    }
+
+    #[test]
+    fn a_create_key_parses_back_to_its_workspace_and_attempt_and_no_other_step_s_key_does() {
+        for attempt in [1, 2, 17] {
+            assert_eq!(
+                create_key_of(&workspace_key(workspace(), &WorkspaceStep::Create, attempt)),
+                Some((workspace(), attempt))
+            );
+        }
+        for step in [
+            WorkspaceStep::Fetch,
+            WorkspaceStep::Branch,
+            WorkspaceStep::Provision,
+            WorkspaceStep::Check(3),
+            WorkspaceStep::Remove,
+        ] {
+            assert_eq!(create_key_of(&workspace_key(workspace(), &step, 1)), None);
+        }
+        assert_eq!(
+            create_key_of(&session_key(session(), &SessionStep::Launch(1), 1)),
+            None
+        );
+        assert_eq!(create_key_of("foundry/not-a-uuid/create/1"), None);
+        assert_eq!(
+            create_key_of(&format!("foundry/{WORKSPACE}/create/one")),
+            None
+        );
     }
 
     #[test]
