@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { trailQuery, type AnyRecord, type Mark, type SessionState } from "./api";
@@ -255,5 +255,43 @@ describe("Timeline of the whole fleet", () => {
     await wait(2 * RETRY_EVERY + STEPS_EVERY);
     expect(readsOf("s4")).toBe(1);
     expect(barsOf(/opus · fix login/)).toHaveLength(2);
+  });
+
+  it.each([
+    [404, "never answered"],
+    [400, "never answered"],
+    [404, "answered before"],
+  ])("reads a session whose owner answers %i (%s) again only when its state changes, not when the Timeline opens again, the window takes focus or the network comes back", async (status, before) => {
+    if (before === "never answered") refuse = { s4: status };
+    else trails = { s4: [m("prompt", "ship the fix", 20), m("done", "", 15)] };
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const client = new QueryClient();
+    const at = (state: SessionState) => (
+      <QueryClientProvider client={client}>
+        <Timeline machines={fleet(theirs(state), listed())} onSteps={vi.fn()} />
+      </QueryClientProvider>
+    );
+    const first = render(at("working"));
+    await waitFor(() => expect(readsOf("s4")).toBe(1));
+    if (before === "answered before") {
+      refuse = { s4: status };
+      await wait(STEPS_EVERY + 100);
+      expect(readsOf("s4")).toBe(2);
+    }
+    const read = readsOf("s4");
+    first.unmount();
+    await wait(10 * MIN);
+    const view = render(at("working"));
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
+    });
+    await wait(STEPS_EVERY + 100);
+    expect(readsOf("s4")).toBe(read);
+    view.rerender(at("idle"));
+    await waitFor(() => expect(readsOf("s4")).toBe(read + 1));
+    focusManager.setFocused(undefined);
   });
 });

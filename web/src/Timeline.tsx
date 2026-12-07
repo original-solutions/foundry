@@ -1,10 +1,10 @@
-import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { trailQuery } from "./api";
 import { rows, type MachineView } from "./fleet";
 import { addsSteps, busy, plural, type Glyph } from "./labels";
 import { Named } from "./Now";
-import { pollEvery } from "./poll";
+import { gone, pollEvery } from "./poll";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { STEPS_EVERY, useNow } from "./StepsPanel";
 import { bars, heading, layers, placed, RANGES, sum, ticks, waits, type Bar, type Wait } from "./spans";
@@ -47,6 +47,7 @@ const stripes = {
 export function Timeline({ machines, onSteps }: { machines: MachineView[]; onSteps: (terminal: string) => void }) {
   const [range, setRange] = useState(loadRange);
   const [pointed, setPointed] = useState<string>();
+  const client = useQueryClient();
   const sessions = machines.flatMap((m) =>
     m.workspaces.flatMap((w) => rows(w).flatMap((r) => (r.session ? [{ ...r, session: r.session, workspace: w.name }] : []))),
   );
@@ -55,6 +56,7 @@ export function Timeline({ machines, onSteps }: { machines: MachineView[]; onSte
   const trails = useQueries({
     queries: sessions.map((s) => ({
       ...trailQuery(s.session),
+      ...readAgainOnlyOnChange(client, trailQuery(s.session).queryKey),
       retry: false,
       refetchInterval: pollEvery(STEPS_EVERY, addsSteps.includes(s.glyph)),
     })),
@@ -157,6 +159,18 @@ export function Timeline({ machines, onSteps }: { machines: MachineView[]; onSte
       )}
     </section>
   );
+}
+
+const notGone = (query: { state: { error: Error | null } }) => !gone(query.state.error);
+
+export function readAgainOnlyOnChange(client: QueryClient, queryKey: QueryKey) {
+  return {
+    retryOnMount: notGone,
+    refetchOnMount: notGone,
+    refetchOnWindowFocus: notGone,
+    refetchOnReconnect: notGone,
+    ...(gone(client.getQueryState(queryKey)?.error) && { gcTime: Infinity }),
+  };
 }
 
 export function useRereadOnChange(states: string) {

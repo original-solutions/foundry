@@ -1,4 +1,4 @@
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
 import { trailQuery, type AnyRecord, type Mark } from "./api";
 import { AWAY_MS, keepLeft, leaving, moved, since, takeLeft, type Left, type Moved } from "./absence";
@@ -8,7 +8,7 @@ import { Named, Now } from "./Now";
 import { pollEvery } from "./poll";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { STEPS_EVERY } from "./StepsPanel";
-import { useRereadOnChange } from "./Timeline";
+import { readAgainOnlyOnChange, useRereadOnChange } from "./Timeline";
 import { ago, tally } from "./trail";
 
 export function Away({
@@ -24,6 +24,7 @@ export function Away({
   onOpen: (terminal: string) => void;
   onShown?: (sessions: string[]) => void;
 }) {
+  const client = useQueryClient();
   const left = useLeft(records, synced);
   const [gone, setGone] = useState<{ of?: number; ids: string[] }>({ ids: [] });
   const dismissed = gone.of === left.since?.at ? gone.ids : [];
@@ -31,6 +32,7 @@ export function Away({
   const trails = useQueries({
     queries: list.map((m) => ({
       ...trailQuery(m.row.session),
+      ...readAgainOnlyOnChange(client, trailQuery(m.row.session).queryKey),
       retry: false,
       refetchInterval: pollEvery(STEPS_EVERY, addsSteps.includes(m.row.glyph)),
     })),
