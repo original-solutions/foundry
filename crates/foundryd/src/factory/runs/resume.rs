@@ -309,7 +309,7 @@ use super::progress::{
 };
 use super::round::{
     self, NoApproval, Records, RoundLaunch, RoundStep, archive_old, decision_detail, launch_failed,
-    note, note_step, run_base, setup_failed, stuck_step, unreachable_long,
+    note_step, run_base, setup_failed, stuck_step, unreachable_long,
 };
 use super::{
     Closing, Progress, RunContext, RunError, Stop, StuckStop, abandon, closed_issue, end_own_merge,
