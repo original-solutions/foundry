@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as KeyEvent, type MutableRefObject } from "react";
 import { AttachButton, addFiles, FileChips } from "./Attachments";
 import { cannotFetch, listMachines, MAX_CARRIED_FILE, type MachineHeld, type Project, type SharedSettings } from "./api";
 import { useComposerDraft, useComposerDrafts, type Draft } from "./composerDraft";
@@ -13,6 +13,7 @@ import { Projects } from "./Projects";
 import { BranchIcon, leftOver, PlannedList, SplitButton, useStartEach } from "./SplitTasks";
 import { ProjectFace } from "./ProjectFace";
 import { idleSchedule, ScheduleFields, type ScheduleHandle } from "./ScheduleFields";
+import { skillCommand, skillMatches } from "./slashSkills";
 
 export function useCreateWorkspace() {
   const [step, setStep] = useState<"branch" | "session">("branch");
@@ -51,6 +52,7 @@ export function Composer({
   initialFiles,
   settings,
   held,
+  backRef,
 }: {
   mode: "page" | "bar";
   id: string;
@@ -69,6 +71,7 @@ export function Composer({
   initialFiles?: File[];
   settings?: SharedSettings;
   held?: MachineHeld;
+  backRef?: MutableRefObject<() => boolean>;
 }) {
   const drafts = useComposerDrafts();
   const [draft, change] = useComposerDraft(id, { task: initialTask, machine: initialMachine }, keep);
@@ -76,6 +79,37 @@ export function Composer({
   const setTask = (value: string) => change({ task: value });
   const [focused, setFocused] = useState(false);
   const form = useRef<HTMLFormElement>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
+  const [pick, setPick] = useState({ task: "", at: 0, hidden: false });
+  const matches = pick.task === task && pick.hidden ? [] : skillMatches(task, Object.values(settings?.skills ?? {}), settings?.stamps);
+  const at = pick.task === task ? Math.min(pick.at, matches.length - 1) : 0;
+  const optionId = (n: number) => `${id}-skill-${n}`;
+  const active = matches.length > 0 ? optionId(at) : undefined;
+  const complete = (name: string) => {
+    setTask(skillCommand(name));
+    box.current?.focus();
+  };
+  const dismiss = () => {
+    if (matches.length === 0) return false;
+    setPick({ task, at, hidden: true });
+    return true;
+  };
+  useEffect(() => {
+    if (backRef) backRef.current = dismiss;
+  });
+  const suggesting = (e: KeyEvent<HTMLTextAreaElement>): boolean => {
+    if (matches.length === 0 || e.nativeEvent.isComposing) return false;
+    const plain = !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") setPick({ task, at: (at + (e.key === "ArrowDown" ? 1 : matches.length - 1)) % matches.length, hidden: false });
+    else if ((e.key === "Tab" || e.key === "Enter") && plain) complete(matches[at]!.name);
+    else if (e.key === "Escape") dismiss();
+    else return false;
+    e.preventDefault();
+    return true;
+  };
+  useEffect(() => {
+    if (active) document.getElementById(active)?.scrollIntoView?.({ block: "nearest" });
+  }, [active]);
   const pressing = useRef(false);
   const [managing, setManaging] = useState(false);
   const [split, setSplit] = useState(false);
@@ -264,8 +298,12 @@ export function Composer({
           <div className="flex items-start">
             {bar && <SparkIcon className={`mt-3.5 ml-4 size-5 shrink-0 ${task.trim() ? "text-emerald-400" : "text-neutral-500"}`} />}
             <textarea
+              ref={box}
               id={id}
               name="task"
+              aria-autocomplete="list"
+              aria-controls={matches.length > 0 ? `${id}-skills` : undefined}
+              aria-activedescendant={active}
               aria-label={bar ? "New task" : undefined}
               autoFocus={!bar}
               rows={bar ? 1 : 3}
@@ -277,6 +315,7 @@ export function Composer({
                 attach(Array.from(e.clipboardData.files));
               }}
               onKeyDown={(e) => {
+                if (suggesting(e)) return;
                 if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                   e.preventDefault();
                   submit();
@@ -304,6 +343,24 @@ export function Composer({
               </button>
             )}
           </div>
+          {matches.length > 0 && (
+            <ul id={`${id}-skills`} role="listbox" aria-label="Skills" className="max-h-64 overflow-y-auto border-t border-neutral-800 py-1">
+              {matches.map((s, n) => (
+                <li
+                  key={s.id}
+                  id={optionId(n)}
+                  role="option"
+                  aria-selected={n === at}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => complete(s.name)}
+                  className={`flex cursor-pointer items-baseline gap-3 px-4 py-1.5 text-sm ${n === at ? "bg-neutral-800" : "hover:bg-neutral-800/60"}`}
+                >
+                  <code className="shrink-0 font-mono text-emerald-300">{skillCommand(s.name).trim()}</code>
+                  <span className="min-w-0 truncate text-neutral-400">{s.description.split("\n")[0]}</span>
+                </li>
+              ))}
+            </ul>
+          )}
           {open && (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-neutral-800 px-3 py-2.5 text-xs text-neutral-400">
               {projects.length > 0 && (

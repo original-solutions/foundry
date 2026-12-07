@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { machineQuery, trailQuery } from "./api";
 import { useLeaving } from "./Archive";
-import { changesQuery } from "./ChangesPanel";
+import { changesQuery } from "./changesRead";
 import { totals } from "./changes";
 import { branchOf, locate, rows, type Located, type MachineView, type WorkspaceView } from "./fleet";
 import type { Destination } from "./jump";

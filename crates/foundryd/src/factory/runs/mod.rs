@@ -157,7 +157,7 @@ pub fn turn_mode(events: &[RunEvent]) -> TurnMode {
     if events
         .iter()
         .filter_map(progress::step_text)
-        .any(|step| Step::parse(step) == Step::TurnModeRelay)
+        .any(|step| Step::parse(&step) == Step::TurnModeRelay)
     {
         TurnMode::Relay
     } else {

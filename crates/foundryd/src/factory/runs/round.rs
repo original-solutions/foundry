@@ -22,7 +22,7 @@ pub(super) fn unreachable_long(ctx: &RunContext<'_>, machine: MachineId) -> bool
 
 pub(super) fn decision_detail(events: &[RunEvent], code: &str) -> Option<String> {
     let stop = events.iter().rposition(|event| {
-        step_text(event).is_some_and(|step| matches!(Step::parse(step), Step::StuckStop { .. }))
+        step_text(event).is_some_and(|step| matches!(Step::parse(&step), Step::StuckStop { .. }))
     })?;
     let before = events.get(stop.checked_sub(1)?)?;
     let same_cause = before
@@ -34,7 +34,7 @@ pub(super) fn decision_detail(events: &[RunEvent], code: &str) -> Option<String>
     if !same_cause {
         return None;
     }
-    match Step::parse(step_text(before)?) {
+    match Step::parse(&step_text(before)?) {
         Step::StuckDetail { detail } => Some(detail),
         _ => None,
     }

@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { trailQuery, type Mark } from "./api";
-import { GLANCE_EVERY } from "./ChangesPanel";
+import { GLANCE_EVERY } from "./changesRead";
 import { buttonShape, pressed } from "./Modal";
 import { RETRY_EVERY } from "./poll";
 import { STEPS_EVERY, StepsPanel, type StepsOf } from "./StepsPanel";

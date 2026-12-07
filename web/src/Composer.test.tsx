@@ -705,3 +705,137 @@ describe("Composer on Vims", () => {
     expect(calls[0].body).not.toHaveProperty("machine", "vims");
   });
 });
+
+describe("Composer skill suggestions", () => {
+  const skill = (name: string, description: string) => ({ id: name, name, description, digest: "a".repeat(64), size: 10, files: 1 });
+  const library = settings({
+    skills: Object.fromEntries(
+      [skill("weekly-deps", "Bump every dependency.\nThen open a PR."), skill("release-notes", "Write the release notes"), skill("deps-audit", "Audit dependencies")].map((s) => [s.id, s]),
+    ),
+  });
+  function WithSkills({ shared = library, onCreated = () => {} }: { shared?: ReturnType<typeof settings>; onCreated?: (session: string) => void }) {
+    const launch = useCreateWorkspace();
+    return <Composer mode="page" id="task" projects={[demo]} workspaces={[]} launch={launch} onCreated={onCreated} doneLabel="Close" settings={shared} />;
+  }
+  const type = (value: string) => fireEvent.change(taskBox(), { target: { value } });
+  const options = () => within(screen.getByRole("listbox", { name: "Skills" })).getAllByRole("option");
+  const optionNames = () => options().map((o) => o.querySelector("code")?.textContent);
+
+  it("lists the fleet's skills, each with its command and the first line of its description, when the task is a slash", async () => {
+    await renderApp(<WithSkills />);
+    expect(screen.queryByRole("listbox", { name: "Skills" })).toBeNull();
+
+    type("/");
+
+    expect(optionNames()).toEqual(["/foundry:deps-audit", "/foundry:release-notes", "/foundry:weekly-deps"]);
+    expect(options()[2]!.textContent).toContain("Bump every dependency.");
+    expect(options()[2]!.textContent).not.toContain("Then open a PR.");
+    expect(options()[0]!.getAttribute("aria-selected")).toBe("true");
+    expect(taskBox().getAttribute("aria-activedescendant")).toBe(options()[0]!.id);
+  });
+
+  it("narrows the list as the name is typed and closes it once the command is followed by a space", async () => {
+    await renderApp(<WithSkills />);
+
+    type("/dep");
+    expect(optionNames()).toEqual(["/foundry:deps-audit", "/foundry:weekly-deps"]);
+    type("/wee");
+    expect(optionNames()).toEqual(["/foundry:weekly-deps"]);
+    type("/weekly-deps now");
+    expect(screen.queryByRole("listbox", { name: "Skills" })).toBeNull();
+    expect(taskBox().hasAttribute("aria-activedescendant")).toBe(false);
+  });
+
+  it("completes the highlighted skill on Tab, keeping the box focused and ready for its arguments", async () => {
+    await renderApp(<WithSkills />);
+    taskBox().focus();
+    type("/wee");
+
+    fireEvent.keyDown(taskBox(), { key: "Tab" });
+
+    expect(taskBox().value).toBe("/foundry:weekly-deps ");
+    expect(document.activeElement).toBe(taskBox());
+    expect(screen.queryByRole("listbox", { name: "Skills" })).toBeNull();
+  });
+
+  it("moves the highlight with the arrow keys and completes it on Enter without starting the task", async () => {
+    const calls = mockFetch();
+    await renderApp(<WithSkills />);
+    type("/");
+
+    fireEvent.keyDown(taskBox(), { key: "ArrowDown" });
+    fireEvent.keyDown(taskBox(), { key: "ArrowDown" });
+    fireEvent.keyDown(taskBox(), { key: "ArrowDown" });
+    expect(options()[0]!.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(taskBox(), { key: "ArrowUp" });
+    expect(options()[2]!.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(taskBox(), { key: "ArrowUp" });
+    expect(options()[1]!.getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.keyDown(taskBox(), { key: "Enter" });
+
+    expect(taskBox().value).toBe("/foundry:release-notes ");
+    expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+  });
+
+  it("still starts the task on ⌘ or Ctrl+Enter while the list shows, and leaves Shift+Enter to the box", async () => {
+    const calls = mockFetch(json(201, { id: "w9" }), json(201, { id: "s9" }));
+    const created = vi.fn();
+    await renderApp(<WithSkills onCreated={created} />);
+    type("/wee");
+
+    fireEvent.keyDown(taskBox(), { key: "Enter", shiftKey: true });
+    expect(taskBox().value).toBe("/wee");
+    expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+
+    fireEvent.keyDown(taskBox(), { key: "Enter", ctrlKey: true });
+
+    await waitFor(() => expect(created).toHaveBeenCalledWith("s9", null));
+    expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", prompt: "/wee" } });
+  });
+
+  it("completes a skill that is clicked", async () => {
+    await renderApp(<WithSkills />);
+    type("/");
+
+    fireEvent.click(screen.getByRole("option", { name: /release-notes/ }));
+
+    expect(taskBox().value).toBe("/foundry:release-notes ");
+    expect(document.activeElement).toBe(taskBox());
+  });
+
+  it("hides the list on Escape, keeps the text, and shows it again when the text changes", async () => {
+    await renderApp(<WithSkills />);
+    type("/de");
+
+    fireEvent.keyDown(taskBox(), { key: "Escape" });
+    expect(screen.queryByRole("listbox", { name: "Skills" })).toBeNull();
+    expect(taskBox().value).toBe("/de");
+
+    fireEvent.keyDown(taskBox(), { key: "Tab" });
+    expect(taskBox().value).toBe("/de");
+
+    type("/dep");
+    expect(optionNames()).toEqual(["/foundry:deps-audit", "/foundry:weekly-deps"]);
+  });
+
+  it("starts the session with the completed command as its first prompt", async () => {
+    const calls = mockFetch(json(201, { id: "w9" }), json(201, { id: "s9" }));
+    const created = vi.fn();
+    await renderApp(<WithSkills onCreated={created} />);
+    type("/wee");
+    fireEvent.keyDown(taskBox(), { key: "Tab" });
+    type(`${taskBox().value}bump everything`);
+
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+
+    await waitFor(() => expect(created).toHaveBeenCalledWith("s9", null));
+    expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", prompt: "/foundry:weekly-deps bump everything" } });
+  });
+
+  it("lists nothing when the fleet has no skills", async () => {
+    await renderApp(<WithSkills shared={settings()} />);
+    type("/");
+    expect(screen.queryByRole("listbox", { name: "Skills" })).toBeNull();
+  });
+});

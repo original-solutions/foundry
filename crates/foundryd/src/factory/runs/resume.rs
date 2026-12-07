@@ -299,13 +299,12 @@ use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::state::SessionState;
-use serde_json::Value;
 
 use super::gating::{self, Interrupted};
 use super::progress::{
     self, Current, Seen, TEXT_CODE, UNREACHABLE_FOR, UNVERIFIED_CODE, build_name, feedback_name,
-    highest, parse_machine, pending_relaunch, read_progress, resume_interrupted, resume_name,
-    step_text,
+    highest_feedback_round, highest_resumes, parse_machine, pending_relaunch, read_progress,
+    resume_interrupted, resume_name, step_text,
 };
 use super::round::{
     self, NoApproval, Records, RoundLaunch, RoundStep, archive_old, decision_detail, launch_failed,
@@ -623,8 +622,8 @@ struct Scan {
 /// The names of `events`' run that can exist.
 fn scan_of(events: &[RunEvent]) -> Scan {
     Scan {
-        resumes: highest(events, names::SESSION_INTERRUPTED, "resumes").saturating_add(1),
-        feedback: highest(events, names::FEEDBACK_RELAUNCHING, "n").saturating_add(1),
+        resumes: highest_resumes(events).saturating_add(1),
+        feedback: highest_feedback_round(events).saturating_add(1),
     }
 }
 
@@ -755,11 +754,11 @@ pub(super) struct Round {
 /// The newest `session_interrupted` line that is a resume, and the steps after it.
 pub(super) fn read_round(events: &[RunEvent]) -> Option<Round> {
     let at = events.iter().rposition(resume_interrupted)?;
-    let k = events[at]
-        .data
-        .get("resumes")
-        .and_then(Value::as_u64)
-        .and_then(|k| u32::try_from(k).ok())?;
+    let Some(Event::SessionInterrupted { resumes: k, .. }) =
+        Event::from_parts(&events[at].event, &events[at].data)
+    else {
+        return None;
+    };
     let mut round = Round {
         k,
         ..Round::default()
@@ -771,7 +770,7 @@ pub(super) fn read_round(events: &[RunEvent]) -> Option<Round> {
             last = Some(index);
             continue;
         }
-        let Some(step) = step_text(event).map(Step::parse) else {
+        let Some(step) = step_text(event).as_deref().map(Step::parse) else {
             continue;
         };
         match step {
@@ -845,7 +844,7 @@ pub(super) fn read_round(events: &[RunEvent]) -> Option<Round> {
 pub(super) fn moved_to(events: &[RunEvent]) -> (Option<MachineId>, Vec<MachineId>) {
     let (mut moved, mut gave_up) = (None, Vec::new());
     for step in events.iter().filter_map(step_text) {
-        match Step::parse(step) {
+        match Step::parse(&step) {
             Step::WorkspaceRequested { .. } => {
                 moved = None;
                 gave_up.clear();
@@ -979,7 +978,10 @@ fn gate_failure_unsent_back(events: &[RunEvent]) -> Option<u32> {
     let (at, attempt) = gating::owed_attempt(events)?;
     let sent = events[at..].iter().any(|event| {
         event.event == names::GATE_SENT_BACK
-            && event.data.get("attempt").and_then(Value::as_u64) == Some(u64::from(attempt))
+            && matches!(
+                Event::from_parts(&event.event, &event.data),
+                Some(Event::GateSentBack { attempt: sent, .. }) if sent == attempt
+            )
     });
     (!sent).then_some(attempt)
 }
@@ -1128,7 +1130,7 @@ fn resumed_unread(events: &[RunEvent]) -> bool {
     let since: Vec<Step> = events[interrupted..]
         .iter()
         .filter_map(step_text)
-        .map(Step::parse)
+        .map(|step| Step::parse(&step))
         .collect();
     let reminded: BTreeSet<u64> = since
         .iter()
@@ -1509,7 +1511,11 @@ fn first_since(
     turn: u64,
 ) -> Option<(u64, u64)> {
     let mut since = None;
-    for step in events.iter().filter_map(step_text).map(Step::parse) {
+    for step in events
+        .iter()
+        .filter_map(step_text)
+        .map(|step| Step::parse(&step))
+    {
         match (probe, step) {
             (
                 Probe::Failing,

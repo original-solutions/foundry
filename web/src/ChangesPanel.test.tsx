@@ -2,7 +2,8 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Changes } from "./api";
-import { CHANGES_EVERY, ChangesPanel } from "./ChangesPanel";
+import { ChangesPanel } from "./ChangesPanel";
+import { CHANGES_EVERY } from "./changesRead";
 import { loadViewed, saveViewed, seen } from "./review";
 import { expectFieldLook, FakeSocket, json, mockFetch, renderApp } from "./test-utils";
 
