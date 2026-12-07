@@ -181,7 +181,9 @@ fn message_one_is_a_send_like_any_other_with_its_marker_and_body() {
     let kept = relayed.kept();
     assert_eq!(kept.launches, 1);
     assert_eq!(kept.typed.len(), 1, "{kept:?}");
-    assert!(kept.typed[0].starts_with("[foundry message 1] Build issue 7."));
+    assert!(kept.typed[0].starts_with("Build issue 7. Read "));
+    assert!(kept.typed[0].ends_with("/body-1"), "{kept:?}");
+    assert!(!kept.typed[0].contains("[foundry message"), "{kept:?}");
     assert_eq!(
         kept.bodies.get(&1).map(String::as_str),
         Some("the whole brief")
@@ -221,21 +223,27 @@ fn a_send_queues_the_next_message_with_its_marker_and_answers_the_count_before()
     relayed.append(&stopped("one done"));
     relayed.ticks(2);
     let worker = relayed.worker();
-    let count = worker
-        .send(
-            id,
-            Message::new(
-                "Fix the gate. Read ".to_owned() + BODY_PATH,
-                "details".into(),
-            ),
-            None,
+    let message = || {
+        Message::new(
+            "Fix the gate. Read ".to_owned() + BODY_PATH,
+            "details".into(),
         )
-        .unwrap();
-    assert_eq!(count, 1);
+    };
+    let queued = worker.send(id, message(), Some(1));
+    assert!(
+        matches!(queued, Err(SendRefused::Failed { .. })),
+        "{queued:?}"
+    );
     relayed.ticks(2);
+    assert_eq!(
+        worker.send(id, message(), Some(1)),
+        Err(SendRefused::CountRose { now: 2 })
+    );
     let kept = relayed.kept();
     assert_eq!(kept.typed.len(), 2, "{kept:?}");
-    assert!(kept.typed[1].starts_with("[foundry message 2] Fix the gate."));
+    assert!(kept.typed[1].starts_with("Fix the gate. Read "));
+    assert!(kept.typed[1].ends_with("/body-2"), "{kept:?}");
+    assert!(!kept.typed[1].contains("[foundry message"), "{kept:?}");
     assert_eq!(kept.bodies.get(&2).map(String::as_str), Some("details"));
 }
 
@@ -788,6 +796,34 @@ mod lessons_in_launch {
             .expect("--plugin-dir");
         assert!(args[at + 1].ends_with("/skills/foundry"), "{args:?}");
         assert_eq!(relayed.relay_execs("launch"), 1);
+    }
+
+    #[test]
+    fn the_launch_carries_the_lessons_prompt_a_headless_turn_gets_for_the_same_folder() {
+        let (relayed, data) = skilled(r#"{"id":"op_skills","status":"succeeded","exitCode":0}"#);
+        started(&relayed, &data);
+        let args = launch_args(&relayed);
+        let folder = crate::factory::vims::relay::scripts::session_dir(session());
+        let prompt =
+            crate::lessons::lessons_prompt(std::path::Path::new(&format!("{folder}/skills")));
+        let at = args
+            .iter()
+            .position(|arg| arg == "--append-system-prompt")
+            .expect("--append-system-prompt");
+        assert_eq!(args[at + 1], prompt);
+        let plugin = args.iter().position(|arg| arg == "--plugin-dir").unwrap();
+        assert_eq!(args[plugin + 1], format!("{folder}/skills/foundry"));
+    }
+
+    #[test]
+    fn skills_that_could_not_be_delivered_leave_the_lessons_prompt_out_too() {
+        let (relayed, data) = skilled(r#"{"id":"op_skills","status":"succeeded","exitCode":1}"#);
+        started(&relayed, &data);
+        let args = launch_args(&relayed);
+        assert!(
+            !args.iter().any(|arg| arg == "--append-system-prompt"),
+            "{args:?}"
+        );
     }
 
     #[test]
@@ -1365,7 +1401,7 @@ mod hand_back {
                 .typed
                 .last()
                 .unwrap()
-                .starts_with("[foundry message 2] ")
+                .ends_with(" [foundry message 2]")
         );
         assert_eq!(keyboard(&relayed), Keyboard::Factory);
         grip(&relayed, Keyboard::HandingBack { target: 1 });
@@ -1388,5 +1424,296 @@ mod hand_back {
         let again = relayed.worker_at(5, &third);
         settle(&relayed, &third, &again);
         assert_eq!(reminders(&relayed), 1);
+    }
+}
+
+mod hand_back_without_a_result_line {
+    use super::hold::{grip, idle, keyboard};
+    use super::*;
+    use foundry_proto::factory::Keyboard;
+
+    #[test]
+    fn a_written_result_with_no_result_line_gets_the_passs_one_reminder_and_the_factory_keyboard() {
+        let relayed = Relayed::new();
+        let id = idle(&relayed);
+        grip(&relayed, Keyboard::HandingBack { target: 1 });
+        relayed.worker().tidy();
+        relayed.ticks(2);
+        let worker = relayed.worker();
+        let asked = worker.send(id, crate::factory::messages::reminder(), Some(1));
+        assert!(
+            matches!(asked, Err(SendRefused::Failed { .. })),
+            "{asked:?}"
+        );
+        relayed.ticks(2);
+        worker.tidy();
+        relayed.ticks(2);
+        let kept = relayed.kept();
+        let reminders = kept
+            .typed
+            .iter()
+            .filter(|line| line.contains(crate::factory::messages::RESULT_LINE_REMINDER))
+            .count();
+        assert_eq!(reminders, 1, "{kept:?}");
+        assert!(
+            kept.typed.last().unwrap().ends_with(" [foundry message 2]"),
+            "{kept:?}"
+        );
+        assert_eq!(keyboard(&relayed), Keyboard::Factory);
+        assert_eq!(
+            worker.send(id, crate::factory::messages::reminder(), Some(1)),
+            Err(SendRefused::CountRose { now: 2 })
+        );
+    }
+
+    #[test]
+    fn any_other_message_is_still_refused_while_the_keyboard_is_being_handed_back() {
+        let relayed = Relayed::new();
+        let id = idle(&relayed);
+        grip(&relayed, Keyboard::HandingBack { target: 1 });
+        relayed.worker().tidy();
+        relayed.ticks(2);
+        let other = relayed.worker().send(
+            id,
+            Message::new(format!("go on, read {BODY_PATH}"), "details".into()),
+            Some(1),
+        );
+        assert!(matches!(other, Err(SendRefused::NotIdle)), "{other:?}");
+    }
+}
+
+mod durable_sends {
+    use super::*;
+
+    fn message() -> Message {
+        Message::new(
+            "Fix the gate. Read ".to_owned() + BODY_PATH,
+            "details".into(),
+        )
+    }
+
+    fn one_done(relayed: &Relayed) -> SessionId {
+        let id = relayed.started();
+        relayed.append(&marked(1));
+        relayed.append(&stopped("one done"));
+        relayed.ticks(2);
+        id
+    }
+
+    #[test]
+    fn a_send_queued_and_not_typed_is_not_acknowledged() {
+        let relayed = Relayed::new();
+        let id = one_done(&relayed);
+        let worker = relayed.worker();
+        let first = worker.send(id, message(), Some(1));
+        assert!(
+            matches!(first, Err(SendRefused::Failed { .. })),
+            "{first:?}"
+        );
+        let again = worker.send(id, message(), Some(1));
+        assert!(
+            matches!(again, Err(SendRefused::Failed { .. })),
+            "{again:?}"
+        );
+        relayed.ticks(2);
+        assert_eq!(
+            worker.send(id, message(), Some(1)),
+            Err(SendRefused::CountRose { now: 2 })
+        );
+        assert_eq!(relayed.kept().typed.len(), 2);
+    }
+
+    #[test]
+    fn a_send_lost_with_its_owner_before_any_tick_is_typed_once_when_the_pass_asks_again() {
+        let relayed = Relayed::new();
+        let id = one_done(&relayed);
+        let asked = relayed.worker().send(id, message(), Some(1));
+        assert!(
+            matches!(asked, Err(SendRefused::Failed { .. })),
+            "{asked:?}"
+        );
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &second);
+        worker.tidy();
+        relayed.tick(&second, 3);
+        assert_eq!(relayed.kept().typed.len(), 1);
+        let again = worker.send(id, message(), Some(1));
+        assert!(
+            matches!(again, Err(SendRefused::Failed { .. })),
+            "{again:?}"
+        );
+        relayed.tick(&second, 3);
+        let kept = relayed.kept();
+        assert_eq!(kept.typed.len(), 2, "{kept:?}");
+        assert_eq!(relayed.relay_execs("send"), 2);
+        assert_eq!(
+            worker.send(id, message(), Some(1)),
+            Err(SendRefused::CountRose { now: 2 })
+        );
+        relayed.tick(&second, 3);
+        assert_eq!(relayed.kept().typed.len(), 2);
+    }
+
+    #[test]
+    fn message_one_lost_with_its_owner_after_the_launch_is_typed_once_by_the_passs_resend() {
+        let relayed = Relayed::new();
+        let id = relayed
+            .worker()
+            .start_session(build_id(), start(), first())
+            .unwrap();
+        relayed.ticks(2);
+        assert_eq!(relayed.kept().launches, 1);
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &second);
+        worker.tidy();
+        relayed.append(START);
+        relayed.tick(&second, 3);
+        assert!(relayed.kept().typed.is_empty());
+        assert_eq!(
+            super::hold::view(&relayed, &second),
+            (SessionState::Idle, 0, false)
+        );
+        let resent = worker.send(id, first(), Some(0));
+        assert!(
+            matches!(resent, Err(SendRefused::Failed { .. })),
+            "{resent:?}"
+        );
+        relayed.tick(&second, 3);
+        let kept = relayed.kept();
+        assert_eq!(kept.typed.len(), 1, "{kept:?}");
+        assert_eq!(
+            kept.bodies.get(&1).map(String::as_str),
+            Some("the whole brief")
+        );
+        assert_eq!(
+            worker.send(id, first(), Some(0)),
+            Err(SendRefused::CountRose { now: 1 })
+        );
+    }
+}
+
+mod rest_asleep {
+    use super::hold::idle;
+    use super::*;
+    use crate::factory::vims::fake::real;
+    use crate::factory::vims::relay::schedule::Gate;
+
+    fn asleep(relayed: &Relayed) {
+        relayed.rig.fake.on(
+            "list",
+            Reply::ok(real::list(&[(WS, "build", "asleep", "idle")])),
+        );
+        relayed.ticks(4);
+    }
+
+    fn read(relayed: &Relayed) {
+        super::hold::note(relayed, "turn-read 1");
+    }
+
+    #[test]
+    fn a_build_that_falls_asleep_idle_with_its_result_read_is_gated_with_no_pause_sent() {
+        let relayed = Relayed::new();
+        let id = idle(&relayed);
+        relayed.rig.on("pause", "{}");
+        read(&relayed);
+        asleep(&relayed);
+        let execs = relayed.rig.calls_of("exec").len();
+        let rested = relayed.worker().rest(build_id());
+        assert!(rested.is_ok(), "{rested:?}");
+        assert!(relayed.rig.calls_of("pause").is_empty());
+        assert_eq!(relayed.rig.calls_of("exec").len(), execs);
+        let gate = relayed.relay.with(id, |owner, _| owner.gate()).unwrap();
+        assert_ne!(gate, Gate::Building);
+        relayed.worker().tidy();
+        relayed.rig.on("start", "{}");
+        relayed.ticks(6);
+        assert_eq!(relayed.rig.calls_of("exec").len(), execs);
+        assert!(relayed.rig.calls_of("start").is_empty());
+    }
+
+    #[test]
+    fn a_build_asleep_idle_before_its_result_was_read_is_not_taken_as_at_rest() {
+        let relayed = Relayed::new();
+        let id = idle(&relayed);
+        relayed.rig.on("pause", "{}");
+        asleep(&relayed);
+        let rested = relayed.worker().rest(build_id());
+        assert!(
+            matches!(rested, Err(WorkerError::Unreachable(_))),
+            "{rested:?}"
+        );
+        assert!(relayed.rig.calls_of("pause").is_empty());
+        let gate = relayed.relay.with(id, |owner, _| owner.gate()).unwrap();
+        assert_ne!(gate, Gate::Paused);
+    }
+}
+
+mod markers {
+    use super::*;
+
+    fn build_line() -> Message {
+        Message::new(
+            format!("/factory-build original-solutions/foundry#7 {BODY_PATH}"),
+            "the whole brief".into(),
+        )
+    }
+
+    #[test]
+    fn message_one_is_typed_as_the_factory_build_line_naming_its_body_file() {
+        let relayed = Relayed::new();
+        relayed
+            .worker()
+            .start_session(build_id(), start(), build_line())
+            .unwrap();
+        relayed.ticks(2);
+        relayed.append(START);
+        relayed.ticks(2);
+        let kept = relayed.kept();
+        let folder = crate::factory::vims::relay::scripts::session_dir(session());
+        assert_eq!(
+            kept.typed,
+            vec![format!(
+                "/factory-build original-solutions/foundry#7 {folder}/body-1"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_later_send_with_a_body_names_its_body_file_and_carries_no_marker_prefix() {
+        let relayed = Relayed::new();
+        let id = relayed.started();
+        relayed.append(&marked(1));
+        relayed.append(&stopped("one done"));
+        relayed.ticks(2);
+        let _ = relayed.worker().send(
+            id,
+            Message::new(format!("Fix it. Read {BODY_PATH}"), "details".into()),
+            Some(1),
+        );
+        relayed.ticks(2);
+        let typed = relayed.kept().typed;
+        let folder = crate::factory::vims::relay::scripts::session_dir(session());
+        assert_eq!(typed[1], format!("Fix it. Read {folder}/body-2"));
+    }
+
+    #[test]
+    fn a_line_with_no_body_ends_with_its_marker() {
+        let relayed = Relayed::new();
+        let id = relayed.started();
+        relayed.append(&marked(1));
+        relayed.append(&stopped("one done"));
+        relayed.ticks(2);
+        let _ = relayed
+            .worker()
+            .send(id, crate::factory::messages::reminder(), Some(1));
+        relayed.ticks(2);
+        let typed = relayed.kept().typed;
+        assert_eq!(
+            typed[1],
+            format!(
+                "{} [foundry message 2]",
+                crate::factory::messages::RESULT_LINE_REMINDER
+            )
+        );
     }
 }
