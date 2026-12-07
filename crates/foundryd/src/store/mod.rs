@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session, Terminal, Workspace};
@@ -150,6 +151,54 @@ pub enum StoreError {
 /// One machine's SQLite database.
 pub struct Store {
     conn: Connection,
+    #[cfg(test)]
+    faults: std::cell::RefCell<BTreeMap<Op, usize>>,
+}
+
+#[derive(Clone)]
+pub struct SharedStore(Arc<Mutex<Store>>);
+
+impl SharedStore {
+    pub fn new(store: Store) -> Self {
+        Self(Arc::new(Mutex::new(store)))
+    }
+
+    pub fn inner(&self) -> &Arc<Mutex<Store>> {
+        &self.0
+    }
+
+    pub fn lock(&self) -> MutexGuard<'_, Store> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Store) -> T + Send + 'static,
+    ) -> T {
+        let shared = self.clone();
+        match tokio::task::spawn_blocking(move || work(&mut shared.lock())).await {
+            Ok(value) => value,
+            Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+            Err(_) => std::future::pending().await,
+        }
+    }
+}
+
+impl From<Arc<Mutex<Store>>> for SharedStore {
+    fn from(store: Arc<Mutex<Store>>) -> Self {
+        Self(store)
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Op {
+    Apply(&'static str),
+    ApplyFactory,
+    SessionTurn,
+    SessionsOf,
+    Since,
+    Workspace,
 }
 
 impl Store {
@@ -168,7 +217,41 @@ impl Store {
         }
         conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY;")?;
         migrate(&mut conn, MIGRATIONS.len())?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            #[cfg(test)]
+            faults: std::cell::RefCell::default(),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail(&self, op: Op, times: usize) {
+        let mut faults = self.faults.borrow_mut();
+        if times == 0 {
+            faults.remove(&op);
+        } else {
+            faults.insert(op, times);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn failing(&self, op: Op) -> usize {
+        self.faults.borrow().get(&op).copied().unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    fn fault(&self, op: Op) -> Result<(), StoreError> {
+        let mut faults = self.faults.borrow_mut();
+        match faults.get_mut(&op) {
+            Some(left) if *left > 0 => {
+                *left -= 1;
+                Err(StoreError::Sqlite(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                    None,
+                )))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// While `on`, every write fails and reads still work: how a test makes the store refuse
@@ -186,6 +269,8 @@ impl Store {
         if record.owner() != from {
             return Ok(Applied::NotOwner);
         }
+        #[cfg(test)]
+        self.fault(Op::Apply(key(record).0))?;
         let tx = self.conn.transaction()?;
         let applied = apply_in_tx(&tx, record, from)?;
         if applied == Applied::Stored {
@@ -243,6 +328,8 @@ impl Store {
     /// an error: `since` never silently skips a stored row. Reading such rows after a
     /// rollback belongs to sync (task 12) and rollback (task 18).
     pub fn since(&self, owner: MachineId, version: u64) -> Result<Vec<AnyRecord>, StoreError> {
+        #[cfg(test)]
+        self.fault(Op::Since)?;
         self.since_limited(owner, version, usize::MAX)
     }
 
@@ -273,6 +360,8 @@ impl Store {
 
     /// The workspace record with `id`, deleted or not, read by its key without the rest.
     pub fn workspace(&self, id: WorkspaceId) -> Result<Option<Record<Workspace>>, StoreError> {
+        #[cfg(test)]
+        self.fault(Op::Workspace)?;
         let mut query = self
             .conn
             .prepare_cached("SELECT record FROM records WHERE kind = 'workspace' AND id = ?1")?;
@@ -372,6 +461,8 @@ impl Store {
     /// session rows of `owner` are read, and one this build cannot parse, such as a newer
     /// build's, is left out with a warning, so it does not hide the rest.
     pub fn sessions_of(&self, owner: MachineId) -> Result<Vec<Record<Session>>, StoreError> {
+        #[cfg(test)]
+        self.fault(Op::SessionsOf)?;
         let mut query = self.conn.prepare_cached(
             "SELECT version, record FROM records WHERE owner = ?1 AND kind = 'session' \
              ORDER BY version",

@@ -129,7 +129,7 @@
 
 #[cfg(test)]
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Json;
@@ -144,7 +144,7 @@ use crate::factory::vims::relay::Relay;
 use crate::placement::Queue;
 use crate::secrets::{Secrets, redact};
 use crate::sessions::Sessions;
-use crate::store::{Store, StoreError};
+use crate::store::{SharedStore, Store, StoreError};
 use crate::sync::Peers;
 use crate::terminals::Terminals;
 #[cfg(test)]
@@ -414,17 +414,7 @@ async fn on_store<T: Send + 'static>(
     store: &Arc<Mutex<Store>>,
     work: impl FnOnce(&mut Store) -> Result<T, StoreError> + Send + 'static,
 ) -> Result<T, StoreError> {
-    let store = Arc::clone(store);
-    match tokio::task::spawn_blocking(move || {
-        work(&mut store.lock().unwrap_or_else(PoisonError::into_inner))
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-        // The runtime is shutting down, and drops the task that waits here with it.
-        Err(_) => std::future::pending().await,
-    }
+    SharedStore::from(Arc::clone(store)).run(work).await
 }
 
 /// A secret store for the API's tests that can be made unreadable, now or after some reads.

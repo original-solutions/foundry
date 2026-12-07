@@ -991,10 +991,6 @@ impl Inner {
     /// leaves its workspace out, and does not stop the others: the first such error comes back
     /// beside the ones found.
     async fn archived_by_workspace(&self) -> (Vec<WorkspaceId>, Option<SessionError>) {
-        #[cfg(test)]
-        if super::take_one(&self.fail_sweep_reads) {
-            return (Vec::new(), Some(super::busy().into()));
-        }
         let asked: Vec<WorkspaceId> = {
             let state = lock(&self.factory);
             let all: HashSet<WorkspaceId> = state.workspaces.values().copied().collect();
@@ -1263,7 +1259,7 @@ mod tests {
     use super::*;
     use crate::secrets::{GATEWAY, Kept, MemorySecrets, Secrets};
     use crate::sessions::Config;
-    use crate::store::Store;
+    use crate::store::{Op, Store};
     use crate::terminals::{Output, Terminals};
     use crate::test_log::Logged;
 
@@ -1459,10 +1455,11 @@ exec "$agent" "$@""#;
             self.server.abort();
             let _ = (&mut self.server).await;
             let sessions = self.again_using(secrets);
-            sessions
-                .inner
-                .fail_turn_reads
-                .store(reads, std::sync::atomic::Ordering::SeqCst);
+            {
+                let store = self.store.lock().unwrap();
+                store.fail(Op::ApplyFactory, 0);
+                store.fail(Op::SessionTurn, reads);
+            }
             drop(std::mem::replace(&mut self.sessions, sessions));
             self.sessions.adopt().await;
             self.server = serve(&self.listener, &self.sessions);
@@ -1518,10 +1515,7 @@ exec "$agent" "$@""#;
 
         /// The next `count` writes of a `session_turn` record fail, as a busy store would.
         fn fail_turn_writes(&self, count: usize) {
-            self.sessions
-                .inner
-                .fail_turn_writes
-                .store(count, std::sync::atomic::Ordering::SeqCst);
+            self.store.lock().unwrap().fail(Op::ApplyFactory, count);
         }
 
         /// Replaces the script a session started from now on runs.
@@ -3164,10 +3158,7 @@ exec "$agent" "$@""#;
             panic!("not Failed: {sent:?}");
         };
         assert_eq!(prompts, None, "{reason}");
-        f.sessions
-            .inner
-            .fail_turn_reads
-            .store(0, std::sync::atomic::Ordering::SeqCst);
+        f.store.lock().unwrap().fail(Op::SessionTurn, 0);
         let probe = f
             .sessions
             .send_factory(id, Fx::message("probe"), Some(1))
@@ -3293,10 +3284,7 @@ exec "$agent" "$@""#;
                 matches!(unread, Err(SendRefused::Failed { prompts: None, .. })),
                 "{unread:?}"
             );
-            f.sessions
-                .inner
-                .fail_turn_reads
-                .store(0, std::sync::atomic::Ordering::SeqCst);
+            f.store.lock().unwrap().fail(Op::SessionTurn, 0);
         }
         refuses_a_send_until_its_box_takes_keys(&f, id).await;
     }
@@ -4344,10 +4332,7 @@ exec "$agent" "$@""#;
             })
             .await;
         }
-        f.sessions
-            .inner
-            .fail_sweep_reads
-            .store(3, std::sync::atomic::Ordering::SeqCst);
+        f.store.lock().unwrap().fail(Op::Workspace, 9);
         f.archive(kept, project, false);
         f.archive(live, project, true);
         f.archive(archived, project, true);
@@ -4698,10 +4683,7 @@ exec "$agent" "$@""#;
     async fn a_factory_start_whose_record_cannot_be_written_errs_and_leaves_nothing() {
         let f = Fx::new("- wait_input\n").await;
         let project = ProjectId::random();
-        f.sessions
-            .inner
-            .fail_writes
-            .store(1, std::sync::atomic::Ordering::SeqCst);
+        f.store.lock().unwrap().fail(Op::Apply("session"), 1);
 
         let error = f
             .sessions

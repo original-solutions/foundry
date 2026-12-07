@@ -680,7 +680,10 @@ fn a_store_in_the_rollback_journal_keeps_its_records_and_moves_to_the_write_ahea
         conn.execute_batch("PRAGMA journal_mode = DELETE; PRAGMA temp_store = MEMORY;")
             .unwrap();
         migrate(&mut conn, MIGRATIONS.len()).unwrap();
-        let mut old = Store { conn };
+        let mut old = Store {
+            conn,
+            faults: Default::default(),
+        };
         assert_eq!(
             old.apply(&workspace(owner, 3), owner).unwrap(),
             Applied::Stored
@@ -2666,7 +2669,10 @@ fn the_factory_migration_runs_on_a_p1_database_and_leaves_records_untouched() {
     {
         let mut conn = rusqlite::Connection::open(&path).unwrap();
         migrate(&mut conn, 1).unwrap();
-        let mut p1 = Store { conn };
+        let mut p1 = Store {
+            conn,
+            faults: Default::default(),
+        };
         for record in every_kind(owner, 5) {
             assert_eq!(p1.apply(&record, owner).unwrap(), Applied::Stored);
         }
