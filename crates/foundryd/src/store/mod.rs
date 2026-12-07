@@ -617,3 +617,140 @@ fn to_sql(what: &'static str, value: u64) -> Result<i64, StoreError> {
 fn from_sql(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
+
+#[cfg(test)]
+mod shared_store {
+    use super::*;
+
+    fn shared() -> (tempfile::TempDir, SharedStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        (dir, SharedStore::new(store))
+    }
+
+    fn is_busy(error: &StoreError) -> bool {
+        matches!(
+            error,
+            StoreError::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
+                if failure.code == rusqlite::ErrorCode::DatabaseBusy
+        )
+    }
+
+    #[tokio::test]
+    async fn run_returns_the_value_the_closure_computed_with_the_store() {
+        let (_dir, shared) = shared();
+        let owner = MachineId(uuid::Uuid::from_u128(1));
+
+        let records = shared.run(move |store| store.since(owner, 0)).await;
+
+        assert!(records.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn run_raises_a_panic_of_the_closure_in_the_awaiting_task() {
+        let (_dir, shared) = shared();
+
+        let joined = tokio::spawn(async move {
+            shared
+                .run(|_| -> () {
+                    panic!("the closure panicked");
+                })
+                .await
+        })
+        .await;
+
+        let error = joined.unwrap_err();
+        assert!(error.is_panic());
+        let payload = error.into_panic();
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"the closure panicked")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mutex_poisoned_by_a_panicking_holder_still_serves_lock_and_run() {
+        let (_dir, shared) = shared();
+        let holder = shared.clone();
+        let poisoned = std::thread::spawn(move || {
+            let _guard = holder.lock();
+            panic!("a holder panicked");
+        })
+        .join();
+        assert!(poisoned.is_err());
+        assert!(shared.inner().is_poisoned());
+        let owner = MachineId(uuid::Uuid::from_u128(1));
+
+        assert!(shared.lock().since(owner, 0).unwrap().is_empty());
+        assert!(shared.run(move |store| store.since(owner, 0)).await.is_ok());
+    }
+
+    #[test]
+    fn the_shared_store_converts_from_and_exposes_the_arc_it_wraps() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        let arc = Arc::new(Mutex::new(store));
+
+        let shared = SharedStore::from(Arc::clone(&arc));
+
+        assert!(Arc::ptr_eq(shared.inner(), &arc));
+    }
+
+    #[test]
+    fn a_counted_fault_fails_the_next_calls_of_one_op_and_then_lets_it_succeed() {
+        let (_dir, shared) = shared();
+        let owner = MachineId(uuid::Uuid::from_u128(1));
+        let store = shared.lock();
+        store.fail(Op::Since, 2);
+
+        assert!(is_busy(&store.since(owner, 0).unwrap_err()));
+        assert_eq!(store.failing(Op::Since), 1);
+        assert!(store.sessions_of(owner).is_ok());
+        assert!(is_busy(&store.since(owner, 0).unwrap_err()));
+        assert_eq!(store.failing(Op::Since), 0);
+        assert!(store.since(owner, 0).is_ok());
+    }
+
+    #[test]
+    fn a_fault_of_zero_clears_the_count() {
+        let (_dir, shared) = shared();
+        let owner = MachineId(uuid::Uuid::from_u128(1));
+        let store = shared.lock();
+        store.fail(Op::Since, 5);
+
+        store.fail(Op::Since, 0);
+
+        assert!(store.since(owner, 0).is_ok());
+    }
+
+    #[test]
+    fn a_fault_on_apply_names_the_kind_of_record_it_fails() {
+        let (_dir, shared) = shared();
+        let me = MachineId(uuid::Uuid::from_u128(1));
+        let record = AnyRecord::Terminal(Record {
+            owner: me,
+            version: 1,
+            deleted: false,
+            body: Terminal {
+                id: TerminalId(uuid::Uuid::from_u128(2)),
+                workspace: WorkspaceId(uuid::Uuid::from_u128(1)),
+                state: foundry_proto::state::TerminalState::Running,
+                exit_code: None,
+            },
+        });
+        let mut store = shared.lock();
+        store.fail(Op::Apply("session"), 1);
+
+        assert_eq!(store.apply(&record, me).unwrap(), Applied::Stored);
+        assert_eq!(store.failing(Op::Apply("session")), 1);
+        store.fail(Op::Apply("terminal"), 1);
+        let again = match record {
+            AnyRecord::Terminal(mut r) => {
+                r.version = 2;
+                AnyRecord::Terminal(r)
+            }
+            other => other,
+        };
+        assert!(is_busy(&store.apply(&again, me).unwrap_err()));
+    }
+}
