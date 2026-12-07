@@ -3606,6 +3606,48 @@ mod tests {
             assert_eq!(cause["step"], "forward");
             assert_eq!(cause["reason"], "feedback-resend");
         }
+
+        fn ready_to_launch_with_no_approval() -> World {
+            let mut world = World::reviewed();
+            assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+            world.rig.worker.on_create(Ok(fresh()));
+            assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
+            let written = world.events();
+            let Rig { _dir, ledger, .. } = Rig::new();
+            world.rig._dir = _dir;
+            world.rig.ledger = ledger;
+            for event in written {
+                if event.event == "step_changed"
+                    && event.data["step"]
+                        .as_str()
+                        .is_some_and(|step| step.starts_with("approved "))
+                {
+                    continue;
+                }
+                let replayed: Event = serde_json::from_value(serde_json::json!({
+                    "event": event.event,
+                    "data": event.data,
+                }))
+                .unwrap();
+                world.rig.write(&world.run, replayed);
+            }
+            world.rig.view = round_view();
+            world
+        }
+
+        #[test]
+        fn a_feedback_round_reaching_its_launch_with_no_recorded_approval_is_stuck_unconfirmed() {
+            let world = ready_to_launch_with_no_approval();
+            world.rig.worker.on_start_session(Ok(round_session()));
+            assert_eq!(
+                world.go(),
+                FeedbackStep::Stuck {
+                    reason: messages::CANNOT_CONFIRM.into()
+                }
+            );
+            assert!(world.starts().is_empty());
+            assert!(world.sends().is_empty());
+        }
     }
 
     mod feedback_stopping_a_round {

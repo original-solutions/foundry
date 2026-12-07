@@ -989,12 +989,14 @@ mod one_carry_on {
     fn a_resume_reaching_its_launch_with_no_recorded_approval_is_invalid_and_starts_nothing() {
         let (rig, run) = ready_to_launch_with_no_approval();
         rig.worker.on_start_session(Ok(resumed_session()));
+        let before = rig.events(&run).len();
         let outcome = advance(&rig.ctx(), &run);
         assert!(
             matches!(&outcome, Err(RunError::Invalid(why)) if why.contains("records no approval")),
             "{outcome:?}"
         );
-        assert!(start_calls(&rig).is_empty());
+        assert_eq!(rig.events(&run).len(), before);
+        assert!(rig.worker.calls().is_empty());
     }
 
     #[test]
