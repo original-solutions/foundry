@@ -2086,6 +2086,20 @@ mod the_launch {
         }
 
         #[test]
+        fn a_takeover_approves_on_a_ready_removal_by_an_earlier_login_of_the_project() {
+            let mut rig = Rig::new();
+            rig.project.login = "second".into();
+            rig.project.logins = vec![LOGIN.into(), "second".into()];
+            rig.worker.on_create(Ok(ws_id()));
+            let run = taken_over(&rig, elsewhere());
+            rig.sim.set_approval(removed_by_the_claim("tom", &[]));
+            assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+            let approved = rig.events(&run)[0].cause.clone().unwrap();
+            assert_eq!(approved["reason"], "approved");
+            assert_eq!(approved["actor"], "tom");
+        }
+
+        #[test]
         fn a_takeover_finds_a_claim_comment_the_projects_app_bot_posted() {
             let bot_claimed = |rig: &Rig| -> RunId {
                 let run = run_id(1);
@@ -3444,6 +3458,22 @@ mod the_launch {
             let rig = rig_for_second_attempt();
             rig.sim
                 .closing_pull(12, "fac/8-1", "main", "SoftFac-Bot", false);
+            let run = second_attempt(&rig);
+            pass(&rig, &run);
+            assert_eq!(
+                first_create(&rig).checkout,
+                Checkout::Branch {
+                    name: "fac/8-1".into()
+                }
+            );
+        }
+
+        #[test]
+        fn carries_on_from_an_open_pull_request_an_earlier_login_of_the_project_opened() {
+            let mut rig = rig_for_second_attempt();
+            rig.project.login = "second".into();
+            rig.project.logins = vec![LOGIN.into(), "second".into()];
+            rig.sim.closing_pull(12, "fac/8-1", "main", LOGIN, false);
             let run = second_attempt(&rig);
             pass(&rig, &run);
             assert_eq!(
