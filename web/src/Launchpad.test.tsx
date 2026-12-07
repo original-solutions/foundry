@@ -412,3 +412,39 @@ describe("Launchpad", () => {
     expect(within(states).getAllByRole("listitem").map((i) => i.querySelector("[data-glyph]")?.getAttribute("data-glyph"))).toEqual(["working", "waiting", "ready"]);
   });
 });
+
+describe("a start's outcome in view", () => {
+  afterEach(() => {
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  });
+
+  it("brings what went wrong into view, so a phone that cannot show the whole box still sees why Start did nothing", async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = function (this: Element, options?: boolean | ScrollIntoViewOptions) {
+      scrolled(this, options);
+    };
+    mockFetch(json(500, { error: "git fetch failed: ERROR: Repository not found.", reason: "git_fetch" }));
+    await renderApp(<Harness />);
+
+    fireEvent.change(promptBox(), { target: { value: "Tidy the README" } });
+    fireEvent.click(start());
+
+    const alert = await screen.findByRole("alert");
+    await waitFor(() => expect(scrolled).toHaveBeenCalledWith(alert, { block: "nearest" }));
+  });
+
+  it("drops a failed start's words once another project is picked, so they never name a repo that was not the one tried", async () => {
+    mockFetch(json(500, { error: "git fetch failed: ERROR: Repository not found.", reason: "git_fetch" }));
+    await renderApp(<Harness />);
+
+    fireEvent.change(promptBox(), { target: { value: "Tidy the README" } });
+    fireEvent.click(start());
+    expect((await screen.findByRole("alert")).textContent).toMatch(/could not fetch the repo of demo/);
+
+    fireEvent.click(screen.getByRole("radio", { name: "other" }));
+
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(promptBox()).toHaveProperty("value", "Tidy the README");
+    expect(start().disabled).toBe(false);
+  });
+});
