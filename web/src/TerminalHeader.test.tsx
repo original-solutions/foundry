@@ -1,8 +1,9 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Changes, Shipping } from "./api";
+import type { Changes, FactoryStatus, HostSession, Shipping } from "./api";
 import { changesQuery, GLANCE_EVERY } from "./ChangesPanel";
 import { fleet, locate } from "./fleet";
+import { Keyboards } from "./HostRunCard";
 import { headerFit, TerminalHeader } from "./TerminalHeader";
 import { ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { json, renderApp } from "./test-utils";
@@ -150,5 +151,67 @@ describe("TerminalHeader", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("Take over and Hand back", () => {
+  const relay = (over: Partial<HostSession> = {}): HostSession => ({
+    session: "r1",
+    generation: 1,
+    owner: ME,
+    workspace: "w9",
+    project: "p1",
+    task: { kind: "factory", run: "o__r__162__1" },
+    state: "working",
+    offset: 0,
+    prompts: 1,
+    steps: { launch: 1, capture: 0, kill: 0, wake: 0 },
+    keyboard: { holder: "factory" },
+    power: "running",
+    ...over,
+  });
+  const status = (over: { step?: string; gating?: boolean } = {}) =>
+    ({
+      "o/r": { runs: [{ run: "o__r__162__1", title: "t", step: "building", machine: ME, gate_retries_used: 0, minutes_used: 1, workspaces: [], sessions: [], holds_slot: true, holds_gate: false, relaunching: false, ...over }], held_up: [] },
+    }) as unknown as Record<string, FactoryStatus>;
+
+  async function relayed(sessions: HostSession[], factory: Record<string, FactoryStatus>) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/api/machine") return json(200, { id: ME });
+        throw new Error(`unexpected request ${url}`);
+      }),
+    );
+    const machines = fleet([sample(ME, 1)], settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }] }));
+    await renderApp(
+      <Keyboards.Provider value={{ sessions, factory }}>
+        <TerminalHeader id="r1" located={locate(machines, "r1", sessions, [])!} onSessions={() => {}} onJump={() => {}} onChanges={() => {}} />
+      </Keyboards.Provider>,
+    );
+    return await screen.findByRole("banner", { name: "Open terminal" });
+  }
+
+  it("offers Take over on a relay factory session whose run is building", async () => {
+    const bar = await relayed([relay()], status());
+    expect(within(bar).queryByRole("button", { name: "Take over" })).not.toBeNull();
+    expect(within(bar).queryByRole("button", { name: "Hand back" })).toBeNull();
+  });
+
+  it("does not offer Take over while the run's build is at rest for its gate", async () => {
+    const bar = await relayed([relay()], status({ gating: true }));
+    expect(within(bar).queryByRole("button", { name: "Take over" })).toBeNull();
+  });
+
+  it("offers Hand back while the person holds the keyboard", async () => {
+    const bar = await relayed([relay({ keyboard: { holder: "person" } })], status());
+    expect(within(bar).queryByRole("button", { name: "Hand back" })).not.toBeNull();
+    expect(within(bar).queryByRole("button", { name: "Take over" })).toBeNull();
+  });
+
+  it("offers neither on a manual relay session", async () => {
+    const bar = await relayed([relay({ task: { kind: "manual" } })], status());
+    expect(within(bar).queryByRole("button", { name: "Take over" })).toBeNull();
+    expect(within(bar).queryByRole("button", { name: "Hand back" })).toBeNull();
   });
 });
