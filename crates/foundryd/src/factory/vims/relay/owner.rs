@@ -116,10 +116,10 @@ enum Lifecycle {
     Settled { ours: bool, stage: Stage },
 }
 
-enum WriterFence {
+enum FailedRecord {
     Wait,
-    Failed,
-    Passed,
+    Drop,
+    Keep,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -912,13 +912,13 @@ impl Owner {
             if held.failure.is_none() || held.generation >= generation {
                 break previous;
             }
-            match self.writer_fence(ctx, held) {
-                WriterFence::Wait => return false,
-                WriterFence::Failed => {
+            match self.judge_failed_record(ctx, held) {
+                FailedRecord::Wait => return false,
+                FailedRecord::Drop => {
                     dropped.insert((held.generation, held.owner));
                     last_dropped = Some(held.clone());
                 }
-                WriterFence::Passed => break previous,
+                FailedRecord::Keep => break previous,
             }
         };
         let previous = match previous {
@@ -1107,14 +1107,14 @@ impl Owner {
         true
     }
 
-    fn writer_fence(&mut self, ctx: &Ctx, failed: &HostSession) -> WriterFence {
+    fn judge_failed_record(&mut self, ctx: &Ctx, failed: &HostSession) -> FailedRecord {
         let step = SessionStep::Fence {
             generation: failed.generation,
             machine: failed.owner,
         };
         let from = first_attempt(&failed.attempts, &step);
         let Some(found) = probe(ctx, &mut self.listed, self.plan.session, &step, from) else {
-            return WriterFence::Wait;
+            return FailedRecord::Wait;
         };
         if !found.any {
             tracing::warn!(
@@ -1123,16 +1123,16 @@ impl Owner {
                 failed.generation,
                 failed.owner
             );
-            return WriterFence::Passed;
+            return FailedRecord::Keep;
         }
         let exited_non_zero = found
             .finished
             .iter()
             .any(|(_, code)| code.is_some_and(|code| code != 0));
         if exited_non_zero && !found.ran(0) {
-            WriterFence::Failed
+            FailedRecord::Drop
         } else {
-            WriterFence::Passed
+            FailedRecord::Keep
         }
     }
 
