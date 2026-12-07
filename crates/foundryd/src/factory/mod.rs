@@ -1147,6 +1147,7 @@ fn one_pass<H: Host>(
                 me: shared.me,
                 repo: watched.repo.clone(),
                 project: watched.project,
+                login: watched.login.clone(),
                 options: options.clone(),
                 hide: shared.host.hide(),
             },

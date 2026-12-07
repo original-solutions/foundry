@@ -219,6 +219,7 @@ impl Rig {
             me: me(),
             repo: "acme/widgets".into(),
             project: project(),
+            login: "tomkaczocha".into(),
             options: VimsOptions {
                 template: "widgets".into(),
                 gate_template: String::new(),

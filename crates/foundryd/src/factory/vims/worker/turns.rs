@@ -263,6 +263,14 @@ pub(super) fn key_of(run: &RunId, entry: &VimsWorkspace, step: &Step) -> String 
 /// well-formed result line (exactly `FACTORY-STOP: needs-info` or `FACTORY-STOP: stuck`, or a
 /// `FACTORY-DONE: <url>` the run reads as a pull request on `repo`), since the run reads it
 /// from what is returned; anything else is hidden whole.
+pub(super) fn for_vims(body: String, login: &str) -> String {
+    body.replacen(
+        &token_sentence(login),
+        &host_token_sentence(HostKind::Vims, login),
+        1,
+    )
+}
+
 pub(super) fn hidden(text: &str, repo: &str) -> String {
     let Some((before, last)) = split_last_line(text) else {
         return text::for_comment(text);
@@ -635,13 +643,7 @@ impl VimsWorker<'_> {
                 "the first message has a body and its line names no file".into(),
             ));
         }
-        let body = first.body.map(|body| {
-            body.replacen(
-                &token_sentence(&start.login),
-                &host_token_sentence(HostKind::Vims, &start.login),
-                1,
-            )
-        });
+        let body = first.body.map(|body| for_vims(body, &start.login));
         let line = first
             .line
             .replace(BODY_PATH, &scripts::body_path(session, 1));

@@ -5,39 +5,18 @@ use foundry_proto::factory::{HostSession, Keyboard, Power, SessionTask};
 use foundry_proto::state::SessionState;
 
 use super::ends::{Rounds, key_at};
-use super::turns::{Carried, Ready, UNREADABLE, hidden, turns_ending};
+use super::turns::{Carried, Ready, UNREADABLE, for_vims, hidden, turns_ending};
 use super::*;
 use crate::factory::ledger::events::names;
 use crate::factory::ledger::steps::{TURN_READ, canonical};
-use crate::factory::messages::{self, host_token_sentence, token_sentence};
-use crate::factory::vims::relay::Relay;
+use crate::factory::messages;
 use crate::factory::vims::relay::hook;
 use crate::factory::vims::relay::owner::{Plan, Progress};
 use crate::factory::vims::relay::schedule::Gate;
 use crate::factory::vims::relay::scripts::{self as relay_scripts, Kind, Launch};
 use crate::factory::vims::relay::sends::{Queued, TurnRead};
+use crate::factory::vims::relay::{Relay, UNSIZED_VCPU};
 use crate::sessions::factory::BODY_PATH;
-
-const UNSIZED_VCPU: u32 = 4;
-
-fn vims_token(body: String) -> String {
-    let shape = token_sentence("login");
-    let Some((before, after)) = shape.split_once("login") else {
-        return body;
-    };
-    let login = body
-        .split_once(before)
-        .and_then(|(_, rest)| rest.split_once(after))
-        .map(|(login, _)| login.to_owned());
-    match login {
-        Some(login) => body.replacen(
-            &token_sentence(&login),
-            &host_token_sentence(HostKind::Vims, &login),
-            1,
-        ),
-        None => body,
-    }
-}
 
 fn marked(n: u32, line: &str, body: Option<&String>) -> String {
     match body {
@@ -476,7 +455,7 @@ impl VimsWorker<'_> {
         let line = first
             .line
             .replace(BODY_PATH, &relay_scripts::body_path(&folder, 1));
-        let body = first.body.map(vims_token);
+        let body = first.body.map(|body| for_vims(body, &self.scope.login));
         let Some((line, body)) = self.hidden_launch(line, body) else {
             return Err(WorkerError::Failed(UNREADABLE.into()));
         };
@@ -609,7 +588,10 @@ impl VimsWorker<'_> {
             .line
             .replace(BODY_PATH, &relay_scripts::body_path(&folder, n));
         let this = self
-            .hidden_launch(line, message.body.map(vims_token))
+            .hidden_launch(
+                line,
+                message.body.map(|body| for_vims(body, &self.scope.login)),
+            )
             .map(|(line, body)| Queued {
                 n,
                 line: marked(n, &line, body.as_ref()),

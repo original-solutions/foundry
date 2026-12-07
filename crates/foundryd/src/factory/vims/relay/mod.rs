@@ -31,7 +31,7 @@ use owner::{Ctx, Owner, Plan, Standing};
 use schedule::READ_EVERY;
 
 const POLL: Duration = Duration::from_millis(100);
-const UNSIZED_VCPU: u32 = 4;
+pub(crate) const UNSIZED_VCPU: u32 = 4;
 
 pub type Client = Box<dyn Fn() -> Option<Arc<dyn Vims>> + Send + Sync>;
 
