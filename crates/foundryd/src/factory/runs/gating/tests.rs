@@ -9804,6 +9804,32 @@ mod review_stage {
     }
 
     #[test]
+    fn a_pr_or_issue_closed_while_its_review_runs_archives_it_and_saves_no_round() {
+        for closed in ["pr", "issue"] {
+            let (mut rig, run, hub) = on();
+            reviewing(&mut rig, &run);
+            if closed == "pr" {
+                hub.set_state("CLOSED");
+            } else {
+                rig.sim.set_closed(true);
+            }
+            let mut step = go(&rig, &run);
+            for _ in 0..4 {
+                if !gate_holds_slot(&rig.events(&run)) {
+                    break;
+                }
+                view(&mut rig, &run, 1, &[], &[], true);
+                step = go(&rig, &run);
+            }
+            assert!(archived(&rig).contains(&gate_ws(2)), "{closed}: {step:?}");
+            assert!(!gate_holds_slot(&rig.events(&run)), "{closed}: {step:?}");
+            assert!(!has_step(&rig, &run, "review-saved "), "{closed}");
+            assert!(!has_step(&rig, &run, "review-passed "), "{closed}");
+            assert!(hub.lock().pulls[&12].draft, "{closed}");
+        }
+    }
+
+    #[test]
     fn an_interruption_after_the_review_posted_its_round_acts_on_that_round() {
         let (mut rig, run, hub) = on();
         reviewing(&mut rig, &run);
