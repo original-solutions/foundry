@@ -251,6 +251,11 @@ impl Owner {
         self.session.power
     }
 
+    #[cfg(test)]
+    pub(super) fn set_keyboard(&mut self, keyboard: Keyboard) {
+        self.session.keyboard = keyboard;
+    }
+
     pub fn retire(&mut self) {
         self.overtaken();
     }

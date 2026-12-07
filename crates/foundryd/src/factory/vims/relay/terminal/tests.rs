@@ -84,6 +84,10 @@ impl Rig {
     }
 
     fn with(listed: bool) -> Self {
+        Self::build(listed, true)
+    }
+
+    fn build(listed: bool, holds: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(Mutex::new(Store::open(dir.path().join("a.db")).unwrap()));
         let vims = Arc::new(FakeVims::new());
@@ -91,7 +95,9 @@ impl Rig {
             vims.workspace(WS);
         }
         for _ in 0..16 {
-            vims.on("hold", crate::factory::vims::Reply::ok("{}"));
+            if holds {
+                vims.on("hold", crate::factory::vims::Reply::ok("{}"));
+            }
         }
         let clock = Arc::new(FakeClock::new());
         let room = Arc::new(Room {
@@ -308,6 +314,25 @@ mod looking {
     }
 
     #[test]
+    fn a_failing_hold_is_retried_no_sooner_than_its_own_schedule() {
+        let rig = Rig::build(true, false);
+        let session = rig.session(SessionTask::Manual, Power::Running);
+        let view = View::open(&rig.relay, session).unwrap();
+        let before = rig.holds();
+
+        assert!(!view.renew());
+        assert_eq!(rig.holds(), before + 1);
+        rig.clock.advance(POLL);
+        assert!(!view.renew());
+        rig.clock.advance(POLL);
+        assert!(!view.renew());
+        assert_eq!(rig.holds(), before + 1);
+        rig.clock.advance(RENEW_EVERY);
+        assert!(!view.renew());
+        assert_eq!(rig.holds(), before + 2);
+    }
+
+    #[test]
     fn framing_puts_the_notice_first_and_turns_bare_newlines_into_carriage_returns() {
         let framed = String::from_utf8(opening(b"one\ntwo\r\nthree")).unwrap();
         assert_eq!(framed, format!("{NOTICE}\r\none\r\ntwo\r\nthree\r\n"));
@@ -327,7 +352,7 @@ mod driving {
     use super::*;
     use std::time::Instant;
 
-    fn terminals(rig: &Rig) -> (Arc<Terminals>, tempfile::TempDir) {
+    pub(super) fn terminals(rig: &Rig) -> (Arc<Terminals>, tempfile::TempDir) {
         assert!(holder_ready(), "build foundry-holder first");
         let data = tempfile::Builder::new()
             .prefix("ft")
@@ -394,7 +419,7 @@ mod driving {
     async fn leaving_stops_renewing_and_hangs_the_child_up() {
         let rig = Rig::new();
         let session = rig.session(SessionTask::Manual, Power::Running);
-        let (terminals, _data) = terminals(&rig);
+        let (terminals, data) = terminals(&rig);
         rig.vims.tty_child(&["sh", "-c", "printf shown; sleep 30"]);
         let open = open(rig.relay.clone(), terminals.clone(), session)
             .await
@@ -420,6 +445,7 @@ mod driving {
             assert!(Instant::now() < deadline, "the viewer never left");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        hung_up(data.path()).await;
         rig.clock.advance(RENEW_EVERY * 3);
         tokio::time::sleep(Duration::from_millis(600)).await;
         assert_eq!(rig.holds(), held);
@@ -467,5 +493,255 @@ mod driving {
         assert!(quiet.is_err());
         let _ = TerminalId(Uuid::nil());
         let _ = Standing::Owned;
+    }
+
+    fn attached(rig: &Rig, index: usize) -> String {
+        rig.vims.ttys()[index].1.argv.last().cloned().unwrap()
+    }
+
+    async fn ttys(rig: &Rig, count: usize) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while rig.vims.ttys().len() < count {
+            assert!(
+                Instant::now() < deadline,
+                "only {} terminals were opened",
+                rig.vims.ttys().len()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn no_more_than(rig: &Rig, count: usize) {
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert_eq!(rig.vims.ttys().len(), count);
+    }
+
+    async fn ended(output: &mut Output) -> Option<TerminalError> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < deadline, "the stream never ended");
+            match tokio::time::timeout(Duration::from_millis(100), output.next()).await {
+                Ok(Some(Err(error))) => return Some(error),
+                Ok(None) => return None,
+                _ => {}
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn steady_output_does_not_starve_the_keyboard_recheck() {
+        let rig = Rig::new();
+        let session = rig.session(factory(), Power::Running);
+        let (terminals, _data) = terminals(&rig);
+        rig.vims
+            .tty_child(&["sh", "-c", "while true; do printf x; sleep 0.02; done"]);
+        rig.vims.tty_child(&["sh", "-c", "printf second; sleep 30"]);
+        let open = open(rig.relay.clone(), terminals.clone(), session)
+            .await
+            .unwrap();
+        let mut output = open.output;
+        text(&mut output, "xxx").await;
+        assert_eq!(attached(&rig, 0), "read-only");
+
+        rig.relay
+            .with(session, |owner, _| owner.set_keyboard(Keyboard::Person))
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while rig.vims.ttys().len() < 2 {
+            assert!(
+                Instant::now() < deadline,
+                "the keyboard was never rechecked"
+            );
+            let _ = tokio::time::timeout(Duration::from_millis(50), output.next()).await;
+        }
+        assert_eq!(attached(&rig, 1), "read-write");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_owner_that_is_overtaken_ends_a_live_terminal_and_hangs_the_child_up() {
+        let rig = Rig::new();
+        let session = rig.session(SessionTask::Manual, Power::Running);
+        let (terminals, data) = terminals(&rig);
+        rig.vims.tty_child(&["sh", "-c", "printf shown; sleep 30"]);
+        let open = open(rig.relay.clone(), terminals.clone(), session)
+            .await
+            .unwrap();
+        let mut output = open.output;
+        text(&mut output, "shown").await;
+
+        rig.relay.own(Plan {
+            generation: 2,
+            ..plan(session, SessionTask::Manual, Power::Running)
+        });
+
+        assert!(matches!(
+            ended(&mut output).await,
+            Some(TerminalError::Gone(_)) | None
+        ));
+        no_more_than(&rig, 1).await;
+        hung_up(data.path()).await;
+    }
+
+    fn held_sockets(data: &std::path::Path) -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(data.join("held"))
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.path())
+                    .filter(|path| path.extension().is_some_and(|ext| ext == "sock"))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    async fn hung_up(data: &std::path::Path) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !held_sockets(data).is_empty() {
+            assert!(Instant::now() < deadline, "the child was never hung up");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn input_typed_while_the_view_waits_is_dropped_and_never_stalls_the_socket() {
+        let rig = Rig::new();
+        *rig.room.granted.lock().unwrap() = false;
+        rig.vims.sleep(WS);
+        let session = rig.session(SessionTask::Manual, Power::Asleep);
+        let (terminals, _data) = terminals(&rig);
+        rig.vims.tty_child(&[
+            "bash",
+            "-c",
+            "stty -echo; read -t 3 line; printf \"got:[%s]\" \"$line\"; sleep 30",
+        ]);
+        let open = open(rig.relay.clone(), terminals.clone(), session)
+            .await
+            .unwrap();
+        let mut output = open.output;
+        text(&mut output, FULL).await;
+
+        let sent = tokio::time::timeout(Duration::from_secs(5), async {
+            for _ in 0..200 {
+                open.typed
+                    .send(Typed::Input(Bytes::from("typed\n")))
+                    .await
+                    .unwrap();
+            }
+        })
+        .await;
+        assert!(sent.is_ok(), "the typed channel filled and stalled");
+
+        *rig.room.granted.lock().unwrap() = true;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while rig.vims.ttys().is_empty() {
+            assert!(Instant::now() < deadline, "the session never woke");
+            rig.tick();
+            let _ = tokio::time::timeout(Duration::from_millis(100), output.next()).await;
+        }
+        let seen = text(&mut output, "got:[").await;
+        assert!(seen.contains("got:[]"), "{seen}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_read_only_viewer_s_resize_reaches_its_own_holder() {
+        let rig = Rig::new();
+        let session = rig.session(factory(), Power::Running);
+        let (terminals, _data) = terminals(&rig);
+        rig.vims
+            .tty_child(&["bash", "-c", "sleep 1; stty size; sleep 30"]);
+        let open = open(rig.relay.clone(), terminals.clone(), session)
+            .await
+            .unwrap();
+        let mut output = open.output;
+        open.typed
+            .send(Typed::Resize {
+                cols: 100,
+                rows: 30,
+            })
+            .await
+            .unwrap();
+
+        let seen = text(&mut output, "100").await;
+        assert!(seen.contains("30 100"), "{seen}");
+        assert_eq!(attached(&rig, 0), "read-only");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_terminal_that_keeps_ending_is_retried_with_a_growing_wait_and_says_reconnecting_once()
+     {
+        let rig = Rig::new();
+        let session = rig.session(SessionTask::Manual, Power::Running);
+        let (terminals, _data) = terminals(&rig);
+        for _ in 0..3 {
+            rig.vims.tty_child(&["sh", "-c", "printf up"]);
+        }
+        rig.vims.tty_child(&["sh", "-c", "printf last; sleep 30"]);
+        let open = open(rig.relay.clone(), terminals.clone(), session)
+            .await
+            .unwrap();
+        let mut output = open.output;
+        let mut all = text(&mut output, RECONNECTING).await;
+        no_more_than(&rig, 1).await;
+
+        rig.clock.advance(RETRY_AFTER);
+        ttys(&rig, 2).await;
+        all.push_str(&text(&mut output, "up").await);
+        no_more_than(&rig, 2).await;
+        rig.clock.advance(RETRY_AFTER);
+        no_more_than(&rig, 2).await;
+        rig.clock.advance(RETRY_AFTER);
+        ttys(&rig, 3).await;
+
+        assert_eq!(all.matches(RECONNECTING).count(), 1, "{all}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_terminal_whose_session_has_ended_is_not_attached_again() {
+        let rig = Rig::new();
+        let session = rig.session(SessionTask::Manual, Power::Running);
+        let (terminals, _data) = terminals(&rig);
+        rig.vims.tty_child(&["sh", "-c", "printf up; sleep 0.3"]);
+        rig.vims.tty_child(&["sh", "-c", "printf again; sleep 30"]);
+        let open = open(rig.relay.clone(), terminals.clone(), session)
+            .await
+            .unwrap();
+        let mut output = open.output;
+        text(&mut output, "up").await;
+        rig.vims.end_session(WS, session);
+        rig.clock.advance(RETRY_AFTER * 4);
+
+        let mut seen = String::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut closed = false;
+        while !closed {
+            assert!(
+                Instant::now() < deadline,
+                "never said the session ended: {seen}"
+            );
+            match tokio::time::timeout(Duration::from_millis(100), output.next()).await {
+                Ok(Some(Ok(bytes))) => seen.push_str(&String::from_utf8_lossy(&bytes)),
+                Ok(Some(Err(_)) | None) => closed = true,
+                Err(_) => {}
+            }
+        }
+        assert!(seen.contains("not running"), "{seen}");
+        no_more_than(&rig, 1).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_terminal_that_cannot_be_opened_is_not_retried_every_poll() {
+        let rig = Rig::new();
+        let session = rig.session(SessionTask::Manual, Power::Running);
+        let (terminals, _data) = terminals(&rig);
+        rig.vims.fail_tty();
+        let open = open(rig.relay.clone(), terminals.clone(), session)
+            .await
+            .unwrap();
+        let mut output = open.output;
+        let seen = text(&mut output, "could not be opened").await;
+        assert!(seen.contains("could not be opened"), "{seen}");
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(rig.vims.ttys().len(), 1);
     }
 }

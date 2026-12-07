@@ -104,6 +104,7 @@ struct State {
     lost: Vec<String>,
     ttys: Vec<(String, Exec)>,
     children: VecDeque<Vec<String>>,
+    tty_fails: bool,
 }
 
 impl FakeVims {
@@ -165,6 +166,16 @@ impl FakeVims {
 
     pub fn pane_at(&self, id: &str, session: SessionId, time: u64) -> &Self {
         self.lock().kept.session(id, session).pane = time;
+        self
+    }
+
+    pub fn end_session(&self, id: &str, session: SessionId) -> &Self {
+        self.lock().kept.session(id, session).running = false;
+        self
+    }
+
+    pub fn fail_tty(&self) -> &Self {
+        self.lock().tty_fails = true;
         self
     }
 
@@ -329,6 +340,12 @@ impl Vims for FakeVims {
     fn tty(&self, workspace: &str, exec: &Exec) -> Result<Tty, VimsError> {
         let mut state = self.lock();
         state.ttys.push((workspace.to_owned(), exec.clone()));
+        if state.tty_fails {
+            return Err(VimsError::NotRun {
+                command: "vims exec --tty".into(),
+                reason: "the fake was told to fail".into(),
+            });
+        }
         let env = vec![(TOKEN_VAR.to_owned(), "fake-token".to_owned())];
         Ok(match state.children.pop_front() {
             Some(mut argv) => Tty {
