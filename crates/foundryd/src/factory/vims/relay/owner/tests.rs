@@ -4130,6 +4130,37 @@ mod first_fence {
     }
 
     #[test]
+    fn a_takeover_by_a_machine_whose_failure_is_written_beside_the_live_record_below_settles_from_the_live_record()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let _held = working(&rig, session);
+        let below = rig.record(session).unwrap();
+        assert!(below.offset > 0);
+        fence_exits(&rig, 1);
+        let mut failed = Owner::new(plan(session, 1));
+        rig.ticks(&mut failed, b(), 4);
+        assert_eq!(written_by(&rig, b()).len(), 1, "b's failure is written");
+        assert_eq!(rig.record(session).unwrap(), below, "the live record wins");
+        failed.retire();
+        let mut takeover = Owner::new(plan(session, 2));
+
+        rig.ticks(&mut takeover, b(), 3);
+
+        assert_eq!(takeover.standing(), Standing::Owned);
+        let record = rig.record(session).expect("b's record is written");
+        assert_eq!((record.owner, record.generation), (b(), 2));
+        assert_eq!(record.failure, None, "{record:?}");
+        assert_ne!(record.state, SessionState::Failed);
+        assert_eq!(
+            record.offset, below.offset,
+            "settled from the live record below"
+        );
+        assert_eq!(record.prompts, below.prompts);
+        assert_eq!(takeover.record(), Some(&record));
+    }
+
+    #[test]
     fn an_owner_that_cannot_read_the_record_when_its_first_fence_fails_still_writes_its_failure() {
         let rig = Rig::new();
         let session = SessionId::random();
