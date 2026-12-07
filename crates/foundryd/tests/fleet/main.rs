@@ -16,6 +16,7 @@ mod sync;
 #[path = "../../src/test_env.rs"]
 mod test_env;
 mod update;
+mod vims_manual;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
