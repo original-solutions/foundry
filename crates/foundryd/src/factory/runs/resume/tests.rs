@@ -16,7 +16,7 @@ use crate::factory::worker::{
     Call, CreateWorkspace, FleetView, FleetViewBuilder, HostCall, Lost, StoreView, Target,
     WorkerError,
 };
-use crate::sessions::factory::BODY_PATH;
+use crate::sessions::factory::{BODY_PATH, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
@@ -913,6 +913,114 @@ mod turn_mode {
     #[test]
     fn a_headless_run_is_resumed_headless() {
         assert_eq!(resumed_mode(false), TurnMode::Headless);
+    }
+}
+
+mod one_carry_on {
+    use super::*;
+    use crate::factory::ledger::steps::APPROVED;
+
+    fn cause_of(rig: &Rig, run: &RunId, wanted: impl Fn(&RunEvent) -> bool) -> Value {
+        rig.events(run)
+            .into_iter()
+            .rfind(|event| wanted(event))
+            .and_then(|event| event.cause)
+            .unwrap()
+    }
+
+    fn launched(rig: &mut Rig, run: &RunId) {
+        pass_one(rig, run);
+        rig.view = archived();
+        assert!(matches!(pass(rig, run), ResumeStep::NeedsMachine(_)));
+        resume_workspace_made(rig, run);
+        assert!(matches!(resumed(rig, run), ResumeStep::Started { .. }));
+    }
+
+    fn launch_cause(rig: &Rig, run: &RunId) -> Value {
+        cause_of(rig, run, |event| event.event == "session_launched")
+    }
+
+    #[test]
+    fn a_resume_from_base_is_launched_under_the_advance_step_as_session_launched() {
+        let (mut rig, run) = interrupted();
+        rig.view = gone();
+        launched(&mut rig, &run);
+        let cause = launch_cause(&rig, &run);
+        assert_eq!(cause["step"], "advance");
+        assert_eq!(cause["reason"], "session-launched");
+    }
+
+    #[test]
+    fn a_resume_from_its_branch_is_launched_under_the_advance_step_as_resumed_from_branch() {
+        let (mut rig, run) = interrupted();
+        rig.view = gone();
+        rig.sim.add_branch(BRANCH);
+        launched(&mut rig, &run);
+        let cause = launch_cause(&rig, &run);
+        assert_eq!(cause["step"], "advance");
+        assert_eq!(cause["reason"], "resumed-from-branch");
+    }
+
+    fn ready_to_launch_with_no_approval() -> (Rig, RunId) {
+        let (mut rig, run) = archived_and_waiting_for_a_machine();
+        resume_workspace_made(&mut rig, &run);
+        let written = rig.events(&run);
+        let Rig { _dir, ledger, .. } = Rig::new();
+        rig.ledger = ledger;
+        rig._dir = _dir;
+        for event in written {
+            if event.event == "step_changed"
+                && event.data["step"]
+                    .as_str()
+                    .is_some_and(|step| step.starts_with(APPROVED))
+            {
+                continue;
+            }
+            let replayed: Event = serde_json::from_value(serde_json::json!({
+                "event": event.event,
+                "data": event.data,
+            }))
+            .unwrap();
+            rig.write(&run, replayed);
+        }
+        (rig, run)
+    }
+
+    #[test]
+    fn a_resume_reaching_its_launch_with_no_recorded_approval_is_invalid_and_starts_nothing() {
+        let (rig, run) = ready_to_launch_with_no_approval();
+        rig.worker.on_start_session(Ok(resumed_session()));
+        let before = rig.events(&run).len();
+        let calls = rig.worker.calls().len();
+        let outcome = advance(&rig.ctx(), &run);
+        assert!(
+            matches!(&outcome, Err(RunError::Invalid(why)) if why.contains("records no approval")),
+            "{outcome:?}"
+        );
+        assert_eq!(rig.events(&run).len(), before);
+        assert_eq!(rig.worker.calls().len(), calls);
+    }
+
+    #[test]
+    fn a_resume_sent_its_first_message_again_is_caused_resume_resend() {
+        let (mut rig, run) = interrupted();
+        rig.view = gone();
+        rig.sim.add_branch(BRANCH);
+        launched(&mut rig, &run);
+        rig.view = with_resume_workspace("fac/8-1-r1", None)
+            .session(session_record(
+                resumed_session(),
+                fresh(),
+                SessionState::Idle,
+            ))
+            .build();
+        rig.worker.on_send(Ok(0));
+        assert!(matches!(pass(&rig, &run), ResumeStep::Resent { .. }));
+        let cause = cause_of(&rig, &run, |event| {
+            event.event == "step_changed" && event.data["step"] == "resume-resending 1 0"
+        });
+        assert_eq!(cause["step"], "advance");
+        assert_eq!(cause["reason"], "resume-resend");
     }
 }
 

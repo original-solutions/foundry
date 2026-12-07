@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -20,6 +20,7 @@ use super::scripts::{
     self, Caller, EXIT_NOT_OWNER, EXIT_NOT_READY, EXIT_SENT_ALREADY, EXIT_SESSION_EXISTS, Kind,
     Launch, Reading,
 };
+use super::terminal::Viewing;
 use crate::factory::ledger::Hide;
 use crate::factory::text::{for_comment, sanitize, tail};
 use crate::factory::vims::admission::{Admitted, AskKind, Asker, RoomAsk};
@@ -38,6 +39,10 @@ const NO_ASKER: &str = "no acting coordinator can be asked for room on Vims";
 
 pub trait Holder: Send + Sync {
     fn close(&self);
+
+    fn open(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone)]
@@ -129,6 +134,8 @@ pub struct Owner {
     session: HostSession,
     unwritten: bool,
     attempts: HashMap<String, u32>,
+    unlisted: HashSet<String>,
+    listed: HashMap<String, Vec<Operation>>,
     held: HashMap<String, Duration>,
     inflight: HashMap<String, Option<String>>,
     reading: Option<String>,
@@ -166,6 +173,7 @@ impl Owner {
             prompt_unconfirmed: false,
             fresh_resume: false,
             failure: None,
+            attempts: Default::default(),
         };
         Self {
             plan,
@@ -173,6 +181,8 @@ impl Owner {
             session,
             unwritten: false,
             attempts: HashMap::new(),
+            unlisted: HashSet::new(),
+            listed: HashMap::new(),
             held: HashMap::new(),
             inflight: HashMap::new(),
             reading: None,
@@ -217,7 +227,21 @@ impl Owner {
         if self.stopped() {
             holder.close();
         } else {
+            self.holders.retain(|held| held.open());
             self.holders.push(holder);
+        }
+    }
+
+    pub fn viewing(&self, ctx: &Ctx) -> Viewing {
+        Viewing {
+            workspace: self.plan.vims.clone(),
+            caller: self.caller(ctx),
+            task: self.plan.task.clone(),
+            state: self.session.state,
+            keyboard: self.session.keyboard,
+            power: self.session.power,
+            waiting: self.waiting.clone(),
+            screen: self.screen(ctx),
         }
     }
 
@@ -248,6 +272,16 @@ impl Owner {
 
     pub fn power(&self) -> Power {
         self.session.power
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_keyboard(&mut self, keyboard: Keyboard) {
+        self.session.keyboard = keyboard;
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_state(&mut self, state: SessionState) {
+        self.session.state = state;
     }
 
     pub fn retire(&mut self) {
@@ -548,21 +582,35 @@ impl Owner {
             .as_ref()
             .map_or_else(SessionSteps::default, |p| p.steps);
         let mut sent = previous.as_ref().and_then(|p| p.sent);
+        let recorded_attempts = previous
+            .as_ref()
+            .map(|previous| previous.attempts.clone())
+            .unwrap_or_default();
         let mut attempts = HashMap::new();
         let mut launched = steps.launch > 0;
         let mut prompted = false;
-
+        let session = self.plan.session;
         let fence = self.fence_step(ctx);
-        let Some(found) = probe(ctx, self.plan.session, &fence) else {
+        let listed = &mut self.listed;
+        let mut look = |step: &SessionStep| {
+            let from = recorded_attempts
+                .get(&step.to_string())
+                .copied()
+                .unwrap_or(1)
+                .max(1);
+            let found = probe(ctx, listed, session, step, from)?;
+            attempts.insert(step.to_string(), found.next);
+            Some(found)
+        };
+
+        let Some(found) = look(&fence) else {
             return false;
         };
-        attempts.insert(fence.to_string(), found.attempts + 1);
         let fence_failure = found.failure(&[0, EXIT_NOT_OWNER]);
 
-        let Some(found) = probe(ctx, self.plan.session, &SessionStep::Prompt) else {
+        let Some(found) = look(&SessionStep::Prompt) else {
             return false;
         };
-        attempts.insert(SessionStep::Prompt.to_string(), found.attempts + 1);
         if found.ran(0) || found.ran(EXIT_SENT_ALREADY) {
             prompted = true;
         }
@@ -582,14 +630,12 @@ impl Owner {
             let first = k;
             loop {
                 let step = make(k);
-                let Some(found) = probe(ctx, self.plan.session, &step) else {
+                let Some(found) = look(&step) else {
                     return false;
                 };
-                if found.attempts == 0 {
-                    attempts.insert(step.to_string(), 1);
+                if !found.any {
                     break;
                 }
-                attempts.insert(step.to_string(), found.attempts + 1);
                 if matches!(step, SessionStep::Launch(_)) {
                     if found
                         .finished
@@ -610,14 +656,12 @@ impl Owner {
 
         let mut n = sent.unwrap_or(0) + 1;
         while let Ok(message) = u32::try_from(n) {
-            let step = SessionStep::Send(message);
-            let Some(found) = probe(ctx, self.plan.session, &step) else {
+            let Some(found) = look(&SessionStep::Send(message)) else {
                 return false;
             };
-            if found.attempts == 0 {
+            if !found.any {
                 break;
             }
-            attempts.insert(step.to_string(), found.attempts + 1);
             sent = Some(n);
             n += 1;
         }
@@ -680,19 +724,25 @@ impl Owner {
             self.session.prompt_unconfirmed = previous.prompt_unconfirmed;
             self.session.fresh_resume = previous.fresh_resume;
             self.session.failure = previous.failure;
+            self.session.attempts = previous.attempts;
         }
         self.session.owner = ctx.me;
         self.session.steps = steps;
         self.session.sent = sent;
         self.lifecycle = Lifecycle::Settled { stage };
         self.attempts = attempts;
+        self.listed.clear();
         true
     }
 
     fn fence(&mut self, ctx: &Ctx) -> bool {
         let step = self.fence_step(ctx);
         let exec = scripts::fence_exec(&self.caller(ctx));
-        match self.run_keyed(ctx, &step, &exec) {
+        let ran = self.run_keyed(ctx, &step, &exec);
+        if matches!(ran, Ran::Exited { .. }) {
+            self.ran_under(&step);
+        }
+        match ran {
             Ran::Exited { code: 0, .. } => {
                 self.standing = Standing::Owned;
                 self.schedule.owe();
@@ -836,7 +886,7 @@ impl Owner {
         }
     }
 
-    fn facts(&self) -> Facts {
+    pub(super) fn facts(&self) -> Facts {
         let need = match self.need {
             Need::None if self.pending() => Need::Exec,
             need => need,
@@ -849,7 +899,7 @@ impl Owner {
         Facts {
             state,
             power: self.session.power,
-            terminals: 0,
+            terminals: self.holders.iter().filter(|holder| holder.open()).count(),
             background: self.background,
             send: false,
             first_prompt: self.first_prompt().is_some_and(|prompt| !prompt.confirmed),
@@ -986,6 +1036,16 @@ impl Owner {
         }
     }
 
+    fn wake_kind(&self) -> AskKind {
+        let facts = self.facts();
+        let working = matches!(facts.state, SessionState::Starting | SessionState::Working);
+        if facts.terminals > 0 && facts.need == Need::None && !facts.send && !working {
+            AskKind::TerminalOpen
+        } else {
+            AskKind::Wake
+        }
+    }
+
     fn wake(&mut self, ctx: &Ctx) {
         let k = self.session.steps.wake + 1;
         let step = SessionStep::Wake(k);
@@ -1000,7 +1060,7 @@ impl Owner {
                 }
             }
         }
-        if self.held(&step, ctx.now) {
+        if self.held(&step, ctx.now) || !self.record_attempt(ctx, &step) {
             return;
         }
         let Some(asker) = &ctx.asker else {
@@ -1009,7 +1069,7 @@ impl Owner {
         };
         let ask = RoomAsk {
             key: key.clone(),
-            kind: AskKind::Wake,
+            kind: self.wake_kind(),
             vcpu: self.plan.vcpu,
         };
         if let Admitted::Waiting(reason) = asker.ask(ask) {
@@ -1037,6 +1097,7 @@ impl Owner {
                 session.power = Power::Running;
             });
         } else {
+            self.ran_under(&SessionStep::Wake(k));
             self.session.steps.wake = k;
             self.session.power = Power::Running;
         }
@@ -1075,13 +1136,42 @@ impl Owner {
         self.attempts.get(&step.to_string()).copied().unwrap_or(1)
     }
 
+    fn record_attempt(&mut self, ctx: &Ctx, step: &SessionStep) -> bool {
+        let attempt = self.attempt(step);
+        let name = step.to_string();
+        if attempt <= 1
+            || !self.unlisted.contains(&name)
+            || self.standing != Standing::Owned
+            || (!self.unwritten && self.session.attempts.get(&name) == Some(&attempt))
+        {
+            return true;
+        }
+        self.write(ctx, |session| {
+            session.attempts.insert(name, attempt);
+        })
+    }
+
+    fn ran_under(&mut self, step: &SessionStep) {
+        let attempt = self.attempt(step);
+        let name = step.to_string();
+        if attempt > 1 && self.unlisted.contains(&name) {
+            self.session.attempts.insert(name, attempt);
+        }
+    }
+
     fn next_attempt(&mut self, step: &SessionStep) {
         let next = self.attempt(step) + 1;
         self.attempts.insert(step.to_string(), next);
+        self.unlisted.remove(&step.to_string());
+    }
+
+    fn turned_away(&mut self, step: &SessionStep) {
+        self.next_attempt(step);
+        self.unlisted.insert(step.to_string());
     }
 
     fn refused(&mut self, ctx: &Ctx, step: &SessionStep, reason: &str) {
-        self.next_attempt(step);
+        self.turned_away(step);
         self.wait_out(ctx, step, reason);
     }
 
@@ -1122,10 +1212,13 @@ impl Owner {
     }
 
     fn send(&mut self, ctx: &Ctx, step: &SessionStep, exec: &Exec, key: String) -> Ran {
+        if !self.record_attempt(ctx, step) {
+            return Ran::Waiting;
+        }
         match ctx.vims.exec(&self.plan.vims, exec, &key) {
             Ok(operation) => self.ended(ctx, step, key, operation),
             Err(VimsError::Refused { refusal, .. }) if refusal.code == PRECONDITION_FAILED => {
-                self.next_attempt(step);
+                self.turned_away(step);
                 self.waiting = Some(failure_text(ctx, &refusal.to_string()));
                 if self.session.power != Power::Asleep {
                     self.set_power(Power::Paused, ctx);
@@ -1164,7 +1257,8 @@ impl Owner {
             } else {
                 reason
             };
-            self.refused(ctx, step, &reason);
+            self.next_attempt(step);
+            self.wait_out(ctx, step, &reason);
             return Ran::Waiting;
         };
         match ctx.vims.operation_logs(&operation.id) {
@@ -1184,6 +1278,9 @@ impl Owner {
     fn write(&mut self, ctx: &Ctx, change: impl FnOnce(&mut HostSession)) -> bool {
         let mut next = self.session.clone();
         change(&mut next);
+        let fence = self.fence_step(ctx).to_string();
+        next.attempts
+            .retain(|name, _| looked_up(name, &next.steps, next.sent, &fence));
         let stored = {
             let mut store = lock(&ctx.store);
             store.own_next_factory_version().and_then(|version| {
@@ -1210,8 +1307,29 @@ impl Owner {
     }
 }
 
+fn looked_up(name: &str, steps: &SessionSteps, sent: Option<u64>, fence: &str) -> bool {
+    let Some((kind, n)) = name.split_once(':') else {
+        return true;
+    };
+    if kind == "fence" {
+        return name == fence;
+    }
+    let Ok(n) = n.parse::<u64>() else {
+        return true;
+    };
+    n >= match kind {
+        "launch" => u64::from(steps.launch),
+        "capture" => u64::from(steps.capture),
+        "kill" => u64::from(steps.kill),
+        "wake" => u64::from(steps.wake),
+        "send" => sent.unwrap_or(0) + 1,
+        _ => return true,
+    }
+}
+
 struct Found {
-    attempts: u32,
+    any: bool,
+    next: u32,
     finished: Vec<(String, Option<i32>)>,
 }
 
@@ -1229,26 +1347,39 @@ impl Found {
     }
 }
 
-fn probe(ctx: &Ctx, session: SessionId, step: &SessionStep) -> Option<Found> {
+fn probe(
+    ctx: &Ctx,
+    listed: &mut HashMap<String, Vec<Operation>>,
+    session: SessionId,
+    step: &SessionStep,
+    from: u32,
+) -> Option<Found> {
     let mut found = Found {
-        attempts: 0,
+        any: false,
+        next: from,
         finished: Vec::new(),
     };
-    for attempt in 1..=PROBES {
-        let operations = ctx
-            .vims
-            .operations_by_key(&keys::session_key(session, step, attempt))
-            .ok()?;
+    for attempt in from..from.saturating_add(PROBES) {
+        let key = keys::session_key(session, step, attempt);
+        let operations = match listed.get(&key) {
+            Some(operations) => operations.clone(),
+            None => {
+                let operations = ctx.vims.operations_by_key(&key).ok()?;
+                if operations
+                    .iter()
+                    .any(|operation| operation.state == OpState::Running)
+                {
+                    return None;
+                }
+                listed.insert(key, operations.clone());
+                operations
+            }
+        };
         if operations.is_empty() {
             break;
         }
-        if operations
-            .iter()
-            .any(|operation| operation.state == OpState::Running)
-        {
-            return None;
-        }
-        found.attempts = attempt;
+        found.any = true;
+        found.next = attempt + 1;
         found.finished.extend(
             operations
                 .iter()

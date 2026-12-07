@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="${1:?usage: launch.sh <checkout> <run-dir>}"
+RUN="${2:?usage: launch.sh <checkout> <run-dir>}"
+ROOT="$(cd "$ROOT" && pwd)"
+mkdir -p "$RUN"
+RUN="$(cd "$RUN" && pwd)"
+BIN="$ROOT/target/debug"
+HOMEDIR="$RUN/home"
+
+READY=0
+MADE_HOME=0
+DATA=""
+DAEMON_PID=""
+UI_PID=""
+cleanup() {
+  [ "$READY" = 1 ] && return
+  [ -n "$UI_PID" ] && { kill "$UI_PID" 2>/dev/null || true; }
+  if [ -n "$DAEMON_PID" ]; then
+    kill "$DAEMON_PID" 2>/dev/null || true
+    for _ in $(seq 100); do kill -0 "$DAEMON_PID" 2>/dev/null || break; sleep 0.1; done
+  fi
+  [ -n "$DATA" ] && rm -rf "$DATA"
+  [ "$MADE_HOME" = 1 ] && rm -rf "$HOMEDIR" "$RUN/state"
+  echo "launch.sh: failed; stopped what it started and deleted the data dir" >&2
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+
+fail() {
+  echo "launch.sh: $1" >&2
+  [ -f "$2" ] && tail -40 "$2" >&2
+  exit 1
+}
+
+wait_for() {
+  local what="$1" log="$2" pid="$3"
+  shift 3
+  for _ in $(seq 600); do
+    kill -0 "$pid" 2>/dev/null || fail "exited while waiting for $what" "$log"
+    "$@" && return 0
+    sleep 0.1
+  done
+  fail "timed out waiting for $what" "$log"
+}
+
+write_state() {
+  cat > "$RUN/state" <<STATE
+API_PORT=$API_PORT
+UI_PORT=$UI_PORT
+DAEMON_PID=$DAEMON_PID
+UI_PID=$UI_PID
+DATA=$DATA
+STATE
+}
+
+(cd "$ROOT" && cargo build --locked -q -p foundryd -p foundry-holder -p foundry-fake-agent)
+(cd "$ROOT/web" && node_modules/.bin/vite build --logLevel error)
+
+free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'; }
+
+DATA="$(mktemp -d /tmp/fdfm.XXXX)"
+chmod 700 "$DATA"
+rm -rf "$HOMEDIR"
+mkdir -p "$HOMEDIR/bin"
+MADE_HOME=1
+
+cat > "$HOMEDIR/agent.yaml" <<'YAML'
+- hook: {event: SessionStart}
+- print: "fake agent ready"
+- wait_prompt
+- hook: {event: Stop}
+YAML
+for _ in $(seq 50); do echo "- wait_input" >> "$HOMEDIR/agent.yaml"; done
+
+printf '#!/bin/sh\nexec %s --script %s "$@"\n' "$BIN/foundry-fake-agent" "$HOMEDIR/agent.yaml" > "$HOMEDIR/bin/claude"
+cat > "$HOMEDIR/tailscale" <<'SH'
+#!/bin/sh
+case "$*" in
+ip) echo 127.0.0.1 ;;
+"status --self --json") echo '{"Self": {"DNSName": "fm-machine.fm.invalid.", "TailscaleIPs": ["127.0.0.1"]}}' ;;
+*) exit 1 ;;
+esac
+SH
+chmod 755 "$HOMEDIR/bin/claude" "$HOMEDIR/tailscale"
+
+API_PORT="$(free_port)"
+UI_PORT="$(free_port)"
+
+run_env() {
+  exec env -u CLAUDE_CONFIG_DIR \
+    FOUNDRY_HOME="$DATA" FOUNDRY_PORT="$API_PORT" FOUNDRY_SECRETS=file \
+    FOUNDRY_TAILSCALE="$HOMEDIR/tailscale" FOUNDRY_GATEWAY_URL="http://gateway.invalid:8317" \
+    HOME="$HOMEDIR" SHELL=/bin/sh PATH="$HOMEDIR/bin:$PATH" "$@"
+}
+
+printf 'sk-fm-not-a-real-key\n' | (run_env "$BIN/foundryd" secret set gateway) >/dev/null
+
+REMOTE="$HOMEDIR/remote"
+mkdir -p "$REMOTE"
+g() { git -c user.name="Feature Map" -c user.email=fm@foundry.invalid -c commit.gpgsign=false -c init.defaultBranch=main "$@"; }
+g -C "$REMOTE" init -q --bare remote.git
+g -C "$REMOTE" clone -q remote.git src 2>/dev/null
+echo demo > "$REMOTE/src/README"
+g -C "$REMOTE/src" add .
+g -C "$REMOTE/src" commit -q -m first
+g -C "$REMOTE/src" push -q origin main
+
+run_env "$BIN/foundryd" run > /dev/null 2> "$RUN/daemon.log" < /dev/null &
+DAEMON_PID=$!
+write_state
+
+API="http://127.0.0.1:$API_PORT"
+daemon_answers() { curl -fsS -o /dev/null "$API/api/state" 2>/dev/null; }
+machine_listed() {
+  curl -fsS "$API/api/machines" 2>/dev/null \
+    | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if any(m["id"]==d["me"] for m in d["machines"]) else 1)' 2>/dev/null
+}
+wait_for "the daemon to answer" "$RUN/daemon.log" "$DAEMON_PID" daemon_answers
+wait_for "this machine in the machine list" "$RUN/daemon.log" "$DAEMON_PID" machine_listed
+
+ADDED="$(curl -sS -o "$RUN/project.out" -w '%{http_code}' -X POST -H 'content-type: application/json' \
+  -d "{\"name\":\"demo\",\"repo\":\"$REMOTE/remote.git\"}" "$API/api/projects")" || ADDED=000
+[ "$ADDED" = 201 ] || fail "adding the project answered $ADDED: $(cat "$RUN/project.out" 2>/dev/null)" "$RUN/daemon.log"
+
+(cd "$ROOT/web" && FOUNDRY_API="http://127.0.0.1:$API_PORT" exec node_modules/.bin/vite preview --port "$UI_PORT" --strictPort) > "$RUN/ui.log" 2>&1 < /dev/null &
+UI_PID=$!
+write_state
+
+ui_answers() { curl -fsS -o /dev/null "http://localhost:$UI_PORT/" 2>/dev/null; }
+wait_for "the UI to answer" "$RUN/ui.log" "$UI_PID" ui_answers
+
+echo "UI=http://localhost:$UI_PORT" >> "$RUN/state"
+READY=1
+cat "$RUN/state"

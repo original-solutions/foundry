@@ -12901,10 +12901,36 @@ mod which_step_acts {
     }
 
     #[test]
-    fn a_stuck_run_is_the_build_s() {
+    fn a_stuck_run_with_no_stuck_event_is_skipped_by_the_build_s() {
         let mut rig = Rig::new();
         let run = live(&rig, 5, State::Stuck);
-        acts(&mut rig, &run, "build: ", &[]);
+        acts(&mut rig, &run, "build: Skipped", &[]);
+    }
+
+    #[test]
+    fn a_stuck_path_cut_short_is_finished_by_the_build_s() {
+        let mut rig = Rig::new();
+        let run = rig.run_in(5, 1, State::Building);
+        write(
+            &rig,
+            &run,
+            Event::Stuck {
+                reason: "The issue names no file to change.".into(),
+                branch: None,
+                commits_ahead: None,
+            },
+        );
+        write(
+            &rig,
+            &run,
+            Event::StateChanged {
+                from: State::Building,
+                to: State::Stuck,
+            },
+        );
+        rig.hub.issue(5, &[State::Stuck.label()]);
+        rig.hub.edit(5, |i| i.assignees = vec![LOGIN.into()]);
+        acts(&mut rig, &run, "build: Stuck", &["finished"]);
     }
 
     #[test]
