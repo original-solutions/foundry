@@ -447,4 +447,21 @@ describe("a start's outcome in view", () => {
     expect(promptBox()).toHaveProperty("value", "Tidy the README");
     expect(start().disabled).toBe(false);
   });
+
+  it("keeps a start that made its workspace on screen after another project is picked, so the board still leads to that workspace", async () => {
+    mockFetch(json(201, { id: "w1" }), json(500, { error: "claude not found" }));
+    await renderApp(<Harness />);
+
+    fireEvent.change(promptBox(), { target: { value: "Fix it" } });
+    fireEvent.click(start());
+    await screen.findByRole("alert");
+
+    fireEvent.click(screen.getByRole("radio", { name: "other" }));
+    expect((screen.getByRole("radio", { name: "other" }) as HTMLInputElement).checked).toBe(true);
+    await new Promise((r) => setTimeout(r, 50));
+
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toMatch(/The workspace was made, but its session did not start: claude not found/);
+    expect(within(alert).getByRole("button", { name: "Go to the board" })).toBeDefined();
+  });
 });
