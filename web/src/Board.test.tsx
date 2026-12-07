@@ -2061,7 +2061,7 @@ describe("A manual Vims session on the board", () => {
   const relayCard = () => screen.getByRole("article", { name: "foundry-manual-ab12" });
   const showRelay = (session: Partial<HostSession> = {}, workspace: Partial<ManualWorkspace> = {}, online?: string[]) =>
     show(fleet(records(), settings(), {}, online), vi.fn(), { hostSessions: [relay(session)], hostWorkspaces: [made(workspace)] });
-  function posting(answer: (url: string) => Response) {
+  function posting(answer: (url: string) => Response | Promise<Response>) {
     const posts: { url: string; body: unknown }[] = [];
     vi.stubGlobal(
       "fetch",
@@ -2243,7 +2243,8 @@ describe("A manual Vims session on the board", () => {
     update(emptyFleet());
     await waitFor(() => expect(within(relayCard()).queryByRole("button", { name: "Archive anyway" })).toBeNull());
     fireEvent.click(within(relayCard()).getByRole("button", { name: "Archive" }));
-    await waitFor(() => expect(posts.at(-1)?.body).toEqual({ force: false }));
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect(posts[1].body).toEqual({ force: false });
     return { props, update };
   };
 
@@ -2270,6 +2271,21 @@ describe("A manual Vims session on the board", () => {
     props.hostWorkspaces = [made({ removal_asked: true })];
     update(emptyFleet());
     await waitFor(() => expect(within(relayCard()).queryByRole("button", { name: "Archive anyway" })).toBeNull());
+  });
+
+  it("does not stamp a refusal with a state the session reached while the archive was pending", async () => {
+    let land: (r: Response) => void = () => undefined;
+    const posts = posting(() => new Promise<Response>((resolve) => (land = resolve)));
+    const props = { hostSessions: [relay({ state: "idle" })], hostWorkspaces: [made()] };
+    const { update } = await show(emptyFleet(), vi.fn(), props);
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    props.hostSessions = [relay({ state: "finished" })];
+    update(emptyFleet());
+    await waitFor(() => expect(within(relayCard()).getByRole("button", { name: "Resume" })).toBeDefined());
+    land(json(409, { error: "it has work archiving would lose", uncommitted: ["a.txt"] }));
+    await waitFor(() => expect(within(relayCard()).getByRole("button", { name: "Archive" }).hasAttribute("disabled")).toBe(false));
+    expect(within(relayCard()).queryByRole("button", { name: "Archive anyway" })).toBeNull();
   });
 
   it("shows the newest action's error only: a later success clears an earlier failure", async () => {
