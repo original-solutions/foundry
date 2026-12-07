@@ -233,6 +233,8 @@ const accent: Partial<Record<Lane, string>> = { gate: "bg-violet-500/70", review
 
 export const Keyboards = createContext<{ sessions?: HostSession[]; factory?: Record<string, FactoryStatus> }>({});
 
+export const buildingNow = (run: { step?: string; gating?: boolean } | undefined) => run?.step === "building" && !run.gating;
+
 export function keyboardOffer(session: HostSession | undefined, building: boolean): "take" | "hand" | undefined {
   if (!session || session.task.kind !== "factory" || session.state === "finished" || session.state === "failed") return undefined;
   if (session.keyboard.holder === "person") return "hand";
@@ -273,7 +275,7 @@ export function HostRunCard({ run, machine, list = false }: { run: HostRunItem; 
   const waits = waitsOn(run.host, label);
   const ofRun = newestHostSessions(useContext(Keyboards).sessions).filter((s) => s.task.kind === "factory" && s.task.run === run.run);
   const session = ofRun.find((s) => s.state !== "finished" && s.state !== "failed") ?? ofRun[0];
-  const building = run.mark.step === "building" && !run.mark.gating;
+  const building = buildingNow(run.mark);
   return (
     <RunCard mark={run.mark} title={run.title} project={run.project} minutes={run.minutes} machine={machine} list={list} accent={accent[run.lane] ?? "bg-sky-500/70"}>
       <span className={`flex min-w-0 gap-x-3 gap-y-1 text-xs text-neutral-500 ${list ? "flex-wrap items-center" : "flex-col"}`}>

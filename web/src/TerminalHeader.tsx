@@ -6,7 +6,7 @@ import { findKey } from "./FindBar";
 import { totals } from "./changes";
 import { branchOf, type Located } from "./fleet";
 import { machineQuery } from "./api";
-import { KeyboardButton, Keyboards, newestHostSessions } from "./HostRunCard";
+import { buildingNow, KeyboardButton, Keyboards, newestHostSessions } from "./HostRunCard";
 import { useWidth } from "./media";
 import { pollEvery } from "./poll";
 import { jumpKey, SearchIcon } from "./JumpPalette";
@@ -69,7 +69,7 @@ export function TerminalHeader({
   const held = located?.relay && id ? newestHostSessions(sessions).find((s) => s.session === id) : undefined;
   const task = held?.task;
   const run = task?.kind === "factory" ? Object.values(factory ?? {}).flatMap((s) => s.runs).find((r) => r.run === task.run) : undefined;
-  const building = run?.step === "building" && !run.gating;
+  const building = buildingNow(run);
   return (
     <header
       ref={bar}
