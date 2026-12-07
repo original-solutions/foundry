@@ -10665,4 +10665,102 @@ mod tests {
         assert_eq!(read.age(at(90)), at(60));
         assert_eq!(read.age(at(10)), at(0), "a clock behind the read is no age");
     }
+
+    mod factory_identity {
+        use super::*;
+
+        const BOT: &str = "acme-foundry[bot]";
+
+        fn identity() -> FactoryIdentity {
+            FactoryIdentity {
+                logins: vec!["second".into(), "first".into()],
+                bot: Some(BOT.into()),
+            }
+        }
+
+        #[test]
+        fn the_acting_login_is_the_factory_in_any_case() {
+            let identity = identity();
+            for login in ["second", "Second", "SECOND"] {
+                assert!(identity.is_factory(login, None), "{login}");
+                assert!(identity.is_factory(login, Some("User")), "{login}");
+                assert!(identity.is_own_comment(Some(login)), "{login}");
+                assert!(identity.is_own_login(login), "{login}");
+            }
+        }
+
+        #[test]
+        fn an_earlier_login_the_factory_fell_back_from_is_still_the_factory() {
+            let identity = identity();
+            for login in ["first", "FIRST"] {
+                assert!(identity.is_factory(login, None), "{login}");
+                assert!(identity.is_own_comment(Some(login)), "{login}");
+                assert!(identity.is_own_login(login), "{login}");
+            }
+        }
+
+        #[test]
+        fn the_projects_app_bot_is_the_factory_in_each_spelling_but_is_no_assignee() {
+            let identity = identity();
+            assert!(identity.is_factory(BOT, None));
+            assert!(identity.is_factory("ACME-Foundry[bot]", None));
+            assert!(identity.is_factory("app/acme-foundry", None));
+            assert!(identity.is_factory("acme-foundry", Some("Bot")));
+            assert!(!identity.is_factory("acme-foundry", Some("User")));
+            assert!(!identity.is_factory("acme-foundry", None));
+            assert!(identity.is_own_comment(Some(BOT)));
+            assert!(!identity.is_own_login(BOT));
+            let no_app = FactoryIdentity {
+                bot: None,
+                ..identity
+            };
+            assert!(!no_app.is_factory(BOT, None));
+            assert!(!no_app.is_own_comment(Some(BOT)));
+        }
+
+        #[test]
+        fn a_login_read_as_a_bot_is_not_the_factory_by_its_name() {
+            let identity = identity();
+            assert!(!identity.is_factory("first", Some("Bot")));
+            assert!(!identity.is_factory("second", Some("Bot")));
+        }
+
+        #[test]
+        fn a_deleted_author_is_never_the_factory() {
+            assert!(!identity().is_own_comment(None));
+        }
+
+        #[test]
+        fn any_other_login_or_app_is_not_the_factory() {
+            let identity = identity();
+            for login in ["mallory", "firstly", "app/other-app", "other-app[bot]", ""] {
+                assert!(!identity.is_factory(login, None), "{login}");
+                assert!(!identity.is_own_comment(Some(login)), "{login}");
+                assert!(!identity.is_own_login(login), "{login}");
+            }
+        }
+
+        #[test]
+        fn a_claims_removal_of_ready_by_an_earlier_login_is_the_factorys() {
+            let identity = FactoryIdentity {
+                logins: vec!["second".into(), PROJECT.into()],
+                bot: None,
+            };
+            let mut events = vec![labeled(LABELED, "tom", READY)];
+            events.extend(swap_by(AFTER, PROJECT));
+            let issue = issue_of(events, &[], None, None);
+            assert_eq!(
+                judge_claimed_approval(&issue, READY, &identity, &names(&["tom"])),
+                approved(LABELED, "tom")
+            );
+            let stranger = FactoryIdentity {
+                logins: vec!["second".into()],
+                bot: None,
+            };
+            assert_ne!(
+                judge_claimed_approval(&issue, READY, &stranger, &names(&["tom"])),
+                approved(LABELED, "tom")
+            );
+        }
+    }
 }

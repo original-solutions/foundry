@@ -13037,3 +13037,61 @@ mod vims_power {
         assert_eq!(rig.status().to_remove, vec![left]);
     }
 }
+
+mod factory_identity {
+    use super::*;
+
+    fn claimed_by_the_first_login(rig: &Rig, run: &RunId) {
+        rig.hub.issue(5, &["factory:triage"]);
+        rig.hub
+            .edit(5, |issue| issue.assignees = vec![LOGIN.into()]);
+        rig.hub.comment_as(
+            5,
+            LOGIN,
+            &crate::factory::github::claim_comment(run, &Target::Machine(builder_machine())),
+        );
+    }
+
+    #[test]
+    fn a_claim_by_an_earlier_login_is_ours_after_the_factory_falls_back_to_a_later_one() {
+        let run = RunId::new(REPO, 5, 1).unwrap();
+        let mut rig = Rig::new();
+        rig.project.login = "second".into();
+        rig.project.logins = vec![LOGIN.into(), "second".into()];
+        claimed_by_the_first_login(&rig, &run);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(report.foreign.is_empty(), "{:?}", report.foreign);
+        assert!(report.claimed.is_empty());
+        assert!(!rig.ledger.read(&run).unwrap().is_empty());
+        assert_eq!(
+            rig.creates()
+                .iter()
+                .map(|c| c.name.clone())
+                .collect::<Vec<_>>(),
+            vec!["fac/5-1".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_claim_by_a_login_the_project_no_longer_lists_is_not_ours() {
+        let run = RunId::new(REPO, 5, 1).unwrap();
+        let mut rig = Rig::new();
+        rig.project.login = "second".into();
+        rig.project.logins = vec!["second".into()];
+        claimed_by_the_first_login(&rig, &run);
+        rig.pass();
+        assert!(rig.ledger.read(&run).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_runs_project_identity_holds_the_acting_login_every_listed_login_and_the_app_bot() {
+        let mut rig = Rig::new();
+        rig.project.login = "second".into();
+        rig.project.logins = vec![LOGIN.into(), "Second".into()];
+        rig.project.bot = Some("acme-foundry[bot]".into());
+        let identity = rig.project.identity();
+        assert_eq!(identity.logins, vec!["second".to_string(), LOGIN.to_string()]);
+        assert_eq!(identity.bot.as_deref(), Some("acme-foundry[bot]"));
+    }
+}

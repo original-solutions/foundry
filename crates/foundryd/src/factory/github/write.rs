@@ -2177,4 +2177,49 @@ mod tests {
         let comments = [foundry_claim(7, APP_BOT)];
         assert_eq!(newest_claim(&comments, "rawphp", None), None);
     }
+
+    mod factory_identity {
+        use super::*;
+
+        fn fallen_back() -> FactoryIdentity {
+            FactoryIdentity {
+                logins: vec!["second".into(), "rawphp".into()],
+                bot: None,
+            }
+        }
+
+        #[test]
+        fn a_claim_by_an_earlier_login_is_the_newest_claim_after_a_fallback() {
+            let comments = [foundry_claim(7, "rawphp")];
+            assert_eq!(newest_claim(&comments, &fallen_back()), ours());
+            let comments = [foundry_claim(7, "RAWPHP"), runner_claim(8, "second")];
+            assert_eq!(
+                newest_claim(&comments, &fallen_back()),
+                Some(Claim::Foreign { comment_id: 8 })
+            );
+            let only_second = FactoryIdentity {
+                logins: vec!["second".into()],
+                bot: None,
+            };
+            assert_eq!(newest_claim(&[foundry_claim(7, "rawphp")], &only_second), None);
+        }
+
+        #[test]
+        fn a_status_comment_by_an_earlier_login_is_edited_in_place_after_a_fallback() {
+            let listing = format!(
+                "[{{\"id\":10,\"user\":{{\"login\":\"stranger\"}},\"body\":\"x\\n\\n{STATUS_MARKER}\"}},{{\"id\":12,\"user\":{{\"login\":\"rawphp\"}},\"body\":\"state: triage\\n\\n{STATUS_MARKER}\"}}]"
+            );
+            let fake = FakeTracker::answering([Answer::ok(listing), Answer::ok("{}")]);
+            plain(&fake)
+                .upsert_status_comment(REPO, 6, &fallen_back(), "s")
+                .unwrap();
+            assert_eq!(
+                fake.calls(),
+                vec![
+                    list_comments_call(),
+                    patch_call("12", "s\n\n<!-- softfac:status -->"),
+                ]
+            );
+        }
+    }
 }
