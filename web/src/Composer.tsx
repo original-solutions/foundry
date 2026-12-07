@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { AttachButton, addFiles, FileChips } from "./Attachments";
-import { cannotFetch, listMachines, MAX_CARRIED_FILE, type MachineHeld, type Project, type SharedSettings, type When } from "./api";
+import { cannotFetch, listMachines, MAX_CARRIED_FILE, type MachineHeld, type Project, type SharedSettings } from "./api";
 import { useComposerDraft, useComposerDrafts, type Draft } from "./composerDraft";
 import { composerPlan, filesNeedMachine, filesNeedTask, filesTooBig, machineOf } from "./composerPlan";
 import { sendKey, SparkIcon } from "./FirstPrompt";
@@ -12,7 +12,7 @@ import { makeWorkspace, SessionNotStarted, vimsOffered, whereOf, type CreateInpu
 import { Projects } from "./Projects";
 import { BranchIcon, leftOver, PlannedList, SplitButton, useStartEach } from "./SplitTasks";
 import { ProjectFace } from "./ProjectFace";
-import { browserZone, createSchedule, days, slotText, whenOf, type Day, type NewSchedule } from "./scheduleApi";
+import { idleSchedule, ScheduleFields, type ScheduleHandle } from "./ScheduleFields";
 
 export function useCreateWorkspace() {
   const [step, setStep] = useState<"branch" | "session">("branch");
@@ -81,11 +81,9 @@ export function Composer({
   const [managing, setManaging] = useState(false);
   const [split, setSplit] = useState(false);
   const each = useStartEach();
-  const [repeat, setRepeat] = useState<"" | When["every"]>("");
-  const [time, setTime] = useState("09:00");
-  const [day, setDay] = useState<Day>("mon");
-  const schedule = useMutation({ mutationFn: createSchedule });
-  const repeating = schedulable && repeat !== "";
+  const [sched, setSched] = useState(idleSchedule);
+  const scheduler = useRef<ScheduleHandle>(null);
+  const repeating = schedulable && sched.repeating;
   const [files, setFiles] = useState<File[]>(() => (attachable && initialFiles ? addFiles([], initialFiles).files : []));
   const [refusals, setRefusals] = useState<string[]>([]);
   const attaching = files.length > 0;
@@ -96,7 +94,7 @@ export function Composer({
   const warning = create.data?.warning ?? null;
   const models = [...new Set(["opus", "sonnet", ...workspaces.flatMap((w) => w.sessions.map((s) => s.model))])];
   const sent = each.run.isPending ? each.run.variables : undefined;
-  const busy = create.isPending || each.run.isPending || schedule.isPending;
+  const busy = create.isPending || each.run.isPending || sched.pending;
   const tooBig = attaching && machine !== undefined && machine !== "choose" && machine !== "vims" ? files.find((f) => f.size > MAX_CARRIED_FILE) : undefined;
   const takesFiles = attachable && !repeating && !busy && !made;
   const attach = (added: File[]) => {
@@ -106,16 +104,25 @@ export function Composer({
     setFiles(next.files);
     if (next.files.length > 0) setSplit(false);
   };
-  const when = repeating ? whenOf(repeat, time, day) : undefined;
-  const planning = { draft, machine, repeating, split, attaching, busy, made, tooBig, sent, project, workspaces, launch: { pending: create.isPending, name: launch.name } };
-  const unscheduled = composerPlan({ ...planning, scheduled: false, sending: undefined });
-  const sending: NewSchedule | undefined =
-    project && unscheduled.prompt && unscheduled.chosen && model.trim() && when ? { project: project.id, base: base.trim(), name: unscheduled.chosen, model: model.trim(), prompt: unscheduled.prompt, when, zone: browserZone() } : undefined;
-  const scheduled = repeating && schedule.isSuccess && sending !== undefined && JSON.stringify(schedule.variables) === JSON.stringify(sending);
-  const { prompt, suggestions, suggested, chosen, taken, shown, branch, items, plan, ready, startOff } = composerPlan({ ...planning, scheduled, sending });
+  const { prompt, suggestions, suggested, chosen, taken, shown, branch, items, plan, ready, startOff } = composerPlan({
+    draft,
+    machine,
+    repeating,
+    split,
+    attaching,
+    busy,
+    made,
+    scheduled: sched.scheduled,
+    tooBig,
+    sending: sched.sending,
+    sent,
+    project,
+    workspaces,
+    launch: { pending: create.isPending, name: launch.name },
+  });
   const filesHint = startOff === filesNeedTask || startOff === filesNeedMachine || (tooBig && startOff === filesTooBig(tooBig.name)) ? startOff : undefined;
   const bar = mode === "bar";
-  const open = !bar || focused || managing || task !== "" || name !== "" || busy || create.isError || each.run.isSuccess || schedule.isError || schedule.isSuccess;
+  const open = !bar || focused || managing || task !== "" || name !== "" || busy || create.isError || each.run.isSuccess || sched.settled;
   const ended = each.run.data;
   const trouble = ended && (ended.missed.length > 0 || ended.warned.length > 0) ? ended : undefined;
   const listed = useQuery({ queryKey: ["machines"], queryFn: listMachines, retry: false, enabled: open });
@@ -176,7 +183,7 @@ export function Composer({
   const submit = () => {
     if (!ready || !project) return;
     if (repeating) {
-      if (sending) schedule.mutate(sending);
+      scheduler.current?.send();
       return;
     }
     sentDraft.current = draft;
@@ -219,7 +226,7 @@ export function Composer({
       setRefusals([]);
       create.reset();
       each.run.reset();
-      schedule.reset();
+      scheduler.current?.reset();
       setSplit(false);
     }
   };
@@ -338,49 +345,21 @@ export function Composer({
                 </datalist>
               </label>
               {schedulable && (
-                <label className="flex items-center gap-1.5">
-                  <select
-                    name="repeat"
-                    aria-label="Repeat"
-                    value={repeat}
-                    disabled={busy}
-                    onChange={(e) => {
-                      const next = e.target.value as typeof repeat;
-                      setRepeat(next);
-                      schedule.reset();
-                      if (next !== "") {
-                        setSplit(false);
-                        setFiles([]);
-                        setRefusals([]);
-                      }
-                    }}
-                    className={`${inlineField} font-sans`}
-                  >
-                    <option value="">Don't repeat</option>
-                    <option value="day">Every day</option>
-                    <option value="weekday">Weekdays</option>
-                    <option value="week">Every week</option>
-                  </select>
-                </label>
-              )}
-              {repeating && repeat === "week" && (
-                <label className="flex items-center gap-1.5">
-                  on
-                  <select name="day" aria-label="Day" value={day} disabled={busy} onChange={(e) => setDay(e.target.value as typeof day)} className={`${inlineField} font-sans`}>
-                    {days.map((d) => (
-                      <option key={d.day} value={d.day}>
-                        {d.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              {repeating && (
-                <label className="flex items-center gap-1.5">
-                  at
-                  <input type="time" name="time" aria-label="Time" required value={time} disabled={busy} onChange={(e) => setTime(e.target.value)} className={inlineField} />
-                  <span>{browserZone()}</span>
-                </label>
+                <ScheduleFields
+                  ref={scheduler}
+                  project={project}
+                  base={base}
+                  name={chosen}
+                  model={model}
+                  prompt={prompt}
+                  busy={busy}
+                  onRepeat={() => {
+                    setSplit(false);
+                    setFiles([]);
+                    setRefusals([]);
+                  }}
+                  onState={setSched}
+                />
               )}
               {repeating ? (
                 <span>Runs on any machine with room</span>
@@ -508,17 +487,17 @@ export function Composer({
             )}
           </div>
         )}
-        {scheduled && schedule.data && (
+        {sched.outcome && (
           <div role="status" className="flex flex-wrap items-center gap-2 px-1 text-sm text-emerald-300">
-            <span className="min-w-0 flex-1">{schedule.data.next === null ? "Scheduled." : `Scheduled. Next run ${slotText(schedule.data.next, schedule.variables?.zone ?? browserZone())}.`}</span>
+            <span className="min-w-0 flex-1">{sched.outcome}</span>
             <button type="button" onClick={done} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
               {doneLabel}
             </button>
           </div>
         )}
-        {repeating && schedule.isError && (
+        {sched.refusal && (
           <p role="alert" className="px-1 text-sm text-red-400">
-            {schedule.error.message}
+            {sched.refusal}
           </p>
         )}
       </form>
