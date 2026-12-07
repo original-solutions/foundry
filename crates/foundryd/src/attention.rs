@@ -5892,7 +5892,7 @@ mod tests {
                 assert_eq!(item.id, format!("keyboard_held:{}", session.session));
                 assert_eq!(item.machine, world.peer);
                 assert_eq!(item.what, "You hold the keyboard of #31");
-                assert!(!item.todo.is_empty());
+                assert!(item.todo.contains("Hand it back"), "{item:?}");
                 assert_eq!(Kind::KeyboardHeld.to_string(), "keyboard_held");
             }
 
@@ -5904,7 +5904,10 @@ mod tests {
                     Keyboard::HandingBack { target: 3 },
                     SessionState::Working,
                 );
+                let items = relay_items(&fleet_of(&world), std::slice::from_ref(&session), &[]);
                 assert_eq!(kinds(&world, session), [Kind::KeyboardHeld]);
+                assert!(!items[0].todo.contains("Hand it back"), "{items:?}");
+                assert!(items[0].todo.contains("idle"), "{items:?}");
             }
 
             #[test]
