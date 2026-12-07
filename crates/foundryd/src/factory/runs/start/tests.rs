@@ -3,7 +3,7 @@ use foundry_proto::factory::{FactorySettings, HostKind, ProjectFactory};
 use super::super::testing::HeldFor;
 use super::super::testing::*;
 use super::*;
-use crate::factory::github::{Claim, Tracker, newest_claim};
+use crate::factory::github::{Claim, FactoryIdentity, Tracker, newest_claim};
 use crate::factory::ledger::events::Event;
 use crate::factory::lifecycle::State;
 use crate::factory::messages::CUT_SHORT_COMMENT;
@@ -52,9 +52,16 @@ fn claimed(rig: &Rig) -> RunId {
     }
 }
 
+fn login_identity(bot: Option<&str>) -> FactoryIdentity {
+    FactoryIdentity {
+        logins: vec![LOGIN.into()],
+        bot: bot.map(str::to_string),
+    }
+}
+
 fn newest(rig: &Rig) -> Option<Claim> {
     let comments = rig.tracker.issue_comments(REPO, ISSUE).unwrap();
-    newest_claim(&comments, LOGIN, None)
+    newest_claim(&comments, &login_identity(None))
 }
 
 mod claims_paused_by_hand {
@@ -2079,6 +2086,20 @@ mod the_launch {
         }
 
         #[test]
+        fn a_takeover_approves_on_a_ready_removal_by_an_earlier_login_of_the_project() {
+            let mut rig = Rig::new();
+            rig.project.login = "second".into();
+            rig.project.logins = vec![LOGIN.into(), "second".into()];
+            rig.worker.on_create(Ok(ws_id()));
+            let run = taken_over(&rig, elsewhere());
+            rig.sim.set_approval(removed_by_the_claim("tom", &[]));
+            assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+            let approved = rig.events(&run)[0].cause.clone().unwrap();
+            assert_eq!(approved["reason"], "approved");
+            assert_eq!(approved["actor"], "tom");
+        }
+
+        #[test]
         fn a_takeover_finds_a_claim_comment_the_projects_app_bot_posted() {
             let bot_claimed = |rig: &Rig| -> RunId {
                 let run = run_id(1);
@@ -3437,6 +3458,22 @@ mod the_launch {
             let rig = rig_for_second_attempt();
             rig.sim
                 .closing_pull(12, "fac/8-1", "main", "SoftFac-Bot", false);
+            let run = second_attempt(&rig);
+            pass(&rig, &run);
+            assert_eq!(
+                first_create(&rig).checkout,
+                Checkout::Branch {
+                    name: "fac/8-1".into()
+                }
+            );
+        }
+
+        #[test]
+        fn carries_on_from_an_open_pull_request_an_earlier_login_of_the_project_opened() {
+            let mut rig = rig_for_second_attempt();
+            rig.project.login = "second".into();
+            rig.project.logins = vec![LOGIN.into(), "second".into()];
+            rig.sim.closing_pull(12, "fac/8-1", "main", LOGIN, false);
             let run = second_attempt(&rig);
             pass(&rig, &run);
             assert_eq!(
@@ -6336,15 +6373,19 @@ mod the_launch {
     }
 
     mod the_pull_requests_of_the_issue {
+        use super::super::login_identity;
         use super::*;
 
         #[test]
         fn an_author_is_the_runs_own_by_the_projects_login_whatever_its_case() {
-            assert!(is_own_pull(Some("SoftFac-Bot"), LOGIN, None));
-            assert!(is_own_pull(Some(LOGIN), LOGIN, None));
-            assert!(!is_own_pull(Some("someone"), LOGIN, None));
-            assert!(!is_own_pull(Some("app/superset-app"), LOGIN, None));
-            assert!(!is_own_pull(None, LOGIN, None));
+            assert!(is_own_pull(Some("SoftFac-Bot"), &login_identity(None)));
+            assert!(is_own_pull(Some(LOGIN), &login_identity(None)));
+            assert!(!is_own_pull(Some("someone"), &login_identity(None)));
+            assert!(!is_own_pull(
+                Some("app/superset-app"),
+                &login_identity(None)
+            ));
+            assert!(!is_own_pull(None, &login_identity(None)));
         }
 
         #[test]
@@ -6352,25 +6393,24 @@ mod the_launch {
             const BOT: &str = "original-solutions-foundry[bot]";
             assert!(is_own_pull(
                 Some("app/original-solutions-foundry"),
-                LOGIN,
-                Some(BOT)
+                &login_identity(Some(BOT))
             ));
             assert!(is_own_pull(
                 Some("app/Original-Solutions-Foundry"),
-                LOGIN,
-                Some(BOT)
+                &login_identity(Some(BOT))
             ));
-            assert!(is_own_pull(Some(LOGIN), LOGIN, Some(BOT)));
-            assert!(!is_own_pull(Some("app/superset-app"), LOGIN, Some(BOT)));
+            assert!(is_own_pull(Some(LOGIN), &login_identity(Some(BOT))));
+            assert!(!is_own_pull(
+                Some("app/superset-app"),
+                &login_identity(Some(BOT))
+            ));
             assert!(!is_own_pull(
                 Some("original-solutions-foundry"),
-                LOGIN,
-                Some(BOT)
+                &login_identity(Some(BOT))
             ));
             assert!(!is_own_pull(
                 Some("app/original-solutions-foundry"),
-                LOGIN,
-                None
+                &login_identity(None)
             ));
         }
 
@@ -6460,5 +6500,21 @@ mod typed_launch_step {
         for (_, text) in REJECTED {
             assert!(!launch_typed(&[event_of(text)]), "{text:?}");
         }
+    }
+}
+
+mod factory_identity {
+    use super::*;
+    use crate::factory::runs::start::is_own_pull;
+
+    #[test]
+    fn a_pull_request_by_an_earlier_login_is_the_runs_own_after_a_fallback() {
+        let identity = FactoryIdentity {
+            logins: vec!["second".into(), LOGIN.into()],
+            bot: None,
+        };
+        assert!(is_own_pull(Some(LOGIN), &identity));
+        assert!(is_own_pull(Some("SECOND"), &identity));
+        assert!(!is_own_pull(Some("mallory"), &identity));
     }
 }

@@ -4522,6 +4522,41 @@ mod stuck_rounds {
         assert_eq!(hold_posts(&rig, 5), 0);
     }
 
+    mod factory_identity {
+        use super::*;
+
+        fn fallen_back(rig: &mut Rig) {
+            rig.project.login = "second".into();
+            rig.project.logins = vec![LOGIN.into(), "second".into()];
+        }
+
+        #[test]
+        fn an_earlier_logins_marker_for_the_attempt_posts_nothing_after_a_fallback() {
+            let (mut rig, wall) = capped(3);
+            fallen_back(&mut rig);
+            rig.hub.comment_as(
+                5,
+                LOGIN,
+                "The factory is holding this issue: earlier.\n\n<!-- foundry:held 3 -->",
+            );
+            the_hold(&mut rig, &wall);
+            assert_eq!(hold_posts(&rig, 5), 0, "{:?}", rig.hub.writes());
+        }
+
+        #[test]
+        fn a_strangers_marker_for_the_attempt_still_does_not_count_after_a_fallback() {
+            let (mut rig, wall) = capped(3);
+            fallen_back(&mut rig);
+            rig.hub.comment_as(
+                5,
+                "mallory",
+                "The factory is holding this issue: earlier.\n\n<!-- foundry:held 3 -->",
+            );
+            the_hold(&mut rig, &wall);
+            assert_eq!(hold_posts(&rig, 5), 1, "{:?}", rig.hub.writes());
+        }
+    }
+
     #[test]
     fn a_failed_read_stores_nothing_keeps_the_hold_and_the_next_pass_reads_again() {
         let (mut rig, wall) = capped(3);
@@ -9432,8 +9467,7 @@ mod the_book_follows_the_ledger {
             &self,
             _: &str,
             _: u64,
-            _: &str,
-            _: Option<&str>,
+            _: &crate::factory::github::FactoryIdentity,
             _: &str,
         ) -> Result<(), TrackerError> {
             Err(TrackerError::Other {
@@ -13035,5 +13069,68 @@ mod vims_power {
         rig.worker.inner.on_to_remove(Some(vec![left.clone()]));
         rig.pass();
         assert_eq!(rig.status().to_remove, vec![left]);
+    }
+}
+
+mod factory_identity {
+    use super::*;
+
+    fn claimed_by_the_first_login(rig: &Rig, run: &RunId) {
+        rig.hub.issue(5, &["factory:triage"]);
+        rig.hub
+            .edit(5, |issue| issue.assignees = vec![LOGIN.into()]);
+        rig.hub.comment_as(
+            5,
+            LOGIN,
+            &crate::factory::github::claim_comment(run, &Target::Machine(builder_machine())),
+        );
+    }
+
+    #[test]
+    fn a_claim_by_an_earlier_login_is_ours_after_the_factory_falls_back_to_a_later_one() {
+        let run = RunId::new(REPO, 5, 1).unwrap();
+        let mut rig = Rig::new();
+        rig.project.login = "second".into();
+        rig.project.logins = vec![LOGIN.into(), "second".into()];
+        claimed_by_the_first_login(&rig, &run);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(report.foreign.is_empty(), "{:?}", report.foreign);
+        assert!(report.claimed.is_empty());
+        assert!(!rig.ledger.read(&run).unwrap().is_empty());
+        assert_eq!(
+            rig.creates()
+                .iter()
+                .map(|c| c.name.clone())
+                .collect::<Vec<_>>(),
+            vec!["fac/5-1".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_claim_by_a_login_the_project_no_longer_lists_is_not_ours() {
+        let run = RunId::new(REPO, 5, 1).unwrap();
+        let mut rig = Rig::new();
+        rig.project.login = "second".into();
+        rig.project.logins = vec!["second".into()];
+        claimed_by_the_first_login(&rig, &run);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(rig.creates().is_empty());
+        assert!(rig.ledger.read(&run).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_runs_project_identity_holds_the_acting_login_every_listed_login_and_the_app_bot() {
+        let mut rig = Rig::new();
+        rig.project.login = "second".into();
+        rig.project.logins = vec![LOGIN.into(), "Second".into()];
+        rig.project.bot = Some("acme-foundry[bot]".into());
+        let identity = rig.project.identity();
+        assert_eq!(
+            identity.logins,
+            vec!["second".to_string(), LOGIN.to_string()]
+        );
+        assert_eq!(identity.bot.as_deref(), Some("acme-foundry[bot]"));
     }
 }

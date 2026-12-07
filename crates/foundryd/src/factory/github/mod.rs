@@ -35,8 +35,9 @@ pub use gh::{
 };
 pub use read::{
     Activity, Blocker, BodyEdit, ChangedFile, ChangedFiles, CheckState, CheckStatus, Comment,
-    DropReason, Dropped, Feedback, FeedbackKind, InlineComment, IssueDetail, IssueLabels,
-    IssueSnapshot, IssueSummary, Listing, Mergeable, OpenPullRequest, PullRequest, SnapshotIssue,
+    DropReason, Dropped, FactoryIdentity, Feedback, FeedbackKind, InlineComment, IssueDetail,
+    IssueLabels, IssueSnapshot, IssueSummary, Listing, Mergeable, OpenPullRequest, PullRequest,
+    SnapshotIssue,
 };
 pub use write::{
     Claim, IssueComment, MARKER, Retried, STATUS_MARKER, claim_comment, claim_comment_in,
@@ -194,19 +195,14 @@ pub trait Tracker: Send + Sync {
         read::approval(self, repo, issue, instructors, bot)
     }
 
-    /// The approval a takeover's claim was made on: who applied the `factory:ready` label the
-    /// claim of `project_login` or of the project's GitHub App bot `bot` took off (or the label
-    /// still on), if an instructor or the bot did and every edit since was an instructor's or
-    /// the bot's. One read of the history.
     fn claimed_approval(
         &self,
         repo: &str,
         issue: u64,
-        project_login: &str,
+        identity: &FactoryIdentity,
         instructors: &[String],
-        bot: Option<&str>,
     ) -> Result<Approval, TrackerError> {
-        read::claimed_approval(self, repo, issue, project_login, instructors, bot)
+        read::claimed_approval(self, repo, issue, identity, instructors)
     }
 
     /// Whether the issue text is as an instructor left it at `since`, edited since by
@@ -430,17 +426,14 @@ pub trait Commenting: Tracker {
         write::comment_on_pr(self, repo, pr, body)
     }
 
-    /// Writes the issue's one status comment, hidden, ending with [`STATUS_MARKER`]: edits the
-    /// factory's own, by `login` or by the project's GitHub App bot `bot`, in place, or posts it.
     fn upsert_status_comment(
         &self,
         repo: &str,
         issue: u64,
-        login: &str,
-        bot: Option<&str>,
+        identity: &FactoryIdentity,
         body: &str,
     ) -> Result<(), TrackerError> {
-        write::upsert_status_comment(self, repo, issue, login, bot, body)
+        write::upsert_status_comment(self, repo, issue, identity, body)
     }
 
     /// Posts Foundry's claim comment for `run` at `target`: [`claim_comment`].

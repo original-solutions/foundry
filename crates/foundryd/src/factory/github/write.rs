@@ -6,19 +6,13 @@
 //! and the factory's own marker is added after both, since `for_comment` would hide the run id
 //! and the machine id in a claim marker. Only a tracker built with a hider posts: see
 //! [`Commenting`].
-//!
-//! A claim marker counts only in a comment by the factory: the project's login, or the
-//! project's GitHub App bot when the repo owner's App is held ([`is_own_comment`]). The issue is
-//! Foundry's when the newest such comment carries Foundry's marker, `<!-- foundry:claim <run id> <machine or host kind> -->`,
-//! as its last line ([`newest_claim`]). Any other claim, the runner's
-//! `<!-- softfac:claim <machine> -->` among them, belongs to another factory.
 
 use std::str::FromStr;
 
 use foundry_proto::factory::{RunId, TurnMode};
 use serde::Deserialize;
 
-use super::read::{gh_json, gh_pages, is_factory, pull_request};
+use super::read::{FactoryIdentity, gh_json, gh_pages, pull_request};
 use super::{Commenting, OtherKind, TextCheck, Tracker, TrackerError};
 use crate::factory::lifecycle::State;
 use crate::factory::text;
@@ -306,29 +300,16 @@ pub fn comment_on_pr<G: Commenting + ?Sized>(
     call(gh, &args)
 }
 
-/// Whether a comment by `author` (`None`: a deleted account), as GitHub's REST listing names
-/// it, is the factory's: by `login`, matched ignoring ASCII case, or by the project's GitHub
-/// App bot `bot` ([`is_factory`]).
-pub fn is_own_comment(author: Option<&str>, login: &str, bot: Option<&str>) -> bool {
-    author.is_some_and(|author| is_factory(author, None, login, bot))
-}
-
-/// Writes the issue's one status comment, hidden, ending with [`STATUS_MARKER`]: edits the
-/// factory's existing one in place, or posts it. Only a comment by the factory, `login` or the
-/// project's App bot `bot` ([`is_own_comment`]), that ends with the status marker counts, so
-/// nobody else can take it over. A list and then a write, so two callers at once could still
-/// post two.
 pub fn upsert_status_comment<G: Commenting + ?Sized>(
     gh: &G,
     repo: &str,
     issue: u64,
-    login: &str,
-    bot: Option<&str>,
+    identity: &FactoryIdentity,
     body: &str,
 ) -> Result<(), TrackerError> {
     let existing = issue_comments(gh, repo, issue)?;
     let status = existing.iter().find(|comment| {
-        is_own_comment(comment.author.as_deref(), login, bot)
+        identity.is_own_comment(comment.author.as_deref())
             && comment.body.trim_end().ends_with(STATUS_MARKER)
     });
     let text = comment_body(gh, body, STATUS_MARKER);
@@ -446,21 +427,10 @@ fn parse_foundry_claim(named: &str) -> Option<(RunId, Target, TurnMode)> {
     (parsed_run.to_string() == run).then_some((parsed_run, parsed_target, mode))
 }
 
-/// Whose the issue is by its newest claim comment, or `None` when it has none.
-///
-/// A claim comment is one by the factory, `login` or the project's App bot `bot`
-/// ([`is_own_comment`]), whose last line is a claim marker, Foundry's or the runner's. A marker
-/// in anyone else's comment counts for nothing, so nobody else can take a claim from Foundry or
-/// hand one to it. The newest is the one with the
-/// highest id, never by time. It is Foundry's when it carries Foundry's marker and the marker
-/// parses; any other is another factory's.
-///
-/// The run a Foundry claim names is as the comment says: the caller checks that it is a run of
-/// the issue it read the comments of.
-pub fn newest_claim(comments: &[IssueComment], login: &str, bot: Option<&str>) -> Option<Claim> {
+pub fn newest_claim(comments: &[IssueComment], identity: &FactoryIdentity) -> Option<Claim> {
     let (comment, marker) = comments
         .iter()
-        .filter(|comment| is_own_comment(comment.author.as_deref(), login, bot))
+        .filter(|comment| identity.is_own_comment(comment.author.as_deref()))
         .filter_map(|comment| claim_marker_of(&comment.body).map(|marker| (comment, marker)))
         .max_by_key(|(comment, _)| comment.id)?;
     Some(match marker {
@@ -571,6 +541,13 @@ mod tests {
     use crate::factory::text::for_comment;
 
     const REPO: &str = "rawphp/softfac";
+
+    fn rawphp(bot: Option<&str>) -> FactoryIdentity {
+        FactoryIdentity {
+            logins: vec!["rawphp".into()],
+            bot: bot.map(str::to_string),
+        }
+    }
     const HEAD_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
     const MACHINE: &str = "6f1c2a8e-3b4d-4e5f-9a0b-1c2d3e4f5a6b";
 
@@ -1160,7 +1137,7 @@ mod tests {
 
         let create = FakeTracker::answering([Answer::ok("[]"), Answer::ok("")]);
         plain(&create)
-            .upsert_status_comment(REPO, 6, "rawphp", None, nasty)
+            .upsert_status_comment(REPO, 6, &rawphp(None), nasty)
             .unwrap();
         assert_eq!(create.calls()[1], comment_call("6", &status));
 
@@ -1171,7 +1148,7 @@ mod tests {
             Answer::ok(""),
         ]);
         plain(&patch)
-            .upsert_status_comment(REPO, 6, "rawphp", None, nasty)
+            .upsert_status_comment(REPO, 6, &rawphp(None), nasty)
             .unwrap();
         assert_eq!(patch.calls()[1], patch_call("77", &status));
     }
@@ -1191,7 +1168,7 @@ mod tests {
         let listing = "[{\"id\":1,\"user\":{\"login\":\"rawphp\"},\"created_at\":\"2026-10-04T10:13:16Z\",\"body\":\"a person's comment\"},{\"id\":2,\"user\":{\"login\":\"rawphp\"},\"created_at\":\"2026-10-04T10:14:16Z\",\"body\":\"questions\\n\\n<!-- softfac -->\"}]";
         let fake = FakeTracker::answering([Answer::ok(listing), Answer::ok("")]);
         plain(&fake)
-            .upsert_status_comment(REPO, 6, "rawphp", None, "state: building")
+            .upsert_status_comment(REPO, 6, &rawphp(None), "state: building")
             .unwrap();
         assert_eq!(
             fake.calls(),
@@ -1207,7 +1184,7 @@ mod tests {
         let listing = "[{\"id\":1,\"user\":{\"login\":\"rawphp\"},\"created_at\":\"2026-10-04T10:13:16Z\",\"body\":\"hi\"},{\"id\":5978910929,\"user\":{\"login\":\"rawphp\"},\"created_at\":\"2026-10-04T10:14:16Z\",\"body\":\"state: triage\\n\\n<!-- softfac:status -->\"}]";
         let fake = FakeTracker::answering([Answer::ok(listing), Answer::ok("{}")]);
         plain(&fake)
-            .upsert_status_comment(REPO, 6, "rawphp", None, "state: building")
+            .upsert_status_comment(REPO, 6, &rawphp(None), "state: building")
             .unwrap();
         assert_eq!(
             fake.calls(),
@@ -1230,10 +1207,10 @@ mod tests {
             Answer::ok("{}"),
         ]);
         plain(&fake)
-            .upsert_status_comment(REPO, 6, "rawphp", None, "one")
+            .upsert_status_comment(REPO, 6, &rawphp(None), "one")
             .unwrap();
         plain(&fake)
-            .upsert_status_comment(REPO, 6, "rawphp", None, "two")
+            .upsert_status_comment(REPO, 6, &rawphp(None), "two")
             .unwrap();
         let calls = fake.calls();
         assert_eq!(calls.len(), 4);
@@ -1262,7 +1239,7 @@ mod tests {
         let listing = "[{\"id\":20,\"user\":{\"login\":\"rawphp\"},\"body\":\"a\\n\\n<!-- softfac:status -->\"},{\"id\":10,\"user\":{\"login\":\"rawphp\"},\"body\":\"b\\n\\n<!-- softfac:status -->\"},{\"id\":30,\"user\":{\"login\":\"rawphp\"},\"body\":\"c\\n\\n<!-- softfac:status -->\"}]";
         let fake = FakeTracker::answering([Answer::ok(listing), Answer::ok("{}")]);
         plain(&fake)
-            .upsert_status_comment(REPO, 6, "rawphp", None, "s")
+            .upsert_status_comment(REPO, 6, &rawphp(None), "s")
             .unwrap();
         assert_eq!(
             fake.calls(),
@@ -1278,7 +1255,7 @@ mod tests {
         let listing = "[{\"id\":10,\"user\":{\"login\":\"stranger\"},\"created_at\":\"2026-10-04T10:13:16Z\",\"body\":\"gotcha\\n\\n<!-- softfac:status -->\"},{\"id\":11,\"user\":null,\"created_at\":\"2026-10-04T10:14:16Z\",\"body\":\"ghost\\n\\n<!-- softfac:status -->\"}]";
         let fake = FakeTracker::answering([Answer::ok(listing), Answer::ok("")]);
         plain(&fake)
-            .upsert_status_comment(REPO, 6, "rawphp", None, "real status")
+            .upsert_status_comment(REPO, 6, &rawphp(None), "real status")
             .unwrap();
         assert_eq!(
             fake.calls(),
@@ -1300,7 +1277,7 @@ mod tests {
             );
             let fake = FakeTracker::answering([Answer::ok(listing), Answer::ok("{}")]);
             plain(&fake)
-                .upsert_status_comment(REPO, 6, "rawphp", Some(APP_BOT), "s")
+                .upsert_status_comment(REPO, 6, &rawphp(Some(APP_BOT)), "s")
                 .unwrap();
             assert_eq!(
                 fake.calls(),
@@ -1320,7 +1297,7 @@ mod tests {
         );
         let fake = FakeTracker::answering([Answer::ok(listing.clone()), Answer::ok("")]);
         plain(&fake)
-            .upsert_status_comment(REPO, 6, "rawphp", Some(APP_BOT), "s")
+            .upsert_status_comment(REPO, 6, &rawphp(Some(APP_BOT)), "s")
             .unwrap();
         assert_eq!(
             fake.calls(),
@@ -1334,7 +1311,7 @@ mod tests {
         );
         let fake = FakeTracker::answering([Answer::ok(bots), Answer::ok("")]);
         plain(&fake)
-            .upsert_status_comment(REPO, 6, "rawphp", None, "s")
+            .upsert_status_comment(REPO, 6, &rawphp(None), "s")
             .unwrap();
         assert_eq!(
             fake.calls(),
@@ -1350,7 +1327,7 @@ mod tests {
         let listing = "[{\"id\":10,\"user\":{\"login\":\"rawphp\"},\"created_at\":\"2026-10-04T10:13:16Z\",\"body\":\"quoting <!-- softfac:status --> and more text\"}]";
         let fake = FakeTracker::answering([Answer::ok(listing), Answer::ok("")]);
         plain(&fake)
-            .upsert_status_comment(REPO, 6, "rawphp", None, "s")
+            .upsert_status_comment(REPO, 6, &rawphp(None), "s")
             .unwrap();
         assert_eq!(
             fake.calls(),
@@ -1366,7 +1343,7 @@ mod tests {
         let listing = "[{\"id\":10,\"user\":{\"login\":\"stranger\"},\"body\":\"fake\\n\\n<!-- softfac:status -->\"},{\"id\":12,\"user\":{\"login\":\"RawPhp\"},\"body\":\"state: triage\\n\\n<!-- softfac:status -->\\n\\n\"}]";
         let fake = FakeTracker::answering([Answer::ok(listing), Answer::ok("{}")]);
         plain(&fake)
-            .upsert_status_comment(REPO, 6, "rawphp", None, "s")
+            .upsert_status_comment(REPO, 6, &rawphp(None), "s")
             .unwrap();
         assert_eq!(
             fake.calls()[1],
@@ -1379,7 +1356,7 @@ mod tests {
         let listing = "[{\"id\":10,\"user\":{\"login\":\"rawphp-bot\"},\"body\":\"a\\n\\n<!-- softfac:status -->\"},{\"id\":11,\"user\":{\"login\":\"raw\"},\"body\":\"b\\n\\n<!-- softfac:status -->\"}]";
         let fake = FakeTracker::answering([Answer::ok(listing), Answer::ok("")]);
         plain(&fake)
-            .upsert_status_comment(REPO, 6, "rawphp", None, "s")
+            .upsert_status_comment(REPO, 6, &rawphp(None), "s")
             .unwrap();
         assert_eq!(
             fake.calls(),
@@ -1396,7 +1373,7 @@ mod tests {
         let pages = "[{\"id\":1,\"body\":\"a\"}][{\"id\":2,\"body\":\"b\"},{\"id\":3,\"user\":{\"login\":\"rawphp\"},\"body\":\"state\\n\\n<!-- softfac:status -->\"}]";
         let fake = FakeTracker::answering([Answer::ok(pages), Answer::ok("{}")]);
         plain(&fake)
-            .upsert_status_comment(REPO, 6, "rawphp", None, "x")
+            .upsert_status_comment(REPO, 6, &rawphp(None), "x")
             .unwrap();
         assert_eq!(fake.calls()[1][3], "repos/rawphp/softfac/issues/comments/3");
     }
@@ -1406,7 +1383,7 @@ mod tests {
         let spawn = FakeTracker::new();
         assert!(matches!(
             plain(&spawn)
-                .upsert_status_comment(REPO, 6, "rawphp", None, "x")
+                .upsert_status_comment(REPO, 6, &rawphp(None), "x")
                 .unwrap_err(),
             TrackerError::Other {
                 kind: OtherKind::NotStarted,
@@ -1416,14 +1393,14 @@ mod tests {
 
         let oops = FakeTracker::answering([Answer::ok("oops")]);
         let error = plain(&oops)
-            .upsert_status_comment(REPO, 6, "rawphp", None, "x")
+            .upsert_status_comment(REPO, 6, &rawphp(None), "x")
             .unwrap_err();
         assert!(is_parse(&error), "{error}");
         assert_eq!(oops.calls().len(), 1);
 
         let empty = FakeTracker::answering([Answer::ok("")]);
         let error = plain(&empty)
-            .upsert_status_comment(REPO, 6, "rawphp", None, "x")
+            .upsert_status_comment(REPO, 6, &rawphp(None), "x")
             .unwrap_err();
         assert!(is_parse(&error), "{error}");
         let message = error.to_string();
@@ -1437,7 +1414,7 @@ mod tests {
 
         let failing = FakeTracker::answering([Answer::ok("[]"), Answer::fail(1, "rate limited")]);
         let error = plain(&failing)
-            .upsert_status_comment(REPO, 6, "rawphp", None, "x")
+            .upsert_status_comment(REPO, 6, &rawphp(None), "x")
             .unwrap_err();
         assert!(is_failed(&error), "{error}");
         assert!(error.to_string().contains("rate limited"), "{error}");
@@ -1449,7 +1426,7 @@ mod tests {
         let fake =
             FakeTracker::answering([Answer::ok(listing), Answer::fail(1, "validation failed")]);
         let error = plain(&fake)
-            .upsert_status_comment(REPO, 6, "rawphp", None, "s")
+            .upsert_status_comment(REPO, 6, &rawphp(None), "s")
             .unwrap_err();
         assert!(is_failed(&error), "{error}");
         let message = error.to_string();
@@ -1543,10 +1520,10 @@ mod tests {
         tracker.post_comment(REPO, 6, &body).unwrap();
         tracker.comment_on_pr(REPO, 9, &body).unwrap();
         tracker
-            .upsert_status_comment(REPO, 6, "rawphp", None, &body)
+            .upsert_status_comment(REPO, 6, &rawphp(None), &body)
             .unwrap();
         tracker
-            .upsert_status_comment(REPO, 6, "rawphp", None, &body)
+            .upsert_status_comment(REPO, 6, &rawphp(None), &body)
             .unwrap();
         let calls = fake.calls();
         assert_eq!(calls[0], comment_call("6", &format!("{shown}\n\n{MARKER}")));
@@ -1594,10 +1571,10 @@ mod tests {
         tracker.post_comment(REPO, 6, &body).unwrap();
         tracker.comment_on_pr(REPO, 9, &body).unwrap();
         tracker
-            .upsert_status_comment(REPO, 6, "rawphp", None, &body)
+            .upsert_status_comment(REPO, 6, &rawphp(None), &body)
             .unwrap();
         tracker
-            .upsert_status_comment(REPO, 6, "rawphp", None, &body)
+            .upsert_status_comment(REPO, 6, &rawphp(None), &body)
             .unwrap();
         let posted: Vec<String> = fake
             .calls()
@@ -1872,7 +1849,7 @@ mod tests {
         );
         let comments = [comment(5, Some("rawphp"), &body)];
         assert_eq!(
-            newest_claim(&comments, "rawphp", None),
+            newest_claim(&comments, &rawphp(None)),
             Some(Claim::Foundry {
                 run: run(),
                 target: vims(),
@@ -1881,7 +1858,7 @@ mod tests {
         );
         // The machine form still names a machine.
         assert_eq!(
-            newest_claim(&[foundry_claim(6, "rawphp")], "rawphp", None),
+            newest_claim(&[foundry_claim(6, "rawphp")], &rawphp(None)),
             Some(Claim::Foundry {
                 run: run(),
                 target: Target::Machine(machine()),
@@ -1898,7 +1875,7 @@ mod tests {
         );
         let comments = [comment(8, Some("rawphp"), &body)];
         assert_eq!(
-            newest_claim(&comments, "rawphp", None),
+            newest_claim(&comments, &rawphp(None)),
             Some(Claim::Foreign { comment_id: 8 })
         );
     }
@@ -1935,7 +1912,7 @@ mod tests {
             );
             let comments = [comment(5, Some("rawphp"), &body)];
             assert_eq!(
-                newest_claim(&comments, "rawphp", None),
+                newest_claim(&comments, &rawphp(None)),
                 Some(Claim::Foundry {
                     run: run(),
                     target: vims(),
@@ -1958,7 +1935,7 @@ mod tests {
             ] {
                 let comments = [comment(5, Some("rawphp"), &format!("x\n\n{marker}"))];
                 assert_eq!(
-                    newest_claim(&comments, "rawphp", None),
+                    newest_claim(&comments, &rawphp(None)),
                     Some(Claim::Foundry {
                         run: run(),
                         target: vims(),
@@ -1996,7 +1973,7 @@ mod tests {
             ] {
                 let comments = [comment(5, Some("rawphp"), &format!("x\n\n{marker}"))];
                 assert_eq!(
-                    newest_claim(&comments, "rawphp", None),
+                    newest_claim(&comments, &rawphp(None)),
                     Some(Claim::Foreign { comment_id: 5 }),
                     "{marker}"
                 );
@@ -2023,26 +2000,26 @@ mod tests {
     #[test]
     fn foundrys_own_claim_comment_is_foundrys_claim() {
         let comments = [foundry_claim(5, "rawphp")];
-        assert_eq!(newest_claim(&comments, "rawphp", None), ours());
+        assert_eq!(newest_claim(&comments, &rawphp(None)), ours());
     }
 
     #[test]
     fn the_login_matches_ignoring_ascii_case() {
         let comments = [foundry_claim(5, "RawPHP")];
-        assert_eq!(newest_claim(&comments, "rawphp", None), ours());
+        assert_eq!(newest_claim(&comments, &rawphp(None)), ours());
     }
 
     #[test]
     fn a_comment_with_foundrys_marker_written_by_another_login_is_not_foundrys_claim() {
         // Another login's marker counts for nothing, whoever wrote it.
         let alone = [foundry_claim(5, "someone-else")];
-        assert_eq!(newest_claim(&alone, "rawphp", None), None);
+        assert_eq!(newest_claim(&alone, &rawphp(None)), None);
         // Written after Foundry's own claim, it takes nothing from it.
         let after = [foundry_claim(5, "rawphp"), foundry_claim(6, "mallory")];
-        assert_eq!(newest_claim(&after, "rawphp", None), ours());
+        assert_eq!(newest_claim(&after, &rawphp(None)), ours());
         // Nor does a deleted account's.
         let ghost = [comment(7, None, &claim_comment(&run(), &target()))];
-        assert_eq!(newest_claim(&ghost, "rawphp", None), None);
+        assert_eq!(newest_claim(&ghost, &rawphp(None)), None);
     }
 
     #[test]
@@ -2050,22 +2027,22 @@ mod tests {
         // The runner and Foundry act as one GitHub login during the cutover.
         let comments = [runner_claim(9, "rawphp")];
         assert_eq!(
-            newest_claim(&comments, "rawphp", None),
+            newest_claim(&comments, &rawphp(None)),
             Some(Claim::Foreign { comment_id: 9 })
         );
         // Another login's runner marker counts for nothing, as another login's Foundry one.
         let elsewhere = [foundry_claim(5, "rawphp"), runner_claim(9, "tomkaczocha")];
-        assert_eq!(newest_claim(&elsewhere, "rawphp", None), ours());
+        assert_eq!(newest_claim(&elsewhere, &rawphp(None)), ours());
     }
 
     #[test]
     fn of_two_claim_comments_the_newest_counts() {
         let runner_then_foundry = [runner_claim(9, "rawphp"), foundry_claim(12, "rawphp")];
-        assert_eq!(newest_claim(&runner_then_foundry, "rawphp", None), ours());
+        assert_eq!(newest_claim(&runner_then_foundry, &rawphp(None)), ours());
 
         let foundry_then_runner = [foundry_claim(9, "rawphp"), runner_claim(12, "rawphp")];
         assert_eq!(
-            newest_claim(&foundry_then_runner, "rawphp", None),
+            newest_claim(&foundry_then_runner, &rawphp(None)),
             Some(Claim::Foreign { comment_id: 12 })
         );
 
@@ -2074,7 +2051,7 @@ mod tests {
         let newer = comment(30, Some("rawphp"), &claim_comment(&later_run, &target()));
         let comments = [newer, foundry_claim(20, "rawphp")];
         assert_eq!(
-            newest_claim(&comments, "rawphp", None),
+            newest_claim(&comments, &rawphp(None)),
             Some(Claim::Foundry {
                 run: later_run,
                 target: target(),
@@ -2095,14 +2072,14 @@ mod tests {
             ),
             comment(7, Some("rawphp"), "a person's comment"),
         ];
-        assert_eq!(newest_claim(&comments, "rawphp", None), None);
+        assert_eq!(newest_claim(&comments, &rawphp(None)), None);
         // Trailing whitespace after the marker still leaves it the last line.
         let trailing = [comment(
             8,
             Some("rawphp"),
             &format!("{}\n\n", claim_comment(&run(), &target())),
         )];
-        assert_eq!(newest_claim(&trailing, "rawphp", None), ours());
+        assert_eq!(newest_claim(&trailing, &rawphp(None)), ours());
     }
 
     #[test]
@@ -2113,7 +2090,7 @@ mod tests {
             "<!-- softfac:claim -->",
         ] {
             let comments = [comment(5, Some("rawphp"), &format!("x\n\n{marker}"))];
-            assert_eq!(newest_claim(&comments, "rawphp", None), None, "{marker}");
+            assert_eq!(newest_claim(&comments, &rawphp(None)), None, "{marker}");
         }
     }
 
@@ -2128,7 +2105,7 @@ mod tests {
         ] {
             let comments = [comment(5, Some("rawphp"), &format!("x\n\n{marker}"))];
             assert_eq!(
-                newest_claim(&comments, "rawphp", None),
+                newest_claim(&comments, &rawphp(None)),
                 Some(Claim::Foreign { comment_id: 5 }),
                 "{marker}"
             );
@@ -2137,12 +2114,12 @@ mod tests {
 
     #[test]
     fn no_claim_comment_is_no_claim() {
-        assert_eq!(newest_claim(&[], "rawphp", None), None);
+        assert_eq!(newest_claim(&[], &rawphp(None)), None);
         let comments = [
             comment(1, Some("rawphp"), "hello\n\n<!-- softfac -->"),
             comment(2, Some("rawphp"), "s\n\n<!-- softfac:status -->"),
         ];
-        assert_eq!(newest_claim(&comments, "rawphp", None), None);
+        assert_eq!(newest_claim(&comments, &rawphp(None)), None);
     }
 
     #[test]
@@ -2154,14 +2131,14 @@ mod tests {
                 foundry_claim(7, author),
             ];
             assert_eq!(
-                newest_claim(&comments, "rawphp", Some(APP_BOT)),
+                newest_claim(&comments, &rawphp(Some(APP_BOT))),
                 ours(),
                 "{author}"
             );
             // The newest by either is the claim: here the login's, after the bot's.
             let comments = [foundry_claim(7, author), runner_claim(8, "rawphp")];
             assert_eq!(
-                newest_claim(&comments, "rawphp", Some(APP_BOT)),
+                newest_claim(&comments, &rawphp(Some(APP_BOT))),
                 Some(Claim::Foreign { comment_id: 8 }),
                 "{author}"
             );
@@ -2171,10 +2148,58 @@ mod tests {
     #[test]
     fn a_claim_by_another_app_or_by_the_bot_with_no_app_held_is_no_claim() {
         let comments = [foundry_claim(7, "other-app[bot]")];
-        assert_eq!(newest_claim(&comments, "rawphp", Some(APP_BOT)), None);
+        assert_eq!(newest_claim(&comments, &rawphp(Some(APP_BOT))), None);
         let comments = [foundry_claim(7, "original-solutions-foundry")];
-        assert_eq!(newest_claim(&comments, "rawphp", Some(APP_BOT)), None);
+        assert_eq!(newest_claim(&comments, &rawphp(Some(APP_BOT))), None);
         let comments = [foundry_claim(7, APP_BOT)];
-        assert_eq!(newest_claim(&comments, "rawphp", None), None);
+        assert_eq!(newest_claim(&comments, &rawphp(None)), None);
+    }
+
+    mod factory_identity {
+        use super::*;
+
+        fn fallen_back() -> FactoryIdentity {
+            FactoryIdentity {
+                logins: vec!["second".into(), "rawphp".into()],
+                bot: None,
+            }
+        }
+
+        #[test]
+        fn a_claim_by_an_earlier_login_is_the_newest_claim_after_a_fallback() {
+            let comments = [foundry_claim(7, "rawphp")];
+            assert_eq!(newest_claim(&comments, &fallen_back()), ours());
+            let comments = [foundry_claim(7, "RAWPHP"), runner_claim(8, "second")];
+            assert_eq!(
+                newest_claim(&comments, &fallen_back()),
+                Some(Claim::Foreign { comment_id: 8 })
+            );
+            let only_second = FactoryIdentity {
+                logins: vec!["second".into()],
+                bot: None,
+            };
+            assert_eq!(
+                newest_claim(&[foundry_claim(7, "rawphp")], &only_second),
+                None
+            );
+        }
+
+        #[test]
+        fn a_status_comment_by_an_earlier_login_is_edited_in_place_after_a_fallback() {
+            let listing = format!(
+                "[{{\"id\":10,\"user\":{{\"login\":\"stranger\"}},\"body\":\"x\\n\\n{STATUS_MARKER}\"}},{{\"id\":12,\"user\":{{\"login\":\"rawphp\"}},\"body\":\"state: triage\\n\\n{STATUS_MARKER}\"}}]"
+            );
+            let fake = FakeTracker::answering([Answer::ok(listing), Answer::ok("{}")]);
+            plain(&fake)
+                .upsert_status_comment(REPO, 6, &fallen_back(), "s")
+                .unwrap();
+            assert_eq!(
+                fake.calls(),
+                vec![
+                    list_comments_call(),
+                    patch_call("12", "s\n\n<!-- softfac:status -->"),
+                ]
+            );
+        }
     }
 }
