@@ -56,7 +56,7 @@ Preconditions:
 - Link `Factory` also appears as the settings line link `Factory settings` on `/factory`, and the nav entry's own line. Scope to navigation `Settings`. The top bar's `Settings` link and the nav share the name, so scope the top-bar one to role `banner`.
 - Nothing is sent as you type. A saved value is proven by the bar leaving plus a reload, not by the button alone.
 - Model and Effort are trimmed on save and free text; the daemon may refuse a value. If it does, the reason shows beside Save or the row and the edit stays, so check the bar before assuming it saved.
-- The shortcut `Cmd+,` / `Ctrl+,` did not navigate when pressed from `/` in the automated browser (focus may not have been outside a field); not confirmed.
+- `Cmd+,` opens `/settings` (Factory) only when focus is outside a field; click link `Foundry` in banner first. See [settings-browser](settings-browser.md).
 - The left-edge mark on edited rows was not checked in the accessibility snapshot (visual only).
 - A refused save logs a 422 in the browser console; that is the refusal, not a fault.
 - Typing a value equal to the saved one (including `05` for `5`) lists no change.
