@@ -3622,6 +3622,166 @@ mod tests {
             assert_eq!(list_calls(&rig), MOST_ATTEMPTS as usize);
         }
 
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_record_read_again_after_its_misses_starts_its_count_afresh() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            let running = || found(json!([{"id": "op_1", "status": "running"}]));
+            lists(&rig, record.workspace, 1, running());
+            for _ in 1..MOST_ATTEMPTS {
+                lists(&rig, record.workspace, 1, Reply::exit(1, "", "boom"));
+            }
+            lists(&rig, record.workspace, 1, running());
+            for _ in 1..MOST_ATTEMPTS {
+                lists(&rig, record.workspace, 1, Reply::exit(1, "", "boom"));
+            }
+            lists(
+                &rig,
+                record.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "succeeded", "workspaceId": "wsp_late"}])),
+            );
+            let settling = tokio::spawn(rig.relay.clone().settle_cut_off_after(rig.clock.now()));
+            rig.clock.advance(SETTLE_AFTER);
+            until(|| list_calls(&rig) == 1).await;
+            for read in 2..=2 * MOST_ATTEMPTS as usize {
+                rig.clock.advance(READ_EVERY);
+                until(|| list_calls(&rig) == read).await;
+            }
+            rig.clock.advance(READ_EVERY);
+            until(|| now(&rig, record.workspace).vims_id.is_some()).await;
+            assert!(now(&rig, record.workspace).setup_failed);
+            tokio::time::timeout(Duration::from_secs(5), settling)
+                .await
+                .expect("the settle went on after nothing was left")
+                .unwrap();
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_followed_record_is_still_followed_after_a_pass_that_could_not_read_the_store() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            lists(
+                &rig,
+                record.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "running"}])),
+            );
+            lists(
+                &rig,
+                record.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "succeeded", "workspaceId": "wsp_late"}])),
+            );
+            let mut settling =
+                tokio::spawn(rig.relay.clone().settle_cut_off_after(rig.clock.now()));
+            rig.clock.advance(SETTLE_AFTER);
+            until(|| list_calls(&rig) == 1).await;
+            let db = rig._dir.path().join("a.db");
+            rusqlite::Connection::open(&db)
+                .unwrap()
+                .execute_batch("ALTER TABLE factory_records RENAME TO factory_records_away")
+                .unwrap();
+            rig.clock.advance(READ_EVERY);
+            assert!(
+                tokio::time::timeout(Duration::from_secs(1), &mut settling)
+                    .await
+                    .is_err(),
+                "the settle gave up a followed record on one store error"
+            );
+            rusqlite::Connection::open(&db)
+                .unwrap()
+                .execute_batch("ALTER TABLE factory_records_away RENAME TO factory_records")
+                .unwrap();
+            assert_eq!(list_calls(&rig), 1);
+            rig.clock.advance(READ_EVERY);
+            until(|| now(&rig, record.workspace).vims_id.is_some()).await;
+            tokio::time::timeout(Duration::from_secs(5), settling)
+                .await
+                .expect("the settle went on after nothing was left")
+                .unwrap();
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_record_that_cannot_be_read_on_the_first_pass_is_left_for_the_next_start() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            lists(&rig, record.workspace, 1, Reply::exit(1, "", "boom"));
+            let settling = tokio::spawn(rig.relay.clone().settle_cut_off_after(rig.clock.now()));
+            rig.clock.advance(SETTLE_AFTER);
+            until(|| list_calls(&rig) == 1).await;
+            tokio::time::timeout(Duration::from_secs(5), settling)
+                .await
+                .expect("the settle followed a record it could not read on its first pass")
+                .unwrap();
+            assert_eq!(now(&rig, record.workspace), record);
+            assert_eq!(list_calls(&rig), 1);
+        }
+
+        #[test]
+        fn a_record_whose_running_processes_cannot_be_read_is_left_with_no_key_read() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            let vims = (rig.relay.vims)().unwrap();
+            let walked = rig
+                .relay
+                .walk_creates(&*vims, record.workspace, &mut Some(None));
+            assert!(matches!(walked, Walked::Unknown));
+            assert_eq!(list_calls(&rig), 0);
+        }
+
+        #[test]
+        fn a_start_running_in_this_daemon_after_its_create_was_sent_has_no_key_read() {
+            let rig = Rig::new();
+            rig.vims.on("new", Reply::timeout());
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            let workspace = manual.workspace();
+            assert!(!manual.step());
+            assert_eq!(rig.calls("new").len(), 1);
+            let pending = rig.relay.settle_cut_off();
+            assert_eq!(list_calls(&rig), 0);
+            assert!(pending.is_empty(), "{pending:?}");
+            assert!(!now(&rig, workspace).removed);
+        }
+
+        #[test]
+        fn a_create_kept_between_two_failed_keeps_starts_its_count_afresh() {
+            let rig = Rig::new();
+            rig.vims.on("new", Reply::refused("QUOTA_EXCEEDED", "busy"));
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            let workspace = manual.workspace();
+            let kept = creates_dir(&rig).join(workspace.to_string());
+            std::fs::remove_file(&kept).unwrap();
+            std::fs::create_dir_all(kept.join("in-the-way")).unwrap();
+            for _ in 1..MOST_ATTEMPTS {
+                assert!(!manual.step());
+                rig.clock.advance(REFUSED_WAIT);
+            }
+            assert_eq!(rig.calls("new").len(), 0);
+            std::fs::remove_dir_all(&kept).unwrap();
+            assert!(!manual.step());
+            assert_eq!(rig.calls("new").len(), 1);
+            std::fs::remove_file(&kept).unwrap();
+            std::fs::create_dir_all(kept.join("in-the-way")).unwrap();
+            rig.clock.advance(REFUSED_WAIT);
+            assert!(!manual.step());
+            assert_eq!(rig.calls("new").len(), 1);
+            assert!(!now(&rig, workspace).removed);
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            assert_ne!(listed[0].state, Phase::Failed, "{listed:?}");
+        }
+
         #[test]
         fn a_create_past_the_last_attempt_a_settle_reads_is_not_sent_when_it_cannot_be_kept() {
             let rig = Rig::new();
