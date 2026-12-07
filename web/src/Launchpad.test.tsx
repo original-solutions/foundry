@@ -412,3 +412,56 @@ describe("Launchpad", () => {
     expect(within(states).getAllByRole("listitem").map((i) => i.querySelector("[data-glyph]")?.getAttribute("data-glyph"))).toEqual(["working", "waiting", "ready"]);
   });
 });
+
+describe("a start's outcome in view", () => {
+  afterEach(() => {
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  });
+
+  it("brings what went wrong into view, so a phone that cannot show the whole box still sees why Start did nothing", async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = function (this: Element, options?: boolean | ScrollIntoViewOptions) {
+      scrolled(this, options);
+    };
+    mockFetch(json(500, { error: "git fetch failed: ERROR: Repository not found.", reason: "git_fetch" }));
+    await renderApp(<Harness />);
+
+    fireEvent.change(promptBox(), { target: { value: "Tidy the README" } });
+    fireEvent.click(start());
+
+    const alert = await screen.findByRole("alert");
+    await waitFor(() => expect(scrolled).toHaveBeenCalledWith(alert, { block: "nearest" }));
+  });
+
+  it("drops a failed start's words once another project is picked, so they never name a repo that was not the one tried", async () => {
+    mockFetch(json(500, { error: "git fetch failed: ERROR: Repository not found.", reason: "git_fetch" }));
+    await renderApp(<Harness />);
+
+    fireEvent.change(promptBox(), { target: { value: "Tidy the README" } });
+    fireEvent.click(start());
+    expect((await screen.findByRole("alert")).textContent).toMatch(/could not fetch the repo of demo/);
+
+    fireEvent.click(screen.getByRole("radio", { name: "other" }));
+
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(promptBox()).toHaveProperty("value", "Tidy the README");
+    expect(start().disabled).toBe(false);
+  });
+
+  it("keeps a start that made its workspace on screen after another project is picked, so the board still leads to that workspace", async () => {
+    mockFetch(json(201, { id: "w1" }), json(500, { error: "claude not found" }));
+    await renderApp(<Harness />);
+
+    fireEvent.change(promptBox(), { target: { value: "Fix it" } });
+    fireEvent.click(start());
+    await screen.findByRole("alert");
+
+    fireEvent.click(screen.getByRole("radio", { name: "other" }));
+    expect((screen.getByRole("radio", { name: "other" }) as HTMLInputElement).checked).toBe(true);
+    await new Promise((r) => setTimeout(r, 50));
+
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toMatch(/The workspace was made, but its session did not start: claude not found/);
+    expect(within(alert).getByRole("button", { name: "Go to the board" })).toBeDefined();
+  });
+});

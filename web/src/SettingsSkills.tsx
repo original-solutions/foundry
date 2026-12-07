@@ -11,6 +11,7 @@ import { Page, type PageProps } from "./SettingsPage";
 import { heldBySkill, type HeldBy } from "./settingsNav";
 import { removeSkill, uploadSkill } from "./skillApi";
 import * as handles from "./skillHandles";
+import { newerStamp } from "./slashSkills";
 import { bundle, canPick, choose, countText, inspect, pick, review, type Candidate, type Row } from "./skillPicker";
 
 const NEEDS_CHROME = "Adding skills needs Chrome or Edge, with Foundry open at localhost or over HTTPS.";
@@ -67,15 +68,11 @@ export function forgetAdding() {
 
 type Stamps = SharedSettings["stamps"];
 
-function newer(a: { seq: number; by: string }, b: { seq: number; by: string }): boolean {
-  return a.seq > b.seq || (a.seq === b.seq && a.by < b.by);
-}
-
 function duplicates(skills: Skill[], stamps: Stamps): Set<string> {
   const stampOf = (s: Skill) => stamps[`skill:${s.id}`] ?? { seq: -1, by: "" };
   const flagged = new Set<string>();
   for (const s of skills) {
-    if (skills.some((other) => other.id !== s.id && other.name === s.name && newer(stampOf(other), stampOf(s)))) flagged.add(s.id);
+    if (skills.some((other) => other.id !== s.id && other.name === s.name && newerStamp(stampOf(other), stampOf(s)))) flagged.add(s.id);
   }
   return flagged;
 }
