@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { machineQuery, trailQuery } from "./api";
 import { useLeaving } from "./Archive";
@@ -13,7 +13,7 @@ import { Now } from "./Now";
 import { BOARD_BUSY_EVERY, pollEvery } from "./poll";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { StepRow, STEPS_EVERY, useNow } from "./StepsPanel";
-import { useRereadOnChange } from "./Timeline";
+import { readAgainOnlyOnChange, useRereadOnChange } from "./Timeline";
 import { bars, heading } from "./spans";
 import { agoText, tally, took } from "./trail";
 
@@ -198,8 +198,10 @@ function Said({ heading, children }: { heading: string; children: React.ReactNod
 
 function LastTurn({ session, glyph, asked, read }: { session: string; glyph: Glyph; asked?: string; read: boolean }) {
   const now = useNow();
+  const client = useQueryClient();
   const { data } = useQuery({
     ...trailQuery(session),
+    ...readAgainOnlyOnChange(client, trailQuery(session).queryKey),
     enabled: read,
     retry: false,
     refetchInterval: pollEvery(STEPS_EVERY, addsSteps.includes(glyph)),
