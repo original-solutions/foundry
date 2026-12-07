@@ -57,7 +57,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::store::{Store, StoreError};
+use crate::store::{SharedStore, Store, StoreError};
 pub use crate::terminals::RelaySessions;
 use crate::terminals::Terminals;
 
@@ -683,13 +683,7 @@ pub(crate) async fn on_store<T: Send + 'static>(
     store: &Arc<Mutex<Store>>,
     work: impl FnOnce(&mut Store) -> T + Send + 'static,
 ) -> T {
-    let store = Arc::clone(store);
-    match tokio::task::spawn_blocking(move || work(&mut lock(&store))).await {
-        Ok(value) => value,
-        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-        // The runtime is shutting down, and drops the task that waits here with it.
-        Err(_) => std::future::pending().await,
-    }
+    SharedStore::from(Arc::clone(store)).run(work).await
 }
 
 #[cfg(test)]

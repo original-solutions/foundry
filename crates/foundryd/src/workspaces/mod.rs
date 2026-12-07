@@ -120,7 +120,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::git_auth::NoToken;
 use crate::secrets::Secrets;
-use crate::store::{Store, StoreError};
+use crate::store::{SharedStore, Store, StoreError};
 use crate::terminals::{TerminalError, Terminals};
 
 mod archive;
@@ -1065,8 +1065,7 @@ impl Inner {
         &self,
         f: impl FnOnce(&mut Store) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, WorkspaceError> {
-        let store = self.store.clone();
-        Ok(tokio::task::spawn_blocking(move || f(&mut lock(&store))).await??)
+        Ok(SharedStore::from(self.store.clone()).run(f).await?)
     }
 }
 

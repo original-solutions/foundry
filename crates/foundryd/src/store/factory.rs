@@ -290,6 +290,8 @@ impl Store {
         if record.owner != from {
             return Ok(Applied::NotOwner);
         }
+        #[cfg(test)]
+        self.fault(super::Op::ApplyFactory)?;
         let tx = self.conn.transaction()?;
         let applied = apply_factory_in_tx(&tx, record)?;
         if applied == Applied::Stored {
@@ -933,6 +935,8 @@ impl Store {
     /// session record sync apart, so a turn held before the record is stored and reads as
     /// `None` until the record says whose session it is.
     pub fn session_turn(&self, session: SessionId) -> Result<Option<SessionTurn>, StoreError> {
+        #[cfg(test)]
+        self.fault(super::Op::SessionTurn)?;
         queried::add();
         let owner: Option<String> = self
             .conn
