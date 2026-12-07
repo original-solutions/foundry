@@ -765,7 +765,6 @@ fn working(state: Option<State>) -> bool {
 /// [`Ledger::read`]: crate::factory::ledger::Ledger::read
 pub fn read_progress(events: &[RunEvent]) -> Seen {
     let mut seen = Seen::default();
-    // The machine each round (its machine prefix and count) names now.
     let mut round_machines: BTreeMap<(RoundKind, u32), String> = BTreeMap::new();
     let mut launch_pull_request: Option<(String, String)> = None;
     let mut waits = Waits::default();
