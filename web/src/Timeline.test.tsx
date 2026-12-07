@@ -294,4 +294,35 @@ describe("Timeline of the whole fleet", () => {
     await waitFor(() => expect(readsOf("s4")).toBe(read + 1));
     focusManager.setFocused(undefined);
   });
+
+  it.each([
+    [503, "fails for now"],
+    [200, "answered"],
+  ])("reads a quiet session whose owner answered %i (%s) again when the Timeline opens again, the window takes focus and the network comes back", async (status) => {
+    if (status === 503) refuse = { s4: status };
+    else trails = { s4: [m("prompt", "ship the fix", 20), m("done", "", 15)] };
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const client = new QueryClient();
+    const at = () => (
+      <QueryClientProvider client={client}>
+        <Timeline machines={fleet(theirs("idle"), listed())} onSteps={vi.fn()} />
+      </QueryClientProvider>
+    );
+    const first = render(at());
+    await waitFor(() => expect(readsOf("s4")).toBe(1));
+    first.unmount();
+    render(at());
+    await waitFor(() => expect(readsOf("s4")).toBe(2));
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await waitFor(() => expect(readsOf("s4")).toBe(3));
+    act(() => {
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
+    });
+    await waitFor(() => expect(readsOf("s4")).toBe(4));
+    focusManager.setFocused(undefined);
+  });
 });

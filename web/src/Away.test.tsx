@@ -256,7 +256,11 @@ describe("Away across the fleet", () => {
     expect(reads.some((url) => url.includes("/s4/"))).toBe(true);
   });
 
-  it.each([404, 400])("still tells of a moved session of another machine whose owner answers %i, and reads it once, not again when the window takes focus", async (status) => {
+  it.each([
+    [404, 1],
+    [400, 1],
+    [503, 2],
+  ])("still tells of a moved session of another machine whose owner answers %i, and reads it %i times when the window takes focus once", async (status, times) => {
     const both = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
     vi.stubGlobal(
       "fetch",
@@ -286,7 +290,7 @@ describe("Away across the fleet", () => {
       focusManager.setFocused(true);
     });
     await act(() => new Promise((done) => setTimeout(done, 50)));
-    expect(readsOfS4()).toBe(1);
+    expect(readsOfS4()).toBe(times);
     expect(line.textContent).not.toMatch(/turn|tool|command/);
     expect(within(panel()).getByText(/^1 session/)).toBeDefined();
     focusManager.setFocused(undefined);

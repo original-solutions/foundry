@@ -164,12 +164,13 @@ export function Timeline({ machines, onSteps }: { machines: MachineView[]; onSte
 const notGone = (query: { state: { error: Error | null } }) => !gone(query.state.error);
 
 export function readAgainOnlyOnChange(client: QueryClient, queryKey: QueryKey) {
+  const ended = gone(client.getQueryState(queryKey)?.error);
   return {
-    retryOnMount: notGone,
+    retryOnMount: !ended,
     refetchOnMount: notGone,
     refetchOnWindowFocus: notGone,
     refetchOnReconnect: notGone,
-    ...(gone(client.getQueryState(queryKey)?.error) && { gcTime: Infinity }),
+    ...(ended && { gcTime: Infinity }),
   };
 }
 
