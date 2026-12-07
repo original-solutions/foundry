@@ -371,7 +371,16 @@ impl VimsWorker<'_> {
         }
         let rested = match self.harvest_before_rest(&run, &entry) {
             Some(why) => Err(WorkerError::Unreachable(why)),
-            None => self.pause(workspace, run.clone(), entry),
+            None => match self.relay_before_rest(&run, &entry) {
+                Some(why) => Err(WorkerError::Unreachable(why)),
+                None => {
+                    let paused = self.pause(workspace, run.clone(), entry.clone());
+                    if paused.is_ok() {
+                        self.relay_rested(&run, &entry);
+                    }
+                    paused
+                }
+            },
         };
         match &rested {
             Ok(()) => self.state.clear_wait(workspace, self.now_ms()),
@@ -491,6 +500,7 @@ impl VimsWorker<'_> {
         match self.drive(vims, &run, &entry, &step)? {
             Came::Done => {
                 self.state.clear_wait(workspace, self.now_ms());
+                self.relay_woke(&run, &entry);
                 // The session goes on: a gate it waited for, if any, no longer waits.
                 self.state.end_gate_waits(&run, None, self.now_ms());
                 Ok(())
@@ -564,6 +574,9 @@ impl VimsWorker<'_> {
 
     /// Records the workspace's `stop`, then carries it on.
     pub(super) fn keep_of(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
+        if let Some((run, entry)) = self.located(workspace) {
+            self.relay_halted(&run, &entry);
+        }
         self.owe_end(workspace, &Step::Stop)
     }
 

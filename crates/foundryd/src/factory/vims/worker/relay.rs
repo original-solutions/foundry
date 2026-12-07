@@ -4,12 +4,14 @@ use std::sync::Arc;
 use foundry_proto::factory::{HostSession, Keyboard, Power, SessionTask};
 use foundry_proto::state::SessionState;
 
+use super::ends::Rounds;
 use super::turns::{Ready, SKILLS_FAILED, UNREADABLE, hidden, turns_ending};
 use super::*;
 use crate::factory::messages::{host_token_sentence, token_sentence};
 use crate::factory::vims::relay::Relay;
 use crate::factory::vims::relay::hook;
 use crate::factory::vims::relay::owner::{Plan, Progress};
+use crate::factory::vims::relay::schedule::Gate;
 use crate::factory::vims::relay::scripts::{self as relay_scripts, Kind, Launch};
 use crate::factory::vims::relay::sends::TurnRead;
 use crate::sessions::factory::BODY_PATH;
@@ -169,6 +171,7 @@ impl VimsWorker<'_> {
         for (run, entry) in held {
             let session = session_id(&run, entry.role);
             if relay.owns(session) {
+                self.relay_gate(relay, session, &entry);
                 continue;
             }
             let Some(vims) = entry.vims_id.clone() else {
@@ -196,6 +199,48 @@ impl VimsWorker<'_> {
                 power: record.power,
                 launch: None,
                 prompt: None,
+            });
+            self.relay_gate(relay, session, &entry);
+        }
+    }
+
+    fn relay_gate(&self, relay: &Relay, session: SessionId, entry: &VimsWorkspace) {
+        let at_rest = Rounds::of(entry).at_rest();
+        relay.with(session, |owner, _| match (at_rest, owner.gate()) {
+            (true, Gate::Paused) | (false, Gate::Building | Gate::Waiting) => {}
+            (true, _) => owner.set_gate(Gate::Paused),
+            (false, Gate::Paused) => owner.set_gate(Gate::Building),
+        });
+    }
+
+    pub(super) fn relay_before_rest(&self, run: &RunId, entry: &VimsWorkspace) -> Option<String> {
+        if !self.relay_run(run) || Rounds::of(entry).at_rest() {
+            return None;
+        }
+        let relay = self.relay.as_ref()?;
+        let ready = relay.with(session_id(run, entry.role), |owner, _| owner.rest())?;
+        (!ready)
+            .then(|| "the session's journal is read and its pane captured before its rest".into())
+    }
+
+    pub(super) fn relay_rested(&self, run: &RunId, entry: &VimsWorkspace) {
+        if let Some(relay) = self.relay.as_ref().filter(|_| self.relay_run(run)) {
+            relay.with(session_id(run, entry.role), |owner, _| owner.rested());
+        }
+    }
+
+    pub(super) fn relay_woke(&self, run: &RunId, entry: &VimsWorkspace) {
+        if let Some(relay) = self.relay.as_ref().filter(|_| self.relay_run(run)) {
+            relay.with(session_id(run, entry.role), |owner, _| {
+                owner.set_gate(Gate::Building)
+            });
+        }
+    }
+
+    pub(super) fn relay_halted(&self, run: &RunId, entry: &VimsWorkspace) {
+        if let Some(relay) = self.relay.as_ref().filter(|_| self.relay_run(run)) {
+            relay.with(session_id(run, entry.role), |owner, _| {
+                owner.set_halted(true)
             });
         }
     }

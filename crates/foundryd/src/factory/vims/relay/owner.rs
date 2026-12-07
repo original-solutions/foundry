@@ -137,6 +137,8 @@ pub struct Owner {
     background: bool,
     need: Need,
     pub(super) schedule: Schedule,
+    gate: Gate,
+    halted: bool,
     pub(super) waiting: Option<String>,
     holders: Vec<Arc<dyn Holder>>,
     pub(super) queued: Option<Queued>,
@@ -183,6 +185,8 @@ impl Owner {
             background: false,
             need: Need::None,
             schedule: Schedule::new(),
+            gate: Gate::Building,
+            halted: false,
             waiting: None,
             holders: Vec::new(),
             queued: None,
@@ -238,6 +242,31 @@ impl Owner {
         true
     }
 
+    pub fn gate(&self) -> Gate {
+        self.gate
+    }
+
+    pub fn set_gate(&mut self, gate: Gate) {
+        self.gate = gate;
+    }
+
+    pub fn set_halted(&mut self, halted: bool) {
+        self.halted = halted;
+    }
+
+    pub fn rest(&mut self) -> bool {
+        self.gate = Gate::Waiting;
+        self.end();
+        self.ready_to_end()
+    }
+
+    pub fn rested(&mut self) {
+        if matches!(self.need, Need::End { .. }) {
+            self.need = Need::None;
+        }
+        self.gate = Gate::Paused;
+    }
+
     pub fn ready_to_end(&self) -> bool {
         self.need == (Need::End { captured: true })
     }
@@ -286,7 +315,9 @@ impl Owner {
             }
             return;
         }
-        let runs = matches!(self.session.power, Power::Running | Power::Unknown);
+        let runs = matches!(self.session.power, Power::Running | Power::Unknown)
+            && self.gate != Gate::Paused
+            && !self.halted;
         if runs {
             if self.standing == Standing::Settling && !self.fence(ctx) {
                 return;
@@ -327,6 +358,7 @@ impl Owner {
             self.write(ctx, |session| session.prompt_unconfirmed = true);
         }
         match action {
+            Action::Read | Action::Wake | Action::Capture if self.gate == Gate::Paused => {}
             Action::Read => self.read(ctx),
             Action::Wake => self.wake(ctx),
             Action::Capture => self.capture(ctx),
@@ -854,8 +886,8 @@ impl Owner {
             send: self.send_ready() || self.awaiting.is_some(),
             first_prompt: self.first_prompt().is_some_and(|prompt| !prompt.confirmed),
             keyboard: self.session.keyboard,
-            gate: Gate::Building,
-            halted: false,
+            gate: self.gate,
+            halted: self.halted,
             need,
         }
     }
