@@ -25,7 +25,7 @@ crates/foundryd/src/api/machine_remove.rs 20
 crates/foundryd/src/api/machine_settings.rs 47
 crates/foundryd/src/api/machine_update.rs 59
 crates/foundryd/src/api/machine_usage.rs 14
-crates/foundryd/src/api/mod.rs 270
+crates/foundryd/src/api/mod.rs 266
 crates/foundryd/src/api/pr.rs 3
 crates/foundryd/src/api/projects.rs 48
 crates/foundryd/src/api/schedules.rs 50
