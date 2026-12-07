@@ -4284,4 +4284,276 @@ mod refused_attempts {
         assert_eq!(record.owner, b());
         assert_eq!(record.steps.launch, 1, "{record:?}");
     }
+
+    fn prompting(rig: &Rig, session: SessionId) -> Owner {
+        let mut owner = Owner::new(Plan {
+            prompt: Some("fix the flaky test".into()),
+            ..plan(session, 1)
+        });
+        rig.ticks(&mut owner, a(), 2);
+        rig.append(session, START);
+        owner
+    }
+
+    fn prompt_exits(rig: &Rig, attempt: u32, code: i32) {
+        let id = format!("op_prompt_{attempt}");
+        rig.vims.when(
+            "exec",
+            "foundry-relay-prompt",
+            Reply::ok(json!({"id": id, "status": "succeeded", "exitCode": code}).to_string()),
+        );
+        rig.vims
+            .when("operation logs", &id, Reply::ok("not idle\n".to_owned()));
+    }
+
+    fn prompt_keys(session: SessionId, attempts: &[u32]) -> Vec<String> {
+        attempts
+            .iter()
+            .map(|attempt| keys::session_key(session, &SessionStep::Prompt, *attempt))
+            .collect()
+    }
+
+    #[test]
+    fn a_prompt_tried_again_after_claude_was_not_ready_writes_no_attempt() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = prompting(&rig, session);
+        prompt_exits(&rig, 1, EXIT_NOT_READY);
+        prompt_exits(&rig, 2, EXIT_NOT_READY);
+        rig.ticks(&mut owner, a(), 2);
+        assert_eq!(rig.execs("prompt").len(), 1);
+        let writes = rig.writes(a());
+
+        rig.ticks(&mut owner, a(), 2);
+
+        let sent: Vec<String> = rig
+            .execs("prompt")
+            .iter()
+            .filter_map(|call| call.key().map(str::to_owned))
+            .collect();
+        assert_eq!(sent, prompt_keys(session, &[1, 2, 3]));
+        assert_eq!(
+            rig.writes(a()),
+            writes,
+            "an attempt Vims kept an operation for needs no record"
+        );
+        assert!(rig.record(session).unwrap().attempts.is_empty());
+    }
+
+    #[test]
+    fn a_new_owner_follows_a_prompt_refused_then_not_ready_from_the_recorded_attempt_and_sends_none()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut old = prompting(&rig, session);
+        rig.vims.when(
+            "exec",
+            "foundry-relay-prompt",
+            Reply::refused("FORBIDDEN", FORBIDDEN),
+        );
+        rig.ticks(&mut old, a(), 2);
+        assert_eq!(rig.execs("prompt").len(), 1);
+        rig.clock.advance(Duration::from_secs(30));
+        prompt_exits(&rig, 2, EXIT_NOT_READY);
+        prompt_exits(&rig, 3, 0);
+        rig.ticks(&mut old, a(), 3);
+        assert_eq!(rig.execs("prompt").len(), 3);
+        assert_eq!(
+            rig.record(session).unwrap().attempts,
+            BTreeMap::from([("prompt".to_owned(), 2)]),
+            "only the attempt after the refusal is recorded"
+        );
+        old.retire();
+        never_had(&rig, session, &SessionStep::Prompt, 1);
+        let mut new = Owner::new(Plan {
+            launch: None,
+            prompt: Some("fix the flaky test".into()),
+            ..plan(session, 2)
+        });
+        let before = listed(&rig).len();
+
+        rig.ticks(&mut new, b(), 4);
+
+        assert_eq!(new.standing(), Standing::Owned);
+        assert_eq!(rig.execs("prompt").len(), 3, "the prompt is not sent again");
+        let read: Vec<String> = listed(&rig)
+            .into_iter()
+            .skip(before)
+            .filter(|key| key.contains("/prompt/"))
+            .collect();
+        assert_eq!(read, prompt_keys(session, &[2, 3, 4]));
+    }
+
+    #[test]
+    fn a_new_owner_finds_a_message_sent_under_the_recorded_attempt_and_counts_it_sent() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let send = SessionStep::Send(1);
+        put(
+            &rig,
+            HostSession {
+                owner: a(),
+                attempts: BTreeMap::from([(send.to_string(), 2)]),
+                ..Owner::new(factory_plan(session, 1)).session
+            },
+        );
+        never_had(&rig, session, &send, 1);
+        rig.vims.when(
+            "operation list",
+            &keys::session_key(session, &send, 2),
+            Reply::ok(json!([{"id": "op_send", "status": "succeeded", "exitCode": 0}]).to_string()),
+        );
+        let mut new = Owner::new(factory_plan(session, 2));
+
+        rig.ticks(&mut new, b(), 3);
+
+        assert_eq!(new.standing(), Standing::Owned);
+        let record = rig.records_by(b()).pop().expect("the new owner wrote");
+        assert_eq!(record.sent, Some(1), "{record:?}");
+        assert!(rig.execs("send").is_empty());
+        let read: Vec<String> = listed(&rig)
+            .into_iter()
+            .filter(|key| key.contains("/send:1/"))
+            .collect();
+        assert_eq!(
+            read,
+            [2, 3].map(|attempt| keys::session_key(session, &send, attempt))
+        );
+    }
+
+    #[test]
+    fn a_record_keeps_only_the_attempts_a_new_owner_still_looks_up() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let old_fence = fence_of(a()).to_string();
+        put(
+            &rig,
+            HostSession {
+                owner: a(),
+                steps: SessionSteps {
+                    launch: 2,
+                    capture: 2,
+                    kill: 2,
+                    wake: 2,
+                },
+                sent: Some(3),
+                attempts: BTreeMap::from([
+                    (old_fence, 2),
+                    ("prompt".to_owned(), 2),
+                    ("launch:1".to_owned(), 2),
+                    ("launch:2".to_owned(), 2),
+                    ("capture:1".to_owned(), 2),
+                    ("capture:3".to_owned(), 2),
+                    ("kill:1".to_owned(), 2),
+                    ("kill:2".to_owned(), 2),
+                    ("wake:1".to_owned(), 2),
+                    ("wake:2".to_owned(), 2),
+                    ("send:3".to_owned(), 2),
+                    ("send:4".to_owned(), 2),
+                ]),
+                ..Owner::new(factory_plan(session, 1)).session
+            },
+        );
+        let mut new = Owner::new(factory_plan(session, 2));
+
+        rig.ticks(&mut new, b(), 3);
+
+        assert_eq!(new.standing(), Standing::Owned);
+        let record = rig.records_by(b()).pop().expect("the new owner wrote");
+        assert_eq!(
+            record.attempts,
+            BTreeMap::from([
+                ("prompt".to_owned(), 2),
+                ("launch:2".to_owned(), 2),
+                ("capture:3".to_owned(), 2),
+                ("kill:2".to_owned(), 2),
+                ("wake:2".to_owned(), 2),
+                ("send:4".to_owned(), 2),
+            ]),
+            "{record:?}"
+        );
+    }
+
+    #[test]
+    fn a_launch_refused_on_a_sleeping_workspace_records_its_next_attempt_before_it_goes_again() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        rig.vims.when(
+            "exec",
+            "foundry-relay-launch",
+            Reply::refused(PRECONDITION_FAILED, "workspace is asleep"),
+        );
+        let mut owner = Owner::new(plan(session, 1));
+        rig.tick(&mut owner, a());
+        assert_eq!(owner.standing(), Standing::Owned);
+        rig.vims.sleep(WS);
+
+        rig.ticks(&mut owner, a(), 4);
+
+        let launches = rig.execs("launch");
+        assert_eq!(launches.len(), 2);
+        let second = keys::session_key(session, &SessionStep::Launch(1), 2);
+        assert_eq!(launches[1].key(), Some(second.as_str()));
+        assert_eq!(
+            rig.record(session).unwrap().attempts.get("launch:1"),
+            Some(&2)
+        );
+    }
+
+    fn ended_without_a_code(rig: &Rig, step: &str) {
+        rig.vims.when(
+            "exec",
+            &format!("foundry-relay-{step}"),
+            Reply::ok(
+                json!({
+                    "id": format!("op_{step}"),
+                    "status": "failed",
+                    "error": {"code": "HOST_COMMAND_TIMEOUT", "message": "ran past its limit"},
+                })
+                .to_string(),
+            ),
+        );
+    }
+
+    #[test]
+    fn a_kill_whose_operation_vims_ended_goes_under_its_next_key_with_no_attempt_written() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = started(&rig, session, 1);
+        ended_without_a_code(&rig, "kill");
+        assert_eq!(owner.kill(&rig.ctx(a())), Progress::Waiting);
+        let writes = rig.writes(a());
+        rig.clock.advance(Duration::from_secs(30));
+
+        assert_eq!(owner.kill(&rig.ctx(a())), Progress::Done);
+
+        let kills = rig.execs("kill");
+        assert_eq!(kills.len(), 2);
+        let next = keys::session_key(session, &SessionStep::Kill(1), 2);
+        assert_eq!(kills[1].key(), Some(next.as_str()));
+        let record = rig.record(session).unwrap();
+        assert!(record.attempts.is_empty(), "{record:?}");
+        assert_eq!(rig.writes(a()), writes + 1, "only the kill's own step");
+    }
+
+    #[test]
+    fn a_fence_whose_operation_vims_ended_passes_under_its_next_key_and_records_no_attempt() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        ended_without_a_code(&rig, "fence");
+        let mut owner = Owner::new(plan(session, 1));
+        rig.tick(&mut owner, a());
+        assert_ne!(owner.standing(), Standing::Owned);
+        rig.clock.advance(Duration::from_secs(30));
+
+        rig.ticks(&mut owner, a(), 2);
+
+        assert_eq!(owner.standing(), Standing::Owned);
+        let fences = rig.execs("fence");
+        assert_eq!(fences.len(), 2);
+        let next = keys::session_key(session, &fence_of(a()), 2);
+        assert_eq!(fences[1].key(), Some(next.as_str()));
+        let record = rig.record(session).unwrap();
+        assert!(record.attempts.is_empty(), "{record:?}");
+    }
 }

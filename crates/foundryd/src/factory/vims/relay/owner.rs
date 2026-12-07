@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -123,6 +123,7 @@ pub struct Owner {
     session: HostSession,
     unwritten: bool,
     attempts: HashMap<String, u32>,
+    unlisted: HashSet<String>,
     listed: HashMap<String, Vec<Operation>>,
     held: HashMap<String, Duration>,
     inflight: HashMap<String, Option<String>>,
@@ -168,6 +169,7 @@ impl Owner {
             session,
             unwritten: false,
             attempts: HashMap::new(),
+            unlisted: HashSet::new(),
             listed: HashMap::new(),
             held: HashMap::new(),
             inflight: HashMap::new(),
@@ -1065,6 +1067,7 @@ impl Owner {
         let attempt = self.attempt(step);
         let name = step.to_string();
         if attempt <= 1
+            || !self.unlisted.contains(&name)
             || self.standing != Standing::Owned
             || (!self.unwritten && self.session.attempts.get(&name) == Some(&attempt))
         {
@@ -1077,18 +1080,25 @@ impl Owner {
 
     fn ran_under(&mut self, step: &SessionStep) {
         let attempt = self.attempt(step);
-        if attempt > 1 {
-            self.session.attempts.insert(step.to_string(), attempt);
+        let name = step.to_string();
+        if attempt > 1 && self.unlisted.contains(&name) {
+            self.session.attempts.insert(name, attempt);
         }
     }
 
     fn next_attempt(&mut self, step: &SessionStep) {
         let next = self.attempt(step) + 1;
         self.attempts.insert(step.to_string(), next);
+        self.unlisted.remove(&step.to_string());
+    }
+
+    fn turned_away(&mut self, step: &SessionStep) {
+        self.next_attempt(step);
+        self.unlisted.insert(step.to_string());
     }
 
     fn refused(&mut self, ctx: &Ctx, step: &SessionStep, reason: &str) {
-        self.next_attempt(step);
+        self.turned_away(step);
         self.wait_out(ctx, step, reason);
     }
 
@@ -1135,7 +1145,7 @@ impl Owner {
         match ctx.vims.exec(&self.plan.vims, exec, &key) {
             Ok(operation) => self.ended(ctx, step, key, operation),
             Err(VimsError::Refused { refusal, .. }) if refusal.code == PRECONDITION_FAILED => {
-                self.next_attempt(step);
+                self.turned_away(step);
                 self.waiting = Some(failure_text(ctx, &refusal.to_string()));
                 if self.session.power != Power::Asleep {
                     self.set_power(Power::Paused, ctx);
@@ -1174,7 +1184,8 @@ impl Owner {
             } else {
                 reason
             };
-            self.refused(ctx, step, &reason);
+            self.next_attempt(step);
+            self.wait_out(ctx, step, &reason);
             return Ran::Waiting;
         };
         match ctx.vims.operation_logs(&operation.id) {
@@ -1194,6 +1205,9 @@ impl Owner {
     fn write(&mut self, ctx: &Ctx, change: impl FnOnce(&mut HostSession)) -> bool {
         let mut next = self.session.clone();
         change(&mut next);
+        let fence = self.fence_step(ctx).to_string();
+        next.attempts
+            .retain(|name, _| looked_up(name, &next.steps, next.sent, &fence));
         let stored = {
             let mut store = lock(&ctx.store);
             store.own_next_factory_version().and_then(|version| {
@@ -1217,6 +1231,26 @@ impl Owner {
         self.session = next;
         self.unwritten = !written;
         written
+    }
+}
+
+fn looked_up(name: &str, steps: &SessionSteps, sent: Option<u64>, fence: &str) -> bool {
+    let Some((kind, n)) = name.split_once(':') else {
+        return true;
+    };
+    if kind == "fence" {
+        return name == fence;
+    }
+    let Ok(n) = n.parse::<u64>() else {
+        return true;
+    };
+    n >= match kind {
+        "launch" => u64::from(steps.launch),
+        "capture" => u64::from(steps.capture),
+        "kill" => u64::from(steps.kill),
+        "wake" => u64::from(steps.wake),
+        "send" => sent.unwrap_or(0) + 1,
+        _ => return true,
     }
 }
 
