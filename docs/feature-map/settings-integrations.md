@@ -40,7 +40,7 @@ Preconditions:
 - **Summary elsewhere.** Click link `Integrations` in navigation `Settings` (or open `/settings/integrations`). Link `Vims` reads `fm-integrations-owner, Fm-Other · fm-integrations-bot · 12 vCPU · relay`.
 - **Unknown integration.** Open `/settings/integrations/fm-integrations-nope`. Region and heading `fm-integrations-nope`, text `No integration fm-integrations-nope`, and link `Settings → Integrations`; click it and the URL is `/settings/integrations`.
 - **Persistence.** Reload `/settings/integrations/vims`. The fields still read the saved values and the list summary is unchanged.
-- **Cleanup.** Clear `Owners`, fill `vCPU limit` with `8`, uncheck `Relay`, click `Save 3 changes`. The list reads `no owners · fm-integrations-bot · 8 vCPU`. The login stays `fm-integrations-bot` until `stop.sh`: this run found no way to clear it through the page.
+- **Cleanup.** Clear `Owners`, fill `vCPU limit` with `8`, uncheck `Relay`, click `Save 3 changes`. The list reads `no owners · fm-integrations-bot · 8 vCPU`. Reload `/settings/integrations/vims`: owners empty, `vCPU limit` `8`, `Relay` unchecked. The login `fm-integrations-bot` stays until `stop.sh`.
 
 ## Gotchas
 
