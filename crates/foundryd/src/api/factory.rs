@@ -119,8 +119,8 @@
 //!   with that rule's reason in the coordinator's words. A refusal's answer, that `409` or the
 //!   `422` of a kind not known, is `{error, field}`, `field` the key of the field it names
 //!   (`kind`, `on`, `paused`, `template`, `gate_template`, `login`, `owners`, `factory`) when it
-//!   names one, also when carried; a refused turn-on naming `on` adds `runs`, each `{run, step}`
-//!   of a fleet run not ended, in issue order, when there are any. Another body names none.
+//!   names one, also when carried; a turn-on refused for fleet runs not ended adds `runs`, each
+//!   `{run, step}`, in issue order, as the refusal names them. Another body names none.
 //!
 //! All the edits above are values sent whole, as P1's edits are, so an edit never merges a field with a
 //! copy that may be older: the last one numbered wins, as with any shared setting.
@@ -1644,6 +1644,7 @@ async fn project_host(
                 crate::coordinator::unended_runs(store, &repo)
             })
             .await?;
+            let runs = crate::coordinator::runs_refused(kind, &message, runs);
             return Err(ApiError::Refused {
                 status,
                 message,
@@ -4279,6 +4280,29 @@ mod view_tests {
             .post(&host_path(), Some(host_body(true, false, "", "")))
             .await;
         assert_eq!(status, 409, "{answer}");
+        assert!(answer.get("runs").is_none(), "{answer}");
+
+        {
+            let mut store = coordinator.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings.machines.push(Machine {
+                id: MachineId::random(),
+                name: "machine-new".into(),
+                address: "100.64.0.9".into(),
+                key: Hex::default(),
+            });
+            assert!(store.apply_settings(settings).unwrap());
+        }
+        let (status, answer) = other
+            .post(&host_path(), Some(host_body(true, false, "portal", "")))
+            .await;
+        assert_eq!(status, 409, "{answer}");
+        assert_eq!(answer["field"], json!("on"), "{answer}");
+        assert!(
+            answer["error"].as_str().unwrap().ends_with("is not known"),
+            "{answer}"
+        );
         assert!(answer.get("runs").is_none(), "{answer}");
         assert_eq!(host_of(coordinator), None);
     }

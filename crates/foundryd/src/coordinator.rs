@@ -2012,11 +2012,21 @@ fn unended_of(runs: Vec<RunInfo>) -> Vec<UnendedRun> {
     unended
 }
 
-fn named_runs(runs: &[UnendedRun]) -> String {
-    runs.iter()
+fn not_ended(kind: HostKind, runs: &[UnendedRun]) -> String {
+    let named = runs
+        .iter()
         .map(|run| format!("#{} ({})", run.run.issue(), run.step))
         .collect::<Vec<_>>()
-        .join(", ")
+        .join(", ");
+    format!("cannot turn {kind} on while the project has fleet runs that have not ended: {named}")
+}
+
+pub(crate) fn runs_refused(kind: HostKind, why: &str, runs: Vec<UnendedRun>) -> Vec<UnendedRun> {
+    if why.ends_with(&not_ended(kind, &runs)) {
+        runs
+    } else {
+        Vec::new()
+    }
 }
 
 /// Whether a workspace of `project` is still to be removed from a host: a `host_run` record of
@@ -2189,14 +2199,7 @@ fn project_host(
         }
         let unended = unended_runs(store, &entry.repo)?;
         if !unended.is_empty() {
-            let named = named_runs(&unended);
-            return breaks(
-                format!(
-                    "cannot turn {kind} on while the project has fleet runs that have not ended: \
-                     {named}"
-                ),
-                Some(field::ON),
-            );
+            return breaks(not_ended(kind, &unended), Some(field::ON));
         }
         let holds_token = store.held(facts.me)?.is_some_and(|held| {
             held.logins
@@ -7811,9 +7814,26 @@ mod tests {
                 [(3, "unreadable"), (915, "pr-open"), (2340, "claimed")]
             );
             assert_eq!(
-                named_runs(&runs),
-                "#3 (unreadable), #915 (pr-open), #2340 (claimed)"
+                not_ended(HostKind::Vims, &runs),
+                "cannot turn vims on while the project has fleet runs that have not ended: #3 (unreadable), #915 (pr-open), #2340 (claimed)"
             );
+        }
+
+        #[test]
+        fn only_the_refusal_for_those_runs_answers_them() {
+            let runs = unended_of(vec![
+                listed(915, Some(State::PrOpen), false),
+                listed(2340, Some(State::Building), false),
+            ]);
+            let said = |why: &str| format!("the edit breaks a project rule: m1 {why}");
+            let theirs = said(&not_ended(HostKind::Vims, &runs));
+            assert_eq!(runs_refused(HostKind::Vims, &theirs, runs.clone()), runs);
+            let protocol =
+                said("cannot turn vims on while the protocol of machine m2 is not known");
+            assert!(runs_refused(HostKind::Vims, &protocol, runs.clone()).is_empty());
+            let one_ended = said(&not_ended(HostKind::Vims, &runs[..1]));
+            assert!(runs_refused(HostKind::Vims, &one_ended, runs.clone()).is_empty());
+            assert!(runs_refused(HostKind::Vims, &theirs, Vec::new()).is_empty());
         }
 
         #[tokio::test]
