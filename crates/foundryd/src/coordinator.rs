@@ -93,7 +93,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    HostKind, HostOptions, HostRun, HostSettings, PoolMode, Power, ProjectHost, RunId,
+    HostKind, HostOptions, HostRun, HostSettings, PoolMode, Power, ProjectHost,
 };
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::messages::{
@@ -111,7 +111,7 @@ use foundry_proto::units::EpochMs;
 use tokio::time::Instant;
 
 use crate::factory::ledger::events::names::FINISHED;
-use crate::factory::ledger::list::{self, RunInfo};
+use crate::factory::ledger::list::{self, RunInfo, UnendedRun};
 use crate::factory::lifecycle::State;
 use crate::factory::vims::Listed;
 use crate::factory::vims::Vims;
@@ -180,6 +180,7 @@ pub enum CoordinatorError {
     Conflict {
         reason: String,
         field: Option<String>,
+        runs: Vec<UnendedRun>,
     },
     #[error(
         "no answer came from {acting}, the acting coordinator, within {KEEP_FORWARDED:?}; the \
@@ -695,10 +696,11 @@ impl Coordinator {
 
     /// A refusal from this machine of an edit that breaks a project rule, for `why`: a fixed
     /// phrase, as [`Coordinator::refused`] builds, naming `field` when it names one.
-    fn conflict(&self, why: &str, field: Option<&str>) -> CoordinatorError {
+    fn conflict(&self, why: &str, field: Option<&str>, runs: Vec<UnendedRun>) -> CoordinatorError {
         CoordinatorError::Conflict {
             reason: format!("{} {why}", self.me),
             field: field.map(str::to_owned),
+            runs,
         }
     }
 
@@ -770,7 +772,11 @@ impl Coordinator {
             {
                 if self.may_refuse(id, from, Cause::Answered) {
                     return Err(if conflict {
-                        CoordinatorError::Conflict { reason, field }
+                        CoordinatorError::Conflict {
+                            reason,
+                            field,
+                            runs: Vec::new(),
+                        }
                     } else {
                         CoordinatorError::Refused { reason, field }
                     });
@@ -804,11 +810,11 @@ impl Coordinator {
                             Ok(stamp) => return Ok(self.settled(id, stamp)),
                             // A rule refusal follows the same rule as a failed write; this
                             // machine's own edit never sent fails with it.
-                            Err(Unnumbered::Breaks(Refusal { why, field })) => {
+                            Err(Unnumbered::Breaks(Refusal { why, field, runs })) => {
                                 if self.may_refuse(id, from, Cause::Here)
                                     || (from.is_none() && sent.is_none())
                                 {
-                                    return Err(self.conflict(&why, field));
+                                    return Err(self.conflict(&why, field, runs));
                                 }
                                 if !broke_logged {
                                     broke_logged = true;
@@ -1394,7 +1400,7 @@ fn outcome(result: Result<Stamp, CoordinatorError>) -> Option<Outcome> {
             conflict: false,
             field,
         }),
-        Err(CoordinatorError::Conflict { reason, field }) => Some(Outcome::Refused {
+        Err(CoordinatorError::Conflict { reason, field, .. }) => Some(Outcome::Refused {
             reason,
             conflict: true,
             field,
@@ -1969,6 +1975,8 @@ fn owner_in_use(held: &SharedSettings, new: &foundry_proto::factory::VimsSetting
         .any(|owner| rules::owner_listed(&was, &owner) && !rules::owner_listed(&new.owners, &owner))
 }
 
+/// Whether the project has a run that has not ended: one with no `finished` event, which a run
+/// that waits on a pull request or is stuck has not. Read of the repo, `url` its clone URL.
 fn run_not_ended(store: &Store, url: &str) -> Result<bool, StoreError> {
     let Some(repo) = github_repo(url) else {
         return Ok(false);
@@ -1981,14 +1989,7 @@ fn run_not_ended(store: &Store, url: &str) -> Result<bool, StoreError> {
     Ok(false)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub(crate) struct UnendedRun {
-    pub run: RunId,
-    pub step: String,
-}
-
-pub(crate) fn unended_runs(store: &Store, url: &str) -> Result<Vec<UnendedRun>, StoreError> {
+fn unended_runs(store: &Store, url: &str) -> Result<Vec<UnendedRun>, StoreError> {
     let Some(repo) = github_repo(url) else {
         return Ok(Vec::new());
     };
@@ -2019,14 +2020,6 @@ fn not_ended(kind: HostKind, runs: &[UnendedRun]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!("cannot turn {kind} on while the project has fleet runs that have not ended: {named}")
-}
-
-pub(crate) fn runs_refused(kind: HostKind, why: &str, runs: Vec<UnendedRun>) -> Vec<UnendedRun> {
-    if why.ends_with(&not_ended(kind, &runs)) {
-        runs
-    } else {
-        Vec::new()
-    }
 }
 
 /// Whether a workspace of `project` is still to be removed from a host: a `host_run` record of
@@ -2199,7 +2192,9 @@ fn project_host(
         }
         let unended = unended_runs(store, &entry.repo)?;
         if !unended.is_empty() {
-            return breaks(not_ended(kind, &unended), Some(field::ON));
+            let mut refusal = Refusal::of(not_ended(kind, &unended), Some(field::ON));
+            refusal.runs = unended;
+            return Ok(Verdict::Breaks(refusal));
         }
         let holds_token = store.held(facts.me)?.is_some_and(|held| {
             held.logins
@@ -4368,6 +4363,7 @@ mod tests {
         let broken = CoordinatorError::Conflict {
             reason: "no".into(),
             field: None,
+            runs: Vec::new(),
         };
         assert_eq!(
             outcome(Err(broken)),
@@ -4381,6 +4377,7 @@ mod tests {
         let named = CoordinatorError::Conflict {
             reason: "no".into(),
             field: Some("template".into()),
+            runs: Vec::new(),
         };
         assert_eq!(
             outcome(Err(named)),
@@ -5122,7 +5119,7 @@ mod tests {
     /// the field it names.
     async fn refusal(h: &Hosted, edit: &Edit) -> (String, Option<&'static str>) {
         match h.coordinator.number(Some(EditId::random()), edit).await {
-            Err(Unnumbered::Breaks(Refusal { why, field })) => {
+            Err(Unnumbered::Breaks(Refusal { why, field, .. })) => {
                 for value in ["Trilogy-Care", "trilogy-care", "tomkaczocha", "portal"] {
                     assert!(!why.contains(value), "{value} in {why}");
                 }
@@ -5576,7 +5573,7 @@ mod tests {
             .number(Some(EditId::random()), &turn_on("portal"))
             .await
         {
-            Err(Unnumbered::Breaks(Refusal { why, field })) => {
+            Err(Unnumbered::Breaks(Refusal { why, field, .. })) => {
                 assert!(why.contains("no Vims client"), "{why}");
                 assert_eq!(field, Some("on"));
             }
@@ -5626,7 +5623,7 @@ mod tests {
         );
         assert!(matches!(
             verdict.unwrap(),
-            Verdict::Breaks(Refusal { why, field: Some("login") }) if why.contains("no")
+            Verdict::Breaks(Refusal { why, field: Some("login"), .. }) if why.contains("no")
         ));
     }
 
@@ -7817,23 +7814,6 @@ mod tests {
                 not_ended(HostKind::Vims, &runs),
                 "cannot turn vims on while the project has fleet runs that have not ended: #3 (unreadable), #915 (pr-open), #2340 (claimed)"
             );
-        }
-
-        #[test]
-        fn only_the_refusal_for_those_runs_answers_them() {
-            let runs = unended_of(vec![
-                listed(915, Some(State::PrOpen), false),
-                listed(2340, Some(State::Building), false),
-            ]);
-            let said = |why: &str| format!("the edit breaks a project rule: m1 {why}");
-            let theirs = said(&not_ended(HostKind::Vims, &runs));
-            assert_eq!(runs_refused(HostKind::Vims, &theirs, runs.clone()), runs);
-            let protocol =
-                said("cannot turn vims on while the protocol of machine m2 is not known");
-            assert!(runs_refused(HostKind::Vims, &protocol, runs.clone()).is_empty());
-            let one_ended = said(&not_ended(HostKind::Vims, &runs[..1]));
-            assert!(runs_refused(HostKind::Vims, &one_ended, runs.clone()).is_empty());
-            assert!(runs_refused(HostKind::Vims, &theirs, Vec::new()).is_empty());
         }
 
         #[tokio::test]
@@ -10091,7 +10071,7 @@ mod tests {
 
         fn lesson_refusal(made: Result<Stamp, CoordinatorError>) -> Option<String> {
             match made {
-                Err(CoordinatorError::Conflict { reason, field }) => {
+                Err(CoordinatorError::Conflict { reason, field, .. }) => {
                     assert_eq!(field.as_deref(), Some("lesson"), "{reason}");
                     Some(reason)
                 }

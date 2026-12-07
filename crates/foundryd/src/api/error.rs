@@ -27,7 +27,7 @@ pub(super) enum ApiError {
         status: StatusCode,
         message: String,
         field: Option<String>,
-        runs: Vec<crate::coordinator::UnendedRun>,
+        runs: Vec<crate::factory::ledger::list::UnendedRun>,
     },
 }
 

@@ -50,6 +50,7 @@ pub mod field {
 pub struct Refusal {
     pub why: String,
     pub field: Option<&'static str>,
+    pub runs: Vec<crate::factory::ledger::list::UnendedRun>,
 }
 
 impl Refusal {
@@ -58,6 +59,7 @@ impl Refusal {
         Self {
             why: why.into(),
             field,
+            runs: Vec::new(),
         }
     }
 }
@@ -571,7 +573,7 @@ mod tests {
 
     /// What `vims` refuses `ask` for, and the field it names.
     async fn refusal(vims: impl Vims + 'static, ask: &VimsAsk) -> (String, Option<&'static str>) {
-        let Refusal { why, field } = check(vims, ask).await.expect_err("refused");
+        let Refusal { why, field, .. } = check(vims, ask).await.expect_err("refused");
         (why, field)
     }
 
@@ -808,7 +810,7 @@ mod tests {
         };
         let until = tokio::time::Instant::now() + std::time::Duration::from_millis(30);
         let started = std::time::Instant::now();
-        let Refusal { why, field } = ask_vims(Arc::new(slow), ask(), until)
+        let Refusal { why, field, .. } = ask_vims(Arc::new(slow), ask(), until)
             .await
             .expect_err("refused");
         assert!(why.contains("did not answer in time"), "{why}");
@@ -877,7 +879,7 @@ mod tests {
             delay: std::time::Duration::from_millis(300),
         };
         let until = tokio::time::Instant::now() + std::time::Duration::from_millis(30);
-        let Refusal { why, field } = ask_vims(Arc::new(slow), change.clone(), until)
+        let Refusal { why, field, .. } = ask_vims(Arc::new(slow), change.clone(), until)
             .await
             .expect_err("refused");
         assert!(

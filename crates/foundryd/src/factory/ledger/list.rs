@@ -210,6 +210,13 @@ pub fn runs(store: &Mutex<Store>, repo: &str) -> Result<Vec<RunInfo>, StoreError
     Ok(unfinished(ids, |id| unless_finished(&locked(store), id)))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UnendedRun {
+    pub run: RunId,
+    pub step: String,
+}
+
 pub fn runs_in(store: &Store, repo: &str) -> Result<Vec<RunInfo>, StoreError> {
     Ok(unfinished(store.runs_of(repo)?, |id| {
         unless_finished(store, id)

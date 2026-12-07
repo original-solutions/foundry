@@ -1009,16 +1009,16 @@ impl View {
         match self.coordinator.edit(edit).await {
             Ok(stamp) => Ok(stamp),
             Err(e) => {
-                let (CoordinatorError::Refused { field, .. }
-                | CoordinatorError::Conflict { field, .. }) = &e
-                else {
-                    return Err(ApiError::Rejected(edit_status(&e), e.to_string()));
+                let (field, runs) = match &e {
+                    CoordinatorError::Refused { field, .. } => (field.clone(), Vec::new()),
+                    CoordinatorError::Conflict { field, runs, .. } => (field.clone(), runs.clone()),
+                    _ => return Err(ApiError::Rejected(edit_status(&e), e.to_string())),
                 };
                 Err(ApiError::Refused {
                     status: edit_status(&e),
                     message: e.to_string(),
-                    field: field.clone(),
-                    runs: Vec::new(),
+                    field,
+                    runs,
                 })
             }
         }
@@ -1615,45 +1615,12 @@ async fn project_host(
         options,
     };
     view.readable().await?;
-    let turning_on = sent.on
-        && !settings
-            .project_host
-            .get(&project)
-            .is_some_and(|held| held.on);
-    let stamp = match view
+    let stamp = view
         .edit(Edit::SetProjectHost {
             project,
             host: host.clone(),
         })
-        .await
-    {
-        Ok(stamp) => stamp,
-        Err(ApiError::Refused {
-            status,
-            message,
-            field,
-            ..
-        }) if turning_on && field.as_deref() == Some(rules::field::ON) => {
-            let repo = settings
-                .projects
-                .iter()
-                .find(|p| p.id == project)
-                .map(|p| p.repo.clone())
-                .unwrap_or_default();
-            let runs = on_store(&view.store, move |store| {
-                crate::coordinator::unended_runs(store, &repo)
-            })
-            .await?;
-            let runs = crate::coordinator::runs_refused(kind, &message, runs);
-            return Err(ApiError::Refused {
-                status,
-                message,
-                field,
-                runs,
-            });
-        }
-        Err(refused) => return Err(refused),
-    };
+        .await?;
     // Numbered here, so this machine's copy holds it already, unless the role moved on while
     // the edit was made: then the answer is the setting as sent.
     let key = StampKey::Setting(SettingKey::ProjectHost(project));

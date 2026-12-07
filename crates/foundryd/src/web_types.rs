@@ -69,7 +69,7 @@ fn collected(cfg: &Config) -> Collect<'_> {
         imports: BTreeSet::new(),
     };
     collect.visit::<FactoryOverview>();
-    collect.visit::<crate::coordinator::UnendedRun>();
+    collect.visit::<crate::factory::ledger::list::UnendedRun>();
     collect.visit::<ProjectFactorySaved>();
     collect.visit::<Written<ProjectFactorySaved>>();
     collect.visit::<MachineList>();

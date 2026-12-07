@@ -4476,7 +4476,7 @@ mod relay_listing {
 
         let error = daemon.coordinator().edit(set_relay_on()).await.unwrap_err();
 
-        let CoordinatorError::Conflict { reason, field } = error else {
+        let CoordinatorError::Conflict { reason, field, .. } = error else {
             panic!("{error:?}");
         };
         assert!(
