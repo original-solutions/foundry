@@ -2377,6 +2377,319 @@ mod factory_events {
 
 /// A secret store for the API's tests that can be made unreadable, now or after some reads.
 #[cfg(test)]
+mod session_ending {
+    use std::time::Duration;
+
+    use foundry_proto::factory::{FactoryBody, FactoryRecord, Power, SessionTask};
+    use foundry_proto::state::SessionState;
+    use futures::future::BoxFuture;
+    use serde_json::json;
+    use tempfile::TempDir;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    use super::*;
+    use crate::clock::FakeClock;
+    use crate::factory::vims::relay::owner::Plan;
+    use crate::factory::vims::relay::schedule::READ_EVERY;
+    use crate::factory::vims::relay::scripts::{Kind, Launch};
+    use crate::factory::vims::{FakeVims, Reply, Vims};
+    use crate::sessions;
+    use crate::sync::{Conn, Dialer};
+
+    const WAIT: Duration = Duration::from_secs(20);
+    const WS: &str = "wsp_api_ending";
+
+    struct NoDial;
+
+    impl Dialer for NoDial {
+        fn dial(
+            &self,
+            _: &foundry_proto::settings::Machine,
+        ) -> BoxFuture<'static, std::io::Result<Conn>> {
+            Box::pin(async { Err(std::io::Error::other("no peers in these tests")) })
+        }
+    }
+
+    struct Served {
+        me: MachineId,
+        store: Arc<Mutex<Store>>,
+        vims: Arc<FakeVims>,
+        clock: Arc<FakeClock>,
+        relay: Arc<Relay>,
+        addr: SocketAddr,
+        server: tokio::task::JoinHandle<()>,
+        _dir: TempDir,
+    }
+
+    impl Drop for Served {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    impl Served {
+        async fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let me = MachineId::random();
+            let store = Arc::new(Mutex::new(
+                Store::open(dir.path().join("foundry.db")).unwrap(),
+            ));
+            let terminals = Arc::new(Terminals::new(
+                me,
+                store.clone(),
+                dir.path(),
+                dir.path().join("no-holder"),
+            ));
+            let workspaces = Arc::new(Workspaces::new(
+                me,
+                store.clone(),
+                dir.path(),
+                terminals.clone(),
+            ));
+            let sessions = Arc::new(Sessions::new(
+                me,
+                store.clone(),
+                terminals.clone(),
+                dir.path(),
+                sessions::Config {
+                    claude: vec!["claude".into()],
+                    claude_json: dir.path().join(".claude.json"),
+                    hook_port: 9,
+                    gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+                },
+            ));
+            let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+            let vims = Arc::new(FakeVims::new());
+            vims.workspace(WS);
+            let clock = Arc::new(FakeClock::new());
+            let client: Arc<dyn Vims> = vims.clone();
+            let relay = Arc::new(Relay::new(
+                me,
+                store.clone(),
+                dir.path().join("relay"),
+                clock.clone(),
+                Box::new(move || Some(client.clone())),
+                None,
+                Arc::new(|text: &str| text.to_owned()),
+            ));
+            let mut api = Api::new(
+                store.clone(),
+                peers,
+                terminals,
+                workspaces,
+                sessions,
+                Vec::new(),
+            );
+            api.relay = Some(relay.clone());
+            let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                axum::serve(listener, router(api)).await.unwrap();
+            });
+            Self {
+                me,
+                store,
+                vims,
+                clock,
+                relay,
+                addr,
+                server,
+                _dir: dir,
+            }
+        }
+
+        fn plan(&self) -> Plan {
+            Plan {
+                session: SessionId::random(),
+                workspace: WorkspaceId::random(),
+                vims: WS.into(),
+                project: ProjectId::random(),
+                task: SessionTask::Manual,
+                generation: 1,
+                vcpu: 4,
+                power: Power::Running,
+                launch: Some(Launch {
+                    checkout: "/workspace/foundry".into(),
+                    model: "claude-opus-5-5".into(),
+                    resume: None,
+                    kind: Kind::Manual,
+                    hooks: "{}".into(),
+                }),
+                prompt: None,
+            }
+        }
+
+        fn workspace(&self, plan: &Plan) {
+            let mut store = self.store.lock().unwrap();
+            let version = store.own_next_factory_version().unwrap();
+            store
+                .apply_factory(
+                    &FactoryRecord {
+                        owner: self.me,
+                        version,
+                        body: FactoryBody::ManualWorkspace(ManualWorkspace {
+                            workspace: plan.workspace,
+                            owner: self.me,
+                            vims_id: Some(plan.vims.clone()),
+                            name: "foundry-manual-1".into(),
+                            project: plan.project,
+                            branch: "tom/x".into(),
+                            source: "golden:aa".into(),
+                            vcpu: Some(4),
+                            power: Power::Running,
+                            created: None,
+                            setup_failed: false,
+                            removal_asked: false,
+                            removed: false,
+                        }),
+                    },
+                    self.me,
+                )
+                .unwrap();
+        }
+
+        fn launched(&self) -> Plan {
+            let plan = self.plan();
+            self.workspace(&plan);
+            self.relay.own(plan.clone());
+            self.ticks(2);
+            self.vims.append(
+                WS,
+                plan.session,
+                r#"{"hook_event_name":"SessionStart","session_id":"cc-1"}"#,
+            );
+            self.ticks(2);
+            plan
+        }
+
+        fn ticks(&self, n: usize) {
+            for _ in 0..n {
+                self.clock.advance(READ_EVERY);
+                self.relay.tick();
+            }
+        }
+
+        fn session(&self, session: SessionId) -> HostSession {
+            self.store
+                .lock()
+                .unwrap()
+                .newest_host_session(session)
+                .unwrap()
+                .unwrap()
+        }
+
+        fn manual(&self, workspace: WorkspaceId) -> ManualWorkspace {
+            self.store
+                .lock()
+                .unwrap()
+                .manual_workspace(workspace)
+                .unwrap()
+                .unwrap()
+        }
+
+        async fn post(&self, path: &str, body: &str) -> (u16, serde_json::Value) {
+            let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
+            let request = format!(
+                "POST {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\
+                 Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                self.addr,
+                body.len()
+            );
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut response = Vec::new();
+            tokio::time::timeout(WAIT, stream.read_to_end(&mut response))
+                .await
+                .expect("answered in time")
+                .unwrap();
+            let response = String::from_utf8(response).unwrap();
+            let (head, body) = response.split_once("\r\n\r\n").unwrap();
+            let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+            (status, serde_json::from_str(body).unwrap_or_default())
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_and_resume_of_a_session_no_relay_owner_knows_are_404_saying_so() {
+        let served = Served::new().await;
+        let unknown = SessionId::random();
+        for action in ["stop", "resume"] {
+            let (status, body) = served
+                .post(&format!("/api/sessions/{unknown}/{action}"), "")
+                .await;
+            assert_eq!(status, 404, "{action}: {body}");
+            assert!(
+                body["error"]
+                    .as_str()
+                    .is_some_and(|e| e.contains("session")),
+                "{action}: {body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_is_204_and_shows_pending_then_the_relay_captures_and_kills() {
+        let served = Served::new().await;
+        let plan = served.launched();
+
+        let (status, body) = served
+            .post(&format!("/api/sessions/{}/resume", plan.session), "")
+            .await;
+        assert_eq!(status, 409, "a running session is not resumed: {body}");
+        let (status, body) = served
+            .post(&format!("/api/sessions/{}/stop", plan.session), "")
+            .await;
+
+        assert_eq!(status, 204, "{body}");
+        assert!(served.session(plan.session).stop_pending);
+        served.ticks(6);
+        let record = served.session(plan.session);
+        assert!(!record.stop_pending);
+        assert_eq!(record.state, SessionState::Finished);
+
+        let (status, body) = served
+            .post(&format!("/api/sessions/{}/resume", plan.session), "")
+            .await;
+        assert_eq!(status, 204, "{body}");
+        assert_eq!(served.session(plan.session).state, SessionState::Starting);
+    }
+
+    #[tokio::test]
+    async fn an_archive_of_a_manual_workspace_goes_to_the_relay_and_answers_its_work_found() {
+        let served = Served::new().await;
+        let plan = served.launched();
+        served.vims.when(
+            "exec",
+            "foundry-relay-check",
+            Reply::ok(json!({"id": "op_check", "status": "succeeded", "exitCode": 6}).to_string()),
+        );
+        served
+            .vims
+            .on(
+                "operation logs",
+                Reply::ok("uncommitted src/a.rs\nunpushed abc123 wip\n"),
+            )
+            .on("remove", Reply::ok("{}"));
+        let path = format!("/api/workspaces/{}/archive", plan.workspace);
+
+        let (status, body) = served.post(&path, "").await;
+        assert_eq!(status, 409, "{body}");
+        assert_eq!(body["uncommitted"], json!(["src/a.rs"]));
+        assert_eq!(body["unpushed"], json!(["abc123 wip"]));
+        assert_eq!(body["submodules"], json!([]));
+        assert!(
+            body["error"].as_str().is_some_and(|e| !e.is_empty()),
+            "{body}"
+        );
+        assert!(!served.manual(plan.workspace).removal_asked);
+
+        let (status, body) = served.post(&path, r#"{"force":true}"#).await;
+        assert_eq!(status, 204, "{body}");
+        let workspace = served.manual(plan.workspace);
+        assert!(workspace.removal_asked && workspace.removed);
+    }
+}
+
+#[cfg(test)]
 pub(crate) mod test_secrets {
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

@@ -307,6 +307,14 @@ impl Owner {
         }
     }
 
+    pub fn stop(&mut self, _ctx: &Ctx) -> Result<(), String> {
+        Err("not built".to_owned())
+    }
+
+    pub fn resume(&mut self, _ctx: &Ctx) -> Result<(), String> {
+        Err("not built".to_owned())
+    }
+
     pub fn kill(&mut self, ctx: &Ctx) -> Progress {
         if self.stopped() {
             return Progress::Overtaken;
