@@ -20,8 +20,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use foundry_proto::ids::SessionId;
 use serde_json::{Value, json};
 
-use super::cli::{Outcome, TOKEN_REF, TOKEN_VAR, finish};
-use super::{Call, Exec, KEY_FLAG, Tty, Vims, VimsError, tty_args};
+use super::cli::{Outcome, TOKEN_VAR, finish};
+use super::{Call, Exec, KEY_FLAG, Tty, Vims, VimsError};
 
 mod workspace;
 
@@ -362,15 +362,11 @@ impl Vims for FakeVims {
                 args: argv,
                 env,
             },
-            None => {
-                let mut args = vec!["--token-ref".to_owned(), TOKEN_REF.to_owned()];
-                args.extend(tty_args(workspace, exec));
-                Tty {
-                    program: "vims".into(),
-                    args,
-                    env,
-                }
-            }
+            None => Tty {
+                program: "sleep".into(),
+                args: vec!["30".to_owned()],
+                env,
+            },
         })
     }
 }

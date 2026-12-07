@@ -3170,6 +3170,145 @@ mod tests {
 
     mod relay_terminal {
         use super::*;
+        use crate::sync::RelaySessions;
+        use foundry_proto::ids::SessionId;
+        use futures::future::BoxFuture;
+
+        struct Owning {
+            session: SessionId,
+            typed: Mutex<Option<tokio::sync::mpsc::Receiver<Typed>>>,
+        }
+
+        impl Owning {
+            fn of(id: TerminalId) -> Arc<Self> {
+                Arc::new(Self {
+                    session: SessionId(id.0),
+                    typed: Mutex::default(),
+                })
+            }
+        }
+
+        impl RelaySessions for Owning {
+            fn owns(&self, session: SessionId) -> bool {
+                session == self.session
+            }
+
+            fn terminal(
+                self: Arc<Self>,
+                _: Arc<Terminals>,
+                _: SessionId,
+            ) -> BoxFuture<'static, Result<Relayed, TerminalError>> {
+                let (typed, receiver) = tokio::sync::mpsc::channel(4);
+                *self.typed.lock().unwrap() = Some(receiver);
+                Box::pin(async move {
+                    Ok(Relayed {
+                        snapshot: Snapshot {
+                            start: 3,
+                            bytes: Bytes::from_static(b"relayed"),
+                        },
+                        output: futures::stream::pending().boxed(),
+                        typed,
+                    })
+                })
+            }
+        }
+
+        #[tokio::test]
+        async fn open_attaches_a_live_terminal_here_before_asking_the_relay() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let terminals = Arc::new(terminals);
+            let id = setup.start(&terminals, "printf here; sleep 30").await;
+            let relay: Arc<dyn RelaySessions> = Owning::of(id);
+
+            let open = terminals.open(Some(relay), id).await.unwrap();
+
+            assert!(open.typed.is_none());
+        }
+
+        #[tokio::test]
+        async fn open_asks_the_relay_for_a_terminal_that_is_not_live_here_but_is_a_relay_session() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let terminals = Arc::new(terminals);
+            let id = TerminalId::random();
+            let owning = Owning::of(id);
+            let relay: Arc<dyn RelaySessions> = owning.clone();
+
+            let open = terminals.open(Some(relay), id).await.unwrap();
+
+            assert_eq!(&open.snapshot.bytes[..], b"relayed");
+            assert!(open.typed.is_some());
+        }
+
+        #[tokio::test]
+        async fn open_of_a_terminal_nothing_here_holds_is_unknown() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let terminals = Arc::new(terminals);
+            let id = TerminalId::random();
+            let other: Arc<dyn RelaySessions> = Owning::of(TerminalId::random());
+
+            for relay in [None, Some(other)] {
+                assert!(matches!(
+                    terminals.open(relay, id).await,
+                    Err(TerminalError::Unknown(_))
+                ));
+            }
+        }
+
+        #[tokio::test]
+        async fn type_into_sends_through_the_relay_sender_and_a_closed_one_is_gone() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let id = TerminalId::random();
+            let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
+
+            terminals
+                .type_into(id, Some(&sender), Typed::Input(Bytes::from_static(b"ls")))
+                .await
+                .unwrap();
+            terminals
+                .type_into(id, Some(&sender), Typed::Resize { cols: 80, rows: 24 })
+                .await
+                .unwrap();
+            assert!(matches!(receiver.recv().await, Some(Typed::Input(b)) if &b[..] == b"ls"));
+            assert!(matches!(
+                receiver.recv().await,
+                Some(Typed::Resize { cols: 80, rows: 24 })
+            ));
+
+            drop(receiver);
+            assert!(matches!(
+                terminals
+                    .type_into(id, Some(&sender), Typed::Input(Bytes::new()))
+                    .await,
+                Err(TerminalError::Gone(gone)) if gone == id
+            ));
+        }
+
+        #[tokio::test]
+        async fn type_into_with_no_sender_types_into_the_terminal_here() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let id = setup.start(&terminals, "cat").await;
+            let (_, mut output) = terminals.attach(id).await.unwrap();
+
+            terminals
+                .type_into(id, None, Typed::Input(Bytes::from_static(b"typed\n")))
+                .await
+                .unwrap();
+            terminals
+                .type_into(id, None, Typed::Resize { cols: 100, rows: 40 })
+                .await
+                .unwrap();
+
+            let mut seen = Vec::new();
+            read_until(&mut output, &mut seen, |s| {
+                String::from_utf8_lossy(s).contains("typed")
+            })
+            .await;
+        }
 
         fn records(store: &Mutex<Store>, me: MachineId) -> usize {
             store.lock().unwrap().since(me, 0).unwrap().len()
