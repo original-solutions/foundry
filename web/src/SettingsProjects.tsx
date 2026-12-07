@@ -13,7 +13,7 @@ import { integrationOf, vimsSettings, repoOwner } from "./integrations";
 import { addProject, factoryRefusalField, hostRefusalField, newId, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type HostField, type Removal } from "./projectApi";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard } from "./ReviewBar";
-import { Page, Row, type PageProps } from "./SettingsPage";
+import { Page, Row, type PageProps } from "./SettingsRow";
 
 type Values = Record<string, boolean | string>;
 type Edits = Partial<Values>;

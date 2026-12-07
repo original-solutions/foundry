@@ -1,6 +1,6 @@
 import type { FC } from "react";
 import { KeyList } from "./KeySheet";
-import { Page, type PageProps } from "./SettingsPage";
+import { Page, type PageProps } from "./SettingsRow";
 
 export const SettingsKeyboard: FC<PageProps> = () => (
   <Page title="Keyboard">

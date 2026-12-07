@@ -5,7 +5,7 @@ import { useId, useRef, useState, type FC } from "react";
 import type { MachineView } from "./fleet";
 import { addMachine, movePriority } from "./machineApi";
 import { button, field, Modal, primaryButton } from "./Modal";
-import { Page, type PageProps } from "./SettingsPage";
+import { Page, type PageProps } from "./SettingsRow";
 import { UpdateChecklist } from "./UpdateChecklist";
 
 export const SettingsMachines: FC<PageProps> = ({ machines, here }) => (

@@ -5,7 +5,7 @@ import { integrationOf, integrations, vimsSettings, type IntegrationId } from ".
 import { field } from "./Modal";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
-import { Page, Row, type PageProps } from "./SettingsPage";
+import { Page, Row, type PageProps } from "./SettingsRow";
 
 export const parseOwners = (text: string): string[] => text.split(",").map((o) => o.trim()).filter((o) => o !== "");
 
