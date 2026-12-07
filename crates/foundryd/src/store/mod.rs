@@ -235,6 +235,11 @@ impl Store {
     }
 
     #[cfg(test)]
+    pub(crate) fn clear_faults(&self) {
+        self.faults.borrow_mut().clear();
+    }
+
+    #[cfg(test)]
     pub(crate) fn failing(&self, op: Op) -> usize {
         self.faults.borrow().get(&op).copied().unwrap_or(0)
     }
@@ -731,10 +736,25 @@ mod shared_store {
     async fn run_returns_the_value_the_closure_computed_with_the_store() {
         let (_dir, shared) = shared();
         let owner = MachineId(uuid::Uuid::from_u128(1));
+        let record = AnyRecord::Terminal(Record {
+            owner,
+            version: 1,
+            deleted: false,
+            body: Terminal {
+                id: TerminalId(uuid::Uuid::from_u128(2)),
+                workspace: WorkspaceId(uuid::Uuid::from_u128(1)),
+                state: foundry_proto::state::TerminalState::Running,
+                exit_code: None,
+            },
+        });
+        assert_eq!(
+            shared.lock().apply(&record, owner).unwrap(),
+            Applied::Stored
+        );
 
         let records = shared.run(move |store| store.since(owner, 0)).await;
 
-        assert!(records.unwrap().is_empty());
+        assert_eq!(records.unwrap(), vec![record]);
     }
 
     #[tokio::test]
@@ -812,6 +832,19 @@ mod shared_store {
         store.fail(Op::Since, 0);
 
         assert!(store.since(owner, 0).is_ok());
+    }
+
+    #[test]
+    fn clear_faults_zeroes_every_armed_op() {
+        let (_dir, shared) = shared();
+        let store = shared.lock();
+        store.fail(Op::Since, 2);
+        store.fail(Op::Workspace, 3);
+
+        store.clear_faults();
+
+        assert_eq!(store.failing(Op::Since), 0);
+        assert_eq!(store.failing(Op::Workspace), 0);
     }
 
     #[test]

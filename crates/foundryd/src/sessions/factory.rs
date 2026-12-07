@@ -1457,7 +1457,7 @@ exec "$agent" "$@""#;
             let sessions = self.again_using(secrets);
             {
                 let store = self.store.lock().unwrap();
-                store.fail(Op::ApplyFactory, 0);
+                store.clear_faults();
                 store.fail(Op::SessionTurn, reads);
             }
             drop(std::mem::replace(&mut self.sessions, sessions));
@@ -4340,6 +4340,7 @@ exec "$agent" "$@""#;
 
         until("the folder to go", || !folder(gone).exists()).await;
 
+        assert_eq!(f.store.lock().unwrap().failing(Op::Workspace), 0);
         tokio::time::sleep(SWEEP_EVERY * 2).await;
         assert!(folder(stays).exists());
         assert!(folder(running).exists());
