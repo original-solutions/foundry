@@ -51,11 +51,12 @@ use super::{
     progress_from, session_id, stop_session, workspace_id,
 };
 use crate::factory::github::read::{
-    gh_json, is_branch_path, is_factory, is_plain_ref_name, is_safe_branch_name, is_utc_second,
+    gh_json, is_branch_path, is_plain_ref_name, is_safe_branch_name, is_utc_second,
     issue_query_args,
 };
 use crate::factory::github::{
-    Claim, IssueDetail, OpenPullRequest, OtherKind, Tracker, TrackerError, newest_claim,
+    Claim, FactoryIdentity, IssueDetail, OpenPullRequest, OtherKind, Tracker, TrackerError,
+    newest_claim,
 };
 use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, Outcome, ResumedFrom, names,
@@ -492,7 +493,7 @@ fn repair_claim(
     let Ok(seen) = ctx.tracker()?.issue(ctx.repo(), issue) else {
         return Err(error);
     };
-    let ours = seen.assignees.len() == 1 && ctx.project.is_own_login(&seen.assignees[0]);
+    let ours = seen.assignees.len() == 1 && ctx.project.identity().is_own_login(&seen.assignees[0]);
     let nobody = seen.assignees.is_empty();
     let swapped = matches!(seen.state, Some(State::Triage | State::Ready) | None);
     // Still `factory:ready` with no assignee: nothing was applied.
@@ -615,12 +616,8 @@ pub fn open_pull_requests_closing<G: Tracker + ?Sized>(
         .collect())
 }
 
-/// Whether a pull request opened by `author` is the run's own: its author is the project's
-/// login, matched without case, or the project's GitHub App bot `bot`, which the listings of
-/// the issue's pull requests name `app/<slug>` ([`is_factory`]). Any other App, the one a cloud
-/// workspace opens pull requests as among them, is never the run's own.
-pub fn is_own_pull(author: Option<&str>, login: &str, bot: Option<&str>) -> bool {
-    author.is_some_and(|author| is_factory(author, None, login, bot))
+pub fn is_own_pull(author: Option<&str>, identity: &FactoryIdentity) -> bool {
+    author.is_some_and(|author| identity.is_factory(author, None))
 }
 
 /// Whether a session can be launched onto a pull request and told to push to its branch: it is
@@ -737,7 +734,8 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
         }
         return skipped(format!("issue #{issue} is not in triage or building"));
     }
-    let ours = detail.assignees.len() == 1 && ctx.project.is_own_login(&detail.assignees[0]);
+    let ours =
+        detail.assignees.len() == 1 && ctx.project.identity().is_own_login(&detail.assignees[0]);
     // A claim cut short after its label and before its assignee: the login is assigned now, the
     // step recorded first.
     let unassigned_claim = seen.claimed
@@ -924,39 +922,37 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
         return skipped(format!("issue #{issue} is ready: the claim was cut short"));
     }
     let comments = ctx.tracker()?.issue_comments(repo, issue)?;
-    let (target, mode) =
-        match newest_claim(&comments, &ctx.project.login, ctx.project.bot.as_deref()) {
-            // A claim at a host is the project's own when it is on that kind of host, and another
-            // factory's otherwise, as the pass reads it (`found_claim`). Its own claim at a machine
-            // is a fleet run from before the host was turned on (#555 refuses that turn-on while
-            // one has not ended), carried on at that machine.
-            Some(Claim::Foreign { .. }) => {
-                return skipped("the issue's newest claim is another factory's".into());
-            }
-            Some(Claim::Foundry {
-                target: Target::Host(kind),
-                ..
-            }) if ctx.project.host != Some(kind) => {
-                return skipped("the issue's newest claim is another factory's".into());
-            }
-            Some(Claim::Foundry {
-                run: named,
-                target,
-                mode,
-            }) if named == *run => (target, mode),
-            Some(Claim::Foundry { run: named, .. }) => {
-                return skipped(format!(
-                    "the issue's newest claim names run {named}, not {run}"
-                ));
-            }
-            None => return skipped(format!("no claim comment names run {run}")),
-        };
+    let (target, mode) = match newest_claim(&comments, &ctx.project.identity()) {
+        // A claim at a host is the project's own when it is on that kind of host, and another
+        // factory's otherwise, as the pass reads it (`found_claim`). Its own claim at a machine
+        // is a fleet run from before the host was turned on (#555 refuses that turn-on while
+        // one has not ended), carried on at that machine.
+        Some(Claim::Foreign { .. }) => {
+            return skipped("the issue's newest claim is another factory's".into());
+        }
+        Some(Claim::Foundry {
+            target: Target::Host(kind),
+            ..
+        }) if ctx.project.host != Some(kind) => {
+            return skipped("the issue's newest claim is another factory's".into());
+        }
+        Some(Claim::Foundry {
+            run: named,
+            target,
+            mode,
+        }) if named == *run => (target, mode),
+        Some(Claim::Foundry { run: named, .. }) => {
+            return skipped(format!(
+                "the issue's newest claim names run {named}, not {run}"
+            ));
+        }
+        None => return skipped(format!("no claim comment names run {run}")),
+    };
     let approval = ctx.tracker()?.claimed_approval(
         repo,
         issue,
-        &ctx.project.login,
+        &ctx.project.identity(),
         &ctx.config.instructors,
-        ctx.project.bot.as_deref(),
     )?;
     let cause = Cause::new(CauseStep::Start, "claim-found");
     record_turn_mode(ctx, run, mode, &cause)?;
@@ -1328,7 +1324,7 @@ fn resume_from(ctx: &RunContext<'_>, run: &RunId, base: &str) -> Result<Option<R
 /// The open pull request an earlier attempt of the issue left, if any, and its branch. The
 /// ledger first (newest `pr_opened`, then `pr_left`, of each earlier run) when GitHub still has
 /// it open in this repo onto `base` on a branch a session can push to ([`is_resumable_pull`]).
-/// Then the newest open one by the factory (the project's login or its App bot, [`is_own_pull`])
+/// Then the newest open one by the factory ([`is_own_pull`])
 /// that closes the issue, which GitHub links only onto the default.
 fn existing_pull_request(
     ctx: &RunContext<'_>,
@@ -1351,14 +1347,12 @@ fn existing_pull_request(
             }
         }
     }
+    let identity = ctx.project.identity();
     let newest = open_pull_requests_closing(ctx.tracker()?, ctx.repo(), issue)?
         .into_iter()
         .filter(|pull| {
-            is_own_pull(
-                pull.author.as_deref(),
-                &ctx.project.login,
-                ctx.project.bot.as_deref(),
-            ) && is_resumable_pull(pull.cross_repository, &pull.base_ref, &pull.head_ref, base)
+            is_own_pull(pull.author.as_deref(), &identity)
+                && is_resumable_pull(pull.cross_repository, &pull.base_ref, &pull.head_ref, base)
         })
         .max_by_key(|pull| pull.number);
     Ok(newest.map(|pull| (pull.head_ref, pull.url)))

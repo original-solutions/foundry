@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Board, lensOf } from "./Board";
 import { FactoryView } from "./FactoryView";
 import { FactoryContext } from "./factory";
+import { Keyboards } from "./HostRunCard";
 import { faces, Faces } from "./face";
 import { ChangesPanel } from "./ChangesPanel";
 import { LinkBanner, Unreachable } from "./Connection";
@@ -59,6 +60,7 @@ function Layout() {
     () => withFactory(fleet(state.records, state.settings, briefs, state.online, here, { status: state.status, acting: state.acting }), state.factory, state.settings.project_factory),
     [state.records, state.settings, briefs, state.online, here, state.status, state.acting, state.factory],
   );
+  const keyboards = useMemo(() => ({ sessions: state.hostSessions, factory: state.factory }), [state.hostSessions, state.factory]);
   const projectFaces = useMemo(() => faces(state.settings.projects), [state.settings.projects]);
   const narrow = useNarrow();
   const sessionsButton = useRef<HTMLButtonElement>(null);
@@ -215,6 +217,7 @@ function Layout() {
 
   return (
     <FactoryContext.Provider value={sent.synced ? (sent.settings.project_factory ?? {}) : undefined}>
+      <Keyboards.Provider value={keyboards}>
       <Faces.Provider value={projectFaces}>
         <SplitEnded.Provider value={setTaskWarning}>
           <TerminalActions
@@ -412,6 +415,7 @@ function Layout() {
           </TerminalActions>
         </SplitEnded.Provider>
       </Faces.Provider>
+      </Keyboards.Provider>
     </FactoryContext.Provider>
   );
 }

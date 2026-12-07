@@ -1,10 +1,10 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { resumeSession, runEvents, stopSession, type Blockers, type HostSession, type ManualWorkspace, type RunEvent } from "./api";
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { handBack, resumeSession, runEvents, stopSession, takeOver, type Blockers, type FactoryStatus, type HostSession, type ManualWorkspace, type RunEvent } from "./api";
 import { FactoryMark, RunPr } from "./FactoryMark";
 import { parseRun } from "./factory";
-import type { FactoryRun } from "./fleet";
+import { newestHostSessions, type FactoryRun } from "./fleet";
 import { integrationOf } from "./integrations";
 import { archiveOf, BlockerLines, LOSING } from "./Archive";
 import { couldNot, plural, sessionGlyph, sessionLabel } from "./labels";
@@ -231,12 +231,51 @@ export function RunCard({
 
 const accent: Partial<Record<Lane, string>> = { gate: "bg-violet-500/70", review: "bg-emerald-500/70" };
 
+export const Keyboards = createContext<{ sessions?: HostSession[]; factory?: Record<string, FactoryStatus> }>({});
+
+export const buildingNow = (run: { step?: string; gating?: boolean } | undefined) => run?.step === "building" && !run.gating;
+
+export function keyboardOffer(session: HostSession | undefined, building: boolean): "take" | "hand" | undefined {
+  if (!session || session.task.kind !== "factory" || session.state === "finished" || session.state === "failed") return undefined;
+  if (session.keyboard.holder === "person") return "hand";
+  return session.keyboard.holder === "factory" && building ? "take" : undefined;
+}
+
+export function KeyboardButton({ session, building }: { session: HostSession; building: boolean }) {
+  const offer = keyboardOffer(session, building);
+  const take = useMutation({ mutationFn: () => takeOver(session.session) });
+  const hand = useMutation({ mutationFn: () => handBack(session.session) });
+  const resetTake = take.reset;
+  const resetHand = hand.reset;
+  useEffect(() => {
+    resetTake();
+    resetHand();
+  }, [offer, resetTake, resetHand]);
+  if (!offer) return null;
+  const mutation = offer === "take" ? take : hand;
+  return (
+    <span className="flex shrink-0 flex-col items-start gap-1">
+      <button type="button" disabled={mutation.isPending} onClick={() => mutation.mutate()} className={`shrink-0 ${button}`}>
+        {offer === "take" ? "Take over" : "Hand back"}
+      </button>
+      {mutation.isError && (
+        <span role="alert" className="text-xs text-red-400">
+          {couldNot(offer === "take" ? "take over" : "hand back", mutation.error)}
+        </span>
+      )}
+    </span>
+  );
+}
+
 export function HostRunCard({ run, machine, list = false }: { run: HostRunItem; machine?: string; list?: boolean }) {
   const tail = useGateTail(run);
   const kind = integrationOf(run.host.kind);
   const label = kind?.label ?? run.host.kind;
   const power = run.host.power ?? "unknown";
   const waits = waitsOn(run.host, label);
+  const ofRun = newestHostSessions(useContext(Keyboards).sessions).filter((s) => s.task.kind === "factory" && s.task.run === run.run);
+  const session = ofRun.find((s) => s.state !== "finished" && s.state !== "failed") ?? ofRun[0];
+  const building = buildingNow(run.mark);
   return (
     <RunCard mark={run.mark} title={run.title} project={run.project} minutes={run.minutes} machine={machine} list={list} accent={accent[run.lane] ?? "bg-sky-500/70"}>
       <span className={`flex min-w-0 gap-x-3 gap-y-1 text-xs text-neutral-500 ${list ? "flex-wrap items-center" : "flex-col"}`}>
@@ -249,6 +288,7 @@ export function HostRunCard({ run, machine, list = false }: { run: HostRunItem; 
         {waits && <span className="text-amber-300">{waits}</span>}
         {kind && <ShellCommand command={kind.open(run.host.workspace)} running={power === "running"} />}
       </span>
+      {session && <KeyboardButton session={session} building={building} />}
       {tail && <TailView tail={tail} />}
     </RunCard>
   );

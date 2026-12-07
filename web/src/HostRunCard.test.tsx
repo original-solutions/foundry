@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Power } from "./generated/wire";
-import { GATE_EVERY, gateTail, HostRunCard, TAIL_LINES } from "./HostRunCard";
+import type { HostSession } from "./api";
+import type { Keyboard, Power } from "./generated/wire";
+import { GATE_EVERY, gateTail, HostRunCard, Keyboards, TAIL_LINES } from "./HostRunCard";
 import type { HostRunItem, Lane } from "./lanes";
 import { json } from "./test-utils";
 
@@ -338,5 +339,130 @@ describe("gateTail", () => {
 
   it("reads any gate's name when the run's id names no issue", () => {
     expect(gateTail("opaque", [output(1, "fac/9-1-g3", "tail")])).toEqual({ tail: { gate: 3, text: "tail" } });
+  });
+});
+
+describe("Take over and Hand back", () => {
+  let posts: string[] = [];
+  let refuse: string | undefined;
+
+  beforeEach(() => {
+    posts = [];
+    refuse = undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          posts.push(url);
+          return refuse ? json(409, { error: refuse }) : new Response(null, { status: 204 });
+        }
+        return json(404, { error: "no run" });
+      }),
+    );
+  });
+
+  const held = (keyboard: Keyboard, over: Partial<HostSession> = {}): HostSession => ({
+    session: "s1",
+    generation: 1,
+    owner: "machine-1",
+    workspace: "w1",
+    project: "p1",
+    task: { kind: "factory", run: RUN },
+    state: "working",
+    offset: 0,
+    prompts: 1,
+    steps: { launch: 1, capture: 0, kill: 0, wake: 0 },
+    keyboard,
+    power: "running",
+    ...over,
+  });
+
+  function offer(run: HostRunItem, sessions: HostSession[]) {
+    return render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { mutations: { retry: false } } })}>
+        <Keyboards.Provider value={{ sessions }}>
+          <HostRunCard run={run} />
+        </Keyboards.Provider>
+      </QueryClientProvider>,
+    );
+  }
+
+  const take = () => within(card()).queryByRole("button", { name: "Take over" });
+  const hand = () => within(card()).queryByRole("button", { name: "Hand back" });
+
+  it("offers Take over while the run is building and its build is not at rest for its gate", () => {
+    offer(item("building"), [held({ holder: "factory" })]);
+    expect(take()).not.toBeNull();
+    expect(hand()).toBeNull();
+  });
+
+  it("does not offer Take over while the build is at rest for its gate, or the run is not building", () => {
+    offer(item("gate"), [held({ holder: "factory" })]);
+    expect(take()).toBeNull();
+    cleanup();
+    offer(item("review"), [held({ holder: "factory" })]);
+    expect(take()).toBeNull();
+    cleanup();
+    offer(item("triage"), [held({ holder: "factory" })]);
+    expect(take()).toBeNull();
+  });
+
+  it("offers nothing on a finished or failed session, or one that is not the run's", () => {
+    for (const state of ["finished", "failed"] as const) {
+      offer(item("building"), [held({ holder: "factory" }, { state })]);
+      expect(take()).toBeNull();
+      cleanup();
+      offer(item("building"), [held({ holder: "person" }, { state })]);
+      expect(hand()).toBeNull();
+      cleanup();
+    }
+    offer(item("building"), [held({ holder: "factory" }, { task: { kind: "manual" } })]);
+    expect(take()).toBeNull();
+  });
+
+  it("offers no keyboard button on a factory session of another run", () => {
+    offer(item("building"), [held({ holder: "factory" }, { task: { kind: "factory", run: "o__r__999__1" } })]);
+    expect(take()).toBeNull();
+    expect(hand()).toBeNull();
+  });
+
+  it("offers Hand back while the person holds the keyboard, even when the build is at rest for its gate", () => {
+    offer(item("gate"), [held({ holder: "person" })]);
+    expect(hand()).not.toBeNull();
+    expect(take()).toBeNull();
+  });
+
+  it("offers neither while the keyboard is being handed back", () => {
+    offer(item("building"), [held({ holder: "handing_back", target: 3 })]);
+    expect(take()).toBeNull();
+    expect(hand()).toBeNull();
+  });
+
+  it("posts Take over and Hand back to the session", async () => {
+    offer(item("building"), [held({ holder: "factory" })]);
+    fireEvent.click(take()!);
+    await waitFor(() => expect(posts).toEqual(["/api/sessions/s1/take-over"]));
+    cleanup();
+    offer(item("building"), [held({ holder: "person" })]);
+    fireEvent.click(hand()!);
+    await waitFor(() => expect(posts).toEqual(["/api/sessions/s1/take-over", "/api/sessions/s1/hand-back"]));
+  });
+
+  it("offers Take over on the live session of the run when an ended one is listed before it", async () => {
+    offer(item("building"), [held({ holder: "factory" }, { session: "ended", state: "finished" }), held({ holder: "factory" }, { session: "live" })]);
+    fireEvent.click(take()!);
+    await waitFor(() => expect(posts).toEqual(["/api/sessions/live/take-over"]));
+  });
+
+  it("shows the refusal when the server answers 409", async () => {
+    refuse = "a send is unsettled";
+    offer(item("building"), [held({ holder: "factory" })]);
+    fireEvent.click(take()!);
+    expect((await within(card()).findByRole("alert")).textContent).toBe("Could not take over: a send is unsettled.");
+    cleanup();
+    refuse = "not yours";
+    offer(item("building"), [held({ holder: "person" })]);
+    fireEvent.click(hand()!);
+    expect((await within(card()).findByRole("alert")).textContent).toBe("Could not hand back: not yours.");
   });
 });

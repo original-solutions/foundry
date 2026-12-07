@@ -15,8 +15,8 @@
 //!    on issues in `triage` or `building` that have no confirmed run, and the runs the fleet's
 //!    workspace names (`fac/<N>-<attempt>`) name on such issues, before any event. A run with
 //!    no event is carried on by `start::advance`, which reads the claim comment (the takeover).
-//! 4. An issue in `triage` or `building` whose newest claim comment by the factory (the
-//!    project's login or its App bot, `newest_claim`) is not Foundry's (the runner's marker, or a
+//! 4. An issue in `triage` or `building` whose newest claim comment by the factory
+//!    (`newest_claim`) is not Foundry's (the runner's marker, or a
 //!    Foundry marker that does not parse), and that no run of Foundry's holds, is a foreign
 //!    claim: listed, and left alone. An issue with no claim comment of the factory and no
 //!    workspace of a run is neither: it is left alone and not listed, since nothing claimed it
@@ -206,7 +206,7 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
 
 use super::config::{self, ProjectConfig};
-use super::github::write::{is_own_comment, post_comment_if};
+use super::github::write::post_comment_if;
 use super::github::{
     Claim, Commenting, IssueSnapshot, IssueSummary, Listing, TrackerError, newest_claim,
 };
@@ -365,7 +365,7 @@ pub struct Memo {
     /// What the run steps keep from one pass to the next, by run: each run's context shares
     /// it. A run that is no longer unfinished loses its entry.
     reads: Arc<Mutex<RunReads>>,
-    /// The newest claim comment of the factory (the login or its App bot) the comments of an
+    /// The newest claim comment of the factory (any of its logins or its App bot) the comments of an
     /// issue in `triage` or `building` that no run holds last showed, by issue number: reused while the issue's
     /// `updatedAt` in the snapshot is the one they were read at, for [`RUN_READS_BACKSTOP`]. An
     /// issue that leaves both listings loses its entry.
@@ -1407,11 +1407,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             Some(claim) => claim,
             None => {
                 let comments = world.tracker.issue_comments(repo, issue.number)?;
-                let claim = newest_claim(
-                    &comments,
-                    &world.project.login,
-                    world.project.bot.as_deref(),
-                );
+                let claim = newest_claim(&comments, &world.project.identity());
                 self.memo.keep_claim(issue.number, &claim, now);
                 claim
             }
@@ -2442,12 +2438,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                 return Ok(());
             }
         };
+        let identity = project.identity();
         let said = comments.iter().any(|comment| {
-            is_own_comment(
-                comment.author.as_deref(),
-                &project.login,
-                project.bot.as_deref(),
-            ) && stuck_rounds::marked(&comment.body, attempt)
+            identity.is_own_comment(comment.author.as_deref())
+                && stuck_rounds::marked(&comment.body, attempt)
         });
         if !said {
             if world.guard.check().is_err() {

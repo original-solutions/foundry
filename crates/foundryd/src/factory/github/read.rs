@@ -1614,19 +1614,30 @@ pub fn is_app_bot(login: &str, typename: Option<&str>, bot: &str) -> bool {
         || (typename == Some("Bot") && login.eq_ignore_ascii_case(slug))
 }
 
-/// Whether `login`, given by a read with GraphQL's `__typename` `typename` when it asked for one,
-/// is the factory on a project: its login `project_login`, matched without case, or the
-/// project's GitHub App bot `bot` ([`is_app_bot`]). The one rule for "the factory's own", behind
-/// its comments ([`is_own_comment`](super::write::is_own_comment)), its pull requests and its
-/// claim's removal of the ready label.
-pub fn is_factory(
-    login: &str,
-    typename: Option<&str>,
-    project_login: &str,
-    bot: Option<&str>,
-) -> bool {
-    login.eq_ignore_ascii_case(project_login)
-        || bot.is_some_and(|bot| is_app_bot(login, typename, bot))
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FactoryIdentity {
+    pub logins: Vec<String>,
+    pub bot: Option<String>,
+}
+
+impl FactoryIdentity {
+    pub fn is_factory(&self, author: &str, typename: Option<&str>) -> bool {
+        (typename != Some("Bot") && self.is_own_login(author))
+            || self
+                .bot
+                .as_deref()
+                .is_some_and(|bot| is_app_bot(author, typename, bot))
+    }
+
+    pub fn is_own_comment(&self, author: Option<&str>) -> bool {
+        author.is_some_and(|author| self.is_factory(author, None))
+    }
+
+    pub fn is_own_login(&self, login: &str) -> bool {
+        self.logins
+            .iter()
+            .any(|own| own.eq_ignore_ascii_case(login))
+    }
 }
 
 /// Whose label approves an issue and whose edit or rename leaves its text approved: a human
@@ -1774,8 +1785,7 @@ pub fn judge_approval(
 
 /// The approval a claim was made on, judged after the claim removed `ready`: [`judge_approval`]'s
 /// checks, made as of the claim rather than now. Only the label's newest event is judged. A
-/// removal by the factory, `project_login` (in any letter case) or the project's App bot `bot`
-/// ([`is_factory`]), is the claim's, and the label it took off is the event before it; a label
+/// removal by the factory is the claim's, and the label it took off is the event before it; a label
 /// still on is the approval, as when the claim's removal is not on the timeline. Any other
 /// newest event (a removal by anyone else, a removal after a removal, or none) approves nothing,
 /// refused as [`judge_approval`] refuses a label it does not find. The text is judged from the
@@ -1784,10 +1794,10 @@ pub fn judge_approval(
 pub fn judge_claimed_approval(
     issue: &ApprovalIssue,
     ready: &str,
-    project_login: &str,
+    identity: &FactoryIdentity,
     instructors: &[String],
-    bot: Option<&str>,
 ) -> Approval {
+    let bot = identity.bot.as_deref();
     // The label's events, newest first: `true` for applied, `false` for removed.
     let mut events = issue
         .timeline_items
@@ -1807,7 +1817,7 @@ pub fn judge_claimed_approval(
         Some((true, label)) => Some(label),
         Some((false, removal))
             if removal.actor.as_ref().is_some_and(|actor| {
-                is_factory(&actor.login, actor.typename.as_deref(), project_login, bot)
+                identity.is_factory(&actor.login, actor.typename.as_deref())
             }) =>
         {
             match events.next() {
@@ -2349,17 +2359,15 @@ pub fn claimed_approval<G: Tracker + ?Sized>(
     gh: &G,
     repo: &str,
     issue: u64,
-    project_login: &str,
+    identity: &FactoryIdentity,
     instructors: &[String],
-    bot: Option<&str>,
 ) -> Result<Approval, TrackerError> {
     let found = read_history(gh, repo, issue)?;
     Ok(judge_claimed_approval(
         &found,
         State::Ready.label(),
-        project_login,
+        identity,
         instructors,
-        bot,
     ))
 }
 
@@ -5467,6 +5475,13 @@ mod tests {
     /// The project's login in these tests: the claim's removal of the label is by it.
     const PROJECT: &str = "softfac-bot";
 
+    fn project_identity(bot: Option<&str>) -> FactoryIdentity {
+        FactoryIdentity {
+            logins: vec![PROJECT.into()],
+            bot: bot.map(str::to_string),
+        }
+    }
+
     fn unlabeled_by(at: &str, actor: Option<Actor>) -> TimelineNode {
         TimelineNode::UnlabeledEvent(LabelChange {
             created_at: at.into(),
@@ -5489,7 +5504,7 @@ mod tests {
     }
 
     fn claimed(issue: &ApprovalIssue) -> Approval {
-        judge_claimed_approval(issue, READY, PROJECT, &names(&["tom"]), None)
+        judge_claimed_approval(issue, READY, &project_identity(None), &names(&["tom"]))
     }
 
     #[test]
@@ -5818,7 +5833,7 @@ mod tests {
         for issue in &cases {
             let fresh = judge_approval(issue, READY, &instructors, None);
             assert_eq!(
-                judge_claimed_approval(issue, READY, PROJECT, &instructors, None),
+                judge_claimed_approval(issue, READY, &project_identity(None), &instructors),
                 fresh,
                 "{issue:?}"
             );
@@ -5852,7 +5867,7 @@ mod tests {
             refused(timeline_short(LABELED))
         );
         assert_eq!(
-            judge_claimed_approval(&oldest, READY, PROJECT, &instructors, None),
+            judge_claimed_approval(&oldest, READY, &project_identity(None), &instructors),
             refused(timeline_short(LABELED))
         );
         cases.push(oldest);
@@ -5875,7 +5890,7 @@ mod tests {
                 "{issue:?}"
             );
             assert_eq!(
-                judge_claimed_approval(issue, READY, PROJECT, &instructors, None),
+                judge_claimed_approval(issue, READY, &project_identity(None), &instructors),
                 judge_chosen_label(issue, label, &instructors, None),
                 "{issue:?}"
             );
@@ -5897,7 +5912,7 @@ mod tests {
         );
         let fake = FakeTracker::answering([Answer::ok(answer)]);
         let found = fake
-            .claimed_approval(REPO, 6, PROJECT, &names(&["tom"]), None)
+            .claimed_approval(REPO, 6, &project_identity(None), &names(&["tom"]))
             .unwrap();
         assert_eq!(found, approved(LABELED, "tom"));
         assert_eq!(fake.calls(), vec![approval_call()]);
@@ -5920,7 +5935,7 @@ mod tests {
             ] {
                 let fake = FakeTracker::answering([Answer::ok(answer)]);
                 let error = fake
-                    .claimed_approval(REPO, 6, PROJECT, &names(&["tom"]), None)
+                    .claimed_approval(REPO, 6, &project_identity(None), &names(&["tom"]))
                     .unwrap_err();
                 assert!(is_parse_error_of(Some(error), &approval_call()), "{at:?}");
                 assert_eq!(fake.calls(), vec![approval_call()]);
@@ -7021,7 +7036,7 @@ mod tests {
         let claimed = |bot: Option<&str>| {
             let fake = FakeTracker::answering([Answer::ok(answer.clone())]);
             let found = fake
-                .claimed_approval(REPO, 6, PROJECT, &names(&["tom"]), bot)
+                .claimed_approval(REPO, 6, &project_identity(bot), &names(&["tom"]))
                 .unwrap();
             assert_eq!(fake.calls(), vec![approval_call()]);
             found
@@ -10664,5 +10679,103 @@ mod tests {
         };
         assert_eq!(read.age(at(90)), at(60));
         assert_eq!(read.age(at(10)), at(0), "a clock behind the read is no age");
+    }
+
+    mod factory_identity {
+        use super::*;
+
+        const BOT: &str = "acme-foundry[bot]";
+
+        fn identity() -> FactoryIdentity {
+            FactoryIdentity {
+                logins: vec!["second".into(), "first".into()],
+                bot: Some(BOT.into()),
+            }
+        }
+
+        #[test]
+        fn the_acting_login_is_the_factory_in_any_case() {
+            let identity = identity();
+            for login in ["second", "Second", "SECOND"] {
+                assert!(identity.is_factory(login, None), "{login}");
+                assert!(identity.is_factory(login, Some("User")), "{login}");
+                assert!(identity.is_own_comment(Some(login)), "{login}");
+                assert!(identity.is_own_login(login), "{login}");
+            }
+        }
+
+        #[test]
+        fn an_earlier_login_the_factory_fell_back_from_is_still_the_factory() {
+            let identity = identity();
+            for login in ["first", "FIRST"] {
+                assert!(identity.is_factory(login, None), "{login}");
+                assert!(identity.is_own_comment(Some(login)), "{login}");
+                assert!(identity.is_own_login(login), "{login}");
+            }
+        }
+
+        #[test]
+        fn the_projects_app_bot_is_the_factory_in_each_spelling_but_is_no_assignee() {
+            let identity = identity();
+            assert!(identity.is_factory(BOT, None));
+            assert!(identity.is_factory("ACME-Foundry[bot]", None));
+            assert!(identity.is_factory("app/acme-foundry", None));
+            assert!(identity.is_factory("acme-foundry", Some("Bot")));
+            assert!(!identity.is_factory("acme-foundry", Some("User")));
+            assert!(!identity.is_factory("acme-foundry", None));
+            assert!(identity.is_own_comment(Some(BOT)));
+            assert!(!identity.is_own_login(BOT));
+            let no_app = FactoryIdentity {
+                bot: None,
+                ..identity
+            };
+            assert!(!no_app.is_factory(BOT, None));
+            assert!(!no_app.is_own_comment(Some(BOT)));
+        }
+
+        #[test]
+        fn a_login_read_as_a_bot_is_not_the_factory_by_its_name() {
+            let identity = identity();
+            assert!(!identity.is_factory("first", Some("Bot")));
+            assert!(!identity.is_factory("second", Some("Bot")));
+        }
+
+        #[test]
+        fn a_deleted_author_is_never_the_factory() {
+            assert!(!identity().is_own_comment(None));
+        }
+
+        #[test]
+        fn any_other_login_or_app_is_not_the_factory() {
+            let identity = identity();
+            for login in ["mallory", "firstly", "app/other-app", "other-app[bot]", ""] {
+                assert!(!identity.is_factory(login, None), "{login}");
+                assert!(!identity.is_own_comment(Some(login)), "{login}");
+                assert!(!identity.is_own_login(login), "{login}");
+            }
+        }
+
+        #[test]
+        fn a_claims_removal_of_ready_by_an_earlier_login_is_the_factorys() {
+            let identity = FactoryIdentity {
+                logins: vec!["second".into(), PROJECT.into()],
+                bot: None,
+            };
+            let mut events = vec![labeled(LABELED, "tom", READY)];
+            events.extend(swap_by(AFTER, PROJECT));
+            let issue = issue_of(events, &[], None, None);
+            assert_eq!(
+                judge_claimed_approval(&issue, READY, &identity, &names(&["tom"])),
+                approved(LABELED, "tom")
+            );
+            let stranger = FactoryIdentity {
+                logins: vec!["second".into()],
+                bot: None,
+            };
+            assert_ne!(
+                judge_claimed_approval(&issue, READY, &stranger, &names(&["tom"])),
+                approved(LABELED, "tom")
+            );
+        }
     }
 }
