@@ -7422,6 +7422,7 @@ mod a_project_on_a_host_that_waits {
                     me: me(),
                     repo: REPO.into(),
                     project: project_id(),
+                    login: "tomkaczocha".into(),
                     options: VimsOptions {
                         template: "widgets".into(),
                         gate_template: String::new(),

@@ -3844,6 +3844,8 @@ mod lifecycle {
     }
 }
 
+mod factory_sends;
+
 mod refused_attempts {
     use std::collections::BTreeMap;
 
