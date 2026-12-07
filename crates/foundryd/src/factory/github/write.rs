@@ -52,7 +52,11 @@ fn with_marker(body: &str, marker: &str) -> String {
 /// then `marker` after both. The hider runs first, so a secret it knows goes whole before
 /// `for_comment` can hide part of it and leave the rest unrecognised.
 fn comment_body<G: Commenting + ?Sized>(gh: &G, body: &str, marker: &str) -> String {
-    with_marker(&text::for_comment(&gh.hide(body)), marker)
+    with_marker(&cleaned(gh, body), marker)
+}
+
+fn cleaned<G: Commenting + ?Sized>(gh: &G, body: &str) -> String {
+    text::for_comment(&gh.hide(body))
 }
 
 /// `parts` and then `--repo <repo>`.
@@ -281,7 +285,7 @@ pub fn post_comment_if<G: Commenting + ?Sized>(
     body: &str,
     keep: impl FnOnce(&str) -> bool,
 ) -> Result<bool, TrackerError> {
-    let hidden = text::for_comment(&gh.hide(body));
+    let hidden = cleaned(gh, body);
     if !keep(&hidden) {
         return Ok(false);
     }
