@@ -201,6 +201,8 @@ struct Factory {
 
 static STARTS: Mutex<BTreeSet<WorkspaceId>> = Mutex::new(BTreeSet::new());
 
+const UNKEPT: &str = "create keep";
+
 enum Cut {
     Removed,
     Named(String),
@@ -211,6 +213,12 @@ enum Walked {
     Settle(Cut),
     Pending,
     Unknown,
+}
+
+#[derive(Default)]
+struct Pass {
+    pending: BTreeSet<WorkspaceId>,
+    left: BTreeSet<WorkspaceId>,
 }
 
 pub struct Manual {
@@ -263,7 +271,7 @@ impl Relay {
         };
         if let Err(error) = self.keep_sent(record.workspace, 0) {
             tracing::warn!(
-                "relay: the create attempts of manual workspace {} could not be kept, so its create is not sent until they can be: {error}",
+                "relay: the create attempts of manual workspace {} could not be kept, so a settle reads every key it could have used: {error}",
                 record.workspace
             );
         }
@@ -382,19 +390,23 @@ impl Relay {
 }
 
 impl Relay {
+    #[cfg(test)]
     pub(super) fn settle_cut_off(&self) -> BTreeSet<WorkspaceId> {
-        self.settle_these(None)
+        self.settle_these(None).pending
     }
 
-    fn settle_these(&self, only: Option<&BTreeSet<WorkspaceId>>) -> BTreeSet<WorkspaceId> {
-        let mut pending = BTreeSet::new();
+    fn settle_these(&self, only: Option<&BTreeSet<WorkspaceId>>) -> Pass {
+        let mut pass = Pass::default();
         let held = match lock(&self.store).manual_workspaces() {
             Ok(held) => held,
             Err(error) => {
                 tracing::warn!(
                     "relay: the manual workspaces cut off before launch could not be read: {error}"
                 );
-                return pending;
+                if let Some(only) = only {
+                    pass.left.clone_from(only);
+                }
+                return pass;
             }
         };
         let vims = (self.vims)();
@@ -414,12 +426,14 @@ impl Relay {
             match walked {
                 Walked::Settle(cut) => self.settle(record.workspace, cut),
                 Walked::Pending => {
-                    pending.insert(record.workspace);
+                    pass.pending.insert(record.workspace);
                 }
-                Walked::Unknown => {}
+                Walked::Unknown => {
+                    pass.left.insert(record.workspace);
+                }
             }
         }
-        pending
+        pass
     }
 
     fn unsettled(&self, record: &ManualWorkspace) -> bool {
@@ -477,31 +491,14 @@ impl Relay {
             {
                 return Walked::Settle(Cut::Named(made));
             }
-            let taken = taken(found);
-            if kept.is_none() && taken.is_empty() {
-                tracing::warn!(
-                    "relay: manual workspace {workspace} kept no create attempts, so it is not marked removed"
-                );
-                return Walked::Unknown;
-            }
-            if taken.iter().any(|operation| {
+            if taken(found).iter().any(|operation| {
                 !refusal_state(operation)
-                    && matches!(operation.state, OpState::Running | OpState::Other(_))
+                    && !matches!(operation.state, OpState::Failed | OpState::Cancelled)
             }) {
                 return Walked::Pending;
             }
-            if !taken.iter().all(|operation| {
-                refusal_state(operation)
-                    || matches!(operation.state, OpState::Failed | OpState::Cancelled)
-            }) {
-                return Walked::Unknown;
-            }
         }
-        if kept.is_some() {
-            Walked::Settle(Cut::Removed)
-        } else {
-            Walked::Unknown
-        }
+        Walked::Settle(Cut::Removed)
     }
 
     fn creates(&self) -> PathBuf {
@@ -519,19 +516,21 @@ impl Relay {
     fn sent_creates(&self, workspace: WorkspaceId) -> std::io::Result<Option<u32>> {
         match std::fs::read_to_string(self.creates().join(workspace.to_string())) {
             Ok(text) => text.trim().parse().map(Some).map_err(std::io::Error::other),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) if absent(&error) => Ok(None),
             Err(error) => Err(error),
         }
     }
 
-    fn forget_creates(&self, workspace: WorkspaceId) {
+    fn forget_creates(&self, workspace: WorkspaceId) -> bool {
         match std::fs::remove_file(self.creates().join(workspace.to_string())) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Ok(()) => true,
+            Err(error) if absent(&error) => true,
+            Err(error) => {
                 tracing::warn!(
                     "relay: the create attempts of manual workspace {workspace} could not be forgotten: {error}"
                 );
+                false
             }
-            _ => {}
         }
     }
 
@@ -539,6 +538,7 @@ impl Relay {
         let mut since = began;
         let mut wait = SETTLE_AFTER;
         let mut only: Option<BTreeSet<WorkspaceId>> = None;
+        let mut misses: BTreeMap<WorkspaceId, u32> = BTreeMap::new();
         loop {
             while self.clock.now().saturating_sub(since) < wait {
                 tokio::time::sleep(POLL).await;
@@ -547,13 +547,30 @@ impl Relay {
             wait = READ_EVERY;
             let relay = self.clone();
             let these = only.take();
-            let settled = tokio::task::spawn_blocking(move || match these {
-                None => relay.settle_cut_off(),
-                Some(these) => relay.settle_these(Some(&these)),
-            });
+            let following = these.is_some();
+            let settled = tokio::task::spawn_blocking(move || relay.settle_these(these.as_ref()));
             match settled.await {
-                Ok(pending) if pending.is_empty() => return,
-                Ok(pending) => only = Some(pending),
+                Ok(passed) => {
+                    misses.retain(|workspace, _| passed.left.contains(workspace));
+                    let mut next = passed.pending;
+                    if following {
+                        for workspace in passed.left {
+                            let missed = misses.entry(workspace).or_insert(0);
+                            *missed += 1;
+                            if *missed < MOST_ATTEMPTS {
+                                next.insert(workspace);
+                            } else {
+                                tracing::warn!(
+                                    "relay: manual workspace {workspace} cut off before launch could not be read, so it is left for the next start"
+                                );
+                            }
+                        }
+                    }
+                    if next.is_empty() {
+                        return;
+                    }
+                    only = Some(next);
+                }
                 Err(error) => {
                     tracing::warn!(
                         "relay: settling the manual starts cut off before launch failed: {error}"
@@ -630,6 +647,13 @@ fn keep_text(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
     std::fs::File::open(dir)?.sync_all()
 }
 
+fn absent(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    )
+}
+
 fn live_keys() -> Option<HashSet<String>> {
     let mut command = Command::new("ps");
     command.args(["-A", "-ww", "-o", "args="]);
@@ -644,8 +668,10 @@ fn live_keys() -> Option<HashSet<String>> {
                 .lines()
                 .flat_map(|line| {
                     let words: Vec<&str> = line.split_whitespace().collect();
+                    let creating = words.contains(&"new");
                     words
                         .windows(2)
+                        .filter(move |_| creating)
                         .filter(|pair| pair[0] == KEY_FLAG)
                         .map(|pair| pair[1].to_owned())
                         .collect::<Vec<_>>()
@@ -956,13 +982,16 @@ impl Manual {
         let attempt = self.attempt(&WorkspaceStep::Create);
         if attempt > self.sent {
             if let Err(error) = self.relay.keep_sent(self.record.workspace, attempt) {
+                if attempt > MOST_CREATES || !self.relay.forget_creates(self.record.workspace) {
+                    self.unkept(&error.to_string());
+                    return Heard::Waiting;
+                }
                 tracing::warn!(
-                    "relay: the create attempt of manual workspace {} could not be kept, so it is not sent yet: {error}",
+                    "relay: the create attempt of manual workspace {} could not be kept, so a settle reads every key it could have used: {error}",
                     self.record.workspace
                 );
-                self.hold();
-                return Heard::Waiting;
             }
+            self.trouble.remove(UNKEPT);
             self.sent = attempt;
         }
         let source = self.record.source.clone();
@@ -977,6 +1006,28 @@ impl Manual {
                 self.hold();
                 Heard::Waiting
             }
+        }
+    }
+
+    fn unkept(&mut self, why: &str) {
+        let reason = format!(
+            "the create attempt could not be kept on this machine, so the create is not sent: {}",
+            self.relay.failure(why)
+        );
+        tracing::warn!(
+            "relay: manual workspace {}: {reason}",
+            self.record.workspace
+        );
+        let count = {
+            let count = self.trouble.entry(UNKEPT.to_owned()).or_insert(0);
+            *count += 1;
+            *count
+        };
+        if count >= MOST_ATTEMPTS {
+            self.abandon_create(&reason);
+        } else {
+            self.hold();
+            self.park(&reason);
         }
     }
 
