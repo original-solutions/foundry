@@ -9781,6 +9781,26 @@ mod review_stage {
     }
 
     #[test]
+    fn an_interruption_after_the_review_posted_its_round_acts_on_that_round() {
+        let (mut rig, run, hub) = on();
+        reviewing(&mut rig, &run);
+        view(&mut rig, &run, 1, &[], &[exited(2, 0)], true);
+        rig.worker.on_tail(Ok(passing(1)));
+        let events = rig.events(&run);
+        assert_eq!(
+            interrupted(&rig.ctx(), &run, &events).unwrap(),
+            Interrupted::Clear
+        );
+        assert!(has_step(&rig, &run, "gate-ended 2 0"));
+        assert!(!has_step(&rig, &run, "review-could-not-run "));
+        assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+        assert!(has_step(&rig, &run, "review-saved 2 done 1 5 "));
+        assert!(has_step(&rig, &run, "review-passed 2"));
+        assert!(archived(&rig).contains(&gate_ws(2)));
+        assert!(!hub.lock().pulls[&12].draft);
+    }
+
+    #[test]
     fn an_interruption_that_is_a_reviews_fifth_failure_to_run_is_stuck() {
         let (mut rig, run, _hub) = on();
         reviewing(&mut rig, &run);

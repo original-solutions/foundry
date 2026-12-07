@@ -627,6 +627,9 @@ pub fn interrupted(
     if let Some(cnr) = fifth {
         return stuck_path_end(gate.stuck("gate-could-not-run", could_not_run_stop(&cnr.reason))?);
     }
+    if req.review && gate.ended_review(&req, &log)?.is_some() {
+        return Ok(Interrupted::Clear);
+    }
     let gone = uuid::Uuid::parse_str(&req.machine)
         .ok()
         .map(MachineId)

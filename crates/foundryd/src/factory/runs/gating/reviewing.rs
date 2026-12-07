@@ -177,7 +177,11 @@ impl Gate<'_, '_> {
         Ok(None)
     }
 
-    fn ended_review(&self, req: &Req, log: &Log) -> Result<Option<(i32, String)>, RunError> {
+    pub(super) fn ended_review(
+        &self,
+        req: &Req,
+        log: &Log,
+    ) -> Result<Option<(i32, String)>, RunError> {
         if let Some(ended) = &req.ended {
             return Ok(Some(ended.clone()));
         }
