@@ -26,9 +26,7 @@ Source: crates/foundryd/src/main.rs, crates/foundryd/src/daemon.rs, crates/found
 Preconditions:
 
 - The app from the README's `Run the app`, launched. `RUN` is the run dir given to `launch.sh` and `ROOT` the checkout.
-- Every command runs against that isolated stack, never the user's real daemon. In the shell: `. $RUN/state`, then define `fd`. It sets the variables the code reads: `FOUNDRY_HOME` (data directory), `FOUNDRY_PORT` (daemon port), `FOUNDRY_SECRETS=file` (a debug build then skips the macOS keychain), `FOUNDRY_TAILSCALE` (the stub `tailscale`), `FOUNDRY_GATEWAY_URL`, and `HOME`, `SHELL` and `PATH` pointing into the run dir:
-  `fd() { env -u CLAUDE_CONFIG_DIR FOUNDRY_HOME="$DATA" FOUNDRY_PORT="$API_PORT" FOUNDRY_SECRETS=file FOUNDRY_TAILSCALE="$RUN/home/tailscale" FOUNDRY_GATEWAY_URL=http://gateway.invalid:8317 HOME="$RUN/home" SHELL=/bin/sh PATH="$RUN/home/bin:$PATH" "$ROOT/target/debug/foundryd" "$@"; }`
-- A prefix such as `API_PORT=1 fd status` overrides one variable for that one call, because `fd` reads `$API_PORT` and `$DATA`.
+- Every command runs through `fd`, defined in the README's `Run the app`. A prefix such as `API_PORT=1 fd status` overrides the port for that one call.
 - No project is named `fm-cli-daemon-session`.
 
 - **Run.** `fd --version; ps -o args= -p $DAEMON_PID` prints this checkout's version and a line ending `foundryd run`. Then `API_PORT=abc fd run; echo "exit=$?"` prints `foundryd run: FOUNDRY_PORT is not a port number: abc` and `exit=1`. Then `fd run; echo "exit=$?"` (to be safe use a script version of `fd`, since `timeout 10 fd run` cannot call a shell function) prints `foundryd run: another daemon holds the lock $DATA/daemon.lock` and `exit=1`. The daemon from `launch.sh` still answers: `curl -s http://127.0.0.1:$API_PORT/api/machines` lists `fm-machine`.

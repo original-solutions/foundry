@@ -23,8 +23,7 @@ Source: crates/foundryd/src/main.rs, crates/foundryd/src/secrets.rs
 Preconditions:
 
 - The app from the README's `Run the app`, launched. `RUN` is the run dir given to `launch.sh` and `ROOT` the checkout. The page `/settings/machines/<id>` of `fm-machine` can be opened from Settings → Machines.
-- Every command runs against that isolated stack, never the user's real daemon. `. $RUN/state`, then define `fd`. It sets `FOUNDRY_HOME` (the data directory; the file store is `$DATA/secrets.json`), `FOUNDRY_SECRETS=file` (read by a debug build: it skips the macOS keychain, so nothing reaches the real keychain), `FOUNDRY_PORT`, `FOUNDRY_TAILSCALE`, `FOUNDRY_GATEWAY_URL`, `HOME`, `SHELL` and `PATH`:
-  `fd() { env -u CLAUDE_CONFIG_DIR FOUNDRY_HOME="$DATA" FOUNDRY_PORT="$API_PORT" FOUNDRY_SECRETS=file FOUNDRY_TAILSCALE="$RUN/home/tailscale" FOUNDRY_GATEWAY_URL=http://gateway.invalid:8317 HOME="$RUN/home" SHELL=/bin/sh PATH="$RUN/home/bin:$PATH" "$ROOT/target/debug/foundryd" "$@"; }`
+- Every command runs through `fd`, defined in the README's `Run the app`. Here its `FOUNDRY_HOME` holds the file store `$DATA/secrets.json`, and its `FOUNDRY_SECRETS=file` keeps every step out of the real macOS keychain.
 - `launch.sh` set `gateway` to `sk-fm-not-a-real-key`. `$DATA/secrets.json` holds no `github:fm-cli-secrets-login`. It may already hold a `github-default` from another area: note it first with `python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("github-default"))' "$DATA/secrets.json"` (a login, not a secret) and put it back in Cleanup. Below it is called `PREV`; where `PREV` is none, the Cleanup step cannot restore it.
 - `names() { python3 -c 'import json,sys; print(sorted(json.load(open(sys.argv[1]))))' "$DATA/secrets.json"; }` lists the names in the store and never its values. The identity and key-table names show too.
 

@@ -22,8 +22,7 @@ Source: crates/foundryd/src/main.rs, crates/foundryd/src/factory/ledger/export.r
 Preconditions:
 
 - The app from the README's `Run the app`, launched. `RUN` is the run dir given to `launch.sh` and `ROOT` the checkout. The factory is off for `demo` and no run exists.
-- Every command runs against that isolated stack, never the user's real daemon. `. $RUN/state`, then define `fd`. It sets `FOUNDRY_HOME` (where `export` finds `store.sqlite`), `FOUNDRY_PORT`, `FOUNDRY_SECRETS=file`, `FOUNDRY_TAILSCALE`, `FOUNDRY_GATEWAY_URL`, `HOME`, `SHELL` and `PATH`:
-  `fd() { env -u CLAUDE_CONFIG_DIR FOUNDRY_HOME="$DATA" FOUNDRY_PORT="$API_PORT" FOUNDRY_SECRETS=file FOUNDRY_TAILSCALE="$RUN/home/tailscale" FOUNDRY_GATEWAY_URL=http://gateway.invalid:8317 HOME="$RUN/home" SHELL=/bin/sh PATH="$RUN/home/bin:$PATH" "$ROOT/target/debug/foundryd" "$@"; }`
+- Every command runs through `fd`, defined in the README's `Run the app`. Its `FOUNDRY_HOME` is where `export` finds `store.sqlite`.
 - A prefix such as `DATA="$RUN/fm-cli-factory-nodata" fd …` overrides the data directory for one call, because `fd` reads `$DATA`.
 - `$RUN/fm-cli-factory-out`, `$RUN/fm-cli-factory-nodata`, `$RUN/fm-cli-factory-nostore-out` and `$RUN/fm-cli-factory-rr` do not exist.
 

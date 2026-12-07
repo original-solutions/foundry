@@ -52,7 +52,7 @@ Preconditions:
 
 ## Gotchas
 
-- Four controls are named differently from their rows. Row `Gates at once` is spinbutton `Max gates`, row `Poll interval` is `Poll seconds` and row `Feedback interval` is `Feedback seconds`. `Runs at once`, `Model`, `Effort`, `Pause claims` and the pool combobox use their row label.
+- Three controls are named differently from their rows. Row `Gates at once` is spinbutton `Max gates`, row `Poll interval` is `Poll seconds` and row `Feedback interval` is `Feedback seconds`. `Runs at once`, `Model`, `Effort`, `Pause claims` and the pool combobox use their row label.
 - Link `Factory` also appears as the settings line link `Factory settings` on `/factory`, and the nav entry's own line. Scope to navigation `Settings`. The top bar's `Settings` link and the nav share the name, so scope the top-bar one to role `banner`.
 - Nothing is sent as you type. A saved value is proven by the bar leaving plus a reload, not by the button alone.
 - Model and Effort are trimmed on save and free text; the daemon may refuse a value. If it does, the reason shows beside Save or the row and the edit stays, so check the bar before assuming it saved.

@@ -47,9 +47,10 @@ Preconditions:
 - **Split.** Click button `Open beside`. Dialog `Open beside fm-terminal-start / shell` lists option `fm-terminal-start / opus fm-terminal-start Ready` and option `New shell in fm-terminal-start`. Press `Enter`. Two panes show, each with button `Close pane`. Click one `Close pane`; one pane remains.
 - **Persistence.** Reload. The tabs are still there, and the shell's terminal still shows `fm-terminal-42`.
 - **Rename.** Double-click the session's tab. Textbox `Session name` takes `fm-terminal-renamed` and `Enter` renames the tab to `opus fm-terminal-renamed Ready`. The `More` menu's `Rename` opens the same textbox.
-- **End.** On the shell, click button `More`, then menuitem `End shell…`. Dialog `End shell?` asks. Click button `End`. The shell's tab goes at once and the session's tab is selected. On the session, `More` then `End fm-terminal-renamed…` asks `End fm-terminal-renamed?`; `End` removes its tab at once too.
-- **Clear.** Start another shell from `New in fm-terminal-start`, type `exit` and press `Enter`. Its tab reads `shell Failed · exit 1`, and under the terminal `Ended` shows with a button `Clear`. `More` lists menuitem `Clear`. With two such shells, open the session and click `More`, then menuitem `Clear 2 ended in fm-terminal-start`: both tabs go, with no question. Clicking the button `Clear` on the last terminal of the workspace returns the browser to `/`.
-- **Cleanup.** On the board card `fm-terminal-start`, click button `Archive fm-terminal-start`. Dialog `Archive fm-terminal-start?` lists `fm-terminal-file.txt` under `Lost with the worktree`. Click button `Archive anyway`. The browser stays on `/` and the card is gone.
+- **End.** On the shell, click button `More`, then menuitem `End shell…`. Dialog `End shell?` asks. Click button `End`. The shell's tab goes at once and the session's tab is selected. The session keeps running for the next step.
+- **Clear.** Start another shell from `New in fm-terminal-start`, type `exit` and press `Enter`. Its tab reads `shell Failed · exit 1`, and under the terminal `Ended` shows with a button `Clear`. `More` lists menuitem `Clear`. Start and `exit` a second shell the same way. Click the session's tab, click `More`, then menuitem `Clear 2 ended in fm-terminal-start`: both shell tabs go, with no question, and the session's tab remains.
+- **End the session.** On the session, `More` then `End fm-terminal-renamed…` asks `End fm-terminal-renamed?`; `End` removes its tab at once too.
+- **Cleanup.** Open `/`. On the board card `fm-terminal-start`, click button `Archive fm-terminal-start`. Dialog `Archive fm-terminal-start?` lists `fm-terminal-file.txt` under `Lost with the worktree`. Click button `Archive anyway`. The browser stays on `/` and the card is gone.
 
 ## Gotchas
 
@@ -61,6 +62,7 @@ Preconditions:
 - The header's `Next for <session>` group is hidden in a split; on touch the same buttons lead the key bar.
 - A tab shows its status (`Ready`, `Failed · exit 1`) only for the selected tab, and a session's tab name is the task text until renamed.
 - A plain `exit` in a shell reads `Failed · exit 1`, not `Ended`.
+- Clicking the button `Clear` on the last terminal of a workspace returns the browser to `/`.
 - Archive from a card with uncommitted files and no running terminal shows only `Archive anyway`; the two-step `Archive` then `Archive anyway` was not seen from `More`.
 - The key bar shows only on a touch screen, so it is not driven here.
 - Steps, Changes and files for another machine need a second machine. `Push`, `Open a PR` and review next steps need GitHub.

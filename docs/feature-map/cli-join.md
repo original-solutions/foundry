@@ -22,8 +22,7 @@ Source: crates/foundryd/src/join.rs
 Preconditions:
 
 - The app from the README's `Run the app`, launched. `RUN` is the run dir given to `launch.sh` and `ROOT` the checkout.
-- Every command runs against that isolated stack, never the user's real daemon. `. $RUN/state`, then define `fd`. It sets `FOUNDRY_HOME` (the data directory whose secret store holds this machine's identity and key table), `FOUNDRY_PORT` (the port a bare address is joined on), `FOUNDRY_SECRETS=file`, `FOUNDRY_TAILSCALE` (the stub the join reads this machine's name and address from), `FOUNDRY_GATEWAY_URL`, `HOME`, `SHELL` and `PATH`:
-  `fd() { env -u CLAUDE_CONFIG_DIR FOUNDRY_HOME="$DATA" FOUNDRY_PORT="$API_PORT" FOUNDRY_SECRETS=file FOUNDRY_TAILSCALE="$RUN/home/tailscale" FOUNDRY_GATEWAY_URL=http://gateway.invalid:8317 HOME="$RUN/home" SHELL=/bin/sh PATH="$RUN/home/bin:$PATH" "$ROOT/target/debug/foundryd" "$@"; }`
+- Every command runs through `fd`, defined in the README's `Run the app`. Here its `FOUNDRY_HOME` is the data directory whose secret store holds this machine's identity and key table, `FOUNDRY_PORT` is the port a bare address is joined on, and `FOUNDRY_TAILSCALE` is the stub the join reads this machine's name and address from.
 - `API_PORT=abc fd join …` overrides the port for one call.
 - The key table in `$DATA/secrets.json` is unchanged by every step here. No second machine exists, so a successful join is not driven.
 

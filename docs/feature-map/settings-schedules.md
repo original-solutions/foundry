@@ -27,7 +27,7 @@ Source: web/src/SettingsSchedules.tsx, web/src/ScheduleFields.tsx, web/src/sched
 
 Preconditions:
 
-- The app from the brief's `Run the app`, with project `demo`, machine `fm-machine`, and no schedule or `fm-settings-schedules-*` workspace.
+- The app from the README's `Run the app`, with project `demo`, machine `fm-machine`, and no schedule or `fm-settings-schedules-*` workspace.
 - Scope top-bar controls to role `banner`.
 
 - **Empty list.** Open `/settings/schedules`. Heading `Schedules` shows `No schedules. Choose Repeat in New task to add one.`, and the settings list's `Schedules` entry reads `None`.
