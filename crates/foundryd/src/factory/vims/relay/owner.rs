@@ -877,6 +877,7 @@ impl Owner {
             ) || (previous.state == failed_state && previous.failure.is_some())
         };
         let mut dropped: HashSet<(u64, MachineId)> = HashSet::new();
+        let mut last_dropped: Option<HostSession> = None;
         let previous = loop {
             let read = lock(&ctx.store).newest_host_session_generation(self.plan.session, |host| {
                 (host.generation == generation && host.owner != me && host.failure.is_some())
@@ -909,9 +910,24 @@ impl Owner {
                 None => return false,
                 Some(true) => {
                     dropped.insert((held.generation, held.owner));
+                    last_dropped = Some(held.clone());
                 }
                 Some(false) => break previous,
             }
+        };
+        let previous = match previous {
+            None if self.plan.launch.is_none() => {
+                if let Some(kept) = &last_dropped {
+                    tracing::warn!(
+                        "relay: session {} keeps the failed record of generation {} written by {}, with nothing below it and nothing to launch",
+                        self.plan.session,
+                        kept.generation,
+                        kept.owner
+                    );
+                }
+                last_dropped
+            }
+            previous => previous,
         };
         let mut steps = previous
             .as_ref()
@@ -1139,6 +1155,10 @@ impl Owner {
             }
             Ran::Exited { output, .. } => {
                 let failure = failure_text(ctx, &output);
+                let attempt = self.attempt(&step);
+                if attempt > 1 {
+                    self.session.attempts.insert(step.to_string(), attempt);
+                }
                 self.reach(Stage::FenceFailed);
                 self.unrecorded = Some(Unrecorded::Output(failure.clone()));
                 self.waiting = Some(failure);
