@@ -1,10 +1,10 @@
 import { useQueries, useQueryClient, type Query } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { trailQuery } from "./api";
 import { rows, type MachineView } from "./fleet";
 import { addsSteps, busy, plural, type Glyph } from "./labels";
 import { Named } from "./Now";
-import { pollEvery, readAgainOnlyOnChange } from "./poll";
+import { gone, pollEvery, readAgainOnlyOnChange } from "./poll";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { STEPS_EVERY, useNow } from "./StepsPanel";
 import { bars, heading, layers, placed, RANGES, sum, ticks, waits, type Bar, type Wait } from "./spans";
@@ -165,14 +165,17 @@ const seen = new WeakMap<Query, string>();
 
 export function useRereadOnChange(states: string) {
   const client = useQueryClient();
+  const known = useRef(new Set<string>());
   useEffect(() => {
     for (const line of states ? states.split("\n") : []) {
       const [id, state] = line.split("=", 2) as [string, string];
       const query = client.getQueryCache().find({ queryKey: trailQuery(id).queryKey, exact: true });
       if (!query?.isActive()) continue;
       const before = seen.get(query);
-      if (before !== undefined && before !== state) void client.invalidateQueries({ queryKey: query.queryKey, exact: true });
+      const moved = before !== undefined && before !== state;
+      if (moved && (known.current.has(id) || gone(query.state.error))) void client.invalidateQueries({ queryKey: query.queryKey, exact: true });
       seen.set(query, state);
+      known.current.add(id);
     }
   }, [states, client]);
 }
