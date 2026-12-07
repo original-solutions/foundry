@@ -5,7 +5,7 @@ use foundry_proto::factory::{HostSession, Keyboard, Power, SessionTask};
 use foundry_proto::state::SessionState;
 
 use super::ends::{Rounds, key_at};
-use super::turns::{Carried, Ready, UNREADABLE, for_vims, hidden, turns_ending};
+use super::turns::{Carried, Ready, UNREADABLE, hidden, turns_ending};
 use super::*;
 use crate::factory::ledger::events::names;
 use crate::factory::ledger::steps::{TURN_READ, canonical};
@@ -477,7 +477,7 @@ impl VimsWorker<'_> {
         let line = first
             .line
             .replace(BODY_PATH, &relay_scripts::body_path(&folder, 1));
-        let body = first.body.map(|body| for_vims(body, &start.login));
+        let body = first.body.map(|body| self.for_vims(body));
         let Some((line, body)) = self.hidden_launch(line, body) else {
             return Err(WorkerError::Failed(UNREADABLE.into()));
         };
@@ -627,10 +627,7 @@ impl VimsWorker<'_> {
             .line
             .replace(BODY_PATH, &relay_scripts::body_path(&folder, n));
         let this = self
-            .hidden_launch(
-                line,
-                message.body.map(|body| for_vims(body, &self.scope.login)),
-            )
+            .hidden_launch(line, message.body.map(|body| self.for_vims(body)))
             .map(|(line, body)| Queued {
                 n,
                 line: marked(n, &line, body.as_ref()),

@@ -258,14 +258,6 @@ pub(super) fn key_of(run: &RunId, entry: &VimsWorkspace, step: &Step) -> String 
     key_at(run, entry, step).unwrap_or_else(|| key(run, entry.role, step, 1))
 }
 
-pub(super) fn for_vims(body: String, login: &str) -> String {
-    body.replacen(
-        &token_sentence(login),
-        &host_token_sentence(HostKind::Vims, login),
-        1,
-    )
-}
-
 /// `text` as it reaches an event or a comment: through P2's rule for comments, with the result
 /// line read first, from the text as it came. The last line is left as it came only when it is a
 /// well-formed result line (exactly `FACTORY-STOP: needs-info` or `FACTORY-STOP: stuck`, or a
@@ -585,6 +577,15 @@ impl Drop for Temp {
 }
 
 impl VimsWorker<'_> {
+    pub(super) fn for_vims(&self, body: String) -> String {
+        let login = &self.scope.login;
+        body.replacen(
+            &token_sentence(login),
+            &host_token_sentence(HostKind::Vims, login),
+            1,
+        )
+    }
+
     /// The session of `session`'s workspace in the newest records.
     fn session_entry(&self, session: SessionId) -> Option<(RunId, VimsWorkspace)> {
         self.find_held(|run, w| session_id(run, w.role) == session)
@@ -643,7 +644,7 @@ impl VimsWorker<'_> {
                 "the first message has a body and its line names no file".into(),
             ));
         }
-        let body = first.body.map(|body| for_vims(body, &start.login));
+        let body = first.body.map(|body| self.for_vims(body));
         let line = first
             .line
             .replace(BODY_PATH, &scripts::body_path(session, 1));

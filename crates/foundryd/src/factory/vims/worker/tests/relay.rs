@@ -273,6 +273,25 @@ fn a_turn_is_the_message_the_owner_stored_and_pending_while_it_runs() {
 }
 
 #[test]
+fn a_turn_that_ended_in_an_api_error_reaches_the_pass_with_it() {
+    let relayed = Relayed::new();
+    let id = relayed.started();
+    relayed.append(&marked(1));
+    relayed.append(
+        &json!({
+            "hook_event_name": "StopFailure",
+            "last_assistant_message": "API Error: 429",
+            "error": "rate_limit",
+        })
+        .to_string(),
+    );
+    relayed.ticks(2);
+    let text = relayed.worker().turn(id, 1).unwrap();
+    assert_eq!(text.message, "API Error: 429");
+    assert_eq!(text.api_error.as_deref(), Some("rate_limit"));
+}
+
+#[test]
 fn a_turn_is_not_written_only_when_the_owner_says_it_never_will_be() {
     let relayed = Relayed::new();
     let id = relayed.started();
@@ -2362,7 +2381,7 @@ mod vims_token {
     }
 
     #[test]
-    fn the_first_message_names_the_starts_login_as_the_token_holder() {
+    fn the_first_message_names_the_login_the_worker_acts_as_whatever_the_start_says() {
         let relayed = Relayed::new();
         let start = FactoryStart {
             login: "octo-bot".into(),
@@ -2370,20 +2389,12 @@ mod vims_token {
         };
         relayed
             .worker()
-            .start_session(
-                build_id(),
-                start,
-                messages::launch("acme/widgets", 7, "octo-bot", None, BODY_PATH),
-            )
+            .start_session(build_id(), start, launch())
             .unwrap();
         relayed.ticks(2);
         relayed.append(START);
         relayed.ticks(2);
-        let body = relayed.kept().bodies.get(&1).cloned().expect("body 1");
-        assert!(
-            body.contains(&host_token_sentence(HostKind::Vims, "octo-bot")),
-            "{body}"
-        );
+        says_vims(relayed.kept().bodies.get(&1).expect("body 1"));
     }
 
     #[test]

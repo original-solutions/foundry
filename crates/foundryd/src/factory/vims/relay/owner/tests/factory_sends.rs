@@ -179,6 +179,34 @@ fn a_message_queued_after_a_rest_that_never_paused_wakes_the_sleeping_workspace(
     assert_eq!(wakes(&rig), 1);
 }
 
+#[test]
+fn a_turn_that_ended_in_an_api_error_is_read_with_it() {
+    let rig = Rig::new();
+    let session = SessionId::random();
+    let mut owner = idle(&rig, session);
+    owner.send(1, "[foundry message 1] go".into(), None);
+    rig.tick(&mut owner, a());
+    rig.append(session, &marked(1));
+    rig.append(
+        session,
+        &json!({
+            "hook_event_name": "StopFailure",
+            "last_assistant_message": "API Error: 429",
+            "error": "rate_limit",
+        })
+        .to_string(),
+    );
+    rig.ticks(&mut owner, a(), 2);
+
+    assert_eq!(
+        owner.turn(&rig.ctx(a()), 1),
+        TurnRead::Written {
+            message: "API Error: 429".into(),
+            error: Some("rate_limit".into())
+        }
+    );
+}
+
 mod settled_by_exit_code {
     use super::*;
 
