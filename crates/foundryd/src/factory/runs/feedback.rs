@@ -2759,6 +2759,32 @@ mod tests {
         }
 
         #[test]
+        fn a_feedback_round_carries_the_review_line_only_with_review_gate_on() {
+            for on in [true, false] {
+                let mut world = World::reviewed();
+                world.rig.config.review_gate = on;
+                world.rig.settings.machines = vec![named_machine(m1(), "foundry-w1")];
+                assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+                world.rig.worker.on_create(Ok(fresh()));
+                assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
+                world.rig.view = round_view();
+                world.rig.worker.on_start_session(Ok(round_session()));
+                assert!(matches!(world.go(), FeedbackStep::Started { .. }));
+                let Call::StartSession { first: sent, .. } = world.starts().remove(0) else {
+                    unreachable!()
+                };
+                let base = block(&[review(11, "2026-10-04T11:00:00Z")]);
+                assert_eq!(sent, messages::reviewed(base, on));
+                let body = sent.body.unwrap_or_default();
+                assert_eq!(
+                    body.contains("The factory reviews this pull request with review-gate"),
+                    on,
+                    "{body}"
+                );
+            }
+        }
+
+        #[test]
         fn an_instructor_review_relaunches_a_session_on_the_pr_branch_with_its_inline_comments() {
             let mut world = World::reviewed();
             world.rig.settings.machines = vec![named_machine(m1(), "foundry-w1")];
