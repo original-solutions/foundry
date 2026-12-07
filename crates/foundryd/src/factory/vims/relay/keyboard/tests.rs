@@ -1,0 +1,440 @@
+use std::sync::{Arc, Mutex};
+
+use bytes::Bytes;
+use foundry_proto::factory::{HostSession, Keyboard, Power, RunId, SessionTask};
+use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+use foundry_proto::state::SessionState;
+use serde_json::json;
+use uuid::Uuid;
+
+use super::*;
+use crate::clock::FakeClock;
+use crate::factory::vims::admission::{Asker, Carry};
+use crate::factory::vims::relay::owner::Plan;
+use crate::factory::vims::relay::schedule::{Gate, READ_EVERY};
+use crate::factory::vims::relay::scripts::{Access, Kind, Launch, attach_exec};
+use crate::factory::vims::relay::terminal::View;
+use crate::factory::vims::{Call, FakeVims, Vims};
+use crate::store::Store;
+use crate::sync::call::{Answer, CallError};
+
+const WS: &str = "wsp_keyboard";
+const START: &str = r#"{"hook_event_name":"SessionStart","session_id":"cc-1"}"#;
+
+fn marked(n: u32) -> String {
+    json!({"hook_event_name": "UserPromptSubmit", "marker": n}).to_string()
+}
+
+fn stopped(message: &str) -> String {
+    json!({"hook_event_name": "Stop", "last_assistant_message": message}).to_string()
+}
+
+fn a() -> MachineId {
+    MachineId(Uuid::from_u128(0x3ac0_0000_0000_4000_8000_0000_0000_0001))
+}
+
+struct Room;
+
+impl Carry for Room {
+    fn carry(&self, _body: &[u8]) -> Result<Answer, CallError> {
+        Ok(Answer {
+            status: 200,
+            body: Bytes::from(json!({"granted": true}).to_string()),
+        })
+    }
+}
+
+struct Rig {
+    _dir: tempfile::TempDir,
+    vims: Arc<FakeVims>,
+    store: Arc<Mutex<Store>>,
+    clock: Arc<FakeClock>,
+    relay: Arc<Relay>,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Mutex::new(Store::open(dir.path().join("a.db")).unwrap()));
+        let vims = Arc::new(FakeVims::new());
+        vims.workspace(WS);
+        let clock = Arc::new(FakeClock::new());
+        let client: Arc<dyn Vims> = vims.clone();
+        let relay = Arc::new(Relay::new(
+            a(),
+            store.clone(),
+            dir.path().join("relay"),
+            clock.clone(),
+            Box::new(move || Some(client.clone())),
+            Some(Asker::new(Arc::new(Room))),
+            Arc::new(|text: &str| text.to_owned()),
+        ));
+        Self {
+            _dir: dir,
+            vims,
+            store,
+            clock,
+            relay,
+        }
+    }
+
+    fn ticks(&self, n: usize) {
+        for _ in 0..n {
+            self.clock.advance(READ_EVERY);
+            self.relay.tick();
+        }
+    }
+
+    fn record(&self, session: SessionId) -> HostSession {
+        self.store
+            .lock()
+            .unwrap()
+            .newest_host_session(session)
+            .unwrap()
+            .unwrap()
+    }
+
+    fn execs(&self, step: &str) -> Vec<Call> {
+        let name = format!("foundry-relay-{step}");
+        self.vims
+            .calls()
+            .into_iter()
+            .filter(|call| call.command() == "exec" && call.argv().contains(&name))
+            .collect()
+    }
+
+    fn clients(&self, session: SessionId) -> u32 {
+        self.vims.kept_session(WS, session).unwrap().clients
+    }
+
+    fn attach(&self, session: SessionId) {
+        self.relay
+            .with(session, |owner, ctx| {
+                ctx.vims
+                    .output(WS, &attach_exec(&owner.caller(ctx), Access::ReadOnly))
+                    .unwrap();
+            })
+            .unwrap();
+    }
+
+    fn keyboard(&self, session: SessionId) -> Keyboard {
+        self.record(session).keyboard
+    }
+
+    fn hold(&self, session: SessionId, keyboard: Keyboard) {
+        self.relay
+            .with(session, |owner, _| owner.set_keyboard(keyboard))
+            .unwrap();
+    }
+
+    fn gate(&self, session: SessionId, gate: Gate) {
+        self.relay
+            .with(session, |owner, _| owner.set_gate(gate))
+            .unwrap();
+    }
+}
+
+fn launch(kind: Kind) -> Launch {
+    Launch {
+        checkout: "/workspace/foundry".into(),
+        model: "claude-opus-5-5".into(),
+        resume: None,
+        kind,
+        hooks: "{}".into(),
+    }
+}
+
+fn plan(session: SessionId, task: SessionTask) -> Plan {
+    let kind = match &task {
+        SessionTask::Manual => Kind::Manual,
+        SessionTask::Factory { .. } => Kind::Factory {
+            effort: "high".into(),
+            extra: Vec::new(),
+        },
+    };
+    Plan {
+        session,
+        workspace: WorkspaceId(Uuid::from_u128(77)),
+        vims: WS.into(),
+        project: ProjectId(Uuid::from_u128(5)),
+        task,
+        generation: 1,
+        vcpu: 4,
+        power: Power::Running,
+        launch: Some(launch(kind)),
+        prompt: None,
+    }
+}
+
+fn factory() -> SessionTask {
+    SessionTask::Factory {
+        run: RunId::new("original-solutions/foundry", 800, 1).unwrap(),
+    }
+}
+
+fn idle_as(rig: &Rig, task: SessionTask) -> SessionId {
+    let session = SessionId::random();
+    rig.relay.own(plan(session, task));
+    rig.ticks(2);
+    rig.vims.append(WS, session, START);
+    rig.ticks(2);
+    assert_eq!(rig.record(session).state, SessionState::Idle);
+    session
+}
+
+fn idle(rig: &Rig) -> SessionId {
+    idle_as(rig, factory())
+}
+
+fn sent_and_settled(rig: &Rig, session: SessionId, n: u32) {
+    rig.relay
+        .with(session, |owner, _| {
+            owner.send(n, format!("[foundry message {n}] go"), None);
+        })
+        .unwrap();
+    rig.ticks(1);
+    rig.vims.append(WS, session, &marked(n));
+    rig.vims.append(WS, session, &stopped("done"));
+    rig.ticks(3);
+    assert_eq!(rig.record(session).sent, Some(u64::from(n)));
+    assert_eq!(rig.record(session).state, SessionState::Idle);
+}
+
+fn refused(answer: Result<impl std::fmt::Debug, Refusal>) -> String {
+    match answer {
+        Err(Refusal::Refused(reason)) => reason,
+        other => panic!("{other:?}"),
+    }
+}
+
+mod take_over {
+    use super::*;
+
+    #[test]
+    fn take_over_on_an_idle_building_session_writes_person_and_a_terminal_turns_read_write() {
+        let rig = Rig::new();
+        let session = idle(&rig);
+        let view = View::open(&rig.relay, session).unwrap();
+        assert_eq!(view.access(), Some(Access::ReadOnly));
+
+        assert_eq!(rig.relay.take_over(session), Ok(TakeOver::Taken));
+
+        assert_eq!(rig.keyboard(session), Keyboard::Person);
+        assert_eq!(view.access(), Some(Access::ReadWrite));
+    }
+
+    #[test]
+    fn take_over_while_the_session_works_is_taken_too() {
+        let rig = Rig::new();
+        let session = idle(&rig);
+        rig.relay
+            .with(session, |owner, _| owner.set_state(SessionState::Working))
+            .unwrap();
+
+        assert_eq!(rig.relay.take_over(session), Ok(TakeOver::Taken));
+        assert_eq!(rig.keyboard(session), Keyboard::Person);
+    }
+
+    #[test]
+    fn take_over_is_not_offered_while_the_build_is_at_rest_for_its_gate() {
+        let rig = Rig::new();
+        let session = idle(&rig);
+        for gate in [Gate::Waiting, Gate::Paused] {
+            rig.gate(session, gate);
+            let reason = refused(rig.relay.take_over(session));
+            assert!(reason.contains("at rest"), "{reason}");
+            assert_eq!(rig.keyboard(session), Keyboard::Factory);
+        }
+    }
+
+    #[test]
+    fn take_over_waits_for_a_queued_send_and_for_one_awaiting_its_marker_then_takes() {
+        let rig = Rig::new();
+        let session = idle(&rig);
+        rig.relay
+            .with(session, |owner, _| {
+                owner.send(1, "[foundry message 1] go".into(), None);
+            })
+            .unwrap();
+
+        assert_eq!(rig.relay.take_over(session), Ok(TakeOver::Waiting));
+        assert_eq!(rig.keyboard(session), Keyboard::Factory);
+
+        rig.ticks(1);
+        assert_eq!(rig.record(session).sent, Some(1));
+        assert_eq!(rig.relay.take_over(session), Ok(TakeOver::Waiting));
+        assert_eq!(rig.keyboard(session), Keyboard::Factory);
+
+        rig.vims.append(WS, session, &marked(1));
+        rig.vims.append(WS, session, &stopped("done"));
+        rig.ticks(3);
+
+        assert_eq!(rig.relay.take_over(session), Ok(TakeOver::Taken));
+        assert_eq!(rig.keyboard(session), Keyboard::Person);
+    }
+
+    #[test]
+    fn take_over_is_refused_on_a_manual_session_and_on_an_ended_one() {
+        let rig = Rig::new();
+        let manual = idle_as(&rig, SessionTask::Manual);
+        let reason = refused(rig.relay.take_over(manual));
+        assert!(reason.contains("manual"), "{reason}");
+
+        let ended = idle(&rig);
+        rig.relay
+            .with(ended, |owner, _| owner.set_state(SessionState::Finished))
+            .unwrap();
+        let reason = refused(rig.relay.take_over(ended));
+        assert!(reason.contains("ended"), "{reason}");
+        assert_eq!(rig.keyboard(ended), Keyboard::Factory);
+    }
+
+    #[test]
+    fn take_over_again_is_taken_and_during_a_hand_back_is_refused() {
+        let rig = Rig::new();
+        let session = idle(&rig);
+        assert_eq!(rig.relay.take_over(session), Ok(TakeOver::Taken));
+        let version = rig.record(session);
+        assert_eq!(rig.relay.take_over(session), Ok(TakeOver::Taken));
+        assert_eq!(rig.record(session), version);
+
+        rig.relay.hand_back(session).unwrap();
+        let reason = refused(rig.relay.take_over(session));
+        assert!(reason.contains("handed back"), "{reason}");
+    }
+
+    #[test]
+    fn take_over_of_a_session_nobody_knows_is_unknown() {
+        let rig = Rig::new();
+        assert_eq!(
+            rig.relay.take_over(SessionId::random()),
+            Err(Refusal::Unknown("no such session".into()))
+        );
+    }
+}
+
+mod hand_back {
+    use super::*;
+
+    #[test]
+    fn hand_back_writes_handing_back_with_the_newest_message_sent() {
+        let rig = Rig::new();
+        let session = idle(&rig);
+        sent_and_settled(&rig, session, 1);
+        sent_and_settled(&rig, session, 2);
+        assert_eq!(rig.relay.take_over(session), Ok(TakeOver::Taken));
+
+        rig.relay.hand_back(session).unwrap();
+
+        assert_eq!(rig.keyboard(session), Keyboard::HandingBack { target: 2 });
+    }
+
+    #[test]
+    fn hand_back_with_nothing_sent_targets_zero() {
+        let rig = Rig::new();
+        let session = idle(&rig);
+        rig.relay.take_over(session).unwrap();
+
+        rig.relay.hand_back(session).unwrap();
+
+        assert_eq!(rig.keyboard(session), Keyboard::HandingBack { target: 0 });
+    }
+
+    #[test]
+    fn hand_back_is_refused_while_the_factory_holds_the_keyboard_and_on_a_manual_session() {
+        let rig = Rig::new();
+        let session = idle(&rig);
+        let reason = refused(rig.relay.hand_back(session));
+        assert!(reason.contains("factory holds the keyboard"), "{reason}");
+        assert_eq!(rig.keyboard(session), Keyboard::Factory);
+
+        let manual = idle_as(&rig, SessionTask::Manual);
+        refused(rig.relay.hand_back(manual));
+    }
+
+    #[test]
+    fn hand_back_again_changes_nothing() {
+        let rig = Rig::new();
+        let session = idle(&rig);
+        rig.relay.take_over(session).unwrap();
+        rig.relay.hand_back(session).unwrap();
+        let fences = rig.execs("fence").len();
+        let record = rig.record(session);
+
+        rig.relay.hand_back(session).unwrap();
+
+        assert_eq!(rig.record(session), record);
+        assert_eq!(rig.execs("fence").len(), fences);
+    }
+
+    #[test]
+    fn hand_back_detaches_every_client_with_a_new_keyed_fence_each_time() {
+        let rig = Rig::new();
+        let session = idle(&rig);
+        rig.relay.take_over(session).unwrap();
+        rig.attach(session);
+        rig.attach(session);
+        assert_eq!(rig.clients(session), 2);
+        let before = rig.execs("fence");
+
+        rig.relay.hand_back(session).unwrap();
+
+        assert_eq!(rig.clients(session), 0);
+        let first = rig.execs("fence");
+        assert_eq!(first.len(), before.len() + 1);
+
+        rig.hold(session, Keyboard::Person);
+        rig.attach(session);
+        assert_eq!(rig.clients(session), 1);
+        rig.relay.hand_back(session).unwrap();
+
+        assert_eq!(rig.clients(session), 0);
+        let second = rig.execs("fence");
+        assert_eq!(second.len(), before.len() + 2);
+        let keys: Vec<_> = second
+            .iter()
+            .map(|call| call.key().unwrap().to_owned())
+            .collect();
+        let unique: std::collections::BTreeSet<_> = keys.iter().collect();
+        assert_eq!(unique.len(), keys.len(), "{keys:?}");
+    }
+
+    #[test]
+    fn hand_back_with_no_terminal_open_reads_the_journal_exactly_once() {
+        let rig = Rig::new();
+        let session = idle(&rig);
+        rig.relay.take_over(session).unwrap();
+        let before = rig.execs("read").len();
+        rig.ticks(4);
+        assert_eq!(rig.execs("read").len() - before, 0, "nothing handed back");
+
+        rig.relay.hand_back(session).unwrap();
+        rig.ticks(4);
+
+        assert_eq!(rig.execs("read").len() - before, 1);
+    }
+
+    #[test]
+    fn a_terminal_open_during_a_hand_back_is_read_only() {
+        let rig = Rig::new();
+        let session = idle(&rig);
+        let view = View::open(&rig.relay, session).unwrap();
+        rig.relay.take_over(session).unwrap();
+        assert_eq!(view.access(), Some(Access::ReadWrite));
+
+        rig.relay.hand_back(session).unwrap();
+
+        assert_eq!(view.access(), Some(Access::ReadOnly));
+        let reopened = View::open(&rig.relay, session).unwrap();
+        assert_eq!(reopened.access(), Some(Access::ReadOnly));
+    }
+
+    #[test]
+    fn hand_back_of_a_session_nobody_knows_is_unknown() {
+        let rig = Rig::new();
+        assert_eq!(
+            rig.relay.hand_back(SessionId::random()),
+            Err(Refusal::Unknown("no such session".into()))
+        );
+    }
+}
