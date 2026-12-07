@@ -1,0 +1,67 @@
+# Settings: Factory
+
+A user sets the factory's fleet-wide settings: whether claims are paused, what to do while the model pool is spent, the model and effort a run starts with, how many runs and gates go at once, and how often it polls for issues and for feedback. Edits wait in a bar at the foot of the page until saved.
+
+Source: web/src/SettingsFactory.tsx, web/src/ReviewBar.tsx, web/src/SettingsPage.tsx, web/src/settingsNav.ts
+
+## Sub-features
+
+- **Settings line**: under link `Factory` in navigation `Settings`, a line reads the saved values, such as `opus · high effort · 3 runs at once · 2 gates at once · looks every 30s · feedback every 600s`.
+- **Pause claims**: checkbox `Pause claims` stops every project from claiming new issues; runs already going carry on.
+- **When the model pool is spent**: combobox `When the model pool is spent` with `Claim as usual` (default) and `Hold back issues without priority:high`.
+- **Model**: textbox `Model`, one word, the model a run's session starts with.
+- **Effort**: textbox `Effort`, one word, the effort a run's session starts with.
+- **Runs at once**: spinbutton `Runs at once`.
+- **Gates at once**: spinbutton `Max gates` (its row reads `Gates at once`).
+- **Poll interval**: spinbutton `Poll seconds` (its row reads `Poll interval`), 10 to 60 seconds.
+- **Feedback interval**: spinbutton `Feedback seconds` (its row reads `Feedback interval`).
+- **Review bar**: region `Unsaved changes` lists each edit as `<row label> old → new`, with buttons `Save N change(s)` and `Discard`.
+- **Refusal**: the daemon's reason for a refused value shows beside its row and in the bar; the edit stays.
+- **Leave guard**: leaving the page with unsaved edits asks `You have unsaved changes. Leave and lose them?`.
+
+## How to get to it (user POV)
+
+- Link `Settings` (sliders icon) in the top bar's banner, then link `Factory` in navigation `Settings`. `/settings` shows Factory by default (the URL stays `/settings`).
+- URL `/settings/factory`. An unknown category such as `/settings/nope` also shows Factory.
+- Link `Factory settings` at the end of the settings line on the `/factory` view.
+- In the jump palette (button `Jump to`), pick `Settings` or `Settings: Factory`.
+- Per-project factory switches (`Factory for <project>`, GitHub logins, a project's `Pause claims`) are not here; they are in Settings → Projects.
+
+## Driving it
+
+Preconditions:
+
+- The app from the README's `Run the app`, open on `/settings/factory`. Region `Factory` shows all eight rows. No GitHub token is needed to open or save.
+- Note each row's starting value first (defaults are `opus`, `high`, 3, 2, 30, 600, `Claim as usual`, pause off). Cleanup restores them.
+
+- **Settings line.** In navigation `Settings`, link `Factory` carries the settings line under its name. It matches the rows' values.
+- **Model.** Fill textbox `Model` with `fm-settings-factory-model`. Region `Unsaved changes` appears reading `1 change` with the line `Model opus → fm-settings-factory-model` (`<old>` is the saved value), with buttons `Discard` and `Save 1 change`.
+- **Review bar.** Also fill textbox `Effort` with `fm-settings-factory-effort` and check checkbox `Pause claims`. The bar now reads `3 changes` with lines `Pause claims off → on`, `Model opus → fm-settings-factory-model`, `Effort high → fm-settings-factory-effort`, and the button reads `Save 3 changes`. 
+- **Pause claims, Effort and Model: save.** Click button `Save 3 changes`. The bar disappears; the settings line does not mention the pause. Checkbox `Pause claims` is checked, and `Model` and `Effort` hold the typed values.
+- **Settings line, after save.** Link `Factory` in navigation `Settings` now shows `fm-settings-factory-model · fm-settings-factory-effort effort · …`.
+- **Runs at once.** Fill spinbutton `Runs at once` with `4`, click `Save 1 change`. The bar leaves and the settings line reads `4 runs at once`.
+- **Gates at once.** Fill spinbutton `Max gates` with `3`, click `Save 1 change`. The settings line reads `3 gates at once`.
+- **Poll interval.** Fill spinbutton `Poll seconds` with `20`, click `Save 1 change`. The settings line reads `looks every 20s`.
+- **Feedback interval.** Fill spinbutton `Feedback seconds` with `300`, click `Save 1 change`. The settings line reads `feedback every 300s`.
+- **When the model pool is spent.** Select `Hold back issues without priority:high` in combobox `When the model pool is spent`. The bar reads `When the model pool is spent Claim as usual → Hold back issues without priority:high`. Click `Save 1 change`. The bar leaves and the combobox keeps that choice (the settings line does not show it).
+- **Refusal.** Fill spinbutton `Poll seconds` with `5`, click `Save 1 change`. Text `the poll interval is a whole number of seconds from 10 to 60` shows beside the `Poll interval` row and as an alert in the bar, which keeps the change (`Poll interval 20 → 5`). Fix by filling `20` again; the bar then clears (value equals the saved one).
+- **Discard.** Fill textbox `Model` with `fm-settings-factory-discard`, click button `Discard`. The bar goes and `Model` shows the saved value.
+- **Leave guard.** Fill `Model` with `fm-settings-factory-leave`, click link `Projects` in navigation `Settings`. A confirm dialog reads `You have unsaved changes. Leave and lose them?`; dismiss it (`"$PWCLI" -s=<session> dialog-dismiss`). The URL stays `/settings/factory`, `Model` still holds the typed text. Click `Discard`.
+- **Persistence.** Reload `/settings/factory`. Every saved value from the steps above is still in its field, and no bar shows. Open `/factory`: its settings line reads the same values (the same coordinator state as Settings), and while `Pause claims` is on it shows `Claims are paused for every project`.
+- **Cleanup.** Set `Pause claims` off, `Model` and `Effort` to their starting values, `Runs at once` `3`, `Max gates` `2`, `Poll seconds` `30`, `Feedback seconds` `600` and the pool choice to `Claim as usual`, then click `Save N changes`. Reload: every row shows its starting value and the settings line on `/factory` is back to `opus · high effort · 3 runs at once · 2 gates at once · looks every 30s · feedback every 600s`. Reverting all eight rows at once reads `Save 8 changes`.
+
+## Gotchas
+
+- Three controls are named differently from their rows. Row `Gates at once` is spinbutton `Max gates`, row `Poll interval` is `Poll seconds` and row `Feedback interval` is `Feedback seconds`. `Runs at once`, `Model`, `Effort`, `Pause claims` and the pool combobox use their row label.
+- Link `Factory` also appears as the settings line link `Factory settings` on `/factory`, and the nav entry's own line. Scope to navigation `Settings`. The top bar's `Settings` link and the nav share the name, so scope the top-bar one to role `banner`.
+- Nothing is sent as you type. A saved value is proven by the bar leaving plus a reload, not by the button alone.
+- Model and Effort are trimmed on save and free text; the daemon may refuse a value. If it does, the reason shows beside Save or the row and the edit stays, so check the bar before assuming it saved.
+- `Cmd+,` opens `/settings` (Factory) only when focus is outside a field; click link `Foundry` in banner first. See [settings-browser](settings-browser.md).
+- The left-edge mark on edited rows was not checked in the accessibility snapshot (visual only).
+- A refused save logs a 422 in the browser console; that is the refusal, not a fault.
+- Typing a value equal to the saved one (including `05` for `5`) lists no change.
+- A blank number is sent as null and refused by the daemon.
+- If another tab or machine changes a field you are editing, its row turns amber and Save reads `Look again`. Not reproducible in one browser; it needs a second client.
+- Pause claims and the pool setting have no visible effect without a project whose factory is on, which needs GitHub and a labelled issue. Only the saved value is provable here. Setting the pool choice may be refused if the acting coordinator is older; one machine at this version takes it.
+- If the factory overview cannot be read (`Could not read the factory settings: …`), the form is absent. That depends on the daemon answering, not on GitHub; this is not expected in the fresh stack but the page shows `Loading…` first.
+- The `Factory` nav line and `/factory` view are separate areas; the per-project switches are in Settings → Projects.

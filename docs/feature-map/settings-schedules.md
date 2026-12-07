@@ -1,0 +1,57 @@
+# Settings: Schedules
+
+A user lists every scheduled task of the fleet at `/settings/schedules`, then pauses, resumes, runs now or removes each one. Schedules are made in the New task dialog, not on this page.
+
+Source: web/src/SettingsSchedules.tsx, web/src/ScheduleFields.tsx, web/src/scheduleApi.ts
+
+## Sub-features
+
+- **Add a schedule**: in dialog `New task`, combobox `Repeat` (`Don't repeat`, `Every day`, `Weekdays`, `Every week`), with combobox `Day` (weekly only) and textbox `Time`; the submit button reads `Schedule`.
+- **Schedule list**: one list item per schedule, named by the first line of its task, with project, `<when> · <zone>`, `Next run …` or `Paused`, and `Last fired …` or `Never fired`.
+- **Empty list**: `No schedules. Choose Repeat in New task to add one.`
+- **Category summary**: the `Schedules` entry in the settings list reads `None`, `1 schedule` or `2 schedules · 1 paused`.
+- **Pause and Resume**: button `Pause <task>` stops the schedule starting runs; it then reads `Resume <task>` and the row shows `Paused`.
+- **Run now**: button `Run now <task>` asks `Do you want to choose the machine to run on or let Foundry choose?` with `Let Foundry choose`, `Choose a machine` and `Cancel`; `Choose a machine` shows combobox `Machine` and button `Run`. The row then says `Started` or `Waiting for a machine with room`.
+- **Remove**: button `Remove <task>` swaps to `Cancel` and `Remove schedule`; confirming deletes the schedule for every machine.
+- **Project removed row**: a schedule whose project is gone shows `project removed` and `—`, with only `Remove`.
+- **Fires on schedule**: at its time the daemon starts one run in a fresh workspace named `<name>-<YYMMDD>-<HHMM>`, and `Last fired` fills in.
+
+## How to get to it (user POV)
+
+- Link `Settings` in the top bar, then `Schedules` in the settings list.
+- Button `Jump to`, then the Settings entry for Schedules.
+- URL `/settings/schedules`.
+- To add one: button `New task` in the top bar, then combobox `Repeat`. The empty list also points there.
+
+## Driving it
+
+Preconditions:
+
+- The app from the README's `Run the app`, with project `demo`, machine `fm-machine`, and no schedule or `fm-settings-schedules-*` workspace.
+- Scope top-bar controls to role `banner`.
+
+- **Empty list.** Open `/settings/schedules`. Heading `Schedules` shows `No schedules. Choose Repeat in New task to add one.`, and the settings list's `Schedules` entry reads `None`.
+- **Add a schedule.** Click button `New task` in banner. In dialog `New task`, fill the task textbox `What should Claude work on?` with `fm-settings-schedules-add`, choose `Weekdays` in combobox `Repeat`. Textbox `Time` shows `09:00` and the browser's zone; set it to `23:59`. The dialog reads `Runs on any machine with room` and the submit button reads `Schedule`. Click `Schedule`. Status reads `Scheduled. Next run <day> <date>, 23:59.` Click button `Close`.
+- **Schedule list.** Open `/settings/schedules`. List item `fm-settings-schedules-add` shows `demo`, `Weekdays at 23:59`, the zone, `Next run …, 23:59`, `Never fired`, and buttons `Run now fm-settings-schedules-add`, `Pause fm-settings-schedules-add` and `Remove fm-settings-schedules-add`. The `Schedules` entry reads `1 schedule`.
+- **Pause and Resume.** Click `Pause fm-settings-schedules-add`. The button becomes `Resume fm-settings-schedules-add`, the row shows `Paused` in place of `Next run`, and the summary reads `1 schedule · 1 paused`. Click `Resume …`. `Next run …` returns and the summary reads `1 schedule`.
+- **Run now.** Click `Run now fm-settings-schedules-add`. The question appears with `Let Foundry choose`, `Choose a machine` and `Cancel`. Click `Cancel`; nothing starts. Click `Run now …` again, then `Let Foundry choose`. Status `Started` (or `Waiting for a machine with room`) shows on the row. On the board a workspace named `fm-settings-schedules-add-<YYMMDD>-<HHMM>-now` exists (the exact name follows the schedule's workspace name). The row still reads `Never fired` and the same `Next run`.
+- **Run now on a chosen machine.** Wait for the next minute, then click `Run now …` and `Choose a machine`. Combobox `Machine` offers only `this machine`, since there is no other machine. Click `Run`. The row shows `Started` again and the board has a second `-now` workspace.
+- **Remove.** Click `Remove fm-settings-schedules-add`. Buttons `Cancel` and `Remove schedule` replace the row's buttons. Click `Cancel`; the row is unchanged. Click `Remove …` again, then `Remove schedule`. The row goes and `No schedules. Choose Repeat in New task to add one.` shows.
+- **Fires on schedule.** Add a task `fm-settings-schedules-fire` with `Every day` and Time set to two minutes from now. Status reads `Scheduled. Next run <today>, <that time>.` Wait about three minutes in all, then reload `/settings/schedules`. The row reads `Last fired <today>, <that time>`, `Next run` has moved to tomorrow, and the board has workspace `fm-settings-schedules-fire-<YYMMDD>-<HHMM>`.
+- **Persistence.** Add a second schedule as in `Add a schedule`, with task `fm-settings-schedules-persist` and `Every week`, day `Tue`, time `23:58`; click `Pause fm-settings-schedules-persist`; reload `/settings/schedules`. The item still shows `Every week on Tue at 23:58`, `Paused` and `Resume …`, and the summary reads `2 schedules · 1 paused` (the `-fire` schedule is still listed).
+- **Cleanup.** Click `Remove fm-settings-schedules-persist` then `Remove schedule`. Also remove `fm-settings-schedules-fire`. On the board archive each `fm-settings-schedules-add-…-now` workspace and the `fm-settings-schedules-fire-…` workspace with its button `Archive <name>` and the dialog's `Archive`. No schedule or `fm-settings-schedules-*` workspace remains.
+
+## Gotchas
+
+- There is no edit. To change a schedule's task, time or project, remove it and add a new one.
+- The row's name is the first non-empty line of the task, not the workspace name. The workspace name is separate and derived from the task.
+- Buttons carry the task in their accessible name (`Pause <task>`, `Resume <task>`, `Run now <task>`, `Remove <task>`). Scope to the list item to be safe. The confirm and question buttons `Cancel`, `Remove schedule`, `Let Foundry choose`, `Choose a machine` and `Run` have bare names.
+- `Time` is in the browser's zone, not the daemon's. `Next run` is shown in the schedule's own zone.
+- `Next run` from a fresh add is the next 23:59 weekday slot, so it can be today or later. On a weekend it skips to Monday.
+- Run now leaves `Next run` and `Last fired` unchanged. `Started` alone is not proof; check the `-now` workspace on the board.
+- Run now gives `Waiting for a machine with room` instead of `Started` when `fm-machine` has no room. The fake agent leaves sessions `Ready`, so room is normally free.
+- A schedule never fires for a slot at or before its creation, so pick a time at least a minute ahead. The run starts under a minute after the slot.
+- The `Run now` question appears inside the row while the row's own buttons stay; `Cancel` closes it without starting anything. Two `Run now` clicks in the same minute would share a `-now` name, so wait for the next minute between them.
+- `project removed` and the lone `Remove` need the project removed from Settings → Projects, which would break other areas' preconditions; not driven here.
+- `Choose a machine` lists other machines only; a second machine, offline entries and the `Could not read the machines` alert are unreachable with one machine.
+- `Pause`, `Resume` and `Remove` apply at once, not through the save bar.

@@ -2,19 +2,20 @@
 
 A user checks every machine of the fleet at `/machines`: whether it is online, its load, memory, disk and limits, its terminals by state and its utilisation. From a card they can start a task on that machine or filter the board to it.
 
-Source: web/src/Machines.tsx, web/src/MachineRoom.tsx, web/src/Utilisation.tsx, web/src/fleet.ts, web/src/machineApi.ts, web/src/samples.ts
+Source: web/src/Machines.tsx, web/src/MachineRoom.tsx, web/src/Utilisation.tsx, web/src/VimsPool.tsx, web/src/fleet.ts, web/src/machineApi.ts, web/src/samples.ts
 
 ## Sub-features
 
-- **Machine card**: article `<machine>` with its name, marks such as `This machine` and `Coordinator`, `online · heard …`, id, `Version`, limits, meter `Load per core`, `Memory free`, `Disk free`, `Sessions` and list `Terminals by state`.
-- **Room**: a chip reading `Has room`, or `Full` with the limits it is over.
+- **Machine card**: article `<machine>` with its name, marks `This machine`, `Coordinator` and `Paused` (session limit 0), `online · heard …`, link `Settings`, id, `Version <n>` (or `Version unknown`, with `· <release> waiting` when a release is waiting), limits or `No limits`, `Coordinator order N of M` (two or more machines), meter `Load per core`, `Memory free`, `Disk free`, `Sessions` (or `No sample yet` before the first sample) and list `Terminals by state`.
+- **Room**: a chip reading `Has room`, `Foundry's pick` (several machines, and this one takes the next task) or `Full` with the limits it is over. An offline or unknown machine shows no chip.
 - **New task here**: button `New task here on <machine>` opens dialog `New task` aimed at that machine.
 - **Workspaces link**: a link such as `1 workspace · 1 session` opens the board filtered to that machine.
 - **Settings link**: link `Settings` on the card opens `/settings/machines/<id>`.
-- **Utilisation**: table `Utilisation by machine` with rows `Fleet` and one per machine, over group `Range` (`1 day`, `7 days`, `30 days`, `90 days`).
-- **Offline card**: a greyed card with the last known numbers and `Check now`.
-- **Next task**: region `Next task` names the machine that takes the next task.
-- **Vims pool**: a card counting the vCPU Vims workspaces use.
+- **Utilisation**: region `Utilisation` with table `Utilisation by machine` (rows `Fleet` and one per machine, columnheaders `CPU average`, `CPU peak`, `Memory average`) over group `Range` (`1 day`, `7 days`, `30 days`, `90 days`). It notes that Vims sessions are not counted. Pointing at a chart shows that moment in every row, and a machine that cannot be read says so in its row.
+- **Offline card**: a greyed card with the last known numbers, the line `N terminals unreachable until it is heard from`, a `Last try, … : <why>` line and button `Check now`. After a check it reads `Reached <machine> just now. It shows online once it sends its records.` or `Still not reached.`
+- **Next task**: with a second listed machine, region `Next task` reads `<machine> takes the next task` and `N of M machines have room`, or `No machine has room` with list `Why each machine was passed over`.
+- **Vims pool**: article `Vims` with chip `Vims has room` or `Vims full`, counting the vCPU Vims workspaces use. It shows only when a project is on Vims.
+- **Disconnected notice**: when the browser loses the daemon, status `Disconnected from the daemon: these are the last numbers this page saw, until it reconnects.` shows above the cards.
 
 ## How to get to it (user POV)
 
@@ -28,8 +29,8 @@ Preconditions:
 
 - The app from the README's `Run the app`, with no `fm-machines-*` workspace.
 
-- **Machine card.** Click link `Machines` in navigation `Foundry`. Heading `Machines` shows, and article `fm-machine` shows `This machine`, `online`, `· heard just now`, `Version`, `No limits`, meter `Load per core`, `Memory free`, `Disk free`, `Sessions` `0`, and link `0 workspaces · 0 sessions`.
-- **Room.** Article `fm-machine` shows the chip `Has room`.
+- **Machine card.** Click link `Machines` in navigation `Foundry`. Heading `Machines` shows, and article `fm-machine` shows `This machine`, `online`, `· heard <n> s ago`, `Version`, `No limits`, meter `Load per core`, `Memory free`, `Disk free`, `Sessions` `0`, and link `0 workspaces · 0 sessions`.
+- **Room.** Article `fm-machine` shows the chip `Has room` and button `New task here on fm-machine`.
 - **New task here.** Click button `New task here on fm-machine`. Dialog `New task` reads `on this machine`. Fill textbox `What should Claude work on?` with `fm-machines-task` and click `Start`. Click link `Machines` again. The card's list `Terminals by state` has `1 ready` and its link reads `1 workspace · 1 session`.
 - **Workspaces link.** Click link `1 workspace · 1 session`. The URL is `/?machine=<id>`, the board shows the chip `fm-machine` with button `Show every machine`, and link `fm-machines-task`. Click `Show every machine`. The URL is `/`.
 - **Settings link.** On `/machines`, click link `Settings` in article `fm-machine`. The URL is `/settings/machines/<id>`. Go back.
@@ -41,8 +42,9 @@ Preconditions:
 
 - The lone machine is also the coordinator, so its card carries `Coordinator` as well as `This machine`.
 - `Next task`, `Foundry's pick`, the coordinator order and the offline card need a second machine, so none show here.
+- The top bar also has a `Settings` link while a fleet alert shows, so scope the card's link to article `fm-machine`.
 - `Paused` and `Full` need limits set in Settings → Machines. `launch.sh` sets none, so the card reads `No limits`.
-- The Vims pool card needs a project on Vims.
+- The Vims pool card needs a project on Vims. The disconnected notice needs the browser to lose the daemon. Neither was driven here.
 - Utilisation reads the host's own CPU and memory history, so its numbers vary run to run. Check the shape, not the values.
 - The card's `New task here` button is named `New task here on <machine>`.
 - The range choice is kept in this browser.
