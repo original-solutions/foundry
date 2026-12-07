@@ -616,3 +616,75 @@ mod launch_ends {
         assert_eq!(view.session_refused(session()), None);
     }
 }
+
+mod lessons_in_launch {
+    use super::*;
+    use crate::skills::deliver::fixture::{bundle, hold, live};
+
+    const OP: &str = r#"{"id":"op_skills","status":"running"}"#;
+
+    fn skilled(finished: &str) -> (Relayed, tempfile::TempDir) {
+        let relayed = Relayed::new();
+        let data = tempfile::tempdir().unwrap();
+        let held = hold(data.path(), &bundle("review", "# Review", &[]));
+        live(&relayed.rig.store, &[&held]);
+        relayed
+            .rig
+            .fake
+            .when("exec", "foundry:skills", Reply::ok(OP.to_owned()));
+        relayed.rig.fake.when(
+            "operation show",
+            "op_skills",
+            Reply::ok(finished.to_owned()),
+        );
+        (relayed, data)
+    }
+
+    fn started(relayed: &Relayed, data: &tempfile::TempDir) -> SessionId {
+        for _ in 0..8 {
+            let worker = relayed.worker().with_skills(data.path().to_owned(), None);
+            if let Ok(id) = worker.start_session(build_id(), start(), first()) {
+                relayed.ticks(4);
+                return id;
+            }
+            relayed.ticks(1);
+        }
+        panic!("the session never started");
+    }
+
+    fn launch_args(relayed: &Relayed) -> Vec<String> {
+        relayed
+            .rig
+            .calls_of("exec")
+            .iter()
+            .filter(|call| {
+                call.argv()
+                    .iter()
+                    .any(|arg| arg.contains("foundry-relay-launch"))
+            })
+            .flat_map(|call| call.argv().to_vec())
+            .collect()
+    }
+
+    #[test]
+    fn the_skills_are_delivered_before_the_launch_and_its_command_names_their_plugin_folder() {
+        let (relayed, data) = skilled(r#"{"id":"op_skills","status":"succeeded","exitCode":0}"#);
+        started(&relayed, &data);
+        let args = launch_args(&relayed);
+        let at = args
+            .iter()
+            .position(|arg| arg == "--plugin-dir")
+            .expect("--plugin-dir");
+        assert!(args[at + 1].ends_with("/skills/foundry"), "{args:?}");
+        assert_eq!(relayed.relay_execs("launch"), 1);
+    }
+
+    #[test]
+    fn skills_that_could_not_be_delivered_are_left_out_of_the_launch() {
+        let (relayed, data) = skilled(r#"{"id":"op_skills","status":"succeeded","exitCode":1}"#);
+        started(&relayed, &data);
+        let args = launch_args(&relayed);
+        assert!(!args.iter().any(|arg| arg == "--plugin-dir"), "{args:?}");
+        assert_eq!(relayed.relay_execs("launch"), 1);
+    }
+}
