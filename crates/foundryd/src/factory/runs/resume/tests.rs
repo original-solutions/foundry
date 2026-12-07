@@ -5965,6 +5965,20 @@ mod typed_round_step {
     }
 
     #[test]
+    fn an_accepted_round_step_of_another_count_is_not_read_by_a_resume() {
+        let mut passed = 0;
+        for (variant, text) in accepted() {
+            if !READ_BY_THE_ROUND.contains(variant) || !text.starts_with("resume-") {
+                continue;
+            }
+            let other = count_of(text).wrapping_add(1);
+            assert_eq!(round_after(other, text), round_of(other), "{text:?}");
+            passed += 1;
+        }
+        assert!(passed > 0);
+    }
+
+    #[test]
     fn a_round_step_of_a_feedback_round_is_not_read_by_a_resume() {
         let mut passed = 0;
         for (variant, text) in accepted() {
