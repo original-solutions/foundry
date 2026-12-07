@@ -6849,6 +6849,70 @@ mod split_fleet_takeover {
         }
     }
 
+    fn drained_takeover_probes_from_the_highest_attempt(newer_copied: u32, older_copied: u32) {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        put(
+            &rig,
+            HostSession {
+                attempts: BTreeMap::from([("launch:1".to_owned(), newer_copied)]),
+                ..record(session, 2, d(), Some(FENCE_FAILURE))
+            },
+        );
+        put(
+            &rig,
+            HostSession {
+                attempts: BTreeMap::from([("launch:1".to_owned(), older_copied)]),
+                ..record(session, 1, b(), Some(FENCE_FAILURE))
+            },
+        );
+        fence_ran(&rig, session, 2, d(), 1, 1);
+        fence_ran(&rig, session, 1, b(), 1, 1);
+        for attempt in [1, 2] {
+            rig.vims.when(
+                "operation list",
+                &keys::session_key(session, &SessionStep::Launch(1), attempt),
+                Reply::ok("[]".to_owned()),
+            );
+        }
+        rig.vims.when(
+            "operation list",
+            &keys::session_key(session, &SessionStep::Launch(1), 3),
+            Reply::ok(
+                json!([{"id": "op_launch_3", "status": "succeeded", "exitCode": 0}]).to_string(),
+            ),
+        );
+        let mut owner = Owner::new(Plan {
+            launch: None,
+            ..factory_plan(session, 3)
+        });
+
+        rig.ticks(&mut owner, c(), 1);
+
+        let written = rig.records_by(c());
+        let written = written.first().expect("the takeover wrote its record");
+        assert_eq!(written.failure, None, "{written:?}");
+        assert!(
+            !matches!(written.state, SessionState::Stuck | SessionState::Failed),
+            "{written:?}"
+        );
+        let sent = keys_sent(&rig);
+        for attempt in [1, 2, 3] {
+            let key = keys::session_key(session, &SessionStep::Launch(1), attempt);
+            assert!(!sent.contains(&key), "a spent key was sent again: {sent:?}");
+        }
+    }
+
+    #[test]
+    fn a_takeover_that_drops_two_records_probes_from_the_highest_attempt_when_the_older_holds_it() {
+        drained_takeover_probes_from_the_highest_attempt(2, 3);
+    }
+
+    #[test]
+    fn a_takeover_that_drops_two_records_probes_from_the_highest_attempt_when_the_newer_holds_it() {
+        drained_takeover_probes_from_the_highest_attempt(3, 2);
+    }
+
     #[test]
     fn a_fence_refused_once_then_ended_by_vims_then_failed_leaves_its_attempt_for_a_takeover_that_drops_it()
      {
