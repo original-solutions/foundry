@@ -118,7 +118,7 @@ pub struct RunProject {
     /// factory's own. It is also trusted as an instructor is: its `factory:ready` label
     /// approves an issue and its edits and renames leave the text approved, which the login's
     /// do not unless the login is an instructor. `None` when no App is held for the owner or
-    /// its slug could not be read: the factory is the login alone.
+    /// its slug could not be read: the factory is its logins alone.
     pub bot: Option<String>,
     /// The kind of host the project builds on, `None` for a fleet project. A claim of a run of
     /// this project is placed at the host with no machine asked for, and a claim marker naming
