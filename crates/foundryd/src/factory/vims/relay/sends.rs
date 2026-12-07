@@ -1,7 +1,7 @@
 use foundry_proto::state::SessionState;
 
 use super::keys::SessionStep;
-use super::owner::{Ctx, Owner, Ran, failure_text};
+use super::owner::{Ctx, Owner, Ran};
 use super::scripts::{self, EXIT_NOT_OWNER, EXIT_NOT_READY, EXIT_SENT_ALREADY};
 use foundry_proto::factory::Keyboard;
 
@@ -39,6 +39,10 @@ impl Owner {
 
     pub fn send_waiting(&self) -> bool {
         self.queued.is_some()
+    }
+
+    pub fn queued(&self) -> Option<&Queued> {
+        self.queued.as_ref()
     }
 
     pub fn turn(&self, ctx: &Ctx, n: u32) -> TurnRead {
@@ -110,10 +114,7 @@ impl Owner {
                 code: EXIT_NOT_OWNER,
                 ..
             } => self.overtaken(),
-            Ran::Exited { output, .. } => {
-                self.next_attempt(&step);
-                self.waiting = Some(failure_text(ctx, &output));
-            }
+            Ran::Exited { output, .. } => self.refused(ctx, &step, &output),
             Ran::Waiting => {}
         }
     }

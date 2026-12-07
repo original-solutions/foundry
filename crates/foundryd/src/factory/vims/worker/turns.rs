@@ -32,7 +32,10 @@ use crate::skills;
 pub(super) const UNREADABLE: &str =
     "the secret store cannot be read, so the session's first message is not written";
 
-pub(super) const SKILLS_FAILED: &str = "skills-failed";
+pub(super) struct Carried {
+    pub entry: VimsWorkspace,
+    pub delivered: bool,
+}
 
 /// The name of the hold the holder renews while a turn runs.
 const HOLD: &str = "foundry";
@@ -945,7 +948,7 @@ impl VimsWorker<'_> {
                 }
             }
         }
-        let Some(entry) = self.carry_skills(vims, run, entry, &dir, &ready)? else {
+        let Some(Carried { entry, .. }) = self.carry_skills(vims, run, entry, &dir, &ready)? else {
             return Ok(());
         };
         let entry = &entry;
@@ -1014,10 +1017,13 @@ impl VimsWorker<'_> {
         entry: &VimsWorkspace,
         dir: &str,
         ready: &Cell<Option<Ready>>,
-    ) -> Result<Option<VimsWorkspace>, WorkerError> {
+    ) -> Result<Option<Carried>, WorkerError> {
         let step = Step::Skills;
         let Some(&attempt) = entry.attempts.get(&step.to_string()) else {
-            return Ok(Some(entry.clone()));
+            return Ok(Some(Carried {
+                entry: entry.clone(),
+                delivered: false,
+            }));
         };
         let workspace = workspace_id(run, entry.role);
         let key = key(run, entry.role, &step, attempt);
@@ -1047,9 +1053,7 @@ impl VimsWorker<'_> {
             return Ok(None);
         };
         let Some((data_dir, fetcher)) = &self.skills else {
-            return self
-                .skills_failed(run, entry, "this machine has no skills to deliver from")
-                .map(Some);
+            return self.skills_failed(run, entry, "this machine has no skills to deliver from");
         };
         self.lease_held()?;
         let session = session_id(run, entry.role);
@@ -1067,7 +1071,7 @@ impl VimsWorker<'_> {
             Ok(settings) => settings,
             Err(error) => {
                 let why = format!("the settings could not be read: {error}");
-                return self.skills_failed(run, entry, &why).map(Some);
+                return self.skills_failed(run, entry, &why);
             }
         };
         let delivered = skills::deliver_now(data_dir, &temp.0, &settings, fetcher.as_deref());
@@ -1075,14 +1079,14 @@ impl VimsWorker<'_> {
             Ok(Some(delivery)) => lessons::prepare(&temp.0, &delivery.skills, &settings)
                 .and_then(|()| lessons::write_prompt(&temp.0, &format!("{dir}/skills")))
                 .and_then(|()| skills::tar_folder(&temp.0)),
-            Ok(None) => return self.skills_dropped(run, entry).map(Some),
+            Ok(None) => return self.skills_dropped(run, entry, false),
             Err(error) => Err(error),
         };
         let tar = match tar {
             Ok(tar) => tar,
             Err(error) => {
                 let why = format!("the folder could not be built: {error}");
-                return self.skills_failed(run, entry, &why).map(Some);
+                return self.skills_failed(run, entry, &why);
             }
         };
         let exec = skills::vims_exec(&format!("{dir}/skills"), &key, tar);
@@ -1114,25 +1118,25 @@ impl VimsWorker<'_> {
         run: &RunId,
         entry: &VimsWorkspace,
         operation: &str,
-    ) -> Result<Option<VimsWorkspace>, WorkerError> {
+    ) -> Result<Option<Carried>, WorkerError> {
         let shown = match vims.operation(operation) {
             Ok(shown) => shown,
             Err(error) => {
                 let why = format!("its operation could not be read: {}", said(&error));
-                return self.skills_failed(run, entry, &why).map(Some);
+                return self.skills_failed(run, entry, &why);
             }
         };
         match shown.state {
             OpState::Running | OpState::Other(_) => Ok(None),
             OpState::Finished if shown.exit_code == Some(0) => {
-                self.skills_dropped(run, entry).map(Some)
+                self.skills_dropped(run, entry, true)
             }
             _ => {
                 let why = match shown.exit_code {
                     Some(code) => format!("its script exited with code {code}"),
                     None => "its command ended with no exit code".to_owned(),
                 };
-                self.skills_failed(run, entry, &why).map(Some)
+                self.skills_failed(run, entry, &why)
             }
         }
     }
@@ -1143,13 +1147,13 @@ impl VimsWorker<'_> {
         entry: &VimsWorkspace,
         attempt: u32,
         refusal: &Refusal,
-    ) -> Result<Option<VimsWorkspace>, WorkerError> {
+    ) -> Result<Option<Carried>, WorkerError> {
         match retry(&Step::Skills, attempt, refusal) {
             Retry::Again => {
                 self.again(run, entry, &Step::Skills)?;
                 Ok(None)
             }
-            Retry::Fail(why) => self.skills_failed(run, entry, &why).map(Some),
+            Retry::Fail(why) => self.skills_failed(run, entry, &why),
         }
     }
 
@@ -1159,7 +1163,7 @@ impl VimsWorker<'_> {
         entry: &VimsWorkspace,
         attempt: u32,
         why: &str,
-    ) -> Result<Option<VimsWorkspace>, WorkerError> {
+    ) -> Result<Option<Carried>, WorkerError> {
         if attempt < PRECONDITION_ATTEMPTS {
             tracing::warn!(
                 "factory: the skills of session {} are sent again under a new key: {why}",
@@ -1169,7 +1173,7 @@ impl VimsWorker<'_> {
             return Ok(None);
         }
         let why = format!("{why}, and its {PRECONDITION_ATTEMPTS} attempts are used up");
-        self.skills_failed(run, entry, &why).map(Some)
+        self.skills_failed(run, entry, &why)
     }
 
     fn skills_failed(
@@ -1177,27 +1181,26 @@ impl VimsWorker<'_> {
         run: &RunId,
         entry: &VimsWorkspace,
         why: &str,
-    ) -> Result<VimsWorkspace, WorkerError> {
+    ) -> Result<Option<Carried>, WorkerError> {
         tracing::warn!(
             "factory: the skills of session {} were not delivered to the {} workspace {} of {run}, so turn 1 launches without them: {why}",
             session_id(run, entry.role),
             entry.role,
             entry.vims_id.as_deref().unwrap_or("with no Vims id"),
         );
-        self.write_entry(run, entry.role, |e| {
-            e.attempts.remove(&Step::Skills.to_string());
-            e.attempts.insert(SKILLS_FAILED.to_owned(), 1);
-        })
+        self.skills_dropped(run, entry, false)
     }
 
     fn skills_dropped(
         &self,
         run: &RunId,
         entry: &VimsWorkspace,
-    ) -> Result<VimsWorkspace, WorkerError> {
-        self.write_entry(run, entry.role, |e| {
+        delivered: bool,
+    ) -> Result<Option<Carried>, WorkerError> {
+        let entry = self.write_entry(run, entry.role, |e| {
             e.attempts.remove(&Step::Skills.to_string());
-        })
+        })?;
+        Ok(Some(Carried { entry, delivered }))
     }
 
     /// What follows a launch step of turn `n` that has no operation: a workspace asleep is

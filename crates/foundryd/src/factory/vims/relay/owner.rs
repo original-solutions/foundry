@@ -655,12 +655,7 @@ impl Owner {
                 break;
             }
             attempts.insert(step.to_string(), found.attempts + 1);
-            let untyped = found.finished.len() == found.operations
-                && found
-                    .finished
-                    .iter()
-                    .all(|(_, code)| matches!(code, Some(EXIT_NOT_OWNER | EXIT_NOT_READY)));
-            if untyped {
+            if !(found.ran(0) || found.ran(EXIT_SENT_ALREADY)) {
                 break;
             }
             sent = Some(n);
@@ -1150,7 +1145,7 @@ impl Owner {
         self.attempts.insert(step.to_string(), next);
     }
 
-    fn refused(&mut self, ctx: &Ctx, step: &SessionStep, reason: &str) {
+    pub(super) fn refused(&mut self, ctx: &Ctx, step: &SessionStep, reason: &str) {
         self.next_attempt(step);
         self.wait_out(ctx, step, reason);
     }
@@ -1282,7 +1277,6 @@ impl Owner {
 
 struct Found {
     attempts: u32,
-    operations: usize,
     finished: Vec<(String, Option<i32>)>,
 }
 
@@ -1303,7 +1297,6 @@ impl Found {
 fn probe(ctx: &Ctx, session: SessionId, step: &SessionStep) -> Option<Found> {
     let mut found = Found {
         attempts: 0,
-        operations: 0,
         finished: Vec::new(),
     };
     for attempt in 1..=PROBES {
@@ -1321,7 +1314,6 @@ fn probe(ctx: &Ctx, session: SessionId, step: &SessionStep) -> Option<Found> {
             return None;
         }
         found.attempts = attempt;
-        found.operations += operations.len();
         found.finished.extend(
             operations
                 .iter()
@@ -1332,7 +1324,7 @@ fn probe(ctx: &Ctx, session: SessionId, step: &SessionStep) -> Option<Found> {
     Some(found)
 }
 
-pub(super) fn failure_text(ctx: &Ctx, output: &str) -> String {
+fn failure_text(ctx: &Ctx, output: &str) -> String {
     let hidden = for_comment(&(ctx.hide)(&sanitize(output.trim(), true)));
     tail(&hidden, FAILURE_CHARS).to_owned()
 }

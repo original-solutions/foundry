@@ -634,7 +634,7 @@ mod launch_ends {
             .collect()
     }
 
-    fn gone(relayed: &Relayed) {
+    pub fn gone(relayed: &Relayed) {
         let caller = Caller::new(
             session(),
             scripts::Owner {
@@ -675,7 +675,7 @@ mod launch_ends {
         );
     }
 
-    fn launch_argv(relayed: &Relayed, k: u32) -> String {
+    pub fn launch_argv(relayed: &Relayed, k: u32) -> String {
         relayed
             .rig
             .calls_of("exec")
@@ -833,6 +833,56 @@ mod lessons_in_launch {
         let args = launch_args(&relayed);
         assert!(!args.iter().any(|arg| arg == "--plugin-dir"), "{args:?}");
         assert_eq!(relayed.relay_execs("launch"), 1);
+    }
+
+    const DELIVERED: &str = r#"{"id":"op_skills","status":"succeeded","exitCode":0}"#;
+    const FAILED: &str = r#"{"id":"op_skills","status":"succeeded","exitCode":1}"#;
+
+    fn relaunched(relayed: &Relayed, data: &tempfile::TempDir, finished: &str) -> String {
+        super::launch_ends::gone(relayed);
+        relayed.rig.fake.when(
+            "operation show",
+            "op_skills",
+            Reply::ok(finished.to_owned()),
+        );
+        for _ in 0..8 {
+            let worker = relayed.worker().with_skills(data.path().to_owned(), None);
+            if worker.start_session(build_id(), start(), first()).is_ok() {
+                relayed.ticks(4);
+                break;
+            }
+            relayed.ticks(1);
+        }
+        super::launch_ends::launch_argv(relayed, 2)
+    }
+
+    #[test]
+    fn a_delivery_that_failed_writes_nothing_but_steps_into_the_workspace_record() {
+        let (relayed, data) = skilled(FAILED);
+        started(&relayed, &data);
+        let attempts = relayed.rig.entry().attempts;
+        assert!(
+            attempts.keys().all(|key| Step::parse(key).is_some()),
+            "{attempts:?}"
+        );
+    }
+
+    #[test]
+    fn a_relaunch_after_the_skills_were_delivered_carries_their_plugin_folder_again() {
+        let (relayed, data) = skilled(DELIVERED);
+        started(&relayed, &data);
+        let second = relaunched(&relayed, &data, DELIVERED);
+        assert!(second.contains("--plugin-dir"), "{second}");
+        assert!(second.contains("--append-system-prompt"), "{second}");
+    }
+
+    #[test]
+    fn a_relaunch_whose_delivery_failed_leaves_the_plugin_folder_out() {
+        let (relayed, data) = skilled(DELIVERED);
+        started(&relayed, &data);
+        let second = relaunched(&relayed, &data, FAILED);
+        assert!(!second.is_empty());
+        assert!(!second.contains("--plugin-dir"), "{second}");
     }
 }
 
@@ -1711,5 +1761,253 @@ mod markers {
                 crate::factory::messages::RESULT_LINE_REMINDER
             )
         );
+    }
+}
+
+mod secrets {
+    use super::*;
+
+    fn worker_hiding<'a>(
+        relayed: &'a Relayed,
+        hide: impl Fn(&str) -> String + Send + Sync + 'static,
+    ) -> VimsWorker<'a> {
+        VimsWorker::read(
+            Some(relayed.rig.spy.clone()),
+            relayed.rig.state.clone(),
+            &relayed.rig.store,
+            &AlwaysHeld(3),
+            &relayed.rig.hub,
+            Scope {
+                hide: Arc::new(hide),
+                ..Rig::scope()
+            },
+        )
+        .unwrap()
+        .with_wall(relayed.rig.wall())
+        .with_relay(relayed.relay.clone())
+    }
+
+    fn unreadable(_: &str) -> String {
+        crate::secrets::HIDDEN_UNREADABLE.to_owned()
+    }
+
+    fn secret_message() -> Message {
+        Message::new(
+            format!("Fix the gate. Read {BODY_PATH} hunter2-known"),
+            "make failed with hunter2-known".into(),
+        )
+    }
+
+    fn one_done(relayed: &Relayed) -> SessionId {
+        let id = relayed.started();
+        relayed.append(&marked(1));
+        relayed.append(&stopped("one done"));
+        relayed.ticks(2);
+        id
+    }
+
+    #[test]
+    fn a_first_message_holding_a_secret_the_machine_knows_is_typed_and_written_with_it_hidden() {
+        let relayed = Relayed::new();
+        relayed
+            .worker()
+            .start_session(
+                build_id(),
+                start(),
+                Message::new(
+                    format!("Build issue 7. Read {BODY_PATH} hunter2-known"),
+                    "the brief says hunter2-known".into(),
+                ),
+            )
+            .unwrap();
+        relayed.ticks(2);
+        relayed.append(START);
+        relayed.ticks(2);
+        let kept = relayed.kept();
+        assert_eq!(kept.typed.len(), 1, "{kept:?}");
+        assert!(
+            kept.typed[0].starts_with("Build issue 7. Read "),
+            "{kept:?}"
+        );
+        assert!(!kept.typed[0].contains("hunter2-known"), "{kept:?}");
+        let body = kept.bodies.get(&1).expect("body 1");
+        assert!(body.contains("the brief says"), "{body}");
+        assert!(!body.contains("hunter2-known"), "{body}");
+    }
+
+    #[test]
+    fn a_send_holding_a_secret_the_machine_knows_is_typed_and_written_with_it_hidden() {
+        let relayed = Relayed::new();
+        let id = one_done(&relayed);
+        let queued = relayed.worker().send(id, secret_message(), Some(1));
+        assert!(
+            matches!(queued, Err(SendRefused::Failed { .. })),
+            "{queued:?}"
+        );
+        relayed.ticks(2);
+        let kept = relayed.kept();
+        assert_eq!(kept.typed.len(), 2, "{kept:?}");
+        assert!(kept.typed[1].starts_with("Fix the gate. Read "), "{kept:?}");
+        assert!(!kept.typed[1].contains("hunter2-known"), "{kept:?}");
+        let body = kept.bodies.get(&2).expect("body 2");
+        assert!(body.contains("make failed with"), "{body}");
+        assert!(!body.contains("hunter2-known"), "{body}");
+    }
+
+    #[test]
+    fn a_turn_is_handed_to_the_run_with_what_the_comment_rule_hides_hidden() {
+        let relayed = Relayed::new();
+        let id = relayed.started();
+        relayed.append(&marked(1));
+        relayed.append(&stopped(
+            "pushed with token ghp_aB3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC",
+        ));
+        relayed.ticks(2);
+        let text = relayed.worker().turn(id, 1).unwrap();
+        assert!(text.message.contains("pushed with token"), "{text:?}");
+        assert!(
+            !text
+                .message
+                .contains("ghp_aB3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC"),
+            "{text:?}"
+        );
+    }
+
+    #[test]
+    fn a_session_is_not_started_while_the_secret_store_cannot_be_read() {
+        let relayed = Relayed::new();
+        let Err(WorkerError::Failed(said)) =
+            worker_hiding(&relayed, unreadable).start_session(build_id(), start(), first())
+        else {
+            panic!("a session whose first message cannot be hidden is not started");
+        };
+        assert!(said.contains("secret"), "{said}");
+        relayed.ticks(4);
+        assert!(!relayed.relay.owns(session()));
+        assert_eq!(relayed.relay_execs("launch"), 0);
+        assert_eq!(relayed.relay_execs("send"), 0);
+    }
+
+    #[test]
+    fn a_send_is_refused_while_the_secret_store_cannot_be_read_and_nothing_is_typed() {
+        let relayed = Relayed::new();
+        let id = one_done(&relayed);
+        assert_eq!(
+            worker_hiding(&relayed, unreadable).send(id, secret_message(), Some(1)),
+            Err(SendRefused::SecretsUnreadable)
+        );
+        relayed.ticks(3);
+        assert_eq!(relayed.kept().typed.len(), 1);
+        assert_eq!(
+            relayed.relay.with(id, |owner, _| owner.send_waiting()),
+            Some(false)
+        );
+    }
+}
+
+mod sends_held {
+    use super::*;
+
+    fn message(line: &str) -> Message {
+        Message::new(format!("{line} Read {BODY_PATH}"), "details".into())
+    }
+
+    #[test]
+    fn a_send_while_the_last_message_is_still_at_work_is_refused_not_idle_and_queues_nothing() {
+        let relayed = Relayed::new();
+        let id = relayed.started();
+        relayed.append(&marked(1));
+        relayed.ticks(2);
+        assert_eq!(
+            relayed.worker().send(id, message("Fix the gate."), Some(1)),
+            Err(SendRefused::NotIdle)
+        );
+        assert_eq!(
+            relayed.relay.with(id, |owner, _| owner.send_waiting()),
+            Some(false)
+        );
+        relayed.append(&stopped("one done"));
+        relayed.ticks(3);
+        assert_eq!(relayed.kept().typed.len(), 1);
+    }
+
+    #[test]
+    fn another_message_asked_while_one_is_queued_is_refused_not_idle() {
+        let relayed = Relayed::new();
+        let id = relayed.started();
+        relayed.append(&marked(1));
+        relayed.append(&stopped("one done"));
+        relayed.ticks(2);
+        let worker = relayed.worker();
+        let queued = worker.send(id, message("Fix the gate."), Some(1));
+        assert!(
+            matches!(queued, Err(SendRefused::Failed { .. })),
+            "{queued:?}"
+        );
+        assert_eq!(
+            worker.send(id, message("Answer the review."), Some(1)),
+            Err(SendRefused::NotIdle)
+        );
+        relayed.ticks(2);
+        let kept = relayed.kept();
+        assert_eq!(kept.typed.len(), 2, "{kept:?}");
+        assert!(kept.typed[1].starts_with("Fix the gate."), "{kept:?}");
+        assert_eq!(
+            worker.send(id, message("Fix the gate."), Some(1)),
+            Err(SendRefused::CountRose { now: 2 })
+        );
+    }
+}
+
+mod ending {
+    use super::*;
+
+    #[test]
+    fn a_session_ended_is_not_started_again_nor_sent_to() {
+        let relayed = Relayed::new();
+        let id = relayed.started();
+        relayed.worker().end_sessions(build_id()).unwrap();
+        relayed.ticks(2);
+        assert_eq!(relayed.relay_execs("kill"), 1);
+        for _ in 0..3 {
+            assert!(matches!(
+                relayed.worker().start_session(build_id(), start(), first()),
+                Err(WorkerError::Failed(_))
+            ));
+            relayed.ticks(4);
+        }
+        assert_eq!(relayed.relay_execs("launch"), 1);
+        assert_eq!(
+            relayed.worker().send(id, first(), Some(1)),
+            Err(SendRefused::NoSuchSession)
+        );
+        relayed.worker().end_sessions(build_id()).unwrap();
+        relayed.ticks(2);
+        assert_eq!(relayed.relay_execs("kill"), 1);
+    }
+
+    #[test]
+    fn an_end_asked_before_the_relay_holds_the_session_waits_until_it_does() {
+        let relayed = Relayed::new();
+        relayed.started();
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &second);
+        assert!(matches!(
+            worker.end_sessions(build_id()),
+            Err(WorkerError::Unreachable(_))
+        ));
+        assert_eq!(relayed.relay_execs("kill"), 0);
+        worker.tidy();
+        relayed.tick(&second, 3);
+        worker.end_sessions(build_id()).unwrap();
+        assert_eq!(relayed.relay_execs("kill"), 1);
+    }
+
+    #[test]
+    fn an_end_of_a_session_never_started_ends_nothing() {
+        let relayed = Relayed::new();
+        relayed.worker().end_sessions(build_id()).unwrap();
+        relayed.ticks(2);
+        assert_eq!(relayed.relay_execs("kill"), 0);
     }
 }

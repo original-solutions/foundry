@@ -145,4 +145,154 @@ mod settled_by_exit_code {
         assert_eq!(rig.record(session).unwrap().sent, None);
         assert_eq!(rig.kept(session).typed.len(), 0);
     }
+
+    fn restarted_after(code: i32) -> (Rig, SessionId, Owner) {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = idle(&rig, session);
+        rig.vims.when(
+            "exec",
+            "foundry-relay-send",
+            Reply::ok(
+                json!({"id": "op_send", "status": "succeeded", "exitCode": code}).to_string(),
+            ),
+        );
+        owner.send(1, "[foundry message 1] go".into(), None);
+        rig.tick(&mut owner, a());
+        assert_eq!(sends(&rig), 1);
+        assert_eq!(rig.record(session).unwrap().sent, None);
+
+        let mut restarted = Owner::new(factory_plan(session, 1));
+        rig.ticks(&mut restarted, a(), 3);
+        (rig, session, restarted)
+    }
+
+    #[test]
+    fn a_send_whose_only_attempt_failed_is_not_counted_sent_by_a_new_owner() {
+        let (rig, session, restarted) = restarted_after(1);
+        assert_eq!(restarted.sent(), None);
+        assert_eq!(rig.record(session).unwrap().sent, None);
+    }
+
+    #[test]
+    fn a_send_whose_only_attempt_exited_not_owner_is_not_counted_sent_by_a_new_owner() {
+        let (rig, session, restarted) = restarted_after(EXIT_NOT_OWNER);
+        assert_eq!(restarted.sent(), None);
+        assert_eq!(rig.record(session).unwrap().sent, None);
+    }
+
+    #[test]
+    fn a_send_refused_not_ready_and_then_typed_is_counted_sent_by_a_new_owner() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = idle(&rig, session);
+        rig.append(session, PROMPT);
+        rig.append(session, &stopped("a person's turn"));
+        owner.send(1, "[foundry message 1] go".into(), None);
+        rig.ticks(&mut owner, a(), 2);
+        assert_eq!(sends(&rig), 2);
+        assert_eq!(rig.kept(session).typed.len(), 1);
+
+        let mut restarted = Owner::new(factory_plan(session, 1));
+        rig.ticks(&mut restarted, a(), 3);
+        assert_eq!(restarted.sent(), Some(1));
+        assert_eq!(rig.record(session).unwrap().sent, Some(1));
+    }
+}
+
+mod send_exits {
+    use super::*;
+
+    fn finished(code: i32) -> Reply {
+        Reply::ok(
+            json!({"id": format!("op_send_{code}"), "status": "succeeded", "exitCode": code})
+                .to_string(),
+        )
+    }
+
+    fn exits(rig: &Rig, code: i32) {
+        rig.vims.when("exec", "foundry-relay-send", finished(code));
+        rig.vims
+            .when("operation logs", &format!("op_send_{code}"), Reply::ok(""));
+    }
+
+    #[test]
+    fn a_send_that_exits_seven_is_recorded_sent_once_and_leaves_the_queue() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = idle(&rig, session);
+        exits(&rig, EXIT_SENT_ALREADY);
+
+        owner.send(1, "[foundry message 1] go".into(), None);
+        rig.tick(&mut owner, a());
+
+        assert_eq!(owner.sent(), Some(1));
+        assert_eq!(rig.record(session).unwrap().sent, Some(1));
+        assert!(!owner.send_waiting());
+        rig.ticks(&mut owner, a(), 3);
+        assert_eq!(sends(&rig), 1);
+        assert!(rig.kept(session).typed.is_empty());
+    }
+
+    #[test]
+    fn a_send_that_exits_three_leaves_the_owner_overtaken_with_nothing_typed() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = idle(&rig, session);
+        exits(&rig, EXIT_NOT_OWNER);
+
+        owner.send(1, "[foundry message 1] go".into(), None);
+        rig.tick(&mut owner, a());
+
+        assert_eq!(owner.standing(), Standing::Overtaken);
+        rig.ticks(&mut owner, a(), 3);
+        assert_eq!(sends(&rig), 1);
+        assert!(rig.kept(session).typed.is_empty());
+        assert_eq!(rig.record(session).unwrap().sent, None);
+    }
+
+    #[test]
+    fn a_send_that_fails_keeps_its_message_queued_with_the_failure_and_waits_before_the_next_attempt()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = idle(&rig, session);
+        rig.vims.when("exec", "foundry-relay-send", finished(1));
+        rig.vims.when(
+            "operation logs",
+            "op_send_1",
+            Reply::ok("the line of message 1 could not be typed\n"),
+        );
+
+        owner.send(1, "[foundry message 1] go".into(), None);
+        rig.tick(&mut owner, a());
+
+        assert_eq!(sends(&rig), 1);
+        assert!(owner.send_waiting());
+        assert_eq!(owner.sent(), None);
+        assert!(
+            owner
+                .waiting
+                .as_deref()
+                .is_some_and(|why| why.contains("could not be typed")),
+            "{:?}",
+            owner.waiting
+        );
+        rig.ticks(&mut owner, a(), 3);
+        assert_eq!(sends(&rig), 1, "no attempt goes before the refusal wait");
+
+        rig.clock.advance(REFUSED_WAIT);
+        rig.tick(&mut owner, a());
+        assert_eq!(sends(&rig), 2);
+        let keys: Vec<String> = rig
+            .execs("send")
+            .iter()
+            .filter_map(|call| call.key().map(str::to_owned))
+            .collect();
+        assert!(keys[0].ends_with("/send:1/1"), "{keys:?}");
+        assert!(keys[1].ends_with("/send:1/2"), "{keys:?}");
+        assert_eq!(rig.kept(session).typed.len(), 1);
+        assert_eq!(owner.sent(), Some(1));
+        assert!(!owner.send_waiting());
+    }
 }

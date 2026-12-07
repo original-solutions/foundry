@@ -5,17 +5,17 @@ use foundry_proto::factory::{HostSession, Keyboard, Power, SessionTask};
 use foundry_proto::state::SessionState;
 
 use super::ends::{Rounds, key_at};
-use super::turns::{Ready, SKILLS_FAILED, UNREADABLE, hidden, turns_ending};
+use super::turns::{Carried, Ready, UNREADABLE, hidden, turns_ending};
 use super::*;
 use crate::factory::ledger::events::names;
-use crate::factory::ledger::steps::TURN_READ;
+use crate::factory::ledger::steps::{TURN_READ, canonical};
 use crate::factory::messages::{self, host_token_sentence, token_sentence};
 use crate::factory::vims::relay::Relay;
 use crate::factory::vims::relay::hook;
 use crate::factory::vims::relay::owner::{Plan, Progress};
 use crate::factory::vims::relay::schedule::Gate;
 use crate::factory::vims::relay::scripts::{self as relay_scripts, Kind, Launch};
-use crate::factory::vims::relay::sends::TurnRead;
+use crate::factory::vims::relay::sends::{Queued, TurnRead};
 use crate::sessions::factory::BODY_PATH;
 
 const UNSIZED_VCPU: u32 = 4;
@@ -263,7 +263,7 @@ impl VimsWorker<'_> {
                 .filter(|event| event.event == names::STEP_CHANGED)
                 .filter_map(|event| event.data.get("step").and_then(serde_json::Value::as_str))
                 .filter_map(|step| step.strip_prefix(TURN_READ))
-                .filter_map(|n| n.trim().parse::<u64>().ok())
+                .filter_map(canonical::<u64>)
                 .max()
                 .unwrap_or(0),
         )
@@ -344,15 +344,15 @@ impl VimsWorker<'_> {
             return None;
         }
         let relay = self.relay.as_ref()?;
-        let acted = self.relay_acted(run)?;
-        let idle_and_read = relay.with(session_id(run, entry.role), |owner, _| {
-            let sent = owner.sent().unwrap_or(0);
-            sent >= 1
-                && acted >= sent
-                && owner.record().is_some_and(|record| {
+        let sent = relay
+            .with(session_id(run, entry.role), |owner, _| {
+                let idle = owner.record().is_some_and(|record| {
                     record.state == SessionState::Idle && record.keyboard == Keyboard::Factory
-                })
-        })?;
+                });
+                owner.sent().filter(|sent| idle && *sent >= 1)
+            })
+            .flatten()?;
+        let idle_and_read = self.relay_acted(run)? >= sent;
         let vims_id = entry.vims_id.as_deref()?;
         let asleep = idle_and_read
             && self.client().ok()?.show(vims_id).is_ok_and(|shown| {
@@ -452,10 +452,8 @@ impl VimsWorker<'_> {
             Ok(path) => path,
             Err(why) => return Err(WorkerError::Failed(text::for_comment(&why))),
         };
-        let (Some(model), Some(effort)) = (Some(start.model.clone()), Some(start.effort.clone()))
-        else {
-            return Err(WorkerError::Failed("the start names no model".into()));
-        };
+        let model = start.model.clone();
+        let effort = start.effort.clone();
         let folder = relay_scripts::session_dir(session);
         let kind = Kind::Factory { effort, extra };
         let hooks = hook::settings(&kind, &folder, &self.scope.repo).to_string();
@@ -533,8 +531,12 @@ impl VimsWorker<'_> {
         };
         let ready: Cell<Option<Ready>> = Cell::new(None);
         match self.carry_skills(vims, run, &entry, &folder, &ready)? {
-            Some(done) if done.attempts.contains_key(SKILLS_FAILED) => Ok(Vec::new()),
-            Some(_) => Ok(vec![
+            Some(Carried {
+                delivered: false, ..
+            }) => Ok(Vec::new()),
+            Some(Carried {
+                delivered: true, ..
+            }) => Ok(vec![
                 "--plugin-dir".to_owned(),
                 format!("{folder}/skills/foundry"),
                 "--append-system-prompt".to_owned(),
@@ -572,10 +574,10 @@ impl VimsWorker<'_> {
                         owner.turn(ctx, u32::try_from(sent).unwrap_or(u32::MAX)),
                         TurnRead::Pending
                     );
-                (sent, owner.send_waiting(), settled)
+                (sent, owner.queued().cloned(), settled)
             })
             .ok_or(SendRefused::NoSuchSession)?;
-        let (sent, waiting, settled) = held;
+        let (sent, queued, settled) = held;
         let failed = |reason: String| SendRefused::Failed {
             reason,
             prompts: Some(sent),
@@ -593,27 +595,32 @@ impl VimsWorker<'_> {
         if !allowed {
             return Err(SendRefused::NotIdle);
         }
-        if waiting {
-            return Err(failed(format!(
-                "message {} is queued and not typed yet",
-                sent + 1
-            )));
-        }
-        if !settled {
-            return Err(SendRefused::NotIdle);
-        }
         let n = u32::try_from(sent + 1).map_err(|_| failed("too many messages".into()))?;
         let folder = relay_scripts::session_dir(session);
         let line = message
             .line
             .replace(BODY_PATH, &relay_scripts::body_path(&folder, n));
-        let Some((line, body)) = self.hidden_launch(line, message.body) else {
+        let this = self
+            .hidden_launch(line, message.body)
+            .map(|(line, body)| Queued {
+                n,
+                line: marked(n, &line, body.as_ref()),
+                body,
+            });
+        if let Some(queued) = queued {
+            return Err(match this {
+                Some(this) if this != queued => SendRefused::NotIdle,
+                _ => failed(format!("message {} is queued and not typed yet", queued.n)),
+            });
+        }
+        if !settled {
+            return Err(SendRefused::NotIdle);
+        }
+        let Some(this) = this else {
             return Err(SendRefused::SecretsUnreadable);
         };
         relay
-            .with(session, |owner, _| {
-                owner.send(n, marked(n, &line, body.as_ref()), body);
-            })
+            .with(session, |owner, _| owner.send(this.n, this.line, this.body))
             .ok_or(SendRefused::NoSuchSession)?;
         Err(failed(format!("message {n} is queued and not typed yet")))
     }
@@ -661,12 +668,33 @@ impl VimsWorker<'_> {
     pub(super) fn relay_end(&self, run: &RunId, entry: &VimsWorkspace) -> Result<(), WorkerError> {
         let session = session_id(run, entry.role);
         let relay = self.relay_of()?;
-        match relay.with(session, |owner, ctx| owner.kill(ctx)) {
-            None | Some(Progress::Done | Progress::Overtaken) => Ok(()),
-            Some(Progress::Waiting) => Err(WorkerError::Unreachable(
+        if turns_ending(entry) {
+            return Ok(());
+        }
+        match relay.with(session, |owner, ctx| (owner.kill(ctx), owner.sent())) {
+            None => {
+                let record = self
+                    .store
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .newest_host_session(session);
+                match record {
+                    Ok(None) => Ok(()),
+                    _ => Err(WorkerError::Unreachable(
+                        "the relay holds no owner for the session yet, so it is not killed yet"
+                            .into(),
+                    )),
+                }
+            }
+            Some((Progress::Done, sent)) => {
+                let n = u32::try_from(sent.unwrap_or(0)).unwrap_or(u32::MAX);
+                self.owe(run, entry.clone(), &Step::EndTurn(n)).map(|_| ())
+            }
+            Some((Progress::Overtaken, _)) => Ok(()),
+            Some((Progress::Waiting, _)) => Err(WorkerError::Unreachable(
                 "the session's owner is not ready to end it".into(),
             )),
-            Some(Progress::Failed(why)) => Err(WorkerError::Failed(why)),
+            Some((Progress::Failed(why), _)) => Err(WorkerError::Failed(why)),
         }
     }
 }
