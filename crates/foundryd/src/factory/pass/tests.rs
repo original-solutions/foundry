@@ -12900,6 +12900,15 @@ mod which_step_acts {
         acts(&mut rig, &run, "build: ", &["finished"]);
     }
 
+    /// No real ledger reaches `stuck` without a `stuck` event (#1076); this row pins the build
+    /// step's guard that leaves such a run alone rather than finishing it.
+    #[test]
+    fn a_stuck_run_with_no_stuck_event_is_skipped_by_the_build_s() {
+        let mut rig = Rig::new();
+        let run = live(&rig, 5, State::Stuck);
+        acts(&mut rig, &run, "build: Skipped", &[]);
+    }
+
     #[test]
     fn a_stuck_path_cut_short_is_finished_by_the_build_s() {
         let mut rig = Rig::new();
@@ -12923,15 +12932,7 @@ mod which_step_acts {
         );
         rig.hub.issue(5, &[State::Stuck.label()]);
         rig.hub.edit(5, |i| i.assignees = vec![LOGIN.into()]);
-        let acted = acted(&mut rig, &run);
-        assert!(acted.said.starts_with("build: Stuck"), "{:?}", acted.said);
-        assert_eq!(
-            acted.written.last().map(String::as_str),
-            Some("finished"),
-            "said {:?}, wrote {:?}",
-            acted.said,
-            acted.written
-        );
+        acts(&mut rig, &run, "build: Stuck", &["finished"]);
     }
 
     #[test]
