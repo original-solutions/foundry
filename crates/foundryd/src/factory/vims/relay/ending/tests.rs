@@ -267,6 +267,67 @@ mod archive {
         assert!(rig.execs("check").is_empty());
         assert!(rig.calls_of("remove").is_empty());
         assert!(!rig.workspace(plan.workspace).removal_asked);
+        assert_eq!(
+            rig.record(plan.session).power,
+            Power::Asleep,
+            "Vims's paused with AUTO_SLEEP is asleep, as the listing reads it"
+        );
+    }
+
+    #[test]
+    fn a_resume_that_lands_while_the_check_runs_is_not_archived_and_archive_anyway_is_offered() {
+        let rig = Rig::new();
+        let (relay, plan) = launched(&rig);
+        relay.stop(plan.session).unwrap();
+        rig.ticks(&relay, 6);
+        assert_eq!(rig.record(plan.session).state, SessionState::Finished);
+        rig.vims.when(
+            "exec",
+            "foundry-relay-check",
+            Reply::ok(json!({"id": "op_check", "status": "running"}).to_string()),
+        );
+        for _ in 0..400 {
+            rig.vims.on(
+                "operation show",
+                Reply::ok(json!({"id": "op_check", "status": "running"}).to_string()),
+            );
+        }
+        rig.vims.on("remove", removed());
+        let resumer = relay.clone();
+        let vims = rig.vims.clone();
+        let session = plan.session;
+        let resuming = std::thread::spawn(move || {
+            let checking = || {
+                vims.calls()
+                    .iter()
+                    .any(|call| call.argv().iter().any(|arg| arg == "foundry-relay-check"))
+            };
+            while !checking() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            resumer.resume(session).unwrap();
+            vims.when(
+                "operation show",
+                "op_check",
+                Reply::ok(
+                    json!({"id": "op_check", "status": "succeeded", "exitCode": 0}).to_string(),
+                ),
+            );
+        });
+
+        let refused = relay.archive(plan.workspace, false);
+        resuming.join().unwrap();
+
+        let Err(Refusal::Anyway { reason, found }) = refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(reason, AT_WORK);
+        assert_eq!(found, Found::default());
+        assert!(!rig.workspace(plan.workspace).removal_asked);
+        assert!(rig.calls_of("remove").is_empty());
+        assert_eq!(rig.record(plan.session).state, SessionState::Starting);
+        rig.ticks(&relay, 3);
+        assert_eq!(rig.execs("launch").len(), 2, "the resume goes on");
     }
 
     #[test]
@@ -476,7 +537,8 @@ mod archive {
     }
 
     #[test]
-    fn a_refused_removal_is_tried_again_under_the_next_attempt() {
+    fn a_refused_removal_is_tried_again_under_the_next_attempt_no_sooner_than_thirty_seconds_later()
+    {
         let rig = Rig::new();
         let (relay, plan) = launched(&rig);
         rig.vims
@@ -485,6 +547,16 @@ mod archive {
 
         relay.archive(plan.workspace, true).unwrap();
         assert!(!rig.workspace(plan.workspace).removed);
+        relay.adopt();
+        rig.clock.advance(std::time::Duration::from_secs(29));
+        relay.adopt();
+        assert_eq!(
+            rig.calls_of("remove").len(),
+            1,
+            "no second remove within 30 s"
+        );
+        assert!(!rig.workspace(plan.workspace).removed);
+        rig.clock.advance(std::time::Duration::from_secs(1));
         relay.adopt();
 
         assert_eq!(
@@ -540,6 +612,13 @@ mod archive {
         relay.archive(plan.workspace, true).unwrap();
         assert!(!rig.workspace(plan.workspace).removed);
         relay.adopt();
+        assert_eq!(
+            rig.calls_of("remove").len(),
+            1,
+            "no second remove within 30 s"
+        );
+        rig.clock.advance(std::time::Duration::from_secs(30));
+        relay.adopt();
 
         assert_eq!(
             keyed(&rig.calls_of("remove")),
@@ -583,29 +662,55 @@ mod archive {
     }
 
     #[test]
-    fn archive_is_refused_while_the_workspace_s_start_is_under_way() {
+    fn archive_is_refused_while_the_workspace_s_start_is_under_way_before_vims_made_it() {
         let rig = Rig::new();
         let relay = rig.relay();
         let plan = plan(SessionId::random());
-        for vims_id in [None, Some(WS.to_owned())] {
-            rig.put(
-                a(),
-                FactoryBody::ManualWorkspace(ManualWorkspace {
-                    vims_id,
-                    ..manual_workspace(&plan, a())
-                }),
-            );
-            for force in [true, false] {
-                let refused = relay.archive(plan.workspace, force);
-                let Err(Refusal::Refused(reason)) = refused else {
-                    panic!("{refused:?}");
-                };
-                assert!(reason.contains("still being set up"), "{reason}");
-            }
-            assert!(!rig.workspace(plan.workspace).removal_asked);
+        rig.put(
+            a(),
+            FactoryBody::ManualWorkspace(ManualWorkspace {
+                vims_id: None,
+                ..manual_workspace(&plan, a())
+            }),
+        );
+        for force in [true, false] {
+            let refused = relay.archive(plan.workspace, force);
+            let Err(Refusal::Refused(reason)) = refused else {
+                panic!("{refused:?}");
+            };
+            assert!(reason.contains("still being set up"), "{reason}");
         }
-        assert!(rig.calls_of("remove").is_empty());
+        assert!(!rig.workspace(plan.workspace).removal_asked);
+        assert!(rig.vims.calls().is_empty(), "{:?}", rig.vims.calls());
+    }
+
+    #[test]
+    fn a_workspace_vims_made_with_no_session_record_offers_archive_anyway_which_removes_it() {
+        let rig = Rig::new();
+        let relay = rig.relay();
+        let plan = plan(SessionId::random());
+        rig.put(
+            a(),
+            FactoryBody::ManualWorkspace(manual_workspace(&plan, a())),
+        );
+        rig.vims.on("remove", removed());
+
+        let refused = relay.archive(plan.workspace, false);
+
+        let Err(Refusal::Anyway { reason, found }) = refused else {
+            panic!("{refused:?}");
+        };
+        assert!(reason.contains("archive anyway"), "{reason}");
+        assert_eq!(found, Found::default());
         assert!(rig.execs("check").is_empty());
+        assert!(rig.calls_of("remove").is_empty());
+        assert!(!rig.workspace(plan.workspace).removal_asked);
+
+        relay.archive(plan.workspace, true).unwrap();
+
+        assert_eq!(keyed(&rig.calls_of("remove")), [remove_key(&plan, 1)]);
+        let workspace = rig.workspace(plan.workspace);
+        assert!(workspace.removal_asked && workspace.removed);
     }
 
     #[test]
@@ -884,21 +989,47 @@ mod archive {
     }
 
     #[test]
+    fn a_removal_refused_before_this_machine_restarted_its_clock_is_tried_again_at_once() {
+        let rig = Rig::new();
+        let (relay, plan) = launched(&rig);
+        rig.vims
+            .on("remove", Reply::refused(PRECONDITION_FAILED, "in use"))
+            .on("remove", removed());
+        relay.archive(plan.workspace, true).unwrap();
+        std::fs::write(
+            rig.disk
+                .join("workspaces")
+                .join(plan.workspace.to_string())
+                .join("remove-refused"),
+            u64::MAX.to_string(),
+        )
+        .unwrap();
+
+        relay.adopt();
+
+        assert_eq!(
+            keyed(&rig.calls_of("remove")),
+            [remove_key(&plan, 1), remove_key(&plan, 2)]
+        );
+        assert!(rig.workspace(plan.workspace).removed);
+    }
+
+    #[test]
     fn a_removal_vims_answers_not_found_marks_the_workspace_removed_and_drops_its_attempt_file() {
         let rig = Rig::new();
         let (relay, plan) = launched(&rig);
         rig.vims
             .on("remove", Reply::refused(PRECONDITION_FAILED, "in use"))
             .on("remove", Reply::refused("NOT_FOUND", "no such workspace"));
-        let attempt = rig
-            .disk
-            .join("workspaces")
-            .join(plan.workspace.to_string())
-            .join("remove-attempt");
+        let kept = rig.disk.join("workspaces").join(plan.workspace.to_string());
+        let attempt = kept.join("remove-attempt");
+        let refused = kept.join("remove-refused");
 
         relay.archive(plan.workspace, true).unwrap();
         assert!(!rig.workspace(plan.workspace).removed);
         assert!(attempt.exists());
+        assert!(refused.exists());
+        rig.clock.advance(std::time::Duration::from_secs(30));
         relay.adopt();
 
         assert_eq!(
@@ -907,6 +1038,7 @@ mod archive {
         );
         assert!(rig.workspace(plan.workspace).removed);
         assert!(!attempt.exists(), "{attempt:?}");
+        assert!(!refused.exists(), "{refused:?}");
     }
 
     #[test]
@@ -1116,6 +1248,36 @@ mod session {
             fresh_resume: false,
             failure: None,
         })
+    }
+
+    #[test]
+    fn archive_without_force_offers_archive_anyway_while_the_session_starts_works_or_waits_for_you()
+    {
+        for state in [
+            SessionState::Starting,
+            SessionState::Working,
+            SessionState::WaitingForYou,
+        ] {
+            let rig = Rig::new();
+            let plan = plan(SessionId::random());
+            rig.put(
+                a(),
+                FactoryBody::ManualWorkspace(manual_workspace(&plan, a())),
+            );
+            rig.put(a(), host_session(&plan, a(), state));
+            rig.vims.on("remove", removed());
+
+            let refused = rig.relay().archive(plan.workspace, false);
+
+            let Err(Refusal::Anyway { reason, found }) = refused else {
+                panic!("{state:?}: {refused:?}");
+            };
+            assert_eq!(reason, AT_WORK, "{state:?}");
+            assert_eq!(found, Found::default(), "{state:?}");
+            assert!(rig.execs("check").is_empty(), "{state:?}");
+            assert!(rig.calls_of("remove").is_empty(), "{state:?}");
+            assert!(!rig.workspace(plan.workspace).removal_asked, "{state:?}");
+        }
     }
 
     #[test]

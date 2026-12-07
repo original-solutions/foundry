@@ -6,16 +6,17 @@ use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::state::SessionState;
 
 use super::keys::{self, WorkspaceStep};
-use super::owner::{Ctx, Owner, Plan};
+use super::owner::{Ctx, Owner, Plan, REFUSED_WAIT};
 use super::scripts::{self, Caller, EXIT_NOT_OWNER, EXIT_WORK_FOUND};
 use super::{POLL, Relay, UNSIZED_VCPU, lock};
 use crate::clock::Clock;
-use crate::factory::vims::{Change, OpState, Operation, VimsError, WorkspaceState};
+use crate::factory::vims::{Change, OpState, Operation, VimsError};
 
 #[cfg(test)]
 mod tests;
 
 const REMOVE_ATTEMPT: &str = "remove-attempt";
+const REMOVE_REFUSED: &str = "remove-refused";
 const NOT_FOUND: &str = "NOT_FOUND";
 const CHECK_WAIT: Duration = Duration::from_secs(120);
 const CHECK_KEYS: u32 = 1000;
@@ -27,6 +28,8 @@ const REFUSED: &str = "refused";
 const AT_WORK: &str = "the workspace's session is still at work; stop it first, or archive anyway";
 const STARTING: &str =
     "the workspace is still being set up; archive it once its start has finished";
+const UNSETTLED: &str = "the workspace's start has not finished and no session has run on it; archive it once its start has finished, or archive anyway";
+const UNLISTED: &str = "Vims does not list the workspace, so its work cannot be checked";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Found {
@@ -90,16 +93,13 @@ impl Found {
 
 impl Relay {
     pub fn stop(&self, session: SessionId) -> Result<(), Refusal> {
-        let Some(workspace) = self.driven_workspace(session) else {
+        if self.driven_workspace(session).is_none() {
             return Err(match self.host_session(session)? {
                 Some(_) => {
                     Refusal::Refused("the session is not running on this machine".to_owned())
                 }
                 None => Refusal::Unknown("no such session".to_owned()),
             });
-        };
-        if self.marked(workspace)? {
-            return Err(Refusal::Refused(MARKED.to_owned()));
         }
         self.with(session, Owner::stop)
             .ok_or_else(|| Refusal::Refused(NOT_SIGNED_IN.to_owned()))?
@@ -132,9 +132,6 @@ impl Relay {
                 "the session's workspace is owned by another machine".to_owned(),
             ));
         }
-        if manual.removal_asked || manual.removed {
-            return Err(Refusal::Refused(MARKED.to_owned()));
-        }
         if driven.is_none() {
             let (Some(record), Some(vims)) = (record, manual.vims_id.clone()) else {
                 return Err(Refusal::Refused(
@@ -143,9 +140,14 @@ impl Relay {
             };
             self.own(plan_of(&record, &manual, vims));
         }
-        self.with(session, Owner::resume)
-            .ok_or_else(|| Refusal::Refused(NOT_SIGNED_IN.to_owned()))?
-            .map_err(Refusal::Refused)
+        self.with(session, |owner, ctx| {
+            if self.marked(workspace)? {
+                owner.retire();
+                return Err(Refusal::Refused(MARKED.to_owned()));
+            }
+            owner.resume(ctx).map_err(Refusal::Refused)
+        })
+        .ok_or_else(|| Refusal::Refused(NOT_SIGNED_IN.to_owned()))?
     }
 
     pub fn archive(&self, workspace: WorkspaceId, force: bool) -> Result<(), Refusal> {
@@ -160,20 +162,39 @@ impl Relay {
         if manual.removed {
             return Ok(());
         }
-        if !manual.removal_asked {
-            if self.starting(&manual)? {
+        if manual.removal_asked {
+            self.remove(&manual);
+            return Ok(());
+        }
+        let marked = if self.starting(&manual)? {
+            if manual.vims_id.is_none() {
                 return Err(Refusal::Refused(STARTING.to_owned()));
             }
             if !force {
-                self.at_rest(&manual)?;
-                self.check(&manual)?;
+                return Err(Refusal::anyway(UNSETTLED));
             }
-            let marked = self.mark(&manual)?;
-            self.remove(&marked);
-            return Ok(());
-        }
-        self.remove(&manual);
+            self.mark(&manual)?
+        } else if force {
+            self.mark(&manual)?
+        } else {
+            self.at_rest(&manual)?;
+            let session = self.check(&manual)?;
+            self.with(session, |_, _| self.mark_at_rest(workspace))
+                .ok_or_else(|| Refusal::anyway(NOT_SIGNED_IN))??
+        };
+        self.remove(&marked);
         Ok(())
+    }
+
+    fn mark_at_rest(&self, workspace: WorkspaceId) -> Result<ManualWorkspace, Refusal> {
+        let Some(manual) = self.manual(workspace)? else {
+            return Err(Refusal::Unknown("no such workspace".to_owned()));
+        };
+        if manual.removal_asked || manual.removed {
+            return Ok(manual);
+        }
+        self.at_rest(&manual)?;
+        self.mark(&manual)
     }
 
     fn at_rest(&self, manual: &ManualWorkspace) -> Result<(), Refusal> {
@@ -235,7 +256,7 @@ impl Relay {
         Ok(!recorded)
     }
 
-    fn check(&self, manual: &ManualWorkspace) -> Result<(), Refusal> {
+    fn check(&self, manual: &ManualWorkspace) -> Result<SessionId, Refusal> {
         let Some(vims_id) = manual.vims_id.clone() else {
             return Err(Refusal::anyway(
                 "the workspace has no Vims workspace, so its work cannot be checked",
@@ -245,9 +266,16 @@ impl Relay {
             return Err(Refusal::anyway(NOT_SIGNED_IN));
         };
         let session = self.checked_session(manual, &vims_id)?;
-        let power = match ctx.vims.show(&vims_id) {
-            Ok(shown) => power_of(&shown.state),
-            Err(error) => return Err(Refusal::anyway((self.hide)(&error.to_string()))),
+        let listed = ctx
+            .vims
+            .list()
+            .map_err(|error| Refusal::anyway((self.hide)(&error.to_string())))?;
+        let Some(power) = listed
+            .into_iter()
+            .find(|entry| entry.vims_id == vims_id)
+            .map(|entry| entry.power)
+        else {
+            return Err(Refusal::anyway(UNLISTED));
         };
         let (generation, checkout) = self
             .with(session, |owner, ctx| {
@@ -281,7 +309,7 @@ impl Relay {
                 .map_err(|error| Refusal::anyway((self.hide)(&error.to_string())))
         };
         match (operation.state, operation.exit_code) {
-            (OpState::Finished, Some(0)) => Ok(()),
+            (OpState::Finished, Some(0)) => Ok(session),
             (OpState::Finished, Some(EXIT_WORK_FOUND)) => Err(Refusal::Anyway {
                 reason: "the workspace has work that is not pushed".to_owned(),
                 found: Found::read(&logs()?),
@@ -372,6 +400,9 @@ impl Relay {
             }
             return;
         };
+        if !self.again_due(manual.workspace) {
+            return;
+        }
         let Some(vims) = (self.vims)() else {
             return;
         };
@@ -445,13 +476,29 @@ impl Relay {
             .unwrap_or(1)
     }
 
+    fn again_due(&self, workspace: WorkspaceId) -> bool {
+        let Some(refused) = std::fs::read_to_string(self.workspace_file(workspace, REMOVE_REFUSED))
+            .ok()
+            .and_then(|text| text.trim().parse::<u64>().ok())
+            .map(Duration::from_millis)
+        else {
+            return true;
+        };
+        let now = self.clock.now();
+        refused > now || now.saturating_sub(refused) >= REFUSED_WAIT
+    }
+
     fn next_attempt(&self, workspace: WorkspaceId, attempt: u32) {
         let file = self.attempt_file(workspace);
         let next = attempt.saturating_add(1).to_string();
+        let refused = u64::try_from(self.clock.now().as_millis())
+            .unwrap_or(u64::MAX)
+            .to_string();
         let stored = file
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&file, next));
+            .and_then(|()| std::fs::write(&file, next))
+            .and_then(|()| std::fs::write(self.workspace_file(workspace, REMOVE_REFUSED), refused));
         if let Err(error) = stored {
             tracing::warn!(
                 "relay: the next removal attempt of workspace {workspace} was not kept: {error}"
@@ -467,6 +514,7 @@ impl Relay {
         };
         if self.write_workspace(&gone) {
             let _ = std::fs::remove_file(self.attempt_file(manual.workspace));
+            let _ = std::fs::remove_file(self.workspace_file(manual.workspace, REMOVE_REFUSED));
         }
     }
 
@@ -505,10 +553,14 @@ impl Relay {
     }
 
     fn attempt_file(&self, workspace: WorkspaceId) -> PathBuf {
+        self.workspace_file(workspace, REMOVE_ATTEMPT)
+    }
+
+    fn workspace_file(&self, workspace: WorkspaceId, name: &str) -> PathBuf {
         self.dir
             .join("workspaces")
             .join(workspace.to_string())
-            .join(REMOVE_ATTEMPT)
+            .join(name)
     }
 
     fn manual(&self, workspace: WorkspaceId) -> Result<Option<ManualWorkspace>, Refusal> {
@@ -548,16 +600,6 @@ fn plan_of(record: &HostSession, manual: &ManualWorkspace, vims: String) -> Plan
         power: record.power,
         launch: None,
         prompt: None,
-    }
-}
-
-fn power_of(state: &WorkspaceState) -> Power {
-    match state {
-        WorkspaceState::Running => Power::Running,
-        WorkspaceState::Paused => Power::Paused,
-        WorkspaceState::Asleep => Power::Asleep,
-        WorkspaceState::Stopped => Power::Stopped,
-        WorkspaceState::Other(_) => Power::Unknown,
     }
 }
 

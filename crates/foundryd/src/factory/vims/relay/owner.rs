@@ -28,7 +28,7 @@ use crate::sessions::state::Hook;
 use crate::store::{Applied, Store};
 
 const PROBES: u32 = 32;
-const REFUSED_WAIT: Duration = Duration::from_secs(30);
+pub(super) const REFUSED_WAIT: Duration = Duration::from_secs(30);
 const FAILURE_CHARS: usize = 2000;
 const TURNS: &str = "turns";
 const SCREEN: &str = "screen.txt";
@@ -361,10 +361,11 @@ impl Owner {
             generation,
             launch: Some(KeptLaunch::from(&launch)),
             prompt: None,
-            after: Some(self.session.steps.launch),
         };
-        serde_json::to_string(&kept)
-            .map_err(std::io::Error::other)
+        let floor = resumed_name(generation);
+        let earlier = read_resumed(&dir, generation);
+        store_text(&dir, &floor, &self.session.steps.launch.to_string())
+            .and_then(|()| serde_json::to_string(&kept).map_err(std::io::Error::other))
             .and_then(|json| store_text(&dir, KEPT, &json))
             .map_err(|error| {
                 tracing::warn!(
@@ -374,12 +375,20 @@ impl Owner {
                 "the resume could not be kept on this machine; try again".to_owned()
             })?;
         let fresh = id.is_none();
-        self.change(ctx, |session| {
+        let changed = self.change(ctx, |session| {
             session.fresh_resume = fresh;
             session.state = SessionState::Starting;
             session.failure = None;
             session.stop_pending = false;
-        })?;
+        });
+        if let Err(error) = changed {
+            let _ = match earlier {
+                Some(after) => store_text(&dir, &floor, &after.to_string()),
+                None => std::fs::remove_file(dir.join(&floor)),
+            };
+            let _ = std::fs::remove_file(dir.join(KEPT));
+            return Err(error);
+        }
         self.plan.launch = Some(launch);
         self.plan.prompt = None;
         self.reach(Stage::Unlaunched);
@@ -646,8 +655,21 @@ impl Owner {
             generation,
             launch: self.plan.launch.as_ref().map(KeptLaunch::from),
             prompt: self.plan.prompt.clone(),
-            after: None,
         };
+        if let Some(launch) = &self.plan.launch {
+            let name = launched_name(generation);
+            if !dir.join(&name).exists() {
+                let stored = serde_json::to_string(&KeptLaunch::from(launch))
+                    .map_err(std::io::Error::other)
+                    .and_then(|json| store_text(&dir, &name, &json));
+                if let Err(error) = stored {
+                    tracing::warn!(
+                        "relay: the launch of session {} could not be kept: {error}",
+                        self.plan.session
+                    );
+                }
+            }
+        }
         let done = match (wanted, mine) {
             (true, false) => serde_json::to_string(&kept)
                 .map_err(std::io::Error::other)
@@ -683,9 +705,7 @@ impl Owner {
             .map_or_else(SessionSteps::default, |p| p.steps);
         let mut sent = previous.as_ref().and_then(|p| p.sent);
         let mut attempts = HashMap::new();
-        let resumed_after = read_kept(&ctx.session_dir(self.plan.session))
-            .filter(|kept| kept.generation == self.plan.generation)
-            .and_then(|kept| kept.after);
+        let resumed_after = read_resumed(&ctx.session_dir(self.plan.session), self.plan.generation);
         let after = resumed_after.unwrap_or(0);
         let mut launched = steps.launch > after;
         let mut prompted = false;
@@ -1455,8 +1475,6 @@ struct Kept {
     launch: Option<KeptLaunch>,
     #[serde(default)]
     prompt: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    after: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1520,6 +1538,16 @@ fn launched_name(generation: u64) -> String {
 
 fn claude_session_name(generation: u64) -> String {
     format!("claude-session-{generation}")
+}
+
+fn resumed_name(generation: u64) -> String {
+    format!("resumed-{generation}")
+}
+
+fn read_resumed(dir: &Path, generation: u64) -> Option<u32> {
+    std::fs::read_to_string(dir.join(resumed_name(generation)))
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
 }
 
 fn read_launched(dir: &Path, generation: u64) -> Option<Launch> {

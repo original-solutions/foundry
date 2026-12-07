@@ -3857,6 +3857,34 @@ mod ending {
         owner
     }
 
+    fn ran_and_failed(rig: &Rig, step: &str, logs: &str) {
+        rig.vims.when(
+            "exec",
+            &format!("foundry-relay-{step}"),
+            Reply::ok(
+                json!({"id": format!("op_{step}"), "status": "succeeded", "exitCode": 1})
+                    .to_string(),
+            ),
+        );
+        for _ in 0..20 {
+            rig.vims.on("operation logs", Reply::ok(logs.to_owned()));
+        }
+    }
+
+    fn failed_at_its_first_prompt(rig: &Rig, session: SessionId) -> Owner {
+        let mut owner = Owner::new(Plan {
+            prompt: Some("fix the flaky test".into()),
+            ..plan(session, 1)
+        });
+        rig.ticks(&mut owner, a(), 2);
+        rig.append(session, START);
+        ran_and_failed(rig, "prompt", "tmux: can't find session\n");
+        rig.ticks(&mut owner, a(), 5);
+        assert_eq!(rig.execs("prompt").len(), 1);
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Failed);
+        owner
+    }
+
     fn stopped_by_hand(rig: &Rig, session: SessionId, start: &str) -> Owner {
         let mut owner = read_started(rig, session, start);
         owner.stop(&rig.ctx(a())).unwrap();
@@ -4162,5 +4190,136 @@ mod ending {
 
         assert_eq!(rig.execs("launch").len(), 1);
         assert_eq!(rig.kept(session).launches, 1);
+    }
+
+    #[test]
+    fn a_stop_while_the_first_launch_s_answer_is_lost_captures_and_kills_once_the_launch_is_found()
+    {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        rig.vims.lose("foundry-relay-launch");
+        let mut owner = Owner::new(plan(session, 1));
+        rig.tick(&mut owner, a());
+        assert_eq!(
+            rig.kept(session).launches,
+            1,
+            "the launch ran, its answer lost"
+        );
+
+        owner.stop(&rig.ctx(a())).unwrap();
+        assert!(rig.record(session).unwrap().stop_pending);
+        rig.ticks(&mut owner, a(), 8);
+
+        assert_eq!(rig.execs("launch").len(), 1, "the launch is not sent again");
+        let captures = rig.execs("capture");
+        let kills = rig.execs("kill");
+        assert_eq!(captures.len(), 1, "{:?}", rig.vims.calls());
+        assert_eq!(kills.len(), 1, "{:?}", rig.vims.calls());
+        assert_eq!(
+            captures[0].key(),
+            Some(keys::session_key(session, &SessionStep::Capture(1), 1).as_str())
+        );
+        assert_eq!(
+            kills[0].key(),
+            Some(keys::session_key(session, &SessionStep::Kill(1), 1).as_str())
+        );
+        assert!(!rig.kept(session).running);
+        let record = rig.record(session).unwrap();
+        assert!(!record.stop_pending);
+        assert_eq!(record.state, SessionState::Finished);
+    }
+
+    #[test]
+    fn a_session_resumed_after_its_first_prompt_failed_is_not_failed_again_by_a_later_restart() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = failed_at_its_first_prompt(&rig, session);
+
+        owner.resume(&rig.ctx(a())).unwrap();
+        rig.ticks(&mut owner, a(), 3);
+        assert_eq!(rig.execs("launch").len(), 2);
+        assert_eq!(
+            kept(&rig.ctx(a()).dir, session, 1),
+            (None, None),
+            "nothing is owed once the resume launched"
+        );
+        drop(owner);
+
+        let mut again = Owner::new(Plan {
+            launch: None,
+            ..plan(session, 1)
+        });
+        rig.ticks(&mut again, a(), 4);
+
+        let record = rig.record(session).unwrap();
+        assert_ne!(record.state, SessionState::Failed, "{record:?}");
+        assert!(record.failure.is_none(), "{record:?}");
+        assert_eq!(rig.execs("launch").len(), 2);
+        assert_eq!(
+            rig.execs("prompt").len(),
+            1,
+            "the first prompt is not sent again"
+        );
+    }
+
+    #[test]
+    fn a_resume_after_a_failed_first_prompt_kept_across_a_restart_launches_with_claude_code_s_session_id()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = failed_at_its_first_prompt(&rig, session);
+
+        owner.resume(&rig.ctx(a())).unwrap();
+        drop(owner);
+        let (launch, prompt) = kept(&rig.ctx(a()).dir, session, 1);
+        let mut again = Owner::new(Plan {
+            launch,
+            prompt,
+            ..plan(session, 1)
+        });
+        rig.ticks(&mut again, a(), 4);
+
+        let launches = rig.execs("launch");
+        assert_eq!(launches.len(), 2, "{:?}", rig.vims.calls());
+        assert_eq!(
+            launches[1].key(),
+            Some(keys::session_key(session, &SessionStep::Launch(2), 1).as_str())
+        );
+        assert!(
+            resumes(&launches[1].argv(), "cc-1"),
+            "{:?}",
+            launches[1].argv()
+        );
+        let record = rig.record(session).unwrap();
+        assert_ne!(record.state, SessionState::Failed, "{record:?}");
+        assert_eq!(
+            rig.execs("prompt").len(),
+            1,
+            "the first prompt is not sent again"
+        );
+    }
+
+    #[test]
+    fn a_restarted_owner_resumes_a_session_whose_launch_failed_from_the_launch_its_disk_kept() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        ran_and_failed(&rig, "launch", "no such file: claude\n");
+        let mut owner = Owner::new(plan(session, 1));
+        rig.ticks(&mut owner, a(), 4);
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Failed);
+        drop(owner);
+
+        let mut again = Owner::new(Plan {
+            launch: None,
+            ..plan(session, 1)
+        });
+        again.resume(&rig.ctx(a())).unwrap();
+        rig.ticks(&mut again, a(), 4);
+
+        assert_eq!(rig.execs("launch").len(), 2, "{:?}", rig.vims.calls());
+        assert_eq!(rig.kept(session).launches, 1);
+        let record = rig.record(session).unwrap();
+        assert_ne!(record.state, SessionState::Failed, "{record:?}");
+        assert!(record.fresh_resume);
     }
 }
