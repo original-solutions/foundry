@@ -5,6 +5,7 @@ export type AttentionKind =
   | "session_stuck"
   | "session_waiting"
   | "session_failed"
+  | "keyboard_held"
   | "setup_failed"
   | "gateway_unhealthy"
   | "disk_low"
@@ -38,6 +39,7 @@ const kindName: Record<AttentionKind, [one: string, several: string]> = {
   session_stuck: ["Session stuck", "sessions stuck"],
   session_waiting: ["Waiting for you", "sessions waiting for you"],
   session_failed: ["Session failed", "sessions failed"],
+  keyboard_held: ["You hold the keyboard", "keyboards you hold"],
   setup_failed: ["Setup failed", "setups failed"],
   gateway_unhealthy: ["Gateway unhealthy", "gateways unhealthy"],
   disk_low: ["Disk low", "machines low on disk"],
@@ -91,7 +93,7 @@ export function collapsed(text: string): string {
   return colon < 0 || reason === undefined ? head : head.slice(0, colon + 2) + reason.trim();
 }
 
-export const aboutASession = (item: AttentionItem) => item.kind === "session_waiting" || item.kind === "session_stuck" || item.kind === "session_failed";
+export const aboutASession = (item: AttentionItem) => item.kind === "session_waiting" || item.kind === "session_stuck" || item.kind === "session_failed" || item.kind === "keyboard_held";
 
 export const dismissable = (item: AttentionItem) => item.kind === "setting_overwritten";
 

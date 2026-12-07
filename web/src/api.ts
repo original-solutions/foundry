@@ -273,6 +273,16 @@ export async function stopSession(session: string): Promise<void> {
   if (status !== 204) throw refused(status, json);
 }
 
+export async function takeOver(session: string): Promise<void> {
+  const { status, json } = await post(`/api/sessions/${encodeURIComponent(session)}/take-over`);
+  if (status !== 204) throw refused(status, json);
+}
+
+export async function handBack(session: string): Promise<void> {
+  const { status, json } = await post(`/api/sessions/${encodeURIComponent(session)}/hand-back`);
+  if (status !== 204) throw refused(status, json);
+}
+
 export async function resumeSession(session: string): Promise<void> {
   const { status, json } = await post(`/api/sessions/${encodeURIComponent(session)}/resume`);
   if (status !== 204) throw refused(status, json);
