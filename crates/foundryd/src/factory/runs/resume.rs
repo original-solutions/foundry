@@ -2214,14 +2214,13 @@ fn moved_claim(
             turn_mode: super::turn_mode(events),
         },
     )?;
-    note(
+    note_step(
         ctx,
         run,
         RoundKind::Resume,
         &Step::WorkspaceCreated {
             workspace: workspace.to_string(),
-        }
-        .to_string(),
+        },
         "workspace-created",
     )?;
     Ok(ResumeStep::Moved {

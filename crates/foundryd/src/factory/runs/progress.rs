@@ -5717,6 +5717,33 @@ mod tests {
         }
 
         #[test]
+        fn an_accepted_questions_commenting_step_keeps_the_earlier_id_when_its_own_is_no_number() {
+            let primed = seen_after(PRIMED, "not-a-step", &[]);
+            assert_eq!(primed.questions_commenting, Some(4));
+            let rows: Vec<&str> = ACCEPTED
+                .iter()
+                .chain(LENIENT)
+                .filter(|(name, _)| *name == "QuestionsCommenting")
+                .map(|(_, text)| *text)
+                .collect();
+            assert!(
+                rows.iter()
+                    .any(|text| rest(text).parse::<u64>().is_err()
+                        && *text != "questions-commenting")
+            );
+            for text in rows {
+                let seen = seen_after(PRIMED, text, &[]);
+                let id = if text == "questions-commenting" {
+                    Some(0)
+                } else {
+                    rest(text).parse().ok().or(Some(4))
+                };
+                assert_eq!(seen.questions_commenting, id, "{text:?}");
+                assert!(seen.questions_intent_since_launch, "{text:?}");
+            }
+        }
+
+        #[test]
         fn a_rejected_launch_step_leaves_a_read_ledger_as_it_was() {
             let after: &[&[&str]] = &[
                 &[],

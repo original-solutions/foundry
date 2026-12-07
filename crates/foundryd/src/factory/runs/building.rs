@@ -6006,6 +6006,31 @@ mod tests {
             assert_eq!(rig.sim.labels(), ["factory:building"]);
         }
 
+        mod typed_launch_step {
+            use super::*;
+
+            #[test]
+            fn a_newest_launch_resending_step_of_another_count_is_not_this_ask() {
+                for newest in ["launch-resending 1", "launch-resending 00"] {
+                    let (mut rig, run) = built();
+                    show(&mut rig, SessionState::Idle, 0, 0);
+                    rig.worker.on_send(Err(SendRefused::NotIdle));
+                    let before = rig.events(&run).len();
+                    rig.step(&run, newest);
+                    assert_eq!(
+                        pass(&rig, &run),
+                        BuildStep::Launch(StartStep::Started { session: session() })
+                    );
+                    assert_eq!(sends(&rig), vec![launch_sent_again()], "{newest}");
+                    assert_eq!(
+                        steps_after(&rig, &run, before),
+                        [newest.to_owned(), "launch-resending 0".to_owned()],
+                        "{newest}"
+                    );
+                }
+            }
+        }
+
         /// A send that fails otherwise is the pass's error, as a reminder's is: the step is
         /// written before the send, and the next pass asks again under the same count, with
         /// no second line for it.

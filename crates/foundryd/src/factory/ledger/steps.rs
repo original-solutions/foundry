@@ -1183,6 +1183,9 @@ mod tests {
                 Step::StuckStop {
                     decision: r#"{"code":"session-stuck","stop":{"reason":"said so"}}"#.into(),
                 },
+                Step::StuckStop {
+                    decision: "{\"a\":\n \"b c\"} ".into(),
+                },
                 Step::StuckDetail {
                     detail: "refused: a b".into(),
                 },
@@ -2754,6 +2757,8 @@ pub(crate) mod launch_forms {
         ),
         ("StuckStop", "stuck-stop not json"),
         ("StuckStop", "stuck-stop "),
+        ("StuckStop", "stuck-stop {\"a\":\n \"b c\"} "),
+        ("StuckStop", "stuck-stop  {}\n"),
         ("StuckDetail", "stuck-detail refused: a b\nc"),
         ("StuckDetail", "stuck-detail "),
         ("StuckDetail", "stuck-detail  two spaces "),
@@ -2763,6 +2768,8 @@ pub(crate) mod launch_forms {
         ("QuestionsCommenting", "questions-commenting "),
         ("QuestionsCommenting", "questions-commenting soon"),
         ("QuestionsCommenting", "questions-commenting 1 2"),
+        ("QuestionsCommenting", "questions-commenting +5"),
+        ("QuestionsCommenting", "questions-commenting 007"),
     ];
 
     pub(crate) const LENIENT: &[(&str, &str)] = &[
