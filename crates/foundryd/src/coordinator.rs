@@ -5330,7 +5330,7 @@ mod tests {
         run_event(&h, 4, "finished");
         let (why, field) = refusal(&h, &turn_on("portal")).await;
         assert_eq!(field, Some("on"));
-        assert!(why.contains("a fleet run that has not ended"), "{why}");
+        assert!(why.contains("fleet runs that have not ended: #3 ("), "{why}");
         assert!(h.vims.calls().is_empty());
     }
 
@@ -7653,6 +7653,62 @@ mod tests {
             assert_eq!(field, Some(field::OWNERS));
             assert!(h.vims.calls().is_empty());
             assert_eq!(stored_host(&h).await, None);
+        }
+    }
+
+    mod fleet_runs_named {
+        use super::*;
+
+        fn stepped(h: &Hosted, issue: u64, to: &str) {
+            let me = h.coordinator.me;
+            let mut store = lock(&h.coordinator.store);
+            let version = store.own_next_factory_version().unwrap();
+            store
+                .apply_factory(
+                    &FactoryRecord {
+                        owner: me,
+                        version,
+                        body: FactoryBody::RunEvent(RunEvent {
+                            run: RunId::new("Trilogy-Care/portal", issue, 1).unwrap(),
+                            generation: 1,
+                            ts: "2026-10-04T10:00:00.000Z".into(),
+                            ms: 0,
+                            event: "state_changed".into(),
+                            data: serde_json::json!({"from": "ready", "to": to}),
+                            cause: None,
+                        }),
+                    },
+                    me,
+                )
+                .unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_refused_turn_on_names_each_unended_run_by_issue_and_step_in_issue_order() {
+            let h = hosted(|_| {});
+            stepped(&h, 2340, "building");
+            stepped(&h, 915, "building");
+            stepped(&h, 915, "pr-open");
+            stepped(&h, 1200, "building");
+            run_event(&h, 1200, "finished");
+            let (why, field) = refusal(&h, &turn_on("portal")).await;
+            assert_eq!(
+                why,
+                "cannot turn vims on while the project has fleet runs that have not ended: #915 (pr-open), #2340 (building)"
+            );
+            assert_eq!(field, Some("on"));
+            assert!(h.vims.calls().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_run_with_no_step_yet_is_named_as_claimed() {
+            let h = hosted(|_| {});
+            run_event(&h, 3, "step_changed");
+            let (why, _) = refusal(&h, &turn_on("portal")).await;
+            assert_eq!(
+                why,
+                "cannot turn vims on while the project has fleet runs that have not ended: #3 (claimed)"
+            );
         }
     }
 
