@@ -307,6 +307,7 @@ function Layout() {
                             running={terminalRunning(state, id)}
                             active={id === terminalId}
                             name={where?.name}
+                            command={!!where && !where.session}
                             glyph={where?.glyph}
                             finding={id === terminalId ? finding : 0}
                             onFindClose={() => setFinding(0)}

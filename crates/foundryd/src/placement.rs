@@ -6,7 +6,7 @@
 //! the shared settings has none to be over. When none qualifies it gives one [`Reason`] per
 //! machine, such as `trilogy-mac: load 1.8 over limit 1.0` or `old-mini: offline`.
 //!
-//! A create with `"machine": "choose"` (see [`crate::api`]) that finds no machine waits in this
+//! A create with `"machine": "choose"` that finds no machine waits in this
 //! machine's [`Queue`]. The queue is in memory and not synced, so only this machine's UI lists
 //! it, and a daemon that stops drops and logs each request. [`run`] tries the waiting requests
 //! again every [`RETRY_EVERY`], so a request is placed within a second of a sample that shows a
@@ -16,10 +16,6 @@
 //! they came, against one read of the samples per try, so a sample that lands mid-try never
 //! places a later request ahead of one that still waits; each create and session start then runs
 //! as a task of its own, so a machine slow to answer one request holds back no other.
-//!
-//! - `GET /api/placements`: `{"requests": [...]}`, each a [`Listed`].
-//! - `POST /api/placements/{id}/cancel`: `204`, and the request is never placed. One being
-//!   placed now is `409`; an id this machine holds no request for is `404`.
 //!
 //! A create sent to a machine counts as one more session on it, in every pick, until the
 //! second sample newer than the version held once the create was kept (the first may have been
@@ -38,19 +34,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axum::Json;
-use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
+use futures::future::BoxFuture;
 use serde::Serialize;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior};
 use uuid::Uuid;
 
-use crate::api::{self, Api};
 use crate::attention::{Fleet, Item, Kind, Source};
 use crate::machine::{self, Over, over_limits};
 use crate::store::{Store, StoreError};
@@ -63,6 +56,27 @@ pub const RETRY_EVERY: Duration = Duration::from_secs(1);
 
 /// How long a request waits before it raises a "placement waiting" item.
 pub const WAITING_ALERT_AFTER: Duration = Duration::from_secs(5 * 60);
+
+pub(crate) type Answer = Result<(StatusCode, serde_json::Value), CallError>;
+
+pub(crate) trait Makes: Send + Sync {
+    fn store(&self) -> &Arc<Mutex<Store>>;
+    fn online(&self) -> BTreeSet<MachineId>;
+    fn create_on<'a>(
+        &'a self,
+        machine: MachineId,
+        project: ProjectId,
+        base: &'a str,
+        name: &'a str,
+    ) -> BoxFuture<'a, Answer>;
+    fn start_on<'a>(
+        &'a self,
+        machine: MachineId,
+        workspace: WorkspaceId,
+        model: &'a str,
+        prompt: Option<&'a str>,
+    ) -> BoxFuture<'a, Answer>;
+}
 
 /// Why one machine was not picked.
 #[derive(Clone, Debug, PartialEq)]
@@ -245,6 +259,10 @@ pub enum Outcome {
     Failed(String),
 }
 
+pub fn vims_reason(text: &str) -> String {
+    format!("Vims: {text}")
+}
+
 /// Why a request cannot be cancelled.
 #[derive(Debug, PartialEq)]
 pub enum Refused {
@@ -288,6 +306,7 @@ struct Request {
     reasons: Vec<String>,
     phase: Phase,
     error: Option<String>,
+    vims: bool,
 }
 
 /// The newest sample held from each machine, loaded a little at a time: each read takes in only
@@ -417,7 +436,7 @@ pub(crate) struct Sent {
     pub machine: MachineId,
     /// The machine's name, for messages.
     pub name: String,
-    pub answer: Result<(StatusCode, serde_json::Value), CallError>,
+    pub answer: Answer,
     /// The session it brings, counted against the machine until
     /// [`settle`](Queue::settle) says whether it was made.
     pub pending: Reservation,
@@ -462,7 +481,7 @@ impl Queue {
     /// counts as a session on its machine until the caller settles it.
     pub(crate) async fn create(
         &self,
-        api: &Api,
+        api: &dyn Makes,
         project: ProjectId,
         base: &str,
         name: &str,
@@ -477,7 +496,7 @@ impl Queue {
     /// a session on it, or the reasons no machine qualifies, as the UI shows them.
     async fn choose(
         &self,
-        api: &Api,
+        api: &dyn Makes,
         tried: &BTreeSet<MachineId>,
     ) -> Result<Result<Picked, Vec<String>>, StoreError> {
         let view = self.view(api).await?;
@@ -499,7 +518,7 @@ impl Queue {
     /// picked and tried, until one takes the call or none qualifies.
     async fn send(
         &self,
-        api: &Api,
+        api: &dyn Makes,
         mut picked: Picked,
         project: ProjectId,
         base: &str,
@@ -515,7 +534,7 @@ impl Queue {
                 pending,
             } = picked;
             tried.insert(machine);
-            let answer = api::create_on(api, machine, project, base, name).await;
+            let answer = api.create_on(machine, project, base, name).await;
             let Some(why) = answer.as_ref().err().and_then(unreachable) else {
                 return Ok(Ok(Sent {
                     machine,
@@ -599,7 +618,7 @@ impl Queue {
 
     /// Reads the samples and lets each kept create see the newest of its machine's, so every
     /// sample is seen while creates count, not only those a pick happens to read.
-    async fn watch(&self, api: &Api) -> Result<(), StoreError> {
+    async fn watch(&self, api: &dyn Makes) -> Result<(), StoreError> {
         let view = self.view(api).await?;
         age(&mut lock(&self.pending), &view);
         Ok(())
@@ -610,7 +629,7 @@ impl Queue {
     /// counts no more.
     pub(crate) async fn settle(
         &self,
-        api: &Api,
+        api: &dyn Makes,
         machine: MachineId,
         pending: Reservation,
         made: bool,
@@ -618,7 +637,7 @@ impl Queue {
         if !made {
             return;
         }
-        let held = on_store(&api.store, |store| store.versions())
+        let held = on_store(api.store(), |store| store.versions())
             .await
             .ok()
             .and_then(|versions| versions.get(&machine).copied())
@@ -630,7 +649,7 @@ impl Queue {
     /// sample is at or over, or `None` when it is under every one.
     pub(crate) async fn warning(
         &self,
-        api: &Api,
+        api: &dyn Makes,
         machine: MachineId,
     ) -> Result<Option<String>, StoreError> {
         let view = self.view(api).await?;
@@ -660,10 +679,10 @@ impl Queue {
 
     /// Each listed machine's newest sample, in the list's order, and this machine's when it is
     /// not listed; only the records written since the last read are loaded.
-    async fn view(&self, api: &Api) -> Result<View, StoreError> {
-        let online = api.peers.online();
+    async fn view(&self, api: &dyn Makes) -> Result<View, StoreError> {
+        let online = api.online();
         let samples = Arc::clone(&self.samples);
-        let (mut newest, settings) = on_store(&api.store, move |store| {
+        let (mut newest, settings) = on_store(api.store(), move |store| {
             let mut samples = lock(&samples);
             samples.load(store)?;
             Ok::<_, StoreError>((samples.newest.clone(), store.settings()?))
@@ -681,14 +700,34 @@ impl Queue {
         })
     }
 
+    pub(crate) async fn preview_now(&self, api: &dyn Makes) -> Result<Preview, StoreError> {
+        let view = self.view(api).await?;
+        Ok(preview(self.me, &view))
+    }
+
     /// Adds a request that no machine takes now, for the `reasons` given, and returns its id.
     pub fn wait(&self, want: Want, reasons: Vec<String>) -> Uuid {
-        let id = Uuid::new_v4();
         tracing::info!(
             "placement: {} waits for a machine: {}",
             want.name,
             reasons.join("; ")
         );
+        self.push(want, reasons, false)
+    }
+
+    pub fn wait_on_vims(&self, want: Want, reason: &str) -> Uuid {
+        tracing::info!("placement: {} waits on Vims: {reason}", want.name);
+        self.push(want, vec![vims_reason(reason)], true)
+    }
+
+    pub fn fail_on_vims(&self, want: Want, error: String) -> Uuid {
+        let id = self.push(want, Vec::new(), true);
+        self.finish(id, Outcome::Failed(error));
+        id
+    }
+
+    fn push(&self, want: Want, reasons: Vec<String>, vims: bool) -> Uuid {
+        let id = Uuid::new_v4();
         let since = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
@@ -700,8 +739,22 @@ impl Queue {
             reasons,
             phase: Phase::Waiting,
             error: None,
+            vims,
         });
         id
+    }
+
+    pub fn reword_vims(&self, id: Uuid, reason: &str) {
+        if let Some(request) = lock(&self.requests)
+            .iter_mut()
+            .find(|r| r.id == id && r.vims)
+        {
+            request.reasons = vec![vims_reason(reason)];
+        }
+    }
+
+    pub fn holds(&self, id: Uuid) -> bool {
+        lock(&self.requests).iter().any(|r| r.id == id)
     }
 
     /// Every request held, in the order they came.
@@ -758,7 +811,7 @@ impl Queue {
     fn waiting(&self) -> Vec<Uuid> {
         lock(&self.requests)
             .iter()
-            .filter(|r| r.phase == Phase::Waiting)
+            .filter(|r| r.phase == Phase::Waiting && !r.vims)
             .map(|r| r.id)
             .collect()
     }
@@ -806,13 +859,13 @@ impl Queue {
     /// request holds back no other.
     async fn retry(
         self: &Arc<Self>,
-        api: &Api,
+        api: &Arc<dyn Makes>,
         placing: &mut JoinSet<()>,
     ) -> Result<(), StoreError> {
         // One read of the samples for the whole round: a sample that lands while the round runs
         // can free a machine for a later request after an earlier one found none, and would
         // place it ahead.
-        let view = self.view(api).await?;
+        let view = self.view(&**api).await?;
         for id in self.waiting() {
             let picked = match self.picked(&view, &BTreeSet::new()) {
                 Ok(picked) => picked,
@@ -827,15 +880,15 @@ impl Queue {
             let Some(want) = self.begin(id) else {
                 continue;
             };
-            let (queue, api) = (Arc::clone(self), api.clone());
-            placing.spawn(async move { queue.place_picked(&api, id, want, picked).await });
+            let (queue, api) = (Arc::clone(self), Arc::clone(api));
+            placing.spawn(async move { queue.place_picked(&*api, id, want, picked).await });
         }
         Ok(())
     }
 
     /// Places request `id`, already marked as being placed, on the machine `picked` for it:
     /// the create, then its session.
-    async fn place_picked(&self, api: &Api, id: Uuid, want: Want, picked: Picked) {
+    async fn place_picked(&self, api: &dyn Makes, id: Uuid, want: Want, picked: Picked) {
         let sent = self
             .send(api, picked, want.project, &want.base, &want.name)
             .await;
@@ -889,11 +942,11 @@ fn age(pending: &mut Vec<Pending>, view: &View) {
 /// Starts `want`'s session in the workspace the create sent to `machine`, named `name`, made,
 /// as `answer` says, or says why it was not placed.
 async fn start(
-    api: &Api,
+    api: &dyn Makes,
     want: &Want,
     machine: MachineId,
     name: &str,
-    answer: Result<(StatusCode, serde_json::Value), CallError>,
+    answer: Answer,
 ) -> Outcome {
     let made = match answer {
         Ok((StatusCode::CREATED, made)) => made,
@@ -921,12 +974,14 @@ async fn start(
             want.name
         ));
     };
-    let why =
-        match api::start_on(api, machine, workspace, &want.model, want.prompt.as_deref()).await {
-            Ok((StatusCode::CREATED, _)) => return Outcome::Placed,
-            Ok((_, refused)) => said(&refused),
-            Err(refused) => refused.to_string(),
-        };
+    let why = match api
+        .start_on(machine, workspace, &want.model, want.prompt.as_deref())
+        .await
+    {
+        Ok((StatusCode::CREATED, _)) => return Outcome::Placed,
+        Ok((_, refused)) => said(&refused),
+        Err(refused) => refused.to_string(),
+    };
     Outcome::Failed(format!(
         "{} was made on {name}, but its session did not start: {why}",
         want.name
@@ -974,8 +1029,7 @@ impl Source for Queue {
 /// Tries the waiting requests every [`RETRY_EVERY`] for as long as the daemon runs, and while
 /// none waits but creates still count, reads the samples that age them. The placements under
 /// way are its tasks: they end with it, and one that panics takes it down as well.
-pub async fn run(api: Api) {
-    let queue = Arc::clone(&api.placements);
+pub(crate) async fn run(api: Arc<dyn Makes>, queue: Arc<Queue>) {
     let mut placing = JoinSet::new();
     let mut every = tokio::time::interval(RETRY_EVERY);
     every.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -991,7 +1045,7 @@ pub async fn run(api: Api) {
         let tried = if !queue.waiting().is_empty() {
             queue.retry(&api, &mut placing).await
         } else if queue.counting() {
-            queue.watch(&api).await
+            queue.watch(&*api).await
         } else {
             continue;
         };
@@ -999,48 +1053,6 @@ pub async fn run(api: Api) {
             tracing::warn!("placement: the waiting requests were not tried: {error}");
         }
     }
-}
-
-/// `GET /api/placements`.
-pub(crate) async fn list(State(api): State<Api>) -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "requests": api.placements.list() }))
-}
-
-pub(crate) async fn preview_now(State(api): State<Api>) -> Response {
-    match api.placements.view(&api).await {
-        Ok(view) => Json(preview(api.placements.me, &view)).into_response(),
-        Err(error) => {
-            tracing::warn!("placement: no preview: {error}");
-            let message = "the machines' samples could not be read";
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": message })),
-            )
-                .into_response()
-        }
-    }
-}
-
-/// `POST /api/placements/{id}/cancel`.
-pub(crate) async fn cancel(State(api): State<Api>, Path(id): Path<String>) -> Response {
-    let refused = match id.parse() {
-        Ok(id) => match api.placements.cancel(id) {
-            Ok(()) => return StatusCode::NO_CONTENT.into_response(),
-            Err(refused) => refused,
-        },
-        Err(_) => Refused::Unknown,
-    };
-    let (status, message) = match refused {
-        Refused::Unknown => (
-            StatusCode::NOT_FOUND,
-            format!("this machine holds no request {id:?}"),
-        ),
-        Refused::Placing => (
-            StatusCode::CONFLICT,
-            format!("request {id} is being placed now, so it can no longer be cancelled"),
-        ),
-    };
-    (status, Json(serde_json::json!({ "error": message }))).into_response()
 }
 
 #[cfg(test)]
@@ -1053,6 +1065,7 @@ mod tests {
     use foundry_proto::settings::{Limits, SharedSettings};
 
     use super::*;
+    use crate::api::Api;
     use crate::attention::{Fleet, Kind};
     use foundry_proto::hex::Hex;
     use foundry_proto::units::Bytes;
@@ -1598,7 +1611,7 @@ mod tests {
         queue.wait(want("second"), Vec::new());
 
         let round = {
-            let (queue, api) = (Arc::clone(&queue), api.clone());
+            let (queue, api): (_, Arc<dyn Makes>) = (Arc::clone(&queue), Arc::new(api.clone()));
             tokio::spawn(async move {
                 let mut placing = JoinSet::new();
                 queue.retry(&api, &mut placing).await.unwrap();
@@ -1630,7 +1643,8 @@ mod tests {
         drop(placing);
 
         let mut placing = JoinSet::new();
-        queue.retry(&api, &mut placing).await.unwrap();
+        let makes: Arc<dyn Makes> = Arc::new(api.clone());
+        queue.retry(&makes, &mut placing).await.unwrap();
         assert_eq!(
             phases(&queue),
             [
@@ -1647,6 +1661,81 @@ mod tests {
         queue.wait(want("a"), Vec::new());
         queue.wait(want("b"), Vec::new());
         assert_eq!(queue.drop_all(), 2);
+        assert!(queue.list().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod vims_waits {
+    use super::*;
+
+    fn want(name: &str) -> Want {
+        Want {
+            project: ProjectId::random(),
+            base: String::new(),
+            name: name.into(),
+            model: "opus".into(),
+            prompt: None,
+        }
+    }
+
+    #[test]
+    fn a_request_waiting_on_vims_is_listed_with_vimss_reason() {
+        let queue = Queue::new(MachineId::random());
+        let id = queue.wait_on_vims(want("fix"), "Vims is full: 8 of 8 vCPU in use");
+        let listed = queue.list();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, id);
+        assert_eq!(listed[0].state, Phase::Waiting);
+        assert_eq!(
+            listed[0].reasons,
+            ["Vims: Vims is full: 8 of 8 vCPU in use"]
+        );
+        assert_eq!(vims_reason("no credit"), "Vims: no credit");
+        assert!(queue.holds(id));
+    }
+
+    #[test]
+    fn a_retry_never_places_a_request_waiting_on_vims_on_a_machine() {
+        let queue = Queue::new(MachineId::random());
+        let vims = queue.wait_on_vims(want("on vims"), "full");
+        let machine = queue.wait(want("on a machine"), Vec::new());
+        assert_eq!(queue.waiting(), [machine]);
+        assert!(!queue.waiting().contains(&vims));
+    }
+
+    #[test]
+    fn a_request_waiting_on_vims_is_cancelled_like_any_other_and_is_no_longer_held() {
+        let queue = Queue::new(MachineId::random());
+        let id = queue.wait_on_vims(want("fix"), "full");
+        assert_eq!(queue.cancel(id), Ok(()));
+        assert!(queue.list().is_empty());
+        assert!(!queue.holds(id));
+        assert_eq!(queue.cancel(id), Err(Refused::Unknown));
+    }
+
+    #[test]
+    fn its_reason_is_reworded_while_it_waits_and_it_is_dropped_with_the_rest() {
+        let queue = Queue::new(MachineId::random());
+        let id = queue.wait_on_vims(want("fix"), "full");
+        queue.reword_vims(id, "out of credit");
+        assert_eq!(queue.list()[0].reasons, ["Vims: out of credit"]);
+        assert_eq!(queue.drop_all(), 1);
+        assert!(!queue.holds(id));
+    }
+
+    #[test]
+    fn a_request_begun_for_its_create_is_placing_and_leaves_the_queue_when_placed() {
+        let queue = Queue::new(MachineId::random());
+        let id = queue.wait_on_vims(want("fix"), "full");
+        assert!(queue.begin(id).is_some());
+        assert_eq!(queue.list()[0].state, Phase::Placing);
+        assert_eq!(queue.cancel(id), Err(Refused::Placing));
+        queue.finish(id, Outcome::Wait(Some(vec![vims_reason("out of credit")])));
+        assert_eq!(queue.list()[0].state, Phase::Waiting);
+        assert_eq!(queue.list()[0].reasons, ["Vims: out of credit"]);
+        assert!(queue.begin(id).is_some());
+        queue.finish(id, Outcome::Placed);
         assert!(queue.list().is_empty());
     }
 }
