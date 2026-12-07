@@ -899,3 +899,148 @@ mod results_once {
         assert!(worker.turn(id, 2).is_err());
     }
 }
+
+mod gate_rest {
+    use super::*;
+    use crate::factory::vims::fake::real;
+
+    fn idle(relayed: &Relayed) -> SessionId {
+        let id = relayed.started();
+        relayed.append(&marked(1));
+        relayed.append(&stopped("one done"));
+        relayed.ticks(4);
+        relayed.rig.on("pause", "{}");
+        id
+    }
+
+    fn order(relayed: &Relayed) -> Vec<&'static str> {
+        relayed
+            .rig
+            .fake
+            .calls()
+            .iter()
+            .filter_map(|call| {
+                let argv = call.argv();
+                if call.command() == "pause" {
+                    Some("pause")
+                } else if argv.contains(&"foundry-relay-read".to_owned()) {
+                    Some("read")
+                } else if argv.contains(&"foundry-relay-capture".to_owned()) {
+                    Some("capture")
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    fn rested(relayed: &Relayed) {
+        for _ in 0..12 {
+            if relayed.worker().rest(build_id()).is_ok() {
+                return;
+            }
+            relayed.ticks(1);
+        }
+        panic!("the build was never put at rest");
+    }
+
+    fn execs(relayed: &Relayed) -> usize {
+        relayed.rig.calls_of("exec").len()
+    }
+
+    #[test]
+    fn the_pause_waits_for_a_read_of_the_journal_and_a_capture_of_the_pane() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        let first = relayed.worker().rest(build_id());
+        assert!(
+            matches!(first, Err(WorkerError::Unreachable(_))),
+            "{first:?}"
+        );
+        assert!(relayed.rig.calls_of("pause").is_empty());
+        rested(&relayed);
+        let calls = order(&relayed);
+        let pause = calls.iter().position(|call| *call == "pause").unwrap();
+        let read = calls[..pause].iter().rposition(|call| *call == "read");
+        let capture = calls[..pause].iter().rposition(|call| *call == "capture");
+        assert!(read.is_some(), "{calls:?}");
+        assert!(capture > read, "{calls:?}");
+    }
+
+    #[test]
+    fn a_build_at_rest_for_its_gate_is_sent_to_read_and_woken_by_nothing() {
+        let relayed = Relayed::new();
+        let id = idle(&relayed);
+        rested(&relayed);
+        relayed
+            .relay
+            .with(id, |owner, _| {
+                owner.send(2, "[foundry message 2] go on".to_owned(), None)
+            })
+            .unwrap();
+        relayed.rig.on("start", "{}");
+        let before = execs(&relayed);
+        relayed.ticks(6);
+        relayed.worker().tidy();
+        relayed.ticks(6);
+        relayed.append(&marked(2));
+        relayed.append(&stopped("two done"));
+        relayed.ticks(6);
+        assert_eq!(execs(&relayed), before);
+        assert!(relayed.rig.calls_of("start").is_empty());
+    }
+
+    #[test]
+    fn a_restart_leaves_a_build_at_rest_for_its_gate_alone() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        rested(&relayed);
+        let restarted = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &restarted);
+        worker.tidy();
+        let before = execs(&relayed);
+        relayed.tick(&restarted, 8);
+        assert_eq!(execs(&relayed), before);
+    }
+
+    #[test]
+    fn the_wake_ends_the_rest_and_the_session_is_sent_to_again() {
+        let relayed = Relayed::new();
+        let id = idle(&relayed);
+        rested(&relayed);
+        relayed
+            .relay
+            .with(id, |owner, _| {
+                owner.send(2, "[foundry message 2] go on".to_owned(), None)
+            })
+            .unwrap();
+        relayed.ticks(4);
+        assert_eq!(relayed.relay_execs("send"), 1);
+        relayed.rig.on("start", "{}");
+        relayed.worker().wake(build_id()).unwrap();
+        relayed.ticks(6);
+        assert_eq!(relayed.relay_execs("send"), 2);
+    }
+
+    #[test]
+    fn a_stop_on_a_workspace_that_is_not_running_wakes_nothing() {
+        let relayed = Relayed::new();
+        let id = idle(&relayed);
+        relayed.rig.fake.on(
+            "list",
+            Reply::ok(real::list(&[(WS, "build", "asleep", "idle")])),
+        );
+        relayed.ticks(4);
+        relayed
+            .relay
+            .with(id, |owner, _| {
+                owner.send(2, "[foundry message 2] go on".to_owned(), None)
+            })
+            .unwrap();
+        relayed.rig.on("start", "{}");
+        relayed.worker().keep(build_id()).unwrap();
+        relayed.ticks(8);
+        assert!(relayed.rig.calls_of("start").is_empty());
+        assert_eq!(relayed.relay_execs("send"), 1);
+    }
+}
