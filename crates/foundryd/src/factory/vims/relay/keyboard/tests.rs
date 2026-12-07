@@ -304,6 +304,67 @@ mod take_over {
     }
 
     #[test]
+    fn take_over_waits_while_the_owner_rechecks_and_keeps_the_factory_keyboard() {
+        let rig = Rig::new();
+        let session = idle(&rig);
+        rig.relay
+            .with(session, |owner, _| owner.recheck = true)
+            .unwrap();
+
+        assert_eq!(rig.relay.take_over(session), Ok(TakeOver::Waiting));
+        assert_eq!(rig.keyboard(session), Keyboard::Factory);
+    }
+
+    #[test]
+    fn take_over_is_refused_while_the_factory_is_halted() {
+        let rig = Rig::new();
+        let session = idle(&rig);
+        rig.relay
+            .with(session, |owner, _| owner.set_halted(true))
+            .unwrap();
+
+        let reason = refused(rig.relay.take_over(session));
+        assert!(reason.contains("at rest"), "{reason}");
+        assert_eq!(rig.keyboard(session), Keyboard::Factory);
+    }
+
+    #[test]
+    fn take_over_of_a_stored_session_this_relay_does_not_own_says_it_is_not_here() {
+        let rig = Rig::new();
+        let session = idle(&rig);
+        let record = rig.record(session);
+        let other = Rig::new();
+        other
+            .store
+            .lock()
+            .unwrap()
+            .apply_factory(
+                &foundry_proto::factory::FactoryRecord {
+                    owner: a(),
+                    version: 1,
+                    body: foundry_proto::factory::FactoryBody::HostSession(record),
+                },
+                a(),
+            )
+            .unwrap();
+
+        let reason = refused(other.relay.take_over(session));
+        assert!(reason.contains("not running on this machine"), "{reason}");
+        let reason = refused(other.relay.hand_back(session));
+        assert!(reason.contains("not running on this machine"), "{reason}");
+    }
+
+    #[test]
+    fn take_over_of_a_session_still_settling_is_refused() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        rig.relay.own(plan(session, factory()));
+
+        let reason = refused(rig.relay.take_over(session));
+        assert!(reason.contains("settling"), "{reason}");
+    }
+
+    #[test]
     fn take_over_of_a_session_nobody_knows_is_unknown() {
         let rig = Rig::new();
         assert_eq!(
@@ -427,6 +488,48 @@ mod hand_back {
         assert_eq!(view.access(), Some(Access::ReadOnly));
         let reopened = View::open(&rig.relay, session).unwrap();
         assert_eq!(reopened.access(), Some(Access::ReadOnly));
+    }
+
+    #[test]
+    fn hand_back_of_an_asleep_session_writes_handing_back_and_runs_no_fence() {
+        let rig = Rig::new();
+        let session = idle(&rig);
+        rig.relay.take_over(session).unwrap();
+        rig.relay
+            .with(session, |owner, _| owner.session.power = Power::Asleep)
+            .unwrap();
+        let fences = rig.execs("fence").len();
+
+        rig.relay.hand_back(session).unwrap();
+
+        assert_eq!(rig.keyboard(session), Keyboard::HandingBack { target: 0 });
+        assert_eq!(rig.execs("fence").len(), fences);
+    }
+
+    #[test]
+    fn a_fence_that_answers_not_owner_overtakes_the_owner() {
+        let rig = Rig::new();
+        let session = idle(&rig);
+        rig.relay.take_over(session).unwrap();
+        let other = scripts::Caller::new(
+            session,
+            scripts::Owner {
+                generation: 2,
+                machine: MachineId(Uuid::from_u128(0x3ac0_0000_0000_4000_8000_0000_0000_0002)),
+            },
+        );
+        rig.vims.output(WS, &scripts::fence_exec(&other)).unwrap();
+
+        rig.relay.hand_back(session).unwrap();
+
+        let standing = rig
+            .relay
+            .with(session, |owner, _| owner.standing())
+            .unwrap();
+        assert_eq!(
+            standing,
+            crate::factory::vims::relay::owner::Standing::Overtaken
+        );
     }
 
     #[test]
