@@ -1,10 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { changesQuery } from "./ChangesPanel";
+import { changesQuery } from "./changesRead";
 import type { Located } from "./fleet";
 import { nextSteps, type NextStep } from "./next";
 import { gone, pollEvery } from "./poll";
-import { CHECKS_EVERY, shippingQuery } from "./Shipping";
+import { CHECKS_EVERY, shippingQuery } from "./shippingRead";
 
 export function offersNext(located: Located | undefined, here: string | undefined): boolean {
   return !!located?.session && located.glyph === "ready" && here !== undefined && located.machine.id === here;

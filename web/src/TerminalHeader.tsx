@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useContext, useRef } from "react";
 import { useLeaving } from "./Archive";
-import { changesQuery, GLANCE_EVERY } from "./ChangesPanel";
+import { changesQuery, GLANCE_EVERY } from "./changesRead";
 import { findKey } from "./FindBar";
 import { totals } from "./changes";
 import { branchOf, newestHostSessions, type Located } from "./fleet";

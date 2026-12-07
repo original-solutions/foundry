@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Changes, Mark } from "./api";
-import { GLANCE_EVERY } from "./ChangesPanel";
+import { GLANCE_EVERY } from "./changesRead";
 import type { Glyph } from "./labels";
 import { StepsFiles } from "./StepsFiles";
 import { json, renderApp } from "./test-utils";

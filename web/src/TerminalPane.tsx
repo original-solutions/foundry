@@ -6,7 +6,7 @@ import "@xterm/xterm/css/xterm.css";
 import { memo, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { SCROLLBACK_LINES } from "./generated/limits";
 import { MAX_FILE, sendFile, type FileChange } from "./api";
-import { changesQuery } from "./ChangesPanel";
+import { changesQuery } from "./changesRead";
 import { FindBar } from "./FindBar";
 import { DropOverlay, SendingChip } from "./Handoff";
 import { KeyBar } from "./KeyBar";

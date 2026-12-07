@@ -1,14 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import { workspaceShipping, type PullRequest, type Shipping } from "./api";
+import type { PullRequest, Shipping } from "./api";
 import { plural, words } from "./labels";
 import { buttonShape } from "./Modal";
 import { pollEvery } from "./poll";
-
-export const shippingQuery = (workspace: string) => ({ queryKey: ["pr", workspace], queryFn: () => workspaceShipping(workspace) });
-
-export const CHECKS_EVERY = 60_000;
-
-export const SHIPPING_STALE = 30_000;
+import { CHECKS_EVERY, SHIPPING_STALE, shippingQuery } from "./shippingRead";
 
 export const checksPending = (s: Shipping | undefined) => s?.pr?.state === "open" && s.pr.checks === "pending";
 

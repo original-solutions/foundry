@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Changes, FactoryStatus, HostSession, Shipping } from "./api";
-import { changesQuery, GLANCE_EVERY } from "./ChangesPanel";
+import { changesQuery, GLANCE_EVERY } from "./changesRead";
 import { fleet, locate } from "./fleet";
 import { Keyboards } from "./HostRunCard";
 import { headerFit, TerminalHeader } from "./TerminalHeader";
