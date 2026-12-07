@@ -62,7 +62,6 @@ impl Refusal {
     }
 }
 
-/// The reason for a host setting of a repo that is not on GitHub.
 pub const NOT_ON_GITHUB: &str = "cannot run a repo that is not on GitHub on vims";
 
 /// The reason for an edit of a Vims project's login that is not the stored one.
@@ -167,7 +166,6 @@ pub fn owner_of(url: &str) -> Option<String> {
     repo.split_once('/').map(|(owner, _)| owner.to_owned())
 }
 
-/// Whether the repo at `url` is on GitHub, so has an owner.
 pub fn on_github(url: &str) -> bool {
     owner_of(url).is_some()
 }

@@ -2189,7 +2189,7 @@ fn project_host(
             return breaks(rules::NO_TOKEN.to_owned(), Some(field::LOGIN));
         }
     }
-    let (true, Some(repo)) = (rules::on_github(&entry.repo), github_repo(&entry.repo)) else {
+    let Some(repo) = github_repo(&entry.repo) else {
         return breaks(rules::NOT_ON_GITHUB.to_owned(), None);
     };
     let ask = VimsAsk {

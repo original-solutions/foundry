@@ -1372,7 +1372,7 @@ async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Re
 
 /// Whether a project on `repo` may have its factory on: an `https://github.com/` URL that
 /// names a repo.
-fn on_github(repo: &str) -> bool {
+fn on_github_https(repo: &str) -> bool {
     repo.starts_with(GITHUB_HTTPS) && github_repo(repo).is_some()
 }
 
@@ -1447,7 +1447,7 @@ async fn project_factory(
     let mut default_login = None;
     let logins = match named {
         named if !named.is_empty() => {
-            if edit.on && !held_on && !on_github(&held_project.repo) {
+            if edit.on && !held_on && !on_github_https(&held_project.repo) {
                 return Err(refused_url());
             }
             // A `login`-only edit naming the stored first login keeps the stored list, so a
@@ -1484,7 +1484,7 @@ async fn project_factory(
                     rules::field::LOGINS,
                 ));
             }
-            if !on_github(&held_project.repo) {
+            if !on_github_https(&held_project.repo) {
                 return Err(refused_url());
             }
             // Read through `secrets::try_github_default` and not `secrets::github_default`: it
