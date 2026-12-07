@@ -7,7 +7,7 @@ import { useComposerDraft } from "./composerDraft";
 import { FactoryContext } from "./factory";
 import { emptyState, type MachineView } from "./fleet";
 import { SettingsProjects } from "./SettingsProjects";
-import { liveRun, settings } from "./test-fixtures";
+import { heldUp, liveRun, settings } from "./test-fixtures";
 import { json, mockFetch, pageProps, renderApp } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -1089,69 +1089,86 @@ describe("SettingsProjects: runs that have not ended", () => {
   const vims: VimsHost = { kind: "vims", owners: ["O"], login: "tomkaczocha", vcpu_limit: 8 };
   const vimsOff: ProjectHost = { kind: "vims", on: false, paused: false, login: "", template: "tpl", gate_template: "" };
   const fleetOn: ProjectFactory = { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal" };
-  const machines = [machine("m1", "studio"), machine("m2", "laptop")];
+  const machines = [machine("m1", "studio"), machine("m2", "laptop"), machine("m3", "desk")];
   const review = liveRun({ run: "O__foundry__915__1", step: "pr-open", machine: "m1", pr_url: "https://github.com/O/foundry/pull/916" });
   const building = liveRun({ run: "O__foundry__2340__1", step: "building", machine: "m2" });
-  const statuses = { p2: { project: "p2", runs: [review, building] } as unknown as FactoryStatus };
-  const reason = "cannot turn vims on while the project has fleet runs that have not ended: #915 (pr-open), #2340 (building)";
-  const showRuns = (over: Given = {}) => show({ factory: { p1: off, p2: off }, vims, projectHost: { p2: vimsOff }, machines, statuses, ...over });
+  const stuck = heldUp({ run: "O__foundry__7__2", kind: "stuck", machine: "m3" });
+  const status = (over: Partial<FactoryStatus> = {}) => ({ p2: { project: "p2", runs: [review, building], held_up: [stuck], ...over } as unknown as FactoryStatus });
+  const reason = "cannot turn vims on while the project has fleet runs that have not ended: #7 (stuck), #915 (pr-open), #2340 (building)";
+  const guidance =
+    "These runs end only while this project's Factory is on. In one save, tick this project's Pause claims and turn Factory on. On the Factory view, stop each building run, merge or close each open pull request, and close the issue of any run still in triage (reopen that issue only once Vims is on). Leave stuck and needs-info issues open; the next pass ends those runs. When the Factory view shows none of this project's runs, turn Factory off and Vims on in one save, leaving Pause claims ticked. If this list is still here after that save, a run is still open: turn Factory back on and repeat. Once Vims is on, untick Pause claims.";
+  const showRuns = (over: Given = {}) => show({ factory: { p1: off, p2: off }, vims, projectHost: { p2: vimsOff }, machines, statuses: status(), ...over });
   const vimsRow = () => within(block("foundry")).getByLabelText("Vims for foundry").closest("[data-row]") as HTMLElement;
   const runs = () => within(vimsRow()).queryByRole("list", { name: "Runs that have not ended" });
   const flipVims = () => fireEvent.click(within(block("foundry")).getByRole("switch", { name: "Vims for foundry" }));
+  const refused = () => json(409, { error: `the edit breaks a project rule: 3f2b7c1e-9a4d-4e2f-8b1a-0c5d6e7f8a9b ${reason}`, field: "on" });
 
-  it("shows a refused turn-on without the machine id, and lists each run with its issue, step, machine, pull request and Stop", async () => {
-    const calls = mockFetch(json(409, { error: `the edit breaks a project rule: 3f2b7c1e-9a4d-4e2f-8b1a-0c5d6e7f8a9b ${reason}`, field: "on" }), json(200, { message: "Stop recorded." }));
+  it("shows a refused turn-on without the machine id, lists each run with its issue, step, machine and pull request, and says how to end them, with no Stop", async () => {
+    mockFetch(refused());
     await showRuns();
     flipVims();
     fireEvent.click(screen.getByRole("button", { name: /^Save/ }));
     await waitFor(() => expect(within(vimsRow()).getByText(`the edit breaks a project rule: ${reason}`)).toBeDefined());
     expect(vimsRow().textContent).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/);
     const items = within(runs()!).getAllByRole("listitem");
-    expect(items).toHaveLength(2);
-    const [first, second] = items.map((item) => within(item));
-    expect(first.getByRole("link", { name: "#915" }).getAttribute("href")).toBe("https://github.com/O/foundry/issues/915");
-    expect(items[0].textContent).toContain("pr-open");
-    expect(items[0].textContent).toContain("studio");
-    expect(items[0].textContent).not.toContain("m1");
-    expect(first.getByRole("link", { name: /pull request/i }).getAttribute("href")).toBe("https://github.com/O/foundry/pull/916");
-    expect(items[0].textContent).toContain("ends when this pull request is merged or closed");
-    expect(first.queryByRole("button", { name: "Stop #915" })).toBeNull();
-    expect(second.getByRole("link", { name: "#2340" }).getAttribute("href")).toBe("https://github.com/O/foundry/issues/2340");
-    expect(items[1].textContent).toContain("building");
-    expect(items[1].textContent).toContain("laptop");
-    expect(items[1].textContent).not.toContain("ends when this pull request");
-    expect(second.queryByRole("link", { name: /pull request/i })).toBeNull();
-    fireEvent.click(second.getByRole("button", { name: "Stop #2340" }));
-    fireEvent.click(second.getByRole("button", { name: "Stop the run" }));
-    await waitFor(() => expect(posts(calls)).toHaveLength(2));
-    expect(posts(calls)[1]).toMatchObject({ url: `/api/factory/runs/${encodeURIComponent("O__foundry__2340__1")}/stop`, method: "POST" });
+    expect(items).toHaveLength(3);
+    const [first, second, third] = items.map((item) => within(item));
+    expect(first.getByRole("link", { name: "#7" }).getAttribute("href")).toBe("https://github.com/O/foundry/issues/7");
+    expect(items[0].textContent).toContain("stuck");
+    expect(items[0].textContent).toContain("desk");
+    expect(first.queryByRole("link", { name: /pull request/i })).toBeNull();
+    expect(second.getByRole("link", { name: "#915" }).getAttribute("href")).toBe("https://github.com/O/foundry/issues/915");
+    expect(items[1].textContent).toContain("pr-open");
+    expect(items[1].textContent).toContain("studio");
+    expect(items[1].textContent).not.toContain("m1");
+    expect(second.getByRole("link", { name: /pull request/i }).getAttribute("href")).toBe("https://github.com/O/foundry/pull/916");
+    expect(third.getByRole("link", { name: "#2340" }).getAttribute("href")).toBe("https://github.com/O/foundry/issues/2340");
+    expect(items[2].textContent).toContain("building");
+    expect(items[2].textContent).toContain("laptop");
+    expect(third.queryByRole("link", { name: /pull request/i })).toBeNull();
+    expect(vimsRow().textContent).not.toContain("ends when");
+    expect(within(vimsRow()).queryByRole("button", { name: /^Stop/ })).toBeNull();
+    expect(within(vimsRow()).getByText(guidance)).toBeDefined();
   });
 
-  it("offers Stop for a stuck run", async () => {
+  it("names a needs-info run as needs-info, with its pull request when it has one", async () => {
     mockFetch();
-    await showRuns({ statuses: { p2: { project: "p2", runs: [liveRun({ run: "O__foundry__7__2", step: "stuck", machine: "m1" })] } as unknown as FactoryStatus } });
-    expect(within(runs()!).getByRole("button", { name: "Stop #7" })).toBeDefined();
+    await showRuns({ statuses: status({ runs: [], held_up: [heldUp({ run: "O__foundry__12__1", kind: "needs_info", machine: "m1", pr_url: "https://github.com/O/foundry/pull/13" })] }) });
+    const [item] = within(runs()!).getAllByRole("listitem");
+    expect(item.textContent).toContain("needs-info");
+    expect(item.textContent).not.toContain("needs_info");
+    expect(within(item).getByRole("link", { name: /pull request/i }).getAttribute("href")).toBe("https://github.com/O/foundry/pull/13");
   });
 
-  it("lists the runs while the fleet switch is off, with no refusal", async () => {
+  it("lists the runs and the guidance while the fleet switch is off, with no refusal", async () => {
     mockFetch();
     await showRuns();
-    expect(within(runs()!).getAllByRole("listitem")).toHaveLength(2);
+    expect(within(runs()!).getAllByRole("listitem")).toHaveLength(3);
+    expect(within(vimsRow()).getByText(guidance)).toBeDefined();
+  });
+
+  it("lists a project whose only unended run is held up", async () => {
+    mockFetch();
+    await showRuns({ statuses: status({ runs: [] }) });
+    expect(within(runs()!).getAllByRole("listitem")).toHaveLength(1);
   });
 
   it("lists no runs while the fleet switch is on and Vims was not refused, and lists them below a refused Vims switch", async () => {
-    mockFetch(json(409, { error: `the edit breaks a project rule: 3f2b7c1e-9a4d-4e2f-8b1a-0c5d6e7f8a9b ${reason}`, field: "on" }));
+    mockFetch(refused());
     await showRuns({ factory: { p1: off, p2: fleetOn } });
     expect(runs()).toBeNull();
+    expect(within(vimsRow()).queryByText(guidance)).toBeNull();
     flipVims();
     fireEvent.click(screen.getByRole("button", { name: /^Save/ }));
     await waitFor(() => expect(runs()).not.toBeNull());
-    expect(within(runs()!).getAllByRole("listitem")).toHaveLength(2);
+    expect(within(runs()!).getAllByRole("listitem")).toHaveLength(3);
+    expect(within(vimsRow()).getByText(guidance)).toBeDefined();
   });
 
-  it("lists nothing while the fleet switch is off and the status has no runs", async () => {
+  it("lists nothing and gives no guidance while the fleet switch is off and the status has no runs", async () => {
     mockFetch();
-    await showRuns({ statuses: { p2: { project: "p2", runs: [] } as unknown as FactoryStatus } });
+    await showRuns({ statuses: status({ runs: [], held_up: [] }) });
     expect(runs()).toBeNull();
+    expect(within(vimsRow()).queryByText(guidance)).toBeNull();
   });
 });
