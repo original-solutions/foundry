@@ -1,12 +1,14 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FactoryOverview } from "./api";
+import { machineQuery, type FactoryOverview } from "./api";
 import { emptyState, fleet } from "./fleet";
 import { routeTree } from "./App";
 import { FactoryRoute, MachinesRoute, SettingsRoute, Shell, useShell, type ShellValue } from "./pages";
-import { factoryStatus, ME, OTHER, sample, settings, workspace } from "./test-fixtures";
-import { json, mockFetch, renderApp, withFleet } from "./test-utils";
+import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
+import { FakeSocket, json, mockFetch, renderApp, withFleet } from "./test-utils";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -98,6 +100,46 @@ describe("a path the app does not route", () => {
     const NotFound = routeTree.options.notFoundComponent ?? (() => null);
     await renderApp(withFleet(inShell(<NotFound isNotFound routeId="__root__" />, shell()), { machines, here: ME, state: { ...emptyState, synced: true, settings: shared } }), "/");
     expect(screen.getByRole("textbox", { name: "New task" })).toBeDefined();
+  });
+});
+
+describe("the first-run page", () => {
+  it("keeps the next that needs you over the Launchpad while its task is still starting", async () => {
+    FakeSocket.install();
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const posts: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init: RequestInit = {}) => {
+        if (url === "/api/attention") return Promise.resolve(json(200, { items: [] }));
+        if (url === "/api/placements") return Promise.resolve(json(200, { requests: [] }));
+        if (url === "/api/briefs") return Promise.resolve(json(200, {}));
+        if (init.method === "POST") posts.push(url);
+        return new Promise<Response>(() => {});
+      }),
+    );
+    const app = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ["/"] }) });
+    await app.load();
+    const client = new QueryClient();
+    client.setQueryData(machineQuery.queryKey, ME);
+    render(
+      <QueryClientProvider client={client}>
+        <RouterProvider router={app} />
+      </QueryClientProvider>,
+    );
+    const events = FakeSocket.all.filter((s) => s.url.endsWith("/api/events")).at(-1)!;
+    act(() => events.open());
+    act(() => events.deliver(JSON.stringify({ type: "state", protocol: 1, records: [sample(ME, 1)], settings: settings() })));
+
+    fireEvent.change(await screen.findByLabelText("What should Claude work on?"), { target: { value: "Add search." } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    for (const record of [workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1", "running"), session(ME, "s1", "w1", "t1", "waiting_for_you", { model: "sonnet" })]) {
+      act(() => events.deliver(JSON.stringify({ type: "record", protocol: 1, record })));
+    }
+
+    expect(screen.getByLabelText("What should Claude work on?")).toBeDefined();
+    expect(await screen.findByRole("link", { name: /^Next that needs you: fix login \/ sonnet/ })).toBeDefined();
   });
 });
 
