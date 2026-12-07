@@ -361,6 +361,7 @@ async fn drive(
     mut typing: mpsc::Receiver<Typed>,
 ) {
     let mut live: Option<Live> = None;
+    let mut check: Option<tokio::task::JoinHandle<Option<Access>>> = None;
     let mut shown: Option<(Option<String>, bool)> = None;
     let mut retry = Retry::new();
     let mut size: Option<(u16, u16)> = None;
@@ -478,9 +479,16 @@ async fn drive(
                 let _ = out.send(Err(TerminalError::Gone(id))).await;
                 break;
             }
-            _ = poll.tick() => {
-                renew_apart(&view);
-                match blocking(&view, View::access).await.flatten() {
+            _ = poll.tick(), if check.is_none() => {
+                let view = view.clone();
+                check = Some(tokio::task::spawn_blocking(move || {
+                    view.renew();
+                    view.access()
+                }));
+            }
+            checked = async { check.as_mut().expect("a check in flight").await }, if check.is_some() => {
+                check = None;
+                match checked.ok().flatten() {
                     Some(now) if now == access => {}
                     Some(_) => {
                         let _ = terminals.close(held).await;
@@ -492,6 +500,9 @@ async fn drive(
                     }
                 }
             }
+        }
+        if live.is_none() {
+            check = None;
         }
     }
     if let Some(live) = live {
