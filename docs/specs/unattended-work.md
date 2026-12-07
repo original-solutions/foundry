@@ -73,7 +73,7 @@ Each piece of unattended work is in one state at a time.
 | Blocked on a person | the run asked questions: "Run needs info". A factory session cannot block on a permission prompt: its `PermissionRequest` hook refuses every call (P2 G12) | a permission prompt or a question: "Session waiting for you" | **Needs you**, and the webhook |
 | Blocked on CI | the gate waits for `required_checks`, up to `checks_minutes` (`ci-gate.md`) | does not apply | its card in the gate lane, with what it waits for. No item until the wait ends stuck as `checks-timed-out` |
 | Wedged | `factory:stuck`, any code (`time-limit`, `checks-timed-out`, `gate-could-not-run`, `review-rounds-spent`, `turn-unreadable` and the rest): "Run stuck" | P1's "Session stuck" (10 minutes with no hook and no output), "Session failed", or parked at its limit | **Needs you**, and the webhook |
-| Awaiting merge | `factory:pr-open`: the pull request is ready and gated | does not apply. A scheduled session that opened a pull request leaves it to the repo's own rules | the "ready for review" lane, and the digest. No item |
+| Awaiting merge | `factory:pr-open`: the pull request is ready and gated | does not apply. A scheduled session that opened a pull request leaves it to the repo's own rules | the "waiting for merge" lane, and the digest. No item |
 | Done | ended: merged, or closed by a person | ended, or ready: idle at the end of its prompt with nothing waiting. A scheduled session has no turns of its own between them, so ready is always the end | the digest only |
 
 ```mermaid

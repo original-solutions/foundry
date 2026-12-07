@@ -6,6 +6,8 @@ Find the row for the area your issue changes. Read its spec, and its area rules 
 
 `docs/code-map.md` says where each crate, `foundryd` module and web area lives, and the order to build a feature that crosses the wire.
 
+**Feature map:** `docs/feature-map/README.md` indexes every user-facing area. To find the code behind something a user sees, open that area's file: its `Source:` line names the entry files, and `Driving it` shows how to reproduce and prove the behaviour. To find the area a file belongs to, run `grep -l <path> docs/feature-map/*.md`. When your change alters a mapped behaviour, update the area file only with steps you drove on your own branch's build, after doctor showed the served path is your checkout (`docs/feature-map/launch.sh <your checkout> <run-dir>`). Otherwise name the area in your PR for follow-up. `launch.sh` repeats the setup in `web/e2e/global-setup.ts`: a change to one makes the same change to the other.
+
 | Area | Code | What to build | Area rules | Plan |
 |------|------|---------------|------------|------|
 | Core: machines, sessions, terminals, sync and the web shell | `crates/foundryd/src/sessions/`, `crates/foundryd/src/sync/`, `crates/foundryd/src/store/`, `crates/foundryd/src/workspaces/`, `crates/foundryd/src/api/`, `crates/foundry-holder/`, `crates/foundry-proto/`, `web/src/` | `docs/specs/P1-core.md` | the "Global constraints" of `docs/specs/P1-core-plan.md` | `docs/specs/P1-core-plan.md` |
@@ -32,7 +34,6 @@ Find the row for the area your issue changes. Read its spec, and its area rules 
 ## Rules for a build
 
 - Tests first. No production change without a failing test before it.
-- **Feature map:** before changing or verifying user-facing behaviour, read `docs/feature-map/README.md` and that area's file. If your change alters a mapped behaviour, update the file only with steps you drove on your own branch's build, after doctor showed the served path is your checkout (`docs/feature-map/launch.sh <your checkout> <run-dir>`). Otherwise name the area in your PR for follow-up. `launch.sh` repeats the setup in `web/e2e/global-setup.ts`: a change to one makes the same change to the other.
 - The gate: from the repo root, run every command under `factory.provision` in `.dw/config.yml`, then every command under `factory.gate`, in order. It passes before you report.
 - While iterating, run only the tests you are changing; the gate still runs in full before you report:
   - one Rust test or group, `cargo nextest run -p <crate> -E 'test(<name>)'`;

@@ -215,9 +215,12 @@ export async function listMachines(): Promise<MachineList> {
 
 const text = (value: unknown) => (typeof value === "string" ? value : undefined);
 
-export type Placing = { on: "here" } | { on: "machine"; machine: string } | { on: "choose" };
+export type Placing = { on: "here" } | { on: "machine"; machine: string } | { on: "choose" } | { on: "vims" };
 
-export type Where = Exclude<Placing, { on: "choose" }> | (Extract<Placing, { on: "choose" }> & { model: string; prompt?: string });
+export type Where =
+  | Exclude<Placing, { on: "choose" } | { on: "vims" }>
+  | (Extract<Placing, { on: "choose" }> & { model: string; prompt?: string })
+  | (Extract<Placing, { on: "vims" }> & { model: string; prompt?: string });
 
 function placement(where: Where): Record<string, string | undefined> {
   switch (where.on) {
@@ -227,6 +230,8 @@ function placement(where: Where): Record<string, string | undefined> {
       return { machine: where.machine };
     case "choose":
       return { machine: "choose", model: where.model, prompt: where.prompt };
+    case "vims":
+      return { machine: "vims", model: where.model, prompt: where.prompt };
   }
 }
 
@@ -261,6 +266,16 @@ export async function startSession(workspace: string, model: string, prompt?: st
   const { status, json } = await post(`/api/workspaces/${workspace}/sessions`, prompt === undefined ? { model } : { model, prompt });
   if (status !== 201) throw refused(status, json);
   return String(json.id);
+}
+
+export async function stopSession(session: string): Promise<void> {
+  const { status, json } = await post(`/api/sessions/${encodeURIComponent(session)}/stop`);
+  if (status !== 204) throw refused(status, json);
+}
+
+export async function resumeSession(session: string): Promise<void> {
+  const { status, json } = await post(`/api/sessions/${encodeURIComponent(session)}/resume`);
+  if (status !== 204) throw refused(status, json);
 }
 
 export async function startShell(workspace: string): Promise<string> {

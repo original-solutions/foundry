@@ -52,8 +52,8 @@ use super::ids::{session_id, setup_terminal, workspace_id};
 use super::room::{self, Ask, NotReady, Sizes};
 use super::rules;
 use super::{
-    Change, Egress, Exec, Limit, Listed, OpState, Operation, PRECONDITION_FAILED, Refusal, Role,
-    Step, Template, Vims, VimsError, WorkspaceState, key,
+    Change, Egress, Exec, LOG_READS, Limit, Listed, OpState, Operation, PRECONDITION_FAILED,
+    Refusal, Role, Step, Template, Vims, VimsError, WorkspaceState, key,
 };
 use crate::factory::gate;
 use crate::factory::github::read::{is_branch_path, is_plain_ref_name};
@@ -97,10 +97,6 @@ pub const COMMAND_SECONDS: u64 = 1800;
 
 /// The exit code of a command stopped at its limit, as P1's setup terminal exits with one.
 const TIMED_OUT: i32 = 124;
-
-/// How many passes read the logs of a failed setup step before its failure settles without
-/// them (#702).
-const LOG_READS: u32 = 3;
 
 /// What follows a call that Vims refused.
 enum Retry {

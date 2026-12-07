@@ -9,7 +9,6 @@ use serde_json::Value;
 use super::super::testing::*;
 use super::*;
 use crate::factory::ledger::events::{Event, ResumedFrom};
-use crate::factory::ledger::steps::STUCK_DETAIL;
 use crate::factory::lifecycle::State;
 use crate::factory::messages::{self, LAUNCH_FAILED, ResumeFrom, SESSION_GONE};
 use crate::factory::worker::{
@@ -918,7 +917,6 @@ mod turn_mode {
 
 mod one_carry_on {
     use super::*;
-    use crate::factory::ledger::steps::APPROVED;
 
     fn cause_of(rig: &Rig, run: &RunId, wanted: impl Fn(&RunEvent) -> bool) -> Value {
         rig.events(run)
@@ -972,7 +970,7 @@ mod one_carry_on {
             if event.event == "step_changed"
                 && event.data["step"]
                     .as_str()
-                    .is_some_and(|step| step.starts_with(APPROVED))
+                    .is_some_and(|step| step.starts_with("approved "))
             {
                 continue;
             }
@@ -4308,7 +4306,7 @@ mod review_round_1 {
         let detail = rig
             .steps(&run)
             .into_iter()
-            .find(|step| step.starts_with(STUCK_DETAIL))
+            .find(|step| step.starts_with("stuck-detail "))
             .unwrap();
         assert!(
             detail.contains(&messages::session_may_exist_note(
@@ -6216,6 +6214,60 @@ mod typed_round_step {
                     );
                 }
             }
+        }
+    }
+}
+
+mod typed_launch_step {
+    use serde_json::json;
+
+    use super::*;
+    use crate::factory::ledger::steps::launch_forms::{ACCEPTED, LENIENT, REJECTED};
+    use crate::factory::ledger::testing::run;
+
+    const M0: &str = "00000000-0000-0000-0000-0000000000a0";
+
+    fn event_of(text: &str) -> RunEvent {
+        RunEvent {
+            run: run(8),
+            generation: 1,
+            ts: String::new(),
+            ms: 0,
+            event: "step_changed".into(),
+            data: json!({ "step": text }),
+            cause: None,
+        }
+    }
+
+    fn moved_after(text: &str) -> (Option<MachineId>, Vec<MachineId>) {
+        moved_to(&[
+            event_of(&format!("claim-moved {M0}")),
+            event_of(&format!("claim-moved-given-up {M0}")),
+            event_of(&format!("claim-moved {M0}")),
+            event_of(text),
+        ])
+    }
+
+    #[test]
+    fn only_an_accepted_workspace_requested_step_forgets_where_the_claim_moved() {
+        let kept = moved_after("not-a-step");
+        assert!(kept.0.is_some() && !kept.1.is_empty());
+        for (name, text) in ACCEPTED.iter().chain(LENIENT) {
+            let expected = if *name == "WorkspaceRequested" {
+                (None, Vec::new())
+            } else {
+                kept.clone()
+            };
+            assert_eq!(moved_after(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_rejected_step_keeps_where_the_claim_moved() {
+        let kept = moved_after("not-a-step");
+        assert!(!REJECTED.is_empty());
+        for (_, text) in REJECTED {
+            assert_eq!(moved_after(text), kept, "{text:?}");
         }
     }
 }

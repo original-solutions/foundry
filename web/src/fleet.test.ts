@@ -737,8 +737,8 @@ describe("a factory run's stage", () => {
     expect(runStage({ run, step: "building", gateTries: 2 })?.label).toBe("Building · gate attempt 3");
     expect(runStage({ run, step: "building", gating: true })?.label).toBe("Gate");
     expect(runStage({ run, step: "building", gating: true, gateTries: 1 })?.label).toBe("Gate · attempt 2");
-    expect(runStage({ run, step: "pr-open", gateTries: 1 })?.label).toBe("Ready for review");
-    expect(runStage({ run, step: "pr-open" })?.label).toBe("Ready for review");
+    expect(runStage({ run, step: "pr-open", gateTries: 1 })?.label).toBe("Waiting for merge");
+    expect(runStage({ run, step: "pr-open" })?.label).toBe("Waiting for merge");
     expect(runStage({ run, step: "claimed" })?.label).toBe("Claimed");
     expect(runStage({ run, step: "triage" })?.label).toBe("Triage");
     expect(runStage({ run, step: "merge-queue" })?.label).toBe("Merge queue");
@@ -766,14 +766,14 @@ describe("a factory run's stage", () => {
     expect(needingRows(workspaceIn(statuses))).toEqual([]);
   });
 
-  it("reads a plain Building and Ready for review on a live run's ready session", () => {
+  it("reads a plain Building and Waiting for merge on a live run's ready session", () => {
     const building = rows(workspaceIn(factoryStatus("p1", { [run]: ["w1"] })))[3];
     expect([building.label, building.fullLabel]).toEqual(["Building", "Ready — Building. The factory runs this session and archives its workspace when the run moves on."]);
     const open = factoryStatus("p1", { [run]: ["w1"] });
     open.p1.runs[0].step = "pr-open";
     const [ready, shell] = [rows(workspaceIn(open))[3], rows(workspaceIn(open))[6]];
-    expect([ready.label, ready.fullLabel]).toEqual(["Ready for review", "Ready — Ready for review. The factory runs this session and archives its workspace when the run moves on."]);
-    expect([shell.label, shell.fullLabel]).toEqual(["Ready for review", "Open — Ready for review. The factory archives this workspace, and this shell with it, when the run moves on."]);
+    expect([ready.label, ready.fullLabel]).toEqual(["Waiting for merge", "Ready — Waiting for merge. The factory runs this session and archives its workspace when the run moves on."]);
+    expect([shell.label, shell.fullLabel]).toEqual(["Waiting for merge", "Open — Waiting for merge. The factory archives this workspace, and this shell with it, when the run moves on."]);
   });
 
   it("keeps a held-up run's ready session's reason, and a live run's working session Working", () => {

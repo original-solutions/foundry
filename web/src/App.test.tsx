@@ -1715,6 +1715,52 @@ describe("App", () => {
     expect(screen.getByRole("alert", { name: "Task warning" }).textContent).not.toContain("its setup could not be started");
   });
 
+  describe("with no workspace on any machine", () => {
+    const openPr = { run: "original-solutions__foundry__175__1", title: "feat: the clock", step: "pr-open", machine: ME, gate_retries_used: 0, minutes_used: 12, workspaces: [], sessions: [], holds_slot: false, holds_gate: false, relaunching: false, pr_url: "https://github.com/original-solutions/foundry/pull/180" };
+    const vimsRun = { run: "original-solutions__foundry__176__1", title: "feat: the bell", step: "building", machine: ME, gate_retries_used: 0, minutes_used: 3, workspaces: [], sessions: [], holds_slot: true, holds_gate: false, relaunching: false, host: { kind: "vims", workspace: "fac-176-1", unreachable: false, power: "running" } };
+    const statusWith = (runs: object[]) => JSON.stringify({ type: "factory_status", protocol: 5, status: { ...heldStatus(2), runs } });
+
+    it("shows the board, not the first-run page, while a run waits for its pull request to merge", async () => {
+      await open("/", firstRun);
+      act(() => sockets("/api/events").at(-1)!.deliver(statusWith([openPr])));
+
+      const lane = await screen.findByRole("region", { name: "Waiting for merge" });
+      expect(within(lane).getByRole("article", { name: "feat: the clock" })).toBeDefined();
+      expect(screen.queryByRole("heading", { name: "What should Claude work on?" })).toBeNull();
+    });
+
+    it("shows the board while a run on Vims is live", async () => {
+      await open("/", firstRun);
+      act(() => sockets("/api/events").at(-1)!.deliver(statusWith([vimsRun])));
+
+      expect(await screen.findByRole("article", { name: "feat: the bell" })).toBeDefined();
+      expect(screen.queryByRole("heading", { name: "What should Claude work on?" })).toBeNull();
+    });
+
+    it("shows the board, not the first-run page, while a local run has no workspace yet", async () => {
+      await open("/", firstRun);
+      expect(await screen.findByRole("heading", { name: "What should Claude work on?" })).toBeDefined();
+      act(() => sockets("/api/events").at(-1)!.deliver(statusWith([{ ...openPr, run: "original-solutions__foundry__177__1", title: "feat: the lamp", step: "building", pr_url: undefined, holds_slot: true }])));
+
+      await waitFor(() => expect(screen.queryByRole("heading", { name: "What should Claude work on?" })).toBeNull());
+    });
+
+    it("shows the first-run page when no project has a run", async () => {
+      await open("/", firstRun);
+      act(() => sockets("/api/events").at(-1)!.deliver(statusWith([])));
+
+      expect(await screen.findByRole("heading", { name: "What should Claude work on?" })).toBeDefined();
+    });
+
+    it("shows the first-run page when the only runs are held up", async () => {
+      await open("/", firstRun);
+      const held = { run: "original-solutions__foundry__178__1", kind: "stuck", reason: "gate red", workspaces: [] };
+      act(() => sockets("/api/events").at(-1)!.deliver(JSON.stringify({ type: "factory_status", protocol: 5, status: { ...heldStatus(2), runs: [], held_up: [held] } })));
+
+      expect(await screen.findByRole("heading", { name: "What should Claude work on?" })).toBeDefined();
+    });
+  });
+
   it("shows no first-run page before the daemon's state arrives", async () => {
     const fresh = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ["/"] }) });
     await fresh.load();
@@ -2205,7 +2251,7 @@ describe("App", () => {
 
     at("pr-open");
     expect(ended().getAttribute("data-changed")).toBe("true");
-    expect(within(ended()).getByText("Ready for review")).toBeDefined();
+    expect(within(ended()).getByText("Waiting for merge")).toBeDefined();
     fireEvent.click(ended());
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t3"));
     fireEvent.click(screen.getByRole("tab", { name: /^sonnet/ }));
@@ -2229,7 +2275,7 @@ describe("App", () => {
 
     at("pr-open");
     expect(idle().getAttribute("data-changed")).toBe("true");
-    expect(within(idle()).getByText("Ready for review")).toBeDefined();
+    expect(within(idle()).getByText("Waiting for merge")).toBeDefined();
     fireEvent.click(idle());
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t1"));
     fireEvent.click(screen.getByRole("tab", { name: /^shell/ }));
@@ -3497,5 +3543,90 @@ describe("App", () => {
       expect(screen.queryByText(/\d+ sessions? ·/)).toBeNull();
       expect(screen.queryByRole("region", { name: "Working" })).toBeNull();
     });
+  });
+});
+
+describe("App with a manual Vims workspace", () => {
+  const vimsSettings = () =>
+    settings({
+      projects: [{ id: "p1", name: "demo", repo: "https://github.com/o/demo" }],
+      host: { vims: { kind: "vims", owners: ["o"], login: "", vcpu_limit: 8 } },
+      project_host: { p1: { kind: "vims", on: false, paused: false, login: "", template: "tpl", gate_template: "" } },
+    });
+  async function mountVims() {
+    mockActions();
+    const fresh = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ["/"] }) });
+    await fresh.load();
+    const client = new QueryClient();
+    client.setQueryData(machineQuery.queryKey, ME);
+    render(
+      <QueryClientProvider client={client}>
+        <RouterProvider router={fresh} />
+      </QueryClientProvider>,
+    );
+    const events = sockets("/api/events").at(-1)!;
+    const send = (message: UiMessage) => act(() => events.deliver(JSON.stringify(message)));
+    act(() => events.open());
+    send({ type: "state", protocol: 1, records: [sample(ME, 1)], settings: vimsSettings(), held: { [ME]: { logins: [], skill: false, default: null, gateway: null, vims: true } } });
+    return { fresh, send };
+  }
+  it("shows the board and its relay card instead of the first-run page, offers Vims in New task, and lists the workspace in the Vims card", async () => {
+    const { fresh, send } = await mountVims();
+    const relay: HostSession = {
+      session: "sv1",
+      generation: 1,
+      owner: ME,
+      workspace: "wv1",
+      project: "p1",
+      task: { kind: "manual" },
+      state: "working",
+      offset: 0,
+      prompts: 1,
+      steps: { launch: 1, capture: 0, kill: 0, wake: 0 },
+      keyboard: { holder: "person" },
+      power: "running",
+    };
+    send({
+      type: "host_records",
+      protocol: 1,
+      sessions: [relay],
+      workspaces: [{ workspace: "wv1", owner: ME, name: "foundry-manual-ab12", vims_id: "wsp_9f3a", project: "p1", branch: "tom/relay", source: "tpl", power: "running", vcpu: 2 }],
+    });
+    const card = await screen.findByRole("article", { name: "foundry-manual-ab12" });
+    expect(within(screen.getByRole("region", { name: "Working" })).getByRole("article", { name: "foundry-manual-ab12" })).toBe(card);
+    fireEvent.focus(screen.getByRole("textbox", { name: "New task" }));
+    const select = await screen.findByRole("combobox", { name: "Machine" });
+    expect(within(select).getByRole("option", { name: "Vims" })).toBeDefined();
+
+    await act(() => fresh.navigate({ to: "/machines" }));
+    const pool = await screen.findByRole("article", { name: "Vims" });
+    expect(within(within(pool).getByRole("list", { name: "Vims workspaces" })).getByText("foundry-manual-ab12")).toBeDefined();
+    expect(within(pool).getByText("1 workspace · 1 session")).toBeDefined();
+  });
+
+  it("offers Vims in the machine select of the New task dialog the top bar opens", async () => {
+    const { send } = await mountVims();
+    send({ type: "host_records", protocol: 1, sessions: [], workspaces: [{ workspace: "wv1", owner: ME, name: "foundry-manual-ab12", vims_id: "wsp_9f3a", project: "p1", branch: "tom/relay", source: "tpl", power: "running", vcpu: 2 }] });
+    await screen.findByRole("textbox", { name: "New task" });
+    fireEvent.click(screen.getAllByRole("button", { name: "New task" })[0]);
+    const dialog = await screen.findByRole("dialog", { name: "New task" });
+    const select = await within(dialog).findByRole("combobox", { name: "Machine" });
+    expect(within(select).getByRole("option", { name: "Vims" })).toBeDefined();
+  });
+
+  it("offers Vims in the machine select of the Launchpad when there are no workspaces at all", async () => {
+    const { send } = await mountVims();
+    send({ type: "host_records", protocol: 1, sessions: [], workspaces: [] });
+    await screen.findByLabelText("What should Claude work on?");
+    expect(screen.queryByRole("dialog", { name: "New task" })).toBeNull();
+    const select = await screen.findByRole("combobox", { name: "Machine" });
+    expect(within(select).getByRole("option", { name: "Vims" })).toBeDefined();
+  });
+
+  it("shows the Launchpad when the only manual workspace is removed", async () => {
+    const { send } = await mountVims();
+    const made = { workspace: "wv1", owner: ME, name: "foundry-manual-ab12", vims_id: "wsp_9f3a", project: "p1", branch: "tom/relay", source: "tpl", power: "running" as const, vcpu: 2 };
+    send({ type: "host_records", protocol: 1, sessions: [], workspaces: [{ ...made, removed: true }] });
+    await screen.findByLabelText("What should Claude work on?");
   });
 });

@@ -25,7 +25,9 @@ use super::terminal::Viewing;
 use crate::factory::ledger::Hide;
 use crate::factory::text::{for_comment, sanitize, tail};
 use crate::factory::vims::admission::{Admitted, AskKind, Asker, RoomAsk};
-use crate::factory::vims::{Exec, OpState, Operation, PRECONDITION_FAILED, Vims, VimsError};
+use crate::factory::vims::{
+    Exec, LOG_READS, OpState, Operation, PRECONDITION_FAILED, Vims, VimsError,
+};
 use crate::sessions::state::Hook;
 use crate::store::{Applied, Store};
 
@@ -100,7 +102,11 @@ pub enum Progress {
 }
 
 pub(super) enum Ran {
-    Exited { code: i32, output: String },
+    Exited {
+        code: i32,
+        output: String,
+        read: bool,
+    },
     Waiting,
 }
 
@@ -112,7 +118,10 @@ enum Lifecycle {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Unrecorded {
-    Operation(String),
+    Operation {
+        step: SessionStep,
+        operation: String,
+    },
     Output(String),
 }
 
@@ -145,6 +154,7 @@ pub struct Owner {
     listed: HashMap<String, Vec<Operation>>,
     held: HashMap<String, Duration>,
     inflight: HashMap<String, Option<String>>,
+    unread: HashMap<String, u32>,
     reading: Option<String>,
     wake_lost: Option<String>,
     lifecycle: Lifecycle,
@@ -197,6 +207,7 @@ impl Owner {
             listed: HashMap::new(),
             held: HashMap::new(),
             inflight: HashMap::new(),
+            unread: HashMap::new(),
             reading: None,
             wake_lost: None,
             lifecycle: Lifecycle::Unsettled,
@@ -914,7 +925,9 @@ impl Owner {
             return false;
         };
         let fenced = found.ran(0);
-        let fence_failure = found.failure(&[0, EXIT_NOT_OWNER]);
+        let fence_failure = found
+            .failure(&[0, EXIT_NOT_OWNER])
+            .map(|operation| (fence.clone(), operation));
 
         let Some(found) = look(&SessionStep::Prompt) else {
             return false;
@@ -924,7 +937,8 @@ impl Owner {
         }
         let prompt_failure = found
             .failure(&[0, EXIT_NOT_OWNER, EXIT_NOT_READY, EXIT_SENT_ALREADY])
-            .filter(|_| resumed_after.is_none());
+            .filter(|_| resumed_after.is_none())
+            .map(|operation| (SessionStep::Prompt, operation));
         let mut launch_failure = None;
 
         for (counter, make) in [
@@ -954,7 +968,9 @@ impl Owner {
                     {
                         launched = true;
                     }
-                    launch_failure = found.failure(&[0, EXIT_SESSION_EXISTS, EXIT_NOT_OWNER]);
+                    launch_failure = found
+                        .failure(&[0, EXIT_SESSION_EXISTS, EXIT_NOT_OWNER])
+                        .map(|operation| (step.clone(), operation));
                 }
                 *counter = (*counter).max(k);
                 if k - first >= PROBES {
@@ -992,7 +1008,7 @@ impl Owner {
             None if recorded => None,
             None => launch_failure.or(prompt_failure),
         }
-        .map(Unrecorded::Operation);
+        .map(|(step, operation)| Unrecorded::Operation { step, operation });
 
         let state = previous
             .as_ref()
@@ -1097,10 +1113,11 @@ impl Owner {
         let failure = match self.unrecorded.clone() {
             None => return true,
             Some(Unrecorded::Output(failure)) => failure,
-            Some(Unrecorded::Operation(operation)) => {
-                let Ok(output) = ctx.vims.operation_logs(&operation) else {
+            Some(Unrecorded::Operation { step, operation }) => {
+                let Some((output, _)) = self.output(ctx, &step, &operation) else {
                     return false;
                 };
+                self.waiting = None;
                 failure_text(ctx, &output)
             }
         };
@@ -1456,7 +1473,11 @@ impl Owner {
         let step = SessionStep::Capture(k);
         let exec = scripts::capture_exec(&self.caller(ctx));
         match self.run_keyed(ctx, &step, &exec) {
-            Ran::Exited { code: 0, output } => {
+            Ran::Exited {
+                code: 0,
+                output,
+                read: true,
+            } => {
                 let dir = ctx.session_dir(self.plan.session);
                 if let Err(error) = store_text(&dir, SCREEN, &output) {
                     tracing::warn!(
@@ -1609,18 +1630,44 @@ impl Owner {
             self.wait_out(ctx, step, &reason);
             return Ran::Waiting;
         };
-        match ctx.vims.operation_logs(&operation.id) {
+        let Some((output, read)) = self.output(ctx, step, &operation.id) else {
+            self.inflight.insert(key, Some(operation.id));
+            return Ran::Waiting;
+        };
+        self.inflight.remove(&key);
+        self.held.remove(&step.to_string());
+        self.waiting = None;
+        Ran::Exited { code, output, read }
+    }
+
+    fn output(&mut self, ctx: &Ctx, step: &SessionStep, operation: &str) -> Option<(String, bool)> {
+        let error = match ctx.vims.operation_logs(operation) {
             Ok(output) => {
-                self.inflight.remove(&key);
-                self.held.remove(&step.to_string());
-                self.waiting = None;
-                Ran::Exited { code, output }
+                self.unread.remove(operation);
+                return Some((output, true));
             }
-            Err(_) => {
-                self.inflight.insert(key, Some(operation.id));
-                Ran::Waiting
-            }
+            Err(error) => error,
+        };
+        let reads = self.unread.entry(operation.to_owned()).or_insert(0);
+        *reads += 1;
+        let reads = *reads;
+        tracing::warn!(
+            "relay: the output of the {step} step of session {} could not be read ({reads} of {LOG_READS} reads): {}",
+            self.plan.session,
+            failure_text(ctx, &error.to_string())
+        );
+        let named = named(step);
+        if reads < LOG_READS {
+            self.waiting = Some(format!(
+                "the output of the {named} step could not be read yet"
+            ));
+            return None;
         }
+        self.unread.remove(operation);
+        Some((
+            format!("the output of the {named} step could not be read in {LOG_READS} passes"),
+            false,
+        ))
     }
 
     pub(super) fn write(&mut self, ctx: &Ctx, change: impl FnOnce(&mut HostSession)) -> bool {
@@ -1736,6 +1783,13 @@ fn probe(
         );
     }
     Some(found)
+}
+
+fn named(step: &SessionStep) -> String {
+    match step {
+        SessionStep::Fence { generation, .. } => format!("fence:{generation}"),
+        step => step.to_string(),
+    }
 }
 
 fn failure_text(ctx: &Ctx, output: &str) -> String {
