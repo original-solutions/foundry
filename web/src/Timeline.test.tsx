@@ -1,4 +1,4 @@
-import { focusManager, onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { trailQuery, type AnyRecord, type Mark, type SessionState } from "./api";
@@ -7,7 +7,7 @@ import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspac
 import { RETRY_EVERY } from "./poll";
 import { STEPS_EVERY } from "./StepsPanel";
 import { json } from "./test-utils";
-import { Timeline } from "./Timeline";
+import { GONE_KEPT, Timeline, useRereadOnChange } from "./Timeline";
 
 const MIN = 60_000;
 let now = 0;
@@ -314,6 +314,54 @@ describe("Timeline of the whole fleet", () => {
     await waitFor(() => expect(barsOf(/opus · elsewhere/)).toHaveLength(1));
     await wait(STEPS_EVERY + 100);
     expect(readsOf("s4")).toBe(2);
+  });
+
+  it("does not let a view that cannot read a trail take its state change, so the Timeline still reads it when it opens", async () => {
+    refuse = { s4: 404 };
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const client = new QueryClient();
+    const at = (state: SessionState) => (
+      <QueryClientProvider client={client}>
+        <Timeline machines={fleet(theirs(state), listed())} onSteps={vi.fn()} />
+      </QueryClientProvider>
+    );
+    function Unread({ state }: { state: string }) {
+      useQuery({ ...trailQuery("s4"), enabled: false });
+      useRereadOnChange(`s4=${state}`);
+      return null;
+    }
+    const first = render(at("working"));
+    await waitFor(() => expect(readsOf("s4")).toBe(1));
+    first.unmount();
+    const glance = render(
+      <QueryClientProvider client={client}>
+        <Unread state="ready" />
+      </QueryClientProvider>,
+    );
+    glance.unmount();
+    expect(readsOf("s4")).toBe(1);
+    render(at("idle"));
+    await waitFor(() => expect(readsOf("s4")).toBe(2));
+  });
+
+  it("forgets a trail whose owner answered 404 an hour after the Timeline closed, and reads it once when it opens", async () => {
+    refuse = { s4: 404 };
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const client = new QueryClient();
+    const at = () => (
+      <QueryClientProvider client={client}>
+        <Timeline machines={fleet(theirs("idle"), listed())} onSteps={vi.fn()} />
+      </QueryClientProvider>
+    );
+    const first = render(at());
+    await waitFor(() => expect(readsOf("s4")).toBe(1));
+    first.unmount();
+    await wait(GONE_KEPT - MIN);
+    render(at()).unmount();
+    expect(readsOf("s4")).toBe(1);
+    await wait(GONE_KEPT + MIN);
+    render(at());
+    await waitFor(() => expect(readsOf("s4")).toBe(2));
   });
 
   it.each([

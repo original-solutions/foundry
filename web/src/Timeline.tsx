@@ -1,4 +1,4 @@
-import { useQueries, useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react-query";
+import { useQueries, useQueryClient, type Query, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { trailQuery } from "./api";
 import { rows, type MachineView } from "./fleet";
@@ -161,6 +161,8 @@ export function Timeline({ machines, onSteps }: { machines: MachineView[]; onSte
   );
 }
 
+export const GONE_KEPT = 60 * 60_000;
+
 const notGone = (query: { state: { error: Error | null } }) => !gone(query.state.error);
 
 export function readAgainOnlyOnChange(client: QueryClient, queryKey: QueryKey) {
@@ -170,22 +172,22 @@ export function readAgainOnlyOnChange(client: QueryClient, queryKey: QueryKey) {
     refetchOnMount: notGone,
     refetchOnWindowFocus: notGone,
     refetchOnReconnect: notGone,
-    ...(ended && { gcTime: Infinity }),
+    ...(ended && { gcTime: GONE_KEPT }),
   };
 }
 
-const seen = new WeakMap<QueryClient, Map<string, string>>();
+const seen = new WeakMap<Query, string>();
 
 export function useRereadOnChange(states: string) {
   const client = useQueryClient();
   useEffect(() => {
-    const last = seen.get(client) ?? new Map<string, string>();
-    seen.set(client, last);
     for (const line of states ? states.split("\n") : []) {
       const [id, state] = line.split("=", 2) as [string, string];
-      const before = last.get(id);
-      if (before !== undefined && before !== state) void client.invalidateQueries({ queryKey: trailQuery(id).queryKey, exact: true });
-      last.set(id, state);
+      const query = client.getQueryCache().find({ queryKey: trailQuery(id).queryKey, exact: true });
+      if (!query?.isActive()) continue;
+      const before = seen.get(query);
+      if (before !== undefined && before !== state) void client.invalidateQueries({ queryKey: query.queryKey, exact: true });
+      seen.set(query, state);
     }
   }, [states, client]);
 }
