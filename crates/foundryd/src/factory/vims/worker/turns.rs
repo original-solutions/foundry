@@ -32,8 +32,9 @@ use crate::skills;
 pub(super) const UNREADABLE: &str =
     "the secret store cannot be read, so the session's first message is not written";
 
-/// The name of the hold the holder renews while a turn runs.
 pub(super) const SKILLS_FAILED: &str = "skills-failed";
+
+/// The name of the hold the holder renews while a turn runs.
 const HOLD: &str = "foundry";
 
 /// How many probes of a turn whose published result does not read are made before the turn is

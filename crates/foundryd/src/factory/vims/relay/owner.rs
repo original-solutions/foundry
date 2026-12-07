@@ -655,6 +655,14 @@ impl Owner {
                 break;
             }
             attempts.insert(step.to_string(), found.attempts + 1);
+            let untyped = found.finished.len() == found.operations
+                && found
+                    .finished
+                    .iter()
+                    .all(|(_, code)| matches!(code, Some(EXIT_NOT_OWNER | EXIT_NOT_READY)));
+            if untyped {
+                break;
+            }
             sent = Some(n);
             n += 1;
         }
@@ -1274,6 +1282,7 @@ impl Owner {
 
 struct Found {
     attempts: u32,
+    operations: usize,
     finished: Vec<(String, Option<i32>)>,
 }
 
@@ -1294,6 +1303,7 @@ impl Found {
 fn probe(ctx: &Ctx, session: SessionId, step: &SessionStep) -> Option<Found> {
     let mut found = Found {
         attempts: 0,
+        operations: 0,
         finished: Vec::new(),
     };
     for attempt in 1..=PROBES {
@@ -1311,6 +1321,7 @@ fn probe(ctx: &Ctx, session: SessionId, step: &SessionStep) -> Option<Found> {
             return None;
         }
         found.attempts = attempt;
+        found.operations += operations.len();
         found.finished.extend(
             operations
                 .iter()

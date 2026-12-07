@@ -371,6 +371,7 @@ impl VimsWorker<'_> {
         }
         let rested = match self.harvest_before_rest(&run, &entry) {
             Some(why) => Err(WorkerError::Unreachable(why)),
+            None if let Some(rested) = self.relay_asleep_at_rest(workspace, &run, &entry) => rested,
             None => match self.relay_before_rest(&run, &entry) {
                 Some(why) => Err(WorkerError::Unreachable(why)),
                 None => {

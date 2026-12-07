@@ -363,15 +363,15 @@ mod view {
         relayed.ticks(2);
         let (_, turn, prompts, _) = turn_of(&read(&relayed));
         assert_eq!((turn, prompts), (1, 1));
-        let count = relayed
-            .worker()
-            .send(
-                id,
-                Message::new(format!("Next. Read {BODY_PATH}"), "more".into()),
-                Some(prompts),
-            )
-            .unwrap();
-        assert_eq!(count, prompts);
+        let queued = relayed.worker().send(
+            id,
+            Message::new(format!("Next. Read {BODY_PATH}"), "more".into()),
+            Some(prompts),
+        );
+        assert!(
+            matches!(queued, Err(SendRefused::Failed { prompts: Some(count), .. }) if count == prompts),
+            "{queued:?}"
+        );
     }
 
     #[test]
@@ -1595,14 +1595,10 @@ mod durable_sends {
 mod rest_asleep {
     use super::hold::idle;
     use super::*;
-    use crate::factory::vims::fake::real;
     use crate::factory::vims::relay::schedule::Gate;
 
     fn asleep(relayed: &Relayed) {
-        relayed.rig.fake.on(
-            "list",
-            Reply::ok(real::list(&[(WS, "build", "asleep", "idle")])),
-        );
+        relayed.rig.fake.sleep(WS);
         relayed.ticks(4);
     }
 

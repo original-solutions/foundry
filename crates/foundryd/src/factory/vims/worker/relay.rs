@@ -4,7 +4,7 @@ use std::sync::Arc;
 use foundry_proto::factory::{HostSession, Keyboard, Power, SessionTask};
 use foundry_proto::state::SessionState;
 
-use super::ends::Rounds;
+use super::ends::{Rounds, key_at};
 use super::turns::{Ready, SKILLS_FAILED, UNREADABLE, hidden, turns_ending};
 use super::*;
 use crate::factory::ledger::events::names;
@@ -20,8 +20,11 @@ use crate::sessions::factory::BODY_PATH;
 
 const UNSIZED_VCPU: u32 = 4;
 
-fn marker(n: u32) -> String {
-    format!("[foundry message {n}] ")
+fn marked(n: u32, line: &str, body: Option<&String>) -> String {
+    match body {
+        Some(_) => line.to_owned(),
+        None => format!("{line} [foundry message {n}]"),
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -304,7 +307,7 @@ impl VimsWorker<'_> {
                     && never
                     && let Ok(n) = u32::try_from(target + 1)
                 {
-                    owner.send(n, format!("{}{}", marker(n), reminder.line), None);
+                    owner.send(n, marked(n, &reminder.line, None), None);
                 }
                 (false, owner.send_waiting())
             })
@@ -329,6 +332,51 @@ impl VimsWorker<'_> {
         let ready = relay.with(session_id(run, entry.role), |owner, _| owner.rest())?;
         (!ready)
             .then(|| "the session's journal is read and its pane captured before its rest".into())
+    }
+
+    pub(super) fn relay_asleep_at_rest(
+        &self,
+        workspace: WorkspaceId,
+        run: &RunId,
+        entry: &VimsWorkspace,
+    ) -> Option<Result<(), WorkerError>> {
+        if !self.relay_run(run) {
+            return None;
+        }
+        let relay = self.relay.as_ref()?;
+        let acted = self.relay_acted(run)?;
+        let idle_and_read = relay.with(session_id(run, entry.role), |owner, _| {
+            let sent = owner.sent().unwrap_or(0);
+            sent >= 1
+                && acted >= sent
+                && owner.record().is_some_and(|record| {
+                    record.state == SessionState::Idle && record.keyboard == Keyboard::Factory
+                })
+        })?;
+        let vims_id = entry.vims_id.as_deref()?;
+        let asleep = idle_and_read
+            && self.client().ok()?.show(vims_id).is_ok_and(|shown| {
+                matches!(shown.state, WorkspaceState::Asleep | WorkspaceState::Paused)
+            });
+        if !asleep {
+            return None;
+        }
+        let rounds = Rounds::of(entry);
+        let k = if rounds.at_rest() {
+            rounds.pauses
+        } else {
+            rounds.pauses + 1
+        };
+        let step = Step::Pause(k);
+        let entry = match self.owe(run, entry.clone(), &step) {
+            Ok(entry) => entry,
+            Err(error) => return Some(Err(error)),
+        };
+        if let Some(key) = key_at(run, &entry, &step) {
+            self.state.mark_done(workspace, &key);
+        }
+        self.relay_rested(run, &entry);
+        Some(Ok(()))
     }
 
     pub(super) fn relay_rested(&self, run: &RunId, entry: &VimsWorkspace) {
@@ -455,7 +503,7 @@ impl VimsWorker<'_> {
             });
         }
         let queued = relay.with(session, |owner, _| {
-            owner.send(1, format!("{}{line}", marker(1)), body);
+            owner.send(1, marked(1, &line, body.as_ref()), body);
         });
         if queued.is_none() {
             return Err(WorkerError::Unreachable(
@@ -489,6 +537,8 @@ impl VimsWorker<'_> {
             Some(_) => Ok(vec![
                 "--plugin-dir".to_owned(),
                 format!("{folder}/skills/foundry"),
+                "--append-system-prompt".to_owned(),
+                crate::lessons::lessons_prompt(std::path::Path::new(&format!("{folder}/skills"))),
             ]),
             None => Err(WorkerError::Unreachable(
                 "the skills are still being delivered".into(),
@@ -503,12 +553,11 @@ impl VimsWorker<'_> {
         message: Message,
         only_if_prompts: Option<u64>,
     ) -> Result<u64, SendRefused> {
-        let failed = |reason: String| SendRefused::Failed {
-            reason,
-            prompts: None,
-        };
         let session = session_id(run, entry.role);
-        let relay = self.relay_of().map_err(|e| failed(e.to_string()))?;
+        let relay = self.relay_of().map_err(|e| SendRefused::Failed {
+            reason: e.to_string(),
+            prompts: None,
+        })?;
         if ending(entry) || turns_ending(entry) || !relay.owns(session) {
             return Err(SendRefused::NoSuchSession);
         }
@@ -527,15 +576,30 @@ impl VimsWorker<'_> {
             })
             .ok_or(SendRefused::NoSuchSession)?;
         let (sent, waiting, settled) = held;
+        let failed = |reason: String| SendRefused::Failed {
+            reason,
+            prompts: Some(sent),
+        };
         if only_if_prompts.is_some_and(|count| sent > count) {
             return Err(SendRefused::CountRose { now: sent });
         }
-        if waiting
-            || !settled
-            || self
-                .relay_keyboard(relay, session)
-                .is_some_and(|keyboard| keyboard != Keyboard::Factory)
-        {
+        let allowed = match self.relay_keyboard(relay, session) {
+            Some(Keyboard::Person) => false,
+            Some(Keyboard::HandingBack { target }) => {
+                sent == target && message == messages::reminder()
+            }
+            _ => true,
+        };
+        if !allowed {
+            return Err(SendRefused::NotIdle);
+        }
+        if waiting {
+            return Err(failed(format!(
+                "message {} is queued and not typed yet",
+                sent + 1
+            )));
+        }
+        if !settled {
             return Err(SendRefused::NotIdle);
         }
         let n = u32::try_from(sent + 1).map_err(|_| failed("too many messages".into()))?;
@@ -548,10 +612,10 @@ impl VimsWorker<'_> {
         };
         relay
             .with(session, |owner, _| {
-                owner.send(n, format!("{}{line}", marker(n)), body);
+                owner.send(n, marked(n, &line, body.as_ref()), body);
             })
             .ok_or(SendRefused::NoSuchSession)?;
-        Ok(sent)
+        Err(failed(format!("message {n} is queued and not typed yet")))
     }
 
     pub(super) fn relay_turn(
