@@ -980,6 +980,16 @@ impl Owner {
         }
     }
 
+    fn wake_kind(&self) -> AskKind {
+        let facts = self.facts();
+        let working = matches!(facts.state, SessionState::Starting | SessionState::Working);
+        if facts.terminals > 0 && facts.need == Need::None && !facts.send && !working {
+            AskKind::TerminalOpen
+        } else {
+            AskKind::Wake
+        }
+    }
+
     fn wake(&mut self, ctx: &Ctx) {
         let k = self.session.steps.wake + 1;
         let step = SessionStep::Wake(k);
@@ -1003,7 +1013,7 @@ impl Owner {
         };
         let ask = RoomAsk {
             key: key.clone(),
-            kind: AskKind::Wake,
+            kind: self.wake_kind(),
             vcpu: self.plan.vcpu,
         };
         if let Admitted::Waiting(reason) = asker.ask(ask) {
