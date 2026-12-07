@@ -2267,7 +2267,7 @@ mod review_three {
                 .to_string()
             ),
             Some(&2),
-            "the first record holds the attempt the fence ran under"
+            "the record holds the attempt the fence ran under"
         );
         assert_eq!(rig.kept(session).launches, 1);
     }
