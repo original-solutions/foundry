@@ -39,14 +39,14 @@ Preconditions:
 - **Dashboard when the opener fails.** Make the stub `printf '#!/bin/sh\nexit 3\n' > "$S/open"`, then `PATH="$S:$PATH" fd dashboard; echo "exit=$?"` prints the address, then ``foundryd dashboard: `open http://127.0.0.1:<API_PORT>/` failed (exit status: 3); open it yourself`` and `exit=1`.
 - **Dashboard without a daemon.** `rm -f "$S/opened.txt"; API_PORT=1 PATH="$S:$PATH" fd dashboard; echo "exit=$?"` prints `foundryd dashboard: no daemon is running on 127.0.0.1:1` and `exit=1`, and `$S/opened.txt` is not created.
 - **Persistence.** Reload the UI, then `fd status` again. The machine line and the session lines are unchanged (the session is not tied to the browser).
-- **Cleanup.** `rm -rf "$S"`. On the board (the home page, not the task page), click button `Archive fm-cli-daemon-session`, then button `Archive` in dialog `Archive fm-cli-daemon-session?`. The session stays listed in `fd status`, now as `failed`, and within about 20 seconds the machine line shows `0 sessions`.
+- **Cleanup.** `rm -rf "$S"`. On the board (the home page, not the task page), click button `Archive fm-cli-daemon-session`, then button `Archive` in dialog `Archive fm-cli-daemon-session?`. Within about 20 seconds the machine line shows `0 sessions`.
 
 ## Gotchas
 
 - `install` and `uninstall` are unreachable: unsafe, they touch the real login session. On macOS the plist path is built from `HOME`, so `fd` would write it under `$RUN/home/Library/LaunchAgents`, but `install` then runs `launchctl bootstrap gui/<uid>` and `uninstall` runs `launchctl bootout gui/<uid>/io.github.original-solutions.foundryd`, on the real user's launchd with the same label as the user's real agent. No variable keeps launchctl inside `HOME`. `install` also places binaries and a `current` link in the data directory. On Linux `install` only writes `<home>/foundryd.service` and prints the `sudo` lines to run, so it is safe there if the lines are not run; `uninstall` removes that file. Both refuse to run as root.
 - `fd run` is a foreground process. It must fail on the lock; if it prints nothing and does not return, `DATA` is wrong: stop it with Ctrl-C (or run it under `timeout 10`) and check `ps -o args= -p $DAEMON_PID` still shows the stack's daemon.
 - `dashboard` opens the real default browser unless the stub is first on `PATH`. The stub only works because `fd` puts `$RUN/home/bin` first. Without it the command runs the real `open`.
-- `status` lists every session that is not deleted, so an archived session stays as a `failed` line, and the machine line's count comes from the last machine sample and can disagree with the lines for a few seconds.
+- The machine line's count comes from the last machine sample and can disagree with the session lines for a few seconds. Sessions from other drives on the same stack also show.
 - The state words `status` prints are the wire names, such as `waiting_for_you`, not the labels the UI shows.
 - `status` prints a stderr line `foundryd status: the factory could not be read: …` and still exits 0 when the machines were read but `/api/factory` failed.
 - Both `status` and `dashboard` read only `FOUNDRY_PORT` (loopback). They do not read `FOUNDRY_HOME`.
