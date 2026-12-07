@@ -3771,10 +3771,25 @@ mod tests {
             std::fs::remove_dir_all(&kept).unwrap();
             assert!(!manual.step());
             assert_eq!(rig.calls("new").len(), 1);
+            let unkept = |rig: &Rig| {
+                rig.queue.list().iter().any(|entry| {
+                    entry
+                        .reasons
+                        .iter()
+                        .any(|reason| reason.contains("could not be kept"))
+                })
+            };
+            assert!(!unkept(&rig), "{:?}", rig.queue.list());
             std::fs::remove_file(&kept).unwrap();
             std::fs::create_dir_all(kept.join("in-the-way")).unwrap();
-            rig.clock.advance(REFUSED_WAIT);
-            assert!(!manual.step());
+            for _ in 0..20 {
+                if unkept(&rig) || now(&rig, workspace).removed {
+                    break;
+                }
+                rig.clock.advance(REFUSED_WAIT);
+                manual.step();
+            }
+            assert!(unkept(&rig), "{:?}", rig.queue.list());
             assert_eq!(rig.calls("new").len(), 1);
             assert!(!now(&rig, workspace).removed);
             let listed = rig.queue.list();
