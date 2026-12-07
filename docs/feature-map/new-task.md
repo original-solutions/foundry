@@ -2,7 +2,7 @@
 
 A user starts Claude on a task from the first-run screen, the New task dialog, the board's task line or the jump palette, and adds a session or shell to a workspace that already exists.
 
-Source: web/src/Launchpad.tsx, web/src/FirstPrompt.tsx, web/src/FirstRepo.tsx, web/src/NewTask.tsx, web/src/NewSession.tsx, web/src/NameField.tsx, web/src/SplitTasks.tsx, web/src/Composer.tsx, web/src/composerDraft.tsx, web/src/Attachments.tsx, web/src/launch.ts
+Source: web/src/Launchpad.tsx, web/src/FirstPrompt.tsx, web/src/FirstRepo.tsx, web/src/NewTask.tsx, web/src/NewSession.tsx, web/src/SplitTasks.tsx, web/src/Composer.tsx, web/src/composerPlan.ts, web/src/ScheduleFields.tsx, web/src/composerDraft.tsx, web/src/Attachments.tsx, web/src/launch.ts
 
 ## Sub-features
 
@@ -12,12 +12,13 @@ Source: web/src/Launchpad.tsx, web/src/FirstPrompt.tsx, web/src/FirstRepo.tsx, w
 - **Name and branch**: the task text names the workspace and branch. A name typed into `Workspace name` replaces it.
 - **Taken name**: a typed workspace name the project already has is refused.
 - **Board task line**: the board's textbox `New task` opens to the same fields.
+- **Machines page task**: button `New task here on <machine>` opens the dialog.
 - **Draft kept**: the board task line keeps its text when you leave the page and come back.
 - **Split**: a task written as a list starts one workspace per item.
 - **Attach files**: files go with the task, and their paths are added to the first prompt.
 - **New session**: another Claude session in an existing workspace.
 - **New shell**: a plain shell in an existing workspace.
-- **Jump palette task**: the palette's last row starts a task from what you typed.
+- **Jump palette task**: the palette's last row starts a task from what you typed. With nothing typed, option `New task` opens the dialog empty.
 - **Repeat**: combobox `Repeat` turns `Start` into `Schedule`.
 - **Share**: a phone or browser share opens the dialog filled in.
 
@@ -26,9 +27,10 @@ Source: web/src/Launchpad.tsx, web/src/FirstPrompt.tsx, web/src/FirstRepo.tsx, w
 - First-run screen: open `/` on a fleet with no workspaces and no live factory runs.
 - Button `New task` in the top bar (role `banner`), on every page.
 - Board: textbox `New task` at the top of the page (placeholder `Give Claude a new task…`).
-- Button `Jump to` in the top bar, or `⌘K` / `Ctrl K`. Type words and pick option `New task “<words>”`.
+- Button `Jump to` in the top bar, or `⌘K` / `Ctrl K`. With nothing typed, option `New task` opens the dialog empty. Type words and pick option `New task “<words>”`.
 - `⌘ Enter` / `Ctrl Enter` in the task box presses `Start`.
-- New session or shell: button `New in <workspace>` (the `+` at the end of a terminal's tab strip), then menuitem `New session…` or `New shell`. A board card's right-click menu has the same two.
+- New session or shell: button `New in <workspace>` (the `+` at the end of a terminal's tab strip), then menuitem `New session…` or `New shell`. A board card's right-click menu has menuitems `New session in <workspace>` and `New shell in <workspace>`.
+- Machines page: button `New task here on <machine>` opens the dialog.
 - Share: `/?share=<id>`.
 
 ## Driving it
@@ -38,7 +40,7 @@ Preconditions:
 - The app from the README's `Run the app`, with no workspaces and no live factory runs, so `/` shows the first-run screen.
 - No workspace named `fm-newtask-*`.
 
-- **First-run screen.** Open the UI. Heading `What should Claude work on?` shows, radio `demo` is checked in radiogroup `Project`, combobox `Model` holds `opus`, and the text `on this machine` shows. Fill textbox `What should Claude work on?` with `fm-newtask-first` and click button `Start`. The URL becomes `/terminals/<id>` and the terminal shows `PROMPT="fm-newtask-first"`.
+- **First-run screen.** Open the UI. Heading `What should Claude work on?` shows, radio `demo` is checked in radiogroup `Project`, combobox `Model` holds `opus`, and the text `on this machine` shows. Textbox `Workspace name` shows the placeholder `named from the task`. Fill textbox `What should Claude work on?` with `fm-newtask-first` and click button `Start`. The URL becomes `/terminals/<id>` and the terminal shows `PROMPT="fm-newtask-first"`.
 - **Dialog start.** Click button `New task` in the top bar. In dialog `New task`, fill textbox `What should Claude work on?` with `fm-newtask-dialog`, check radio `demo`, click button `Start`. The terminal shows `PROMPT="fm-newtask-dialog"`.
 - **Name and branch.** Open dialog `New task` and fill the task with `fm-newtask-name`. Textbox `Workspace name` shows the placeholder `fm-newtask-name`, and the branch under it reads `fm-newtask-name`. Fill `Workspace name` with `fm-newtask-custom`; the branch reads `fm-newtask-custom`. Click `Start`. The terminal's tablist is `Terminals in fm-newtask-custom` and the terminal shows `PROMPT="fm-newtask-name"`.
 - **Taken name.** Open dialog `New task`, fill the task with `fm-newtask-taken` and `Workspace name` with `fm-newtask-custom`. The text `demo already has a workspace on fm-newtask-custom. Pick another name.` shows and button `Start` is disabled. Press `Escape`.
@@ -49,17 +51,19 @@ Preconditions:
 - **New session.** On that terminal, click button `New in fm-newtask-attach`, then menuitem `New session…`. Dialog `New session in fm-newtask-attach` has textbox `Model` (`opus`) and textbox `First prompt`. Fill `First prompt` with `fm-newtask-session` and click `Start`. A new terminal shows `PROMPT="fm-newtask-session"`.
 - **New shell.** Click button `New in fm-newtask-attach`, then menuitem `New shell`. A new terminal shows a `$` prompt and tablist `Terminals in fm-newtask-attach` gains tab `shell`.
 - **Jump palette task.** Click button `Jump to`, type `fm-newtask-jump`, press `Enter` on option `New task “fm-newtask-jump”`. Dialog `New task` opens with that text. Click `Start`. The terminal shows `PROMPT="fm-newtask-jump"`.
-- **Persistence.** Reload. The terminal still shows its `PROMPT=` line. Button `Sessions` opens region `Sessions`, which lists every `fm-newtask-…` session as `… / opus: Ready`.
-- **Cleanup.** On the board, for each `fm-newtask-*` workspace, point at its card, click button `Archive <workspace>`, then button `Archive` in dialog `Archive <workspace>?`. None remain on the board.
+- **Machines page task.** Click link `Machines` in navigation `Foundry`, then button `New task here on fm-machine`. Dialog `New task` opens with the text `on this machine`. Press `Escape`. Back on the board, right-click a card: the menu lists menuitems `New session in <workspace>` and `New shell in <workspace>`. Press `Escape`.
+- **Persistence.** Reload. The terminal still shows its `PROMPT=` line. Button `Sessions` opens region `Sessions`, which lists every `fm-newtask-…` session as `<workspace> / opus: Ready`. Sessions are named for their workspace, so the task `fm-newtask-name` shows as `fm-newtask-custom`, and a workspace with two sessions numbers them (`fm-newtask-attach / opus 1`).
+- **Cleanup.** On the board, for each `fm-newtask-*` workspace, point at its card, click button `Archive <workspace>`, then button `Archive` in dialog `Archive <workspace>?`. None remain, and `/` shows the first-run screen again.
 
 ## Gotchas
 
 - The first-run screen shows whenever the fleet has no workspaces and no live factory runs, including after every workspace is archived. A live factory run, such as one waiting for its pull request to merge, keeps `/` on the board; a held-up run does not.
-- The first repo step needs a fleet with no project. `launch.sh` always adds `demo`, so it is not driven here.
+- The first repo step (heading `Two steps to Claude at work`, textbox `Repo URL`, textbox `Project name`, button `Add`) needs a fleet with no project. `demo` must stay, so it is not driven here. Likewise the `Projects` dialog's `Add a project` only shows with no projects.
+- The `Machine` combobox replaces `on this machine` only with a second machine or Vims. Attach limits (at most 10 files; paste or drop) and the Share messages were not driven.
 - A task text matching an existing workspace is not refused. The name is numbered instead (`fm-newtask-custom-2`). Only a name typed into `Workspace name` is refused.
 - Two controls are named `New task`: the top bar's button and the board's textbox. Scope the button to role `banner`.
 - `Settings` is also a link inside a fleet alert. Scope it to role `banner` too.
-- The `Attach files` button is a hidden file input. Click its label (the paperclip) to open the file chooser.
+- The `Attach files` button is a hidden file input. Click the `Attach files` label (the paperclip); the inner button is covered and the click times out.
 - `Start` is disabled with no task text, even with files attached.
 - `Start 3` keeps you on the board. Every other start moves to the new terminal.
 - The jump palette's option uses curly quotes: `New task “<words>”`.

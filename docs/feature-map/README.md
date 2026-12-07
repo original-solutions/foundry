@@ -9,6 +9,9 @@ Behaviour-level inventory of Foundry's web UI and `foundryd` commands. Agents re
 - **Data:** each launch starts empty: one machine `fm-machine`, one project `demo` backed by a local bare repo under `<run-dir>/home/remote`. `claude` is `foundry-fake-agent`: a session prints `fake agent ready`, takes its first prompt, shows `PROMPT="<text>"` and goes `Ready`. Disposable: `stop.sh` deletes it all.
 - **Doctor:** `. <run-dir>/state`, then `curl -s http://127.0.0.1:$API_PORT/api/machines` lists only `fm-machine`, `curl -o /dev/null -w '%{http_code}' $UI/` answers `200`, and `ps -o args= -p $DAEMON_PID` shows `<checkout>/target/debug/foundryd run`. Model calls go to `http://gateway.invalid:8317` and there is no GitHub token, so nothing leaves the machine.
 - **Cleanup:** `"$PWCLI" close`, then `docs/feature-map/stop.sh <run-dir>`. It closes the terminals through the API, stops the daemon and preview by PID, and deletes the data dir.
+- **CLI:** every `foundryd` command in these files runs against this isolated stack, never the user's real daemon, through the shell function `fd`. Set `RUN` to the run dir and `ROOT` to the checkout, run `. $RUN/state`, then define it:
+  `fd() { env -u CLAUDE_CONFIG_DIR FOUNDRY_HOME="$DATA" FOUNDRY_PORT="$API_PORT" FOUNDRY_SECRETS=file FOUNDRY_TAILSCALE="$RUN/home/tailscale" FOUNDRY_GATEWAY_URL=http://gateway.invalid:8317 HOME="$RUN/home" SHELL=/bin/sh PATH="$RUN/home/bin:$PATH" "$ROOT/target/debug/foundryd" "$@"; }`
+  It sets the variables the code reads: `FOUNDRY_HOME` (the data directory), `FOUNDRY_PORT` (the daemon port), `FOUNDRY_SECRETS=file` (a debug build then skips the macOS keychain, so nothing reaches the real keychain), `FOUNDRY_TAILSCALE` (the stub `tailscale`), `FOUNDRY_GATEWAY_URL`, and `HOME`, `SHELL` and `PATH` pointing into the run dir. It reads `$API_PORT` and `$DATA` at each call, so a prefix such as `API_PORT=1 fd status` overrides one for that call.
 - **Drive with:** the `playwright` skill's `playwright-cli` wrapper. Commands here call it as `"$PWCLI"`: set `PWCLI` to that wrapper's path, the skill's `scripts/playwright_cli.sh`, as the skill does. Start it from a directory holding `.playwright/cli.config.json` with `{"browser":{"launchOptions":{"args":["--disable-webgl"]}}}`.
 
 ## Conventions
@@ -30,21 +33,21 @@ Behaviour-level inventory of Foundry's web UI and `foundryd` commands. Agents re
 ### Fleet
 
 - [machines](machines.md): each machine's health, room and utilisation.
-- factory (unmapped): the factory's queue and runs at `/factory`. Source: web/src/FactoryView.tsx.
+- [factory](factory.md): watch the factory's line, slots, settings line and each project's runs at `/factory`.
 
 ### Settings
 
 - [settings-projects](settings-projects.md): add, edit and remove projects.
-- settings-factory (unmapped): the factory's fleet settings. Source: web/src/SettingsFactory.tsx.
-- settings-schedules (unmapped): scheduled tasks. Source: web/src/SettingsSchedules.tsx.
-- settings-skills (unmapped): skills and lessons. Source: web/src/SettingsSkills.tsx.
-- settings-machines (unmapped): add, limit, pause, update and remove machines. Source: web/src/SettingsMachines.tsx.
-- settings-integrations (unmapped): integrations. Source: web/src/SettingsIntegrations.tsx.
-- settings-browser (unmapped): this browser's notifications, appearance and keyboard. Source: web/src/SettingsAppearance.tsx.
+- [settings-factory](settings-factory.md): set how the factory claims, which model and effort it uses, how many runs and gates at once, and how often it looks.
+- [settings-schedules](settings-schedules.md): list, pause, resume, run now and remove scheduled tasks.
+- [settings-skills](settings-skills.md): the fleet's skill library: copy a skill's command, remove it, and review lessons.
+- [settings-machines](settings-machines.md): add a machine, set the coordinator order, rename, limit and pause a machine, and keep its GitHub logins and keys.
+- [settings-integrations](settings-integrations.md): the hosts runs can build on besides the fleet, and Vims's owners, login, vCPU limit and relay.
+- [settings-browser](settings-browser.md): this browser's notification switches, theme and keyboard list.
 
 ### Commands
 
-- cli-daemon (unmapped): `foundryd run`, `status`, `dashboard`, `install` and `uninstall`. Source: crates/foundryd/src/main.rs.
-- cli-join (unmapped): `foundryd join <address> <code>`. Source: crates/foundryd/src/join.rs.
-- cli-secrets (unmapped): `foundryd secret set` and `foundryd github default`. Source: crates/foundryd/src/secrets.rs.
-- cli-factory (unmapped): `foundryd factory export` and `foundryd review-round`. Source: crates/foundryd/src/main.rs.
+- [cli-daemon](cli-daemon.md): `foundryd run`, `status`, `dashboard`, `install` and `uninstall`.
+- [cli-join](cli-join.md): `foundryd join <address> <code>` adds this machine to a fleet.
+- [cli-secrets](cli-secrets.md): `foundryd secret set` and `foundryd github default` keep keys and GitHub logins on this machine.
+- [cli-factory](cli-factory.md): `foundryd factory export` writes this machine's runs to a folder; the hidden `foundryd review-round` runs one review round.
