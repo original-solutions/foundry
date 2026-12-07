@@ -352,6 +352,7 @@ impl Gate<'_, '_> {
                 head: req.sha.clone(),
                 blockers: saved.open.blockers,
                 actions: saved.open.actions,
+                settled: saved.settled,
                 comment: saved.comment.clone(),
             },
             "review-saved",

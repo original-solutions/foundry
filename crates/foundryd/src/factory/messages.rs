@@ -2133,6 +2133,7 @@ mod tests {
                     blockers: 1,
                     actions: 1,
                 },
+                settled: 0,
                 comment: comment.to_string(),
             }
         }

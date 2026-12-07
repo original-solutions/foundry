@@ -9276,6 +9276,7 @@ mod review_stage {
                 blockers: open.0,
                 actions: open.1,
             },
+            settled: 0,
             comment: COMMENT.into(),
         }
     }
@@ -9640,6 +9641,28 @@ mod review_stage {
             "review-state-changed",
             "review-gate's state on the pull request changed under the run",
         );
+    }
+
+    #[test]
+    fn a_finding_settled_during_the_run_is_a_state_changed_under_it() {
+        let (mut rig, run, hub) = on();
+        assert_eq!(
+            found_round(&mut rig, &run, &hub, 1, (2, 0)),
+            GateStep::SentBack { attempt: 1 }
+        );
+        reported_again(&mut rig, &run, &hub, 2);
+        assert_eq!(gate_passes(&mut rig, &run, 2, 3), GateStep::Running);
+        let state = format!("review-gate-state: round 1 head {HEAD} settled 1\n");
+        let tail = round_tail(0, "done", 2, (0, 0), &state);
+        let step = reviewed(&mut rig, &run, 2, 4, 0, &tail);
+        stuck_with(
+            &rig,
+            &run,
+            &step,
+            "review-state-changed",
+            "review-gate's state on the pull request changed under the run",
+        );
+        assert!(hub.lock().pulls[&12].draft);
     }
 
     #[test]

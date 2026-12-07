@@ -128,6 +128,8 @@ struct Counts {
     blocker: u64,
     #[serde(default)]
     action: u64,
+    #[serde(default)]
+    settled: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -418,7 +420,16 @@ impl Round<'_> {
             Err(code) => return Ended::before_state(code),
         };
         let line = match &state {
-            Some(state) => format!("round {} head {}", state.round, one_line(&state.head)),
+            Some(state) => format!(
+                "round {} head {} settled {}",
+                state.round,
+                one_line(&state.head),
+                state
+                    .findings
+                    .iter()
+                    .filter(|f| f.status == "settled")
+                    .count()
+            ),
             None => "none".to_string(),
         };
         let (code, findings, last) = match self.after_state(state.as_ref()) {
@@ -793,8 +804,19 @@ fn summary(verdict: &Verdict, code: u8, url: &str) -> Posted {
             open.iter().filter(|f| f.severity == "action").count() as u64,
         ),
     };
+    let settled = verdict
+        .counts
+        .as_ref()
+        .and_then(|counts| counts.settled)
+        .unwrap_or_else(|| {
+            verdict
+                .findings
+                .iter()
+                .filter(|f| f.status == "settled")
+                .count() as u64
+        });
     let last = format!(
-        "review-gate: {} round {} score {}/5 head {} open {blockers}/{actions} comment {}",
+        "review-gate: {} round {} score {}/5 head {} open {blockers}/{actions} settled {settled} comment {}",
         one_line(&verdict.status),
         verdict.round,
         scalar(&verdict.score),
@@ -1143,7 +1165,7 @@ exit 0
             let (code, printed) = f.run();
             assert_eq!(code, 0);
             let expected = format!(
-                "commit: {head}\nexit: 0\nreview-gate-state: none\nlast: review-gate: done round 1 score 5/5 head {head} open 0/0 comment {URL}\n",
+                "commit: {head}\nexit: 0\nreview-gate-state: none\nlast: review-gate: done round 1 score 5/5 head {head} open 0/0 settled 0 comment {URL}\n",
                 head = f.head
             );
             assert_eq!(printed, expected);
@@ -1313,7 +1335,7 @@ exit 0
                         "finding: F1 | blocker | src/a.rs:12 | two lines | fix: do this\n",
                         "finding: F2 | action | - | no site | fix: add one\n",
                         "finding: F5 | action | src/e.rs:5 | string site | fix: y\n",
-                        "last: review-gate: open round 3 score 3/5 head {head} open 1/2 comment {url}\n",
+                        "last: review-gate: open round 3 score 3/5 head {head} open 1/2 settled 0 comment {url}\n",
                     ),
                     head = f.head,
                     url = URL
@@ -1372,7 +1394,7 @@ exit 0
             assert!(calls[review].contains(&g.state_file()));
             assert_eq!(g.call_file(review, "state"), Some(state));
             assert!(printed.contains(&format!(
-                "\nreview-gate-state: round 1 head {}\n",
+                "\nreview-gate-state: round 1 head {} settled 0\n",
                 "0".repeat(40)
             )));
         }
@@ -1430,7 +1452,7 @@ exit 0
                 assert_eq!(
                     printed,
                     format!(
-                        "commit: {head}\nexit: 14\nreview-gate-state: round 2 head {head}\n",
+                        "commit: {head}\nexit: 14\nreview-gate-state: round 2 head {head} settled 0\n",
                         head = f.head
                     )
                 );
@@ -1457,10 +1479,17 @@ exit 0
                 })
                 .to_string(),
             );
-            let (code, _) = f.run();
+            let (code, printed) = f.run();
             assert_eq!(code, 0);
             let subs: Vec<String> = f.calls().iter().map(|c| sub(c).to_string()).collect();
             assert_eq!(subs, ["pr-state", "review", "post"]);
+            assert!(
+                printed.contains(&format!(
+                    "\nreview-gate-state: round 2 head {} settled 2\n",
+                    f.head
+                )),
+                "{printed}"
+            );
         }
 
         #[test]
@@ -1544,7 +1573,7 @@ exit 0
                 let (exit, printed) = f.run();
                 assert_eq!(exit, 15, "{said}");
                 let expected = format!(
-                    "commit: {head}\nexit: 15\nreview-gate-state: none\nfinding: f1 | action | src/a.rs:3 | a title | fix: a fix\nlast: review-gate: open round 2 score 3/5 head {head} open 0/1 comment {URL}\n",
+                    "commit: {head}\nexit: 15\nreview-gate-state: none\nfinding: f1 | action | src/a.rs:3 | a title | fix: a fix\nlast: review-gate: open round 2 score 3/5 head {head} open 0/1 settled 0 comment {URL}\n",
                     head = f.head
                 );
                 assert_eq!(printed, expected, "{said}");
@@ -1805,7 +1834,9 @@ exit 0
             let (code, printed) = f.run();
             assert_eq!(code, 0);
             assert_eq!(f.subs(), ["pr-state", "review", "post"]);
-            assert!(printed.contains(&format!("\nreview-gate-state: round 4 head {other}\n")));
+            assert!(printed.contains(&format!(
+                "\nreview-gate-state: round 4 head {other} settled 0\n"
+            )));
         }
 
         #[test]
@@ -1855,9 +1886,41 @@ exit 0
             let (code, printed) = f.run();
             assert_eq!(code, 10);
             assert!(printed.ends_with(&format!(
-                "last: review-gate: open round 2 score 4/5 head {} open 1/2 comment {URL}\n",
+                "last: review-gate: open round 2 score 4/5 head {} open 1/2 settled 0 comment {URL}\n",
                 f.head
             )));
+        }
+
+        #[test]
+        fn the_last_line_names_the_settled_count_from_the_verdict_counts_or_its_findings() {
+            for (counts, settled) in [
+                (json!({"blocker": 1, "action": 0, "settled": 4}), 4),
+                (json!({"blocker": 1, "action": 0}), 2),
+            ] {
+                let f = fixture();
+                f.verdict(json!({
+                    "status": "open",
+                    "round": 2,
+                    "score": 3,
+                    "head": f.head,
+                    "counts": counts,
+                    "findings": [
+                        {"id": "F1", "severity": "blocker", "status": "open", "title": "a", "fix": "b"},
+                        {"id": "F2", "severity": "action", "status": "settled", "title": "c", "fix": "d"},
+                        {"id": "F3", "severity": "nit", "status": "settled", "title": "e", "fix": "f"},
+                    ],
+                }));
+                f.canned("post.out", &format!("{URL}\n"));
+                let (code, printed) = f.run();
+                assert_eq!(code, 10);
+                assert!(
+                    printed.ends_with(&format!(
+                        "last: review-gate: open round 2 score 3/5 head {} open 1/0 settled {settled} comment {URL}\n",
+                        f.head
+                    )),
+                    "{printed}"
+                );
+            }
         }
 
         #[test]
@@ -1877,7 +1940,7 @@ exit 0
             let (code, printed) = f.run();
             assert_eq!(code, 10);
             assert!(printed.ends_with(&format!(
-                "last: review-gate: open round 2 score 3/5 head {} open 2/3 comment {URL}\n",
+                "last: review-gate: open round 2 score 3/5 head {} open 2/3 settled 0 comment {URL}\n",
                 f.head
             )));
         }

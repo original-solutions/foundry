@@ -127,6 +127,7 @@ pub enum Step {
         head: String,
         blockers: u64,
         actions: u64,
+        settled: u64,
         comment: String,
     },
     BuildSessionEnded,
@@ -687,7 +688,18 @@ fn parse_gate(text: &str) -> Option<Step> {
         }),
         ("review-saved", Some(rest)) => {
             let part: Vec<&str> = rest.split(' ').collect();
-            let [k, status, round, score, head, blockers, actions, comment] = part[..] else {
+            let [
+                k,
+                status,
+                round,
+                score,
+                head,
+                blockers,
+                actions,
+                settled,
+                comment,
+            ] = part[..]
+            else {
                 return None;
             };
             if status.is_empty() || score.is_empty() || !is_commit_id(head) || comment.is_empty() {
@@ -701,6 +713,7 @@ fn parse_gate(text: &str) -> Option<Step> {
                 head: head.to_owned(),
                 blockers: canonical(blockers)?,
                 actions: canonical(actions)?,
+                settled: canonical(settled)?,
                 comment: comment.to_owned(),
             })
         }
@@ -912,10 +925,11 @@ impl fmt::Display for Step {
                 head,
                 blockers,
                 actions,
+                settled,
                 comment,
             } => write!(
                 f,
-                "review-saved {k} {status} {round} {score} {head} {blockers} {actions} {comment}"
+                "review-saved {k} {status} {round} {score} {head} {blockers} {actions} {settled} {comment}"
             ),
             Step::BuildSessionEnded => f.write_str("build-session-ended"),
             Step::BuildSessionWaiting { generation, ms } => {
@@ -1606,6 +1620,7 @@ mod tests {
                     head: "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567".into(),
                     blockers: 1,
                     actions: 2,
+                    settled: 3,
                     comment: "https://github.com/o/r/pull/7#issuecomment-99".into(),
                 },
                 Step::BuildSessionEnded,
@@ -1935,11 +1950,11 @@ pub(crate) mod gate_forms {
         ("ReviewWaiting", "review-waiting 1"),
         (
             "ReviewSaved",
-            "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 https://github.com/o/r/pull/7#issuecomment-99",
+            "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 3 https://github.com/o/r/pull/7#issuecomment-99",
         ),
         (
             "ReviewSaved",
-            "review-saved 4 done 3 5 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0 0 https://github.com/o/r/pull/7#issuecomment-100",
+            "review-saved 4 done 3 5 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0 0 0 https://github.com/o/r/pull/7#issuecomment-100",
         ),
     ];
 
@@ -1997,11 +2012,11 @@ pub(crate) mod gate_forms {
         ),
         (
             "ReviewSaved",
-            "review-saved 3 open two 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 https://x",
+            "review-saved 3 open two 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 0 https://x",
         ),
         (
             "ReviewSaved",
-            "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 https://x more",
+            "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 0 https://x more",
         ),
         (
             "GateRequested",

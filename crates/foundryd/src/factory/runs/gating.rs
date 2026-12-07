@@ -1181,6 +1181,7 @@ impl Log {
                 head,
                 blockers,
                 actions,
+                settled,
                 comment,
             } => {
                 let attempt = self
@@ -1197,6 +1198,7 @@ impl Log {
                         score,
                         head,
                         open: Open { blockers, actions },
+                        settled,
                         comment,
                     },
                 };
