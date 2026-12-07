@@ -1737,6 +1737,14 @@ describe("App", () => {
       expect(screen.queryByRole("heading", { name: "What should Claude work on?" })).toBeNull();
     });
 
+    it("shows the board, not the first-run page, while a local run has no workspace yet", async () => {
+      await open("/", firstRun);
+      expect(await screen.findByRole("heading", { name: "What should Claude work on?" })).toBeDefined();
+      act(() => sockets("/api/events").at(-1)!.deliver(statusWith([{ ...openPr, run: "original-solutions__foundry__177__1", title: "feat: the lamp", step: "building", pr_url: undefined, holds_slot: true }])));
+
+      await waitFor(() => expect(screen.queryByRole("heading", { name: "What should Claude work on?" })).toBeNull());
+    });
+
     it("shows the first-run page when no project has a run", async () => {
       await open("/", firstRun);
       act(() => sockets("/api/events").at(-1)!.deliver(statusWith([])));

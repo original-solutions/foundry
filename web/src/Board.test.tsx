@@ -1267,6 +1267,7 @@ describe("Board and the factory", () => {
     const run = within(screen.getByRole("region", { name: "Waiting for merge" })).getByRole("article", { name: "Issue 175" });
     expect(within(run).queryByRole("link", { name: "Issue 175" })).toBeNull();
     expect(within(run).queryByRole("link", { name: /^PR #/ })).toBeNull();
+    expect(within(run).queryByText("Merge on GitHub")).toBeNull();
     expect(within(run).getByRole("link", { name: "factory #175" })).toBeDefined();
   });
 
