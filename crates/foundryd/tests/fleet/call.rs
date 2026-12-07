@@ -186,7 +186,7 @@ impl Served {
         let listener = api::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let servers = vec![
-            tokio::spawn(foundryd::placement::run(placing)),
+            tokio::spawn(placing.place_waiting()),
             tokio::spawn(async move {
                 axum::serve(
                     hooks,

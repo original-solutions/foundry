@@ -693,6 +693,32 @@ pub(crate) async fn on_store<T: Send + 'static>(
 }
 
 #[cfg(test)]
+pub(crate) struct Wiring {
+    pub terminals: Option<Arc<Terminals>>,
+    pub relay: Option<Arc<dyn RelaySessions>>,
+    pub calls: Option<SocketAddr>,
+    pub stop: Option<call::Stop>,
+    pub coordinator: Option<Arc<dyn Coordinates>>,
+    pub freshness: Option<Arc<dyn HearsStatuses>>,
+}
+
+#[cfg(test)]
+impl Peers {
+    pub(crate) fn wiring(&self) -> Wiring {
+        Wiring {
+            terminals: lock(&self.inner.terminals).clone(),
+            relay: lock(&self.inner.relay).clone(),
+            calls: lock(&self.inner.calls).map(|(address, _)| address),
+            stop: lock(&self.inner.stop).clone(),
+            coordinator: lock(&self.inner.coordinator)
+                .as_ref()
+                .and_then(Weak::upgrade),
+            freshness: lock(&self.inner.freshness).clone(),
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use foundry_proto::ids::{SessionId, TerminalId, WorkspaceId};
     use foundry_proto::record::{Record, Session};

@@ -266,7 +266,7 @@ export function fleet(
       const mine = byOpening(sessionsByWorkspace.get(w.id) ?? [], (s) => s.terminal);
       const sessionNames = numbered(mine.map((s) => s.model));
       const shells = byOpening(shellsOf.get(w.id) ?? [], (t) => t.id);
-      const shellNames = numbered(shells.map(() => "shell"));
+      const shellNames = numbered(shells.map(() => shellWord(w.name)));
       return {
         ...w,
         sessions: mine.map((s, i) => ({
@@ -329,6 +329,8 @@ export function factoryRuns(statuses: Record<string, FactoryStatus> | undefined)
 }
 
 const GATE_NAME = /^(fac\/\d+-\d+)-g\d+$/;
+
+const shellWord = (workspace: string): string => (GATE_NAME.test(workspace) ? "gate" : "shell");
 
 const gateUnsaid = (run: FactoryRun): boolean => run.step === "building" && !run.gating && run.prUrl === undefined;
 
@@ -434,7 +436,7 @@ export function rows(workspace: WorkspaceView): Row[] {
     }),
     ...workspace.shells.map((t) => {
       const glyph = terminalGlyph(t.state, t.exitCode);
-      return { terminal: t.id, name: t.name, ...told(terminalLabel(t.state, t.exitCode), glyph, "The factory archives this workspace, and this shell with it, when the run moves on."), glyph };
+      return { terminal: t.id, name: t.name, ...told(terminalLabel(t.state, t.exitCode), glyph, `The factory archives this workspace, and this ${shellWord(workspace.name)} with it, when the run moves on.`), glyph };
     }),
   ];
 }

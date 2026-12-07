@@ -355,12 +355,7 @@ use crate::factory::github::{
 };
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::{Cause, CauseStep, CheckRead, Event, names};
-use crate::factory::ledger::steps::{
-    BUILD_ARCHIVE_FAILED, BUILD_ARCHIVE_WAITING, BUILD_ARCHIVED, BUILD_ARCHIVING, BUILD_LEFT,
-    BUILD_SESSION_ENDED, BUILD_SESSION_LEFT, BUILD_SESSION_WAITING, GATE_ARCHIVE_FAILED,
-    GATE_ARCHIVE_WAITING, GATE_ARCHIVED, GATE_ARCHIVING, GATE_CREATED, GATE_ENDED, GATE_LEFT,
-    GATE_UNSEEN, Step,
-};
+use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::{Action, Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{
     self, BODY_LIMIT, CommandFailure, FailedCheck, GateFailure, Message, SESSION_GONE,
@@ -823,17 +818,6 @@ enum Choice {
     Again,
 }
 
-fn number(text: Option<&str>) -> Option<u32> {
-    text?.parse().ok()
-}
-
-/// `<generation> <ms>`: a lease generation and a sleep-counting clock reading, as a waiting
-/// step writes them.
-fn clock_reading(text: &str) -> Option<(u64, u64)> {
-    let (generation, ms) = text.split_once(' ')?;
-    Some((generation.parse().ok()?, ms.parse().ok()?))
-}
-
 impl Log {
     /// The build session is ended, or given up on.
     fn session_done(&self) -> bool {
@@ -988,69 +972,63 @@ impl Log {
             Step::GateSending { .. }
             | Step::GateResultsCommenting { .. }
             | Step::GateResultsPosted => {}
-            Step::Unknown(_) => self.untyped_step(step),
-        }
-    }
-
-    fn untyped_step(&mut self, step: &str) {
-        if let Some(rest) = step.strip_prefix(GATE_CREATED) {
-            if let Some((k, id)) = rest.split_once(' ')
-                && let Some(req) = self.req(number(Some(k)))
-            {
-                req.created = Some(id.into());
+            Step::GateCreated { k, workspace } => {
+                if let Some(req) = self.req(Some(k)) {
+                    req.created = Some(workspace);
+                }
             }
-        } else if let Some(rest) = step.strip_prefix(GATE_ENDED) {
-            if let Some((k, code)) = rest.split_once(' ')
-                && let Ok(code) = code.parse()
-                && let Some(req) = self.req(number(Some(k)))
-            {
-                req.ended = Some((code, String::new()));
+            Step::GateEnded { k, code } => {
+                if let Some(req) = self.req(Some(k)) {
+                    req.ended = Some((code, String::new()));
+                }
             }
-        } else if let Some(k) = step.strip_prefix(GATE_ARCHIVING) {
-            if let Some(req) = self.req(number(Some(k))) {
-                req.archiving = true;
+            Step::GateArchiving { k } => {
+                if let Some(req) = self.req(Some(k)) {
+                    req.archiving = true;
+                }
             }
-        } else if let Some(k) = step.strip_prefix(GATE_ARCHIVED) {
-            if let Some(req) = self.req(number(Some(k))) {
-                req.archived = true;
+            Step::GateArchived { k } => {
+                if let Some(req) = self.req(Some(k)) {
+                    req.archived = true;
+                }
             }
-        } else if let Some(rest) = step.strip_prefix(GATE_LEFT) {
-            let mut part = rest.splitn(3, ' ');
-            let k = number(part.next());
-            let why = part.nth(1).unwrap_or_default().to_owned();
-            if let Some(req) = self.req(k) {
-                req.left = Some(why);
+            Step::GateLeft { k, why, .. } => {
+                if let Some(req) = self.req(Some(k)) {
+                    req.left = Some(why);
+                }
             }
-        } else if let Some(rest) = step.strip_prefix(GATE_ARCHIVE_WAITING) {
-            if let Some((k, since)) = rest.split_once(' ')
-                && let Some(req) = self.req(number(Some(k)))
-            {
-                req.archive_waiting = clock_reading(since);
+            Step::GateArchiveWaiting { k, generation, ms } => {
+                if let Some(req) = self.req(Some(k)) {
+                    req.archive_waiting = Some((generation, ms));
+                }
             }
-        } else if let Some(rest) = step.strip_prefix(BUILD_ARCHIVE_WAITING) {
-            self.build_waiting = clock_reading(rest);
-        } else if step.starts_with(BUILD_LEFT) {
-            self.build_left = true;
-        } else if let Some(k) = step.strip_prefix(GATE_ARCHIVE_FAILED) {
-            if let Some(req) = self.req(number(Some(k))) {
-                req.archive_failed += 1;
+            Step::BuildArchiveWaiting { generation, ms } => {
+                self.build_waiting = Some((generation, ms));
             }
-        } else if let Some(k) = step.strip_prefix(GATE_UNSEEN) {
-            if let Some(req) = self.req(number(Some(k))) {
-                req.unseen += 1;
+            Step::BuildLeft { .. } => self.build_left = true,
+            Step::GateArchiveFailed { k } => {
+                if let Some(req) = self.req(Some(k)) {
+                    req.archive_failed += 1;
+                }
             }
-        } else if step == BUILD_SESSION_ENDED {
-            self.session_ended = true;
-        } else if step.starts_with(BUILD_SESSION_LEFT) {
-            self.session_left = true;
-        } else if let Some(rest) = step.strip_prefix(BUILD_SESSION_WAITING) {
-            self.session_waiting = clock_reading(rest);
-        } else if step == BUILD_ARCHIVING {
-            self.build_archiving = true;
-        } else if step == BUILD_ARCHIVE_FAILED {
-            self.build_failed += 1;
-        } else if step == BUILD_ARCHIVED {
-            self.build_archived = true;
+            Step::GateUnseen { k } => {
+                if let Some(req) = self.req(Some(k)) {
+                    req.unseen += 1;
+                }
+            }
+            Step::BuildSessionEnded => self.session_ended = true,
+            Step::BuildSessionLeft { .. } => self.session_left = true,
+            Step::BuildSessionWaiting { generation, ms } => {
+                self.session_waiting = Some((generation, ms));
+            }
+            Step::BuildArchiving => self.build_archiving = true,
+            Step::BuildArchiveFailed => self.build_failed += 1,
+            Step::BuildArchived => self.build_archived = true,
+            Step::ReconcileSessionEnded
+            | Step::ReconcileArchiving { .. }
+            | Step::ReconcileArchived { .. }
+            | Step::ReconcileLeft { .. }
+            | Step::Unknown(_) => {}
         }
     }
 
@@ -1341,11 +1319,6 @@ impl Gate<'_, '_> {
         Cause::new(CauseStep::Gate, reason)
     }
 
-    fn step(&self, text: &str, reason: &str, attempt: Option<u32>) -> Result<(), RunError> {
-        self.ctx
-            .record_step(self.run, text, &self.attempt_cause(reason, attempt))
-    }
-
     fn attempt_cause(&self, reason: &str, attempt: Option<u32>) -> Cause {
         match attempt {
             Some(attempt) => self.cause(reason).attempt(attempt),
@@ -1435,8 +1408,10 @@ impl Gate<'_, '_> {
         }
         if let Some(workspace) = self.build_workspace(&seen)? {
             let left = |why: &str| {
-                self.step(
-                    &format!("{BUILD_SESSION_LEFT}{why}"),
+                self.write(
+                    &Step::BuildSessionLeft {
+                        why: why.to_owned(),
+                    },
                     "build-session-left",
                     None,
                 )
@@ -1449,8 +1424,11 @@ impl Gate<'_, '_> {
                 Ok(()) => {}
                 Err(RunError::Worker(WorkerError::Unreachable(_))) => {
                     if exit
-                        || self.waited(log.session_waiting, BUILD_SESSION_WAITING, None)?
-                            >= UNREACHABLE_FOR
+                        || self.waited(
+                            log.session_waiting,
+                            |generation, ms| Step::BuildSessionWaiting { generation, ms },
+                            "build-session-waiting",
+                        )? >= UNREACHABLE_FOR
                     {
                         return left(LEFT_UNREACHABLE);
                     }
@@ -1459,7 +1437,7 @@ impl Gate<'_, '_> {
                 Err(error) => return Err(error),
             }
         }
-        self.step(BUILD_SESSION_ENDED, "build-session-ended", None)?;
+        self.write(&Step::BuildSessionEnded, "build-session-ended", None)?;
         Ok(true)
     }
 
@@ -1473,27 +1451,37 @@ impl Gate<'_, '_> {
         }
         if let Some(workspace) = self.build_workspace(&seen)? {
             let left = |why: &str| {
-                self.step(&format!("{BUILD_LEFT}{why}"), "build-left", None)
-                    .map(|()| None)
+                self.write(
+                    &Step::BuildLeft {
+                        why: why.to_owned(),
+                    },
+                    "build-left",
+                    None,
+                )
+                .map(|()| None)
             };
             if self.build_machine_gone(&seen, workspace) {
                 return left(LEFT_GONE);
             }
             if !log.build_archiving {
-                self.step(BUILD_ARCHIVING, "build-archiving", None)?;
+                self.write(&Step::BuildArchiving, "build-archiving", None)?;
             }
             match archive_call(self.ctx, workspace) {
                 Ok(()) => {}
                 Err(error @ RunError::LeaseLost(_)) => return Err(error),
                 Err(RunError::Worker(WorkerError::Unreachable(_))) => {
-                    let waited = self.waited(log.build_waiting, BUILD_ARCHIVE_WAITING, None)?;
+                    let waited = self.waited(
+                        log.build_waiting,
+                        |generation, ms| Step::BuildArchiveWaiting { generation, ms },
+                        "build-archive-waiting",
+                    )?;
                     if waited >= UNREACHABLE_FOR {
                         return left(LEFT_UNREACHABLE);
                     }
                     return Ok(Some(GateStep::NotReady));
                 }
                 Err(error) => {
-                    self.step(BUILD_ARCHIVE_FAILED, "build-archive-failed", None)?;
+                    self.write(&Step::BuildArchiveFailed, "build-archive-failed", None)?;
                     if log.build_failed + 1 >= ARCHIVE_TRIES {
                         return Ok(Some(self.archive_stuck(
                             "build-archive-failed",
@@ -1505,27 +1493,26 @@ impl Gate<'_, '_> {
                 }
             }
         }
-        self.step(BUILD_ARCHIVED, "build-archived", None)?;
+        self.write(&Step::BuildArchived, "build-archived", None)?;
         Ok(None)
     }
 
     /// How long a wait has lasted on the sleep-counting clock, from the reading `since`
     /// recorded under this lease generation. With none, or one of another generation or above
     /// the clock now (a takeover, or a reboot that reset the clock), a new start is recorded
-    /// as `<prefix><generation> <ms>` and the wait is zero: a takeover can lengthen a wait,
-    /// never end it early.
+    /// as the step `start` builds and the wait is zero: a takeover can lengthen a wait, never
+    /// end it early.
     fn waited(
         &self,
         since: Option<(u64, u64)>,
-        prefix: &str,
-        attempt: Option<u32>,
+        start: impl FnOnce(u64, u64) -> Step,
+        reason: &str,
     ) -> Result<Duration, RunError> {
         let (generation, now) = match self.wait_reading(since)? {
             Ok(waited) => return Ok(waited),
             Err(start) => start,
         };
-        let reason = prefix.split(' ').next().unwrap_or(prefix);
-        self.step(&format!("{prefix}{generation} {now}"), reason, attempt)?;
+        self.write(&start(generation, now), reason, None)?;
         Ok(Duration::ZERO)
     }
 
@@ -1657,8 +1644,12 @@ impl Gate<'_, '_> {
                 return Ok(Archive::Done);
             }
             let named = ids.first().map_or("-".to_owned(), |id| id.0.to_string());
-            self.step(
-                &format!("{GATE_LEFT}{} {named} {why}", req.k),
+            self.write(
+                &Step::GateLeft {
+                    k: req.k,
+                    workspace: named,
+                    why: why.to_owned(),
+                },
                 "gate-left",
                 None,
             )
@@ -1674,19 +1665,15 @@ impl Gate<'_, '_> {
             if mode != Mode::Place || req.unseen + 1 >= UNSEEN_PASSES {
                 return left(LEFT_UNSHOWN);
             }
-            self.step(
-                &format!("{GATE_UNSEEN}{}", req.k),
+            self.write(
+                &Step::GateUnseen { k: req.k },
                 "gate-unseen",
                 Some(req.attempt),
             )?;
             return Ok(Archive::Done);
         }
         if !req.archiving {
-            self.step(
-                &format!("{GATE_ARCHIVING}{}", req.k),
-                "gate-archiving",
-                None,
-            )?;
+            self.write(&Step::GateArchiving { k: req.k }, "gate-archiving", None)?;
         }
         for id in ids.clone() {
             match archive_call(ctx, id) {
@@ -1703,16 +1690,19 @@ impl Gate<'_, '_> {
                         });
                     }
                     if unreachable {
-                        let prefix = format!("{GATE_ARCHIVE_WAITING}{} ", req.k);
-                        if self.waited(req.archive_waiting, &prefix, None)?
-                            >= gate::MACHINE_GONE_AFTER
+                        let k = req.k;
+                        if self.waited(
+                            req.archive_waiting,
+                            |generation, ms| Step::GateArchiveWaiting { k, generation, ms },
+                            "gate-archive-waiting",
+                        )? >= gate::MACHINE_GONE_AFTER
                         {
                             return left(LEFT_UNREACHABLE);
                         }
                         return Ok(Archive::Waiting);
                     }
-                    self.step(
-                        &format!("{GATE_ARCHIVE_FAILED}{}", req.k),
+                    self.write(
+                        &Step::GateArchiveFailed { k: req.k },
                         "gate-archive-failed",
                         None,
                     )?;
@@ -1726,7 +1716,7 @@ impl Gate<'_, '_> {
                 }
             }
         }
-        self.step(&format!("{GATE_ARCHIVED}{}", req.k), "gate-archived", None)?;
+        self.write(&Step::GateArchived { k: req.k }, "gate-archived", None)?;
         Ok(Archive::Done)
     }
 
@@ -2474,7 +2464,15 @@ impl Gate<'_, '_> {
             Some(attempt),
         )?;
         if let Some(why) = left {
-            self.step(&format!("{GATE_LEFT}{k} - {why}"), "gate-left", None)?;
+            self.write(
+                &Step::GateLeft {
+                    k,
+                    workspace: "-".into(),
+                    why: why.to_owned(),
+                },
+                "gate-left",
+                None,
+            )?;
         }
         match wait {
             Some(passes_left) => Ok(GateStep::BackingOff { passes_left }),
@@ -2628,8 +2626,8 @@ impl Gate<'_, '_> {
                 req.attempt,
             )?;
         }
-        self.step(
-            &format!("{GATE_ENDED}{} {code}", req.k),
+        self.write(
+            &Step::GateEnded { k: req.k, code },
             "gate-ended",
             Some(req.attempt),
         )?;
@@ -2658,8 +2656,8 @@ impl Gate<'_, '_> {
         {
             return self.running_or_gone(req, gone);
         }
-        self.step(
-            &format!("{GATE_UNSEEN}{}", req.k),
+        self.write(
+            &Step::GateUnseen { k: req.k },
             "gate-unseen",
             Some(req.attempt),
         )?;
@@ -2686,8 +2684,11 @@ impl Gate<'_, '_> {
     }
 
     fn created(&self, req: &Req, id: WorkspaceId) -> Result<(), RunError> {
-        self.step(
-            &format!("{GATE_CREATED}{} {}", req.k, id.0),
+        self.write(
+            &Step::GateCreated {
+                k: req.k,
+                workspace: id.0.to_string(),
+            },
             "gate-created",
             Some(req.attempt),
         )?;

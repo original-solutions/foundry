@@ -196,7 +196,7 @@ use super::{
 use crate::factory::github::{IssueDetail, TrackerError};
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
-use crate::factory::ledger::steps::reconcile::{ARCHIVED, ARCHIVING, LEFT, SESSION_ENDED};
+use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::State;
 use crate::factory::messages::STOPPED_BY_HAND;
 use crate::factory::worker::Target;
@@ -807,16 +807,15 @@ impl Recorded {
     fn read(events: &[RunEvent]) -> Self {
         let mut recorded = Self::default();
         for step in events.iter().filter_map(step_text) {
-            if step == SESSION_ENDED {
-                recorded.session_ended = true;
-            } else if let Some(id) = step.strip_prefix(ARCHIVING) {
-                recorded.archiving.insert(id.to_owned());
-            } else if let Some(id) = step.strip_prefix(ARCHIVED) {
-                recorded.done.insert(id.to_owned());
-            } else if let Some(rest) = step.strip_prefix(LEFT) {
-                recorded
-                    .done
-                    .insert(rest.split(' ').next().unwrap_or(rest).to_owned());
+            match Step::parse(step) {
+                Step::ReconcileSessionEnded => recorded.session_ended = true,
+                Step::ReconcileArchiving { workspace } => {
+                    recorded.archiving.insert(workspace);
+                }
+                Step::ReconcileArchived { workspace } | Step::ReconcileLeft { workspace, .. } => {
+                    recorded.done.insert(workspace);
+                }
+                _ => {}
             }
         }
         recorded
@@ -857,9 +856,9 @@ fn wind_up(
                 Err(error) => return Err(error),
             }
         }
-        ctx.record_step(
+        ctx.write_step(
             run,
-            SESSION_ENDED,
+            &Step::ReconcileSessionEnded,
             &Cause::new(step, "reconcile-session-ended"),
         )?;
     }
@@ -905,16 +904,21 @@ fn archive_one(
     }
     if live.gone(ctx) {
         if let Some((_, step)) = log {
-            let line = format!("{LEFT}{id} its machine is gone");
-            ctx.record_step(run, &line, &Cause::new(step, "reconcile-left"))?;
+            let left = Step::ReconcileLeft {
+                workspace: id,
+                why: "its machine is gone".into(),
+            };
+            ctx.write_step(run, &left, &Cause::new(step, "reconcile-left"))?;
         }
         return Ok(Archived::Left);
     }
     if let Some((recorded, step)) = log
         && !recorded.archiving.contains(&id)
     {
-        let line = format!("{ARCHIVING}{id}");
-        ctx.record_step(run, &line, &Cause::new(step, "reconcile-archiving"))?;
+        let archiving = Step::ReconcileArchiving {
+            workspace: id.clone(),
+        };
+        ctx.write_step(run, &archiving, &Cause::new(step, "reconcile-archiving"))?;
     }
     match ctx.archive(live.id) {
         Ok(()) => {}
@@ -923,8 +927,8 @@ fn archive_one(
         Err(error) => return Err(error),
     }
     if let Some((_, step)) = log {
-        let line = format!("{ARCHIVED}{id}");
-        ctx.record_step(run, &line, &Cause::new(step, "reconcile-archived"))?;
+        let archived = Step::ReconcileArchived { workspace: id };
+        ctx.write_step(run, &archived, &Cause::new(step, "reconcile-archived"))?;
     }
     Ok(Archived::Done)
 }
@@ -3779,6 +3783,113 @@ mod tests {
                 advance(&rig.ctx(), &run).unwrap(),
                 StopStep::Stuck { .. }
             ));
+        }
+    }
+
+    mod typed_reconcile_step {
+        use foundry_proto::factory::RunEvent;
+        use serde_json::json;
+
+        use super::super::{Recorded, step_text};
+        use crate::factory::ledger::steps::end_forms::{ACCEPTED, LENIENT, REJECTED};
+        use crate::factory::ledger::testing::run;
+
+        fn event_of(text: &str) -> RunEvent {
+            let event = RunEvent {
+                run: run(8),
+                generation: 1,
+                ts: String::new(),
+                ms: 0,
+                event: "step_changed".into(),
+                data: json!({ "step": text }),
+                cause: None,
+            };
+            assert_eq!(step_text(&event), Some(text));
+            event
+        }
+
+        fn recorded(text: &str) -> Recorded {
+            Recorded::read(&[event_of(text)])
+        }
+
+        fn by_reconcile(variant: &str) -> bool {
+            variant.starts_with("Reconcile")
+        }
+
+        fn id_of(text: &str) -> &str {
+            let rest = text.split_once(' ').map_or("", |(_, rest)| rest);
+            rest.split(' ').next().unwrap_or(rest)
+        }
+
+        #[test]
+        fn every_accepted_and_lenient_form_is_read() {
+            let mut read_rows = 0;
+            for (variant, text) in ACCEPTED.iter().chain(LENIENT) {
+                if !by_reconcile(variant) {
+                    continue;
+                }
+                read_rows += 1;
+                let recorded = recorded(text);
+                match *variant {
+                    "ReconcileSessionEnded" => {
+                        assert!(recorded.session_ended, "{text:?}");
+                        assert!(recorded.archiving.is_empty() && recorded.done.is_empty());
+                    }
+                    "ReconcileArchiving" => {
+                        let id = text.strip_prefix("reconcile-archiving ").unwrap();
+                        assert_eq!(recorded.archiving.iter().collect::<Vec<_>>(), [id]);
+                        assert!(!recorded.session_ended && recorded.done.is_empty());
+                    }
+                    "ReconcileArchived" => {
+                        let id = text.strip_prefix("reconcile-archived ").unwrap();
+                        assert_eq!(recorded.done.iter().collect::<Vec<_>>(), [id]);
+                        assert!(!recorded.session_ended && recorded.archiving.is_empty());
+                    }
+                    "ReconcileLeft" => {
+                        assert_eq!(recorded.done.iter().collect::<Vec<_>>(), [id_of(text)]);
+                        assert!(!recorded.session_ended && recorded.archiving.is_empty());
+                    }
+                    other => unreachable!("{other}"),
+                }
+            }
+            assert!(read_rows > 0);
+        }
+
+        #[test]
+        fn every_gate_and_build_form_leaves_nothing_recorded() {
+            let mut passed_rows = 0;
+            for (variant, text) in ACCEPTED.iter().chain(LENIENT) {
+                if by_reconcile(variant) {
+                    continue;
+                }
+                passed_rows += 1;
+                let recorded = recorded(text);
+                assert!(
+                    !recorded.session_ended
+                        && recorded.archiving.is_empty()
+                        && recorded.done.is_empty(),
+                    "{variant}: {text:?}"
+                );
+            }
+            assert!(passed_rows > 0);
+        }
+
+        #[test]
+        fn every_rejected_form_leaves_nothing_recorded() {
+            let mut passed_rows = 0;
+            for (variant, text) in REJECTED {
+                if by_reconcile(variant) {
+                    passed_rows += 1;
+                    let recorded = recorded(text);
+                    assert!(
+                        !recorded.session_ended
+                            && recorded.archiving.is_empty()
+                            && recorded.done.is_empty(),
+                        "{text:?}"
+                    );
+                }
+            }
+            assert!(passed_rows > 0);
         }
     }
 }
