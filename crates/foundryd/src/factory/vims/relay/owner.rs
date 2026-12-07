@@ -102,7 +102,11 @@ pub enum Progress {
 }
 
 pub(super) enum Ran {
-    Exited { code: i32, output: String },
+    Exited {
+        code: i32,
+        output: String,
+        read: bool,
+    },
     Waiting,
 }
 
@@ -1110,7 +1114,7 @@ impl Owner {
             None => return true,
             Some(Unrecorded::Output(failure)) => failure,
             Some(Unrecorded::Operation { step, operation }) => {
-                let Some(output) = self.output(ctx, &step, &operation) else {
+                let Some((output, _)) = self.output(ctx, &step, &operation) else {
                     return false;
                 };
                 self.waiting = None;
@@ -1469,7 +1473,11 @@ impl Owner {
         let step = SessionStep::Capture(k);
         let exec = scripts::capture_exec(&self.caller(ctx));
         match self.run_keyed(ctx, &step, &exec) {
-            Ran::Exited { code: 0, output } => {
+            Ran::Exited {
+                code: 0,
+                output,
+                read: true,
+            } => {
                 let dir = ctx.session_dir(self.plan.session);
                 if let Err(error) = store_text(&dir, SCREEN, &output) {
                     tracing::warn!(
@@ -1622,21 +1630,21 @@ impl Owner {
             self.wait_out(ctx, step, &reason);
             return Ran::Waiting;
         };
-        let Some(output) = self.output(ctx, step, &operation.id) else {
+        let Some((output, read)) = self.output(ctx, step, &operation.id) else {
             self.inflight.insert(key, Some(operation.id));
             return Ran::Waiting;
         };
         self.inflight.remove(&key);
         self.held.remove(&step.to_string());
         self.waiting = None;
-        Ran::Exited { code, output }
+        Ran::Exited { code, output, read }
     }
 
-    fn output(&mut self, ctx: &Ctx, step: &SessionStep, operation: &str) -> Option<String> {
+    fn output(&mut self, ctx: &Ctx, step: &SessionStep, operation: &str) -> Option<(String, bool)> {
         let error = match ctx.vims.operation_logs(operation) {
             Ok(output) => {
                 self.unread.remove(operation);
-                return Some(output);
+                return Some((output, true));
             }
             Err(error) => error,
         };
@@ -1656,8 +1664,9 @@ impl Owner {
             return None;
         }
         self.unread.remove(operation);
-        Some(format!(
-            "the output of the {named} step could not be read in {LOG_READS} passes"
+        Some((
+            format!("the output of the {named} step could not be read in {LOG_READS} passes"),
+            false,
         ))
     }
 
