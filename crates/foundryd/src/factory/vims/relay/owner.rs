@@ -101,7 +101,7 @@ enum Ran {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Lifecycle {
     Unsettled,
-    Settled { stage: Stage },
+    Settled { ours: bool, stage: Stage },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -515,7 +515,11 @@ impl Owner {
     }
 
     fn settled_by_hand(&mut self, ctx: &Ctx) -> Result<(), String> {
-        if self.stopped() || self.newer_known(ctx) {
+        if self.stopped()
+            || self
+                .newest(ctx)
+                .is_some_and(|newest| self.newer_known(&newest))
+        {
             return Err("the session is not owned here".to_owned());
         }
         if self.lifecycle == Lifecycle::Unsettled && !self.settle(ctx) {
@@ -615,14 +619,14 @@ impl Owner {
     fn stage(&self) -> Option<&Stage> {
         match &self.lifecycle {
             Lifecycle::Unsettled => None,
-            Lifecycle::Settled { stage } => Some(stage),
+            Lifecycle::Settled { stage, .. } => Some(stage),
         }
     }
 
     fn stage_mut(&mut self) -> Option<&mut Stage> {
         match &mut self.lifecycle {
             Lifecycle::Unsettled => None,
-            Lifecycle::Settled { stage } => Some(stage),
+            Lifecycle::Settled { stage, .. } => Some(stage),
         }
     }
 
@@ -656,6 +660,10 @@ impl Owner {
                     }
             )
         )
+    }
+
+    fn ours(&self) -> bool {
+        matches!(self.lifecycle, Lifecycle::Settled { ours: true, .. })
     }
 
     fn over(&self) -> bool {
@@ -807,6 +815,7 @@ impl Owner {
         let Some(found) = look(&fence) else {
             return false;
         };
+        let fenced = found.ran(0);
         let fence_failure = found.failure(&[0, EXIT_NOT_OWNER]);
 
         let Some(found) = look(&SessionStep::Prompt) else {
@@ -932,7 +941,10 @@ impl Owner {
         self.session.owner = ctx.me;
         self.session.steps = steps;
         self.session.sent = sent;
-        self.lifecycle = Lifecycle::Settled { stage };
+        self.lifecycle = Lifecycle::Settled {
+            ours: fenced,
+            stage,
+        };
         self.attempts = attempts;
         self.listed.clear();
         if self.session.stop_pending {
