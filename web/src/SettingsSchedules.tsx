@@ -39,18 +39,9 @@ function nextText(s: ListedSchedule, orphan: boolean): string {
   return s.next === null ? "—" : `Next run ${slotText(s.next, s.zone)}`;
 }
 
-function stamp(ms: number, zone: string | undefined) {
-  const format = new Intl.DateTimeFormat("en-US", { timeZone: zone, year: "2-digit", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-  return Object.fromEntries(format.formatToParts(ms).map((p) => [p.type, p.value]));
-}
-
 function datedName(name: string, zone: string, ms: number): string {
-  let p: Record<string, string>;
-  try {
-    p = stamp(ms, zone);
-  } catch {
-    p = stamp(ms, undefined);
-  }
+  const format = new Intl.DateTimeFormat("en-US", { timeZone: zone, year: "2-digit", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const p = Object.fromEntries(format.formatToParts(ms).map((part) => [part.type, part.value]));
   return `${name}-${p.year}${p.month}${p.day}-${p.hour}${p.minute}`;
 }
 
@@ -191,7 +182,7 @@ function Row({
       )}
       {run.isSuccess && (
         <p role="status" className="mt-1 text-xs text-neutral-400">
-          {run.data.session === null ? "Waiting for a machine with room" : "Started"}
+          {run.data.session === null ? "Waiting for a machine with room" : run.data.warning ? `Started. ${run.data.warning}` : "Started"}
         </p>
       )}
       {error && (
