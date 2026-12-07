@@ -2436,3 +2436,52 @@ mod vims_token {
         );
     }
 }
+
+mod typed_send_step {
+    use super::hold::{grip, idle, keyboard, note};
+    use super::*;
+    use crate::factory::ledger::steps::send_forms::{ACCEPTED, LENIENT, REJECTED};
+    use foundry_proto::factory::Keyboard;
+
+    fn keyboard_after(text: &str) -> Keyboard {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        note(&relayed, text);
+        grip(&relayed, Keyboard::HandingBack { target: 1 });
+        for _ in 0..4 {
+            relayed.worker().tidy();
+            relayed.tick(&relayed.relay, 2);
+        }
+        keyboard(&relayed)
+    }
+
+    #[test]
+    fn an_accepted_turn_read_step_of_the_target_or_later_hands_the_keyboard_to_the_factory() {
+        let rows: Vec<&str> = ACCEPTED
+            .iter()
+            .chain(LENIENT)
+            .filter(|(name, _)| *name == "TurnRead")
+            .map(|(_, text)| *text)
+            .collect();
+        assert!(!rows.is_empty());
+        for text in rows {
+            let n: u64 = text.split_once(' ').unwrap().1.parse().unwrap();
+            let expected = if n >= 1 {
+                Keyboard::Factory
+            } else {
+                Keyboard::HandingBack { target: 1 }
+            };
+            assert_eq!(keyboard_after(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_rejected_turn_read_step_leaves_the_hand_back_waiting() {
+        for (name, text) in REJECTED {
+            if *name == "TurnRead" {
+                let waiting = Keyboard::HandingBack { target: 1 };
+                assert_eq!(keyboard_after(text), waiting, "{text:?}");
+            }
+        }
+    }
+}

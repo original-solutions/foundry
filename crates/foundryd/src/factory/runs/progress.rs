@@ -5784,4 +5784,263 @@ mod tests {
             }
         }
     }
+
+    mod typed_send_step {
+        use super::*;
+        use crate::factory::ledger::steps::send_forms::{ACCEPTED, LENIENT, REJECTED};
+        use crate::factory::runs::{TurnMode, turn_mode};
+
+        const COMMAND: &str = "softfac:o/r#1:comment:7";
+
+        fn rest(text: &str) -> String {
+            text.split_once(' ').map_or("", |(_, rest)| rest).to_owned()
+        }
+
+        fn number(text: &str) -> u32 {
+            rest(text).parse().unwrap()
+        }
+
+        fn accepted(name: &str) -> Vec<&'static str> {
+            let rows: Vec<&str> = ACCEPTED
+                .iter()
+                .chain(LENIENT)
+                .filter(|(tag, _)| *tag == name)
+                .map(|(_, text)| *text)
+                .collect();
+            assert!(!rows.is_empty(), "{name}");
+            rows
+        }
+
+        fn sending(ms: u64, text: &str) -> Line {
+            with_cause(
+                step(ms, text),
+                json!({"step": "forward", "reason": "seed", "command": COMMAND}),
+            )
+        }
+
+        fn alone(text: &str) -> Seen {
+            seen_of(&[step(1, text)])
+        }
+
+        fn read_alone(name: &str, text: &str) -> Seen {
+            let mut seen = alone("not-a-step");
+            let rest = rest(text);
+            match name {
+                "SendIntent" => {
+                    let (key, count) = rest.rsplit_once(' ').unwrap();
+                    seen.sends.insert(
+                        key.to_owned(),
+                        SendTries {
+                            count: count.parse().unwrap(),
+                            tries: 1,
+                            refused: 0,
+                            typed: false,
+                        },
+                    );
+                }
+                "TurnRead" => seen.turn_read = Some(rest.parse().unwrap()),
+                "ResultLineReminding" => {
+                    if let Ok(k) = rest.parse::<u32>() {
+                        seen.reminding = Some(k);
+                        seen.waiting_after = Some(k);
+                        seen.last_wait = Some(k);
+                    }
+                }
+                "ResultLineReminded" => seen.reminded = true,
+                "AgentDiedResumed" => {
+                    let k = rest.parse().unwrap();
+                    seen.waiting_after = Some(k);
+                    seen.last_wait = Some(k);
+                }
+                "ForwardWait" => {
+                    let k = rest.parse().unwrap();
+                    seen.idle_forward_wait = Some(k);
+                    seen.waiting_after = Some(k);
+                    seen.last_wait = Some(k);
+                }
+                "BodyEditForwarded" | "BodyEditDropped" => {
+                    seen.body_edits.insert(rest);
+                }
+                "CommentDropped" => {
+                    seen.dropped.insert(rest);
+                }
+                "SendRefused"
+                | "SendTyped"
+                | "InterruptionSent"
+                | "RateLimitedSent"
+                | "ForwardWaitCancelled"
+                | "CommentRefused"
+                | "BodyEditRefused"
+                | "ClaimRepairedFinished"
+                | "ClaimRepairedReleased"
+                | "ClaimAssigning"
+                | "TurnModeRelay" => {}
+                other => panic!("{other} has no reading here"),
+            }
+            seen
+        }
+
+        fn primed() -> Vec<Line> {
+            vec![
+                step(1, "send-intent k 3"),
+                step(2, "turn-read 4"),
+                step(3, "body-edit-dropped kept"),
+                step(4, "comment-dropped 9"),
+                line(
+                    5,
+                    "session_interrupted",
+                    json!({"resumes": 1, "run_ordinal": 2}),
+                ),
+                sending(6, "forward-wait 2"),
+            ]
+        }
+
+        #[test]
+        fn an_accepted_send_step_alone_is_read_into_its_field_and_no_other() {
+            for (name, text) in ACCEPTED.iter().chain(LENIENT) {
+                assert_eq!(alone(text), read_alone(name, text), "{text:?}");
+            }
+        }
+
+        #[test]
+        fn a_rejected_send_step_reads_as_no_step() {
+            assert!(!REJECTED.is_empty());
+            let nothing = alone("not-a-step");
+            for (_, text) in REJECTED {
+                assert_eq!(alone(text), nothing, "{text:?}");
+            }
+        }
+
+        #[test]
+        fn a_rejected_send_step_leaves_a_read_ledger_as_it_was() {
+            let primed = primed();
+            let before = seen_of(&primed);
+            assert!(before.interruption.is_some());
+            assert_eq!(before.idle_forward_wait, Some(2));
+            for (_, text) in REJECTED {
+                for line in [step(7, text), sending(7, text)] {
+                    let lines = plus(&primed, vec![line]);
+                    assert_eq!(seen_of(&lines), before, "{text:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn an_accepted_send_refused_or_typed_step_is_of_the_send_its_key_names() {
+            for text in accepted("SendRefused") {
+                let key = rest(text);
+                let intent = format!("send-intent {key} 3");
+                let seen = seen_of(&[step(1, &intent), step(2, text)]);
+                let sent = &seen.sends[&key];
+                assert_eq!(
+                    (sent.tries, sent.refused, sent.typed),
+                    (1, 1, false),
+                    "{text:?}"
+                );
+            }
+            for text in accepted("SendTyped") {
+                let key = rest(text);
+                let intent = format!("send-intent {key} 3");
+                let seen = seen_of(&[step(1, &intent), step(2, text)]);
+                let sent = &seen.sends[&key];
+                assert_eq!(
+                    (sent.tries, sent.refused, sent.typed),
+                    (1, 0, true),
+                    "{text:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn an_accepted_turn_read_step_keeps_the_highest_turn_read() {
+            for text in accepted("TurnRead") {
+                let n: u64 = rest(text).parse().unwrap();
+                let seen = seen_of(&plus(&primed(), vec![step(7, text)]));
+                assert_eq!(seen.turn_read, Some(n.max(4)), "{text:?}");
+            }
+        }
+
+        #[test]
+        fn an_accepted_forward_wait_cancelled_step_cancels_only_the_wait_it_names() {
+            for text in accepted("ForwardWaitCancelled") {
+                let k = number(text);
+                let wait = format!("forward-wait {k}");
+                let seen = seen_of(&[step(1, &wait), step(2, text)]);
+                assert_eq!(seen.idle_forward_wait, None, "{text:?}");
+                assert_eq!(seen.waiting_after, None, "{text:?}");
+                assert_eq!(seen.last_wait, None, "{text:?}");
+                let other = format!("forward-wait {}", k.wrapping_add(1));
+                let seen = seen_of(&[step(1, &other), step(2, text)]);
+                assert_eq!(seen.idle_forward_wait, Some(k.wrapping_add(1)), "{text:?}");
+            }
+        }
+
+        #[test]
+        fn an_accepted_refusal_step_proves_the_idle_wait_refused() {
+            let rows: Vec<&str> = accepted("CommentRefused")
+                .into_iter()
+                .chain(accepted("BodyEditRefused"))
+                .collect();
+            for text in rows {
+                let seen = seen_of(&[sending(1, "forward-wait 2"), sending(2, text)]);
+                assert_eq!(seen.refused_forward_wait, Some(2), "{text:?}");
+            }
+        }
+
+        #[test]
+        fn an_accepted_interruption_sent_step_marks_sent_only_the_interruption_it_names() {
+            for text in accepted("InterruptionSent") {
+                let k = number(text);
+                let interrupted = |resumes: u32| {
+                    line(
+                        1,
+                        "session_interrupted",
+                        json!({"resumes": resumes, "run_ordinal": 2}),
+                    )
+                };
+                let seen = seen_of(&[interrupted(k), step(2, text)]);
+                assert!(seen.interruption.unwrap().sent, "{text:?}");
+                let seen = seen_of(&[interrupted(k.wrapping_add(1)), step(2, text)]);
+                assert!(!seen.interruption.unwrap().sent, "{text:?}");
+            }
+        }
+
+        #[test]
+        fn an_accepted_rate_limited_sent_step_marks_sent_only_the_run_it_names() {
+            for text in accepted("RateLimitedSent") {
+                let k = number(text);
+                let limited = |ordinal: u32| {
+                    line(
+                        1,
+                        "session_rate_limited",
+                        json!({"resumes": 0, "run_ordinal": ordinal}),
+                    )
+                };
+                let seen = seen_of(&[limited(k), step(2, text)]);
+                assert!(seen.interruption.unwrap().sent, "{text:?}");
+                let seen = seen_of(&[limited(k.wrapping_add(1)), step(2, text)]);
+                assert!(!seen.interruption.unwrap().sent, "{text:?}");
+            }
+        }
+
+        #[test]
+        fn an_accepted_body_edit_forwarded_step_ends_the_idle_wait() {
+            for text in accepted("BodyEditForwarded") {
+                let seen = seen_of(&[step(1, "forward-wait 2"), step(2, text)]);
+                assert_eq!(seen.idle_forward_wait, None, "{text:?}");
+                assert!(seen.body_edits.contains(&rest(text)), "{text:?}");
+            }
+        }
+
+        #[test]
+        fn only_an_accepted_turn_mode_relay_step_makes_the_run_a_relay() {
+            for text in accepted("TurnModeRelay") {
+                assert_eq!(turn_mode(&read_lines(&[step(1, text)])), TurnMode::Relay);
+            }
+            for (_, text) in REJECTED {
+                let mode = turn_mode(&read_lines(&[step(1, text)]));
+                assert_eq!(mode, TurnMode::Headless, "{text:?}");
+            }
+        }
+    }
 }
