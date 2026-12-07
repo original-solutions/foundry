@@ -209,6 +209,12 @@ pub fn runs(store: &Mutex<Store>, repo: &str) -> Result<Vec<RunInfo>, StoreError
     Ok(unfinished(ids, |id| unless_finished(&locked(store), id)))
 }
 
+pub fn runs_in(store: &Store, repo: &str) -> Result<Vec<RunInfo>, StoreError> {
+    Ok(unfinished(store.runs_of(repo)?, |id| {
+        unless_finished(store, id)
+    }))
+}
+
 /// The events of `run`, or `None` when it has a `finished` event, read under one lock.
 fn unless_finished(store: &Store, run: &RunId) -> Result<Option<Vec<RunEvent>>, StoreError> {
     if store.run_has_event(run, names::FINISHED)? {

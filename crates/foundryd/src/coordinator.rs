@@ -93,7 +93,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    HostKind, HostOptions, HostRun, HostSettings, PoolMode, Power, ProjectHost, RunId,
+    HostKind, HostOptions, HostRun, HostSettings, PoolMode, Power, ProjectHost,
 };
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::messages::{
@@ -110,7 +110,8 @@ use foundry_proto::settings::{
 use foundry_proto::units::EpochMs;
 use tokio::time::Instant;
 
-use crate::factory::ledger::events::names::{FINISHED, STATE_CHANGED};
+use crate::factory::ledger::events::names::FINISHED;
+use crate::factory::ledger::list::{self, RunInfo};
 use crate::factory::lifecycle::State;
 use crate::factory::vims::Listed;
 use crate::factory::vims::Vims;
@@ -1968,28 +1969,11 @@ fn owner_in_use(held: &SharedSettings, new: &foundry_proto::factory::VimsSetting
         .any(|owner| rules::owner_listed(&was, &owner) && !rules::owner_listed(&new.owners, &owner))
 }
 
-fn runs_not_ended(store: &Store, url: &str) -> Result<Vec<RunId>, StoreError> {
+fn runs_not_ended(store: &Store, url: &str) -> Result<Vec<RunInfo>, StoreError> {
     let Some(repo) = github_repo(url) else {
         return Ok(Vec::new());
     };
-    let mut unended = Vec::new();
-    for run in store.runs_of(&repo)? {
-        if !store.run_has_event(&run, FINISHED)? {
-            unended.push(run);
-        }
-    }
-    Ok(unended)
-}
-
-fn step_of(store: &Store, run: &RunId) -> Result<&'static str, StoreError> {
-    Ok(store
-        .run_events(run)?
-        .iter()
-        .filter(|event| event.event == STATE_CHANGED)
-        .filter_map(|event| event.data.get("to").and_then(|to| to.as_str()))
-        .filter_map(State::from_name)
-        .next_back()
-        .map_or("claimed", State::name))
+    list::runs_in(store, &repo)
 }
 
 /// Whether a workspace of `project` is still to be removed from a host: a `host_run` record of
@@ -2164,8 +2148,14 @@ fn project_host(
         if !unended.is_empty() {
             let named = unended
                 .iter()
-                .map(|run| Ok(format!("#{} ({})", run.issue(), step_of(store, run)?)))
-                .collect::<Result<Vec<_>, StoreError>>()?
+                .map(|run| {
+                    format!(
+                        "#{} ({})",
+                        run.id.issue(),
+                        run.state.map_or("claimed", State::name)
+                    )
+                })
+                .collect::<Vec<_>>()
                 .join(", ");
             return breaks(
                 format!(
@@ -7681,6 +7671,15 @@ mod tests {
         use super::*;
 
         fn stepped(h: &Hosted, issue: u64, to: &str) {
+            recorded(
+                h,
+                issue,
+                "state_changed",
+                serde_json::json!({"from": "ready", "to": to}),
+            );
+        }
+
+        fn recorded(h: &Hosted, issue: u64, event: &str, data: serde_json::Value) {
             let me = h.coordinator.me;
             let mut store = lock(&h.coordinator.store);
             let version = store.own_next_factory_version().unwrap();
@@ -7694,8 +7693,8 @@ mod tests {
                             generation: 1,
                             ts: "2026-10-04T10:00:00.000Z".into(),
                             ms: 0,
-                            event: "state_changed".into(),
-                            data: serde_json::json!({"from": "ready", "to": to}),
+                            event: event.into(),
+                            data,
                             cause: None,
                         }),
                     },
@@ -7719,6 +7718,36 @@ mod tests {
             );
             assert_eq!(field, Some("on"));
             assert!(h.vims.calls().is_empty());
+        }
+
+        #[tokio::test]
+        async fn an_event_that_is_not_a_state_change_does_not_move_the_named_step() {
+            let h = hosted(|_| {});
+            stepped(&h, 5, "building");
+            recorded(
+                &h,
+                5,
+                "step_changed",
+                serde_json::json!({"step": "gate", "to": "pr-open"}),
+            );
+            let (why, _) = refusal(&h, &turn_on("portal")).await;
+            assert_eq!(
+                why,
+                "cannot turn vims on while the project has fleet runs that have not ended: #5 (building)"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_run_whose_last_state_this_build_does_not_know_is_named_as_the_factory_view_names_it()
+         {
+            let h = hosted(|_| {});
+            stepped(&h, 5, "building");
+            stepped(&h, 5, "parked");
+            let (why, _) = refusal(&h, &turn_on("portal")).await;
+            assert_eq!(
+                why,
+                "cannot turn vims on while the project has fleet runs that have not ended: #5 (claimed)"
+            );
         }
 
         #[tokio::test]

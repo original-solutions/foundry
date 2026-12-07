@@ -1,14 +1,14 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Fragment, useId, useRef, useState, type FC, type FormEvent, type ReactNode, type Ref } from "react";
-import { ApiError, type FactoryStatus, type HeldUp, type Priority, type Project, type ProjectFactory, type ProjectHost, type RunParts } from "./api";
+import { ApiError, type FactoryStatus, type Priority, type Project, type ProjectFactory, type ProjectHost, type RunParts } from "./api";
 import { useComposerDrafts } from "./composerDraft";
 import { coverage } from "./coverage";
 import { Issue, RunPlace } from "./FactoryRun";
 import { FACTORY_OFF, factoryKey, keepAnswer, runParts, stillKept, useProjectFactory, type KeptAnswer } from "./factory";
-import type { MachineView } from "./fleet";
+import { machineName, type MachineView } from "./fleet";
 import { button, dangerButton, field, primaryButton } from "./Modal";
-import { integrationOf, vimsSettings, repoOwner } from "./integrations";
+import { vimsSettings, repoOwner } from "./integrations";
 import { addProject, factoryRefusalField, hostRefusalField, newId, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type HostField, type Removal } from "./projectApi";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard } from "./ReviewBar";
@@ -98,23 +98,12 @@ const withoutMachine = (message: string) => message.replace(/: [0-9a-f]{8}-[0-9a
 type Unended = { run: string; parts?: RunParts; step: string; place: ReactNode; pr?: string };
 
 const DRAIN_GUIDANCE =
-  "These runs end only while this project's Factory is on. In one save, tick this project's Pause claims and turn Factory on. On the Factory view, stop each building run, merge or close each open pull request, and close the issue of any run still in triage (reopen that issue only once Vims is on). Leave stuck and needs-info issues open; the next pass ends those runs. When the Factory view shows none of this project's runs, turn Factory off and Vims on in one save, leaving Pause claims ticked. If this list is still here after that save, a run is still open: turn Factory back on and repeat. Once Vims is on, untick Pause claims.";
-
-const heldStep: Record<HeldUp["kind"], string> = { stuck: "stuck", needs_info: "needs-info" };
+  "These runs end only while this project's Factory is on. In one save, tick this project's Pause claims and turn Factory on. On the Factory view, stop each building run, merge or close each open pull request, and close the issue of any run still in triage (reopen that issue only once Vims is on). Leave stuck and needs-info issues open; the next pass ends those runs. When the Factory view's Building and In review stations show none of this project's runs, turn Factory off and Vims on in one save, leaving Pause claims ticked. If this list is still here after that save, a run is still open: turn Factory back on and repeat. Once Vims is on, untick Pause claims.";
 
 function unendedRuns(status: FactoryStatus | undefined, name: (id: string) => string): Unended[] {
   if (!status) return [];
-  const live = status.runs.map((run): Unended => ({ run: run.run, parts: runParts(run), step: run.step, place: <RunPlace run={run} name={name} />, pr: run.pr_url }));
-  const held = status.held_up.map(
-    (item): Unended => ({
-      run: item.run,
-      parts: runParts(item),
-      step: heldStep[item.kind] ?? item.kind,
-      place: item.machine && <span>{integrationOf(item.machine)?.label ?? name(item.machine)}</span>,
-      pr: item.pr_url ?? undefined,
-    }),
-  );
-  return [...live, ...held].sort((a, b) => (a.parts?.issue ?? Infinity) - (b.parts?.issue ?? Infinity));
+  const issue = (run: Unended) => run.parts?.issue ?? Number.MAX_SAFE_INTEGER;
+  return status.runs.map((run): Unended => ({ run: run.run, parts: runParts(run), step: run.step, place: <RunPlace run={run} name={name} />, pr: run.pr_url })).sort((a, b) => issue(a) - issue(b));
 }
 
 function UnendedRuns({ runs }: { runs: Unended[] }) {
@@ -192,7 +181,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
   const [answered, setAnswered] = useState<Record<string, KeptAnswer>>({});
   const [answeredHost, setAnsweredHost] = useState<Record<string, { value: HostView; seq: number }>>({});
   const removal = useRemoval();
-  const machineName = (machine: string) => machines.find((m) => m.id === machine)?.name ?? state.settings.machines.find((m) => m.id === machine)?.name ?? machine;
+  const nameOf = machineName(machines, state.settings);
   const owners = vimsSettings(state.settings.host).owners.map((o) => o.toLowerCase());
   const vimsIds = new Set(projects.filter((p) => owners.includes(repoOwner(p.repo)?.toLowerCase() ?? "\0")).map((p) => p.id));
   const hostOf = (projectId: string): HostView | undefined => {
@@ -337,7 +326,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
         const saved = savedOf(p.id);
         const savedHost = hostOf(p.id);
         const note = refused[p.id];
-        const unended = savedHost?.on !== true && (note?.key === keyVims(p.id) || saved?.on === false) ? unendedRuns(state.factory?.[p.id], machineName) : [];
+        const unended = savedHost?.on !== true && (note?.key === keyVims(p.id) || saved?.on === false) ? unendedRuns(state.factory?.[p.id], nameOf) : [];
         const listRuns = unended.length > 0;
         const isChanged = (key: string) => changes.some((c) => c.key === key);
         const isStale = (key: string) => stale.includes(key);

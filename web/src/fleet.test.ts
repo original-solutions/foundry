@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AnyRecord, FactoryStatus, HostSession, MachineHeld, ManualWorkspace, UiMessage } from "./api";
-import { apply, branchOf, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, needingRows, rows, runStage, terminalRunning, withFactory, type WorkspaceView } from "./fleet";
+import { apply, branchOf, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, machineName, needingRows, rows, runStage, terminalRunning, withFactory, type MachineView, type WorkspaceView } from "./fleet";
 import type { Glyph } from "./labels";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import shared from "./supersede_cases.json?raw";
@@ -69,6 +69,17 @@ describe("apply and the factory", () => {
     expect(next).toBe(state);
     expect(next.records).toHaveLength(1);
     expect(next.settings.machines[0].name).toBe("studio");
+  });
+});
+
+describe("machineName", () => {
+  const live = (id: string, name: string): MachineView => ({ id, name, listed: true, status: "online", sample: null, workspaces: [] });
+
+  it("names a machine by its live name first, then by its name in the settings, then by its id", () => {
+    const name = machineName([live(ME, "renamed")], settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] }));
+    expect(name(ME)).toBe("renamed");
+    expect(name(OTHER)).toBe("laptop");
+    expect(name("gone")).toBe("gone");
   });
 });
 
