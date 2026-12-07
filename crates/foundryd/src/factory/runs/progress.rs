@@ -35,12 +35,7 @@ use crate::factory::gate;
 use crate::factory::github::read::{CheckState, CheckStatus};
 use crate::factory::ledger::events::{ModelOption, names};
 use crate::factory::ledger::read::{field, text};
-use crate::factory::ledger::steps::{
-    AGENT_DIED_RESUMED, BODY_EDIT_DROPPED, BODY_EDIT_FORWARDED, BODY_EDIT_REFUSED, COMMENT_DROPPED,
-    COMMENT_REFUSED, FORWARD_WAIT, FORWARD_WAIT_CANCELLED, INTERRUPTION_SENT, RATE_LIMITED_SENT,
-    RESULT_LINE_REMINDED, RESULT_LINE_REMINDING, RoundKind, SEND_INTENT, SEND_REFUSED, SEND_TYPED,
-    Step, TURN_READ, canonical,
-};
+use crate::factory::ledger::steps::{RoundKind, Step};
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::TextCheck;
 use crate::factory::messages::{CANNOT_CONFIRM, CANNOT_VERIFY_DURING_BUILD, CHANGED_DURING_BUILD};
@@ -284,7 +279,7 @@ pub struct Seen {
     /// `questions_commenting`, posting the questions or entering `building` does not clear it.
     pub questions_intent_since_launch: bool,
     /// The newest turn read since the session was launched: the highest `turn-read <n>` step
-    /// after the newest `session_launched` line, `n` written as [`canonical`] reads it.
+    /// after the newest `session_launched` line, `n` written as [`canonical`](crate::factory::ledger::steps::canonical) reads it.
     pub turn_read: Option<u64>,
     /// The `stuck-commenting` step: the stuck comment may be on the issue with no `stuck` line.
     /// The id of the newest marked comment of the factory when the step was written (0 if none).
@@ -475,21 +470,6 @@ pub struct RunNames {
 }
 
 /// The `k` of a step written as `<name> <k>`, `k` a number without a sign or leading zero.
-fn step_number(step: &str, name: &str) -> Option<u32> {
-    canonical(step.strip_prefix(name)?.strip_prefix(' ')?)
-}
-
-/// The id in a `comment-dropped <id>` step, or `None` when it is not one plain token (empty, or
-/// with a space or control character).
-fn comment_dropped_id(step: &str) -> Option<&str> {
-    let id = step.strip_prefix(COMMENT_DROPPED)?.strip_prefix(' ')?;
-    if id.is_empty() || id.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        None
-    } else {
-        Some(id)
-    }
-}
-
 fn sending_of(step: &Step) -> Option<Sending> {
     match step {
         Step::GateSending { attempt, ordinal } => Some(Sending {
@@ -826,7 +806,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     }
                     _ => {}
                 }
-                if let Some(n) = step.strip_prefix(TURN_READ).and_then(canonical::<u64>) {
+                if let Step::TurnRead { n } = typed {
                     seen.turn_read = Some(seen.turn_read.map_or(n, |read| read.max(n)));
                 }
                 match placement_step(&typed) {
@@ -860,24 +840,21 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                         round,
                     });
                 }
-                if step == RESULT_LINE_REMINDED {
+                if typed == Step::ResultLineReminded {
                     seen.reminded = true;
                 }
                 if let Step::GateResultsCommenting { above } = &typed {
                     seen.gate_commenting = Some(above.unwrap_or(0));
                 }
-                if let Some(intent) = step.strip_prefix(SEND_INTENT)
-                    && let Some((key, count)) = intent.rsplit_once(' ')
-                    && let Ok(count) = count.parse()
-                {
-                    seen.sends.entry(key.to_owned()).or_default().tried(count);
+                if let Step::SendIntent { key, count } = &typed {
+                    seen.sends.entry(key.clone()).or_default().tried(*count);
                 }
-                if let Some(key) = step.strip_prefix(SEND_REFUSED)
+                if let Step::SendRefused { key } = &typed
                     && let Some(sent) = seen.sends.get_mut(key)
                 {
                     sent.refused = (sent.refused + 1).min(sent.tries);
                 }
-                if let Some(key) = step.strip_prefix(SEND_TYPED)
+                if let Step::SendTyped { key } = &typed
                     && let Some(sent) = seen.sends.get_mut(key)
                 {
                     sent.typed = true;
@@ -889,15 +866,17 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     seen.regate_passed = false;
                     seen.regate_sent_back = false;
                 }
-                if let Some(k) = step_number(step, RESULT_LINE_REMINDING) {
+                if let Step::ResultLineReminding { k } = typed
+                    && let Ok(k) = u32::try_from(k)
+                {
                     seen.reminding = Some(k);
                     waits.await_run(k, true);
                 }
-                if let Some(k) = step_number(step, AGENT_DIED_RESUMED) {
+                if let Step::AgentDiedResumed { k } = typed {
                     waits.await_run(k, true);
                 }
                 let command = cause_text(&event.cause, "command");
-                if let Some(k) = step_number(step, FORWARD_WAIT) {
+                if let Step::ForwardWait { k } = typed {
                     // The same idle marker again is the next send under it.
                     if seen.idle_forward_wait != Some(k) {
                         last_wait_before = waits.last;
@@ -914,14 +893,14 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     }
                     waits.await_run(k, true);
                 }
-                let refusal = [COMMENT_REFUSED, BODY_EDIT_REFUSED].iter().any(|name| {
-                    step.strip_prefix(name)
-                        .is_some_and(|rest| rest.starts_with(' '))
-                });
+                let refusal = matches!(
+                    typed,
+                    Step::CommentRefused { .. } | Step::BodyEditRefused { .. }
+                );
                 if let (Some(command), true, Some(open)) = (command, refusal, &mut idle_open) {
                     open.remove(command);
                 }
-                if let Some(k) = step_number(step, FORWARD_WAIT_CANCELLED)
+                if let Step::ForwardWaitCancelled { k } = typed
                     && seen.idle_forward_wait == Some(k)
                 {
                     if waits.is_forward && waits.after == Some(k) {
@@ -931,7 +910,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     waits.last = last_wait_before;
                     seen.idle_forward_wait = None;
                 }
-                if let Some(k) = step_number(step, INTERRUPTION_SENT)
+                if let Step::InterruptionSent { resumes: k } = typed
                     && let Some(interruption) = seen.interruption.take()
                 {
                     let this = !interruption.relaunch
@@ -943,7 +922,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                         interruption
                     });
                 }
-                if let Some(k) = step_number(step, RATE_LIMITED_SENT)
+                if let Step::RateLimitedSent { run_ordinal: k } = typed
                     && let Some(interruption) = seen.interruption.take()
                 {
                     let this = interruption.rate_limited && interruption.run_ordinal == Some(k);
@@ -953,21 +932,15 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                         interruption
                     });
                 }
-                if let Some(at) = step
-                    .strip_prefix(BODY_EDIT_FORWARDED)
-                    .and_then(|rest| rest.strip_prefix(' '))
-                {
-                    seen.body_edits.insert(at.to_owned());
+                if let Step::BodyEditForwarded { edited_at } = &typed {
+                    seen.body_edits.insert(edited_at.clone());
                     seen.idle_forward_wait = None;
                 }
-                if let Some(at) = step
-                    .strip_prefix(BODY_EDIT_DROPPED)
-                    .and_then(|rest| rest.strip_prefix(' '))
-                {
-                    seen.body_edits.insert(at.to_owned());
+                if let Step::BodyEditDropped { edited_at } = &typed {
+                    seen.body_edits.insert(edited_at.clone());
                 }
-                if let Some(id) = comment_dropped_id(step) {
-                    seen.dropped.insert(id.to_owned());
+                if let Step::CommentDropped { id } = &typed {
+                    seen.dropped.insert(id.clone());
                 }
                 match &typed {
                     Step::LaunchSending => {
@@ -2178,7 +2151,7 @@ mod tests {
 
         #[test]
         fn is_the_step_text_the_building_pass_writes() {
-            assert_eq!(TURN_READ, "turn-read ");
+            assert_eq!(Step::TurnRead { n: 7 }.to_string(), "turn-read 7");
         }
 
         #[test]
@@ -2535,11 +2508,11 @@ mod tests {
         }
 
         fn intent(ms: u64, count: u64) -> Line {
-            step(ms, &format!("{SEND_INTENT}forward-comment c1 {count}"))
+            step(ms, &format!("send-intent forward-comment c1 {count}"))
         }
 
         fn refused(ms: u64) -> Line {
-            step(ms, &format!("{SEND_REFUSED}forward-comment c1"))
+            step(ms, "send-refused forward-comment c1")
         }
 
         #[test]
@@ -2583,11 +2556,7 @@ mod tests {
 
         #[test]
         fn a_send_typed_step_resolves_the_key() {
-            let typed = tries(&[
-                intent(1, 3),
-                step(2, &format!("{SEND_TYPED}forward-comment c1")),
-            ])
-            .unwrap();
+            let typed = tries(&[intent(1, 3), step(2, "send-typed forward-comment c1")]).unwrap();
             assert!(typed.typed);
             assert!(!typed.pending());
             let unknown = tries(&[intent(1, 3)]).unwrap();
@@ -2607,9 +2576,9 @@ mod tests {
         fn keeps_each_key_apart_and_ignores_an_intent_with_no_count() {
             let seen = seen_of(&[
                 intent(1, 3),
-                step(2, &format!("{SEND_INTENT}gate-failure 1 1 5")),
-                step(3, &format!("{SEND_REFUSED}gate-failure 1 1")),
-                step(4, &format!("{SEND_INTENT}forward-comment c2 x")),
+                step(2, "send-intent gate-failure 1 1 5"),
+                step(3, "send-refused gate-failure 1 1"),
+                step(4, "send-intent forward-comment c2 x"),
             ]);
             assert!(seen.sends["forward-comment c1"].may_have_typed());
             assert!(!seen.sends["gate-failure 1 1"].may_have_typed());

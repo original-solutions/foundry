@@ -1738,11 +1738,7 @@ mod the_launch {
             let first = events
                 .first()
                 .and_then(crate::factory::runs::progress::step_text);
-            assert_eq!(
-                first,
-                Some(crate::factory::runs::TURN_MODE_RELAY),
-                "{events:?}"
-            );
+            assert_eq!(first, Some("turn-mode relay"), "{events:?}");
             assert!(
                 events.iter().any(|event| event.event == "claimed"),
                 "{events:?}"

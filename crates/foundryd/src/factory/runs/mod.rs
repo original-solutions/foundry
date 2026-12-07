@@ -63,7 +63,7 @@ use super::messages::{self, Message, WorkLeft};
 use super::text;
 use super::worker::{FleetView, LeaseLost, Target, Worker, WorkerError};
 use crate::clock::Clock;
-use crate::factory::ledger::steps::{SEND_INTENT, SEND_REFUSED, SEND_TYPED, Step};
+use crate::factory::ledger::steps::Step;
 use crate::sessions::factory::SendRefused;
 use crate::store::StoreError;
 use progress::{Current, Seen, SendTries, TEXT_CODE, UNCONFIRMED_CODE, UNVERIFIED_CODE};
@@ -153,13 +153,11 @@ pub struct RunSettings {
     pub claim_mode: TurnMode,
 }
 
-pub const TURN_MODE_RELAY: &str = "turn-mode relay";
-
 pub fn turn_mode(events: &[RunEvent]) -> TurnMode {
     if events
         .iter()
         .filter_map(progress::step_text)
-        .any(|step| step == TURN_MODE_RELAY)
+        .any(|step| Step::parse(step) == Step::TurnModeRelay)
     {
         TurnMode::Relay
     } else {
@@ -499,13 +497,14 @@ impl<'a> RunContext<'a> {
         Ok(())
     }
 
-    /// A `step_changed` line of `run`.
-    pub fn record_step(&self, run: &RunId, step: &str, cause: &Cause) -> Result<(), RunError> {
-        self.record(run, Event::StepChanged { step: step.into() }, cause)
-    }
-
     pub fn write_step(&self, run: &RunId, step: &Step, cause: &Cause) -> Result<(), RunError> {
-        self.record_step(run, &step.to_string(), cause)
+        self.record(
+            run,
+            Event::StepChanged {
+                step: step.to_string(),
+            },
+            cause,
+        )
     }
 
     /// The events of `run`, read as a [`Seen`].
@@ -547,7 +546,7 @@ pub struct Progress {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForwardPayload {
     pub message: Message,
-    pub step: Option<String>,
+    pub step: Option<Step>,
 }
 
 /// What a failure sent back carries that the ledger does not: the message, and the attempt and
@@ -841,7 +840,7 @@ pub fn apply_actions(
                     send.message.clone(),
                     &format!("forward-body-edit {step}"),
                 )?;
-                ctx.record_step(&at.run, step, cause)?;
+                ctx.write_step(&at.run, step, cause)?;
             }
             Action::UpdateStatusComment => {
                 let machine = match at.machine.as_deref() {
@@ -888,9 +887,11 @@ pub(super) fn record_send_typed(
     step: CauseStep,
     key: &str,
 ) -> Result<(), RunError> {
-    ctx.record_step(
+    ctx.write_step(
         run,
-        &format!("{SEND_TYPED}{key}"),
+        &Step::SendTyped {
+            key: key.to_owned(),
+        },
         &Cause::new(step, "send-typed"),
     )
 }
@@ -944,10 +945,24 @@ fn send_once(
             before.map_or(turn.prompts, |sent| turn.prompts.max(sent.count))
         }
     };
-    let step =
-        |name: &str, text: String| ctx.record_step(&at.run, &text, &Cause::new(at.step, name));
-    let intent = |count: u64| step("send-intent", format!("{SEND_INTENT}{key} {count}"));
-    let refused = || step("send-refused", format!("{SEND_REFUSED}{key}"));
+    let step = |name: &str, step: Step| ctx.write_step(&at.run, &step, &Cause::new(at.step, name));
+    let intent = |count: u64| {
+        step(
+            "send-intent",
+            Step::SendIntent {
+                key: key.to_owned(),
+                count,
+            },
+        )
+    };
+    let refused = || {
+        step(
+            "send-refused",
+            Step::SendRefused {
+                key: key.to_owned(),
+            },
+        )
+    };
     let typed = || record_send_typed(ctx, &at.run, at.step, key);
     // A workspace put at rest is woken before anything is sent to its session. The wake checks
     // the lease as the send does, and comes before the intent, so a wake that fails leaves no
@@ -3234,7 +3249,9 @@ mod tests {
                         line: "the body changed".into(),
                         body: None,
                     },
-                    step: Some(step.into()),
+                    step: Some(Step::BodyEditForwarded {
+                        edited_at: "2026-10-04T11:00:00Z".into(),
+                    }),
                 }),
                 ..ActionPayload::default()
             };
@@ -3341,7 +3358,7 @@ mod tests {
             assert!(
                 !rig.steps(&run)
                     .iter()
-                    .any(|step| step.starts_with(SEND_INTENT)),
+                    .any(|step| step.starts_with("send-intent ")),
                 "{:?}",
                 rig.steps(&run)
             );
@@ -3373,7 +3390,7 @@ mod tests {
                     assert!(
                         !rig.steps(&run)
                             .iter()
-                            .any(|step| step.starts_with(SEND_INTENT)),
+                            .any(|step| step.starts_with("send-intent ")),
                         "{checks}: {:?}",
                         rig.steps(&run)
                     );
@@ -3406,7 +3423,7 @@ mod tests {
             assert!(
                 !rig.steps(&run)
                     .iter()
-                    .any(|step| step.starts_with(SEND_INTENT)),
+                    .any(|step| step.starts_with("send-intent ")),
                 "{:?}",
                 rig.steps(&run)
             );
@@ -3431,7 +3448,7 @@ mod tests {
             assert!(
                 !rig.steps(&run)
                     .iter()
-                    .any(|step| step.starts_with(SEND_INTENT)),
+                    .any(|step| step.starts_with("send-intent ")),
                 "{:?}",
                 rig.steps(&run)
             );

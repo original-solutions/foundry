@@ -887,13 +887,12 @@ mod interrupted_a_send_cut_short {
 
 mod turn_mode {
     use super::*;
-    use crate::factory::runs::TURN_MODE_RELAY;
     use foundry_proto::factory::TurnMode;
 
     fn resumed_mode(relay: bool) -> TurnMode {
         let (mut rig, run) = interrupted();
         if relay {
-            rig.step(&run, TURN_MODE_RELAY);
+            rig.step(&run, "turn-mode relay");
         }
         rig.view = gone();
         rig.sim.add_branch(BRANCH);

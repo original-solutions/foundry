@@ -53,17 +53,6 @@ pub(super) fn model_of(ctx: &RunContext<'_>, seen: &Seen) -> String {
         .unwrap_or_else(|| ctx.settings.fleet.model.clone())
 }
 
-pub(super) fn note(
-    ctx: &RunContext<'_>,
-    run: &RunId,
-    kind: RoundKind,
-    step: &str,
-    reason: &str,
-) -> Result<(), RunError> {
-    ctx.held()?;
-    ctx.record_step(run, step, &Cause::new(kind.cause_step(), reason))
-}
-
 pub(super) fn note_step(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -727,7 +716,7 @@ mod owner {
 
     #[test]
     fn the_round_note_and_archive_are_defined_once() {
-        for name in ["note", "archive_old"] {
+        for name in ["note_step", "archive_old"] {
             assert!(defines("round.rs", name), "{name} is not in round.rs");
             for old in ["resume.rs", "feedback.rs"] {
                 assert!(!defines(old, name), "{old} still defines {name}");

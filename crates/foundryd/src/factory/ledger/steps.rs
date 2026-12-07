@@ -255,6 +255,57 @@ pub enum Step {
     QuestionsCommenting {
         above: Option<String>,
     },
+    SendIntent {
+        key: String,
+        count: u64,
+    },
+    SendRefused {
+        key: String,
+    },
+    SendTyped {
+        key: String,
+    },
+    TurnRead {
+        n: u64,
+    },
+    ResultLineReminding {
+        k: u64,
+    },
+    ResultLineReminded,
+    InterruptionSent {
+        resumes: u32,
+    },
+    RateLimitedSent {
+        run_ordinal: u32,
+    },
+    AgentDiedResumed {
+        k: u32,
+    },
+    ForwardWait {
+        k: u32,
+    },
+    ForwardWaitCancelled {
+        k: u32,
+    },
+    CommentRefused {
+        id: String,
+    },
+    CommentDropped {
+        id: String,
+    },
+    BodyEditRefused {
+        edited_at: String,
+    },
+    BodyEditDropped {
+        edited_at: String,
+    },
+    BodyEditForwarded {
+        edited_at: String,
+    },
+    ClaimRepairedFinished,
+    ClaimRepairedReleased,
+    ClaimAssigning,
+    TurnModeRelay,
     Unknown(String),
 }
 
@@ -292,7 +343,65 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("approval-rechecked", None) => Some(Step::ApprovalRechecked),
         ("stuck-commenting", None) => Some(Step::StuckCommenting { above: None }),
         ("questions-commenting", None) => Some(Step::QuestionsCommenting { above: None }),
+        ("result-line-reminded", None) => Some(Step::ResultLineReminded),
+        ("claim-assigning", None) => Some(Step::ClaimAssigning),
         (_, None) => None,
+        ("send-intent", Some(rest)) => {
+            let (key, count) = rest.rsplit_once(' ')?;
+            Some(Step::SendIntent {
+                key: key.to_owned(),
+                count: lenient(count)?,
+            })
+        }
+        ("send-refused", Some(rest)) => Some(Step::SendRefused {
+            key: rest.to_owned(),
+        }),
+        ("send-typed", Some(rest)) => Some(Step::SendTyped {
+            key: rest.to_owned(),
+        }),
+        ("turn-read", Some(rest)) => Some(Step::TurnRead {
+            n: canonical(rest)?,
+        }),
+        ("result-line-reminding", Some(rest)) => Some(Step::ResultLineReminding {
+            k: canonical(rest)?,
+        }),
+        ("interruption-sent", Some(rest)) => Some(Step::InterruptionSent {
+            resumes: canonical(rest)?,
+        }),
+        ("rate-limited-sent", Some(rest)) => Some(Step::RateLimitedSent {
+            run_ordinal: canonical(rest)?,
+        }),
+        ("agent-died-resumed", Some(rest)) => Some(Step::AgentDiedResumed {
+            k: canonical(rest)?,
+        }),
+        ("forward-wait", Some(rest)) => Some(Step::ForwardWait {
+            k: canonical(rest)?,
+        }),
+        ("forward-wait-cancelled", Some(rest)) => Some(Step::ForwardWaitCancelled {
+            k: canonical(rest)?,
+        }),
+        ("comment-refused", Some(rest)) => Some(Step::CommentRefused {
+            id: rest.to_owned(),
+        }),
+        ("comment-dropped", Some(rest)) => {
+            let plain =
+                !rest.is_empty() && !rest.chars().any(|c| c.is_whitespace() || c.is_control());
+            plain.then(|| Step::CommentDropped {
+                id: rest.to_owned(),
+            })
+        }
+        ("body-edit-refused", Some(rest)) => Some(Step::BodyEditRefused {
+            edited_at: rest.to_owned(),
+        }),
+        ("body-edit-dropped", Some(rest)) => Some(Step::BodyEditDropped {
+            edited_at: rest.to_owned(),
+        }),
+        ("body-edit-forwarded", Some(rest)) => Some(Step::BodyEditForwarded {
+            edited_at: rest.to_owned(),
+        }),
+        ("claim-repaired", Some("finished")) => Some(Step::ClaimRepairedFinished),
+        ("claim-repaired", Some("released")) => Some(Step::ClaimRepairedReleased),
+        ("turn-mode", Some("relay")) => Some(Step::TurnModeRelay),
         ("launch-sending", Some(rest)) => Some(Step::LaunchSendingResumed {
             branch: rest.strip_prefix("resumed-from ")?.to_owned(),
         }),
@@ -822,27 +931,30 @@ impl fmt::Display for Step {
                     None => Ok(()),
                 }
             }
+            Step::SendIntent { key, count } => write!(f, "send-intent {key} {count}"),
+            Step::SendRefused { key } => write!(f, "send-refused {key}"),
+            Step::SendTyped { key } => write!(f, "send-typed {key}"),
+            Step::TurnRead { n } => write!(f, "turn-read {n}"),
+            Step::ResultLineReminding { k } => write!(f, "result-line-reminding {k}"),
+            Step::ResultLineReminded => f.write_str("result-line-reminded"),
+            Step::InterruptionSent { resumes } => write!(f, "interruption-sent {resumes}"),
+            Step::RateLimitedSent { run_ordinal } => write!(f, "rate-limited-sent {run_ordinal}"),
+            Step::AgentDiedResumed { k } => write!(f, "agent-died-resumed {k}"),
+            Step::ForwardWait { k } => write!(f, "forward-wait {k}"),
+            Step::ForwardWaitCancelled { k } => write!(f, "forward-wait-cancelled {k}"),
+            Step::CommentRefused { id } => write!(f, "comment-refused {id}"),
+            Step::CommentDropped { id } => write!(f, "comment-dropped {id}"),
+            Step::BodyEditRefused { edited_at } => write!(f, "body-edit-refused {edited_at}"),
+            Step::BodyEditDropped { edited_at } => write!(f, "body-edit-dropped {edited_at}"),
+            Step::BodyEditForwarded { edited_at } => write!(f, "body-edit-forwarded {edited_at}"),
+            Step::ClaimRepairedFinished => f.write_str("claim-repaired finished"),
+            Step::ClaimRepairedReleased => f.write_str("claim-repaired released"),
+            Step::ClaimAssigning => f.write_str("claim-assigning"),
+            Step::TurnModeRelay => f.write_str("turn-mode relay"),
             Step::Unknown(text) => f.write_str(text),
         }
     }
 }
-
-pub const SEND_INTENT: &str = "send-intent ";
-pub const SEND_REFUSED: &str = "send-refused ";
-pub const SEND_TYPED: &str = "send-typed ";
-pub const RESULT_LINE_REMINDING: &str = "result-line-reminding";
-pub const TURN_READ: &str = "turn-read ";
-pub const RESULT_LINE_REMINDED: &str = "result-line-reminded";
-pub const INTERRUPTION_SENT: &str = "interruption-sent";
-pub const RATE_LIMITED_SENT: &str = "rate-limited-sent";
-pub const AGENT_DIED_RESUMED: &str = "agent-died-resumed";
-pub const FORWARD_WAIT: &str = "forward-wait";
-pub const FORWARD_WAIT_CANCELLED: &str = "forward-wait-cancelled";
-pub const COMMENT_REFUSED: &str = "comment-refused";
-pub const BODY_EDIT_REFUSED: &str = "body-edit-refused";
-pub const BODY_EDIT_DROPPED: &str = "body-edit-dropped";
-pub const BODY_EDIT_FORWARDED: &str = "body-edit-forwarded";
-pub const COMMENT_DROPPED: &str = "comment-dropped";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RoundKind {

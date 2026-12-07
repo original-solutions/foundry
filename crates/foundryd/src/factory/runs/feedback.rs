@@ -298,7 +298,7 @@ use super::progress::{
 use super::resume::BRANCH_REFUSED;
 use super::round::{
     self, NoApproval, Records, RoundLaunch, RoundStep, archive_old, decision_detail, launch_failed,
-    note, note_step, setup_failed, stuck_step,
+    note_step, setup_failed, stuck_step,
 };
 use super::start::FIRST_PROMPT_COUNT;
 use super::{
@@ -313,9 +313,7 @@ use crate::factory::github::read::{
 };
 use crate::factory::github::{OtherKind, TrackerError};
 use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
-use crate::factory::ledger::steps::{
-    BODY_EDIT_DROPPED, BODY_EDIT_FORWARDED, COMMENT_DROPPED, ReadResult, RoundKind, Step,
-};
+use crate::factory::ledger::steps::{ReadResult, RoundKind, Step};
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{self, CommentDropReason, LAUNCH_FAILED, Message};
 use crate::factory::placing::{self, Reserved, Slots};
@@ -580,7 +578,9 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
                             FORWARD_BODY_LINE.into(),
                             messages::body_edit_text(ctx.repo(), issue, &edit.editor, &edit.body),
                         ),
-                        step: Some(format!("{BODY_EDIT_FORWARDED} {}", edit.edited_at)),
+                        step: Some(Step::BodyEditForwarded {
+                            edited_at: edit.edited_at.clone(),
+                        }),
                     }),
                     ..ActionPayload::default()
                 },
@@ -608,7 +608,9 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
                 ),
                 Outgoing::Edit(edit) => Notice {
                     body: messages::REFUSED_BODY_EDIT.into(),
-                    step: format!("{BODY_EDIT_DROPPED} {}", edit.edited_at),
+                    step: Step::BodyEditDropped {
+                        edited_at: edit.edited_at.clone(),
+                    },
                     reason: "body-edit-dropped",
                 },
             }),
@@ -636,7 +638,12 @@ impl Outgoing<'_> {
         match self {
             Outgoing::Comment(comment) => format!("forward-comment {}", comment.id),
             Outgoing::Edit(edit) => {
-                format!("forward-body-edit {BODY_EDIT_FORWARDED} {}", edit.edited_at)
+                format!(
+                    "forward-body-edit {}",
+                    Step::BodyEditForwarded {
+                        edited_at: edit.edited_at.clone(),
+                    }
+                )
             }
         }
     }
@@ -770,7 +777,7 @@ fn unreported(seen: &Seen, activity: &Activity) -> Vec<Dropped> {
 /// comment first, the step after, so a crash between them posts it again (at-least-once).
 struct Notice {
     body: String,
-    step: String,
+    step: Step,
     reason: &'static str,
 }
 
@@ -788,7 +795,9 @@ fn drop_notice(ctx: &RunContext<'_>, issue: u64, dropped: &Dropped) -> Notice {
     };
     Notice {
         body: messages::dropped_comment(ctx.repo(), issue, &dropped.id, reason),
-        step: format!("{COMMENT_DROPPED} {}", dropped.id),
+        step: Step::CommentDropped {
+            id: dropped.id.clone(),
+        },
         reason: "comment-dropped",
     }
 }
@@ -798,7 +807,7 @@ fn drop_notice(ctx: &RunContext<'_>, issue: u64, dropped: &Dropped) -> Notice {
 fn tell_issue(ctx: &RunContext<'_>, run: &RunId, notices: &[Notice]) -> Result<(), RunError> {
     for notice in notices {
         ctx.post_comment(run.issue(), &notice.body)?;
-        note(ctx, run, RoundKind::Feedback, &notice.step, notice.reason)?;
+        note_step(ctx, run, RoundKind::Feedback, &notice.step, notice.reason)?;
     }
     Ok(())
 }
@@ -3539,13 +3548,12 @@ mod tests {
 
     mod feedback_turn_mode {
         use super::*;
-        use crate::factory::runs::TURN_MODE_RELAY;
         use foundry_proto::factory::TurnMode;
 
         fn round_mode(relay: bool) -> TurnMode {
             let world = World::reviewed();
             if relay {
-                world.rig.step(&world.run, TURN_MODE_RELAY);
+                world.rig.step(&world.run, "turn-mode relay");
             }
             assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
             world.rig.worker.on_create(Ok(fresh()));

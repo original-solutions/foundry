@@ -357,7 +357,7 @@ mod tests {
                 event(
                     listed,
                     "step_changed",
-                    serde_json::json!({"step": crate::factory::runs::TURN_MODE_RELAY}),
+                    serde_json::json!({"step": "turn-mode relay"}),
                 );
             }
         }

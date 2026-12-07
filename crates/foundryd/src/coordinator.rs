@@ -8533,7 +8533,7 @@ mod tests {
                 ),
                 (
                     "step_changed",
-                    serde_json::json!({"step": crate::factory::runs::TURN_MODE_RELAY}),
+                    serde_json::json!({"step": "turn-mode relay"}),
                 ),
             ] {
                 let version = store.own_next_factory_version().unwrap();
