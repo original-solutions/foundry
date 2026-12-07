@@ -1163,10 +1163,7 @@ impl Owner {
             }
             Ran::Exited { output, .. } => {
                 let failure = failure_text(ctx, &output);
-                let attempt = self.attempt(&step);
-                if attempt > 1 {
-                    self.session.attempts.insert(step.to_string(), attempt);
-                }
+                self.keep_attempt(&step);
                 self.reach(Stage::FenceFailed);
                 self.unrecorded = Some(Unrecorded::Output(failure.clone()));
                 self.waiting = Some(failure);
@@ -1596,10 +1593,15 @@ impl Owner {
     }
 
     fn ran_under(&mut self, step: &SessionStep) {
+        if self.unlisted.contains(&step.to_string()) {
+            self.keep_attempt(step);
+        }
+    }
+
+    fn keep_attempt(&mut self, step: &SessionStep) {
         let attempt = self.attempt(step);
-        let name = step.to_string();
-        if attempt > 1 && self.unlisted.contains(&name) {
-            self.session.attempts.insert(name, attempt);
+        if attempt > 1 {
+            self.session.attempts.insert(step.to_string(), attempt);
         }
     }
 
