@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { expect, vi } from "vitest";
 import { ComposerDraftsProvider } from "./composerDraft";
 import { emptyState } from "./fleet";
+import { FleetViewContext, type FleetViewValue } from "./FleetView";
 import { buttonShape, fieldLook } from "./Modal";
 import { paths, rootSearch } from "./routing";
 import type { PageProps } from "./SettingsPage";
@@ -139,4 +140,22 @@ export class FakeSocket {
     if (!socket) throw new Error("no socket was opened");
     return socket;
   }
+}
+
+export function withFleet(ui: ReactNode, over: Partial<FleetViewValue> = {}) {
+  const value: FleetViewValue = {
+    sent: { ...emptyState, synced: true },
+    state: { ...emptyState, synced: true },
+    connected: true,
+    samples: {},
+    link: { tries: 0, retry: () => {} },
+    memory: undefined,
+    remembering: false,
+    stale: false,
+    briefs: {},
+    here: undefined,
+    machines: [],
+    ...over,
+  };
+  return <FleetViewContext.Provider value={value}>{ui}</FleetViewContext.Provider>;
 }
