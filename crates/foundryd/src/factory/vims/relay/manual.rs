@@ -1406,20 +1406,23 @@ impl Manual {
         let Some(vims_id) = self.record.vims_id.clone() else {
             return;
         };
+        match self.marked() {
+            Some(true) => self.done = true,
+            Some(false) => self.own_session(vims_id),
+            None => {}
+        }
+    }
+
+    fn marked(&self) -> Option<bool> {
         let workspace = self.record.workspace;
         let read = lock(&self.relay.store).manual_workspace(workspace);
         match read {
-            Ok(Some(stored)) if stored.removal_asked || stored.removed => {
-                self.done = true;
-                return;
-            }
-            Ok(_) => {}
+            Ok(stored) => Some(stored.is_some_and(|stored| stored.removal_asked || stored.removed)),
             Err(error) => {
                 tracing::warn!("relay: manual workspace {workspace} could not be read: {error}");
-                return;
+                None
             }
         }
-        self.own_session(vims_id);
     }
 
     fn own_session(&mut self, vims_id: String) {
@@ -1446,6 +1449,9 @@ impl Manual {
             }),
             prompt: self.start.prompt.clone(),
         });
+        if self.marked() == Some(true) {
+            self.relay.retire_on(workspace);
+        }
         self.done = true;
     }
 
@@ -4141,6 +4147,10 @@ mod tests {
 
                 rig.relay.archive(workspace, true).unwrap();
                 rig.finish(&mut manual);
+                assert!(
+                    rig.relay.standing(keys::session_of(workspace)).is_none(),
+                    "{removed}"
+                );
                 for _ in 0..4 {
                     rig.clock.advance(READ_EVERY);
                     rig.relay.tick();

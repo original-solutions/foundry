@@ -513,7 +513,7 @@ impl Relay {
         }
     }
 
-    fn retire_on(&self, workspace: WorkspaceId) {
+    pub(super) fn retire_on(&self, workspace: WorkspaceId) {
         for driven in self.driven() {
             driven.act(|owner| {
                 if owner.plan().workspace == workspace {
