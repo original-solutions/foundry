@@ -6226,6 +6226,17 @@ mod split_fleet_takeover {
         );
     }
 
+    fn step_exited(rig: &Rig, session: SessionId, step: &SessionStep, code: i32) {
+        rig.vims.when(
+            "operation list",
+            &keys::session_key(session, step, 1),
+            Reply::ok(
+                json!([{"id": format!("op_{step}"), "status": "succeeded", "exitCode": code}])
+                    .to_string(),
+            ),
+        );
+    }
+
     fn fence_never_ran(
         rig: &Rig,
         session: SessionId,
@@ -6653,6 +6664,37 @@ mod split_fleet_takeover {
                 && line.contains("nothing to launch")),
             "{warned:?}"
         );
+    }
+
+    #[test]
+    fn a_takeover_with_nothing_to_launch_does_not_end_the_session_from_a_dropped_record_when_the_other_machine_launched()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        put(&rig, record(session, 1, b(), Some(FENCE_FAILURE)));
+        fence_ran(&rig, session, 1, b(), 1, 1);
+        fence_ran(&rig, session, 1, a(), 1, 0);
+        step_exited(&rig, session, &SessionStep::Launch(1), 0);
+        step_exited(&rig, session, &SessionStep::Send(1), 0);
+        let mut owner = Owner::new(Plan {
+            launch: None,
+            ..factory_plan(session, 2)
+        });
+
+        rig.ticks(&mut owner, c(), 1);
+
+        let written = rig.records_by(c());
+        let written = written.first().expect("the takeover wrote its record");
+        assert_eq!(written.failure, None, "{written:?}");
+        assert!(
+            !matches!(written.state, SessionState::Stuck | SessionState::Failed),
+            "{written:?}"
+        );
+        let sent = keys_sent(&rig);
+        for step in [SessionStep::Launch(1), SessionStep::Send(1)] {
+            let key = keys::session_key(session, &step, 1);
+            assert!(!sent.contains(&key), "a spent key was sent again: {sent:?}");
+        }
     }
 
     #[test]
