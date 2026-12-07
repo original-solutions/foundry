@@ -130,8 +130,6 @@ pub struct Remote {
 }
 
 impl Peers {
-    /// The other machine that owns terminal `id`: the owner of its record, when that record is
-    /// held, is not deleted and names a machine other than this one.
     pub async fn owner_of(&self, id: TerminalId) -> Result<Option<MachineId>, StoreError> {
         let me = self.inner.me;
         on_store(&self.inner.store, move |store| {

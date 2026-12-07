@@ -1,18 +1,3 @@
-//! Starts holders, reattaches to them after a restart, and relays their bytes.
-//!
-//! Each terminal is a `foundry-holder` process serving a socket at
-//! `<data dir>/terminals/<id>.sock` and holding a lock on `<id>.lock` beside it for as long as it
-//! runs. A socket that refuses connections is a gone holder at once only when that lock is free:
-//! on macOS a holder whose queue of new connections is full refuses too. With no lock file, as a
-//! holder started before the lock was kept has, it is gone only after a few refusals. The holder outlives this daemon,
-//! so a daemon that starts again finds its terminals through their records in the store and
-//! their sockets, and attaches to them again with [`Terminals::reattach_all`].
-//!
-//! Each terminal's record is kept current: running once it is started, exited when the holder
-//! reports the child's exit or when its socket is gone, and deleted once it is closed. A record
-//! is written before its holder is started, so a daemon that stops in between leaves a record
-//! that `reattach_all` finds with no socket and marks exited.
-
 use std::collections::HashMap;
 use std::io;
 use std::os::unix::fs::DirBuilderExt as _;
@@ -370,18 +355,11 @@ impl Terminals {
         .await?
     }
 
-    /// Ends the terminal: hangs up its child, waits for its holder to end and deletes its
-    /// record. A holder that is already gone is no error. The close finishes even when the
-    /// caller stops waiting.
     pub async fn close(&self, id: TerminalId) -> Result<(), TerminalError> {
         let inner = self.inner.clone();
         tokio::spawn(async move { inner.close(id).await }).await?
     }
 
-    /// Makes live every terminal this machine's records name and that is not closed, and
-    /// watches each holder that still runs. A running terminal whose socket is gone is
-    /// recorded as exited with an unknown code. Run once at start, before any [`Self::start`]:
-    /// it also removes env files a stopped daemon left behind.
     pub async fn reattach_all(&self) -> Result<(), TerminalError> {
         self.inner.remove_env_files().await?;
         self.inner.hang_up_held().await?;
@@ -3463,6 +3441,20 @@ mod tests {
                 Err(TerminalError::Unknown(_))
             ));
             assert_eq!(records(&store, setup.me), before);
+        }
+
+        #[tokio::test]
+        async fn a_restart_removes_an_env_file_a_held_terminal_left_behind() {
+            let setup = Setup::new();
+            let held = setup.dir().join(HELD);
+            std::fs::create_dir_all(&held).unwrap();
+            let left = held.join(format!("{}.env", TerminalId::random()));
+            std::fs::write(&left, br#"{"FOUNDRY_VIMS_TOKEN":"vims-left"}"#).unwrap();
+
+            let (terminals, _) = setup.daemon();
+            terminals.reattach_all().await.unwrap();
+
+            assert!(!left.exists());
         }
 
         #[tokio::test]

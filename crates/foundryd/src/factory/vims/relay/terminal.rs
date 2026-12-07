@@ -370,6 +370,7 @@ async fn drive(
 ) {
     let mut live: Option<Live> = None;
     let mut check: Option<tokio::task::JoinHandle<Option<Access>>> = None;
+    let mut renewal: Option<tokio::task::JoinHandle<bool>> = None;
     let mut shown: Option<(Option<String>, bool)> = None;
     let mut retry = Retry::new();
     let mut size: Option<(u16, u16)> = None;
@@ -493,12 +494,15 @@ async fn drive(
                 let _ = out.send(Err(TerminalError::Gone(id))).await;
                 break;
             }
-            _ = poll.tick(), if check.is_none() => {
-                let view = view.clone();
-                check = Some(tokio::task::spawn_blocking(move || {
-                    view.renew();
-                    view.access()
-                }));
+            _ = poll.tick() => {
+                if check.is_none() {
+                    let view = view.clone();
+                    check = Some(tokio::task::spawn_blocking(move || view.access()));
+                }
+                if renewal.as_ref().is_none_or(tokio::task::JoinHandle::is_finished) {
+                    let view = view.clone();
+                    renewal = Some(tokio::task::spawn_blocking(move || view.renew()));
+                }
             }
             checked = async { check.as_mut().expect("a check in flight").await }, if check.is_some() => {
                 check = None;

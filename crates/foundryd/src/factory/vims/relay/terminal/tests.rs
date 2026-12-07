@@ -49,9 +49,28 @@ fn me() -> MachineId {
     MachineId(Uuid::from_u128(0x3ac0_0000_0000_4000_8000_0000_0000_0001))
 }
 
+struct SlowHold {
+    inner: Arc<FakeVims>,
+    slow: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Vims for SlowHold {
+    fn call(&self, call: &Call) -> Result<String, VimsError> {
+        if call.command() == "hold" && self.slow.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_secs(3));
+        }
+        self.inner.call(call)
+    }
+
+    fn tty(&self, workspace: &str, exec: &crate::factory::vims::Exec) -> Result<Tty, VimsError> {
+        self.inner.tty(workspace, exec)
+    }
+}
+
 struct Rig {
     _dir: tempfile::TempDir,
     vims: Arc<FakeVims>,
+    slow_hold: Arc<std::sync::atomic::AtomicBool>,
     clock: Arc<FakeClock>,
     room: Arc<Room>,
     relay: Arc<Relay>,
@@ -110,7 +129,11 @@ impl Rig {
             granted: Mutex::new(true),
             asked: Mutex::new(Vec::new()),
         });
-        let client: Arc<dyn Vims> = vims.clone();
+        let slow_hold = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let client: Arc<dyn Vims> = Arc::new(SlowHold {
+            inner: vims.clone(),
+            slow: slow_hold.clone(),
+        });
         let relay = Arc::new(Relay::new(
             me(),
             store,
@@ -123,6 +146,7 @@ impl Rig {
         Self {
             _dir: dir,
             vims,
+            slow_hold,
             clock,
             room,
             relay,
@@ -1090,6 +1114,67 @@ mod driving {
         let quiet =
             tokio::time::timeout(Duration::from_millis(800), text(&mut open.output, "got:")).await;
         assert!(quiet.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_slow_hold_renewal_does_not_hold_back_the_keyboard_recheck() {
+        let rig = Rig::new();
+        let session = rig.session(factory(), Power::Running);
+        rig.relay
+            .with(session, |owner, _| owner.set_keyboard(Keyboard::Person))
+            .unwrap();
+        let (terminals, _data) = terminals(&rig);
+        rig.vims.tty_child(&["sh", "-c", "printf one; sleep 30"]);
+        rig.vims.tty_child(&["sh", "-c", "printf two; sleep 30"]);
+        let mut open = open(rig.relay.clone(), terminals.clone(), session)
+            .await
+            .unwrap();
+        text(&mut open.output, "one").await;
+        let held = Instant::now();
+        while rig.holds() == 0 {
+            assert!(held.elapsed() < Duration::from_secs(5), "never held");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        rig.slow_hold
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        rig.clock.advance(RENEW_EVERY);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        let changed = Instant::now();
+        rig.relay
+            .with(session, |owner, _| owner.set_keyboard(Keyboard::Factory))
+            .unwrap();
+        while rig.vims.ttys().len() < 2 {
+            assert!(
+                changed.elapsed() < Duration::from_millis(1500),
+                "the recheck waited for the hold"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(attached(&rig, 1), "read-only");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_drop_after_a_long_attach_says_reconnecting_again_and_waits_only_retry_after() {
+        let rig = Rig::new();
+        let session = rig.session(SessionTask::Manual, Power::Running);
+        let (terminals, _data) = terminals(&rig);
+        rig.vims.tty_child(&["sh", "-c", "printf one; sleep 0.3"]);
+        rig.vims.tty_child(&["sh", "-c", "printf two; sleep 1"]);
+        rig.vims.tty_child(&["sh", "-c", "printf three; sleep 30"]);
+        let open = open(rig.relay.clone(), terminals.clone(), session)
+            .await
+            .unwrap();
+        let mut output = open.output;
+        text(&mut output, RECONNECTING).await;
+        rig.clock.advance(RETRY_AFTER);
+        text(&mut output, "two").await;
+        rig.clock.advance(LIVED);
+
+        text(&mut output, RECONNECTING).await;
+        no_more_than(&rig, 2).await;
+        rig.clock.advance(RETRY_AFTER);
+        text(&mut output, "three").await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
