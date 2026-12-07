@@ -1178,10 +1178,11 @@ mod hold {
         let id = idle(&relayed);
         grip(&relayed, Keyboard::Person);
         let sends = relayed.relay_execs("send");
-        let refused =
-            relayed
-                .worker()
-                .send(id, Message::new("go on".into(), "details".into()), None);
+        let refused = relayed.worker().send(
+            id,
+            Message::new(format!("go on, read {BODY_PATH}"), "details".into()),
+            None,
+        );
         assert!(matches!(refused, Err(SendRefused::NotIdle)), "{refused:?}");
         relayed
             .relay
