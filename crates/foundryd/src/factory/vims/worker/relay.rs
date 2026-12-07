@@ -4,7 +4,7 @@ use std::sync::Arc;
 use foundry_proto::factory::{HostSession, Keyboard, Power, SessionTask};
 use foundry_proto::state::SessionState;
 
-use super::turns::{Ready, UNREADABLE, hidden, turns_ending};
+use super::turns::{Ready, SKILLS_FAILED, UNREADABLE, hidden, turns_ending};
 use super::*;
 use crate::factory::messages::{host_token_sentence, token_sentence};
 use crate::factory::vims::relay::Relay;
@@ -319,6 +319,7 @@ impl VimsWorker<'_> {
         };
         let ready: Cell<Option<Ready>> = Cell::new(None);
         match self.carry_skills(vims, run, &entry, &folder, &ready)? {
+            Some(done) if done.attempts.contains_key(SKILLS_FAILED) => Ok(Vec::new()),
             Some(_) => Ok(vec![
                 "--plugin-dir".to_owned(),
                 format!("{folder}/skills/foundry"),

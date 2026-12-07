@@ -33,6 +33,7 @@ pub(super) const UNREADABLE: &str =
     "the secret store cannot be read, so the session's first message is not written";
 
 /// The name of the hold the holder renews while a turn runs.
+pub(super) const SKILLS_FAILED: &str = "skills-failed";
 const HOLD: &str = "foundry";
 
 /// How many probes of a turn whose published result does not read are made before the turn is
@@ -1182,7 +1183,10 @@ impl VimsWorker<'_> {
             entry.role,
             entry.vims_id.as_deref().unwrap_or("with no Vims id"),
         );
-        self.skills_dropped(run, entry)
+        self.write_entry(run, entry.role, |e| {
+            e.attempts.remove(&Step::Skills.to_string());
+            e.attempts.insert(SKILLS_FAILED.to_owned(), 1);
+        })
     }
 
     fn skills_dropped(
