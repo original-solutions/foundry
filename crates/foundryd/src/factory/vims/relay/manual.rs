@@ -577,7 +577,6 @@ impl Relay {
                         passed.left.contains(workspace) || passed.unnamed.contains(workspace)
                     });
                     let now = self.clock.now();
-                    followed.retain(|workspace, _| passed.pending.contains(workspace));
                     let mut next = BTreeSet::new();
                     for workspace in passed.pending {
                         let first = *followed.entry(workspace).or_insert(now);
@@ -4025,6 +4024,32 @@ mod tests {
                 "settled before a cut-off call could have landed"
             );
             assert!(settled.is_some(), "never settled");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_running_create_whose_reads_also_error_is_still_followed_for_at_most_the_span() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            let running = || found(json!([{"id": "op_1", "status": "running"}]));
+            lists(&rig, record.workspace, 1, running());
+            lists(&rig, record.workspace, 1, Reply::exit(1, "", "boom"));
+            for _ in 0..3 {
+                lists(&rig, record.workspace, 1, running());
+            }
+            let settling = tokio::spawn(rig.relay.clone().settle_cut_off_after(rig.clock.now()));
+            rig.clock.advance(SETTLE_AFTER);
+            until(|| list_calls(&rig) == 1).await;
+            rig.clock.advance(FOLLOW_FOR - READ_EVERY);
+            until(|| list_calls(&rig) == 2).await;
+            rig.clock.advance(READ_EVERY);
+            until(|| list_calls(&rig) == 3).await;
+            tokio::time::timeout(Duration::from_secs(5), settling)
+                .await
+                .expect("a read error restarted the follow span of a running create")
+                .unwrap();
+            assert_eq!(now(&rig, record.workspace), record);
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
