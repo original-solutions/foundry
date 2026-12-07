@@ -5488,6 +5488,10 @@ mod tests {
             ) -> Option<&foundry_proto::factory::MachineHeld> {
                 self.inner.held(target)
             }
+
+            fn protocol(&self, target: crate::factory::worker::Target) -> Option<u16> {
+                self.inner.protocol(target)
+            }
             fn session_refused(&self, _: SessionId) -> Option<String> {
                 Some(self.reason.to_owned())
             }

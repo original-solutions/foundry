@@ -252,6 +252,10 @@ impl FleetView for HostOnline<'_> {
     fn held(&self, target: Target) -> Option<&MachineHeld> {
         self.0.held(target)
     }
+
+    fn protocol(&self, target: Target) -> Option<u16> {
+        self.0.protocol(target)
+    }
 }
 
 fn limits(max_sessions: u32) -> Limits {

@@ -1074,7 +1074,7 @@ fn one_pass<H: Host>(
         .map_or(default, |f| Duration::from_secs(u64::from(f.poll_seconds)));
     let online = shared.host.online();
     let unreachable = lock(&shared.offline).update(&settings, &online, shared.clock.now());
-    let fleet = match worker::StoreView::read(&lock(&shared.store), online, unreachable) {
+    let fleet = match worker::StoreView::read(&lock(&shared.store), shared.me, online, unreachable) {
         Ok(view) => view,
         Err(error) => return Err((poll, format!("the fleet could not be read: {error}"))),
     };

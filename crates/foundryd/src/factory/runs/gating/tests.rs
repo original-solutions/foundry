@@ -9197,6 +9197,7 @@ mod review_stage {
 
     fn view(rig: &mut Rig, run: &RunId, turn: u64, gates: &[G], reviews: &[G], can: bool) {
         let mut view = gate_machine(StoreView::builder())
+            .speaks(machine(), foundry_proto::messages::PROTOCOL)
             .held(
                 machine(),
                 MachineHeld {

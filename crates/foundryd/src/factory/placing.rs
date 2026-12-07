@@ -27,6 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{FactorySettings, MachineHeld};
 use foundry_proto::ids::MachineId;
+use foundry_proto::messages::REVIEW_SETUP_SINCE;
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
 
@@ -330,7 +331,7 @@ fn pick(
         // be out of date.
         let online = view.online(target);
         let why = if online {
-            not_held(view.held(target), login, need)
+            not_held(view.held(target), view.protocol(target), login, need)
         } else {
             None
         };
@@ -442,7 +443,12 @@ fn kept_for(held: Option<&MachineHeld>, kept: &[Kept]) -> Vec<String> {
 
 /// Why a machine that holds `held` cannot take a run of `login`, or `None` when it can. The
 /// login is matched in its exact case, as the machine's secret store looks its token up.
-fn not_held(held: Option<&MachineHeld>, login: &str, need: Need) -> Option<String> {
+fn not_held(
+    held: Option<&MachineHeld>,
+    speaks: Option<u16>,
+    login: &str,
+    need: Need,
+) -> Option<String> {
     let Some(held) = held else {
         return Some("has said nothing of the logins it holds (protocol 4)".to_owned());
     };
@@ -453,7 +459,16 @@ fn not_held(held: Option<&MachineHeld>, login: &str, need: Need) -> Option<Strin
     match need {
         Need::Run | Need::Gate if !held.skill => why.push("no factory-build skill".to_owned()),
         Need::Review if !held.review => why.push("no review-gate".to_owned()),
-        Need::Run | Need::Gate | Need::Review => {}
+        Need::Review => match speaks {
+            Some(speaks) if speaks >= REVIEW_SETUP_SINCE => {}
+            Some(speaks) => why.push(format!(
+                "speaks protocol {speaks}, below REVIEW_SETUP_SINCE"
+            )),
+            None => why.push(
+                "its protocol is not known, so it may be below REVIEW_SETUP_SINCE".to_owned(),
+            ),
+        },
+        Need::Run | Need::Gate => {}
     }
     (!why.is_empty()).then(|| why.join(", "))
 }
@@ -502,6 +517,7 @@ mod tests {
     use crate::factory::lifecycle::state::State;
     use crate::factory::worker::StoreView;
     use foundry_proto::hex::Hex;
+    use foundry_proto::messages::REVIEW_SETUP_SINCE;
     use foundry_proto::units::Bytes;
 
     const LOGIN: &str = "rawphp";
@@ -928,6 +944,7 @@ mod tests {
             .held(vps, reviewing)
             .online(mac)
             .online(vps)
+            .speaks(vps, REVIEW_SETUP_SINCE)
             .build();
         assert_eq!(
             place_review(&view, &settings, LOGIN),
@@ -941,6 +958,47 @@ mod tests {
         assert_eq!(
             place_review(&alone, &settings, LOGIN),
             Err(vec!["mac: no review-gate".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_review_goes_to_no_machine_whose_link_is_older_than_review_setup_since() {
+        let (_, vps, settings) = two();
+        let reviewing = MachineHeld {
+            review: true,
+            ..holds(&[LOGIN], false)
+        };
+        let view = |speaks: Option<u16>| {
+            let view = StoreView::builder()
+                .sample(sample(vps, 0, 0.1))
+                .held(vps, reviewing.clone())
+                .online(vps);
+            match speaks {
+                Some(speaks) => view.speaks(vps, speaks),
+                None => view,
+            }
+            .build()
+        };
+        assert_eq!(
+            place_review(&view(Some(REVIEW_SETUP_SINCE - 1)), &settings, LOGIN),
+            Err(vec![format!(
+                "vps: speaks protocol {}, below REVIEW_SETUP_SINCE",
+                REVIEW_SETUP_SINCE - 1
+            )])
+        );
+        assert_eq!(
+            place_review(&view(None), &settings, LOGIN),
+            Err(vec![
+                "vps: its protocol is not known, so it may be below REVIEW_SETUP_SINCE".to_owned()
+            ])
+        );
+        assert_eq!(
+            place_review(&view(Some(REVIEW_SETUP_SINCE)), &settings, LOGIN),
+            Ok(Target::Machine(vps))
+        );
+        assert_eq!(
+            place_gate(&view(None), &settings, LOGIN),
+            Err(vec!["vps: no factory-build skill".to_owned()])
         );
     }
 

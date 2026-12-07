@@ -14,6 +14,7 @@ use foundry_proto::factory::{
     HostKind, HostWorkspace, MachineHeld, OnHost, Power, RunId, SessionTurn, TurnMode,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
+use foundry_proto::messages::PROTOCOL;
 use foundry_proto::record::{AnyRecord, MachineSample, Record, Session, Terminal, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
 use serde::{Deserialize, Serialize};
@@ -299,6 +300,7 @@ pub struct StoreView {
     unreachable: BTreeMap<MachineId, Duration>,
     samples: Vec<Record<MachineSample>>,
     held: BTreeMap<MachineId, MachineHeld>,
+    protocols: BTreeMap<MachineId, u16>,
 }
 
 impl StoreView {
@@ -323,6 +325,7 @@ impl StoreView {
     /// spell is left out).
     pub fn read(
         store: &Store,
+        me: MachineId,
         online: BTreeSet<MachineId>,
         unreachable: BTreeMap<MachineId, Duration>,
     ) -> Result<StoreView, StoreError> {
@@ -364,6 +367,10 @@ impl StoreView {
                 builder.view.held.insert(machine, held);
             }
         }
+        builder.view.protocols = store.last_links().inspect_err(|error| {
+            tracing::warn!("factory: reading the protocols of the links failed: {error}");
+        })?;
+        builder.view.protocols.insert(me, PROTOCOL);
         Ok(builder.build())
     }
 
@@ -449,6 +456,8 @@ pub trait FleetView: Send + Sync {
 
     /// The logins `target` holds tokens for, when it has said.
     fn held(&self, target: Target) -> Option<&MachineHeld>;
+
+    fn protocol(&self, target: Target) -> Option<u16>;
 }
 
 impl FleetView for StoreView {
@@ -540,6 +549,13 @@ impl FleetView for StoreView {
             Target::Host(_) => None,
         }
     }
+
+    fn protocol(&self, target: Target) -> Option<u16> {
+        match target {
+            Target::Machine(machine) => self.protocols.get(&machine).copied(),
+            Target::Host(_) => None,
+        }
+    }
 }
 
 /// Builds a [`StoreView`] from records given directly.
@@ -594,6 +610,11 @@ impl FleetViewBuilder {
     /// Says what `machine` holds.
     pub fn held(mut self, machine: MachineId, held: MachineHeld) -> Self {
         self.view.held.insert(machine, held);
+        self
+    }
+
+    pub fn speaks(mut self, machine: MachineId, protocol: u16) -> Self {
+        self.view.protocols.insert(machine, protocol);
         self
     }
 
@@ -895,6 +916,10 @@ impl FleetView for HostedView<'_> {
             Target::Machine(_) => self.fleet.held(target),
             Target::Host(_) => None,
         }
+    }
+
+    fn protocol(&self, target: Target) -> Option<u16> {
+        self.fleet.protocol(target)
     }
 }
 
@@ -1923,7 +1948,7 @@ mod tests {
         let made = fake
             .create(Target::Machine(m), request("run", "r1"))
             .unwrap();
-        let view = StoreView::read(&store, BTreeSet::from([m]), BTreeMap::new()).unwrap();
+        let view = StoreView::read(&store, machine(0), BTreeSet::from([m]), BTreeMap::new()).unwrap();
         assert!(view.workspace_named(project(1), "run").is_none());
 
         let record = Record {
@@ -1940,7 +1965,7 @@ mod tests {
             },
         };
         store.apply(&AnyRecord::Workspace(record), m).unwrap();
-        let view = StoreView::read(&store, BTreeSet::from([m]), BTreeMap::new()).unwrap();
+        let view = StoreView::read(&store, machine(0), BTreeSet::from([m]), BTreeMap::new()).unwrap();
         assert_eq!(
             view.workspace_named(project(1), "run").unwrap().body.id,
             made
@@ -1964,7 +1989,7 @@ mod tests {
             )
             .unwrap();
         let online = BTreeSet::from([a, b]);
-        assert!(StoreView::read(&store, online.clone(), BTreeMap::new()).is_ok());
+        assert!(StoreView::read(&store, machine(0), online.clone(), BTreeMap::new()).is_ok());
 
         // A newer build on b left a row before a rollback. The factory acts on the view, so a
         // view without b's records would be a half-applied pass: the read fails instead.
@@ -1982,7 +2007,7 @@ mod tests {
         .unwrap();
         let logged = Logged::default();
         let _capture = logged.capture();
-        assert!(StoreView::read(&store, online, BTreeMap::new()).is_err());
+        assert!(StoreView::read(&store, machine(0), online, BTreeMap::new()).is_err());
         // The row stays until this machine runs a build that reads it, so every pass fails
         // until then: the warning names the owner whose records stop the pass.
         let warnings = logged.warnings();
@@ -2041,7 +2066,7 @@ mod tests {
         let logged = Logged::default();
         let _capture = logged.capture();
 
-        let view = StoreView::read(&store, BTreeSet::from([a, b]), BTreeMap::new()).unwrap();
+        let view = StoreView::read(&store, machine(0), BTreeSet::from([a, b]), BTreeMap::new()).unwrap();
 
         assert_eq!(view.held(Target::Machine(b)), Some(&held));
         assert_eq!(view.held(Target::Machine(a)), None);
@@ -2111,7 +2136,7 @@ mod tests {
         .unwrap();
         let logged = Logged::default();
         let _capture = logged.capture();
-        assert!(StoreView::read(&store, BTreeSet::from([a, b]), BTreeMap::new()).is_err());
+        assert!(StoreView::read(&store, machine(0), BTreeSet::from([a, b]), BTreeMap::new()).is_err());
         let warnings = logged.warnings();
         assert!(
             warnings
@@ -2147,7 +2172,7 @@ mod tests {
         .unwrap();
         let logged = Logged::default();
         let _capture = logged.capture();
-        assert!(StoreView::read(&store, BTreeSet::from([a]), BTreeMap::new()).is_err());
+        assert!(StoreView::read(&store, machine(0), BTreeSet::from([a]), BTreeMap::new()).is_err());
         let warnings = logged.warnings();
         assert!(
             warnings
@@ -2181,7 +2206,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let view = StoreView::read(&store, BTreeSet::from([a]), BTreeMap::new()).unwrap();
+        let view = StoreView::read(&store, machine(0), BTreeSet::from([a]), BTreeMap::new()).unwrap();
         assert_eq!(view.session_turn(SessionId(id(20))), None);
     }
 
@@ -2219,7 +2244,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let view = StoreView::read(&store, BTreeSet::from([a]), BTreeMap::new()).unwrap();
+        let view = StoreView::read(&store, machine(0), BTreeSet::from([a]), BTreeMap::new()).unwrap();
         assert!(view.held(Target::Machine(a)).is_none());
     }
 
@@ -2266,7 +2291,7 @@ mod tests {
         }
         let before = Store::factory_queries();
         let view =
-            StoreView::read(&store, machines.into_iter().collect(), BTreeMap::new()).unwrap();
+            StoreView::read(&store, machine(0), machines.into_iter().collect(), BTreeMap::new()).unwrap();
         let queries = Store::factory_queries() - before;
         for n in 0..sessions {
             assert_eq!(
@@ -2389,6 +2414,7 @@ mod tests {
 
         let view = StoreView::read(
             &store,
+            machine(0),
             BTreeSet::from([m]),
             BTreeMap::from([(gone, Duration::from_secs(90))]),
         )
@@ -2600,6 +2626,17 @@ mod tests {
     }
 
     #[test]
+    fn each_machine_speaks_the_protocol_of_its_last_link_and_this_one_its_own() {
+        let (_dir, mut store) = open();
+        let (me, peer, unknown) = (machine(1), machine(2), machine(3));
+        store.note_factory_link(peer, PROTOCOL - 1).unwrap();
+        let view = StoreView::read(&store, me, BTreeSet::new(), BTreeMap::new()).unwrap();
+        assert_eq!(view.protocol(Target::Machine(me)), Some(PROTOCOL));
+        assert_eq!(view.protocol(Target::Machine(peer)), Some(PROTOCOL - 1));
+        assert_eq!(view.protocol(Target::Machine(unknown)), None);
+    }
+
+    #[test]
     fn a_machine_that_holds_only_a_factory_record_is_read() {
         let (_dir, mut store) = open();
         let m = machine(1);
@@ -2618,7 +2655,7 @@ mod tests {
                 m,
             )
             .unwrap();
-        let view = StoreView::read(&store, BTreeSet::new(), BTreeMap::new()).unwrap();
+        let view = StoreView::read(&store, machine(0), BTreeSet::new(), BTreeMap::new()).unwrap();
         assert_eq!(view.held(Target::Machine(m)), Some(&held));
     }
 
@@ -2642,7 +2679,7 @@ mod tests {
                 m,
             )
             .unwrap();
-        let view = StoreView::read(&store, BTreeSet::from([m]), BTreeMap::new()).unwrap();
+        let view = StoreView::read(&store, machine(0), BTreeSet::from([m]), BTreeMap::new()).unwrap();
         assert_eq!(view.session_turn(SessionId(id(20))), None);
     }
 
