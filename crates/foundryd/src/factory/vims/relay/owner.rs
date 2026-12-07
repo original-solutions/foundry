@@ -135,6 +135,7 @@ pub struct Owner {
     wake_lost: Option<String>,
     lifecycle: Lifecycle,
     unrecorded: Option<Unrecorded>,
+    outranked: Option<bool>,
     background: bool,
     need: Need,
     schedule: Schedule,
@@ -178,6 +179,7 @@ impl Owner {
             wake_lost: None,
             lifecycle: Lifecycle::Unsettled,
             unrecorded: None,
+            outranked: None,
             background: false,
             need: Need::None,
             schedule: Schedule::new(),
@@ -195,7 +197,16 @@ impl Owner {
     }
 
     pub fn record(&self) -> Option<&HostSession> {
-        (self.standing == Standing::Owned && !self.unwritten).then_some(&self.session)
+        let shown = match self.standing {
+            Standing::Owned => true,
+            Standing::Settling => {
+                self.stage() == Some(&Stage::FenceFailed)
+                    && self.unrecorded.is_none()
+                    && self.outranked != Some(true)
+            }
+            Standing::Elsewhere | Standing::Overtaken => false,
+        };
+        (shown && !self.unwritten).then_some(&self.session)
     }
 
     pub fn waiting(&self) -> Option<&str> {
@@ -354,14 +365,26 @@ impl Owner {
         }
     }
 
-    fn newer_known(&self, ctx: &Ctx) -> bool {
-        match lock(&ctx.store).newest_host_session(self.plan.session) {
-            Ok(newest) => newest.is_some_and(|newest| newest.generation > self.plan.generation),
+    fn newer_known(&mut self, ctx: &Ctx) -> bool {
+        let read = lock(&ctx.store).newest_host_session(self.plan.session);
+        match read {
+            Ok(newest) => {
+                let outranked = newest.as_ref().is_some_and(|newest| {
+                    newest.generation == self.plan.generation
+                        && newest.owner != ctx.me
+                        && newest.failure.is_none()
+                });
+                self.outranked = Some(outranked || self.outranked == Some(true));
+                newest.is_some_and(|newest| newest.generation > self.plan.generation)
+            }
             Err(error) => {
                 tracing::warn!(
                     "relay: the record of session {} could not be read: {error}",
                     self.plan.session
                 );
+                if self.outranked != Some(true) {
+                    self.outranked = None;
+                }
                 false
             }
         }
@@ -492,7 +515,11 @@ impl Owner {
     }
 
     fn settle(&mut self, ctx: &Ctx) -> bool {
-        let previous = match lock(&ctx.store).newest_host_session(self.plan.session) {
+        let (generation, me) = (self.plan.generation, ctx.me);
+        let read = lock(&ctx.store).newest_host_session_skipping(self.plan.session, |host| {
+            host.generation == generation && host.owner != me && host.failure.is_some()
+        });
+        let previous = match read {
             Ok(previous) => previous,
             Err(error) => {
                 tracing::warn!(
@@ -683,29 +710,18 @@ impl Owner {
     }
 
     fn end_fence(&mut self, ctx: &Ctx) {
-        if self.unrecorded.is_none() && !self.unwritten {
-            return;
-        }
-        let held = match lock(&ctx.store).newest_host_session(self.plan.session) {
-            Ok(newest) => newest.is_some_and(|newest| {
-                newest.generation == self.plan.generation && newest.owner != ctx.me
-            }),
-            Err(error) => {
-                tracing::warn!(
-                    "relay: session {} waits to record its failed fence, its record could not be read: {error}",
-                    self.plan.session
-                );
-                return;
+        match self.outranked {
+            None => {}
+            Some(true) => {
+                self.unrecorded = None;
+                self.unwritten = false;
             }
-        };
-        if held {
-            self.unrecorded = None;
-            self.unwritten = false;
-            self.standing = Standing::Elsewhere;
-        } else if self.unwritten {
-            self.write(ctx, |_| {});
-        } else {
-            self.record_failure(ctx);
+            Some(false) if self.unwritten => {
+                self.write(ctx, |_| {});
+            }
+            Some(false) => {
+                self.record_failure(ctx);
+            }
         }
     }
 

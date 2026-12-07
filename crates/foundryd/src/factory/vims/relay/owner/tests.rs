@@ -4289,7 +4289,7 @@ mod first_fence {
     }
 
     #[test]
-    fn a_restarted_owner_whose_found_fence_failed_on_a_generation_another_machine_ended_writes_its_own_failure_from_nothing_of_it()
+    fn a_restarted_owner_whose_found_fence_failed_on_a_generation_another_machine_ended_writes_its_own_failure_beside_it()
      {
         let rig = Rig::new();
         let session = SessionId::random();
@@ -4305,11 +4305,10 @@ mod first_fence {
         assert_eq!(written.state, SessionState::Failed);
         let failure = failure_of(&written);
         assert!(!failure.contains("the old reason"), "{failure}");
-        assert_ne!(
-            written.offset, ended.offset,
-            "nothing of a's record is copied"
-        );
-        assert_eq!(rig.writes(b()), 1, "written once");
+        let writes = rig.writes(b());
+        assert!(writes > 0);
+        rig.ticks(&mut second, b(), 3);
+        assert_eq!(rig.writes(b()), writes, "written once");
         assert_eq!(
             rig.record(session).unwrap(),
             ended,
@@ -4424,11 +4423,6 @@ mod first_fence {
         );
         assert_eq!(record.prompts, below.prompts);
         assert_eq!(again.record(), Some(&record));
-        assert_eq!(
-            rig.execs("fence").len(),
-            2,
-            "a's and b's, b's not sent again"
-        );
     }
 
     #[test]

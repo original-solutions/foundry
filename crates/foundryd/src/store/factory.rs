@@ -68,6 +68,14 @@ fn host_session_slot(id: &str) -> Option<(&str, u64)> {
     Some((session, generation))
 }
 
+fn host_session_rank(host: &HostSession) -> (u64, bool, std::cmp::Reverse<MachineId>) {
+    (
+        host.generation,
+        host.failure.is_none(),
+        std::cmp::Reverse(host.owner),
+    )
+}
+
 fn host_session_writer(id: &str) -> &str {
     id.splitn(3, '/').nth(2).unwrap_or_default()
 }
@@ -665,11 +673,51 @@ impl Store {
         &self,
         session: SessionId,
     ) -> Result<Option<HostSession>, StoreError> {
+        self.newest_host_session_skipping(session, |_| false)
+    }
+
+    pub fn newest_host_session_skipping(
+        &self,
+        session: SessionId,
+        skip: impl Fn(&HostSession) -> bool,
+    ) -> Result<Option<HostSession>, StoreError> {
         let (from, to) = range(&session.to_string());
-        Ok(self
-            .newest_host_sessions(&from, &to)?
-            .into_iter()
-            .find(|host| host.session == session))
+        let mut query = self.conn.prepare_cached(
+            "SELECT id, record FROM factory_records
+             WHERE kind = 'host_session' AND id >= ?1 AND id < ?2",
+        )?;
+        let rows = query.query_map(params![from, to], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut generations: BTreeMap<u64, Vec<(String, String)>> = BTreeMap::new();
+        for row in rows {
+            let (id, json) = row?;
+            if let Some((_, generation)) = host_session_slot(&id) {
+                generations.entry(generation).or_default().push((id, json));
+            }
+        }
+        for rows in generations.into_values().rev() {
+            let mut best: Option<HostSession> = None;
+            for (id, json) in rows {
+                let host = match decode_row("host_session", &id, &json)? {
+                    FactoryBody::HostSession(host) => host,
+                    other => return Err(wrong_kind_of("host_session", &id, &other)),
+                };
+                if host.session != session || skip(&host) {
+                    continue;
+                }
+                if best
+                    .as_ref()
+                    .is_none_or(|held| host_session_rank(&host) > host_session_rank(held))
+                {
+                    best = Some(host);
+                }
+            }
+            if best.is_some() {
+                return Ok(best);
+            }
+        }
+        Ok(None)
     }
 
     fn newest_host_sessions(&self, from: &str, to: &str) -> Result<Vec<HostSession>, StoreError> {
@@ -687,9 +735,8 @@ impl Store {
                 FactoryBody::HostSession(host) => host,
                 other => return Err(wrong_kind_of("host_session", &id, &other)),
             };
-            let rank = |host: &HostSession| (host.generation, std::cmp::Reverse(host.owner));
             match newest.get(&host.session) {
-                Some(held) if rank(held) >= rank(&host) => {}
+                Some(held) if host_session_rank(held) >= host_session_rank(&host) => {}
                 _ => {
                     newest.insert(host.session, host);
                 }

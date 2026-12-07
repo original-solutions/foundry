@@ -99,3 +99,4 @@
 - [97. A machine without a gateway uses its own login](0097-a-machine-without-a-gateway-uses-its-own-login.md)
 - [98. The coordinator starts from the protocol of the last link noted](0098-the-coordinator-starts-from-the-last-link-noted.md)
 - [99. The factory waits on a spent pool and never on an unread one](0099-the-factory-waits-on-a-spent-pool-and-never-on-an-unread-one.md)
+- [100. A record without a failure outranks a failed one in its generation](0100-a-record-without-a-failure-outranks-a-failed-one-in-its-generation.md)
