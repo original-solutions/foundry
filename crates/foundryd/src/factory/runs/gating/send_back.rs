@@ -38,7 +38,7 @@ impl Gate<'_, '_> {
         if let Some(step) = self.back_to_draft(&pull)? {
             return Ok(step);
         }
-        let since = attempt - log.base_attempt;
+        let since = log.spent(attempt);
         if u64::from(since) > self.retries() {
             let note = self.config_note(&seen, &log, attempt, kind, &pull)?;
             let (code, mut stop) = self.used_up(&seen, &log, attempt, kind, since)?;
@@ -106,6 +106,9 @@ impl Gate<'_, '_> {
                     },
                 ))
             }
+            Kind::Review => Err(RunError::Invalid(
+                "a review round spends no gate retry".into(),
+            )),
         }
     }
 
@@ -215,6 +218,7 @@ impl Gate<'_, '_> {
                 .as_ref()
                 .map_or_else(|| pull.head_sha.to_lowercase(), |failed| failed.sha.clone()),
             Kind::Conflict => pull.head_sha.to_lowercase(),
+            Kind::Review => return Ok(false),
         };
         let tracker = self.ctx.tracker()?;
         let repo = self.ctx.repo();
@@ -264,6 +268,7 @@ impl Gate<'_, '_> {
                 let list = self.failed_checks(log.is_ci(attempt), &failed.sha, &failed.failed)?;
                 messages::check_failed(&failed.sha, &list, BODY_PATH)
             }
+            Kind::Review => self.review_found(log, attempt)?,
         };
         if note {
             return Ok(Message::new(

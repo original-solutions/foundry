@@ -1774,15 +1774,15 @@ impl Live {
 }
 
 /// Every workspace the fleet shows under a name the run can have: its build workspace, a
-/// resume's (`-r<k>`), a feedback round's (`-f<k>`) and a gate's (`-g<k>`), one past the
-/// highest count its own ledger names, so a workspace being asked for is among them. A
+/// resume's (`-r<k>`), a feedback round's (`-f<k>`), a gate's (`-g<k>`) and a review's (`-v<k>`),
+/// one past the highest count its own ledger names, so one being asked for is among them. A
 /// workspace is listed once, in the order of the names.
 pub(super) fn live_workspaces(ctx: &RunContext<'_>, run: &RunId, events: &[RunEvent]) -> Vec<Live> {
     let gates = events
         .iter()
         .filter_map(step_text)
         .filter_map(|step| match Step::parse(step) {
-            Step::GateRequested { k, .. } => Some(k),
+            Step::GateRequested { k, .. } | Step::ReviewRequested { k, .. } => Some(k),
             _ => None,
         })
         .max()
@@ -1797,6 +1797,7 @@ pub(super) fn live_workspaces(ctx: &RunContext<'_>, run: &RunId, events: &[RunEv
             .map(|k| (feedback_name(run, k), false)),
     );
     named.extend((1..=gates.saturating_add(1)).map(|k| (gate::name(run, k), true)));
+    named.extend((1..=gates.saturating_add(1)).map(|k| (gate::review_name(run, k), true)));
     let mut found: Vec<Live> = Vec::new();
     for (name, is_gate) in named {
         for record in ctx.view.workspaces_named(ctx.project.id, &name) {

@@ -306,6 +306,10 @@ pub trait Tracker: Send + Sync {
         read::pull_request(self, repo, number)
     }
 
+    fn pull_request_text(&self, repo: &str, number: u64) -> Result<(String, String), TrackerError> {
+        read::pull_request_text(self, repo, number)
+    }
+
     /// The open pull requests from the branch `head`, forks included.
     fn open_pull_requests_on_head(
         &self,
