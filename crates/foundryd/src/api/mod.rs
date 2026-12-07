@@ -154,7 +154,7 @@ use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 
 use crate::coordinator::CoordinatorError;
-use crate::factory::vims::relay::Relay;
+use crate::factory::vims::relay::{Relay, ending};
 use crate::placement::{self, Queue, Want};
 use crate::secrets::{Secrets, redact};
 use crate::sessions::{SessionError, Sessions};
@@ -339,6 +339,8 @@ fn routes(api: Api) -> Router {
             get(trail::trail).post(trail::trail),
         )
         .route("/api/sessions/{id}/rename", post(rename_session))
+        .route("/api/sessions/{id}/stop", post(stop_session))
+        .route("/api/sessions/{id}/resume", post(resume_session))
         .route("/api/placements", get(placement::list))
         .route("/api/placements/preview", get(placement::preview_now))
         .route("/api/placements/{id}/cancel", post(placement::cancel))
@@ -1548,11 +1550,73 @@ async fn archive_workspace(
             )
         })?
     };
+    if let Some(relay) = api.relay.clone() {
+        let manual = api
+            .store
+            .lock()
+            .map_or(None, |store| store.manual_workspace(id).ok().flatten());
+        if manual.is_some() {
+            let force = archive.force;
+            return ending(move || relay.archive(id, force)).await;
+        }
+    }
     let sessions = api.sessions.clone();
     api.workspaces
         .archive_unless_running(id, archive.force, move || sessions.all_factory_sessions())
         .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn stop_session(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = parse_id(&id, "session", SessionId)?;
+    let Some(relay) = api.relay.clone() else {
+        return Err(ApiError::NotFound(format!(
+            "no Vims session {id} on this machine"
+        )));
+    };
+    ending(move || relay.stop(id)).await
+}
+
+async fn resume_session(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = parse_id(&id, "session", SessionId)?;
+    let Some(relay) = api.relay.clone() else {
+        return Err(ApiError::NotFound(format!(
+            "no Vims session {id} on this machine"
+        )));
+    };
+    ending(move || relay.resume(id)).await
+}
+
+async fn ending(
+    act: impl FnOnce() -> Result<(), ending::Refusal> + Send + 'static,
+) -> Result<Response, ApiError> {
+    let done = tokio::task::spawn_blocking(act)
+        .await
+        .map_err(|e| ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    match done {
+        Ok(()) => Ok(StatusCode::NO_CONTENT.into_response()),
+        Err(ending::Refusal::Unknown(message)) => Err(ApiError::NotFound(message)),
+        Err(ending::Refusal::Refused(message)) => {
+            Err(ApiError::Rejected(StatusCode::CONFLICT, message))
+        }
+        Err(ending::Refusal::Anyway { reason, found }) => {
+            let body = Blockers {
+                error: redact(&reason),
+                uncommitted: redacted(&found.uncommitted),
+                unpushed: redacted(&found.unpushed),
+                submodules: redacted(&found.submodules),
+                detached: false,
+                factory_sessions: Vec::new(),
+            };
+            Ok((StatusCode::CONFLICT, Json(body)).into_response())
+        }
+    }
 }
 
 #[derive(Deserialize)]

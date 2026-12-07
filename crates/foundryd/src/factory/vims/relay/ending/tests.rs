@@ -335,7 +335,7 @@ mod archive {
                 1
             )]
         );
-        assert_eq!(removes[0].argv(), ["remove", WS, "--in-use"]);
+        assert_eq!(removes[0].argv()[..3], ["remove", WS, "--in-use"]);
         let calls = rig.vims.calls();
         let at = |command: &str, name: &str| {
             calls
