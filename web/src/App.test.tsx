@@ -1715,6 +1715,36 @@ describe("App", () => {
     expect(screen.getByRole("alert", { name: "Task warning" }).textContent).not.toContain("its setup could not be started");
   });
 
+  describe("with no workspace on any machine", () => {
+    const openPr = { run: "original-solutions__foundry__175__1", title: "feat: the clock", step: "pr-open", machine: ME, gate_retries_used: 0, minutes_used: 12, workspaces: [], sessions: [], holds_slot: false, holds_gate: false, relaunching: false, pr_url: "https://github.com/original-solutions/foundry/pull/180" };
+    const vimsRun = { run: "original-solutions__foundry__176__1", title: "feat: the bell", step: "building", machine: ME, gate_retries_used: 0, minutes_used: 3, workspaces: [], sessions: [], holds_slot: true, holds_gate: false, relaunching: false, host: { kind: "vims", workspace: "fac-176-1", unreachable: false, power: "running" } };
+    const statusWith = (runs: object[]) => JSON.stringify({ type: "factory_status", protocol: 5, status: { ...heldStatus(2), runs } });
+
+    it("shows the board, not the first-run page, while a run waits for its pull request to merge", async () => {
+      await open("/", firstRun);
+      act(() => sockets("/api/events").at(-1)!.deliver(statusWith([openPr])));
+
+      const lane = await screen.findByRole("region", { name: "Waiting for merge" });
+      expect(within(lane).getByRole("article", { name: "feat: the clock" })).toBeDefined();
+      expect(screen.queryByRole("heading", { name: "What should Claude work on?" })).toBeNull();
+    });
+
+    it("shows the board while a run on Vims is live", async () => {
+      await open("/", firstRun);
+      act(() => sockets("/api/events").at(-1)!.deliver(statusWith([vimsRun])));
+
+      expect(await screen.findByRole("article", { name: "feat: the bell" })).toBeDefined();
+      expect(screen.queryByRole("heading", { name: "What should Claude work on?" })).toBeNull();
+    });
+
+    it("shows the first-run page when no project has a run", async () => {
+      await open("/", firstRun);
+      act(() => sockets("/api/events").at(-1)!.deliver(statusWith([])));
+
+      expect(await screen.findByRole("heading", { name: "What should Claude work on?" })).toBeDefined();
+    });
+  });
+
   it("shows no first-run page before the daemon's state arrives", async () => {
     const fresh = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ["/"] }) });
     await fresh.load();
@@ -2205,7 +2235,7 @@ describe("App", () => {
 
     at("pr-open");
     expect(ended().getAttribute("data-changed")).toBe("true");
-    expect(within(ended()).getByText("Ready for review")).toBeDefined();
+    expect(within(ended()).getByText("Waiting for merge")).toBeDefined();
     fireEvent.click(ended());
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t3"));
     fireEvent.click(screen.getByRole("tab", { name: /^sonnet/ }));
@@ -2229,7 +2259,7 @@ describe("App", () => {
 
     at("pr-open");
     expect(idle().getAttribute("data-changed")).toBe("true");
-    expect(within(idle()).getByText("Ready for review")).toBeDefined();
+    expect(within(idle()).getByText("Waiting for merge")).toBeDefined();
     fireEvent.click(idle());
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t1"));
     fireEvent.click(screen.getByRole("tab", { name: /^shell/ }));

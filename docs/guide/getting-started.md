@@ -6,7 +6,7 @@ Foundry runs Claude Code on tasks for you, each in a workspace of its own, and s
 
 Open Foundry's address in a browser. [Open the UI](../install.md#open-the-ui) in the install guide gives the address, and says how to reach it from another device.
 
-A fleet with no workspaces opens on the first-run screen. Once any workspace exists, the page opens on [the board](board.md) instead.
+A fleet with no workspaces and no factory runs opens on the first-run screen. Once any workspace exists, or the factory has a run, such as one waiting for its pull request to merge, the page opens on [the board](board.md) instead.
 
 ## The first-run screen
 
