@@ -148,7 +148,7 @@ function Row({
           )}
         </div>
       </div>
-      {choice !== "closed" && !confirming && !orphan && (
+      {choice !== "closed" && !orphan && (
         <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-neutral-300">
           <span>{runQuestion}</span>
           {choice === "asking" ? (
