@@ -4,14 +4,14 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use foundry_proto::factory::{Keyboard, Power, RunId, SessionTask};
-use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
+use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use serde_json::json;
 use uuid::Uuid;
 
 use super::*;
 use crate::clock::FakeClock;
 use crate::factory::vims::admission::{Asker, Carry};
-use crate::factory::vims::relay::owner::{Plan, Standing};
+use crate::factory::vims::relay::owner::Plan;
 use crate::factory::vims::relay::schedule::READ_EVERY;
 use crate::factory::vims::relay::scripts::{Kind, Launch};
 use crate::factory::vims::{Call, FakeVims, Vims};
@@ -229,30 +229,29 @@ mod looking {
     }
 
     #[test]
-    fn a_manual_session_is_read_write_and_a_factory_one_read_only_on_open_and_on_reconnect() {
+    fn a_manual_session_attaches_read_write_and_a_factory_one_read_only_on_open_and_on_reconnect() {
         let rig = Rig::new();
         let manual = rig.session(SessionTask::Manual, Power::Running);
         let built = rig.session(factory(), Power::Running);
+        let views = [
+            (View::open(&rig.relay, manual).unwrap(), Access::ReadWrite),
+            (View::open(&rig.relay, built).unwrap(), Access::ReadOnly),
+        ];
         for _ in 0..2 {
-            for (session, wanted) in [(manual, Access::ReadWrite), (built, Access::ReadOnly)] {
-                let view = View::open(&rig.relay, session).unwrap();
+            for (view, wanted) in &views {
                 match view.look() {
-                    Look::Attach { access, tty, .. } => {
-                        assert_eq!(access, wanted);
-                        let flag = if wanted == Access::ReadWrite {
-                            "read-write"
-                        } else {
-                            "read-only"
-                        };
-                        let _ = flag;
-                        assert_eq!(tty.argv()[0], "vims");
-                    }
+                    Look::Attach { access, .. } => assert_eq!(access, *wanted),
                     other => panic!("{other:?}"),
                 }
             }
         }
+
+        let flags: Vec<String> = (0..4).map(|index| attached(&rig, index)).collect();
+        assert_eq!(
+            flags,
+            ["read-write", "read-only", "read-write", "read-only"]
+        );
         let attached = rig.vims.ttys();
-        assert_eq!(attached.len(), 4);
         assert_ne!(attached[0].1, attached[1].1);
         assert_eq!(attached[0].1, attached[2].1);
     }
@@ -299,12 +298,18 @@ mod looking {
         let view = View::open(&rig.relay, session).unwrap();
 
         assert!(view.renew());
+        assert_eq!(held_argv(&rig), [["hold", WS, VIEW_HOLD, "--json"]]);
         assert!(!view.renew());
         rig.clock.advance(RENEW_EVERY - Duration::from_secs(1));
         assert!(!view.renew());
         rig.clock.advance(Duration::from_secs(1));
         assert!(view.renew());
         assert_eq!(rig.holds(), 2);
+        assert!(
+            held_argv(&rig)
+                .iter()
+                .all(|argv| !argv.contains(&"off".to_owned()))
+        );
 
         let kept = view.viewer.clone();
         drop(view);
@@ -339,6 +344,14 @@ mod looking {
     }
 }
 
+fn held_argv(rig: &Rig) -> Vec<Vec<String>> {
+    rig.calls("hold").iter().map(Call::argv).collect()
+}
+
+fn attached(rig: &Rig, index: usize) -> String {
+    rig.vims.ttys()[index].1.argv.last().cloned().unwrap()
+}
+
 fn holder_ready() -> bool {
     let exe = std::env::current_exe().unwrap();
     exe.parent()
@@ -352,7 +365,7 @@ mod driving {
     use super::*;
     use std::time::Instant;
 
-    pub(super) fn terminals(rig: &Rig) -> (Arc<Terminals>, tempfile::TempDir) {
+    pub(super) fn terminals(_rig: &Rig) -> (Arc<Terminals>, tempfile::TempDir) {
         assert!(holder_ready(), "build foundry-holder first");
         let data = tempfile::Builder::new()
             .prefix("ft")
@@ -367,7 +380,6 @@ mod driving {
             .and_then(std::path::Path::parent)
             .unwrap()
             .join("foundry-holder");
-        let _ = rig;
         (
             Arc::new(Terminals::new(me(), store, data.path(), holder)),
             data,
@@ -398,6 +410,7 @@ mod driving {
         rig.vims.tty_child(&["sh", "-c", "printf first; sleep 0.3"]);
         rig.vims.tty_child(&["sh", "-c", "printf second; sleep 30"]);
         let launches = rig.launches();
+        assert!(launches > 0, "the session was never launched");
 
         let open = open(rig.relay.clone(), terminals.clone(), session)
             .await
@@ -407,12 +420,56 @@ mod driving {
         assert!(seen.contains(NOTICE), "{seen}");
         let dropped = text(&mut output, RECONNECTING).await;
         assert!(!dropped.contains(NOTICE), "{dropped}");
+        rig.tick();
         rig.clock.advance(RETRY_AFTER);
+        rig.tick();
         let seen = text(&mut output, "second").await;
         assert!(seen.contains(NOTICE), "{seen}");
+        rig.tick();
 
         assert_eq!(rig.vims.ttys().len(), 2);
         assert_eq!(rig.launches(), launches);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_waiting_terminal_shows_the_reason_and_the_newest_capture_and_opens_once_room_comes()
+    {
+        let rig = Rig::new();
+        *rig.room.granted.lock().unwrap() = false;
+        rig.vims.sleep(WS);
+        let session = rig.session(SessionTask::Manual, Power::Asleep);
+        let screen = rig.screen(session);
+        std::fs::create_dir_all(screen.parent().unwrap()).unwrap();
+        std::fs::write(&screen, "the last screen\n").unwrap();
+        let (terminals, _data) = terminals(&rig);
+        rig.vims
+            .tty_child(&["sh", "-c", "printf live-now; sleep 30"]);
+        let open = open(rig.relay.clone(), terminals.clone(), session)
+            .await
+            .unwrap();
+        let mut output = open.output;
+
+        rig.tick();
+        rig.tick();
+        let waited = text(&mut output, FULL).await;
+        assert!(waited.contains("the last screen"), "{waited}");
+        assert!(!waited.contains(NOTICE), "{waited}");
+        assert!(rig.vims.ttys().is_empty());
+
+        *rig.room.granted.lock().unwrap() = true;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut seen = String::new();
+        while !seen.contains("live-now") {
+            assert!(Instant::now() < deadline, "never opened: {seen}");
+            rig.tick();
+            if let Ok(Some(Ok(bytes))) =
+                tokio::time::timeout(Duration::from_millis(200), output.next()).await
+            {
+                seen.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        }
+        assert!(seen.contains(NOTICE), "{seen}");
+        assert_eq!(rig.calls("start").len(), 1);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -514,12 +571,6 @@ mod driving {
         )
         .await;
         assert!(quiet.is_err());
-        let _ = TerminalId(Uuid::nil());
-        let _ = Standing::Owned;
-    }
-
-    fn attached(rig: &Rig, index: usize) -> String {
-        rig.vims.ttys()[index].1.argv.last().cloned().unwrap()
     }
 
     async fn ttys(rig: &Rig, count: usize) {
@@ -579,6 +630,31 @@ mod driving {
             let _ = tokio::time::timeout(Duration::from_millis(50), output.next()).await;
         }
         assert_eq!(attached(&rig, 1), "read-write");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reattach_in_one_open_view_shows_the_notice_again_with_the_new_access() {
+        let rig = Rig::new();
+        let session = rig.session(factory(), Power::Running);
+        let (terminals, _data) = terminals(&rig);
+        rig.vims.tty_child(&["sh", "-c", "printf one; sleep 30"]);
+        rig.vims.tty_child(&["sh", "-c", "printf two; sleep 30"]);
+        let open = open(rig.relay.clone(), terminals.clone(), session)
+            .await
+            .unwrap();
+        let mut output = open.output;
+        let first = text(&mut output, "one").await;
+        assert!(first.contains(NOTICE), "{first}");
+        assert_eq!(attached(&rig, 0), "read-only");
+
+        rig.relay
+            .with(session, |owner, _| owner.set_keyboard(Keyboard::Person))
+            .unwrap();
+
+        let second = text(&mut output, "two").await;
+        assert!(second.contains(NOTICE), "{second}");
+        assert_eq!(attached(&rig, 1), "read-write");
+        assert_eq!(rig.vims.ttys().len(), 2);
     }
 
     #[tokio::test(flavor = "multi_thread")]
