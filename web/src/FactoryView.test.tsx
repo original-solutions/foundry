@@ -980,3 +980,38 @@ describe("FactoryView", () => {
     });
   });
 });
+
+describe("FactoryView: runs of a project with both switches off", () => {
+  const offBoth: ProjectFactory = { on: false, logins: [], login: "", paused: false, priority: "normal" };
+  const unended = status({
+    ready: [waitingIssue({ issue: 20, title: "Add search", reason: "next in line" })],
+    runs: [
+      liveRun({ run: RUN, title: "Rework the form", step: "building", machine: ME }),
+      liveRun({ run: "acme__foundry__14__1", title: "Open review", step: "pr-open", machine: OTHER, pr_url: "https://github.com/acme/foundry/pull/15" }),
+    ],
+  });
+
+  it("lists the runs that have not ended, each with its Stop, and no other list", async () => {
+    const { project, calls } = await show(overview({ factory: offBoth, status: unended }), { p1: unended }, [json(200, { message: "Stop recorded." })]);
+    const p = within(project);
+    expect(p.getByText("Factory off")).toBeDefined();
+    const items = within(p.getByRole("list", { name: "Runs that have not ended" })).getAllByRole("listitem");
+    expect(items).toHaveLength(2);
+    expect(items[0].textContent).toContain("#12");
+    expect(items[1].textContent).toContain("#14");
+    expect(items[1].textContent).toContain("laptop");
+    expect(p.queryByRole("list", { name: "Ready" })).toBeNull();
+    fireEvent.click(within(items[0]).getByRole("button", { name: "Stop #12" }));
+    fireEvent.click(within(items[0]).getByRole("button", { name: "Stop the run" }));
+    await waitFor(() => expect(calls.filter((c) => c.method === "POST")).toHaveLength(1));
+    expect(calls.filter((c) => c.method === "POST")[0]).toMatchObject({ url: `/api/factory/runs/${encodeURIComponent(RUN)}/stop` });
+  });
+
+  it("lists no runs for a project with both switches off and no runs", async () => {
+    const none = status({ ready: [waitingIssue({ issue: 20, title: "Add search", reason: "next in line" })] });
+    const { project } = await show(overview({ factory: offBoth, status: none }), { p1: none });
+    expect(within(project).getByText("Factory off")).toBeDefined();
+    expect(within(project).queryByRole("list", { name: "Runs that have not ended" })).toBeNull();
+    expect(within(project).queryAllByRole("list")).toHaveLength(0);
+  });
+});
