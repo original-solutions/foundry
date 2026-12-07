@@ -585,6 +585,23 @@ pub fn interrupted(
         .active_cnr()
         .filter(|cnr| gate::backoff(cnr.failures).is_none())
         .cloned();
+    let fifth_review = log
+        .active_review_cnr()
+        .filter(|cnr| gate::backoff(cnr.failures).is_none())
+        .cloned();
+    if fifth.is_none()
+        && let Some(cnr) = fifth_review
+    {
+        ctx.held()?;
+        let Some(gate) = Gate::of_the_ledger(ctx, run, &read_progress(events))? else {
+            return Ok(Interrupted::Clear);
+        };
+        return stuck_path_end(gate.review_stuck(
+            review::Stuck::CouldNotRun,
+            Some(&cnr.reason),
+            None,
+        )?);
+    }
     let Some(req) = log
         .reqs
         .last()

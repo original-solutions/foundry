@@ -9643,6 +9643,97 @@ mod review_stage {
         );
     }
 
+    fn review_gone(rig: &mut Rig, run: &RunId, k: u32, span: Duration) {
+        let mut view = StoreView::builder()
+            .online(builder())
+            .session(session_record(SessionState::Idle))
+            .turn(SessionTurn {
+                session: session(),
+                workspace: workspace(),
+                project: project_id(),
+                turn: 1,
+                prompts: 1,
+                question: false,
+            })
+            .unreachable(machine(), span);
+        for (mut workspace, terminal) in gate_records(run, &[running(k)]) {
+            workspace.body.name = gate::review_name(run, k);
+            view = view.workspace(workspace).terminal(terminal);
+        }
+        rig.view = view.build();
+    }
+
+    fn reviewing(rig: &mut Rig, run: &RunId) {
+        assert_eq!(gate_passes(rig, run, 1, 1), GateStep::Running);
+        view(rig, run, 1, &[], &[running(2)], true);
+    }
+
+    #[test]
+    fn an_interruption_while_the_review_machine_is_gone_is_a_review_that_could_not_run() {
+        let (mut rig, run, _hub) = on();
+        reviewing(&mut rig, &run);
+        review_gone(&mut rig, &run, 2, Duration::from_secs(6 * 60));
+        let events = rig.events(&run);
+        assert_eq!(
+            interrupted(&rig.ctx(), &run, &events).unwrap(),
+            Interrupted::Clear
+        );
+        assert!(has_step(&rig, &run, "review-could-not-run 1 2 1 1 "));
+        assert!(!has_step(&rig, &run, "gate-could-not-run "));
+    }
+
+    #[test]
+    fn an_interruption_that_cuts_off_a_review_archives_it_and_it_could_not_run() {
+        let (mut rig, run, _hub) = on();
+        reviewing(&mut rig, &run);
+        let events = rig.events(&run);
+        assert_eq!(
+            interrupted(&rig.ctx(), &run, &events).unwrap(),
+            Interrupted::Clear
+        );
+        assert!(archived(&rig).contains(&gate_ws(2)));
+        assert!(has_step(&rig, &run, "review-could-not-run 1 2 1 1 "));
+        assert!(!has_step(&rig, &run, "gate-could-not-run "));
+        view(&mut rig, &run, 1, &[], &[], true);
+        assert_eq!(go(&rig, &run), GateStep::BackingOff { passes_left: 0 });
+    }
+
+    #[test]
+    fn an_interruption_that_is_a_reviews_fifth_failure_to_run_is_stuck() {
+        let (mut rig, run, _hub) = on();
+        reviewing(&mut rig, &run);
+        for failures in 1..=4 {
+            rig.step(
+                &run,
+                &format!("review-could-not-run 1 0 {failures} 1 earlier"),
+            );
+        }
+        review_gone(&mut rig, &run, 2, Duration::from_secs(6 * 60));
+        let events = rig.events(&run);
+        let Interrupted::Stuck { reason } = interrupted(&rig.ctx(), &run, &events).unwrap() else {
+            panic!("a fifth failure to run is stuck");
+        };
+        assert!(reason.starts_with("the review could not run"), "{reason}");
+        assert!(has_step(&rig, &run, "review-could-not-run 1 2 5 - "));
+        assert!(!has_step(&rig, &run, "gate-could-not-run "));
+        assert_eq!(rig.sim.labels(), ["factory:stuck"]);
+    }
+
+    #[test]
+    fn an_interruption_after_a_fifth_review_failure_written_before_its_stuck_path_is_stuck() {
+        let (mut rig, run, _hub) = on();
+        reviewing(&mut rig, &run);
+        rig.step(&run, "review-could-not-run 1 2 5 - cut short");
+        let events = rig.events(&run);
+        assert_eq!(
+            interrupted(&rig.ctx(), &run, &events).unwrap(),
+            Interrupted::Stuck {
+                reason: "the review could not run: cut short".into()
+            }
+        );
+        assert_eq!(rig.sim.labels(), ["factory:stuck"]);
+    }
+
     #[test]
     fn a_round_saved_before_the_head_moved_is_recorded_and_the_next_review_may_name_it() {
         for code in [15, 10] {

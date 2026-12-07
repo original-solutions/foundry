@@ -429,7 +429,7 @@ impl Gate<'_, '_> {
         )
     }
 
-    fn review_stuck(
+    pub(super) fn review_stuck(
         &self,
         stuck: Stuck,
         detail: Option<&str>,
