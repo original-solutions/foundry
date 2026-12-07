@@ -519,11 +519,11 @@ impl Owner {
 
     fn settle(&mut self, ctx: &Ctx) -> bool {
         let (generation, me) = (self.plan.generation, ctx.me);
-        let read = lock(&ctx.store).newest_host_session_skipping(self.plan.session, |host| {
+        let read = lock(&ctx.store).newest_host_session_generation(self.plan.session, |host| {
             host.generation == generation && host.owner != me && host.failure.is_some()
         });
-        let previous = match read {
-            Ok(previous) => previous,
+        let ranked = match read {
+            Ok(ranked) => ranked,
             Err(error) => {
                 tracing::warn!(
                     "relay: session {} waits to settle, its record could not be read: {error}",
@@ -532,6 +532,18 @@ impl Owner {
                 return false;
             }
         };
+        let failed_state = self.failed_state();
+        let ended_by = |previous: &HostSession| {
+            matches!(
+                previous.state,
+                SessionState::Failed | SessionState::Finished
+            ) || (previous.state == failed_state && previous.failure.is_some())
+        };
+        let settled_from = ranked
+            .iter()
+            .position(|host| host.owner == me && host.generation == generation && ended_by(host))
+            .unwrap_or(0);
+        let previous = ranked.into_iter().nth(settled_from);
         let mut steps = previous
             .as_ref()
             .map_or_else(SessionSteps::default, |p| p.steps);
@@ -610,13 +622,6 @@ impl Owner {
             n += 1;
         }
 
-        let failed_state = self.failed_state();
-        let ended_by = |previous: &HostSession| {
-            matches!(
-                previous.state,
-                SessionState::Failed | SessionState::Finished
-            ) || (previous.state == failed_state && previous.failure.is_some())
-        };
         let recorded = previous.as_ref().is_some_and(ended_by);
         let fence_recorded = previous.as_ref().is_some_and(|previous| {
             previous.owner == ctx.me

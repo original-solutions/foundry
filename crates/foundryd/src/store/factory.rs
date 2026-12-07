@@ -673,17 +673,20 @@ impl Store {
         &self,
         session: SessionId,
     ) -> Result<Option<HostSession>, StoreError> {
-        self.newest_host_session_skipping(session, |_| false)
+        Ok(self
+            .newest_host_session_generation(session, |_| false)?
+            .into_iter()
+            .next())
     }
 
-    pub fn newest_host_session_skipping(
+    pub fn newest_host_session_generation(
         &self,
         session: SessionId,
         skip: impl Fn(&HostSession) -> bool,
-    ) -> Result<Option<HostSession>, StoreError> {
+    ) -> Result<Vec<HostSession>, StoreError> {
         let (from, to) = range(&session.to_string());
-        let newest = self.newest_host_sessions(&from, &to, skip)?;
-        Ok(newest.into_iter().find(|host| host.session == session))
+        let mut generations = self.newest_host_session_generations(&from, &to, skip)?;
+        Ok(generations.remove(&session).unwrap_or_default())
     }
 
     fn newest_host_sessions(
@@ -692,6 +695,19 @@ impl Store {
         to: &str,
         skip: impl Fn(&HostSession) -> bool,
     ) -> Result<Vec<HostSession>, StoreError> {
+        Ok(self
+            .newest_host_session_generations(from, to, skip)?
+            .into_values()
+            .filter_map(|ranked| ranked.into_iter().next())
+            .collect())
+    }
+
+    fn newest_host_session_generations(
+        &self,
+        from: &str,
+        to: &str,
+        skip: impl Fn(&HostSession) -> bool,
+    ) -> Result<BTreeMap<SessionId, Vec<HostSession>>, StoreError> {
         let mut query = self.conn.prepare_cached(
             "SELECT id, record FROM factory_records
              WHERE kind = 'host_session' AND id >= ?1 AND id < ?2",
@@ -711,32 +727,35 @@ impl Store {
                     .push((id, json));
             }
         }
-        let mut newest: BTreeMap<SessionId, HostSession> = BTreeMap::new();
+        let mut newest: BTreeMap<SessionId, Vec<HostSession>> = BTreeMap::new();
         for generations in slots.into_values() {
             for rows in generations.into_values().rev() {
-                let mut kept = false;
+                let mut kept: BTreeMap<SessionId, Vec<HostSession>> = BTreeMap::new();
                 for (id, json) in rows {
                     let host = match decode_row("host_session", &id, &json)? {
                         FactoryBody::HostSession(host) => host,
                         other => return Err(wrong_kind_of("host_session", &id, &other)),
                     };
-                    if skip(&host) {
-                        continue;
-                    }
-                    kept = true;
-                    match newest.get(&host.session) {
-                        Some(held) if host_session_rank(held) >= host_session_rank(&host) => {}
-                        _ => {
-                            newest.insert(host.session, host);
-                        }
+                    if !skip(&host) {
+                        kept.entry(host.session).or_default().push(host);
                     }
                 }
-                if kept {
-                    break;
+                if kept.is_empty() {
+                    continue;
                 }
+                for (session, mut ranked) in kept {
+                    ranked.sort_by_key(|host| std::cmp::Reverse(host_session_rank(host)));
+                    let outranks = |held: &[HostSession]| {
+                        held.first().map(host_session_rank) >= ranked.first().map(host_session_rank)
+                    };
+                    if !newest.get(&session).is_some_and(|held| outranks(held)) {
+                        newest.insert(session, ranked);
+                    }
+                }
+                break;
             }
         }
-        Ok(newest.into_values().collect())
+        Ok(newest)
     }
 
     pub fn live_manual_host_sessions(
