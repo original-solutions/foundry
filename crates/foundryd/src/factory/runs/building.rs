@@ -3948,7 +3948,7 @@ mod tests {
             assert!(
                 !rig.steps(&run)
                     .iter()
-                    .any(|step| step.starts_with("result-line-reminding "))
+                    .any(|step| step.starts_with("result-line-reminding"))
             );
             assert!(!holding(&rig));
         }

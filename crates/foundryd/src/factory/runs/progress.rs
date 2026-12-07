@@ -469,7 +469,6 @@ pub struct RunNames {
     pub prs: BTreeSet<u64>,
 }
 
-/// The `k` of a step written as `<name> <k>`, `k` a number without a sign or leading zero.
 fn sending_of(step: &Step) -> Option<Sending> {
     match step {
         Step::GateSending { attempt, ordinal } => Some(Sending {

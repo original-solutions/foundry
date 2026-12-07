@@ -6052,6 +6052,23 @@ mod tests {
         }
 
         #[test]
+        fn that_may_have_typed_goes_in_before_the_comments_of_its_call() {
+            let world = forwarding();
+            world.rig.step(
+                &world.run,
+                &format!("send-intent forward-body-edit body-edit-forwarded {EDITED} 1"),
+            );
+            script(
+                &world,
+                vec![bare_comment("101", "tom", "one")],
+                Some(edit(EDITED, "tom", "new")),
+            );
+            allow(&world, 2);
+            assert_eq!(forward_in(&world), outcome(0, true));
+            assert_eq!(world.sends(), vec![body_send("tom", "new")]);
+        }
+
+        #[test]
         fn is_not_sent_twice_for_a_step_that_only_looks_like_a_forwarded_edit() {
             let world = forwarding();
             world

@@ -5995,6 +5995,24 @@ mod a_reported_pull_request_cut_off_at_work {
         }
 
         #[test]
+        fn a_turn_read_step_for_a_rejected_reminder_of_it_is_the_gates() {
+            for (_, text) in REJECTED
+                .iter()
+                .filter(|(tag, _)| *tag == "ResultLineReminding")
+            {
+                let (rig, run) = resumed_after_cut_off();
+                let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+                let turn = digits.parse::<u64>().unwrap_or(1);
+                rig.step(&run, text);
+                rig.step(&run, &format!("turn-read {turn}"));
+                assert!(
+                    !takes_from_the_gate(&rig.ctx(), &rig.events(&run)),
+                    "{text:?}"
+                );
+            }
+        }
+
+        #[test]
         fn a_rejected_turn_read_step_after_the_resume_leaves_it_the_resume_steps() {
             for (_, text) in REJECTED.iter().filter(|(tag, _)| *tag == "TurnRead") {
                 let (rig, run) = resumed_after_cut_off();

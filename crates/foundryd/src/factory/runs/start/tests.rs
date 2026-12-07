@@ -752,6 +752,10 @@ mod a_claim_cut_short {
                 .comments()
                 .contains(&format!("{CUT_SHORT_COMMENT}\n\n<!-- softfac -->"))
         );
+        assert!(
+            rig.steps(&run_id(1))
+                .contains(&"claim-repaired released".to_string())
+        );
         assert!(rig.finished(&run_id(1)));
     }
 
