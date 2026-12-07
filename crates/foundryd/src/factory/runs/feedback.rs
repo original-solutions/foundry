@@ -3615,8 +3615,8 @@ mod tests {
             assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
             let written = world.events();
             let Rig { _dir, ledger, .. } = Rig::new();
-            world.rig._dir = _dir;
             world.rig.ledger = ledger;
+            world.rig._dir = _dir;
             for event in written {
                 if event.event == "step_changed"
                     && event.data["step"]

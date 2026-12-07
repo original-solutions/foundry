@@ -966,8 +966,8 @@ mod one_carry_on {
         resume_workspace_made(&mut rig, &run);
         let written = rig.events(&run);
         let Rig { _dir, ledger, .. } = Rig::new();
-        rig._dir = _dir;
         rig.ledger = ledger;
+        rig._dir = _dir;
         for event in written {
             if event.event == "step_changed"
                 && event.data["step"]
@@ -983,7 +983,6 @@ mod one_carry_on {
             .unwrap();
             rig.write(&run, replayed);
         }
-        rig.view = with_resume_workspace("fac/8-1-r1", None).build();
         (rig, run)
     }
 
