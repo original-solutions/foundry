@@ -6543,4 +6543,80 @@ mod split_fleet_takeover {
         assert_eq!(written.failure, None, "{written:?}");
         assert_eq!(bare.execs("launch").len(), 1, "as if there were no record");
     }
+
+    #[test]
+    fn a_failed_record_whose_writer_s_fence_exited_0_once_and_non_zero_once_is_kept_and_the_session_ends()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let live = advanced(session, 1, a());
+        put(&rig, live.clone());
+        fence_ran(&rig, session, 1, a(), 1, 0);
+        fence_ran(&rig, session, 1, a(), 2, 1);
+
+        takeover(&rig, session, 2, 4);
+
+        assert_settled_from(&rig, &live);
+        let written = rig.records_by(c());
+        assert_eq!(written.last().unwrap().state, SessionState::Stuck);
+    }
+
+    #[test]
+    fn one_writer_s_failed_records_at_two_generations_are_judged_each_by_its_own_fence() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let live = advanced(session, 1, a());
+        put(&rig, live.clone());
+        put(&rig, record(session, 2, a(), Some(FENCE_FAILURE)));
+        fence_ran(&rig, session, 1, a(), 1, 0);
+        fence_ran(&rig, session, 2, a(), 1, 1);
+
+        takeover(&rig, session, 3, 4);
+
+        assert_settled_from(&rig, &live);
+        let written = rig.records_by(c());
+        assert_eq!(written.last().unwrap().state, SessionState::Stuck);
+    }
+
+    #[test]
+    fn this_machine_s_own_failed_fence_record_of_a_lower_generation_is_dropped_by_its_takeover() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let below = HostSession {
+            steps: SessionSteps {
+                launch: 2,
+                ..SessionSteps::default()
+            },
+            sent: Some(1),
+            offset: 120,
+            ..record(session, 1, b(), None)
+        };
+        put(&rig, below.clone());
+        put(&rig, record(session, 2, c(), Some(FENCE_FAILURE)));
+        fence_ran(&rig, session, 2, c(), 1, 1);
+
+        takeover(&rig, session, 3, 4);
+
+        let written = rig.records_by(c());
+        let written = written.last().expect("the takeover wrote its record");
+        assert_eq!(written.generation, 3, "{written:?}");
+        assert_eq!(written.failure, None, "{written:?}");
+        assert_eq!(
+            (written.offset, written.steps, written.sent),
+            (below.offset, below.steps, below.sent)
+        );
+
+        let bare = Rig::new();
+        let alone = SessionId::random();
+        put(&bare, record(alone, 2, c(), Some(FENCE_FAILURE)));
+        fence_ran(&bare, alone, 2, c(), 1, 1);
+
+        takeover(&bare, alone, 3, 4);
+
+        let written = bare.records_by(c());
+        let written = written.last().expect("the takeover wrote its record");
+        assert_eq!(written.generation, 3, "{written:?}");
+        assert_eq!(written.failure, None, "{written:?}");
+        assert_eq!(bare.execs("launch").len(), 1, "as if there were no record");
+    }
 }
