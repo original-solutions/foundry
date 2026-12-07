@@ -49,6 +49,8 @@ The project's repo must be a `https://github.com/<owner>/<repo>` URL. If it is n
 
 The repo also needs a `.dw/config.yml` on its default branch. [Turn a project's factory on](../install.md#turn-a-projects-factory-on) lists what it must hold. If the file does not load, the project stays idle, and its section on the Factory view says so with the reason (see [What each project shows](#what-each-project-shows)).
 
+With `review_gate: true` in that file, a gate that passes does not mark the pull request ready yet. The factory first runs one review-gate round on the gated commit, in its own workspace on a machine that has review-gate installed. A round that saves 5/5 marks the pull request ready, and the results comment links review-gate's comment. A round with open findings goes back to the build session, as a failed gate does. After `limits.review_rounds` rounds (5 by default) with findings still open, or a round that is no better than the one before, the run is stuck.
+
 ## Which GitHub credential a project uses
 
 The factory calls GitHub with one credential for each project, and picks it again on each pass, in this order:
