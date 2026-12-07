@@ -23,7 +23,7 @@ The list on the left has two groups:
 
 Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line. **Keyboard** and **Integrations** have no line of their own.
 
-Under **Machines**, each machine has its own entry, marked `offline`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page. Under **Integrations**, each integration has an entry with its own line, such as `example-shop · shop-bot · 8 vCPU` for Vims.
+Under **Machines**, each machine has its own entry, marked `offline`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page. Under **Integrations**, each integration has an entry with its own line, such as `example-shop · shop-bot · 8 vCPU` for Vims, or `no owners · 8 vCPU` before you set its owners and login.
 
 On a narrow screen the categories are one row that scrolls sideways above the page, without the lines of values or the entries under Machines and Integrations. Reach a machine's page from **Machines** there, and an integration's from **Integrations**.
 
@@ -226,8 +226,8 @@ A removal cannot be undone, and for now a removed machine cannot rejoin.
 
 ![Settings → Integrations → Vims with its owners, login, vCPU limit and relay switch](images/settings-integrations.png)
 
-- **Owners**. The GitHub owners whose repos may run on Vims, separated by commas. A project whose repo belongs to one of them gets a Vims block in [Projects](#projects).
-- **Login**. The one GitHub login Vims runs act as.
+- **Owners**. The GitHub owners whose repos may run on Vims, separated by commas, matched in any case. It starts empty, so no project gets a Vims block until you add an owner. A project whose repo belongs to one of them gets a Vims block in [Projects](#projects).
+- **Login**. The one GitHub login Vims runs act as. It starts empty.
 - **vCPU limit**. Vims's account quota. The vCPU of every Vims project's running workspaces counts against it. It must be a whole number, 1 or more. [Machines](machines.md#vims-pool) shows what is in use.
 - **Relay**. Marks new claims on Vims as relay runs, which build in a session you can open once relay sessions ship. While it is on, or while a relay run has not ended, a machine on an older build cannot join. Turning it off marks new claims as headless again and lets relay runs finish.
 

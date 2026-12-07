@@ -52,7 +52,7 @@ Two of the board's links sort the cards, and each has an address of its own, so 
 - **Needs you.** A session asked something, is stuck or failed.
 - **Triage.** The factory claimed the issue and is setting up its workspace.
 - **Building.** An agent builds the issue, or fixes what the gate or a review sent back.
-- **Gate.** The session opened a draft pull request, and the factory is gating it or waiting on its required checks. The gate's own workspace, named `fac/<issue>-<attempt>-g<k>`, sits here beside the build's. A failed gate sends the run back to **Building**, in the same session.
+- **Gate.** The session opened a draft pull request, and the factory is gating it or waiting on its required checks. The gate's own workspace, named `fac/<issue>-<attempt>-g<k>`, sits here beside the build's, and its shell is named **gate**, not **shell**. A failed gate sends the run back to **Building**, in the same session.
 - **Ready for review.** The factory's work is done. The gate and the required checks passed, and the factory took the pull request out of draft and archived the build workspace. The card comes from the run: its title opens the pull request, as does **PR #N**, and the **#N** badge opens the issue. It also shows the project, the minutes the run took and, when the fleet has more than one machine, the machine it built on. The run holds no slot or session here, and nothing stops a review, a merge or a push to the branch. An instructor's comment on the pull request or the issue starts a feedback round, which puts the pull request back in draft and the run back in **Building**, then **Gate**. The card leaves when the pull request merges or the issue closes.
 - **Working.** An agent is working or starting.
 - **Quiet.** Nothing is happening.
