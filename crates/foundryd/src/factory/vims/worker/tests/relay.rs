@@ -688,3 +688,151 @@ mod lessons_in_launch {
         assert_eq!(relayed.relay_execs("launch"), 1);
     }
 }
+
+mod results_once {
+    use super::*;
+
+    fn read(relay: &Arc<Relay>, relayed: &Relayed) -> (SessionState, u64, u64) {
+        let runs = relayed.rig.worker().snapshot().to_vec();
+        let view = VimsView::read(
+            None,
+            &relayed.rig.state,
+            &runs,
+            project(),
+            me(),
+            Duration::ZERO,
+        )
+        .with_relay(relay, &runs, project(), me());
+        let turn = view.session_turn(session()).unwrap();
+        (
+            view.session_state(session()).unwrap(),
+            turn.turn,
+            turn.prompts,
+        )
+    }
+
+    fn stored(relayed: &Relayed) -> foundry_proto::factory::HostSession {
+        relayed
+            .rig
+            .store
+            .lock()
+            .unwrap()
+            .newest_host_session(session())
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_message_prompted_under_one_generation_and_stopped_under_the_next_is_read_once_by_the_new_holder()
+     {
+        let relayed = Relayed::new();
+        let id = relayed.started();
+        relayed.append(&marked(1));
+        relayed.ticks(2);
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &second);
+        worker.tidy();
+        relayed.append(&stopped("one done"));
+        relayed.tick(&second, 3);
+        assert_eq!(stored(&relayed).generation, 4);
+        assert_eq!(worker.turn(id, 1).unwrap().message, "one done");
+        assert_eq!(read(&second, &relayed), (SessionState::Idle, 1, 1));
+        let reads = relayed.relay_execs("read");
+        relayed.ticks(4);
+        assert_eq!(relayed.relay_execs("read"), reads);
+        assert_eq!(
+            relayed.relay.standing(id),
+            Some(crate::factory::vims::relay::owner::Standing::Overtaken)
+        );
+        relayed.tick(&second, 4);
+        assert_eq!(read(&second, &relayed), (SessionState::Idle, 1, 1));
+        assert_eq!(stored(&relayed).open.map(|open| open.n), Some(1));
+        assert_eq!(relayed.kept().typed.len(), 1);
+    }
+
+    #[test]
+    fn a_result_read_before_a_restart_stays_message_one_after_it_and_is_read_no_more() {
+        let relayed = Relayed::new();
+        let id = relayed.started();
+        relayed.append(&marked(1));
+        relayed.append(&stopped("one done"));
+        relayed.ticks(2);
+        let offset = stored(&relayed).offset;
+        let restarted = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(3, &restarted);
+        worker.tidy();
+        relayed.tick(&restarted, 4);
+        assert_eq!(worker.turn(id, 1).unwrap().message, "one done");
+        assert_eq!(read(&restarted, &relayed), (SessionState::Idle, 1, 1));
+        assert_eq!(stored(&relayed).offset, offset);
+        assert!(worker.turn(id, 2).is_err());
+        assert_eq!(relayed.kept().typed.len(), 1);
+    }
+
+    #[test]
+    fn a_task_notification_quoting_a_marker_after_a_restart_is_no_factory_turn() {
+        let relayed = Relayed::new();
+        let id = relayed.started();
+        relayed.append(&marked(1));
+        relayed.append(&stopped("one done"));
+        relayed.ticks(2);
+        let restarted = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(3, &restarted);
+        worker.tidy();
+        relayed.append(
+            &json!({"hook_event_name": "UserPromptSubmit", "marker": 2, "task_notification": true})
+                .to_string(),
+        );
+        relayed.append(&stopped("a background agent's wake"));
+        relayed.tick(&restarted, 4);
+        assert_eq!(read(&restarted, &relayed).1, 1);
+        assert_eq!(worker.turn(id, 1).unwrap().message, "one done");
+        assert!(worker.turn(id, 2).is_err());
+    }
+
+    #[test]
+    fn a_persons_prompt_and_its_stop_are_no_factory_turn_whichever_owner_reads_them() {
+        let relayed = Relayed::new();
+        let id = relayed.started();
+        relayed.append(&marked(1));
+        relayed.append(&stopped("one done"));
+        relayed.ticks(2);
+        let restarted = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &restarted);
+        worker.tidy();
+        relayed.append(r#"{"hook_event_name":"UserPromptSubmit"}"#);
+        relayed.append(&stopped("DONE a person's turn"));
+        relayed.tick(&restarted, 4);
+        let (_, turn, prompts) = read(&restarted, &relayed);
+        assert_eq!((turn, prompts), (1, 1));
+        assert_eq!(worker.turn(id, 1).unwrap().message, "one done");
+        assert!(worker.turn(id, 2).is_err());
+    }
+
+    #[test]
+    fn a_stop_with_only_a_background_shell_at_work_is_read_once_by_the_new_holder() {
+        let relayed = Relayed::new();
+        let id = relayed.started();
+        relayed.append(&marked(1));
+        relayed.ticks(2);
+        let restarted = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &restarted);
+        worker.tidy();
+        relayed.append(
+            &json!({
+                "hook_event_name": "Stop",
+                "last_assistant_message": "done, a server runs",
+                "background_tasks": [{"id": "b1", "type": "shell", "status": "running"}],
+            })
+            .to_string(),
+        );
+        relayed.append(
+            &json!({"hook_event_name": "UserPromptSubmit", "task_notification": true}).to_string(),
+        );
+        relayed.append(&stopped("the shell ended"));
+        relayed.tick(&restarted, 6);
+        assert_eq!(worker.turn(id, 1).unwrap().message, "done, a server runs");
+        assert_eq!(read(&restarted, &relayed).1, 1);
+        assert!(worker.turn(id, 2).is_err());
+    }
+}
