@@ -921,20 +921,6 @@ impl Owner {
                 FailedRecord::Keep => break previous,
             }
         };
-        let previous = match previous {
-            None if self.plan.launch.is_none() => {
-                if let Some(kept) = &last_dropped {
-                    tracing::warn!(
-                        "relay: session {} keeps the failed record of generation {} written by {}, with nothing below it and nothing to launch",
-                        self.plan.session,
-                        kept.generation,
-                        kept.owner
-                    );
-                }
-                last_dropped
-            }
-            previous => previous,
-        };
         let mut steps = previous
             .as_ref()
             .map_or_else(SessionSteps::default, |p| p.steps);
@@ -1032,6 +1018,25 @@ impl Owner {
             n += 1;
         }
 
+        let previous = match previous {
+            None if self.plan.launch.is_none() && !launched => {
+                if let Some(kept) = &last_dropped {
+                    tracing::warn!(
+                        "relay: session {} keeps the failed record of generation {} written by {}, with nothing below it and nothing to launch",
+                        self.plan.session,
+                        kept.generation,
+                        kept.owner
+                    );
+                    steps.launch = steps.launch.max(kept.steps.launch);
+                    steps.capture = steps.capture.max(kept.steps.capture);
+                    steps.kill = steps.kill.max(kept.steps.kill);
+                    steps.wake = steps.wake.max(kept.steps.wake);
+                    sent = sent.max(kept.sent);
+                }
+                last_dropped
+            }
+            previous => previous,
+        };
         let recorded = previous.as_ref().is_some_and(ended_by);
         let fence_recorded = previous.as_ref().is_some_and(|previous| {
             previous.owner == ctx.me
