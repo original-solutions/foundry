@@ -9830,6 +9830,57 @@ mod review_stage {
     }
 
     #[test]
+    fn a_pass_gated_in_ci_is_reviewed_once_when_its_checks_are_green_and_then_is_ready() {
+        use crate::factory::github::read::ACTIONS_APP_ID;
+        let (mut rig, run, hub) = on();
+        rig.config.gate_in_ci = true;
+        rig.config.required_checks = vec!["lint".into(), "test".into()];
+        hub.set_changed(&[("src/lib.rs", None)]);
+        hub.set_runs(
+            HEAD,
+            &[
+                ("lint", "completed", Some("success"), ACTIONS_APP_ID),
+                ("test", "completed", Some("success"), ACTIONS_APP_ID),
+            ],
+        );
+        view(&mut rig, &run, 1, &[], &[], true);
+        rig.worker.on_create(Ok(gate_ws(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        let [request] = &review_creates(&rig)[..] else {
+            panic!("expected one review create in {:?}", calls(&rig));
+        };
+        assert_eq!(request.name, "fac/8-1-v1");
+        assert!(hub.lock().pulls[&12].draft);
+        assert_eq!(
+            reviewed(&mut rig, &run, 1, 1, 0, &passing(1)),
+            GateStep::Passed { pr: 12 }
+        );
+        assert_eq!(review_creates(&rig).len(), 1);
+        let comment = rig
+            .sim
+            .comments()
+            .into_iter()
+            .find(|c| c.contains(&format!("[review-gate: round 1, 5/5]({COMMENT})")));
+        assert!(comment.is_some(), "{:?}", rig.sim.comments());
+        assert!(!hub.lock().pulls[&12].draft);
+    }
+
+    #[test]
+    fn a_required_check_that_fails_after_a_local_pass_sends_it_back_and_no_review_is_made() {
+        let (mut rig, run, hub) = on();
+        rig.config.required_checks = vec!["ci".into()];
+        hub.set_checks(HEAD, &[("ci", "in_progress", None)]);
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::ChecksPending);
+        assert!(review_creates(&rig).is_empty());
+        hub.set_checks(HEAD, &[("ci", "completed", Some("failure"))]);
+        view(&mut rig, &run, 1, &[], &[], true);
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        assert!(review_creates(&rig).is_empty());
+        assert!(has_step(&rig, &run, "gate-failing 1 checks"));
+        assert!(hub.lock().pulls[&12].draft);
+    }
+
+    #[test]
     fn an_interruption_after_the_review_posted_its_round_acts_on_that_round() {
         let (mut rig, run, hub) = on();
         reviewing(&mut rig, &run);
