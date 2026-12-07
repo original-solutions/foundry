@@ -123,6 +123,36 @@ fn a_turn_is_written_pending_or_never_by_what_the_owner_stored() {
     assert_eq!(owner.turn(&rig.ctx(a()), 2), TurnRead::Never);
 }
 
+#[test]
+fn a_message_queued_before_a_new_owner_settles_at_or_below_its_count_is_dropped_untyped() {
+    let rig = Rig::new();
+    let session = SessionId::random();
+    let mut owner = idle(&rig, session);
+    owner.send(1, "[foundry message 1] go".into(), None);
+    rig.tick(&mut owner, a());
+    rig.append(session, &marked(1));
+    rig.append(session, &stopped("one done"));
+    rig.ticks(&mut owner, a(), 2);
+    owner.send(2, "[foundry message 2] next".into(), None);
+    rig.tick(&mut owner, a());
+    rig.append(session, &marked(2));
+    rig.append(session, &stopped("two done"));
+    rig.ticks(&mut owner, a(), 2);
+    assert_eq!(rig.record(session).unwrap().sent, Some(2));
+    let typed = rig.kept(session).typed.len();
+    let sent = sends(&rig);
+
+    let mut restarted = Owner::new(factory_plan(session, 2));
+    restarted.send(1, "[foundry message 1] go".into(), None);
+    rig.ticks(&mut restarted, a(), 3);
+
+    assert_eq!(restarted.sent(), Some(2));
+    assert_eq!(rig.record(session).unwrap().sent, Some(2));
+    assert!(!restarted.send_waiting());
+    assert_eq!(sends(&rig), sent);
+    assert_eq!(rig.kept(session).typed.len(), typed);
+}
+
 mod settled_by_exit_code {
     use super::*;
 

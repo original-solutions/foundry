@@ -558,13 +558,21 @@ impl VimsWorker<'_> {
         let held = relay
             .with(session, |owner, ctx| {
                 (
+                    owner.record().is_some(),
                     owner.sent().unwrap_or(0),
                     owner.queued().cloned(),
+                    owner.waiting().map(str::to_owned),
                     owner.last_turn_settled(ctx),
                 )
             })
             .ok_or(SendRefused::NoSuchSession)?;
-        let (sent, queued, settled) = held;
+        let (settled_owner, sent, queued, waiting, settled) = held;
+        if !settled_owner {
+            return Err(SendRefused::Failed {
+                reason: "the session's owner is still settling".into(),
+                prompts: None,
+            });
+        }
         let failed = |reason: String| SendRefused::Failed {
             reason,
             prompts: Some(sent),
@@ -600,7 +608,10 @@ impl VimsWorker<'_> {
         if let Some(queued) = queued {
             return Err(match this {
                 Some(this) if this != queued => SendRefused::NotIdle,
-                _ => failed(format!("message {} is queued and not typed yet", queued.n)),
+                _ => failed(match waiting {
+                    Some(why) => format!("message {} is queued and not typed yet: {why}", queued.n),
+                    None => format!("message {} is queued and not typed yet", queued.n),
+                }),
             });
         }
         if !settled {

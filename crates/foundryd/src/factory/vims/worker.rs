@@ -1116,7 +1116,6 @@ pub struct Scope {
     pub repo: String,
     /// The project.
     pub project: ProjectId,
-    /// The login the factory acts as on the project, whose token the workspace holds.
     pub login: String,
     /// The project's Vims options: its templates.
     pub options: VimsOptions,

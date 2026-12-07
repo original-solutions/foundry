@@ -85,6 +85,14 @@ impl Owner {
     }
 
     pub(super) fn sending(&mut self, ctx: &Ctx) {
+        if self
+            .queued
+            .as_ref()
+            .zip(self.session.sent)
+            .is_some_and(|(queued, sent)| u64::from(queued.n) <= sent)
+        {
+            self.queued = None;
+        }
         if !self.send_ready() {
             return;
         }

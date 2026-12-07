@@ -258,11 +258,6 @@ pub(super) fn key_of(run: &RunId, entry: &VimsWorkspace, step: &Step) -> String 
     key_at(run, entry, step).unwrap_or_else(|| key(run, entry.role, step, 1))
 }
 
-/// `text` as it reaches an event or a comment: through P2's rule for comments, with the result
-/// line read first, from the text as it came. The last line is left as it came only when it is a
-/// well-formed result line (exactly `FACTORY-STOP: needs-info` or `FACTORY-STOP: stuck`, or a
-/// `FACTORY-DONE: <url>` the run reads as a pull request on `repo`), since the run reads it
-/// from what is returned; anything else is hidden whole.
 pub(super) fn for_vims(body: String, login: &str) -> String {
     body.replacen(
         &token_sentence(login),
@@ -271,6 +266,11 @@ pub(super) fn for_vims(body: String, login: &str) -> String {
     )
 }
 
+/// `text` as it reaches an event or a comment: through P2's rule for comments, with the result
+/// line read first, from the text as it came. The last line is left as it came only when it is a
+/// well-formed result line (exactly `FACTORY-STOP: needs-info` or `FACTORY-STOP: stuck`, or a
+/// `FACTORY-DONE: <url>` the run reads as a pull request on `repo`), since the run reads it
+/// from what is returned; anything else is hidden whole.
 pub(super) fn hidden(text: &str, repo: &str) -> String {
     let Some((before, last)) = split_last_line(text) else {
         return text::for_comment(text);

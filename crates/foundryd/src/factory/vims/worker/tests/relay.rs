@@ -1932,6 +1932,66 @@ mod sends_held {
     }
 
     #[test]
+    fn a_send_before_a_new_owner_has_settled_queues_nothing_and_keeps_the_count() {
+        let relayed = Relayed::new();
+        let id = relayed.started();
+        relayed.append(&marked(1));
+        relayed.append(&stopped("one done"));
+        relayed.ticks(2);
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &second);
+        worker.tidy();
+        let asked = worker.send(id, message("Fix the gate."), Some(1));
+        assert!(
+            matches!(asked, Err(SendRefused::Failed { prompts: None, .. })),
+            "{asked:?}"
+        );
+        assert_eq!(
+            second.with(id, |owner, _| owner.send_waiting()),
+            Some(false)
+        );
+        relayed.tick(&second, 3);
+        assert_eq!(second.with(id, |owner, _| owner.sent()), Some(Some(1)));
+        assert_eq!(relayed.kept().typed.len(), 1);
+    }
+
+    #[test]
+    fn a_message_whose_send_failed_is_answered_with_why() {
+        let relayed = Relayed::new();
+        let id = relayed.started();
+        relayed.append(&marked(1));
+        relayed.append(&stopped("one done"));
+        relayed.ticks(2);
+        relayed.rig.fake.when(
+            "exec",
+            "foundry-relay-send",
+            Reply::ok(json!({"id": "op_send", "status": "succeeded", "exitCode": 1}).to_string()),
+        );
+        relayed.rig.fake.when(
+            "operation logs",
+            "op_send",
+            Reply::ok("the body file could not be written\n".to_owned()),
+        );
+        let worker = relayed.worker();
+        let queued = worker.send(id, message("Fix the gate."), Some(1));
+        assert!(
+            matches!(queued, Err(SendRefused::Failed { .. })),
+            "{queued:?}"
+        );
+        relayed.ticks(2);
+        match worker.send(id, message("Fix the gate."), Some(1)) {
+            Err(SendRefused::Failed {
+                reason,
+                prompts: Some(1),
+            }) => assert!(
+                reason.contains("the body file could not be written"),
+                "{reason}"
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
     fn another_message_asked_while_one_is_queued_is_refused_not_idle() {
         let relayed = Relayed::new();
         let id = relayed.started();

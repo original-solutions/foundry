@@ -4528,6 +4528,136 @@ mod tests {
         }
     }
 
+    mod relay {
+        use foundry_proto::factory::{
+            HostRun, HostRunBody, HostSession, Power, RunId, SessionTask, TurnMode, VimsRun,
+            WorkspaceRole,
+        };
+        use foundry_proto::ids::SessionId;
+        use foundry_proto::state::SessionState;
+        use serde_json::json;
+
+        use super::*;
+        use crate::factory::vims::FakeVims;
+        use crate::factory::vims::ids::{session_id, workspace_id};
+        use crate::factory::vims::relay::Relay;
+
+        fn relay_build(store: &Mutex<Store>) -> SessionId {
+            let run = RunId::new("rawphp/softfac", 8, 1).unwrap();
+            let entry = serde_json::from_value(json!({
+                "role": WorkspaceRole::Build,
+                "source": "golden:abc",
+                "commit": "1111111111111111111111111111111111111111",
+                "vims_id": "wsp_1",
+                "model": "opus",
+                "effort": "high",
+            }))
+            .unwrap();
+            let session = session_id(&run, WorkspaceRole::Build);
+            let mut store = store.lock().unwrap();
+            let bodies = [
+                FactoryBody::HostRun(HostRun {
+                    run: run.clone(),
+                    generation: 1,
+                    body: HostRunBody::Vims(VimsRun {
+                        workspaces: vec![entry],
+                        excused: Vec::new(),
+                        turn_mode: TurnMode::Relay,
+                    }),
+                }),
+                FactoryBody::HostSession(HostSession {
+                    session,
+                    generation: 1,
+                    owner: me(),
+                    workspace: workspace_id(&run, WorkspaceRole::Build),
+                    project: project(1),
+                    task: SessionTask::Factory { run },
+                    state: SessionState::Idle,
+                    offset: 0,
+                    prompts: 1,
+                    steps: Default::default(),
+                    sent: Some(1),
+                    acted: None,
+                    keyboard: Default::default(),
+                    open: None,
+                    power: Power::Running,
+                    pane: None,
+                    stop_pending: false,
+                    prompt_unconfirmed: false,
+                    fresh_resume: false,
+                    failure: None,
+                }),
+            ];
+            for body in bodies {
+                let record = FactoryRecord {
+                    owner: me(),
+                    version: store.own_next_factory_version().unwrap(),
+                    body,
+                };
+                store.apply_factory(&record, me()).unwrap();
+            }
+            session
+        }
+
+        async fn owned(with_relay: bool) -> bool {
+            let (dir, store) = open_store();
+            let mut settings = settings_with(&[(1, LOGIN)]);
+            settings.project_factory.get_mut(&project(1)).unwrap().on = false;
+            settings.project_host.insert(project(1), vims_host(LOGIN));
+            store.lock().unwrap().apply_settings(settings).unwrap();
+            let session = relay_build(&store);
+            let host = fake_host();
+            host.trackers
+                .lock()
+                .unwrap()
+                .insert(LOGIN.into(), Arc::new(Hiding::new(Hub::new(), shown())));
+            let vims = Arc::new(FakeVims::new());
+            *host.vims.lock().unwrap() = Some(vims.clone());
+            let clock = Arc::new(FakeClock::new());
+            let client = vims.clone();
+            let relay = Arc::new(Relay::new(
+                me(),
+                store.clone(),
+                dir.path().join("relay"),
+                clock.clone(),
+                Box::new(move || Some(client.clone() as Arc<dyn Vims>)),
+                None,
+                Arc::new(|text: &str| text.to_owned()),
+            ));
+            let freshness = Arc::new(Freshness::new(clock.clone()));
+            let mut service = Factory::new(store.clone(), me(), host, freshness, clock);
+            if with_relay {
+                service = service.with_relay(relay.clone());
+            }
+            let running = tokio::spawn(service.serve());
+            let watched = vims.clone();
+            let held = relay.clone();
+            let owned = tokio::task::spawn_blocking(move || {
+                assert!(came(|| !watched.calls().is_empty()), "the pass read Vims");
+                if with_relay {
+                    assert!(came(|| held.owns(session)), "the pass owned the session");
+                } else {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                held.owns(session)
+            })
+            .await
+            .unwrap();
+            running.abort();
+            owned
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_vims_pass_of_a_service_given_a_relay_owns_the_runs_relay_session() {
+            assert!(owned(true).await);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_vims_pass_of_a_service_given_no_relay_owns_nothing() {
+            assert!(!owned(false).await);
+        }
+    }
+
     /// Every pass dies outside `pass::run`: each is a failed pass, and the third in a row makes
     /// the status idle.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
