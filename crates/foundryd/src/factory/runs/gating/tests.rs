@@ -1892,9 +1892,9 @@ mod gate_a_failed_attempt_goes_back_into_the_session {
         assert_eq!(line.data["exit_code"], 2);
     }
 
-    const HELD: &str = "ghp_held0123456789";
+    pub(super) const HELD: &str = "ghp_held0123456789";
 
-    fn built_hiding() -> (Rig, RunId, Arc<Hub>) {
+    pub(super) fn built_hiding() -> (Rig, RunId, Arc<Hub>) {
         let hider = || Arc::new(|text: &str| text.replace(HELD, "***"));
         let mut rig = Rig::new();
         let (dir, store) = crate::factory::ledger::testing::open_store();
@@ -9179,14 +9179,17 @@ mod review_stage {
     const FINDING: &str = "F1 | blocker | src/a.rs:1 | it breaks | fix: mend it";
 
     fn turned_on(rig: &mut Rig, hub: &Arc<Hub>) {
+        turned_on_hiding(rig, hub, Arc::new(|text: &str| text.to_string()));
+    }
+
+    fn turned_on_hiding(rig: &mut Rig, hub: &Arc<Hub>, hider: crate::factory::github::Hider) {
         rig.config.review_gate = true;
-        rig.tracker = Hiding::new(hub.clone(), Arc::new(|text: &str| text.to_string()))
-            .with_poster(Arc::new(|| {
-                Ok(Poster {
-                    login: BOT.into(),
-                    token: TOKEN.into(),
-                })
-            }));
+        rig.tracker = Hiding::new(hub.clone(), hider).with_poster(Arc::new(|| {
+            Ok(Poster {
+                login: BOT.into(),
+                token: TOKEN.into(),
+            })
+        }));
     }
 
     fn on() -> (Rig, RunId, Arc<Hub>) {
@@ -10182,6 +10185,66 @@ mod review_stage {
             assert!(!has_step(&rig, &run, "review-passed "), "{code}");
             assert!(hub.lock().pulls[&12].draft, "{code}");
         }
+    }
+
+    #[test]
+    fn a_held_secret_in_a_review_tail_is_hidden_in_the_send_back_and_the_ledger() {
+        use super::gate_a_failed_attempt_goes_back_into_the_session::{HELD, built_hiding};
+        let (mut rig, run, hub) = built_hiding();
+        turned_on_hiding(
+            &mut rig,
+            &hub,
+            Arc::new(|text: &str| text.replace(HELD, "***")),
+        );
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+        let tail = open(1, (1, 0)).replace(FINDING, &format!("{FINDING} {HELD}"));
+        assert!(tail.contains(HELD));
+        assert_eq!(
+            reviewed(&mut rig, &run, 1, 2, 10, &tail),
+            GateStep::SentBack { attempt: 1 }
+        );
+        let calls = format!("{:?}", sends(&rig));
+        assert!(!calls.contains(HELD), "{calls}");
+        assert!(calls.contains(&format!("{FINDING} ***")), "{calls}");
+        let events = format!("{:?}", rig.events(&run));
+        assert!(!events.contains(HELD), "{events}");
+    }
+
+    #[test]
+    fn a_secret_held_after_the_review_tail_was_recorded_is_hidden_in_the_send_back() {
+        use super::gate_a_failed_attempt_goes_back_into_the_session::HELD;
+        let (mut rig, run, hub) = on();
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+        let tail = open(1, (1, 0)).replace(FINDING, &format!("{FINDING} {HELD}"));
+        view(&mut rig, &run, 1, &[], &[exited(2, 10)], true);
+        rig.worker.on_tail(Ok(tail));
+        turned_on_hiding(
+            &mut rig,
+            &hub,
+            Arc::new(|text: &str| text.replace(HELD, "***")),
+        );
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        let calls = format!("{:?}", sends(&rig));
+        assert!(!calls.contains(HELD), "{calls}");
+        assert!(calls.contains(&format!("{FINDING} ***")), "{calls}");
+    }
+
+    #[test]
+    fn a_review_read_while_the_secret_store_cannot_be_read_saves_sends_and_readies_nothing() {
+        let (mut rig, run, hub) = on();
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+        turned_on_hiding(
+            &mut rig,
+            &hub,
+            Arc::new(|_: &str| crate::secrets::HIDDEN_UNREADABLE.to_owned()),
+        );
+        view(&mut rig, &run, 1, &[], &[exited(2, 0)], true);
+        rig.worker.on_tail(Ok(passing(1)));
+        assert!(try_go(&rig, &run).is_err());
+        assert!(!has_step(&rig, &run, "review-saved "));
+        assert!(!has_step(&rig, &run, "review-passed "));
+        assert!(sends(&rig).is_empty());
+        assert!(hub.lock().pulls[&12].draft);
     }
 
     #[test]

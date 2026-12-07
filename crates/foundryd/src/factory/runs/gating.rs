@@ -108,9 +108,7 @@
 //!    is one more than the run's highest, and a gate's number `k` is one more than any
 //!    earlier `gate-requested` of the whole run, so a gate's name is never reused. A round
 //!    starts at the run's first gate and again at each return to `building` after `pr-open`
-//!    (the same rule resets what this module reads of its own steps); `gate_retries` is one
-//!    counter per round: the round's n-th attempt has spent `n - 1`, and an attempt past
-//!    `gate_retries + 1` is not placed, whether the gate before it failed or the head moved.
+//!    (the same rule resets what this module reads of its own steps).
 //!    - **Fail.** A pull request someone took out of draft goes back to draft first
 //!      (`pr_set_draft`). With a retry left the failure goes to the session once, as the runner
 //!      sends it (`gate-failing <attempt> <kind>` so a send owed is rebuilt, `gate-sending
@@ -497,6 +495,10 @@ pub fn gate_holds_slot(events: &[RunEvent]) -> bool {
     Log::read(events).in_flight().any(|req| {
         req.created.is_some() || !matches!(req.machine.parse::<Target>(), Ok(Target::Host(_)))
     })
+}
+
+pub fn gate_retries_used(events: &[RunEvent], attempt: u32) -> u32 {
+    u32::try_from(Log::read(events).tally(attempt).gate_retries).unwrap_or(u32::MAX)
 }
 
 /// Why a gate at a host that waited is not made yet: no gate slot is free for it.
