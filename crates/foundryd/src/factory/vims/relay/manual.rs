@@ -3,7 +3,7 @@ use std::fmt;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::factory::vims::Refusal;
@@ -24,7 +24,7 @@ use crate::factory::text::{for_comment, sanitize, tail};
 use crate::factory::vims::admission::{Admitted, AskKind, RoomAsk};
 use crate::factory::vims::worker::GIT;
 use crate::factory::vims::{
-    Egress, Exec, KEY_FLAG, OpState, Operation, PRECONDITION_FAILED, Vims, VimsError, cli, rules,
+    Call, Egress, Exec, OpState, Operation, PRECONDITION_FAILED, Vims, VimsError, cli, rules,
 };
 use crate::placement::{Outcome, Queue, Want, vims_reason};
 use crate::process;
@@ -38,6 +38,7 @@ const MOST_CREATES: u32 = 64;
 const CREATES: &str = "creates";
 const SETTLE_AFTER: Duration = cli::LIMIT.saturating_mul(2);
 const PS_BYTES: usize = 16 * 1024 * 1024;
+const FOLLOW_FOR: Duration = Duration::from_secs(30 * 60);
 const NO_ASKER: &str = "no acting coordinator can be asked for room on Vims";
 const NO_TOKEN: &str = "this machine holds no Vims token, so it cannot start a task on Vims";
 const BASE_REF: &str = "refs/foundry/base";
@@ -199,9 +200,9 @@ struct Factory {
     provision: Vec<String>,
 }
 
-static STARTS: Mutex<BTreeSet<WorkspaceId>> = Mutex::new(BTreeSet::new());
-
 const UNKEPT: &str = "create keep";
+
+const PROBE: &str = "{key}";
 
 enum Cut {
     Removed,
@@ -277,7 +278,7 @@ impl Relay {
                 record.workspace
             );
         }
-        lock(&STARTS).insert(record.workspace);
+        lock(&self.starts).insert(record.workspace);
         let mut manual = Manual {
             relay: self.clone(),
             queue: queue.clone(),
@@ -447,7 +448,7 @@ impl Relay {
     }
 
     fn taken_up(&self, workspace: WorkspaceId) -> bool {
-        lock(&STARTS).contains(&workspace)
+        lock(&self.starts).contains(&workspace)
             || lock(&self.owners).contains_key(&keys::session_of(workspace))
     }
 
@@ -470,7 +471,7 @@ impl Relay {
             .map(|attempt| keys::workspace_key(workspace, &WorkspaceStep::Create, attempt))
             .collect();
         if !sent.is_empty() {
-            match live.get_or_insert_with(live_keys) {
+            match live.get_or_insert_with(|| (self.live_creates)()) {
                 Some(live) if sent.iter().any(|key| live.contains(key)) => return Walked::Pending,
                 Some(_) => {}
                 None => {
@@ -550,11 +551,16 @@ impl Relay {
         }
     }
 
+    pub(super) fn settle_cut_off_in_background(self: &Arc<Self>) -> Settling {
+        Settling(tokio::spawn(self.clone().settle_cut_off_after(self.clock.now())).abort_handle())
+    }
+
     pub(super) async fn settle_cut_off_after(self: Arc<Self>, began: Duration) {
         let mut since = began;
         let mut wait = SETTLE_AFTER;
         let mut only: Option<BTreeSet<WorkspaceId>> = None;
         let mut misses: BTreeMap<WorkspaceId, u32> = BTreeMap::new();
+        let mut followed: BTreeMap<WorkspaceId, Duration> = BTreeMap::new();
         loop {
             while self.clock.now().saturating_sub(since) < wait {
                 tokio::time::sleep(POLL).await;
@@ -570,7 +576,19 @@ impl Relay {
                     misses.retain(|workspace, _| {
                         passed.left.contains(workspace) || passed.unnamed.contains(workspace)
                     });
-                    let mut next = passed.pending;
+                    let now = self.clock.now();
+                    followed.retain(|workspace, _| passed.pending.contains(workspace));
+                    let mut next = BTreeSet::new();
+                    for workspace in passed.pending {
+                        let first = *followed.entry(workspace).or_insert(now);
+                        if now.saturating_sub(first) < FOLLOW_FOR {
+                            next.insert(workspace);
+                        } else {
+                            tracing::warn!(
+                                "relay: the create of manual workspace {workspace} cut off before launch is still running, so it is left for the next start"
+                            );
+                        }
+                    }
                     let missed: Vec<WorkspaceId> = if following {
                         passed.left.into_iter().chain(passed.unnamed).collect()
                     } else {
@@ -613,7 +631,7 @@ impl Relay {
                 return;
             }
         };
-        if !self.unsettled(&fresh) || lock(&STARTS).contains(&workspace) {
+        if !self.unsettled(&fresh) || lock(&self.starts).contains(&workspace) {
             return;
         }
         match store.newest_host_session(keys::session_of(workspace)) {
@@ -675,7 +693,17 @@ fn absent(error: &std::io::Error) -> bool {
     )
 }
 
-fn live_keys() -> Option<HashSet<String>> {
+fn create_shape() -> Option<(String, String)> {
+    let probe = Call::new("new").keyed(PROBE).argv();
+    let at = probe.iter().position(|word| word == PROBE)?;
+    Some((
+        probe.first()?.clone(),
+        probe.get(at.checked_sub(1)?)?.clone(),
+    ))
+}
+
+pub(super) fn live_creates() -> Option<HashSet<String>> {
+    let (command_word, flag) = create_shape()?;
     let mut command = Command::new("ps");
     command.args(["-A", "-ww", "-o", "args="]);
     match process::run_bounded(&mut command, cli::LIMIT, PS_BYTES, &SystemClock, None) {
@@ -689,11 +717,10 @@ fn live_keys() -> Option<HashSet<String>> {
                 .lines()
                 .flat_map(|line| {
                     let words: Vec<&str> = line.split_whitespace().collect();
-                    let creating = words.contains(&"new");
+                    let creating = words.contains(&command_word.as_str());
                     words
                         .windows(2)
-                        .filter(move |_| creating)
-                        .filter(|pair| pair[0] == KEY_FLAG)
+                        .filter(|pair| creating && pair[0] == flag)
                         .map(|pair| pair[1].to_owned())
                         .collect::<Vec<_>>()
                 })
@@ -1450,9 +1477,17 @@ impl Manual {
     }
 }
 
+pub(super) struct Settling(tokio::task::AbortHandle);
+
+impl Drop for Settling {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 impl Drop for Manual {
     fn drop(&mut self) {
-        lock(&STARTS).remove(&self.record.workspace);
+        lock(&self.relay.starts).remove(&self.record.workspace);
     }
 }
 
@@ -1625,6 +1660,7 @@ mod tests {
         room: Arc<Room>,
         relay: Arc<Relay>,
         queue: Arc<Queue>,
+        live: Arc<Mutex<Option<HashSet<String>>>>,
     }
 
     impl Rig {
@@ -1643,7 +1679,7 @@ mod tests {
                 granted: Mutex::new(true),
                 asked: Mutex::default(),
             });
-            let relay = Arc::new(Relay::new(
+            let mut relay = Relay::new(
                 me(),
                 store.clone(),
                 dir.path().join("relay"),
@@ -1651,15 +1687,19 @@ mod tests {
                 client,
                 Some(Asker::new(room.clone())),
                 hide(),
-            ));
+            );
+            let live = Arc::new(Mutex::new(Some(HashSet::new())));
+            let answer = live.clone();
+            relay.live_creates = Box::new(move || answer.lock().unwrap().clone());
             Self {
                 _dir: dir,
                 vims,
                 store,
                 clock,
                 room,
-                relay,
+                relay: Arc::new(relay),
                 queue: Arc::new(Queue::new(me())),
+                live,
             }
         }
 
@@ -3455,26 +3495,14 @@ mod tests {
         }
 
         #[test]
-        fn a_create_call_still_alive_in_a_process_leaves_the_record_until_it_exits() {
+        fn a_create_call_still_live_leaves_the_record_until_it_ends() {
             let rig = Rig::new();
             let record = held(None);
             keep(&rig, &record);
             rig.relay.keep_sent(record.workspace, 2).unwrap();
-            let mut call = std::process::Command::new("sh")
-                .args([
-                    "-c",
-                    "read line",
-                    "sh",
-                    "new",
-                    "--idempotency-key",
-                    &create(record.workspace, 2),
-                ])
-                .stdin(std::process::Stdio::piped())
-                .spawn()
-                .unwrap();
+            *rig.live.lock().unwrap() = Some(HashSet::from([create(record.workspace, 2)]));
             let pending = rig.relay.settle_cut_off();
-            drop(call.stdin.take());
-            call.wait().unwrap();
+            *rig.live.lock().unwrap() = Some(HashSet::new());
             assert_eq!(now(&rig, record.workspace), record);
             assert!(pending.contains(&record.workspace), "{pending:?}");
             assert_eq!(list_calls(&rig), 0);
@@ -3822,29 +3850,98 @@ mod tests {
         }
 
         #[test]
-        fn a_process_that_only_reads_a_create_key_does_not_hold_the_record() {
+        fn the_process_list_names_a_live_create_call_and_not_a_call_that_only_reads_its_key() {
+            let creating = create(keys::new_workspace(), 1);
+            let reading = create(keys::new_workspace(), 1);
+            let spawn = |argv: Vec<String>| {
+                std::process::Command::new("sh")
+                    .args(["-c", "read line", "vims"])
+                    .args(argv)
+                    .stdin(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            };
+            let mut calls = [
+                spawn(
+                    Call::new("new")
+                        .arg("golden:abc")
+                        .arg("--egress")
+                        .arg("closed")
+                        .keyed(creating.clone())
+                        .argv(),
+                ),
+                spawn(
+                    Call::new("operation list")
+                        .arg(crate::factory::vims::KEY_FLAG)
+                        .arg(reading.clone())
+                        .argv(),
+                ),
+            ];
+            let live = live_creates();
+            for call in &mut calls {
+                drop(call.stdin.take());
+                call.wait().unwrap();
+            }
+            let live = live.expect("the process list could not be read");
+            assert!(live.contains(&creating), "{live:?}");
+            assert!(!live.contains(&reading), "{live:?}");
+        }
+
+        #[test]
+        fn a_relay_whose_live_calls_cannot_be_read_leaves_a_record_with_no_key_read() {
             let rig = Rig::new();
             let record = held(None);
             keep(&rig, &record);
             rig.relay.keep_sent(record.workspace, 1).unwrap();
-            let mut read = std::process::Command::new("sh")
-                .args([
-                    "-c",
-                    "read line",
-                    "sh",
-                    "operation",
-                    "list",
-                    "--idempotency-key",
-                    &create(record.workspace, 1),
-                ])
-                .stdin(std::process::Stdio::piped())
-                .spawn()
+            *rig.live.lock().unwrap() = None;
+            rig.relay.settle_cut_off();
+            assert_eq!(now(&rig, record.workspace), record);
+            assert_eq!(list_calls(&rig), 0);
+        }
+
+        #[test]
+        fn a_start_running_in_one_relay_does_not_hold_the_same_record_in_another() {
+            let starting = Rig::new();
+            starting.grant(false);
+            starting.script("", 0);
+            let (_, manual) = starting.begin(start()).unwrap();
+            let mut record = held(None);
+            record.workspace = manual.workspace();
+            let other = Rig::new();
+            keep(&other, &record);
+            other.relay.keep_sent(record.workspace, 1).unwrap();
+            lists(&other, record.workspace, 1, found(json!([])));
+            other.relay.settle_cut_off();
+            drop(manual);
+            assert!(now(&other, record.workspace).removed);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_create_still_running_after_the_follow_span_is_left_for_the_next_start() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            let settling = tokio::spawn(rig.relay.clone().settle_cut_off_after(rig.clock.now()));
+            for _ in 0..3 {
+                lists(
+                    &rig,
+                    record.workspace,
+                    1,
+                    found(json!([{"id": "op_1", "status": "running"}])),
+                );
+            }
+            rig.clock.advance(SETTLE_AFTER);
+            until(|| list_calls(&rig) == 1).await;
+            rig.clock.advance(FOLLOW_FOR - READ_EVERY);
+            until(|| list_calls(&rig) == 2).await;
+            rig.clock.advance(READ_EVERY);
+            until(|| list_calls(&rig) == 3).await;
+            tokio::time::timeout(Duration::from_secs(5), settling)
+                .await
+                .expect("the settle followed a running create past its span")
                 .unwrap();
-            let pending = rig.relay.settle_cut_off();
-            drop(read.stdin.take());
-            read.wait().unwrap();
-            assert!(now(&rig, record.workspace).removed);
-            assert!(pending.is_empty(), "{pending:?}");
+            assert_eq!(now(&rig, record.workspace), record);
         }
 
         #[test]
@@ -3928,6 +4025,35 @@ mod tests {
                 "settled before a cut-off call could have landed"
             );
             assert!(settled.is_some(), "never settled");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_relay_that_stops_running_settles_nothing_after() {
+            let vims = Arc::new(FakeVims::new());
+            let client: Arc<dyn Vims> = vims.clone();
+            let rounds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = rounds.clone();
+            let rig = Rig::with(
+                vims,
+                Box::new(move || {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Some(client.clone())
+                }),
+                ready(),
+            );
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            let running = tokio::spawn(rig.relay.clone().run());
+            until(|| rounds.load(std::sync::atomic::Ordering::SeqCst) > 0).await;
+            running.abort();
+            assert!(running.await.unwrap_err().is_cancelled());
+            rig.clock.advance(SETTLE_AFTER);
+            for _ in 0..15 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(now(&rig, record.workspace), record);
+            assert_eq!(list_calls(&rig), 0);
         }
     }
 }

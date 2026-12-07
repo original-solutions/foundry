@@ -10,7 +10,7 @@ pub mod scripts;
 pub mod sends;
 pub mod terminal;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{FactorySettings, Power};
-use foundry_proto::ids::{MachineId, SessionId};
+use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 
 use crate::clock::Clock;
 use crate::factory::ledger::Hide;
@@ -89,6 +89,8 @@ pub struct Relay {
     asker: Option<Asker>,
     hide: Hide,
     owners: Mutex<BTreeMap<SessionId, Arc<Driven>>>,
+    starts: Mutex<BTreeSet<WorkspaceId>>,
+    live_creates: Box<dyn Fn() -> Option<HashSet<String>> + Send + Sync>,
     listed: Mutex<Option<Duration>>,
     listing: Mutex<Listing>,
     listing_busy: AtomicBool,
@@ -133,6 +135,8 @@ impl Relay {
             asker,
             hide,
             owners: Mutex::new(BTreeMap::new()),
+            starts: Mutex::new(BTreeSet::new()),
+            live_creates: Box::new(manual::live_creates),
             listed: Mutex::new(None),
             listing: Mutex::new(Listing::default()),
             listing_busy: AtomicBool::new(false),
@@ -247,7 +251,7 @@ impl Relay {
         if let Err(error) = tokio::task::spawn_blocking(move || relay.adopt()).await {
             tracing::warn!("relay: taking up this machine's sessions failed: {error}");
         }
-        tokio::spawn(self.clone().settle_cut_off_after(self.clock.now()));
+        let _settling = self.settle_cut_off_in_background();
         let runtime = tokio::runtime::Handle::current();
         loop {
             let began = self.clock.now();
