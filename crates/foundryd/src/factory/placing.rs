@@ -304,12 +304,6 @@ fn saturated(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
-/// The pick of [`placement::place`] among the machines that qualify, under `limits`, with the
-/// sessions `on` counts held added to each machine's newest sample. A machine that qualifies
-/// but lists the login of a project in `kept` is refused as kept before any limit is looked at.
-/// For a run, the machines that pass every limit are found by asking `place` again with
-/// each pick removed, so they come in its order, and the pick is the one that lists the fewest
-/// logins of projects whose factory is on, the first of them in that order.
 fn pick(
     view: &dyn FleetView,
     settings: &SharedSettings,

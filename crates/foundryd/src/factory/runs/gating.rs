@@ -558,26 +558,6 @@ fn stuck_path_end(step: GateStep) -> Result<Interrupted, RunError> {
     }
 }
 
-/// The gate in flight when the session of a run whose pull request is reported is interrupted
-/// (#367): cut off at work on a machine unreachable for 15 minutes, or resumed and ended while
-/// a gate placed for it runs. Nothing reads a gate while the session may be at work, nor while
-/// the run is the resume step's after it, so the resume step calls this before it records the
-/// interruption, and the gate could not run by the gate's own rules:
-///
-/// - On a machine gone for `gate::MACHINE_GONE_AFTER`, it could not run in the gate's words for
-///   that, and is archived or left before another gate is placed, as any gone machine's gate.
-/// - On a machine that is not gone its commands may still run, so its workspace is archived by
-///   force first (`archive_gate` while placing gates): the gate holds its slot until it is
-///   archived or recorded left, a refusal is an error asked again next pass, and an
-///   "unreachable" answer, or a gate the fleet does not show yet (`UNSEEN_PASSES` passes), is
-///   [`Interrupted::Waiting`]. Then it could not run with [`GATE_CUT_OFF`].
-///
-/// The failure to run is counted for its attempt and waited out as the gate's are, and a fifth
-/// is the gate's stuck: a pass cut short before that stuck path began takes it again, and once
-/// it has begun the run is the gate's to finish (`resume::takes_from_the_gate`). The newest gate
-/// with neither a verdict nor a failure to run is the one in flight, archived or left included,
-/// so a pass cut short after the archive writes the failure to run in the next pass, and one
-/// cut after a failure to run that was not the fifth finds nothing here.
 pub fn interrupted(
     ctx: &RunContext<'_>,
     run: &RunId,

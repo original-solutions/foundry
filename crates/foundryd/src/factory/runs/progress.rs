@@ -1773,10 +1773,6 @@ impl Live {
     }
 }
 
-/// Every workspace the fleet shows under a name the run can have: its build workspace, a
-/// resume's (`-r<k>`), a feedback round's (`-f<k>`), a gate's (`-g<k>`) and a review's (`-v<k>`),
-/// one past the highest count its own ledger names, so one being asked for is among them. A
-/// workspace is listed once, in the order of the names.
 pub(super) fn live_workspaces(ctx: &RunContext<'_>, run: &RunId, events: &[RunEvent]) -> Vec<Live> {
     let gates = events
         .iter()
