@@ -32,6 +32,7 @@ const PROBES: u32 = 32;
 const REFUSED_WAIT: Duration = Duration::from_secs(30);
 const FAILURE_CHARS: usize = 2000;
 const TURNS: &str = "turns";
+const CLAUDE_SESSION: &str = "claude-session";
 const SCREEN: &str = "screen.txt";
 const KEPT: &str = "plan.json";
 const AT_WORK: [&str; 2] = ["running", "pending"];
@@ -240,6 +241,13 @@ impl Owner {
         self.schedule = Schedule::new();
         self.schedule.owe();
         true
+    }
+
+    pub fn claude_session(&self, ctx: &Ctx) -> Option<String> {
+        std::fs::read_to_string(ctx.session_dir(self.plan.session).join(CLAUDE_SESSION))
+            .ok()
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty())
     }
 
     pub fn gate(&self) -> Gate {
@@ -949,7 +957,18 @@ impl Owner {
                 continue;
             };
             match Hook::from_payload(&payload) {
-                Some(Hook::SessionStart) => started = true,
+                Some(Hook::SessionStart) => {
+                    started = true;
+                    if let Some(id) = parsed.session_id.as_deref().filter(|id| !id.is_empty()) {
+                        let folder = ctx.session_dir(self.plan.session);
+                        if let Err(error) = store_text(&folder, CLAUDE_SESSION, id) {
+                            tracing::warn!(
+                                "relay: the Claude session of session {} could not be stored: {error}",
+                                self.plan.session
+                            );
+                        }
+                    }
+                }
                 Some(Hook::Stop | Hook::StopFailure | Hook::StopAwaitingBackground) => {
                     background = parsed.background_tasks.iter().flatten().any(|task| {
                         task.status

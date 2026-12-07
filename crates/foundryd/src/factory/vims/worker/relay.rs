@@ -316,10 +316,17 @@ impl VimsWorker<'_> {
         let Some((line, body)) = self.hidden_launch(line, body) else {
             return Err(WorkerError::Failed(UNREADABLE.into()));
         };
+        let resume = if gone {
+            relay
+                .with(session, |owner, ctx| owner.claude_session(ctx))
+                .flatten()
+        } else {
+            None
+        };
         let launch = Launch {
             checkout,
             model,
-            resume: None,
+            resume,
             kind,
             hooks,
         };
