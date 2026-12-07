@@ -207,6 +207,27 @@ fn refused(answer: Result<impl std::fmt::Debug, Refusal>) -> String {
     }
 }
 
+fn held(rig: &Rig, session: SessionId) -> Keyboard {
+    rig.relay
+        .with(session, |owner, _| owner.session.keyboard)
+        .unwrap()
+}
+
+fn fence_exits(rig: &Rig, code: i32) {
+    rig.vims.when(
+        "operation logs",
+        "op_fence",
+        crate::factory::vims::Reply::ok("tmux: no server"),
+    );
+    rig.vims.when(
+        "exec",
+        "foundry-relay-fence",
+        crate::factory::vims::Reply::ok(
+            json!({"id": "op_fence", "status": "succeeded", "exitCode": code}).to_string(),
+        ),
+    );
+}
+
 mod take_over {
     use super::*;
 
@@ -371,6 +392,21 @@ mod take_over {
             rig.relay.take_over(SessionId::random()),
             Err(Refusal::Unknown("no such session".into()))
         );
+    }
+    #[test]
+    fn take_over_the_store_refuses_is_refused_and_the_factory_keeps_the_keyboard() {
+        let rig = Rig::new();
+        let session = idle(&rig);
+        rig.store.lock().unwrap().refuse_writes(true);
+
+        let reason = refused(rig.relay.take_over(session));
+
+        assert!(reason.contains("could not be stored"), "{reason}");
+        assert_eq!(held(&rig, session), Keyboard::Factory);
+        rig.store.lock().unwrap().refuse_writes(false);
+        rig.ticks(3);
+        assert_eq!(rig.keyboard(session), Keyboard::Factory);
+        assert_eq!(held(&rig, session), Keyboard::Factory);
     }
 }
 
@@ -568,5 +604,47 @@ mod hand_back {
             rig.relay.hand_back(SessionId::random()),
             Err(Refusal::Unknown("no such session".into()))
         );
+    }
+
+    #[test]
+    fn hand_back_the_store_refuses_is_refused_runs_no_fence_and_the_person_keeps_the_keyboard() {
+        let rig = Rig::new();
+        let session = idle(&rig);
+        rig.relay.take_over(session).unwrap();
+        let fences = rig.execs("fence").len();
+        rig.store.lock().unwrap().refuse_writes(true);
+
+        let reason = refused(rig.relay.hand_back(session));
+
+        assert!(reason.contains("could not be stored"), "{reason}");
+        assert_eq!(rig.execs("fence").len(), fences);
+        assert_eq!(held(&rig, session), Keyboard::Person);
+        rig.store.lock().unwrap().refuse_writes(false);
+        rig.ticks(3);
+        assert_eq!(rig.keyboard(session), Keyboard::Person);
+        assert_eq!(held(&rig, session), Keyboard::Person);
+    }
+
+    #[test]
+    fn hand_back_whose_fence_fails_is_refused_and_the_person_keeps_the_keyboard_until_it_is_tried_again()
+     {
+        let rig = Rig::new();
+        let session = idle(&rig);
+        sent_and_settled(&rig, session, 1);
+        rig.relay.take_over(session).unwrap();
+        rig.attach(session);
+        fence_exits(&rig, 1);
+
+        let reason = refused(rig.relay.hand_back(session));
+
+        assert!(reason.contains("could not be detached"), "{reason}");
+        assert_eq!(rig.keyboard(session), Keyboard::Person);
+        assert_eq!(held(&rig, session), Keyboard::Person);
+        assert_eq!(rig.clients(session), 1);
+
+        rig.relay.hand_back(session).unwrap();
+
+        assert_eq!(rig.keyboard(session), Keyboard::HandingBack { target: 1 });
+        assert_eq!(rig.clients(session), 0);
     }
 }
