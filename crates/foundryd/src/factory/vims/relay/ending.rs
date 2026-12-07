@@ -11,6 +11,7 @@ use super::scripts::{self, Caller, EXIT_NOT_OWNER, EXIT_WORK_FOUND};
 use super::{POLL, Relay, UNSIZED_VCPU, lock};
 use crate::clock::Clock;
 use crate::factory::vims::{Change, OpState, Operation, VimsError};
+use crate::store::{Applied, Store};
 
 #[cfg(test)]
 mod tests;
@@ -378,7 +379,7 @@ impl Relay {
             removal_asked: true,
             ..manual.clone()
         };
-        if !self.write_workspace(&marked) {
+        if !self.write_workspace(&mut lock(&self.store), &marked) {
             return Err(Refusal::Refused(
                 "the archive could not be stored on this machine".to_owned(),
             ));
@@ -506,7 +507,7 @@ impl Relay {
             removed: true,
             ..manual.clone()
         };
-        if self.write_workspace(&gone) {
+        if self.write_workspace(&mut lock(&self.store), &gone) {
             let _ = std::fs::remove_file(self.attempt_file(manual.workspace));
             let _ = std::fs::remove_file(self.workspace_file(manual.workspace, REMOVE_REFUSED));
         }
@@ -522,21 +523,18 @@ impl Relay {
         }
     }
 
-    fn write_workspace(&self, manual: &ManualWorkspace) -> bool {
-        let stored = {
-            let mut store = lock(&self.store);
-            store.own_next_factory_version().and_then(|version| {
-                store.apply_factory(
-                    &FactoryRecord {
-                        owner: self.me,
-                        version,
-                        body: FactoryBody::ManualWorkspace(manual.clone()),
-                    },
-                    self.me,
-                )
-            })
-        };
-        let written = matches!(stored, Ok(crate::store::Applied::Stored));
+    pub(super) fn write_workspace(&self, store: &mut Store, manual: &ManualWorkspace) -> bool {
+        let stored = store.own_next_factory_version().and_then(|version| {
+            store.apply_factory(
+                &FactoryRecord {
+                    owner: self.me,
+                    version,
+                    body: FactoryBody::ManualWorkspace(manual.clone()),
+                },
+                self.me,
+            )
+        });
+        let written = matches!(stored, Ok(Applied::Stored));
         if !written {
             tracing::warn!(
                 "relay: the record of workspace {} was not stored: {stored:?}",

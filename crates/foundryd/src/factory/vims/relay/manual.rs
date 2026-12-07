@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::factory::vims::Refusal;
-use foundry_proto::factory::{FactoryBody, FactoryRecord, ManualWorkspace, Power, SessionTask};
+use foundry_proto::factory::{ManualWorkspace, Power, SessionTask};
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::messages::HOST_SESSIONS_SINCE;
 use foundry_proto::settings::{Project, SharedSettings};
@@ -28,7 +28,6 @@ use crate::factory::vims::{
 };
 use crate::placement::{Outcome, Queue, Want, vims_reason};
 use crate::process;
-use crate::store::Applied;
 use crate::workspaces::{branch_refused, safe_branch};
 
 const REFUSED_WAIT: Duration = Duration::from_secs(30);
@@ -620,7 +619,6 @@ impl Relay {
     }
 
     fn settle(&self, workspace: WorkspaceId, cut: Cut) {
-        let me = self.me;
         let mut store = lock(&self.store);
         let fresh = match store.manual_workspace(workspace) {
             Ok(Some(fresh)) => fresh,
@@ -653,22 +651,13 @@ impl Relay {
             (Cut::SetupFailed, true) => next.setup_failed = true,
             _ => return,
         }
-        let stored = store.own_next_factory_version().and_then(|version| {
-            store.apply_factory(
-                &FactoryRecord {
-                    owner: me,
-                    version,
-                    body: FactoryBody::ManualWorkspace(next),
-                },
-                me,
-            )
-        });
+        let written = self.write_workspace(&mut store, &next);
         drop(store);
-        if matches!(stored, Ok(Applied::Stored)) {
+        if written {
             self.forget_creates(workspace);
         } else {
             tracing::warn!(
-                "relay: manual workspace {workspace} cut off before launch was not settled: {stored:?}"
+                "relay: manual workspace {workspace} cut off before launch was not settled"
             );
         }
     }
@@ -1418,6 +1407,18 @@ impl Manual {
             return;
         };
         let workspace = self.record.workspace;
+        let read = lock(&self.relay.store).manual_workspace(workspace);
+        match read {
+            Ok(Some(stored)) if stored.removal_asked || stored.removed => {
+                self.done = true;
+                return;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!("relay: manual workspace {workspace} could not be read: {error}");
+                return;
+            }
+        }
         let session = keys::session_of(workspace);
         let repo = crate::factory::github_repo(&self.project.repo).unwrap_or_default();
         let hooks =
@@ -1446,27 +1447,25 @@ impl Manual {
     fn write(&mut self, change: impl FnOnce(&mut ManualWorkspace)) -> bool {
         let mut next = self.record.clone();
         change(&mut next);
-        let me = self.relay.me;
-        let stored = {
+        let written = {
             let mut store = lock(&self.relay.store);
-            store.own_next_factory_version().and_then(|version| {
-                store.apply_factory(
-                    &FactoryRecord {
-                        owner: me,
-                        version,
-                        body: FactoryBody::ManualWorkspace(next.clone()),
-                    },
-                    me,
-                )
-            })
+            match store.manual_workspace(next.workspace) {
+                Ok(stored) => {
+                    if let Some(stored) = stored {
+                        next.removal_asked |= stored.removal_asked;
+                        next.removed |= stored.removed;
+                    }
+                    self.relay.write_workspace(&mut store, &next)
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        "relay: manual workspace {} could not be read: {error}",
+                        next.workspace
+                    );
+                    false
+                }
+            }
         };
-        let written = matches!(stored, Ok(Applied::Stored));
-        if !written {
-            tracing::warn!(
-                "relay: the record of manual workspace {} was not stored: {stored:?}",
-                self.record.workspace
-            );
-        }
         if written && (next.vims_id.is_some() || next.removed || next.setup_failed) {
             self.relay.forget_creates(next.workspace);
         }
@@ -1520,8 +1519,8 @@ mod tests {
 
     use bytes::Bytes;
     use foundry_proto::factory::{
-        HostKind, HostOptions, HostSettings, ManualWorkspace, ProjectHost, VimsOptions,
-        VimsSettings,
+        FactoryBody, FactoryRecord, HostKind, HostOptions, HostSettings, ManualWorkspace,
+        ProjectHost, VimsOptions, VimsSettings,
     };
     use foundry_proto::hex::Hex;
     use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
