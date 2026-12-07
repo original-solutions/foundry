@@ -63,4 +63,4 @@ Preconditions:
 - `⌘K` and `⌘B` do nothing while focus is in a terminal. Use the buttons.
 - With one machine, cards and lists never show a machine name.
 - `PR #N` badges, pull request lines and factory cards need GitHub or the factory, so none show here.
-- An ended session or shell leaves the board and the Sessions list at once, so `Clear N ended` and `Clear N` were not reached here.
+- `End` removes a terminal from the board and the Sessions list at once. Only a shell that exits by itself (`exit`) stays as ended, so `Clear N ended` and `Clear N` need one of those. This run did not drive them from the board; [terminal](terminal.md) drives `Clear`.
