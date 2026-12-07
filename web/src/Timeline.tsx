@@ -44,7 +44,7 @@ const stripes = {
   backgroundImage: "repeating-linear-gradient(135deg, var(--color-amber-400) 0 3px, color-mix(in oklab, var(--color-amber-400) 40%, transparent) 3px 6px)",
 };
 
-export function Timeline({ machines, traced, onSteps }: { machines: MachineView[]; traced: Set<string>; onSteps: (terminal: string) => void }) {
+export function Timeline({ machines, onSteps }: { machines: MachineView[]; onSteps: (terminal: string) => void }) {
   const [range, setRange] = useState(loadRange);
   const [pointed, setPointed] = useState<string>();
   const sessions = machines.flatMap((m) =>
@@ -54,7 +54,6 @@ export function Timeline({ machines, traced, onSteps }: { machines: MachineView[
   const now = useNow(live ? 1000 : 15_000);
   const trails = useQueries({
     queries: sessions.map((s) => ({
-      enabled: traced.has(s.session),
       ...trailQuery(s.session),
       retry: false,
       refetchInterval: pollEvery(STEPS_EVERY, addsSteps.includes(s.glyph)),
@@ -119,7 +118,7 @@ export function Timeline({ machines, traced, onSteps }: { machines: MachineView[
 
       {lanes.length === 0 ? (
         <div className="rounded-xl border border-dashed border-neutral-800 px-6 py-12 text-center text-sm text-neutral-500">
-          {`No agent took a turn in ${where}. Each prompt shows here as a bar while it runs; turns are kept from when this machine's daemon started.`}
+          {`No agent took a turn in ${where}. Each prompt shows here as a bar while it runs; turns are kept from when each machine's daemon started.`}
         </div>
       ) : (
         <div className="relative rounded-xl border border-neutral-800 bg-neutral-900/40 pb-2">

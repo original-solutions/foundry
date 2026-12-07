@@ -114,7 +114,7 @@ On a narrow screen the top bar keeps only the mark, **Jump to**, **New task** an
 
 ## Timeline
 
-The timeline answers "what has each agent been doing". Each session on this machine that took a turn in the window gets a row, and each turn is a bar from its prompt to its end. Sessions on other machines do not show.
+The timeline answers "what has each agent been doing". Each session in the fleet that took a turn in the window gets a row, whichever machine it runs on, and each turn is a bar from its prompt to its end.
 
 ![The timeline: a row per session with a bar for each turn and tick marks along the clock](images/board-timeline.png)
 
@@ -127,7 +127,7 @@ The timeline answers "what has each agent been doing". Each session on this mach
 - **15m**, **1h**, **4h** and **12h** pick the window. The choice is kept in this browser.
 - Sessions with no turn in the window are counted below, for example "1 more session took no turns in the last hour".
 
-The timeline only has turns from after this machine's daemon started.
+The timeline keeps turns from when each machine's daemon started.
 
 ## The Sessions list
 

@@ -62,14 +62,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const traced = new Set(["s1", "s2", "s3"]);
-
 const listed = () => settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
 
 function show(onSteps = vi.fn(), all = records) {
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <Timeline machines={fleet(all, listed())} traced={traced} onSteps={onSteps} />
+      <Timeline machines={fleet(all, listed())} onSteps={onSteps} />
     </QueryClientProvider>,
   );
   return onSteps;
@@ -82,7 +80,7 @@ async function watch(state: SessionState) {
   const client = new QueryClient();
   const at = (s: SessionState) => (
     <QueryClientProvider client={client}>
-      <Timeline machines={fleet(withS1(s), listed())} traced={traced} onSteps={vi.fn()} />
+      <Timeline machines={fleet(withS1(s), listed())} onSteps={vi.fn()} />
     </QueryClientProvider>
   );
   const view = render(at(state));
@@ -106,7 +104,6 @@ describe("Timeline", () => {
       "“now check the session”, 1 edit, running for 3m 0s",
     ]);
     expect(screen.getByText("3 more sessions took no turns in the last hour")).toBeDefined();
-    expect(reads.some((url) => url.includes("/s4/"))).toBe(false);
   });
 
   it("says a held-up run's stage on its lane, with the whole reason on hover", async () => {
@@ -114,7 +111,7 @@ describe("Timeline", () => {
     const machines = withFactory(fleet(withS1("idle"), listed()), factoryStatus("p1", {}, { "o__r__1027__2": { kind: "stuck", workspaces: ["w1"], reason } }));
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <Timeline machines={machines} traced={traced} onSteps={vi.fn()} />
+        <Timeline machines={machines} onSteps={vi.fn()} />
       </QueryClientProvider>,
     );
     const head = await waitFor(() => within(lane(/^opus .*fix login/)).getByRole("button", { name: /^opus/ }));
@@ -210,7 +207,7 @@ describe("Timeline", () => {
       statuses.p1.runs[0].step = step;
       return (
         <QueryClientProvider client={client}>
-          <Timeline machines={withFactory(fleet(withS1("finished"), listed()), statuses)} traced={traced} onSteps={vi.fn()} />
+          <Timeline machines={withFactory(fleet(withS1("finished"), listed()), statuses)} onSteps={vi.fn()} />
         </QueryClientProvider>
       );
     };

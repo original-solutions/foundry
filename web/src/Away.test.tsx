@@ -84,7 +84,7 @@ function view(records: AnyRecord[], onOpen = vi.fn(), statuses?: Record<string, 
   const client = new QueryClient();
   const ui = (r: AnyRecord[]) => (
     <QueryClientProvider client={client}>
-      <Away records={r} synced machines={withFactory(fleet(r, settings(), briefs), statuses)} traced={new Set(["s1", "s2", "s3"])} onOpen={onOpen} />
+      <Away records={r} synced machines={withFactory(fleet(r, settings(), briefs), statuses)} onOpen={onOpen} />
     </QueryClientProvider>
   );
   const rendered = render(ui(records));
@@ -240,7 +240,7 @@ describe("Away across the fleet", () => {
     const client = new QueryClient();
     const ui = (r: AnyRecord[]) => (
       <QueryClientProvider client={client}>
-        <Away records={r} synced machines={fleet(r, both, briefs)} traced={new Set(["s1", "s2", "s3"])} onOpen={vi.fn()} />
+        <Away records={r} synced machines={fleet(r, both, briefs)} onOpen={vi.fn()} />
       </QueryClientProvider>
     );
     const rendered = render(ui(fleetAt({}, {}, theirs(1))));

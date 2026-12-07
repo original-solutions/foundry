@@ -15,14 +15,12 @@ export function Away({
   records,
   synced,
   machines,
-  traced,
   onOpen,
   onShown,
 }: {
   records: AnyRecord[];
   synced: boolean;
   machines: MachineView[];
-  traced: Set<string>;
   onOpen: (terminal: string) => void;
   onShown?: (sessions: string[]) => void;
 }) {
@@ -32,7 +30,6 @@ export function Away({
   const list = left.since && synced ? moved(left.since, records, machines).filter((m) => !dismissed.includes(m.row.session)) : [];
   const trails = useQueries({
     queries: list.map((m) => ({
-      enabled: traced.has(m.row.session),
       ...trailQuery(m.row.session),
       retry: false,
       refetchInterval: pollEvery(STEPS_EVERY, addsSteps.includes(m.row.glyph)),
