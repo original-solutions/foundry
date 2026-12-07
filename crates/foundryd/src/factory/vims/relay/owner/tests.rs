@@ -6619,4 +6619,105 @@ mod split_fleet_takeover {
         assert_eq!(written.failure, None, "{written:?}");
         assert_eq!(bare.execs("launch").len(), 1, "as if there were no record");
     }
+
+    #[test]
+    fn a_takeover_with_nothing_to_launch_keeps_the_only_record_it_would_drop_and_ends_the_session_from_it()
+     {
+        let logged = Logged::default();
+        let _guard = logged.capture();
+        let rig = Rig::new();
+        let session = SessionId::random();
+        put(&rig, record(session, 1, a(), Some(FENCE_FAILURE)));
+        fence_ran(&rig, session, 1, a(), 1, 1);
+        let mut owner = Owner::new(Plan {
+            launch: None,
+            ..factory_plan(session, 2)
+        });
+
+        rig.ticks(&mut owner, c(), 4);
+
+        let written = rig.records_by(c());
+        let written = written.last().expect("the takeover wrote its record");
+        assert_eq!(written.state, SessionState::Stuck, "{written:?}");
+        assert_eq!(
+            written.failure.as_deref(),
+            Some(FENCE_FAILURE),
+            "{written:?}"
+        );
+        assert!(rig.execs("launch").is_empty());
+        let warned = logged.warnings();
+        assert!(
+            warned.iter().any(|line| line.contains(&session.to_string())
+                && line.contains(&a().to_string())
+                && line.contains("generation 1")
+                && line.contains("nothing to launch")),
+            "{warned:?}"
+        );
+    }
+
+    #[test]
+    fn a_fence_refused_once_then_ended_by_vims_then_failed_leaves_its_attempt_for_a_takeover_that_drops_it()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let fence = SessionStep::Fence {
+            generation: 1,
+            machine: a(),
+        };
+        rig.vims
+            .when(
+                "exec",
+                "foundry-relay-fence",
+                Reply::refused("FORBIDDEN", "the member's limit is reached"),
+            )
+            .when(
+                "exec",
+                "foundry-relay-fence",
+                Reply::ok(
+                    json!({
+                        "id": "op_fence_2",
+                        "status": "failed",
+                        "error": {"code": "HOST_COMMAND_TIMEOUT", "message": "ran past its limit"},
+                    })
+                    .to_string(),
+                ),
+            )
+            .when(
+                "exec",
+                "foundry-relay-fence",
+                Reply::ok(
+                    json!({"id": "op_fence_3", "status": "succeeded", "exitCode": 1}).to_string(),
+                ),
+            )
+            .when(
+                "operation logs",
+                "op_fence_3",
+                Reply::ok(format!("{FENCE_FAILURE}\n")),
+            );
+        let mut loser = Owner::new(factory_plan(session, 1));
+        for _ in 0..12 {
+            rig.tick(&mut loser, a());
+            rig.clock.advance(Duration::from_secs(30));
+        }
+
+        let written = rig.records_by(a());
+        let written = written
+            .last()
+            .expect("the losing machine wrote its failure");
+        assert_eq!(written.state, SessionState::Stuck, "{written:?}");
+        assert_eq!(
+            written.attempts.get(&fence.to_string()),
+            Some(&3),
+            "{written:?}"
+        );
+
+        fence_never_ran(&rig, session, 1, a(), 1);
+        fence_never_ran(&rig, session, 1, a(), 1);
+        takeover(&rig, session, 2, 4);
+
+        let taken = rig.records_by(c());
+        let taken = taken.last().expect("the takeover wrote its record");
+        assert_eq!(taken.failure, None, "{taken:?}");
+        assert_eq!(rig.execs("launch").len(), 1, "settled as if no record");
+    }
 }
