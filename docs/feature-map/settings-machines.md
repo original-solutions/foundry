@@ -13,9 +13,9 @@ Source: web/src/SettingsMachines.tsx, web/src/SettingsMachine.tsx, web/src/Machi
 - **Rename**: textbox `Name` and the bar's button `Save 1 change`.
 - **Limits**: spinbuttons `Max sessions`, `Max load per core` and `Min free disk (GB)`, saved from the bar at the foot (section `Unsaved changes`, buttons `Discard` and `Save N changes`).
 - **Clear limits**: button `Clear limits` empties the three fields. The bar shows it as one change.
-- **Pause**: Max sessions `0` with the other two limits set. The page shows the note `Paused` with `Placement starts no new runs here, but gates still come.`
+- **Pause**: Max sessions `0` with the other two limits set. The page shows the note `Paused` with `Placement starts no new runs here, but gates still come.` and a hint to resume
 - **Update**: button `Install` under `Update` on one machine's page, shown only while a release waits on it.
-- **Kept on this machine**: `GitHub logins` (login rows, each with button `Make <login> default`, form with textboxes `Login` and `Token` and button `Add token`), `Keys` (groups `Gateway key` and `Gateway management key`) and `Integration tokens` (group `Vims token`). Each key group has a password textbox `New <name>` (for example `New gateway key`) and a button named `Set <name>` or `Replace <name>`, and reads `Set` or `Not set`. `Gateway key` reads `Set` on the fresh app. No review bar; each sends at once.
+- **Kept on this machine**: `GitHub logins` (login rows, each with button `Make <login> default` whose text is `Make default`, form with textboxes `Login` and `Token` and button `Add token`), `Keys` (groups `Gateway key` and `Gateway management key`) and `Integration tokens` (group `Vims token`). Each key group has a password textbox `New <name>` (for example `New gateway key`) and a button named `Set <name>` or `Replace <name>`, and reads `Set` or `Not set`. `Gateway key` reads `Set` on the fresh app. No review bar; each sends at once.
 - **Remove**: on a machine other than the one serving the page, button `Remove from fleet` opens dialog `Remove <machine>`, whose own button `Remove from fleet` confirms and whose button `Cancel` keeps the machine. Never seen live (needs a second machine).
 
 ## How to get to it (user POV)
