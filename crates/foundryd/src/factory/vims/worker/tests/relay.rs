@@ -550,3 +550,69 @@ mod reown {
         assert!(!second.owns(session()));
     }
 }
+
+mod launch_ends {
+    use super::*;
+    use crate::factory::vims::relay::scripts::{self, Caller, kill_exec};
+
+    fn read(relayed: &Relayed) -> VimsView {
+        let runs = relayed.rig.worker().snapshot().to_vec();
+        VimsView::read(
+            None,
+            &relayed.rig.state,
+            &runs,
+            project(),
+            me(),
+            Duration::ZERO,
+        )
+        .with_relay(&relayed.relay, &runs, project(), me())
+    }
+
+    #[test]
+    fn a_launch_that_fails_makes_the_run_stuck_with_the_output_and_no_resume() {
+        let relayed = Relayed::new();
+        relayed.rig.fake.when(
+            "exec",
+            "foundry-relay-launch",
+            Reply::ok(json!({"id": "op_launch", "status": "succeeded", "exitCode": 1}).to_string()),
+        );
+        relayed.rig.fake.on(
+            "operation logs",
+            Reply::ok("no such file: claude\n".to_owned()),
+        );
+        relayed
+            .worker()
+            .start_session(build_id(), start(), first())
+            .unwrap();
+        relayed.ticks(10);
+        let view = read(&relayed);
+        assert_eq!(view.session_state(session()), Some(SessionState::Working));
+        assert!(
+            view.session_refused(session())
+                .is_some_and(|why| why.contains("no such file: claude"))
+        );
+        assert_eq!(relayed.relay_execs("launch"), 1);
+    }
+
+    #[test]
+    fn a_gone_tmux_session_reads_as_failed_so_the_run_is_interrupted() {
+        let relayed = Relayed::new();
+        relayed.started();
+        let caller = Caller::new(
+            session(),
+            scripts::Owner {
+                generation: 3,
+                machine: me(),
+            },
+        );
+        relayed
+            .rig
+            .fake
+            .exec(WS, &kill_exec(&caller), "test/gone")
+            .unwrap();
+        relayed.ticks(4);
+        let view = read(&relayed);
+        assert_eq!(view.session_state(session()), Some(SessionState::Failed));
+        assert_eq!(view.session_refused(session()), None);
+    }
+}
