@@ -4069,6 +4069,28 @@ mod first_fence {
     }
 
     #[test]
+    fn a_split_fleet_failure_is_settled_from_the_live_record_of_its_generation() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let _held = working(&rig, session);
+        let live = rig.record(session).unwrap();
+        assert!(live.offset > 0);
+        fence_exits(&rig, 1);
+        let mut second = Owner::new(plan(session, 1));
+
+        rig.ticks(&mut second, b(), 4);
+
+        let written = written_by(&rig, b());
+        assert_eq!(written.len(), 1, "{written:?}");
+        failure_of(&written[0]);
+        assert_eq!(
+            (written[0].offset, written[0].prompts),
+            (live.offset, live.prompts)
+        );
+        assert_eq!(rig.record(session).unwrap(), live, "the live record wins");
+    }
+
+    #[test]
     fn a_restarted_split_fleet_owner_whose_failed_fence_is_found_by_key_writes_its_failure_beside_another_machine_s_live_record()
      {
         let rig = Rig::new();
@@ -4130,6 +4152,59 @@ mod first_fence {
     }
 
     #[test]
+    fn a_restarted_split_fleet_owner_whose_failure_is_written_beside_another_machine_s_finished_record_writes_it_no_more()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        started(&rig, session, 1);
+        fence_exits(&rig, 1);
+        let mut second = Owner::new(plan(session, 1));
+        rig.ticks(&mut second, b(), 4);
+        let written = written_by(&rig, b());
+        assert_eq!(written.len(), 1, "{written:?}");
+        second.retire();
+        let finished = HostSession {
+            state: SessionState::Finished,
+            ..rig.record(session).unwrap()
+        };
+        assert_eq!((finished.owner, finished.failure.as_ref()), (a(), None));
+        {
+            let mut store = rig.store.lock().unwrap();
+            let version = store.own_next_factory_version().unwrap();
+            let record = FactoryRecord {
+                owner: a(),
+                version,
+                body: FactoryBody::HostSession(finished.clone()),
+            };
+            assert_eq!(
+                store.apply_factory(&record, a()).unwrap(),
+                crate::store::Applied::Stored
+            );
+        }
+        let writes = rig.writes(b());
+        let logs = |rig: &Rig| {
+            rig.vims
+                .calls()
+                .into_iter()
+                .filter(|call| call.command() == "operation logs")
+                .count()
+        };
+        let fetched = logs(&rig);
+        let mut again = restarted(plan(session, 1));
+
+        rig.ticks(&mut again, b(), 4);
+
+        assert_eq!(rig.writes(b()), writes, "written once");
+        assert_eq!(written_by(&rig, b()), written);
+        assert_eq!(
+            logs(&rig),
+            fetched,
+            "the written failure's output is not read again"
+        );
+        assert_eq!(rig.record(session).unwrap(), finished);
+    }
+
+    #[test]
     fn a_takeover_by_a_machine_whose_failure_is_written_beside_the_live_record_below_settles_from_the_live_record()
      {
         let rig = Rig::new();
@@ -4157,6 +4232,7 @@ mod first_fence {
             "settled from the live record below"
         );
         assert_eq!(record.prompts, below.prompts);
+        assert_eq!(record.state, below.state);
         assert_eq!(takeover.record(), Some(&record));
     }
 

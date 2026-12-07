@@ -4482,4 +4482,28 @@ mod failed_fence_rank {
         );
         assert_eq!(store.host_sessions().unwrap(), [failed(id, 6, high)]);
     }
+
+    #[test]
+    fn a_generation_whose_every_record_is_skipped_reads_as_the_generation_below_it() {
+        let (_dir, mut store) = open();
+        let (low, high) = (
+            MachineId(uuid::Uuid::from_u128(1)),
+            MachineId(uuid::Uuid::from_u128(2)),
+        );
+        let id = SessionId(uuid::Uuid::from_u128(1));
+        let below = session(id, 5, low, 3);
+        store_as(&mut store, low, 1, FactoryBody::HostSession(below.clone()));
+        store_as(
+            &mut store,
+            high,
+            1,
+            FactoryBody::HostSession(failed(id, 6, high)),
+        );
+
+        let read = store
+            .newest_host_session_generation(id, |host| host.failure.is_some())
+            .unwrap();
+
+        assert_eq!(read, [below]);
+    }
 }
