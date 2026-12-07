@@ -44,9 +44,10 @@ const RECONNECT_AT_MOST: Duration = Duration::from_secs(30);
 /// How long a holder has to answer a request before the request fails.
 const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 
+const HELD: &str = "held";
+
 /// How long a holder has to serve its socket before the process started for it is killed.
 /// Unless a holder serves the socket by then, the start fails.
-const HELD: &str = "held";
 const START_WITHIN: Duration = Duration::from_secs(30);
 
 /// How many times a refused connection is tried while the holder's lock is held or missing, and
@@ -129,20 +130,32 @@ struct Inner {
     dir: PathBuf,
     holder: PathBuf,
     live: Mutex<HashMap<TerminalId, Arc<Entry>>>,
+    held: Mutex<HashMap<TerminalId, Arc<Wire>>>,
 }
 
 /// A terminal whose record is not deleted: its holder runs, or it ended and the terminal is not
 /// closed yet.
 struct Entry {
-    id: TerminalId,
-    socket: PathBuf,
-    recorded: bool,
+    wire: Arc<Wire>,
     /// The body of the terminal's newest record. Held across each write of the record, so one
     /// terminal's writes never cross.
     body: tokio::sync::Mutex<Terminal>,
+    watcher: Mutex<Option<AbortHandle>>,
+}
+
+impl std::ops::Deref for Entry {
+    type Target = Wire;
+
+    fn deref(&self) -> &Wire {
+        &self.wire
+    }
+}
+
+struct Wire {
+    id: TerminalId,
+    socket: PathBuf,
     /// The connection input and resize are sent on, so they reach the holder in order.
     control: tokio::sync::Mutex<Option<UnixStream>>,
-    watcher: Mutex<Option<AbortHandle>>,
 }
 
 impl Terminals {
@@ -156,6 +169,7 @@ impl Terminals {
                 dir: data_dir.join("terminals"),
                 holder,
                 live: Mutex::default(),
+                held: Mutex::default(),
             }),
         }
     }
@@ -188,8 +202,8 @@ impl Terminals {
     /// The terminal's kept screen and scrollback, then its live bytes. A holder that does not
     /// send the snapshot within [`ANSWER_WITHIN`] fails the attach.
     pub async fn attach(&self, id: TerminalId) -> Result<(Snapshot, Output), TerminalError> {
-        let entry = self.inner.entry(id)?;
-        let mut stream = entry.connect().await?;
+        let wire = self.inner.wire(id)?;
+        let mut stream = wire.connect().await?;
         let answered = tokio::time::timeout(ANSWER_WITHIN, async {
             protocol::write_request(&mut stream, &Request::Attach).await?;
             protocol::read_reply(&mut stream).await
@@ -239,12 +253,12 @@ impl Terminals {
     /// much unread, is [`TerminalError::Refused`]; none of it reaches the child. Input to a
     /// child that has exited is dropped with no error, as typing into a finished terminal is.
     pub async fn input(&self, id: TerminalId, bytes: Bytes) -> Result<(), TerminalError> {
-        self.inner.entry(id)?.send(&Request::Input(bytes)).await
+        self.inner.wire(id)?.send(&Request::Input(bytes)).await
     }
 
     pub async fn resize(&self, id: TerminalId, cols: u16, rows: u16) -> Result<(), TerminalError> {
         self.inner
-            .entry(id)?
+            .wire(id)?
             .send(&Request::Resize { cols, rows })
             .await
     }
@@ -376,20 +390,9 @@ impl Inner {
         self.write(body.clone(), false).await?;
         let socket = self.socket(id);
         let env_file = self.dir.join(format!("{id}.env"));
-        let env = colour_env(env);
-        let launched = self.launch(&socket, &self.dir, cwd, &env_file, argv, &env);
-        let started = match tokio::time::timeout(START_WITHIN, launched).await {
-            Ok(started) => started,
-            // The process run is killed. A holder it forked that already serves the socket
-            // is a started terminal; one that does not is a failed start.
-            Err(_) if connect(&socket).await.is_ok() => Ok(()),
-            Err(_) => Err(format!(
-                "the holder did not start within {} seconds",
-                START_WITHIN.as_secs()
-            )),
-        };
-        // The holder deletes the env file once read. One it never read may hold secrets.
-        let _ = tokio::fs::remove_file(&env_file).await;
+        let started = self
+            .run_holder(&socket, &self.dir, cwd, &env_file, argv, env)
+            .await;
         if let Err(reason) = started {
             let ended = Terminal {
                 state: TerminalState::Exited,
@@ -416,35 +419,10 @@ impl Inner {
         let dir = self.dir.join(HELD);
         let socket = dir.join(format!("{id}.sock"));
         let env_file = dir.join(format!("{id}.env"));
-        let env = colour_env(env);
-        let launched = self.launch(&socket, &dir, &dir, &env_file, argv, &env);
-        let started = match tokio::time::timeout(START_WITHIN, launched).await {
-            Ok(started) => started,
-            Err(_) if connect(&socket).await.is_ok() => Ok(()),
-            Err(_) => Err(format!(
-                "the holder did not start within {} seconds",
-                START_WITHIN.as_secs()
-            )),
-        };
-        let _ = tokio::fs::remove_file(&env_file).await;
-        if let Err(reason) = started {
-            return Err(TerminalError::Start { id, reason });
-        }
-        let body = Terminal {
-            id,
-            workspace: WorkspaceId::random(),
-            state: TerminalState::Running,
-            exit_code: None,
-        };
-        let entry = Arc::new(Entry {
-            id,
-            socket,
-            recorded: false,
-            body: tokio::sync::Mutex::new(body),
-            control: tokio::sync::Mutex::new(None),
-            watcher: Mutex::new(None),
-        });
-        lock(&self.live).insert(id, entry);
+        self.run_holder(&socket, &dir, &dir, &env_file, argv, env)
+            .await
+            .map_err(|reason| TerminalError::Start { id, reason })?;
+        lock(&self.held).insert(id, Arc::new(Wire::new(id, socket)));
         Ok(id)
     }
 
@@ -474,20 +452,34 @@ impl Inner {
         Ok(())
     }
 
+    async fn close_held(&self, id: TerminalId) -> Result<(), TerminalError> {
+        let wire = lock(&self.held)
+            .get(&id)
+            .cloned()
+            .ok_or(TerminalError::Unknown(id))?;
+        {
+            let _control = wire.control.lock().await;
+            wire.hang_up().await?;
+        }
+        let mut held = lock(&self.held);
+        match held.get(&id) {
+            Some(now) if Arc::ptr_eq(now, &wire) => {
+                held.remove(&id);
+                Ok(())
+            }
+            _ => Err(TerminalError::Unknown(id)),
+        }
+    }
+
     async fn close(self: Arc<Self>, id: TerminalId) -> Result<(), TerminalError> {
+        if lock(&self.held).contains_key(&id) {
+            return self.close_held(id).await;
+        }
         let entry = self.entry(id)?;
         {
             // No input or resize goes to the holder while it is hung up.
             let _control = entry.control.lock().await;
             entry.hang_up().await?;
-        }
-        if !entry.recorded {
-            let _body = entry.body.lock().await;
-            if !self.is_live(&entry) {
-                return Err(TerminalError::Unknown(id));
-            }
-            lock(&self.live).remove(&id);
-            return Ok(());
         }
         // Taken before the entry is let go, so an exit write already under way finishes first
         // and the deleted record is the newest. A write that fails leaves the terminal live, so
@@ -529,6 +521,16 @@ impl Inner {
             .ok_or(TerminalError::Unknown(id))
     }
 
+    fn wire(&self, id: TerminalId) -> Result<Arc<Wire>, TerminalError> {
+        if let Some(entry) = lock(&self.live).get(&id) {
+            return Ok(entry.wire.clone());
+        }
+        lock(&self.held)
+            .get(&id)
+            .cloned()
+            .ok_or(TerminalError::Unknown(id))
+    }
+
     fn is_live(&self, entry: &Arc<Entry>) -> bool {
         lock(&self.live)
             .get(&entry.id)
@@ -538,11 +540,8 @@ impl Inner {
     /// Makes `body`'s terminal live with no watcher.
     fn insert(&self, body: Terminal, socket: PathBuf) -> Arc<Entry> {
         let entry = Arc::new(Entry {
-            id: body.id,
-            socket,
-            recorded: true,
+            wire: Arc::new(Wire::new(body.id, socket)),
             body: tokio::sync::Mutex::new(body),
-            control: tokio::sync::Mutex::new(None),
             watcher: Mutex::new(None),
         });
         lock(&self.live).insert(entry.id, entry.clone());
@@ -610,6 +609,29 @@ impl Inner {
         Ok(())
     }
 
+    async fn run_holder(
+        &self,
+        socket: &Path,
+        folder: &Path,
+        cwd: &Path,
+        env_file: &Path,
+        argv: &[String],
+        env: &[(String, String)],
+    ) -> Result<(), String> {
+        let env = colour_env(env);
+        let launched = self.launch(socket, folder, cwd, env_file, argv, &env);
+        let started = match tokio::time::timeout(START_WITHIN, launched).await {
+            Ok(started) => started,
+            Err(_) if connect(socket).await.is_ok() => Ok(()),
+            Err(_) => Err(format!(
+                "the holder did not start within {} seconds",
+                START_WITHIN.as_secs()
+            )),
+        };
+        let _ = tokio::fs::remove_file(env_file).await;
+        started
+    }
+
     /// Runs the holder, which returns once its socket is served. Dropping this kills the process
     /// it runs. The error is the holder's own reason, which never quotes the env file's contents.
     async fn launch(
@@ -659,7 +681,15 @@ impl Inner {
     }
 }
 
-impl Entry {
+impl Wire {
+    fn new(id: TerminalId, socket: PathBuf) -> Self {
+        Self {
+            id,
+            socket,
+            control: tokio::sync::Mutex::new(None),
+        }
+    }
+
     async fn connect(&self) -> Result<UnixStream, TerminalError> {
         match connect(&self.socket).await {
             Ok(stream) => Ok(stream),
