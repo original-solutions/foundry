@@ -1165,6 +1165,20 @@ describe("SettingsProjects: runs that have not ended", () => {
     expect(within(vimsRow()).getByText(guidance)).toBeDefined();
   });
 
+  it("lists no Vims runs and gives no guidance on a project already on Vims, nor below its refused turn-off", async () => {
+    const vimsOn: ProjectHost = { ...vimsOff, on: true, login: "tomkaczocha" };
+    const onVims = liveRun({ run: "O__foundry__50__1", step: "building", machine: "m1", host: { kind: "vims", workspace: "foundry-50", unreachable: false } });
+    mockFetch(json(409, { error: "the edit breaks a project rule: 3f2b7c1e-9a4d-4e2f-8b1a-0c5d6e7f8a9b cannot turn vims off or change its templates while the project has a run that has not ended", field: "on" }));
+    await showRuns({ projectHost: { p2: vimsOn }, statuses: status({ runs: [onVims], held_up: [] }) });
+    expect(runs()).toBeNull();
+    expect(within(vimsRow()).queryByText(guidance)).toBeNull();
+    flipVims();
+    fireEvent.click(screen.getByRole("button", { name: /^Save/ }));
+    await waitFor(() => expect(within(vimsRow()).getByText(/cannot turn vims off/)).toBeDefined());
+    expect(runs()).toBeNull();
+    expect(within(vimsRow()).queryByText(guidance)).toBeNull();
+  });
+
   it("lists nothing and gives no guidance while the fleet switch is off and the status has no runs", async () => {
     mockFetch();
     await showRuns({ statuses: status({ runs: [], held_up: [] }) });
