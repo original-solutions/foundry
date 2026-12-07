@@ -615,6 +615,69 @@ mod launch_ends {
         assert_eq!(view.session_state(session()), Some(SessionState::Failed));
         assert_eq!(view.session_refused(session()), None);
     }
+
+    fn launch_keys(relayed: &Relayed) -> Vec<String> {
+        relayed
+            .rig
+            .calls_of("exec")
+            .iter()
+            .filter_map(|call| call.key().map(str::to_owned))
+            .filter(|key| key.contains("/launch:"))
+            .collect()
+    }
+
+    fn gone(relayed: &Relayed) {
+        let caller = Caller::new(
+            session(),
+            scripts::Owner {
+                generation: 3,
+                machine: me(),
+            },
+        );
+        relayed
+            .rig
+            .fake
+            .exec(WS, &kill_exec(&caller), "test/gone")
+            .unwrap();
+        relayed.ticks(4);
+    }
+
+    #[test]
+    fn a_gone_tmux_session_is_relaunched_once_under_the_next_launch_key_by_the_runs_next_start() {
+        let relayed = Relayed::new();
+        relayed.started();
+        let sends = relayed.relay_execs("send");
+        gone(&relayed);
+        assert_eq!(launch_keys(&relayed).len(), 1);
+        for _ in 0..3 {
+            relayed
+                .worker()
+                .start_session(build_id(), start(), first())
+                .unwrap();
+            relayed.ticks(4);
+        }
+        let keys = launch_keys(&relayed);
+        assert_eq!(keys.len(), 2, "{keys:?}");
+        assert!(keys[0].contains("/launch:1/"), "{keys:?}");
+        assert!(keys[1].contains("/launch:2/"), "{keys:?}");
+        assert_eq!(relayed.relay_execs("send"), sends);
+        assert_ne!(
+            read(&relayed).session_state(session()),
+            Some(SessionState::Failed)
+        );
+    }
+
+    #[test]
+    fn a_session_that_is_not_gone_is_not_relaunched_by_the_runs_next_start() {
+        let relayed = Relayed::new();
+        relayed.started();
+        relayed
+            .worker()
+            .start_session(build_id(), start(), first())
+            .unwrap();
+        relayed.ticks(4);
+        assert_eq!(launch_keys(&relayed).len(), 1);
+    }
 }
 
 mod lessons_in_launch {
