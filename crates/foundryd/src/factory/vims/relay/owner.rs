@@ -110,6 +110,12 @@ enum Lifecycle {
     Settled { ours: bool, stage: Stage },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Unrecorded {
+    Operation(String),
+    Output(String),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FirstPrompt {
     at: u64,
@@ -142,7 +148,8 @@ pub struct Owner {
     reading: Option<String>,
     wake_lost: Option<String>,
     lifecycle: Lifecycle,
-    unrecorded: Option<String>,
+    unrecorded: Option<Unrecorded>,
+    outranked: bool,
     background: bool,
     need: Need,
     pub(super) schedule: Schedule,
@@ -194,6 +201,7 @@ impl Owner {
             wake_lost: None,
             lifecycle: Lifecycle::Unsettled,
             unrecorded: None,
+            outranked: false,
             background: false,
             need: Need::None,
             schedule: Schedule::new(),
@@ -216,7 +224,16 @@ impl Owner {
     }
 
     pub fn record(&self) -> Option<&HostSession> {
-        (self.standing == Standing::Owned && !self.unwritten).then_some(&self.session)
+        let shown = match self.standing {
+            Standing::Owned => true,
+            Standing::Settling => {
+                self.stage() == Some(&Stage::FenceFailed)
+                    && self.unrecorded.is_none()
+                    && !self.outranked
+            }
+            Standing::Elsewhere | Standing::Overtaken => false,
+        };
+        (shown && !self.unwritten).then_some(&self.session)
     }
 
     pub fn waiting(&self) -> Option<&str> {
@@ -362,7 +379,11 @@ impl Owner {
         if self.stopped() {
             return;
         }
-        if self.newer_known(ctx) {
+        let newest = self.newest(ctx);
+        if let Some(newest) = &newest {
+            self.note_outranked(newest, ctx.me);
+        }
+        if newest.is_some_and(|newest| self.newer_known(&newest)) {
             self.overtaken();
             return;
         }
@@ -374,9 +395,7 @@ impl Owner {
             return;
         }
         if self.stage() == Some(&Stage::FenceFailed) {
-            if self.ours() {
-                self.record_failure(ctx);
-            }
+            self.record_failure(ctx);
             return;
         }
         self.stop_unlaunched(ctx);
@@ -594,7 +613,11 @@ impl Owner {
     }
 
     fn settled_by_hand(&mut self, ctx: &Ctx) -> Result<(), String> {
-        if self.stopped() || self.newer_known(ctx) {
+        if self.stopped()
+            || self
+                .newest(ctx)
+                .is_some_and(|newest| self.newer_known(&newest))
+        {
             return Err("the session is not owned here".to_owned());
         }
         if self.lifecycle == Lifecycle::Unsettled && !self.settle(ctx) {
@@ -667,16 +690,27 @@ impl Owner {
         }
     }
 
-    fn newer_known(&self, ctx: &Ctx) -> bool {
-        match lock(&ctx.store).newest_host_session(self.plan.session) {
-            Ok(newest) => newest.is_some_and(|newest| newest.generation > self.plan.generation),
-            Err(error) => {
-                tracing::warn!(
-                    "relay: the record of session {} could not be read: {error}",
-                    self.plan.session
-                );
-                false
-            }
+    fn newest(&self, ctx: &Ctx) -> Option<HostSession> {
+        let read = lock(&ctx.store).newest_host_session(self.plan.session);
+        read.unwrap_or_else(|error| {
+            tracing::warn!(
+                "relay: the record of session {} could not be read: {error}",
+                self.plan.session
+            );
+            None
+        })
+    }
+
+    fn newer_known(&self, newest: &HostSession) -> bool {
+        newest.generation > self.plan.generation
+    }
+
+    fn note_outranked(&mut self, newest: &HostSession, me: MachineId) {
+        if newest.generation == self.plan.generation
+            && newest.owner != me
+            && newest.failure.is_none()
+        {
+            self.outranked = true;
         }
     }
 
@@ -823,8 +857,12 @@ impl Owner {
     }
 
     fn settle(&mut self, ctx: &Ctx) -> bool {
-        let previous = match lock(&ctx.store).newest_host_session(self.plan.session) {
-            Ok(previous) => previous,
+        let (generation, me) = (self.plan.generation, ctx.me);
+        let read = lock(&ctx.store).newest_host_session_generation(self.plan.session, |host| {
+            host.generation == generation && host.owner != me && host.failure.is_some()
+        });
+        let ranked = match read {
+            Ok(ranked) => ranked,
             Err(error) => {
                 tracing::warn!(
                     "relay: session {} waits to settle, its record could not be read: {error}",
@@ -833,6 +871,18 @@ impl Owner {
                 return false;
             }
         };
+        let failed_state = self.failed_state();
+        let ended_by = |previous: &HostSession| {
+            matches!(
+                previous.state,
+                SessionState::Failed | SessionState::Finished
+            ) || (previous.state == failed_state && previous.failure.is_some())
+        };
+        let settled_from = ranked
+            .iter()
+            .position(|host| host.owner == me && host.generation == generation && ended_by(host))
+            .unwrap_or(0);
+        let previous = ranked.into_iter().nth(settled_from);
         let mut steps = previous
             .as_ref()
             .map_or_else(SessionSteps::default, |p| p.steps);
@@ -929,22 +979,20 @@ impl Owner {
             n += 1;
         }
 
-        let recorded = previous.as_ref().is_some_and(|previous| {
-            matches!(
-                previous.state,
-                SessionState::Failed | SessionState::Finished
-            ) || (previous.state == self.failed_state() && previous.failure.is_some())
+        let recorded = previous.as_ref().is_some_and(ended_by);
+        let fence_recorded = previous.as_ref().is_some_and(|previous| {
+            previous.owner == ctx.me
+                && previous.generation == self.plan.generation
+                && ended_by(previous)
         });
         let failed_by_key = launch_failure.is_some() || prompt_failure.is_some();
-        self.unrecorded = if recorded {
-            None
-        } else {
-            fence_failure
-                .clone()
-                .filter(|_| fenced)
-                .or(launch_failure)
-                .or(prompt_failure)
-        };
+        self.unrecorded = match &fence_failure {
+            Some(_) if fence_recorded => None,
+            Some(operation) => Some(operation.clone()),
+            None if recorded => None,
+            None => launch_failure.or(prompt_failure),
+        }
+        .map(Unrecorded::Operation);
 
         let state = previous
             .as_ref()
@@ -1029,14 +1077,9 @@ impl Owner {
             Ran::Exited { output, .. } => {
                 let failure = failure_text(ctx, &output);
                 self.reach(Stage::FenceFailed);
-                if self.ours() {
-                    let state = self.failed_state();
-                    self.write(ctx, |session| {
-                        session.state = state;
-                        session.failure = Some(failure.clone());
-                    });
-                }
+                self.unrecorded = Some(Unrecorded::Output(failure.clone()));
                 self.waiting = Some(failure);
+                self.record_failure(ctx);
                 false
             }
             Ran::Waiting => false,
@@ -1051,14 +1094,17 @@ impl Owner {
     }
 
     fn record_failure(&mut self, ctx: &Ctx) -> bool {
-        let Some(operation) = self.unrecorded.clone() else {
-            return true;
-        };
-        let Ok(output) = ctx.vims.operation_logs(&operation) else {
-            return false;
+        let failure = match self.unrecorded.clone() {
+            None => return true,
+            Some(Unrecorded::Output(failure)) => failure,
+            Some(Unrecorded::Operation(operation)) => {
+                let Ok(output) = ctx.vims.operation_logs(&operation) else {
+                    return false;
+                };
+                failure_text(ctx, &output)
+            }
         };
         self.unrecorded = None;
-        let failure = failure_text(ctx, &output);
         if let Some(Stage::Ended { failure: held, .. }) = self.stage_mut() {
             *held = Some(failure.clone());
         }

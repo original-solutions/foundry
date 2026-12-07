@@ -68,6 +68,25 @@ fn host_session_slot(id: &str) -> Option<(&str, u64)> {
     Some((session, generation))
 }
 
+fn host_session_rank(host: &HostSession) -> (u64, bool, std::cmp::Reverse<MachineId>) {
+    (
+        host.generation,
+        host.failure.is_none(),
+        std::cmp::Reverse(host.owner),
+    )
+}
+
+fn host_session_columns(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, String)> {
+    Ok((row.get(0)?, row.get(1)?))
+}
+
+fn host_session_of(id: &str, json: &str) -> Result<HostSession, StoreError> {
+    match decode_row("host_session", id, json)? {
+        FactoryBody::HostSession(host) => Ok(host),
+        other => Err(wrong_kind_of("host_session", id, &other)),
+    }
+}
+
 fn host_session_writer(id: &str) -> &str {
     id.splitn(3, '/').nth(2).unwrap_or_default()
 }
@@ -672,30 +691,58 @@ impl Store {
             .find(|host| host.session == session))
     }
 
+    pub fn newest_host_session_generation(
+        &self,
+        session: SessionId,
+        skip: impl Fn(&HostSession) -> bool,
+    ) -> Result<Vec<HostSession>, StoreError> {
+        let (from, to) = range(&session.to_string());
+        let mut query = self.host_session_query()?;
+        let mut rows = query
+            .query_map(params![from, to], host_session_columns)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        loop {
+            let top = highest_generations(rows.iter().cloned().map(Ok), host_session_slot)?;
+            if top.is_empty() {
+                return Ok(Vec::new());
+            }
+            rows.retain(|(id, _)| !top.iter().any(|(picked, _)| picked == id));
+            let mut kept = Vec::new();
+            for (id, json) in top {
+                let host = host_session_of(&id, &json)?;
+                if host.session == session && !skip(&host) {
+                    kept.push(host);
+                }
+            }
+            if !kept.is_empty() {
+                kept.sort_by_key(|host| std::cmp::Reverse(host_session_rank(host)));
+                return Ok(kept);
+            }
+        }
+    }
+
     fn newest_host_sessions(&self, from: &str, to: &str) -> Result<Vec<HostSession>, StoreError> {
-        let mut query = self.conn.prepare_cached(
-            "SELECT id, record FROM factory_records
-             WHERE kind = 'host_session' AND id >= ?1 AND id < ?2",
-        )?;
-        let rows = query.query_map(params![from, to], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
+        let mut query = self.host_session_query()?;
+        let rows = query.query_map(params![from, to], host_session_columns)?;
         let picked = highest_generations(rows, host_session_slot)?;
         let mut newest: BTreeMap<SessionId, HostSession> = BTreeMap::new();
         for (id, json) in picked {
-            let host = match decode_row("host_session", &id, &json)? {
-                FactoryBody::HostSession(host) => host,
-                other => return Err(wrong_kind_of("host_session", &id, &other)),
-            };
-            let rank = |host: &HostSession| (host.generation, std::cmp::Reverse(host.owner));
+            let host = host_session_of(&id, &json)?;
             match newest.get(&host.session) {
-                Some(held) if rank(held) >= rank(&host) => {}
+                Some(held) if host_session_rank(held) >= host_session_rank(&host) => {}
                 _ => {
                     newest.insert(host.session, host);
                 }
             }
         }
         Ok(newest.into_values().collect())
+    }
+
+    fn host_session_query(&self) -> rusqlite::Result<rusqlite::CachedStatement<'_>> {
+        self.conn.prepare_cached(
+            "SELECT id, record FROM factory_records
+             WHERE kind = 'host_session' AND id >= ?1 AND id < ?2",
+        )
     }
 
     pub fn live_manual_host_sessions(
