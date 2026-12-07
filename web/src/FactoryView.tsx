@@ -336,6 +336,15 @@ function Overview({
               </Link>
             </p>
             {factory.on && status && <Body status={status} repo={repo} machines={machines} name={name} onChanges={onChanges} mode={overview.settings.pool ?? "ignore"} />}
+            {!factory.on && status && status.runs.length > 0 && (
+              <div className="mt-3">
+                <List label="Runs that have not ended" cards>
+                  {status.runs.map((run) => (
+                    <Live key={run.run} run={run} machines={machines} name={name} />
+                  ))}
+                </List>
+              </div>
+            )}
             {status && <ToRemove items={status.to_remove ?? []} />}
           </section>
         );
