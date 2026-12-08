@@ -1832,7 +1832,7 @@ describe("App", () => {
       daemonActions(factoryIs(fleetFactory));
       const r = await open("/settings/projects", { ...live, settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }] }) });
       expect(await screen.findByRole("heading", { name: "Projects" })).toBeDefined();
-      expect(screen.getByRole("region", { name: "demo" }).id).toBe("project-p1");
+      expect(screen.getByRole("rowgroup", { name: "demo" }).id).toBe("project-p1");
       await r.navigate({ to: "/settings/$category", params: { category: "machines" } });
       expect(await screen.findByRole("heading", { name: "Machines" })).toBeDefined();
       expect(screen.getByRole("list", { name: "Coordinator order" })).toBeDefined();

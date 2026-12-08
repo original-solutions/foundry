@@ -10,13 +10,28 @@ export interface PageProps {
   notify: { notify: Notify; desktop: DesktopStatus; onChoose: (change: Partial<Notify>) => void };
 }
 
-export function Page({ title, children }: { title: string; children: ReactNode }) {
+export function Page({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
+  const heading = <h2 className="text-lg font-semibold text-neutral-100">{title}</h2>;
   return (
     <section aria-label={title}>
-      <h2 className="text-lg font-semibold text-neutral-100">{title}</h2>
+      {action ? (
+        <div className="flex items-center justify-between gap-3">
+          {heading}
+          {action}
+        </div>
+      ) : (
+        heading
+      )}
       <div className="mt-3">{children}</div>
     </section>
   );
+}
+
+export function changeMark({ changed = false, stale = false }: { changed?: boolean; stale?: boolean }) {
+  return {
+    className: `border-l-2 ${stale ? "border-l-amber-400" : changed ? "border-l-sky-400" : "border-l-transparent"}`,
+    attributes: { "data-row": "", "data-changed": changed || undefined, "data-stale": stale || undefined },
+  };
 }
 
 export function Row({
@@ -36,9 +51,9 @@ export function Row({
   note?: ReactNode;
   children: ReactNode;
 }) {
-  const mark = stale ? "border-l-amber-400" : changed ? "border-l-sky-400" : "border-l-transparent";
+  const mark = changeMark({ changed, stale });
   return (
-    <div data-row="" data-changed={changed || undefined} data-stale={stale || undefined} className={`grid gap-x-8 gap-y-2 border-b border-l-2 border-b-neutral-800 py-3.5 pl-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] ${mark}`}>
+    <div {...mark.attributes} className={`grid gap-x-8 gap-y-2 border-b border-b-neutral-800 py-3.5 pl-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] ${mark.className}`}>
       <div className="min-w-0">
         {htmlFor ? (
           <label htmlFor={htmlFor} className="block text-sm font-medium text-neutral-200">
