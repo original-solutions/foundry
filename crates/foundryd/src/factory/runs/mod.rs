@@ -1619,7 +1619,10 @@ pub(crate) mod testing {
     use std::sync::{Arc, Mutex, PoisonError};
 
     use foundry_proto::factory::{FactorySettings, ProjectFactory, RunEvent, RunId};
-    use foundry_proto::ids::{MachineId, ProjectId};
+    use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
+    use foundry_proto::record::{MachineSample, Record, Session, Workspace};
+    use foundry_proto::state::SessionState;
+    use foundry_proto::units::Bytes;
     use serde_json::{Value, json};
 
     use super::*;
@@ -2102,34 +2105,130 @@ pub(crate) mod testing {
         }
     }
 
-    /// A guard that holds the lease for `n` checks and then loses it, to cut a step short between
-    /// two of its calls.
-    pub struct HeldFor(pub std::sync::atomic::AtomicUsize);
+    pub struct HeldFor {
+        left: std::sync::atomic::AtomicUsize,
+        generation: u64,
+        lost: Option<Arc<std::sync::atomic::AtomicBool>>,
+    }
 
     impl HeldFor {
         pub fn new(checks: usize) -> Self {
-            Self(std::sync::atomic::AtomicUsize::new(checks))
+            Self {
+                left: std::sync::atomic::AtomicUsize::new(checks),
+                generation: 1,
+                lost: None,
+            }
+        }
+
+        pub fn at(self, generation: u64) -> Self {
+            Self { generation, ..self }
+        }
+
+        pub fn telling(self, lost: Arc<std::sync::atomic::AtomicBool>) -> Self {
+            Self {
+                lost: Some(lost),
+                ..self
+            }
         }
     }
 
     impl Guard for HeldFor {
         fn check(&self) -> Result<u64, crate::factory::worker::LeaseLost> {
             use std::sync::atomic::Ordering;
-            loop {
-                let left = self.0.load(Ordering::SeqCst);
-                if left == 0 {
-                    return Err(crate::factory::worker::LeaseLost {
+            match self
+                .left
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                }) {
+                Ok(_) => Ok(self.generation),
+                Err(_) => {
+                    if let Some(lost) = &self.lost {
+                        lost.store(true, Ordering::SeqCst);
+                    }
+                    Err(crate::factory::worker::LeaseLost {
                         reason: "the test's guard ran out of checks".into(),
-                    });
-                }
-                if self
-                    .0
-                    .compare_exchange(left, left - 1, Ordering::SeqCst, Ordering::SeqCst)
-                    .is_ok()
-                {
-                    return Ok(1);
+                    })
                 }
             }
+        }
+    }
+
+    pub fn workspace_record(owner: MachineId, id: WorkspaceId, name: &str) -> Record<Workspace> {
+        Record {
+            owner,
+            version: 1,
+            deleted: false,
+            body: Workspace {
+                id,
+                project: project_id(),
+                name: name.into(),
+                branch: name.into(),
+                base: "main".into(),
+                setup: None,
+            },
+        }
+    }
+
+    pub fn session_record(
+        owner: MachineId,
+        id: SessionId,
+        workspace: WorkspaceId,
+        state: SessionState,
+    ) -> Record<Session> {
+        Record {
+            owner,
+            version: 1,
+            deleted: false,
+            body: Session {
+                id,
+                workspace,
+                terminal: TerminalId(uuid::Uuid::from_u128(0x5e6)),
+                model: "opus".into(),
+                state,
+                name: None,
+                since: None,
+            },
+        }
+    }
+
+    pub fn sample(owner: MachineId, sessions: u32) -> Record<MachineSample> {
+        Record {
+            owner,
+            version: 3,
+            deleted: false,
+            body: MachineSample {
+                load_per_core: 0.1,
+                free_memory: Bytes(8_000_000_000),
+                free_data_volume: Bytes(100_000_000_000),
+                sessions,
+                update_refused: None,
+                version: None,
+                update_ready: None,
+            },
+        }
+    }
+
+    pub trait Revise<T>: Sized {
+        fn at(self, version: u64) -> Self;
+        fn gone(self) -> Self;
+        fn with(self, change: impl FnOnce(&mut T)) -> Self;
+    }
+
+    impl<T> Revise<T> for Record<T> {
+        fn at(self, version: u64) -> Self {
+            Record { version, ..self }
+        }
+
+        fn gone(self) -> Self {
+            Record {
+                deleted: true,
+                ..self
+            }
+        }
+
+        fn with(mut self, change: impl FnOnce(&mut T)) -> Self {
+            change(&mut self.body);
+            self
         }
     }
 
