@@ -406,7 +406,7 @@ dependencies = [
 
 [[package]]
 name = "foundry-fake-agent"
-version = "0.31.1"
+version = "0.31.2"
 dependencies = [
  "clap",
  "serde",
@@ -416,7 +416,7 @@ dependencies = [
 
 [[package]]
 name = "foundry-holder"
-version = "0.31.1"
+version = "0.31.2"
 dependencies = [
  "bytes",
  "clap",
@@ -429,7 +429,7 @@ dependencies = [
 
 [[package]]
 name = "foundry-proto"
-version = "0.31.1"
+version = "0.31.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -440,7 +440,7 @@ dependencies = [
 
 [[package]]
 name = "foundryd"
-version = "0.31.1"
+version = "0.31.2"
 dependencies = [
  "axum",
  "bytes",
