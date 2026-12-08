@@ -54,9 +54,12 @@ function Harness({ initial }: { initial: Given }) {
 const show = (given: Given = { factory: both }) => renderApp(<Harness initial={given} />);
 
 const bar = () => screen.queryByRole("region", { name: "Unsaved changes" });
-const block = (name: string) => screen.getByRole("region", { name });
+const block = (name: string) => screen.getByRole("rowgroup", { name });
 const input = (label: string) => screen.getByLabelText(label) as HTMLInputElement;
 const type = (label: string, value: string) => fireEvent.change(input(label), { target: { value } });
+const openRuns = (name: string) => fireEvent.click(within(block(name)).getByRole("button", { name: `Runs for ${name}` }));
+const openAdd = () => fireEvent.click(screen.getByRole("button", { name: "Add project" }));
+const addClosed = () => expect(screen.queryByRole("dialog", { name: "Add project" })).toBeNull();
 const flip = (name: string) => fireEvent.click(within(block(name)).getByRole("switch", { name: `Factory for ${name}` }));
 const posts = <T extends { method: string }>(calls: T[]) => calls.filter((c) => c.method === "POST");
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -72,7 +75,7 @@ describe("SettingsProjects", () => {
     expect(within(block("foundry")).getByText("https://github.com/o/foundry.git")).toBeDefined();
     expect(within(first).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("true");
     expect(input("GitHub logins for demo").value).toBe("bot");
-    expect(input("Pause claims for demo").checked).toBe(true);
+    expect(input("Pause claims for demo").getAttribute("aria-checked")).toBe("true");
     expect(within(block("foundry")).getByRole("switch", { name: "Factory for foundry" }).getAttribute("aria-checked")).toBe("false");
     expect(bar()).toBeNull();
   });
@@ -85,6 +88,7 @@ describe("SettingsProjects", () => {
       </FactoryContext.Provider>,
     );
     expect(screen.getByText("No projects yet.")).toBeDefined();
+    openAdd();
     expect(screen.getByLabelText("Name")).toBeDefined();
   });
 
@@ -159,7 +163,7 @@ describe("SettingsProjects", () => {
       fireEvent.click(input("Pause claims for demo"));
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(bar()).toBeNull());
-      expect(input("Pause claims for demo").checked).toBe(true);
+      expect(input("Pause claims for demo").getAttribute("aria-checked")).toBe("true");
 
       type("GitHub logins for demo", "x");
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
@@ -204,7 +208,7 @@ describe("SettingsProjects", () => {
       expect(calls[2].body).toEqual({ on: true, paused: false, logins: ["x"] });
 
       act(() => setGiven({ factory: { ...both, p1: a2 } }));
-      expect(input("Pause claims for demo").checked).toBe(false);
+      expect(input("Pause claims for demo").getAttribute("aria-checked")).toBe("false");
       expect(input("GitHub logins for demo").value).toBe("x");
     });
 
@@ -469,15 +473,14 @@ describe("SettingsProjects", () => {
         ["normal", "Normal"],
         ["low", "Low"],
       ]);
-      expect(within(block("demo")).getByText("A free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half.")).toBeDefined();
+      expect(screen.getByText("Priority: a free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half.")).toBeDefined();
       expect(bar()).toBeNull();
     });
 
-    it("labels the select with a visible Priority label", async () => {
+    it("labels the select with a visible Priority column header", async () => {
       await show();
-      const label = within(block("demo")).getByText("Priority", { selector: "label" }) as HTMLLabelElement;
-      expect(label.htmlFor).toBe(select("demo").id);
-      expect(select("demo").id).not.toBe("");
+      expect(screen.getByRole("columnheader", { name: "Priority" })).toBeDefined();
+      expect(within(block("demo")).getByRole("combobox", { name: "Priority for demo" })).toBe(select("demo"));
     });
 
     it("marks a priority that moved elsewhere and names it as the bar does", async () => {
@@ -601,6 +604,7 @@ describe("SettingsProjects", () => {
 
     it("keeps Add disabled until both a name and a repo URL are typed", async () => {
       await show();
+      openAdd();
       expect(addButton().disabled).toBe(true);
       fireEvent.change(nameField(), { target: { value: "api" } });
       expect(addButton().disabled).toBe(true);
@@ -629,9 +633,10 @@ describe("SettingsProjects", () => {
           </FactoryContext.Provider>
         </>,
       );
+      openAdd();
       fill("api", "git@github.com:o/api.git");
       fireEvent.click(addButton());
-      await waitFor(() => expect(nameField().value).toBe(""));
+      await waitFor(addClosed);
 
       fireEvent.click(screen.getByRole("button", { name: "Show the box" }));
       expect(screen.getByRole("status", { name: "Picked" }).textContent).toBe("p9");
@@ -650,21 +655,25 @@ describe("SettingsProjects", () => {
           </FactoryContext.Provider>
         </>,
       );
+      openAdd();
       expect(bar()).toBeNull();
       fill(" api ", "git@github.com:o/api.git");
       expect(bar()).toBeNull();
       fireEvent.click(addButton());
 
-      await waitFor(() => expect(nameField().value).toBe(""));
+      await waitFor(addClosed);
       expect(calls).toEqual([{ url: "/api/projects", method: "POST", body: { name: "api", repo: "git@github.com:o/api.git", id: expect.stringMatching(uuid) } }]);
-      expect(repoField().value).toBe("");
       expect(screen.getByRole("status", { name: "Picked" }).textContent).toBe("p9");
+      openAdd();
+      expect(nameField().value).toBe("");
+      expect(repoField().value).toBe("");
     });
 
     it("sends an add again under the same id after an answer that came too late, and under a new one once the typing changes", async () => {
       const late = () => json(504, { error: "no answer from studio, the acting coordinator, in time" });
       const calls = mockFetch(late(), late(), json(201, { id: "p9" }), json(201, { id: "p10" }));
       await show();
+      openAdd();
 
       fill("api", "/srv/api.git");
       fireEvent.click(addButton());
@@ -674,7 +683,8 @@ describe("SettingsProjects", () => {
       await waitFor(() => expect(addButton().disabled).toBe(false));
       fireEvent.change(nameField(), { target: { value: "api2" } });
       fireEvent.click(addButton());
-      await waitFor(() => expect(nameField().value).toBe(""));
+      await waitFor(addClosed);
+      openAdd();
       fill("web", "/srv/web.git");
       fireEvent.click(addButton());
       await waitFor(() => expect(calls).toHaveLength(4));
@@ -689,16 +699,18 @@ describe("SettingsProjects", () => {
       let answer: (response: Response) => void = () => {};
       vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))));
       await show();
+      openAdd();
       fill("api", "/srv/api.git");
       fireEvent.click(addButton());
       await waitFor(() => expect(addButton().disabled).toBe(true));
       answer(json(201, { id: "p9" }));
-      await waitFor(() => expect(nameField().value).toBe(""));
+      await waitFor(addClosed);
     });
 
     it("shows a 409's error in the form and keeps what was typed", async () => {
       mockFetch(json(409, { error: 'a project named "demo" already exists' }));
       await show();
+      openAdd();
       fill("Demo", "/srv/demo2.git");
       fireEvent.click(addButton());
 
@@ -710,18 +722,20 @@ describe("SettingsProjects", () => {
     it("clears a refused add's error when the next add goes through", async () => {
       mockFetch(json(409, { error: 'a project named "demo" already exists' }), json(201, { id: "p9" }));
       await show();
+      openAdd();
       fill("demo", "/srv/demo2.git");
       fireEvent.click(addButton());
       await screen.findByRole("alert");
       fireEvent.change(nameField(), { target: { value: "demo2" } });
       fireEvent.click(addButton());
-      await waitFor(() => expect(nameField().value).toBe(""));
+      await waitFor(addClosed);
       expect(screen.queryByRole("alert")).toBeNull();
     });
 
     it("shows a 422's error in the form and keeps what was typed", async () => {
       mockFetch(json(422, { error: "a repo URL holds no spaces, tabs, line breaks or NULs" }));
       await show();
+      openAdd();
       fill("api", "/srv/my repo.git");
       fireEvent.click(addButton());
       expect((await screen.findByRole("alert")).textContent).toMatch(/no spaces/);
@@ -730,7 +744,9 @@ describe("SettingsProjects", () => {
   });
 
   describe("Remove", () => {
+    const more = (name: string) => fireEvent.click(within(block(name)).getByRole("button", { name: `More for ${name}` }));
     const removeAndConfirm = (name: string) => {
+      more(name);
       fireEvent.click(within(block(name)).getByRole("button", { name: `Remove ${name}` }));
       fireEvent.click(within(block(name)).getByRole("button", { name: "Remove from every machine" }));
     };
@@ -738,6 +754,7 @@ describe("SettingsProjects", () => {
     it("asks once more before it removes, and sends nothing when cancelled", async () => {
       const calls = mockFetch();
       await show();
+      more("foundry");
       fireEvent.click(within(block("foundry")).getByRole("button", { name: "Remove foundry" }));
       expect(within(block("foundry")).getByRole("button", { name: "Remove from every machine" })).toBeDefined();
       expect(within(block("demo")).queryByRole("button", { name: "Remove from every machine" })).toBeNull();
@@ -783,8 +800,8 @@ describe("SettingsProjects", () => {
     });
 
     it("leaves out a part with no machines", async () => {
-      await show({ factory: { p1: { on: true, logins: ["os-factory"], login: "os-factory", paused: false, priority: "normal" } }, machines, held: { m1: held(["os-factory"]), m2: held(["os-factory"]), m3: held(["os-factory"]) } });
-      expect(line("demo")!.textContent).toBe("os-factory · held on personal-mac, studio-mini, build-box");
+      await show({ factory: { p1: { on: true, logins: ["os-factory"], login: "os-factory", paused: false, priority: "normal" } }, machines, held: { m1: held(["os-factory"]), m2: held(["os-factory"]), m3: held([]) } });
+      expect(line("demo")!.textContent).toBe("os-factory · held on personal-mac, studio-mini · not on build-box");
     });
 
     it("is amber and says no online machine reports it when only an offline one holds it", async () => {
@@ -835,6 +852,7 @@ describe("SettingsProjects: Vims defaults", () => {
         <SettingsProjects {...pageProps({ state, machines: [] })} />
       </FactoryContext.Provider>,
     );
+    ["portal", "widget", "local"].forEach(openRuns);
     expect(screen.getByRole("switch", { name: "Vims for portal" })).toBeDefined();
     expect(screen.getByRole("switch", { name: "Vims for widget" })).toBeDefined();
     expect(screen.queryByRole("switch", { name: "Vims for local" })).toBeNull();
@@ -847,7 +865,11 @@ describe("SettingsProjects: Vims", () => {
   const hostOn = (over: Partial<ProjectHost> = {}): ProjectHost => ({ kind: "vims", on: true, paused: false, login: "tomkaczocha", template: "tpl", gate_template: "gate-tpl", ...over });
   const fleetOn = (): ProjectFactory => ({ on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal" });
   const none: Record<string, ProjectFactory> = { p1: off, p2: off };
-  const showVims = (over: Given = {}) => show({ factory: none, vims, ...over });
+  const showVims = async (over: Given = {}) => {
+    await show({ factory: none, vims, ...over });
+    openRuns("foundry");
+    openRuns("demo");
+  };
   const vimsBlock = () => within(block("foundry"));
   const host = () => vimsBlock().getByTestId("host").textContent;
   const vimsSwitch = () => vimsBlock().getByRole("switch", { name: "Vims for foundry" });
@@ -1102,7 +1124,10 @@ describe("SettingsProjects: runs that have not ended", () => {
   const reason = "cannot turn vims on while the project has fleet runs that have not ended: #5 (stuck), #8 (claimed), #915 (pr-open), #2340 (building)";
   const guidance =
     "These runs end only while this project's Factory is on. In one save, tick this project's Pause claims and turn Factory on. On the Factory view, stop each building run, merge or close each open pull request, and close the issue of any run still in triage (reopen that issue only once Vims is on). Leave stuck and needs-info issues open; the next pass ends those runs. When the Factory view's Building and In review stations show none of this project's runs, turn Factory off and Vims on in one save, leaving Pause claims ticked. If this list is still here after that save, a run is still open: turn Factory back on and repeat. Once Vims is on, untick Pause claims.";
-  const showRuns = (over: Given = {}) => show({ factory: { p1: off, p2: off }, vims, projectHost: { p2: vimsOff }, machines, statuses: status(), ...over });
+  const showRuns = async (over: Given = {}) => {
+    await show({ factory: { p1: off, p2: off }, vims, projectHost: { p2: vimsOff }, machines, statuses: status(), ...over });
+    openRuns("foundry");
+  };
   const vimsRow = () => within(block("foundry")).getByLabelText("Vims for foundry").closest("[data-row]") as HTMLElement;
   const runs = () => within(vimsRow()).queryByRole("list", { name: "Runs that have not ended" });
   const flipVims = () => fireEvent.click(within(block("foundry")).getByRole("switch", { name: "Vims for foundry" }));
@@ -1199,7 +1224,7 @@ describe("SettingsProjects: the projects table", () => {
   const live = liveRun({ run: "o__demo__42__1", title: "Rework the form", step: "building", machine: ME, minutes_used: 17, workspaces: ["w1"], sessions: ["s1"], pr_url: "https://github.com/o/demo/pull/43" });
   const second = liveRun({ run: "o__demo__44__1", title: "Second run", step: "claimed", machine: ME, minutes_used: 2 });
   const stuck = heldUp({ run: "o__demo__7__1", kind: "stuck", reason: "the gate failed 3 times in a row on the same check", machine: ME });
-  const asking = heldUp({ run: "o__demo__8__1", kind: "needs-info", reason: "which login?", machine: null });
+  const asking = heldUp({ run: "o__demo__8__1", kind: "needs_info", reason: "which login?", machine: null });
   const fleetMachines = fleet([sample(ME, 1), workspace(ME, "w1", "fac/42-1"), terminal(ME, "t1", "w1", "running"), session(ME, "s1", "w1", "t1", "working")], settings({ projects }));
   const showRuns = (over: Given = {}) => show({ factory: both, machines: fleetMachines, statuses: { p1: status("p1", { runs: [live, second], held_up: [stuck, asking] }) }, ...over });
   const chevron = (name: string) => screen.getByRole("button", { name: `Runs for ${name}` });

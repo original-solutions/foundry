@@ -436,10 +436,11 @@ describe("Composer draft", () => {
 
     fireEvent.click(screen.getByRole("link", { name: "Settings" }));
     await waitFor(() => expect(path()).toBe("/settings/projects"));
+    fireEvent.click(screen.getByRole("button", { name: "Add project" }));
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "api" } });
     fireEvent.change(screen.getByLabelText("Repo URL"), { target: { value: "git@github.com:o/api.git" } });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
-    await waitFor(() => expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe(""));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add project" })).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "Settings arrive" }));
     fireEvent.click(screen.getByRole("link", { name: "Back" }));
     await waitFor(() => expect(path()).toBe("/"));

@@ -46,15 +46,15 @@ const workspaceOf = (workspaces: string[], machines: MachineView[]): WorkspaceVi
   return all.find((w) => w.id === id);
 };
 
-function WorkspaceLink({ workspaces, sessions = [], machines, missing }: { workspaces: string[]; sessions?: string[]; machines: MachineView[]; missing: string }) {
+export function WorkspaceLink({ workspaces, sessions = [], machines, missing, children }: { workspaces: string[]; sessions?: string[]; machines: MachineView[]; missing: string; children?: ReactNode }) {
   const workspace = workspaceOf(workspaces, machines);
   if (!workspace) return <span className="text-neutral-500">{missing}</span>;
   const list = rows(workspace);
   const terminal = (list.find((r) => r.session !== undefined && sessions.includes(r.session)) ?? list[0])?.terminal;
   if (!terminal) return <span>{workspace.name}</span>;
   return (
-    <Link to="/terminals/$terminalId" params={{ terminalId: terminal }} className="text-sky-300 hover:underline">
-      {workspace.name}
+    <Link to="/terminals/$terminalId" params={{ terminalId: terminal }} aria-label={children === undefined ? undefined : workspace.name} title={children === undefined ? undefined : workspace.name} className="text-sky-300 hover:underline">
+      {children ?? workspace.name}
     </Link>
   );
 }
