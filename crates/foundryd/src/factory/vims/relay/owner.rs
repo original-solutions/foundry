@@ -1946,7 +1946,7 @@ fn failure_text(ctx: &Ctx, output: &str) -> String {
     tail(&hidden, FAILURE_CHARS).to_owned()
 }
 
-fn store_text(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
+pub(super) fn store_text(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let partial = dir.join(format!(".{name}.partial"));
     let mut file = std::fs::File::create(&partial)?;
