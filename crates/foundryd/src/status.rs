@@ -621,6 +621,54 @@ mod tests {
         );
     }
 
+    mod live_sessions {
+        use super::*;
+
+        #[test]
+        fn only_live_sessions_are_listed_under_their_machine() {
+            let mac = MachineId::random();
+            let id = |record: &AnyRecord| match record {
+                AnyRecord::Session(r) => r.body.id.to_string(),
+                _ => unreachable!(),
+            };
+            let waiting = session(mac, SessionState::WaitingForYou, false);
+            let idle = session(mac, SessionState::Idle, false);
+            let finished = session(mac, SessionState::Finished, false);
+            let failed = session(mac, SessionState::Failed, false);
+            let gone = session(mac, SessionState::Idle, true);
+            let (shown, hidden) = (
+                [id(&waiting), id(&idle)],
+                [id(&finished), id(&failed), id(&gone)],
+            );
+            let out = render(
+                &[
+                    sample(mac, 1, 0.1, 1),
+                    waiting,
+                    idle,
+                    finished,
+                    failed,
+                    gone,
+                ],
+                &settings(&[(mac, "mac")]),
+                None,
+            );
+
+            assert!(out.starts_with("mac  online"), "{out}");
+            assert!(out.contains("1 session\n"), "{out}");
+            for id in &shown {
+                assert!(out.contains(id.as_str()), "{id} is listed: {out}");
+            }
+            for id in &hidden {
+                assert!(!out.contains(id.as_str()), "{id} is not listed: {out}");
+            }
+            assert_eq!(out.matches("\n  session ").count(), 2, "{out}");
+            assert!(out.contains("  waiting_for_you  opus\n"), "{out}");
+            assert!(out.contains("  idle  opus\n"), "{out}");
+            assert!(!out.contains("finished"), "{out}");
+            assert!(!out.contains("failed"), "{out}");
+        }
+    }
+
     #[test]
     fn machines_come_in_settings_order_then_by_id() {
         let (first, second) = (MachineId::random(), MachineId::random());

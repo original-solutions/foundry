@@ -265,6 +265,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_session_is_live_unless_it_is_deleted_finished_or_failed() {
+        let with = |state, deleted| {
+            let mut record = session();
+            record.body.state = state;
+            record.deleted = deleted;
+            record
+        };
+        for state in [
+            SessionState::Starting,
+            SessionState::Working,
+            SessionState::WaitingForYou,
+            SessionState::Idle,
+            SessionState::Stuck,
+            SessionState::Unreachable,
+        ] {
+            assert!(with(state, false).is_live(), "{state:?}");
+            assert!(!with(state, true).is_live(), "deleted {state:?}");
+        }
+        for state in [SessionState::Finished, SessionState::Failed] {
+            assert!(!with(state, false).is_live(), "{state:?}");
+            assert!(!with(state, true).is_live(), "deleted {state:?}");
+        }
+    }
+
+    #[test]
     fn every_record_round_trips() {
         assert_round_trip(&workspace());
         assert_round_trip(&terminal());
