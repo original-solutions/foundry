@@ -864,19 +864,6 @@ mod one_rule_owners {
         "Unreachable",
     ];
 
-    const ENDED_PENDING: &[(&str, usize, &str)] = &[
-        (
-            "factory/vims/relay/keyboard.rs",
-            1,
-            "open pull request #1161 edits this file; it moves to SessionState::is_ended after that merges",
-        ),
-        (
-            "factory/vims/relay/owner.rs",
-            5,
-            "open pull request #1161 edits this file; it moves to SessionState::is_ended after that merges",
-        ),
-    ];
-
     fn production_tokens(path: &str) -> Vec<String> {
         let source = fs::read_to_string(src().join(path)).unwrap();
         tokens(&strip_test_items(&code_only(&source)))
@@ -964,13 +951,9 @@ mod one_rule_owners {
             })
             .filter(|(_, n)| *n > 0)
             .collect();
-        let pending: BTreeMap<String, usize> = ENDED_PENDING
-            .iter()
-            .map(|(path, n, _)| (path.to_string(), *n))
-            .collect();
-        assert_eq!(
-            found, pending,
-            "decide an ended session with SessionState::is_ended"
+        assert!(
+            found.is_empty(),
+            "decide an ended session with SessionState::is_ended: {found:?}"
         );
     }
 
@@ -1131,7 +1114,7 @@ mod one_rule_owners {
 
     #[test]
     fn each_pending_file_exists() {
-        for (path, _, _) in ENDED_PENDING.iter().chain(LABEL_TEXT) {
+        for (path, _, _) in LABEL_TEXT {
             assert!(src().join(path).is_file(), "{path}");
         }
     }
