@@ -63,6 +63,10 @@ describe("withPaths", () => {
   it("puts the paths after the task, a blank line between, a space between paths", () => {
     expect(withPaths("Fix it", ["/a/x.png", "/a/y.pdf"])).toBe("Fix it\n\n/a/x.png /a/y.pdf");
   });
+
+  it("is the paths alone, a space between, when there is no task", () => {
+    expect(withPaths("", ["/a/x.png", "/a/y.pdf"])).toBe("/a/x.png /a/y.pdf");
+  });
 });
 
 describe("makeWorkspace with files", () => {
