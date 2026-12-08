@@ -1016,6 +1016,61 @@ mod tests {
         assert_eq!(poster.login, "original-solutions-foundry[bot]");
     }
 
+    #[test]
+    fn while_the_apps_mints_back_off_a_repo_it_does_not_reach_posts_as_the_login() {
+        let wall = Wall::at(NOW);
+        let wall_now = wall.clone();
+        let failing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fails = failing.clone();
+        let minted = AtomicU64::new(0);
+        let github = Arc::new(FakeGitHub::new(move |call, _| match call {
+            "GET /app" => ok(200, SLUG),
+            PAGE_ONE => ok(200, INSTALLATIONS),
+            MINT_12 if fails.load(Ordering::SeqCst) => ok(502, "{}"),
+            MINT_12 => {
+                let n = minted.fetch_add(1, Ordering::SeqCst) + 1;
+                let expires = format_ts(wall_now.now() + HOUR);
+                ok(
+                    201,
+                    &format!(r#"{{"token":"ghs_12_{n}","expires_at":"{expires}"}}"#),
+                )
+            }
+            "GET /installation/repositories?per_page=100&page=1" => ok(
+                200,
+                r#"{"total_count":2,"repositories":[{"full_name":"rawphp/one"},{"full_name":"RawPHP/Two"}]}"#,
+            ),
+            other => panic!("unexpected call {other}"),
+        }));
+        let secrets = holding(&["rawphp"]);
+        secrets
+            .set("github:softfac-bot", "ghp_loginTokenValue0123456789")
+            .unwrap();
+        let trackers = crate::factory::credential::Trackers::with_app_tokens(
+            secrets.clone(),
+            Arc::new(crate::clock::FakeClock::new()),
+            Arc::new(minter(secrets, github, &wall)),
+        );
+        let logins = ["softfac-bot".to_owned()];
+        let Some(crate::factory::credential::Credential::Login { .. }) =
+            trackers.credential("rawphp/three", &logins)
+        else {
+            panic!("the App does not reach rawphp/three");
+        };
+        failing.store(true, Ordering::SeqCst);
+        let Err(crate::factory::github::NoPoster::Later(_)) =
+            trackers.review_poster("rawphp/one", &logins)
+        else {
+            panic!("a failed mint for a repo the App reaches waits");
+        };
+        let poster = trackers.review_poster("rawphp/three", &logins).unwrap();
+        assert_eq!(poster.login, "softfac-bot");
+        let Err(crate::factory::github::NoPoster::Later(_)) =
+            trackers.review_poster("rawphp/four", &logins)
+        else {
+            panic!("a repo whose reach is not known waits out the backoff");
+        };
+    }
+
     struct LoginsUnreadable(MemorySecrets);
 
     impl Secrets for LoginsUnreadable {

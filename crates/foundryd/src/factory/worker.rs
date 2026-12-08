@@ -367,9 +367,13 @@ impl StoreView {
                 builder.view.held.insert(machine, held);
             }
         }
-        builder.view.protocols = store.last_links().inspect_err(|error| {
-            tracing::warn!("factory: reading the protocols of the links failed: {error}");
-        })?;
+        builder.view.protocols = store.last_links().unwrap_or_else(|error| {
+            tracing::warn!(
+                "factory: reading the protocols of the links failed, so no machine is known to \
+                 speak a protocol a review needs: {error}"
+            );
+            BTreeMap::new()
+        });
         builder.view.protocols.insert(me, PROTOCOL);
         Ok(builder.build())
     }
@@ -2021,6 +2025,41 @@ mod tests {
         );
         assert!(
             !warnings.iter().any(|w| w.contains(&a.to_string())),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn links_this_build_cannot_read_leave_every_peers_protocol_unknown_and_the_view_read() {
+        let (dir, mut store) = open();
+        let a = machine(1);
+        store
+            .apply(
+                &AnyRecord::Workspace(workspace_record(a, 1, false, 10, 1, "run")),
+                a,
+            )
+            .unwrap();
+        store.note_factory_link(a, PROTOCOL).unwrap();
+        let conn = rusqlite::Connection::open(dir.path().join("foundry.db")).unwrap();
+        conn.execute(
+            "UPDATE factory_catch_up SET spoke = 'newer' WHERE peer = ?1",
+            rusqlite::params![a.to_string()],
+        )
+        .unwrap();
+        let logged = Logged::default();
+        let _capture = logged.capture();
+
+        let view =
+            StoreView::read(&store, machine(0), BTreeSet::from([a]), BTreeMap::new()).unwrap();
+
+        assert!(view.workspace_named(project(1), "run").is_some());
+        assert_eq!(view.protocol(Target::Machine(a)), None);
+        assert_eq!(view.protocol(Target::Machine(machine(0))), Some(PROTOCOL));
+        let warnings = logged.warnings();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("protocols of the links")),
             "{warnings:?}"
         );
     }

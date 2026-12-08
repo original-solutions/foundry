@@ -2259,12 +2259,14 @@ impl Gate<'_, '_> {
             }
             None if req.created.is_none() => {
                 let request = if req.review {
-                    match self.review_request(&req)? {
-                        Ok(request) => request,
-                        Err(reason) => {
+                    match self.review_request(&req) {
+                        Ok(Ok(request)) => request,
+                        Ok(Err(reason)) => {
                             let (_, log) = self.fresh()?;
                             return self.could_not_run(&log, req.attempt, req.k, &reason);
                         }
+                        Err(RunError::Tracker(error)) => return self.request_waits(&req, &error),
+                        Err(error) => return Err(error),
                     }
                 } else {
                     gate::request(ctx.config, ctx.project.id, &req.sha, self.run, req.k)

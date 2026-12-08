@@ -201,6 +201,26 @@ impl Gate<'_, '_> {
         Ok(true)
     }
 
+    pub(super) fn request_waits(
+        &self,
+        req: &Req,
+        error: &crate::factory::github::TrackerError,
+    ) -> Result<GateStep, RunError> {
+        self.write(
+            &Step::GateUnseen { k: req.k },
+            "gate-unseen",
+            Some(req.attempt),
+        )?;
+        if req.unseen + 1 < super::UNSEEN_PASSES {
+            return Ok(GateStep::BackingOff {
+                passes_left: super::UNSEEN_PASSES - (req.unseen + 1),
+            });
+        }
+        let (_, log) = self.fresh()?;
+        let reason = format!("the review's request could not be made: {error}");
+        self.could_not_run(&log, req.attempt, req.k, &reason)
+    }
+
     pub(super) fn review_request(
         &self,
         req: &Req,

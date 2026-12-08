@@ -955,6 +955,72 @@ mod tests {
         );
     }
 
+    struct OnlineHost;
+
+    impl crate::factory::worker::HostSource for OnlineHost {
+        fn workspaces_named(
+            &self,
+            _: foundry_proto::ids::ProjectId,
+            _: &str,
+        ) -> Vec<&Record<foundry_proto::record::Workspace>> {
+            Vec::new()
+        }
+        fn terminal(
+            &self,
+            _: foundry_proto::ids::TerminalId,
+        ) -> Option<(foundry_proto::state::TerminalState, Option<i32>)> {
+            None
+        }
+        fn online(&self) -> bool {
+            true
+        }
+        fn unreachable_for(&self) -> std::time::Duration {
+            std::time::Duration::ZERO
+        }
+    }
+
+    #[test]
+    fn a_review_of_a_run_on_a_host_goes_to_a_fleet_machine_that_can_review_never_the_host() {
+        let (mac, vps, settings) = two();
+        let fleet = StoreView::builder()
+            .sample(sample(mac, 0, 0.1))
+            .sample(sample(vps, 4, 0.5))
+            .held(mac, holds(&[LOGIN], true))
+            .held(
+                vps,
+                MachineHeld {
+                    review: true,
+                    ..holds(&[LOGIN], false)
+                },
+            )
+            .online(mac)
+            .online(vps)
+            .speaks(vps, REVIEW_SETUP_SINCE)
+            .build();
+        let host = OnlineHost;
+        let hosted = crate::factory::worker::HostedView {
+            fleet: &fleet,
+            host: Some((foundry_proto::factory::HostKind::Vims, &host)),
+        };
+        assert_eq!(
+            place_review(&hosted, &settings, LOGIN),
+            Ok(Target::Machine(vps))
+        );
+        let without = StoreView::builder()
+            .sample(sample(mac, 0, 0.1))
+            .held(mac, holds(&[LOGIN], true))
+            .online(mac)
+            .build();
+        let hosted = crate::factory::worker::HostedView {
+            fleet: &without,
+            host: Some((foundry_proto::factory::HostKind::Vims, &host)),
+        };
+        assert_eq!(
+            place_review(&hosted, &settings, LOGIN),
+            Err(vec!["mac: no review-gate".to_owned()])
+        );
+    }
+
     #[test]
     fn a_review_goes_to_no_machine_whose_link_is_older_than_review_setup_since() {
         let (_, vps, settings) = two();

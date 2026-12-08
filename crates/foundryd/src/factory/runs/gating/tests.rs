@@ -10058,15 +10058,12 @@ mod review_stage {
         assert!(hub.lock().pulls[&12].draft);
     }
 
-    #[test]
-    fn a_review_token_github_does_not_answer_is_asked_again_and_never_counted() {
+    fn token_unanswered(rig: &mut Rig, hub: &Arc<Hub>, failing: u32) {
         use std::sync::atomic::{AtomicU32, Ordering};
-        let (mut rig, run, hub) = on();
-        let asked = Arc::new(AtomicU32::new(0));
-        let counted = asked.clone();
+        let asked = AtomicU32::new(0);
         rig.tracker = Hiding::new(hub.clone(), Arc::new(|text: &str| text.to_string()))
             .with_poster(Arc::new(move || {
-                if counted.fetch_add(1, Ordering::SeqCst) < 8 {
+                if asked.fetch_add(1, Ordering::SeqCst) < failing {
                     return Err(crate::factory::github::NoPoster::from(
                         crate::factory::github::app::MintError::Refused {
                             owner: "o".into(),
@@ -10080,21 +10077,51 @@ mod review_stage {
                     token: TOKEN.into(),
                 })
             }));
+    }
+
+    fn gate_ended(rig: &mut Rig, run: &RunId) {
         rig.worker.on_create(Ok(gate_ws(1)));
-        view(&mut rig, &run, 1, &[], &[], true);
-        assert_eq!(go(&rig, &run), GateStep::Running);
-        view(&mut rig, &run, 1, &[exited(1, 0)], &[], true);
+        view(rig, run, 1, &[], &[], true);
+        assert_eq!(go(rig, run), GateStep::Running);
+        view(rig, run, 1, &[exited(1, 0)], &[], true);
         rig.worker.on_tail(Ok(PASS_TAIL.into()));
-        for _ in 0..8 {
-            let error = try_go(&rig, &run).unwrap_err();
-            assert!(error.to_string().contains("HTTP 502"), "{error}");
+    }
+
+    #[test]
+    fn a_review_token_github_answers_in_time_is_never_counted() {
+        let (mut rig, run, hub) = on();
+        token_unanswered(&mut rig, &hub, super::super::UNSEEN_PASSES - 1);
+        gate_ended(&mut rig, &run);
+        for left in (1..super::super::UNSEEN_PASSES).rev() {
+            assert_eq!(go(&rig, &run), GateStep::BackingOff { passes_left: left });
         }
-        assert!(!has_step(&rig, &run, "review-could-not-run "));
         assert!(review_creates(&rig).is_empty());
         rig.worker.on_create(Ok(gate_ws(2)));
         assert_eq!(go(&rig, &run), GateStep::Running);
         assert_eq!(review_creates(&rig).len(), 1);
         assert!(!has_step(&rig, &run, "review-could-not-run "));
+    }
+
+    #[test]
+    fn a_review_token_github_never_answers_waits_its_passes_then_could_not_run() {
+        let (mut rig, run, hub) = on();
+        token_unanswered(&mut rig, &hub, u32::MAX);
+        gate_ended(&mut rig, &run);
+        for _ in 1..super::super::UNSEEN_PASSES {
+            assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
+            assert!(!has_step(&rig, &run, "review-could-not-run "));
+        }
+        assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
+        let steps = rig.steps(&run);
+        assert!(
+            steps
+                .iter()
+                .any(|step| step.starts_with("review-could-not-run 1 2 1 1 ")
+                    && step.contains("HTTP 502")),
+            "{steps:?}"
+        );
+        assert!(review_creates(&rig).is_empty());
+        assert!(!gate_holds_slot(&rig.events(&run)));
     }
 
     #[test]
