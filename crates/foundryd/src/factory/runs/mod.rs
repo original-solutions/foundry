@@ -1628,7 +1628,7 @@ pub(crate) mod testing {
     use super::*;
     use crate::clock::FakeClock;
     use crate::factory::config::Limits;
-    use crate::factory::github::read::ApprovalIssue;
+    pub use crate::factory::github::fake::approval_history;
     use crate::factory::github::{
         FakeGitHub, FakeIssue, Hider, Hiding, IssueSnapshot, OtherKind, SnapshotIssue,
     };
@@ -1744,16 +1744,6 @@ pub(crate) mod testing {
             "userContentEdits": {"totalCount": nodes.len(), "nodes": nodes},
         }}}})
         .to_string()
-    }
-
-    pub fn approval_history(
-        labeled_at: &str,
-        by: &str,
-        edits_by: &[(&str, &str)],
-    ) -> ApprovalIssue {
-        let answer: Value =
-            serde_json::from_str(&approval_answer(labeled_at, by, edits_by)).unwrap();
-        serde_json::from_value(answer["data"]["repository"]["issue"].clone()).unwrap()
     }
 
     impl Sim {
