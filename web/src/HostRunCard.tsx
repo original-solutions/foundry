@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { handBack, resumeSession, runEvents, stopSession, takeOver, type Blockers, type FactoryStatus, type HostSession, type ManualWorkspace, type RunEvent } from "./api";
 import { FactoryMark, RunPr } from "./FactoryMark";
-import { parseRun } from "./factory";
+import { gateWorkspace, parseRun, runWorkspace } from "./factory";
 import { newestHostSessions, type FactoryRun } from "./fleet";
 import { integrationOf } from "./integrations";
 import { archiveOf, BlockerLines, LOSING } from "./Archive";
@@ -38,7 +38,7 @@ export const GATE_EVERY = 10_000;
 
 export function gateTail(run: string, events: RunEvent[]): GateOutputs {
   const parts = parseRun(run);
-  const name = parts ? new RegExp(`^fac/${parts.issue}-${parts.attempt}-g(\\d+)$`) : /^fac\/\d+-\d+-g(\d+)$/;
+  const own = parts && runWorkspace(parts);
   let found: { gate: number; text: string } | undefined;
   let requested: number | undefined;
   let latest = 0;
@@ -48,8 +48,8 @@ export function gateTail(run: string, events: RunEvent[]): GateOutputs {
   for (const { event, data } of events) {
     if (typeof data.attempt === "number") latest = Math.max(latest, data.attempt);
     if (event === "gate_cleanup_failed" && typeof data.dir === "string" && typeof data.error === "string") {
-      const gate = name.exec(data.dir)?.[1];
-      if (gate !== undefined) found = { gate: Number(gate), text: data.error };
+      const gate = gateWorkspace(data.dir);
+      if (gate && (own === undefined || gate.run === own)) found = { gate: gate.gate, text: data.error };
     } else if (event === "step_changed" && typeof data.step === "string") {
       const named = ATTEMPT_STEP.exec(data.step);
       if (named) latest = Math.max(latest, Number(named[1]));

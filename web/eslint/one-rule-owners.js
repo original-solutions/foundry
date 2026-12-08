@@ -1,6 +1,7 @@
-export const OWNERS = { ended: "src/labels.ts" };
+export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts" };
 
 const ENDED = ["finished", "failed"];
+const WORKSPACE_NAME = /(^|\W)fac\\?\//;
 const EQUALITY = new Set(["===", "!==", "==", "!="]);
 
 const stringOf = (node) => {
@@ -35,6 +36,7 @@ export default {
     docs: { description: "A rule the web decides in one place is decided only by its owner." },
     messages: {
       ended: `Whether a session has ended is decided by sessionEnded in ${OWNERS.ended}.`,
+      workspaceName: `Factory workspace names are written and read by runWorkspace and gateWorkspace in ${OWNERS.workspaceName}.`,
     },
     schema: [],
   },
@@ -48,7 +50,20 @@ export default {
     const ended = (node, values) => {
       if (!owns("ended") && holdsEnded(values)) context.report({ node, messageId: "ended" });
     };
+    const named = (node, texts) => {
+      if (!owns("workspaceName") && texts.some((text) => WORKSPACE_NAME.test(text))) context.report({ node, messageId: "workspaceName" });
+    };
     return {
+      Literal(node) {
+        if (typeof node.value === "string") named(node, [node.value]);
+        if (node.regex) named(node, [node.regex.pattern]);
+      },
+      JSXText(node) {
+        named(node, [node.value]);
+      },
+      TemplateLiteral(node) {
+        named(node, node.quasis.map((quasi) => quasi.value.cooked ?? quasi.value.raw));
+      },
       LogicalExpression(node) {
         if (node.parent.type === "LogicalExpression" && node.parent.operator === node.operator) return;
         endedBySubject(node, chain(node, node.operator));

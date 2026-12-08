@@ -51,6 +51,27 @@ tester.run("one-rule-owners: session ended", rule, {
   ],
 });
 
+const workspaceName = [{ messageId: "workspaceName" }];
+
+tester.run("one-rule-owners: factory workspace names", rule, {
+  valid: [
+    { code: "const name = runWorkspace(parts);", filename: elsewhere },
+    { code: "const f = 'facts/1'; const g = 'face/2'; const h = /^fact\\//;", filename: elsewhere },
+    { code: "const name = `fac/${issue}-${attempt}`; const gate = /^(fac\\/\\d+-\\d+)-g(\\d+)$/;", filename: "/repo/web/src/factory.ts" },
+  ],
+  invalid: [
+    { code: "gates.set(`${status.project}/fac/${parts.issue}-${parts.attempt}`, mark);", filename: elsewhere, errors: workspaceName },
+    { code: "const GATE_NAME = /^(fac\\/\\d+-\\d+)-g\\d+$/;", filename: elsewhere, errors: workspaceName },
+    { code: "const name = new RegExp(`^fac/${parts.issue}-${parts.attempt}-g(\\\\d+)$`);", filename: elsewhere, errors: workspaceName },
+    { code: "const name = new RegExp('^fac\\\\/\\\\d+');", filename: elsewhere, errors: workspaceName },
+    { code: "const isRun = name.startsWith('fac/');", filename: elsewhere, errors: workspaceName },
+    { code: "const name = 'fac/' + issue + '-' + attempt;", filename: elsewhere, errors: workspaceName },
+    { code: "const el = <span title='fac/12-1' />;", filename: "/repo/web/src/Board.tsx", errors: workspaceName },
+    { code: "const el = <span>fac/12-1</span>;", filename: "/repo/web/src/Board.tsx", errors: workspaceName },
+    { code: "const name = `fac/${issue}-${attempt}`;", filename: "/repo/web/src/factory.test.ts", errors: workspaceName },
+  ],
+});
+
 const web = join(import.meta.dirname, "..");
 const sources = (dir: string): string[] =>
   readdirSync(join(web, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? sources(`${dir}${e.name}/`) : /\.tsx?$/.test(e.name) ? [`${dir}${e.name}`] : []));
