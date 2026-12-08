@@ -1178,6 +1178,7 @@ mod detach {
         let session = taken(rig);
         detach_runs(rig);
         rig.relay.hand_back(session).unwrap();
+        first_detach_listed(rig, json!([{"id": "op_detach", "status": "running"}]));
 
         restarted(rig, session);
 
