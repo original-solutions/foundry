@@ -1088,8 +1088,8 @@ impl Owner {
             self.session.prompt_unconfirmed = previous.prompt_unconfirmed;
             self.session.fresh_resume = previous.fresh_resume;
             self.session.failure = previous.failure;
-            self.session.attempts = previous.attempts;
         }
+        self.session.attempts = recorded_attempts;
         self.session.owner = ctx.me;
         self.session.steps = steps;
         self.session.sent = sent;

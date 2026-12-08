@@ -6912,6 +6912,55 @@ mod split_fleet_takeover {
     }
 
     #[test]
+    fn a_takeover_writes_the_attempt_a_dropped_record_holds_for_a_step_it_has_not_run() {
+        for below in [true, false] {
+            let rig = Rig::new();
+            let session = SessionId::random();
+            if below {
+                put(
+                    &rig,
+                    HostSession {
+                        steps: SessionSteps {
+                            launch: 1,
+                            capture: 1,
+                            ..SessionSteps::default()
+                        },
+                        sent: Some(2),
+                        ..record(session, 1, b(), None)
+                    },
+                );
+            }
+            put(
+                &rig,
+                HostSession {
+                    steps: SessionSteps {
+                        launch: 1,
+                        capture: 1,
+                        ..SessionSteps::default()
+                    },
+                    sent: Some(2),
+                    attempts: BTreeMap::from([("send:3".to_owned(), 2)]),
+                    ..record(session, 2, d(), Some(FENCE_FAILURE))
+                },
+            );
+            fence_ran(&rig, session, 2, d(), 1, 1);
+            step_exited(&rig, session, &SessionStep::Launch(1), 0);
+            step_exited(&rig, session, &SessionStep::Capture(1), 0);
+
+            takeover(&rig, session, 3, 4);
+
+            let written = rig.records_by(c());
+            let written = written.last().expect("the takeover wrote its record");
+            assert_eq!(written.failure, None, "below: {below}, {written:?}");
+            assert_eq!(
+                (written.sent, written.attempts.get("send:3")),
+                (Some(2), Some(&2)),
+                "below: {below}, {written:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_kept_record_whose_writer_s_fence_lists_no_operation_is_warned_of_once_while_settle_waits_on_another_step()
      {
         let logged = Logged::default();
