@@ -2568,7 +2568,7 @@ pub(crate) mod testing {
     use serde_json::{Value, json};
 
     use crate::factory::github::gh::label_write_of;
-    use crate::factory::github::{OtherKind, Tracker, TrackerError};
+    use crate::factory::github::{OtherKind, TrackerError};
     use crate::factory::runs::testing::approval_answer;
 
     pub(crate) const REPO: &str = "rawphp/softfac";
@@ -3031,7 +3031,7 @@ pub(crate) mod testing {
         args.iter().any(|arg| arg.contains("search(type: ISSUE"))
     }
 
-    impl Tracker for Hub {
+    impl crate::factory::github::Gh for Hub {
         fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
             let answer = self.answer(args);
             // Counted as the `gh` seam counts them: a label write that succeeded.

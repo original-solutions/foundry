@@ -5108,18 +5108,29 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
 
     struct Reviewed(Arc<Hub>);
 
+    impl Reviewed {
+        fn hub(&self) -> &Hub {
+            &self.0
+        }
+    }
+
     impl crate::factory::github::Tracker for Reviewed {
-        fn gh(&self, args: &[String]) -> Result<String, crate::factory::github::TrackerError> {
-            if args.first().map(String::as_str) == Some("pr")
-                && args.get(1).map(String::as_str) == Some("ready")
-            {
-                return Ok(String::new());
-            }
-            self.0.gh(args)
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels);
+
+        fn mark_pr_ready(
+            &self,
+            _: &str,
+            _: u64,
+        ) -> Result<(), crate::factory::github::TrackerError> {
+            Ok(())
         }
 
-        fn label_writes(&self, repo: &str) -> u64 {
-            self.0.label_writes(repo)
+        fn mark_pr_draft(
+            &self,
+            _: &str,
+            _: u64,
+        ) -> Result<(), crate::factory::github::TrackerError> {
+            Ok(())
         }
 
         fn pr_feedback(
@@ -6839,7 +6850,7 @@ mod a_pass_that_panics {
 
     struct Panics;
 
-    impl crate::factory::github::Tracker for Panics {
+    impl crate::factory::github::Gh for Panics {
         fn gh(&self, _: &[String]) -> Result<String, TrackerError> {
             panic!("an answer of a shape nobody expected");
         }
@@ -7698,18 +7709,18 @@ mod room_once_claimable {
 mod a_spent_github_limit {
     use super::*;
     use crate::factory::github::gh::testing::{WALL0, calls_in, limit, limiting_gh};
-    use crate::factory::github::{Budget, Budgets, Gh, Tracker, budget_of};
+    use crate::factory::github::{Budget, Budgets, Gh, GhCli, budget_of};
     use crate::factory::runs::testing::whole_issue_read;
 
     const TOKEN: &str = "ghp_madeUpToken1234567890abcdefABCDEF";
 
     struct Routed {
         hub: Arc<Hub>,
-        gh: Arc<Gh>,
+        gh: Arc<GhCli>,
         to_gh: fn(&[String]) -> bool,
     }
 
-    impl Tracker for Routed {
+    impl crate::factory::github::Gh for Routed {
         fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
             if (self.to_gh)(args) {
                 self.gh.gh(args)
@@ -7719,14 +7730,15 @@ mod a_spent_github_limit {
         }
 
         fn label_writes(&self, repo: &str) -> u64 {
-            self.gh.label_writes(repo) + self.hub.label_writes(repo)
+            crate::factory::github::Gh::label_writes(&*self.gh, repo)
+                + crate::factory::github::Gh::label_writes(&*self.hub, repo)
         }
     }
 
-    fn rig_on_gh(dir: &std::path::Path, to_gh: fn(&[String]) -> bool) -> (Rig, Arc<Gh>) {
+    fn rig_on_gh(dir: &std::path::Path, to_gh: fn(&[String]) -> bool) -> (Rig, Arc<GhCli>) {
         let mut rig = Rig::new();
         let gh = Arc::new(
-            Gh::new(
+            GhCli::new(
                 LOGIN,
                 TOKEN,
                 Arc::new(FakeClock::new()),
@@ -8975,18 +8987,21 @@ mod feedback_and_the_fleets_slots {
         found: Vec<crate::factory::github::Feedback>,
     }
 
+    impl Watching {
+        fn hub(&self) -> &crate::factory::pass::testing::Hub {
+            &self.inner
+        }
+    }
+
     impl crate::factory::github::Tracker for Watching {
-        fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
-            if args.first().map(String::as_str) == Some("pr")
-                && args.get(1).map(String::as_str) == Some("ready")
-            {
-                return Ok(String::new());
-            }
-            self.inner.gh(args)
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels);
+
+        fn mark_pr_ready(&self, _: &str, _: u64) -> Result<(), TrackerError> {
+            Ok(())
         }
 
-        fn label_writes(&self, repo: &str) -> u64 {
-            self.inner.label_writes(repo)
+        fn mark_pr_draft(&self, _: &str, _: u64) -> Result<(), TrackerError> {
+            Ok(())
         }
 
         fn pull_request(
@@ -9480,17 +9495,17 @@ mod feedback_and_the_fleets_slots {
 
 mod the_book_follows_the_ledger {
     use super::*;
-    use crate::factory::github::{Commenting, Tracker};
+    use crate::factory::github::Commenting;
 
     struct StatusFails(Arc<crate::factory::pass::testing::Hub>);
 
-    impl Tracker for StatusFails {
+    impl crate::factory::github::Gh for StatusFails {
         fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
             self.0.gh(args)
         }
 
         fn label_writes(&self, repo: &str) -> u64 {
-            self.0.label_writes(repo)
+            crate::factory::github::Gh::label_writes(&*self.0, repo)
         }
     }
 
@@ -9742,7 +9757,6 @@ mod a_failed_claim_keeps_what_the_pass_reserved {
 
 mod a_pass_that_panics_after_a_carried_run_recorded {
     use super::*;
-    use crate::factory::github::Tracker;
 
     struct PanicsOnceClaimed {
         hub: Arc<Hub>,
@@ -9750,7 +9764,7 @@ mod a_pass_that_panics_after_a_carried_run_recorded {
         run: RunId,
     }
 
-    impl Tracker for PanicsOnceClaimed {
+    impl crate::factory::github::Gh for PanicsOnceClaimed {
         fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
             let claimed = self
                 .store
@@ -9765,7 +9779,7 @@ mod a_pass_that_panics_after_a_carried_run_recorded {
         }
 
         fn label_writes(&self, repo: &str) -> u64 {
-            self.hub.label_writes(repo)
+            crate::factory::github::Gh::label_writes(&*self.hub, repo)
         }
     }
 
@@ -10047,7 +10061,7 @@ mod the_sweep_when_the_store_fails {
 
 mod a_pass_that_fails_after_a_carried_run_recorded {
     use super::*;
-    use crate::factory::github::{OtherKind, Tracker};
+    use crate::factory::github::OtherKind;
 
     struct FailsOnceClaimed {
         hub: Arc<Hub>,
@@ -10055,7 +10069,7 @@ mod a_pass_that_fails_after_a_carried_run_recorded {
         run: RunId,
     }
 
-    impl Tracker for FailsOnceClaimed {
+    impl crate::factory::github::Gh for FailsOnceClaimed {
         fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
             let claimed = self
                 .store
@@ -10073,7 +10087,7 @@ mod a_pass_that_fails_after_a_carried_run_recorded {
         }
 
         fn label_writes(&self, repo: &str) -> u64 {
-            self.hub.label_writes(repo)
+            crate::factory::github::Gh::label_writes(&*self.hub, repo)
         }
     }
 
@@ -10140,20 +10154,20 @@ mod a_run_placed_when_the_pass_begins {
 
 mod one_machine_s_session_limit_across_projects {
     use super::*;
-    use crate::factory::github::{Commenting, Tracker, write};
+    use crate::factory::github::{Commenting, write};
 
     struct Meanwhile<'a> {
         hub: Arc<Hub>,
         then: Mutex<Option<Box<dyn FnOnce() + Send + 'a>>>,
     }
 
-    impl Tracker for Meanwhile<'_> {
+    impl crate::factory::github::Gh for Meanwhile<'_> {
         fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
             self.hub.gh(args)
         }
 
         fn label_writes(&self, repo: &str) -> u64 {
-            self.hub.label_writes(repo)
+            crate::factory::github::Gh::label_writes(&*self.hub, repo)
         }
     }
 
@@ -10334,7 +10348,7 @@ mod one_machine_s_session_limit_across_projects {
         panics: bool,
     }
 
-    impl Tracker for FailsOncePicked {
+    impl crate::factory::github::Gh for FailsOncePicked {
         fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
             let picked = self
                 .book
@@ -10356,7 +10370,7 @@ mod one_machine_s_session_limit_across_projects {
         }
 
         fn label_writes(&self, repo: &str) -> u64 {
-            self.hub.label_writes(repo)
+            crate::factory::github::Gh::label_writes(&*self.hub, repo)
         }
     }
 
@@ -11514,7 +11528,7 @@ mod the_snapshot {
         jumped: AtomicBool,
     }
 
-    impl Tracker for Jumps {
+    impl crate::factory::github::Gh for Jumps {
         fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
             if args.join(" ").contains(self.needle) && !self.jumped.swap(true, Ordering::SeqCst) {
                 self.clock.advance(self.by);
@@ -11523,7 +11537,7 @@ mod the_snapshot {
         }
 
         fn label_writes(&self, repo: &str) -> u64 {
-            self.hub.label_writes(repo)
+            crate::factory::github::Gh::label_writes(&*self.hub, repo)
         }
     }
 
@@ -11650,7 +11664,7 @@ mod a_busy_hour {
 
     use super::*;
     use crate::factory::github::gh::testing::{WALL0, fake_gh};
-    use crate::factory::github::{Budget, Budgets, Gh, LoginBudget, Tracker, budget_of};
+    use crate::factory::github::{Budget, Budgets, GhCli, LoginBudget, budget_of};
     use crate::factory::pass::testing::is_search;
     use crate::factory::runs::testing::{any_issue_views, issue_views, pull_views};
 
@@ -11688,7 +11702,7 @@ mod a_busy_hour {
 
     struct Counted {
         hub: Arc<Hub>,
-        gh: Arc<Gh>,
+        gh: Arc<GhCli>,
         dir: PathBuf,
     }
 
@@ -11712,7 +11726,7 @@ cat "$d/answer""#,
         value.to_string()
     }
 
-    impl Tracker for Counted {
+    impl crate::factory::github::Gh for Counted {
         fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
             let answer = self.hub.gh(args);
             if budget_of(args) != Budget::Graphql {
@@ -11735,7 +11749,7 @@ cat "$d/answer""#,
         }
 
         fn label_writes(&self, repo: &str) -> u64 {
-            self.hub.label_writes(repo)
+            crate::factory::github::Gh::label_writes(&*self.hub, repo)
         }
     }
 
@@ -11870,7 +11884,7 @@ cat "$d/answer""#,
             let clock = Arc::new(FakeClock::new());
             let budget = Budgets::default().of(LOGIN);
             let gh = Arc::new(
-                Gh::new(LOGIN, TOKEN, clock.clone(), budget.clone())
+                GhCli::new(LOGIN, TOKEN, clock.clone(), budget.clone())
                     .with_program(program)
                     .with_wall(Arc::new(|| WALL0)),
             );

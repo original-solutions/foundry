@@ -32,14 +32,6 @@
 //! - There is no T3 project to look up, no host or cloud launch message and no cooldown
 //!   fallback of the model: the session starts on the fleet's model and effort. A gate lock
 //!   file is a gate workspace that is running: a `gate_checkout` with no `gate_finished`.
-//! - The tracker has no `openPullRequestsClosing`, so it is asked here, privately, over
-//!   [`Tracker::gh`].
-
-use foundry_proto::factory::{RunEvent, RunId, TurnMode};
-use foundry_proto::ids::{SessionId, WorkspaceId};
-use foundry_proto::record::{Record, Workspace};
-use foundry_proto::state::{SessionState, TerminalState};
-use serde::Deserialize;
 
 use super::progress::{
     API_ERROR_CODE, Seen, TIME_LIMIT, UNCONFIRMED_CODE, build_name, read_progress, step_text,
@@ -51,12 +43,10 @@ use super::{
     progress_from, session_id, stop_session, workspace_id,
 };
 use crate::factory::github::read::{
-    gh_json, is_branch_path, is_plain_ref_name, is_safe_branch_name, is_utc_second,
-    issue_query_args,
+    is_branch_path, is_plain_ref_name, is_safe_branch_name, is_utc_second,
 };
 use crate::factory::github::{
-    Claim, FactoryIdentity, IssueDetail, OpenPullRequest, OtherKind, Tracker, TrackerError,
-    newest_claim,
+    Claim, FactoryIdentity, IssueDetail, OtherKind, TrackerError, newest_claim,
 };
 use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, Outcome, ResumedFrom, names,
@@ -73,6 +63,10 @@ use crate::factory::text;
 use crate::factory::worker::{CreateWorkspace, Target, WorkerError};
 use crate::sessions::factory::{BODY_PATH, FactoryStart, SendRefused};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
+use foundry_proto::factory::{RunEvent, RunId, TurnMode};
+use foundry_proto::ids::{SessionId, WorkspaceId};
+use foundry_proto::record::{Record, Workspace};
+use foundry_proto::state::{SessionState, TerminalState};
 
 /// What the setup of a build workspace that failed says as its reason. The terminal's tail is
 /// quoted below it.
@@ -526,92 +520,6 @@ fn repair_claim(
         end_run("claim-cut-short");
     }
     Err(error)
-}
-
-/// The query for the open pull requests that close an issue, as GitHub links them: onto the
-/// default branch only, so a pull request onto another base is found by its branch.
-pub const CLOSING_PRS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { closedByPullRequestsReferences(first: 50, includeClosedPrs: false) { nodes { number url state headRefName baseRefName isCrossRepository author { __typename login } } } } } }";
-
-/// The open pull requests GitHub links to `issue` as closing it, one call. A bot's login is
-/// written `app/<login>`, as `gh pr list` writes it.
-pub fn open_pull_requests_closing<G: Tracker + ?Sized>(
-    tracker: &G,
-    repo: &str,
-    issue: u64,
-) -> Result<Vec<OpenPullRequest>, TrackerError> {
-    #[derive(Deserialize)]
-    struct Answer {
-        data: Data,
-    }
-    #[derive(Deserialize)]
-    struct Data {
-        repository: Repository,
-    }
-    #[derive(Deserialize)]
-    struct Repository {
-        issue: ClosingIssue,
-    }
-    #[derive(Deserialize)]
-    struct ClosingIssue {
-        #[serde(rename = "closedByPullRequestsReferences")]
-        closed_by: Nodes,
-    }
-    #[derive(Deserialize)]
-    struct Nodes {
-        nodes: Vec<Listed>,
-    }
-    #[derive(Deserialize)]
-    struct Listed {
-        number: u64,
-        url: String,
-        state: String,
-        #[serde(rename = "headRefName")]
-        head_ref_name: String,
-        #[serde(rename = "baseRefName")]
-        base_ref_name: String,
-        #[serde(rename = "isCrossRepository")]
-        is_cross_repository: bool,
-        #[serde(default)]
-        author: Option<Author>,
-    }
-    #[derive(Deserialize)]
-    struct Author {
-        login: String,
-        #[serde(rename = "__typename", default)]
-        typename: Option<String>,
-    }
-    let args = issue_query_args(repo, CLOSING_PRS_QUERY, issue)?;
-    let answer: Answer = gh_json(
-        tracker,
-        &args,
-        "a GraphQL response with the issue's closing pull requests",
-    )?;
-    Ok(answer
-        .data
-        .repository
-        .issue
-        .closed_by
-        .nodes
-        .into_iter()
-        .filter(|node| node.state == "OPEN")
-        .map(|node| OpenPullRequest {
-            number: node.number,
-            url: node.url,
-            head_ref: node.head_ref_name,
-            base_ref: node.base_ref_name,
-            cross_repository: node.is_cross_repository,
-            author: node
-                .author
-                .filter(|author| !author.login.is_empty())
-                .map(|author| {
-                    if author.typename.as_deref() == Some("Bot") {
-                        format!("app/{}", author.login)
-                    } else {
-                        author.login
-                    }
-                }),
-        })
-        .collect())
 }
 
 pub fn is_own_pull(author: Option<&str>, identity: &FactoryIdentity) -> bool {
@@ -1347,7 +1255,9 @@ fn existing_pull_request(
         }
     }
     let identity = ctx.project.identity();
-    let newest = open_pull_requests_closing(ctx.tracker()?, ctx.repo(), issue)?
+    let newest = ctx
+        .tracker()?
+        .open_pull_requests_closing(ctx.repo(), issue)?
         .into_iter()
         .filter(|pull| {
             is_own_pull(pull.author.as_deref(), &identity)

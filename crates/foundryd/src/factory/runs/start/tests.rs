@@ -480,7 +480,7 @@ mod a_fresh_ready_issue {
         attempts: std::sync::Mutex<Vec<String>>,
     }
 
-    impl Tracker for Issues {
+    impl crate::factory::github::Gh for Issues {
         fn gh(&self, args: &[String]) -> Result<String, crate::factory::github::TrackerError> {
             let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
             if let ["api", path] = args_ref.as_slice() {
@@ -2701,6 +2701,7 @@ mod the_launch {
 
     mod the_approval_checked_before_the_session {
         use super::*;
+        use crate::factory::github::Tracker;
 
         #[test]
         fn is_checked_before_the_session_starts_not_after() {
@@ -6457,6 +6458,7 @@ mod the_launch {
 
     mod the_query_for_the_pull_requests_closing_the_issue {
         use super::*;
+        use crate::factory::github::read::{CLOSING_PRS_QUERY, open_pull_requests_closing};
         use crate::factory::github::{Answer, FakeTracker};
 
         #[test]

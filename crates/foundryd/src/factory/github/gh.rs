@@ -1,6 +1,6 @@
 //! The tracker through `gh`, each call ended within 30 seconds.
 //!
-//! [`Gh`] runs `gh` with the project's credential's token (a login's or the App's) in `GH_TOKEN`, in the child's environment only: the
+//! [`GhCli`] runs `gh` with the project's credential's token (a login's or the App's) in `GH_TOKEN`, in the child's environment only: the
 //! token is never an argument, a log line or an error. A call still running 30 seconds after it
 //! started, on the factory's clock, is killed with everything it started and is
 //! [`TrackerError::Timeout`]. [`finish`] reads how a call ended, for the real `gh` and for the
@@ -10,7 +10,7 @@
 //! trackers share. The first
 //! call after an hour on the clock logs one line with the hour's counts and starts them again.
 //!
-//! A budget that GitHub says is spent is paused for the login: [`Gh`] refuses that budget's
+//! A budget that GitHub says is spent is paused for the login: [`GhCli`] refuses that budget's
 //! commands with [`TrackerError::Paused`], without starting `gh`, until GitHub's reset time when
 //! it is known and [`UNKNOWN_RESET_WAIT`] otherwise. A secondary limit or HTTP 429 has no known
 //! reset time. The pause is logged once when it starts and once when it ends: when the first
@@ -29,7 +29,7 @@
 //! asks a client to wait.
 //!
 //! Each label write that succeeded is counted by its repo there too ([`label_write_of`]), and
-//! [`Tracker::label_writes`] reads the count, so a snapshot can tell it moved.
+//! [`Gh::label_writes`] reads the count, so a snapshot can tell it moved.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -38,7 +38,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use super::{OtherKind, Tracker, TrackerError};
+use super::{Gh, OtherKind, TrackerError};
 use crate::clock::Clock;
 use crate::factory::ledger::{WallClock, format_ts, parse_ts, system_ms};
 use crate::process;
@@ -517,7 +517,7 @@ impl PauseLine {
     }
 }
 
-/// What the calls of one login have spent, shared by every [`Gh`] for the login. It is the
+/// What the calls of one login have spent, shared by every [`GhCli`] for the login. It is the
 /// per-login state at the seam, held as `Arc<Mutex<LoginBudget>>`. It also holds each budget's
 /// pause: a budget in `spent_until` refuses its commands until the pause has passed.
 #[derive(Debug, Default)]
@@ -778,7 +778,7 @@ fn hourly_line(login: &str, budget: &LoginBudget) -> String {
 }
 
 /// The tracker for one GitHub login, through the `gh` CLI.
-pub struct Gh {
+pub struct GhCli {
     login: String,
     token: String,
     clock: Arc<dyn Clock>,
@@ -787,16 +787,16 @@ pub struct Gh {
     wall: WallClock,
 }
 
-impl fmt::Debug for Gh {
+impl fmt::Debug for GhCli {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Gh")
+        f.debug_struct("GhCli")
             .field("login", &self.login)
             .field("program", &self.program)
             .finish_non_exhaustive()
     }
 }
 
-impl Gh {
+impl GhCli {
     /// The tracker that acts as `login` with `token`, timing each call on `clock` and counting
     /// it in `budget`, the one every tracker for the login shares.
     pub fn new(
@@ -939,7 +939,7 @@ impl Gh {
     }
 }
 
-impl Tracker for Gh {
+impl Gh for GhCli {
     fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
         let kind = budget_of(args);
         let claimed = self
@@ -1009,7 +1009,7 @@ impl Tracker for Gh {
     }
 }
 
-/// Fake `gh` programs, for the tests of the crate that run a real [`Gh`].
+/// Fake `gh` programs, for the tests of the crate that run a real [`GhCli`].
 #[cfg(test)]
 pub(crate) mod testing {
     use std::fs;
@@ -1099,8 +1099,8 @@ mod tests {
         parts.iter().map(|part| part.to_string()).collect()
     }
 
-    fn gh_at(program: &Path, clock: Arc<dyn Clock>) -> Gh {
-        Gh::new("rawphp", TOKEN, clock, Budgets::default().of("rawphp")).with_program(program)
+    fn gh_at(program: &Path, clock: Arc<dyn Clock>) -> GhCli {
+        GhCli::new("rawphp", TOKEN, clock, Budgets::default().of("rawphp")).with_program(program)
     }
 
     fn counts_of(budget: &Arc<Mutex<LoginBudget>>) -> BTreeMap<(Budget, String), u64> {
@@ -1164,7 +1164,7 @@ mod tests {
         let budgets = Budgets::default();
         let clock: Arc<dyn Clock> = Arc::new(FakeClock::new());
         let make = |login: &str| {
-            Gh::new(login, TOKEN, clock.clone(), budgets.of(login)).with_program(&program)
+            GhCli::new(login, TOKEN, clock.clone(), budgets.of(login)).with_program(&program)
         };
         make("tomkaczocha")
             .gh(&args(&["issue", "view", "1"]))
@@ -1192,7 +1192,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let program = fake_gh(dir.path(), "echo boom >&2; exit 1");
         let budget = Budgets::default().of("rawphp");
-        let gh = Gh::new("rawphp", TOKEN, Arc::new(FakeClock::new()), budget.clone())
+        let gh = GhCli::new("rawphp", TOKEN, Arc::new(FakeClock::new()), budget.clone())
             .with_program(&program);
         gh.gh(&args(&["api", "repos/o/r/issues/5"])).unwrap_err();
         assert_eq!(count(&budget, Budget::Rest, "api repos/o/r/issues/N"), 1);
@@ -1204,7 +1204,7 @@ mod tests {
         let answer = dir.path().join("answer");
         let program = fake_gh(dir.path(), &format!("cat '{}'", answer.display()));
         let budget = Budgets::default().of("rawphp");
-        let gh = Gh::new("rawphp", TOKEN, Arc::new(FakeClock::new()), budget.clone())
+        let gh = GhCli::new("rawphp", TOKEN, Arc::new(FakeClock::new()), budget.clone())
             .with_program(&program);
         let call = args(&["api", "graphql", "-f", "query=x"]);
         let limited = |cost: u64, remaining: u64| {
@@ -1255,7 +1255,7 @@ mod tests {
         let clock = Arc::new(FakeClock::new());
         let budget = Budgets::default().of("rawphp");
         let gh_running = |body: &str| {
-            Gh::new("rawphp", TOKEN, clock.clone(), budget.clone())
+            GhCli::new("rawphp", TOKEN, clock.clone(), budget.clone())
                 .with_program(fake_gh(dir.path(), body))
         };
 
@@ -1313,7 +1313,7 @@ mod tests {
         );
         let clock = Arc::new(FakeClock::new());
         let budget = Budgets::default().of("rawphp");
-        let gh = Gh::new("rawphp", TOKEN, clock.clone(), budget.clone()).with_program(&program);
+        let gh = GhCli::new("rawphp", TOKEN, clock.clone(), budget.clone()).with_program(&program);
         let logged = crate::test_log::Logged::default();
         let _capture = logged.capture();
         let call = args(&["api", "graphql", "-f", "query=x"]);
@@ -1365,7 +1365,7 @@ mod tests {
         let answer = dir.path().join("status");
         let program = fake_gh(dir.path(), &format!("exit $(cat '{}')", answer.display()));
         let budget = Budgets::default().of("rawphp");
-        let gh = Gh::new("rawphp", TOKEN, Arc::new(FakeClock::new()), budget.clone())
+        let gh = GhCli::new("rawphp", TOKEN, Arc::new(FakeClock::new()), budget.clone())
             .with_program(&program);
         let edit = args(&[
             "issue",
@@ -1502,7 +1502,7 @@ mod tests {
         let program = fake_gh(dir.path(), "echo ok");
         let clock = Arc::new(FakeClock::new());
         let budget = Budgets::default().of("rawphp");
-        let gh = Gh::new("rawphp", TOKEN, clock.clone(), budget.clone()).with_program(&program);
+        let gh = GhCli::new("rawphp", TOKEN, clock.clone(), budget.clone()).with_program(&program);
         let logged = crate::test_log::Logged::default();
         let _capture = logged.capture();
         let call = args(&["issue", "view", "1"]);
@@ -1534,7 +1534,7 @@ mod tests {
         );
         let clock = Arc::new(FakeClock::new());
         let budget = Budgets::default().of("rawphp");
-        let gh = Gh::new("rawphp", TOKEN, clock.clone(), budget).with_program(&program);
+        let gh = GhCli::new("rawphp", TOKEN, clock.clone(), budget).with_program(&program);
         let logged = crate::test_log::Logged::default();
         let _capture = logged.capture();
         let call = args(&[
@@ -1951,7 +1951,7 @@ mod tests {
 
     #[test]
     fn the_command_sets_the_token_and_clears_every_other_credential_variable() {
-        let gh = Gh::new(
+        let gh = GhCli::new(
             "rawphp",
             TOKEN,
             Arc::new(FakeClock::new()),
@@ -1982,7 +1982,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let ran = dir.path().join("ran");
             let program = fake_gh(dir.path(), &format!("touch '{}'", ran.display()));
-            let gh = Gh::new(
+            let gh = GhCli::new(
                 "rawphp",
                 token,
                 Arc::new(FakeClock::new()),
@@ -2407,7 +2407,7 @@ mod tests {
         wall: Arc<std::sync::atomic::AtomicU64>,
         budgets: Budgets,
         budget: Arc<Mutex<LoginBudget>>,
-        gh: Gh,
+        gh: GhCli,
     }
 
     impl PauseRig {
@@ -2418,7 +2418,7 @@ mod tests {
             let wall = Arc::new(std::sync::atomic::AtomicU64::new(WALL0));
             let budgets = Budgets::default();
             let budget = budgets.of("rawphp");
-            let gh = Gh::new("rawphp", TOKEN, clock.clone(), budget.clone())
+            let gh = GhCli::new("rawphp", TOKEN, clock.clone(), budget.clone())
                 .with_program(&program)
                 .with_wall({
                     let wall = wall.clone();
@@ -2614,7 +2614,7 @@ mod tests {
         assert_eq!(spent.graphql().unwrap().trim(), "ok");
         assert_eq!(spent.calls(), 2);
         // Another login still goes through to gh, and is limited by gh, not refused.
-        let other = Gh::new(
+        let other = GhCli::new(
             "other",
             TOKEN,
             spent.clock.clone(),

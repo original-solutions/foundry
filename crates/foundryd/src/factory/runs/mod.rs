@@ -51,10 +51,10 @@ use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::Machine;
 
 use super::config::ProjectConfig;
-use super::github::read::{factory_state, gh_pages};
+use super::github::read::factory_state;
 use super::github::{
-    Commenting, FactoryIdentity, IssueDetail, IssueSnapshot, MARKER, PullRequest, SnapshotIssue,
-    TrackerError,
+    Commenting, FactoryIdentity, IssueDetail, IssueSnapshot, MARKER, OwnComment, PullRequest,
+    SnapshotIssue, TrackerError, as_posted_body,
 };
 use super::ledger::events::{Cause, CauseStep, Event, Outcome, PrEnd};
 use super::ledger::{Ledger, LedgerError};
@@ -1059,62 +1059,15 @@ fn newest_comment_starts_with(
     Ok(newest.is_some_and(|own| own.id > above && own.body.starts_with(prefix)))
 }
 
-/// A comment as GitHub lists it.
-#[derive(serde::Deserialize)]
-struct CommentRow {
-    id: u64,
-    #[serde(default)]
-    user: Option<CommentUser>,
-    #[serde(default)]
-    body: Option<String>,
-    #[serde(default)]
-    created_at: Option<String>,
-}
-
-#[derive(serde::Deserialize)]
-struct CommentUser {
-    login: String,
-}
-
-/// The newest comment of the factory that ends with its marker: [`newest_own`].
-pub(crate) struct OwnComment {
-    pub id: u64,
-    /// As [`as_posted`] gives a text: lines ended `\n`, the end trimmed.
-    pub body: String,
-    /// GitHub's creation time; empty when GitHub gave none.
-    pub created_at: String,
-}
-
 pub(crate) fn newest_own(ctx: &RunContext<'_>, issue: u64) -> Result<Option<OwnComment>, RunError> {
-    let args = vec![
-        "api".to_string(),
-        format!("repos/{}/issues/{issue}/comments?per_page=100", ctx.repo()),
-        "--paginate".to_string(),
-    ];
-    let rows: Vec<CommentRow> = gh_pages(ctx.tracker()?, &args, "JSON arrays of comments")?;
-    let identity = ctx.project.identity();
-    Ok(rows
-        .into_iter()
-        .filter(|row| identity.is_own_comment(row.user.as_ref().map(|user| user.login.as_str())))
-        .filter_map(|row| {
-            let body = normal(&row.body.unwrap_or_default());
-            body.ends_with(MARKER).then(|| OwnComment {
-                id: row.id,
-                body,
-                created_at: row.created_at.unwrap_or_default(),
-            })
-        })
-        .max_by_key(|own| own.id))
-}
-
-/// A comment's body with its lines ended `\n` and its end trimmed.
-fn normal(body: &str) -> String {
-    body.replace("\r\n", "\n").trim_end().to_owned()
+    Ok(ctx
+        .tracker()?
+        .newest_own(ctx.repo(), issue, &ctx.project.identity())?)
 }
 
 /// `said` as the factory's comment holds it once posted, in the form [`newest_own`] gives.
 pub(crate) fn as_posted(ctx: &RunContext<'_>, said: &str) -> String {
-    normal(&format!(
+    as_posted_body(&format!(
         "{}\n\n{MARKER}",
         text::for_comment(&ctx.hide(said))
     ))
@@ -1672,7 +1625,7 @@ pub(crate) mod testing {
     use super::*;
     use crate::clock::FakeClock;
     use crate::factory::config::Limits;
-    use crate::factory::github::{Hiding, IssueSnapshot, OtherKind, SnapshotIssue, Tracker};
+    use crate::factory::github::{Hiding, IssueSnapshot, OtherKind, SnapshotIssue};
     use crate::factory::ledger::testing::{T0, open_store, ticking};
     use crate::factory::worker::{AlwaysHeld, FakeWorker, Guard, StoreView, Target};
     use foundry_proto::hex::Hex;
@@ -2143,7 +2096,7 @@ pub(crate) mod testing {
         }
     }
 
-    impl Tracker for Sim {
+    impl crate::factory::github::Gh for Sim {
         fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
             self.answer(args)
         }

@@ -29,8 +29,8 @@ Whose comments, claims and pull requests count as the factory's is a trust bound
 ## Code
 
 - `crates/foundryd/src/factory/github/read.rs`: `FactoryIdentity`, `FactoryIdentity::is_factory`, `FactoryIdentity::is_own_comment`, `FactoryIdentity::is_own_login`, `judge_claimed_approval`, `judge_chosen_label`, `claimed_approval`
-- `crates/foundryd/src/factory/github/write.rs`: `upsert_status_comment`, `newest_claim`
-- `crates/foundryd/src/factory/github/mod.rs`: `Tracker::claimed_approval`, `Commenting::upsert_status_comment`
+- `crates/foundryd/src/factory/github/write.rs`: `upsert_status_comment`, `newest_claim`, `newest_own`
+- `crates/foundryd/src/factory/github/mod.rs`: `Tracker::claimed_approval`, `Commenting::upsert_status_comment`, `Commenting::newest_own`
 - `crates/foundryd/src/factory/runs/mod.rs`: `RunProject::identity`, `RunContext::unassign`, `RunContext::upsert_status`, `newest_own`
 - `crates/foundryd/src/factory/runs/start.rs`: `is_own_pull`, `repair_claim`, `advance`, `takeover`, `existing_pull_request`
 - `crates/foundryd/src/factory/runs/building.rs`: `release_old_claim`

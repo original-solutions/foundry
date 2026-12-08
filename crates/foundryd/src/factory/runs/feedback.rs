@@ -1735,7 +1735,7 @@ mod tests {
     use crate::factory::github::read::{
         Activity, Comment, Feedback as Item, FeedbackKind as ItemKind, InlineComment as ItemInline,
     };
-    use crate::factory::github::{Commenting, OtherKind, Tracker, TrackerError};
+    use crate::factory::github::{Commenting, Gh, OtherKind, Tracker, TrackerError};
     use crate::factory::ledger::events::{Cause, CauseStep, Event, ResumedFrom};
     use crate::factory::lifecycle::State;
     use crate::factory::messages::{self, LAUNCH_FAILED};
@@ -1796,19 +1796,35 @@ mod tests {
     /// GitHub as a feedback round reads it: the instructors' reviews and comments that a test
     /// sets, over the simulator for everything else. Every call, the two reads included,
     /// counts, so the `n`-th can fail with its effect kept or lost.
-    struct Hub {
+    struct Counter {
         sim: Arc<Sim>,
         state: Mutex<HubState>,
     }
 
+    struct Hub(Counter);
+
+    impl std::ops::Deref for Hub {
+        type Target = Counter;
+
+        fn deref(&self) -> &Counter {
+            &self.0
+        }
+    }
+
     impl Hub {
         fn new(sim: Arc<Sim>) -> Self {
-            Self {
+            Self(Counter {
                 sim,
                 state: Mutex::new(HubState::default()),
-            }
+            })
         }
 
+        fn counter(&self) -> &Counter {
+            &self.0
+        }
+    }
+
+    impl Counter {
         fn lock(&self) -> std::sync::MutexGuard<'_, HubState> {
             self.state.lock().unwrap_or_else(PoisonError::into_inner)
         }
@@ -1866,10 +1882,14 @@ mod tests {
         }
     }
 
-    impl Tracker for Hub {
+    impl Gh for Counter {
         fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
             self.count(|| self.sim.gh(args))
         }
+    }
+
+    impl Tracker for Hub {
+        crate::factory::github::forward_tracker!(counter => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft);
 
         fn pr_feedback(
             &self,

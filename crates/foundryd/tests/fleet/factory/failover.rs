@@ -224,7 +224,7 @@ struct Trapped {
     trap: Arc<Trap>,
 }
 
-impl Tracker for Trapped {
+impl foundryd::factory::github::Gh for Trapped {
     fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
         self.trap.enter()?;
         let rule = {
@@ -251,7 +251,7 @@ impl Tracker for Trapped {
     }
 
     fn label_writes(&self, repo: &str) -> u64 {
-        self.inner.label_writes(repo)
+        foundryd::factory::github::Gh::label_writes(&*self.inner, repo)
     }
 }
 
