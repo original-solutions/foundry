@@ -2436,6 +2436,84 @@ mod tests {
             assert_eq!(read.text, None);
         }
 
+        async fn read_ac(dir: &Path) -> FileRead {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(20),
+                file_read(&Git::new(), dir, FactoryFile::AcReceipt, &head(dir)),
+            )
+            .await
+            .expect("the read must not hang")
+            .unwrap()
+        }
+
+        #[tokio::test]
+        async fn a_factory_directory_that_is_a_link_is_not_read_even_inside_the_worktree() {
+            let dir = repo();
+            write(dir.path(), "elsewhere/ac-receipt.txt", "criterion: One.\n");
+            std::os::unix::fs::symlink(dir.path().join("elsewhere"), dir.path().join(".factory"))
+                .unwrap();
+
+            assert_eq!(read_ac(dir.path()).await.text, None);
+        }
+
+        #[tokio::test]
+        async fn a_factory_file_that_is_a_link_to_a_file_inside_the_worktree_is_not_read() {
+            let dir = repo();
+            write(dir.path(), "elsewhere/real.txt", "criterion: One.\n");
+            std::fs::create_dir_all(dir.path().join(".factory")).unwrap();
+            std::os::unix::fs::symlink(
+                dir.path().join("elsewhere/real.txt"),
+                dir.path().join(".factory/ac-receipt.txt"),
+            )
+            .unwrap();
+
+            assert_eq!(read_ac(dir.path()).await.text, None);
+        }
+
+        #[tokio::test]
+        async fn a_fifo_at_the_factory_file_name_is_not_read_and_does_not_hang() {
+            let dir = repo();
+            std::fs::create_dir_all(dir.path().join(".factory")).unwrap();
+            nix::unistd::mkfifo(
+                &dir.path().join(".factory/ac-receipt.txt"),
+                nix::sys::stat::Mode::from_bits_truncate(0o600),
+            )
+            .unwrap();
+
+            assert_eq!(read_ac(dir.path()).await.text, None);
+        }
+
+        #[tokio::test]
+        async fn a_fifo_at_the_factory_directory_name_is_not_read_and_does_not_hang() {
+            let dir = repo();
+            nix::unistd::mkfifo(
+                &dir.path().join(".factory"),
+                nix::sys::stat::Mode::from_bits_truncate(0o600),
+            )
+            .unwrap();
+
+            assert_eq!(read_ac(dir.path()).await.text, None);
+        }
+
+        #[tokio::test]
+        async fn a_directory_at_the_factory_file_name_is_not_read() {
+            let dir = repo();
+            std::fs::create_dir_all(dir.path().join(".factory/ac-receipt.txt")).unwrap();
+
+            assert_eq!(read_ac(dir.path()).await.text, None);
+        }
+
+        #[tokio::test]
+        async fn a_plain_factory_file_is_still_read() {
+            let dir = repo();
+            write(dir.path(), ".factory/ac-receipt.txt", "criterion: One.\n");
+
+            assert_eq!(
+                read_ac(dir.path()).await.text.as_deref(),
+                Some("criterion: One.\n")
+            );
+        }
+
         fn script(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
             use std::os::unix::fs::PermissionsExt;
             let path = dir.join(name);
