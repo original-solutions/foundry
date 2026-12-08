@@ -666,6 +666,10 @@ async fn file(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiE
     Ok(Json(value).into_response())
 }
 
+const RECEIPT_CAP: usize = 256 * 1024;
+const TEXT_CAP: u64 = 1024 * 1024;
+const TEXTS_CAP: u64 = 3 * 1024 * 1024;
+const NAMED_CAP: usize = 500;
 const GIT_LIMIT: Duration = Duration::from_secs(30);
 
 struct Git {
@@ -738,7 +742,12 @@ async fn file_read(
         Some(1) => return Err(ReadError::BadCommit),
         _ => return Err(ReadError::Failed("a git call failed")),
     }
-    let text = file_text(worktree, file);
+    let mut text = file_text(worktree, file);
+    let mut too_large = Vec::new();
+    if text.as_ref().is_some_and(|text| text.len() > RECEIPT_CAP) {
+        text = None;
+        too_large.push(file.path().to_owned());
+    }
     let mut found = FileRead {
         head: git
             .out(worktree, &["rev-parse", "HEAD"])
@@ -756,45 +765,72 @@ async fn file_read(
     };
     if let (FactoryFile::AcReceipt, Some(text)) = (file, &text) {
         let named = receipt::named_paths(text);
-        let wanted: Vec<&str> = named
+        let plain: Vec<&str> = named
             .paths
             .iter()
             .map(String::as_str)
             .filter(|path| plain_path(path))
             .collect();
+        let (wanted, skipped) = plain.split_at(plain.len().min(NAMED_CAP));
+        too_large.extend(skipped.iter().map(|path| (*path).to_owned()));
         if !wanted.is_empty() {
             let mut args = vec!["ls-tree", "-z", "--long", commit, "--"];
-            args.extend(&wanted);
+            args.extend(wanted);
             let listed = git.out(worktree, &args).await?;
-            for (path, object) in tree_blobs(&listed) {
+            let mut entries = tree_blobs(&listed);
+            entries.sort();
+            let mut total = 0u64;
+            for (path, object, size) in entries {
                 if !named.paths.contains(&path) {
                     continue;
                 }
                 found.blobs.insert(path.clone());
-                if named.tests.contains(&path) {
-                    let shown = git.run(worktree, &["cat-file", "blob", &object]).await?;
-                    if !shown.status.success() {
-                        return Err(ReadError::Failed("a git call failed"));
-                    }
-                    found
-                        .texts
-                        .insert(path, String::from_utf8_lossy(&shown.stdout).into_owned());
+                if !named.tests.contains(&path) {
+                    continue;
                 }
+                if size > TEXT_CAP || total + size > TEXTS_CAP {
+                    too_large.push(path);
+                    continue;
+                }
+                let shown = git.run(worktree, &["cat-file", "blob", &object]).await?;
+                if !shown.status.success() {
+                    return Err(ReadError::Failed("a git call failed"));
+                }
+                total += size;
+                found
+                    .texts
+                    .insert(path, String::from_utf8_lossy(&shown.stdout).into_owned());
             }
         }
     }
     found.text = text;
+    found.too_large = too_large;
+    while serde_json::to_vec(&found).map_or(0, |bytes| bytes.len()) >= super::carry::CARRIED_FILE {
+        let Some(last) = found.texts.keys().next_back().cloned() else {
+            break;
+        };
+        found.texts.remove(&last);
+        found.too_large.push(last);
+    }
     Ok(found)
 }
 
-fn tree_blobs(listed: &str) -> Vec<(String, String)> {
+fn tree_blobs(listed: &str) -> Vec<(String, String, u64)> {
     listed
         .split('\0')
         .filter_map(|entry| {
             let (meta, path) = entry.split_once('\t')?;
             let mut fields = meta.split_whitespace();
-            let (_mode, kind, object) = (fields.next()?, fields.next()?, fields.next()?);
-            (kind == "blob").then(|| (path.to_owned(), object.to_owned()))
+            let (_mode, kind, object, size) = (
+                fields.next()?,
+                fields.next()?,
+                fields.next()?,
+                fields.next()?,
+            );
+            if kind != "blob" {
+                return None;
+            }
+            Some((path.to_owned(), object.to_owned(), size.parse().ok()?))
         })
         .collect()
 }

@@ -93,6 +93,8 @@ pub struct FileRead {
     pub status: Vec<String>,
     pub blobs: BTreeSet<String>,
     pub texts: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub too_large: Vec<String>,
 }
 
 pub use foundry_proto::factory::Target;
@@ -3814,6 +3816,7 @@ mod tests {
                 status: vec!["a.rs".into()],
                 blobs: ["a.rs".to_owned()].into(),
                 texts: [("a.rs".to_owned(), "fn a() {}".to_owned())].into(),
+                too_large: Vec::new(),
             }
         }
 

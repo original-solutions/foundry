@@ -899,6 +899,7 @@ mod tests {
                     status: vec!["a.rs".into()],
                     blobs: ["a.rs".to_owned()].into(),
                     texts: [("a.rs".to_owned(), "x".to_owned())].into(),
+                    too_large: Vec::new(),
                 }
             );
         }
