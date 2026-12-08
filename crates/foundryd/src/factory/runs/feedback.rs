@@ -1999,7 +1999,7 @@ mod tests {
         }
 
         fn reads(&self) -> Vec<String> {
-            self.rig.fake.reads()[self.mark.get()..]
+            self.rig.fake.feedback_reads()[self.mark.get()..]
                 .iter()
                 .map(|(op, line)| match op {
                     Op::PrFeedback => format!("feedback {line}"),
@@ -2010,7 +2010,7 @@ mod tests {
         }
 
         fn forget_reads(&self) {
-            self.mark.set(self.rig.fake.reads().len());
+            self.mark.set(self.rig.fake.feedback_reads().len());
         }
 
         fn counted(&self) -> usize {
@@ -3666,7 +3666,31 @@ mod tests {
         }
 
         #[test]
-        fn an_edit_history_that_cannot_be_judged_sends_the_run_stuck_with_the_same_words() {
+        fn a_cut_off_edit_history_sends_the_run_stuck_as_unverifiable() {
+            let world = World::reviewed();
+            let mut history = approval_history(LABELED_AT, "tom", &[]);
+            history.timeline_items.total_count = 2;
+            world.rig.fake.set_history(REPO, ISSUE, history);
+            assert_eq!(
+                world.go(),
+                FeedbackStep::Stuck {
+                    reason: messages::CANNOT_VERIFY_DURING_BUILD.into()
+                }
+            );
+            assert!(world.rig.worker.calls().is_empty());
+            assert!(world.decisions().is_empty());
+            assert!(world.seen().feedback_sent.is_empty());
+            assert_eq!(world.labels(), ["factory:stuck"]);
+            assert_eq!(world.counted_of(Op::MarkPrDraft, Some("12")), 1);
+            assert_eq!(
+                world.events().pop().unwrap().cause.unwrap()["reason"],
+                crate::factory::runs::UNVERIFIED_CODE
+            );
+            assert!(world.rig.finished(&world.run));
+        }
+
+        #[test]
+        fn an_edit_history_that_cannot_be_read_is_an_error_and_nothing_is_launched() {
             let world = World::reviewed();
             world.rig.fake.fail(Op::TextCheck, 1);
             let step = world.try_go();
@@ -4495,8 +4519,36 @@ mod tests {
                 steps.last(),
                 Some(Ok(FeedbackStep::Started { .. }))
             ));
-            let calls = reference.counted();
-            assert_eq!(calls, 17, "{:?}", reference.writes());
+            let ops: Vec<Op> = reference
+                .rig
+                .fake
+                .calls()
+                .into_iter()
+                .map(|(op, _)| op)
+                .collect();
+            assert_eq!(
+                ops,
+                [
+                    Op::PrFeedback,
+                    Op::ActivitySince,
+                    Op::PullRequest,
+                    Op::Issue,
+                    Op::TextCheck,
+                    Op::MarkPrDraft,
+                    Op::Assign,
+                    Op::SetState,
+                    Op::IssueComments,
+                    Op::CreateIssueComment,
+                    Op::Issue,
+                    Op::PullRequest,
+                    Op::Issue,
+                    Op::PullRequest,
+                    Op::TextCheck,
+                    Op::IssueComments,
+                    Op::EditIssueComment,
+                ]
+            );
+            let calls = ops.len();
             for call in 0..calls {
                 for lose in [false, true] {
                     let label = format!("call {call}, effect kept: {lose}");

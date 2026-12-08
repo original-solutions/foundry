@@ -731,7 +731,7 @@ impl FakeGitHub {
         self.calls_where(Op::writes)
     }
 
-    pub fn reads(&self) -> Vec<(Op, String)> {
+    pub fn feedback_reads(&self) -> Vec<(Op, String)> {
         self.calls_where(|op| matches!(op, Op::PrFeedback | Op::ActivitySince))
     }
 
@@ -2480,7 +2480,7 @@ mod fake_github_typed_calls {
         hub.activity_since(REPO, 6, "2026-10-04T10:00:00Z", &instructors())
             .unwrap();
         assert_eq!(
-            hub.reads(),
+            hub.feedback_reads(),
             [
                 line(
                     Op::PrFeedback,
