@@ -10823,6 +10823,78 @@ mod gate_session {
         assert_eq!(go(&rig, &run), GateStep::NotReady);
     }
 
+    fn asked(rig: &Rig) -> usize {
+        rig.sim
+            .comments()
+            .iter()
+            .filter(|comment| comment.starts_with("The issue has no acceptance criteria."))
+            .count()
+    }
+
+    #[test]
+    fn a_pass_cut_anywhere_on_the_no_criteria_path_asks_once_and_ends_needs_info_on_the_next() {
+        let mut cut_after_the_event = 0;
+        for checks in 0..40 {
+            let (mut rig, run, hub) = on("Do the thing.");
+            rig.guard = Box::new(HeldFor::new(checks));
+            if try_go(&rig, &run).is_ok() {
+                continue;
+            }
+            let events = rig.events(&run);
+            let recorded = events.iter().any(|event| event.event == "questions_posted");
+            if recorded && events.iter().all(|event| event.event != "finished") {
+                cut_after_the_event += 1;
+            }
+            let moved = events
+                .iter()
+                .rev()
+                .find(|event| event.event == "state_changed")
+                .is_some_and(|event| event.data["to"] == "needs-info");
+            rig.guard = Box::new(AlwaysHeld(1));
+
+            if moved {
+                assert_eq!(
+                    super::super::super::building::advance(&rig.ctx(), &run).unwrap(),
+                    super::super::super::building::BuildStep::NeedsInfo,
+                    "{checks}"
+                );
+            } else {
+                assert_eq!(go(&rig, &run), GateStep::NeedsInfo, "{checks}");
+            }
+            assert_eq!(asked(&rig), 1, "{checks}: {:?}", rig.sim.comments());
+            assert_eq!(rig.sim.labels(), ["factory:needs-info"], "{checks}");
+            assert_eq!(creates(&rig), 0, "{checks}");
+            assert!(hub.lock().pulls[&12].draft, "{checks}");
+            assert_eq!(
+                rig.events(&run).last().unwrap().event,
+                "finished",
+                "{checks}"
+            );
+        }
+        assert!(cut_after_the_event > 0);
+    }
+
+    #[test]
+    fn a_post_that_landed_with_its_answer_lost_is_not_posted_again() {
+        let (rig, run, hub) = on("Do the thing.");
+        rig.sim.lose(NO_CRITERIA, 1);
+
+        assert!(try_go(&rig, &run).is_err());
+        assert_eq!(asked(&rig), 1);
+        assert!(
+            rig.events(&run)
+                .iter()
+                .all(|event| event.event != "questions_posted")
+        );
+
+        assert_eq!(go(&rig, &run), GateStep::NeedsInfo);
+        assert_eq!(asked(&rig), 1, "{:?}", rig.sim.comments());
+        assert_eq!(rig.sim.labels(), ["factory:needs-info"]);
+        assert_eq!(creates(&rig), 0);
+        assert!(hub.lock().pulls[&12].draft);
+        assert_eq!(rig.events(&run).last().unwrap().event, "finished");
+    }
+
     #[test]
     fn with_acceptance_criteria_the_gate_goes_on_to_place() {
         let (rig, run, _hub) = on(AC);

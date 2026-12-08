@@ -2096,7 +2096,7 @@ result: pass
                 assert!(!text.contains(TOKEN), "the answer holds the token: {text}");
                 let answer: Value = serde_json::from_str(&text).unwrap();
                 assert_eq!(answer["head"], commit.as_str());
-                assert_eq!(answer["status"], json!([".factory/ac-receipt.txt"]));
+                assert_eq!(answer["status"], json!([".factory/"]));
                 assert_eq!(answer["blobs"], json!(["src/a.rs", "tests/a.rs"]));
                 assert_eq!(
                     answer["texts"],

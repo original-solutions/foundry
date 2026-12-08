@@ -648,30 +648,31 @@ async fn file(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiE
                 ApiError::Rejected(StatusCode::SERVICE_UNAVAILABLE, why.to_owned())
             }
         })?;
-    let mut value = serde_json::to_value(found).map_err(|e| {
+    let value = serde_json::to_value(found).map_err(|e| {
         ApiError::Rejected(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("the file read could not be answered: {e}"),
         )
     })?;
     let secrets = api.secrets.clone();
-    let hidden = blocking(move || {
-        hide_answer(&mut value, &|text| match &secrets {
-            Some(secrets) => secrets::hide_known(text, &**secrets),
-            None => redact(text),
+    let value = blocking(move || hidden(value, secrets.as_deref())).await??;
+    Ok(Json(value).into_response())
+}
+
+fn hidden(mut value: Value, secrets: Option<&dyn Secrets>) -> Result<Value, ApiError> {
+    secrets
+        .map_or(Err(Unreadable), |secrets| {
+            hide_answer(&mut value, &|text| secrets::hide_known(text, secrets))
         })
         .map(|()| value)
-    })
-    .await?;
-    let value = hidden.map_err(|Unreadable| {
-        ApiError::Rejected(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "the secret store could not be read, so the answer, which must have the known \
-             secrets hidden, is not shown"
-                .to_owned(),
-        )
-    })?;
-    Ok(Json(value).into_response())
+        .map_err(|Unreadable| {
+            ApiError::Rejected(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the secret store could not be read, so the answer, which must have the known \
+                 secrets hidden, is not shown"
+                    .to_owned(),
+            )
+        })
 }
 
 fn hide_answer(value: &mut Value, hide: &dyn Fn(&str) -> String) -> Result<(), Unreadable> {
@@ -723,6 +724,10 @@ impl Git {
         args: &[&str],
     ) -> Result<std::process::Output, ReadError> {
         let mut command = std::process::Command::new(&self.program);
+        command.env_clear();
+        if let Some(path) = std::env::var_os("PATH") {
+            command.env("PATH", path);
+        }
         crate::git_auth::harden(&mut command);
         command
             .arg("--literal-pathspecs")
@@ -783,7 +788,7 @@ async fn file_read(
         status: status_paths(
             &git.out(
                 worktree,
-                &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+                &["status", "--porcelain=v1", "-z", "--untracked-files=normal"],
             )
             .await?,
         ),
@@ -831,14 +836,21 @@ async fn file_read(
     }
     found.text = text;
     found.too_large = too_large;
-    while serde_json::to_vec(&found).map_or(0, |bytes| bytes.len()) >= super::carry::CARRIED_FILE {
+    fit(&mut found, super::carry::CARRIED_FILE)?;
+    Ok(found)
+}
+
+fn fit(found: &mut FileRead, cap: usize) -> Result<(), ReadError> {
+    while serde_json::to_vec(found).map_or(usize::MAX, |bytes| bytes.len()) >= cap {
         let Some(last) = found.texts.keys().next_back().cloned() else {
-            break;
+            return Err(ReadError::Failed(
+                "the answer is too large to carry even with no test texts",
+            ));
         };
         found.texts.remove(&last);
         found.too_large.push(last);
     }
-    Ok(found)
+    Ok(())
 }
 
 fn tree_blobs(listed: &str) -> Vec<(String, String, u64)> {
@@ -2332,6 +2344,58 @@ mod tests {
             assert!(hide_answer(&mut value, &unreadable).is_err());
             assert_eq!(value, serde_json::json!({"texts": {"a": "b"}}));
         }
+
+        fn holding_the_secret() -> crate::api::test_secrets::Switch {
+            let store = crate::api::test_secrets::Switch::default();
+            store.set("github:softfac-bot", SECRET).unwrap();
+            store
+        }
+
+        fn answer() -> Value {
+            serde_json::json!({
+                "text": format!("receipt {SECRET}"),
+                "status": [format!("a/{SECRET}.rs")],
+                "texts": {
+                    format!("tests/{SECRET}.rs"): "body",
+                    "tests/ok.rs": format!("fn ok() {{ \"{SECRET}\" }}"),
+                },
+            })
+        }
+
+        fn refused(answered: Result<Value, ApiError>) -> bool {
+            matches!(
+                answered,
+                Err(ApiError::Rejected(StatusCode::SERVICE_UNAVAILABLE, why)) if !why.contains(SECRET)
+            )
+        }
+
+        #[test]
+        fn the_route_hides_a_held_secret_in_every_string_and_drops_a_key_it_changes() {
+            let store = holding_the_secret();
+
+            let Ok(shown) = hidden(answer(), Some(&store)) else {
+                panic!("a readable store refused the answer");
+            };
+
+            assert!(!shown.to_string().contains(SECRET), "{shown}");
+            assert_eq!(
+                shown["texts"],
+                serde_json::json!({"tests/ok.rs": "fn ok() { \"***\" }"})
+            );
+        }
+
+        #[test]
+        fn the_route_answers_503_and_shows_nothing_when_the_store_cannot_be_read() {
+            let store = holding_the_secret();
+            store.readable(false);
+
+            assert!(refused(hidden(answer(), Some(&store))));
+        }
+
+        #[test]
+        fn the_route_answers_503_and_shows_nothing_with_no_secret_store() {
+            assert!(refused(hidden(answer(), None)));
+        }
     }
 
     #[test]
@@ -2415,12 +2479,13 @@ mod tests {
                 .unwrap();
 
             assert_eq!(read.text.as_deref(), Some("pass\n"));
-            assert_eq!(read.status, vec![".factory/review-result.txt".to_owned()]);
+            assert_eq!(read.status, vec![".factory/".to_owned()]);
             assert!(read.blobs.is_empty() && read.texts.is_empty());
         }
 
         #[tokio::test]
-        async fn the_status_names_each_changed_and_untracked_path_and_a_rename_by_its_new_path() {
+        async fn the_status_names_each_changed_path_an_untracked_directory_and_a_rename_by_its_new_path()
+         {
             let dir = repo();
             write(dir.path(), "src/a.rs", "fn changed() {}\n");
             write(dir.path(), "new/one.txt", "1\n");
@@ -2434,10 +2499,7 @@ mod tests {
 
             let mut status = read.status;
             status.sort();
-            assert_eq!(
-                status,
-                vec!["new/one.txt", "new/two.txt", "renamed.txt", "src/a.rs"]
-            );
+            assert_eq!(status, vec!["new/", "renamed.txt", "src/a.rs"]);
         }
 
         #[tokio::test]
@@ -2725,6 +2787,42 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_git_call_carries_none_of_the_daemons_environment_but_its_path() {
+            let dir = repo();
+            let sha = head(dir.path());
+            let tools = tempfile::tempdir().unwrap();
+            let log = tools.path().join("env");
+            let program = script(
+                tools.path(),
+                "git",
+                &format!("env >> '{}'\nexec git \"$@\"", log.display()),
+            );
+            let git_run = Git {
+                program: program.into(),
+                limit: std::time::Duration::from_secs(30),
+            };
+
+            file_read(&git_run, dir.path(), FactoryFile::ReviewResult, &sha)
+                .await
+                .unwrap();
+
+            assert!(std::env::var_os("HOME").is_some());
+            let seen = std::fs::read_to_string(&log).unwrap();
+            let names: std::collections::BTreeSet<&str> = seen
+                .lines()
+                .filter_map(|line| line.split_once('=').map(|(name, _)| name))
+                .collect();
+            assert!(names.contains("PATH"), "{seen}");
+            for name in names {
+                assert!(
+                    name.starts_with("GIT_")
+                        || ["PATH", "LC_ALL", "PWD", "OLDPWD", "SHLVL", "_"].contains(&name),
+                    "{name} reached git: {seen}"
+                );
+            }
+        }
+
+        #[tokio::test]
         async fn a_commit_that_is_not_a_commit_here_is_a_bad_commit() {
             let dir = repo();
             let blob = std::process::Command::new("git")
@@ -2896,6 +2994,62 @@ mod tests {
                 "{}",
                 answer.len()
             );
+        }
+
+        #[tokio::test]
+        async fn texts_that_grow_when_escaped_are_dropped_last_first_until_the_answer_fits() {
+            let dir = repo();
+            let names = ["tests/q1.rs", "tests/q2.rs", "tests/q3.rs"];
+            for name in names {
+                write(dir.path(), name, &"\"".repeat(1024 * 1024));
+            }
+            let sha = commit_all(dir.path());
+            write(
+                dir.path(),
+                ".factory/ac-receipt.txt",
+                &tests_receipt(&names),
+            );
+
+            let read = file_read(&Git::new(), dir.path(), FactoryFile::AcReceipt, &sha)
+                .await
+                .unwrap();
+
+            assert_eq!(
+                read.texts.keys().map(String::as_str).collect::<Vec<_>>(),
+                vec!["tests/q1.rs"]
+            );
+            assert_eq!(
+                read.too_large
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                vec!["tests/q3.rs", "tests/q2.rs"]
+            );
+            let answer = serde_json::to_vec(&read).unwrap();
+            assert!(
+                answer.len() < crate::api::carry::CARRIED_FILE,
+                "{}",
+                answer.len()
+            );
+        }
+
+        #[test]
+        fn an_answer_still_too_large_with_no_test_texts_is_a_failed_read() {
+            let mut found = FileRead {
+                status: vec!["s".repeat(100)],
+                texts: [("tests/a.rs".to_owned(), "a".to_owned())].into(),
+                ..FileRead::default()
+            };
+
+            assert!(matches!(fit(&mut found, 100), Err(ReadError::Failed(_))));
+            assert!(found.texts.is_empty());
+
+            let mut small = FileRead {
+                status: vec!["s".to_owned()],
+                ..FileRead::default()
+            };
+            fit(&mut small, 100).unwrap();
+            assert_eq!(small.status, vec!["s"]);
         }
 
         #[tokio::test]
