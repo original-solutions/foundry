@@ -22,8 +22,8 @@ use crate::factory::messages::Message;
 use crate::factory::runs::RunProject;
 use crate::factory::runs::testing::{HeldFor, Revise, sample, session_record, workspace_record};
 use crate::factory::worker::{
-    AlwaysHeld, Call, CreateWorkspace, FakeWorker, Guard, HostCall, LeaseLost, Lost, StoreView,
-    Target, Worker, WorkerError,
+    AlwaysHeld, Call, CreateWorkspace, FakeWorker, Guard, HostCall, HostWorker, LeaseLost, Lost,
+    StoreView, Target, Worker, WorkerError,
 };
 use crate::gateway::{Pool, PoolView};
 use crate::sessions::factory::{FactoryStart, SendRefused};
@@ -122,6 +122,24 @@ impl Worker for Watched {
     fn keep(&self, w: WorkspaceId) -> Result<(), WorkerError> {
         self.note("keep");
         self.inner.keep(w)
+    }
+    fn host(&self) -> Option<&dyn HostWorker> {
+        Some(self)
+    }
+}
+
+impl HostWorker for Watched {
+    fn kind(&self) -> HostKind {
+        self.inner.kind()
+    }
+    fn owns_workspace(&self, id: WorkspaceId) -> bool {
+        self.inner.owns_workspace(id)
+    }
+    fn owns_terminal(&self, id: TerminalId) -> bool {
+        self.inner.owns_terminal(id)
+    }
+    fn owns_session(&self, id: SessionId) -> bool {
+        self.inner.owns_session(id)
     }
     fn tidy(&self) {
         self.note("tidy");
@@ -7380,7 +7398,7 @@ mod a_project_on_a_host_that_waits {
                 let state: Arc<VimsState> = Arc::default();
                 let worker =
                     VimsWorker::read(None, state, &store, &guard, &tracker, scope).unwrap();
-                Worker::host_place(&worker, run)
+                HostWorker::host_place(&worker, run)
             }));
         };
         let said = |report: &PassReport, run: &RunId| -> Vec<String> {
