@@ -295,6 +295,11 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
     let turn = ctx.view.session_turn(session).cloned();
     let read = seen.turn_read;
     let waiting = |turn: &Option<SessionTurn>| turn.as_ref().is_some_and(|turn| turn.question);
+    let owed = seen
+        .sending
+        .filter(|sending| !seen.sent_back_attempts.contains(&sending.attempt));
+    let taken_while_owed =
+        |turn: &SessionTurn| owed.is_some_and(|owed| turn.turn > u64::from(owed.run_ordinal));
     let step = Step {
         ctx,
         run,
@@ -322,6 +327,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
                 return step.waiting(&mut at, turn.as_ref());
             }
             match turn_to_act_on(ctx, read, session) {
+                Some(turn) if taken_while_owed(&turn) => Ok(step.read_already()),
                 Some(turn) => step.act(&mut at, &turn),
                 // The newest turn was read already.
                 None if turn.as_ref().is_some_and(|turn| turn.turn > 0) => Ok(step.read_already()),
@@ -345,6 +351,9 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
             let Some(turn) = turn.filter(|turn| unread(turn, read)) else {
                 return Ok(step.read_already_or(BuildStep::Interrupted));
             };
+            if taken_while_owed(&turn) {
+                return Ok(step.read_already());
+            }
             // The session's process ended, which `resume` decides, unless its last words are
             // the result: a done message wins over the way the session ended.
             let message = read_turn(ctx, session, turn.turn)?.message;
