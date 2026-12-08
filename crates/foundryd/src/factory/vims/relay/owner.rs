@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -114,6 +114,38 @@ pub(super) enum Ran {
 enum Lifecycle {
     Unsettled,
     Settled { ours: bool, stage: Stage },
+}
+
+enum FailedRecord {
+    Wait,
+    Drop,
+    Keep,
+    Unlisted,
+}
+
+#[derive(Default)]
+struct Dropped {
+    keys: HashSet<(u64, MachineId)>,
+    last: Option<HostSession>,
+    attempts: BTreeMap<String, u32>,
+    steps: SessionSteps,
+    sent: Option<u64>,
+}
+
+impl Dropped {
+    fn add(&mut self, held: &HostSession) {
+        self.keys.insert((held.generation, held.owner));
+        highest_attempts(&mut self.attempts, &held.attempts);
+        self.steps = highest_steps(self.steps, held.steps);
+        self.sent = self.sent.max(held.sent);
+        self.last = Some(held.clone());
+    }
+}
+
+struct Ranked {
+    previous: Option<HostSession>,
+    dropped: Dropped,
+    unlisted: Option<(u64, MachineId)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -868,54 +900,37 @@ impl Owner {
     }
 
     fn settle(&mut self, ctx: &Ctx) -> bool {
-        let (generation, me) = (self.plan.generation, ctx.me);
-        let read = lock(&ctx.store).newest_host_session_generation(self.plan.session, |host| {
-            host.generation == generation && host.owner != me && host.failure.is_some()
-        });
-        let ranked = match read {
-            Ok(ranked) => ranked,
-            Err(error) => {
-                tracing::warn!(
-                    "relay: session {} waits to settle, its record could not be read: {error}",
-                    self.plan.session
-                );
-                return false;
-            }
-        };
         let failed_state = self.failed_state();
-        let ended_by = |previous: &HostSession| {
-            matches!(
-                previous.state,
-                SessionState::Failed | SessionState::Finished
-            ) || (previous.state == failed_state && previous.failure.is_some())
+        let ended_by = |previous: &HostSession| ends_session(previous, failed_state);
+        let Some(Ranked {
+            previous,
+            dropped,
+            unlisted,
+        }) = self.rank_for_settle(ctx)
+        else {
+            return false;
         };
-        let settled_from = ranked
-            .iter()
-            .position(|host| host.owner == me && host.generation == generation && ended_by(host))
-            .unwrap_or(0);
-        let previous = ranked.into_iter().nth(settled_from);
-        let mut steps = previous
-            .as_ref()
-            .map_or_else(SessionSteps::default, |p| p.steps);
-        let mut sent = previous.as_ref().and_then(|p| p.sent);
-        let recorded_attempts = previous
-            .as_ref()
-            .map(|previous| previous.attempts.clone())
-            .unwrap_or_default();
-        let mut attempts = HashMap::new();
         let resumed_after = read_resumed(&ctx.session_dir(self.plan.session), self.plan.generation);
         let after = resumed_after.unwrap_or(0);
-        let mut launched = steps.launch > after;
+        let mut launched = previous.as_ref().is_some_and(|p| p.steps.launch > after);
+        let mut steps = previous
+            .as_ref()
+            .map_or(dropped.steps, |p| highest_steps(p.steps, dropped.steps));
+        let mut sent = previous
+            .as_ref()
+            .map_or(dropped.sent, |p| p.sent.max(dropped.sent));
+        let mut recorded_attempts = dropped.attempts;
+        if let Some(previous) = &previous {
+            highest_attempts(&mut recorded_attempts, &previous.attempts);
+        }
+        let last_dropped = dropped.last;
+        let mut attempts = HashMap::new();
         let mut prompted = false;
         let session = self.plan.session;
         let fence = self.fence_step(ctx);
         let listed = &mut self.listed;
         let mut look = |step: &SessionStep| {
-            let from = recorded_attempts
-                .get(&step.to_string())
-                .copied()
-                .unwrap_or(1)
-                .max(1);
+            let from = first_attempt(&recorded_attempts, step);
             let found = probe(ctx, listed, session, step, from)?;
             attempts.insert(step.to_string(), found.next);
             Some(found)
@@ -995,6 +1010,26 @@ impl Owner {
             n += 1;
         }
 
+        if let Some((kept_generation, writer)) = unlisted {
+            tracing::warn!(
+                "relay: session {} keeps the failed record of generation {kept_generation} written by {writer}, whose fence lists no operation",
+                self.plan.session
+            );
+        }
+        let previous = match previous {
+            None if self.plan.launch.is_none() && !launched => {
+                if let Some(kept) = &last_dropped {
+                    tracing::warn!(
+                        "relay: session {} keeps the failed record of generation {} written by {}, with nothing below it and nothing to launch",
+                        self.plan.session,
+                        kept.generation,
+                        kept.owner
+                    );
+                }
+                last_dropped
+            }
+            previous => previous,
+        };
         let recorded = previous.as_ref().is_some_and(ended_by);
         let fence_recorded = previous.as_ref().is_some_and(|previous| {
             previous.owner == ctx.me
@@ -1053,8 +1088,8 @@ impl Owner {
             self.session.prompt_unconfirmed = previous.prompt_unconfirmed;
             self.session.fresh_resume = previous.fresh_resume;
             self.session.failure = previous.failure;
-            self.session.attempts = previous.attempts;
         }
+        self.session.attempts = recorded_attempts;
         self.session.owner = ctx.me;
         self.session.steps = steps;
         self.session.sent = sent;
@@ -1068,6 +1103,81 @@ impl Owner {
             self.end();
         }
         true
+    }
+
+    fn rank_for_settle(&mut self, ctx: &Ctx) -> Option<Ranked> {
+        let (generation, me) = (self.plan.generation, ctx.me);
+        let failed_state = self.failed_state();
+        let mut dropped = Dropped::default();
+        let mut unlisted = None;
+        let previous = loop {
+            let read = lock(&ctx.store).newest_host_session_generation(self.plan.session, |host| {
+                (host.generation == generation && host.owner != me && host.failure.is_some())
+                    || dropped.keys.contains(&(host.generation, host.owner))
+            });
+            let ranked = match read {
+                Ok(ranked) => ranked,
+                Err(error) => {
+                    tracing::warn!(
+                        "relay: session {} waits to settle, its record could not be read: {error}",
+                        self.plan.session
+                    );
+                    return None;
+                }
+            };
+            let settled_from = ranked
+                .iter()
+                .position(|host| {
+                    host.owner == me
+                        && host.generation == generation
+                        && ends_session(host, failed_state)
+                })
+                .unwrap_or(0);
+            let previous = ranked.into_iter().nth(settled_from);
+            let Some(held) = previous.as_ref() else {
+                break previous;
+            };
+            if held.failure.is_none() || held.generation >= generation {
+                break previous;
+            }
+            match self.judge_failed_record(ctx, held) {
+                FailedRecord::Wait => return None,
+                FailedRecord::Drop => dropped.add(held),
+                FailedRecord::Keep => break previous,
+                FailedRecord::Unlisted => {
+                    unlisted = Some((held.generation, held.owner));
+                    break previous;
+                }
+            }
+        };
+        Some(Ranked {
+            previous,
+            dropped,
+            unlisted,
+        })
+    }
+
+    fn judge_failed_record(&mut self, ctx: &Ctx, failed: &HostSession) -> FailedRecord {
+        let step = SessionStep::Fence {
+            generation: failed.generation,
+            machine: failed.owner,
+        };
+        let from = first_attempt(&failed.attempts, &step);
+        let Some(found) = probe(ctx, &mut self.listed, self.plan.session, &step, from) else {
+            return FailedRecord::Wait;
+        };
+        if !found.any {
+            return FailedRecord::Unlisted;
+        }
+        let exited_non_zero = found
+            .finished
+            .iter()
+            .any(|(_, code)| code.is_some_and(|code| code != 0));
+        if exited_non_zero && !found.ran(0) {
+            FailedRecord::Drop
+        } else {
+            FailedRecord::Keep
+        }
     }
 
     fn fence(&mut self, ctx: &Ctx) -> bool {
@@ -1092,6 +1202,7 @@ impl Owner {
             }
             Ran::Exited { output, .. } => {
                 let failure = failure_text(ctx, &output);
+                self.keep_attempt(&step);
                 self.reach(Stage::FenceFailed);
                 self.unrecorded = Some(Unrecorded::Output(failure.clone()));
                 self.waiting = Some(failure);
@@ -1521,10 +1632,15 @@ impl Owner {
     }
 
     fn ran_under(&mut self, step: &SessionStep) {
+        if self.unlisted.contains(&step.to_string()) {
+            self.keep_attempt(step);
+        }
+    }
+
+    fn keep_attempt(&mut self, step: &SessionStep) {
         let attempt = self.attempt(step);
-        let name = step.to_string();
-        if attempt > 1 && self.unlisted.contains(&name) {
-            self.session.attempts.insert(name, attempt);
+        if attempt > 1 {
+            self.session.attempts.insert(step.to_string(), attempt);
         }
     }
 
@@ -1740,6 +1856,39 @@ impl Found {
             .find(|(_, code)| code.is_some_and(|code| !results.contains(&code)))
             .map(|(operation, _)| operation.clone())
     }
+}
+
+fn ends_session(previous: &HostSession, failed_state: SessionState) -> bool {
+    matches!(
+        previous.state,
+        SessionState::Failed | SessionState::Finished
+    ) || (previous.state == failed_state && previous.failure.is_some())
+}
+
+fn highest_steps(one: SessionSteps, other: SessionSteps) -> SessionSteps {
+    let SessionSteps {
+        launch,
+        capture,
+        kill,
+        wake,
+    } = one;
+    SessionSteps {
+        launch: launch.max(other.launch),
+        capture: capture.max(other.capture),
+        kill: kill.max(other.kill),
+        wake: wake.max(other.wake),
+    }
+}
+
+fn highest_attempts(into: &mut BTreeMap<String, u32>, from: &BTreeMap<String, u32>) {
+    for (key, attempt) in from {
+        let highest = into.entry(key.clone()).or_insert(*attempt);
+        *highest = (*highest).max(*attempt);
+    }
+}
+
+fn first_attempt(recorded: &BTreeMap<String, u32>, step: &SessionStep) -> u32 {
+    recorded.get(&step.to_string()).copied().unwrap_or(1).max(1)
 }
 
 fn probe(
