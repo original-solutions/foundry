@@ -105,11 +105,15 @@ The Composer's draft (the task, base, model, machine and workspace name) and its
 
 Factory: pause claims, model, effort, runs at once, gates at once, the poll interval (10 to 60 seconds) and the feedback interval, with today's checks.
 
-Projects: one block per project with its repo, factory switch, GitHub login, pause and Remove, then the Add project form, with today's behaviour. Each project whose factory is on and has a login gets a coverage line under the login:
+Projects: a table with one row per project, under the headers Project, Factory, Claims, Priority and GitHub logins, each with its help text as a title. A row shows the project's name with its repo under it, the factory switch (On/Off), the claims switch (Claiming, or an amber Paused), the priority select, the GitHub logins field and a `…` menu holding Remove, with today's behaviour. Under the table: "Priority: a free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half." An Add project button at the top right opens the Add project form in a dialog.
+
+A row's chevron, or a click on the row outside a control, opens it. Several rows can be open at once; rows start closed and the open state is not kept. An open row shows the project's current factory runs as child rows, live runs first and then held-up ones, each with its title and issue, where it runs, its step or held-up kind, its minutes, its pull request or held-up reason, and a link to its workspace. With none it reads "No runs right now.", or "No status yet." before the status arrives. The Vims fields sit below the child rows, and a changed, stale or refused Vims field keeps the row open.
+
+Each project whose factory is on and has a login gets a coverage line under the login:
 
 > os-factory · held on personal-mac, studio-mini · not on build-box
 
-The line comes from `held` on the events state (see "What reaches the browser"). It uses the saved login, matched with the same case as placement, until a changed login is saved. A machine with no held record shows as "unknown", not "not on". Each machine name links to that machine's page. When no online machine reports holding the login, the line is amber and reads "No online machine reports holding this login." A project with no login has no line.
+When every known machine holds the login, the line reads "held on 3/3 machines" instead. The line comes from `held` on the events state (see "What reaches the browser"). It uses the saved login, matched with the same case as placement, until a changed login is saved. A machine with no held record shows as "unknown", not "not on". Each machine name links to that machine's page. When no online machine reports holding the login, the line is amber and reads "No online machine reports holding this login." A project with no login has no line.
 
 Machines: the priority order with up and down buttons, Add machine, and the update checklist, all as today. The checklist still installs on the machine serving the page last, and keeps its waiting and restart feedback.
 
