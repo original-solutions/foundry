@@ -1968,6 +1968,54 @@ mod gate_session {
             },
         );
     }
+
+    #[test]
+    fn a_gate_start_never_gets_a_login_session_back_and_a_login_start_never_gets_a_gate_session_back()
+     {
+        isolated(
+            "gate_session::a_gate_start_never_gets_a_login_session_back_and_a_login_start_never_gets_a_gate_session_back",
+            || async {
+                let pair = Pair::start().await;
+                let (status, text) = pair
+                    .call(
+                        "/api/factory/workspaces",
+                        Some(pair.create("fac/13-1", json!({"kind": "none"}))),
+                    )
+                    .await;
+                assert_eq!(status, 201, "{text}");
+                let login_workspace = workspace_of(&text);
+                let (status, text) = pair
+                    .call(
+                        "/api/factory/workspaces",
+                        Some(pair.create("fac/13-2", json!({"kind": "none"}))),
+                    )
+                    .await;
+                assert_eq!(status, 201, "{text}");
+                let gate_workspace = workspace_of(&text);
+                let login = pair.start_body(LOGIN, "test-model", "high", "/go demo#13");
+                let mut gate = login.clone();
+                gate.as_object_mut().unwrap().remove("login");
+                let login_path = format!("/api/workspaces/{login_workspace}/factory/session");
+                let gate_path = format!("/api/workspaces/{gate_workspace}/factory/session");
+
+                let (status, text) = pair.call(&login_path, Some(login.clone())).await;
+                assert_eq!(status, 201, "{text}");
+                let (status, text) = pair.call(&login_path, Some(gate.clone())).await;
+                assert_eq!(status, 409, "a gate start against a login session: {text}");
+                assert_eq!(pair.sessions_in(login_workspace), 1, "nothing was started");
+                let (status, text) = pair.call(&login_path, Some(login.clone())).await;
+                assert_eq!(status, 200, "the same kind reuses: {text}");
+
+                let (status, text) = pair.call(&gate_path, Some(gate.clone())).await;
+                assert_eq!(status, 201, "{text}");
+                let (status, text) = pair.call(&gate_path, Some(login)).await;
+                assert_eq!(status, 409, "a login start against a gate session: {text}");
+                assert_eq!(pair.sessions_in(gate_workspace), 1, "nothing was started");
+                let (status, text) = pair.call(&gate_path, Some(gate)).await;
+                assert_eq!(status, 200, "the same kind reuses: {text}");
+            },
+        );
+    }
 }
 
 mod factory_file {

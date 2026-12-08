@@ -6063,5 +6063,92 @@ exec "$agent" "$@""#;
             assert!(seen.contains("ANTHROPIC_BASE_URL=http"), "{seen}");
             assert_eq!(f.sessions.is_factory(id), Some(project));
         }
+
+        #[tokio::test]
+        async fn a_gate_session_is_a_gate_session_and_a_login_session_is_not() {
+            let f = Fx::new("- wait_input\n").await;
+            let project = ProjectId::random();
+            let gated = f
+                .sessions
+                .start_gate_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    gate(project),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+            let logged = f.start_factory(WorkspaceId::random(), project).await;
+
+            assert!(f.sessions.is_gate_session(gated));
+            assert!(!f.sessions.is_gate_session(logged));
+            assert!(!f.sessions.is_gate_session(SessionId::random()));
+            assert!(f.mark_file(gated).with_file_name("gate").is_file());
+            assert!(!f.mark_file(logged).with_file_name("gate").exists());
+        }
+
+        #[tokio::test]
+        async fn the_gate_kind_is_still_known_after_adopt_and_a_login_session_stays_a_login_one() {
+            let mut f = Fx::new("- wait_input\n").await;
+            let project = ProjectId::random();
+            let gated = f
+                .sessions
+                .start_gate_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    gate(project),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+            let logged = f.start_factory(WorkspaceId::random(), project).await;
+
+            let again = f.again(true);
+            drop(std::mem::replace(&mut f.sessions, again));
+            f.sessions.adopt().await;
+
+            assert!(f.sessions.is_gate_session(gated));
+            assert!(!f.sessions.is_gate_session(logged));
+            assert_eq!(f.sessions.is_factory(gated), Some(project));
+        }
+
+        #[tokio::test]
+        async fn a_gate_mark_that_cannot_be_written_ends_the_session_and_gives_the_error() {
+            let f = Fx::new("- wait_input\n").await;
+            let project = ProjectId::random();
+            let id = f
+                .sessions
+                .start_gate_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    gate(project),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+
+            let refused = f.sessions.inner.record_gate(id).await;
+
+            assert!(refused.is_err());
+            until("the session whose mark failed to end", || {
+                matches!(
+                    f.state(id),
+                    Some(SessionState::Finished | SessionState::Failed)
+                )
+            })
+            .await;
+        }
+
+        #[test]
+        fn forgetting_a_session_drops_its_gate_kind() {
+            let mut state = FactoryState::default();
+            let id = SessionId::random();
+            state.marks.insert(id, ProjectId::random());
+            state.gate.insert(id);
+
+            state.forget(id);
+
+            assert!(!state.gate.contains(&id));
+        }
     }
 }
