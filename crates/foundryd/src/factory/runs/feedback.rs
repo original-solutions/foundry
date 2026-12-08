@@ -2003,7 +2003,8 @@ mod tests {
                 .iter()
                 .map(|(op, line)| match op {
                     Op::PrFeedback => format!("feedback {line}"),
-                    _ => format!("activity {line}"),
+                    Op::ActivitySince => format!("activity {line}"),
+                    other => unreachable!("{other:?} is not a feedback read"),
                 })
                 .collect()
         }
@@ -2033,7 +2034,7 @@ mod tests {
             self.counted_of(Op::PullRequest, None)
         }
 
-        fn graphql_reads(&self) -> usize {
+        fn approval_reads(&self) -> usize {
             self.counted_of(Op::Approval, None)
                 + self.counted_of(Op::ClaimedApproval, None)
                 + self.counted_of(Op::TextCheck, None)
@@ -2760,10 +2761,17 @@ mod tests {
             // GitHub: the pull request a draft again, the issue ours and `building`.
             assert_eq!(world.labels(), ["factory:building"]);
             assert_eq!(world.assignees(), [LOGIN]);
-            let writes = world.writes().join("\n");
-            assert!(writes.contains("MarkPrDraft 12"), "{writes}");
-            assert!(writes.contains("Factory status:** building"), "{writes}");
-            assert!(writes.contains("- Machine: foundry-w1"), "{writes}");
+            assert_eq!(world.counted_of(Op::MarkPrDraft, Some("12")), 1);
+            let building: Vec<String> = world
+                .writes()
+                .into_iter()
+                .filter(|write| write.contains("Factory status:** building"))
+                .collect();
+            assert_eq!(building.len(), 1, "{building:?}");
+            assert!(
+                building[0].contains("- Machine: foundry-w1"),
+                "{building:?}"
+            );
             let moved = world
                 .events()
                 .into_iter()
@@ -2851,8 +2859,8 @@ mod tests {
             );
             // The status comment is written again once the session is known, naming it (the
             // comment hides the id itself, as it hides any long word).
-            let status = world.writes().pop().unwrap();
-            assert!(status.starts_with("EditIssueComment "), "{status}");
+            let (op, status) = world.rig.fake.writes().pop().unwrap();
+            assert_eq!(op, Op::EditIssueComment, "{status}");
             assert!(status.contains("Factory status:** building"), "{status}");
             assert!(status.contains("- Machine: foundry-w1"), "{status}");
             assert!(!status.contains("Session: none"), "{status}");
@@ -3649,8 +3657,9 @@ mod tests {
             assert!(world.decisions().is_empty());
             assert!(world.seen().feedback_sent.is_empty());
             assert_eq!(world.labels(), ["factory:stuck"]);
-            assert!(
-                world.writes().join("\n").contains("MarkPrDraft 12"),
+            assert_eq!(
+                world.counted_of(Op::MarkPrDraft, Some("12")),
+                1,
                 "a draft again"
             );
             assert!(world.rig.finished(&world.run));
@@ -3659,7 +3668,6 @@ mod tests {
         #[test]
         fn an_edit_history_that_cannot_be_judged_sends_the_run_stuck_with_the_same_words() {
             let world = World::reviewed();
-            // A history that shows no edit but for which the timeline is cut off.
             world.rig.fake.fail(Op::TextCheck, 1);
             let step = world.try_go();
             assert!(
@@ -5377,7 +5385,7 @@ mod tests {
         #[test]
         fn the_text_and_activity_reads_run_once_per_change_and_again_after_the_backstop() {
             let mut world = building_in_the_snapshot(UPDATED);
-            let reads = |world: &World| (world.graphql_reads(), activity_reads(world).len());
+            let reads = |world: &World| (world.approval_reads(), activity_reads(world).len());
             building_pass(&world);
             assert_eq!(reads(&world), (1, 1));
             // Ten passes, five minutes, nothing changed: no read.
@@ -5410,7 +5418,7 @@ mod tests {
                 building_pass(&world);
                 world.rig.clock.advance(PASS);
             }
-            assert_eq!(world.graphql_reads(), 3);
+            assert_eq!(world.approval_reads(), 3);
             assert_eq!(activity_reads(&world).len(), 3);
         }
 
@@ -5423,18 +5431,18 @@ mod tests {
             world.rig.config.instructors = vec!["tom".into(), "rawphp".into()];
             world.rig.clock.advance(PASS);
             building_pass(&world);
-            assert_eq!(world.graphql_reads(), 1);
+            assert_eq!(world.approval_reads(), 1);
             assert_eq!(activity_reads(&world).len(), 1);
             // The issue changes: both are read again.
             world.rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], LATER));
             world.rig.clock.advance(PASS);
             building_pass(&world);
-            assert_eq!(world.graphql_reads(), 2);
+            assert_eq!(world.approval_reads(), 2);
             assert_eq!(activity_reads(&world).len(), 2);
             // Thirty minutes with no change: both are read again.
             world.rig.clock.advance(RUN_READS_BACKSTOP);
             building_pass(&world);
-            assert_eq!(world.graphql_reads(), 3);
+            assert_eq!(world.approval_reads(), 3);
             assert_eq!(activity_reads(&world).len(), 3);
         }
 
@@ -5499,7 +5507,7 @@ mod tests {
             world.rig.clock.advance(PASS);
             building_pass(&world);
             assert_eq!(activity_reads(&world).len(), 2);
-            assert_eq!(world.graphql_reads(), 2);
+            assert_eq!(world.approval_reads(), 2);
         }
 
         fn pr_open_in_the_snapshot() -> World {
