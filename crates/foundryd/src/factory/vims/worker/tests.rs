@@ -7588,3 +7588,17 @@ mod room_granted {
         );
     }
 }
+
+mod host_hooks {
+    use super::*;
+    use foundry_proto::factory::HostKind;
+
+    #[test]
+    fn a_vims_worker_is_its_own_host() {
+        let rig = Rig::new();
+        let worker = rig.worker();
+        let host = Worker::host(&worker).expect("a Vims worker is a host");
+        assert_eq!(host.kind(), HostKind::Vims);
+        assert!(std::ptr::addr_eq(host, &raw const worker));
+    }
+}

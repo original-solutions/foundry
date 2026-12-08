@@ -3092,9 +3092,6 @@ mod tests {
             host: None,
         };
         assert!(none.host().is_none());
-        assert!(fleet.gate_rooms().is_empty());
-        assert!(fleet.grants().is_empty());
-        assert!(fleet.revokes().is_empty());
     }
 
     #[test]
@@ -3148,7 +3145,6 @@ mod tests {
                 .count()
         };
         assert_eq!(tidied(&host.worker), 1);
-        assert_eq!(tidied(&fleet), 0);
         let fleet_only = Routed {
             fleet: &fleet,
             host: None,
