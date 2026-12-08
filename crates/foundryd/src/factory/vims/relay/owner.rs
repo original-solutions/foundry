@@ -696,11 +696,16 @@ impl Owner {
             Standing::Settling => {
                 self.lifecycle != Lifecycle::Unsettled
                     && self.unrecorded.is_none()
+                    && !self.unwritten
                     && !self.fenced_elsewhere()
                     && !self.fence_in_flight(ctx)
-                    && !self.newest(ctx).is_some_and(|newest| {
-                        self.newer_known(&newest) || self.outranks(&newest, ctx.me)
-                    })
+                    && lock(&ctx.store)
+                        .newest_host_session(self.plan.session)
+                        .is_ok_and(|newest| {
+                            !newest.is_some_and(|newest| {
+                                self.newer_known(&newest) || self.outranks(&newest, ctx.me)
+                            })
+                        })
             }
             Standing::Elsewhere | Standing::Overtaken => false,
         }

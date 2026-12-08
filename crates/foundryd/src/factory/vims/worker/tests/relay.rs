@@ -3255,7 +3255,7 @@ mod end_not_running {
         refused_with_nothing_recorded(&relayed, &worker);
     }
 
-    fn fence_failed_before_adoption(relayed: &Relayed) {
+    fn fence_failed_before_adoption(relayed: &Relayed, unread: usize) {
         use crate::factory::vims::relay::keys::{self, SessionStep};
         let fence = SessionStep::Fence {
             generation: 4,
@@ -3266,7 +3266,7 @@ mod end_not_running {
             &keys::session_key(session(), &fence, 1),
             Reply::ok(json!([{"id": "op_lost", "status": "succeeded", "exitCode": 1}]).to_string()),
         );
-        for _ in 0..2 {
+        for _ in 0..unread {
             relayed.rig.fake.when(
                 "operation logs",
                 "op_lost",
@@ -3287,7 +3287,7 @@ mod end_not_running {
         idle(&relayed);
         relayed.rig.fake.sleep(WS);
         relayed.ticks(4);
-        fence_failed_before_adoption(&relayed);
+        fence_failed_before_adoption(&relayed, 2);
         let fences = relayed.relay_execs("fence");
         let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
         let worker = relayed.worker_at(4, &second);
@@ -3324,6 +3324,73 @@ mod end_not_running {
         assert_eq!(relayed.relay_execs("fence"), fences);
         assert_eq!(relayed.relay_execs("kill"), 0);
         assert!(relayed.rig.calls_of("start").is_empty());
+    }
+
+    fn newest_failure(relayed: &Relayed) -> Option<String> {
+        relayed
+            .rig
+            .store
+            .lock()
+            .unwrap()
+            .newest_host_session(session())
+            .unwrap()
+            .unwrap()
+            .failure
+    }
+
+    #[test]
+    fn an_adopted_owner_whose_fence_failure_could_not_be_stored_records_no_end_until_it_is() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        fence_failed_before_adoption(&relayed, 0);
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &second);
+        worker.tidy();
+        relayed.rig.store.lock().unwrap().refuse_writes(true);
+        relayed.tick(&second, 1);
+        relayed.rig.store.lock().unwrap().refuse_writes(false);
+        assert_eq!(newest_failure(&relayed), None);
+        shown(&relayed, "stopped");
+        refused_with_nothing_recorded(&relayed, &worker);
+        relayed.tick(&second, 1);
+        assert!(
+            newest_failure(&relayed).is_some_and(|failure| failure.contains("fence broke")),
+            "the failure is stored on the next tick"
+        );
+        let ended = worker.end_sessions(build_id());
+        assert!(ended.is_ok(), "{ended:?}");
+        assert_eq!(end_turns(&relayed), vec![("end-turn:1".to_owned(), 1)]);
+        assert_eq!(relayed.relay_execs("kill"), 0);
+        assert!(relayed.rig.calls_of("start").is_empty());
+    }
+
+    #[test]
+    fn an_adopted_owner_that_cannot_read_the_session_s_records_records_no_end() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        let (_second, worker) = adopted(&relayed);
+        rusqlite::Connection::open(relayed.rig._dir.path().join("foundry.db"))
+            .unwrap()
+            .execute(
+                "INSERT INTO factory_records (kind, id, owner, version, record)
+                 VALUES ('host_session', ?1, ?2, 1, '{not json')",
+                rusqlite::params![format!("{}/4/{}", session(), peer()), peer().to_string()],
+            )
+            .unwrap();
+        assert!(
+            relayed
+                .rig
+                .store
+                .lock()
+                .unwrap()
+                .newest_host_session(session())
+                .is_err()
+        );
+        refused_with_nothing_recorded(&relayed, &worker);
     }
 
     #[test]
