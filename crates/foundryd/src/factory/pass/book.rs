@@ -123,14 +123,7 @@ impl Hold {
             Some(record) if record.body.id == id => {
                 self.noted((record.owner, record.version));
             }
-            _ if matches!(
-                view.session_state(id),
-                Some(
-                    foundry_proto::state::SessionState::Finished
-                        | foundry_proto::state::SessionState::Failed
-                )
-            ) =>
-            {
+            _ if view.session_state(id).is_some_and(|state| state.is_ended()) => {
                 self.session_at = Some(0);
             }
             _ => {}

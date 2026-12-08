@@ -1278,7 +1278,7 @@ mod hold {
     }
 
     fn excused(relayed: &Relayed) -> Vec<(u64, u64)> {
-        Worker::host_place(&relayed.worker(), &run())
+        HostWorker::host_place(&relayed.worker(), &run())
             .map(|place| place.excused)
             .unwrap_or_default()
     }

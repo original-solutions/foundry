@@ -64,11 +64,7 @@ pub struct Session {
 
 impl Record<Session> {
     pub fn is_live(&self) -> bool {
-        !self.deleted
-            && !matches!(
-                self.body.state,
-                SessionState::Finished | SessionState::Failed
-            )
+        !self.deleted && !self.body.state.is_ended()
     }
 }
 

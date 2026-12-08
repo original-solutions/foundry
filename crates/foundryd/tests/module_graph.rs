@@ -849,3 +849,273 @@ fn collect_heads(tokens: &[String], at: usize, reaches: &mut BTreeSet<String>) {
         }
     }
 }
+
+mod one_rule_owners {
+    use super::*;
+
+    const ENDED: [&str; 2] = ["Finished", "Failed"];
+
+    const NOT_ENDED: [&str; 6] = [
+        "Starting",
+        "Working",
+        "WaitingForYou",
+        "Idle",
+        "Stuck",
+        "Unreachable",
+    ];
+
+    fn production_tokens(path: &str) -> Vec<String> {
+        let source = fs::read_to_string(src().join(path)).unwrap();
+        tokens(&strip_test_items(&code_only(&source)))
+    }
+
+    fn without_paths_to(tokens: &[String], names: &[&str], owner: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::with_capacity(tokens.len());
+        for token in tokens {
+            let mut name = token.clone();
+            if names.contains(&token.as_str()) && out.last().is_some_and(|t| t == "::") {
+                if out.get(out.len().wrapping_sub(2)).map(String::as_str) != Some(owner) {
+                    name = format!("{token}::other");
+                }
+                while out.last().is_some_and(|t| t == "::") {
+                    out.pop();
+                    out.pop();
+                }
+            }
+            out.push(name);
+        }
+        out
+    }
+
+    fn other_ended(name: &str) -> Option<&'static str> {
+        match name {
+            "Finished" => Some("Failed"),
+            "Failed" => Some("Finished"),
+            _ => None,
+        }
+    }
+
+    const NEAR: usize = 12;
+
+    fn ended_copies(tokens: &[String]) -> usize {
+        if !tokens.iter().any(|t| t == "SessionState") {
+            return 0;
+        }
+        let every: Vec<&str> = ENDED.iter().chain(&NOT_ENDED).copied().collect();
+        let t = without_paths_to(tokens, &every, "SessionState");
+        let at = |k: usize| t.get(k).map(String::as_str);
+        let listed = |sep: usize, member: usize| {
+            matches!(at(sep), Some("|" | ",")) && at(member).is_some_and(|m| NOT_ENDED.contains(&m))
+        };
+        let mut found = 0;
+        let mut k = 0;
+        while k < t.len() {
+            let Some(other) = other_ended(&t[k]) else {
+                k += 1;
+                continue;
+            };
+            let window = &t[k + 1..t.len().min(k + 1 + NEAR)];
+            let stop = window
+                .iter()
+                .position(|s| matches!(s.as_str(), ";" | "{" | "}"))
+                .unwrap_or(window.len());
+            let Some(offset) = window[..stop].iter().position(|s| s == other) else {
+                k += 1;
+                continue;
+            };
+            let j = k + 1 + offset;
+            let between = &t[k + 1..j];
+            let arms = between.windows(2).any(|w| w[0] == "=" && w[1] == ">");
+            let wider = listed(k.wrapping_sub(1), k.wrapping_sub(2)) || listed(j + 1, j + 2);
+            let mut after = j + 1;
+            while at(after) == Some(")") {
+                after += 1;
+            }
+            let arm =
+                at(after) == Some("if") || (at(after) == Some("=") && at(after + 1) == Some(">"));
+            if !(arms || wider || arm) {
+                found += 1;
+            }
+            k = j + 1;
+        }
+        found
+    }
+
+    #[test]
+    fn only_session_state_decides_that_a_session_has_ended() {
+        let found: BTreeMap<String, usize> = production_files()
+            .into_keys()
+            .map(|path| {
+                let n = ended_copies(&production_tokens(&path));
+                (path, n)
+            })
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        assert!(
+            found.is_empty(),
+            "decide an ended session with SessionState::is_ended: {found:?}"
+        );
+    }
+
+    #[test]
+    fn each_known_spelling_of_the_ended_rule_is_a_copy() {
+        let count = |code: &str| {
+            let code = format!("use foundry_proto::state::SessionState;\n{code}");
+            ended_copies(&tokens(&strip_test_items(&code_only(&code))))
+        };
+        for copy in [
+            "let ended = matches!(r.body.state, SessionState::Finished | SessionState::Failed);",
+            "if matches!(state, Failed | Finished) {}",
+            "matches!(f.state(id), Some(foundry_proto::state::SessionState::Finished | SessionState::Failed))",
+            "let e = s == SessionState::Finished || s == SessionState::Failed;",
+            "let e = self.session.state == Failed || self.session.state == Finished;",
+            "fn is_final(state: SessionState) -> bool {\n    matches!(state, SessionState::Finished | SessionState::Failed)\n}",
+            "let open = s != SessionState::Finished && s != SessionState::Failed;",
+            "let e = matches!(s, Some(Finished) | Some(Failed));",
+            "let e = (s == Finished) || (s == Failed);",
+            "let e = s == Some(SessionState::Finished) || s == Some(SessionState::Failed);",
+            "let e = [SessionState::Finished, SessionState::Failed].contains(&s);",
+            "const ENDED: &[SessionState] = &[SessionState::Failed, SessionState::Finished];",
+            "if matches!(previous.state, Failed | Finished) || previous.failure.is_some() {}",
+        ] {
+            assert_eq!(count(copy), 1, "{copy}");
+        }
+        for other in [
+            "match s { SessionState::Finished | SessionState::Failed => {} _ => {} }",
+            "matches!(s, SessionState::Idle | SessionState::Finished | SessionState::Failed)",
+            "matches!(s, SessionState::Finished | SessionState::Failed | SessionState::Stuck)",
+            "let e = s.is_ended();",
+            "let f = s == SessionState::Finished || t == Something::Else;",
+            "match s { Some(SessionState::Finished | SessionState::Failed) => {} _ => {} }",
+            "match s { Finished | Failed if late => {} _ => {} }",
+            "match s { SessionState::Finished => \"finished\", SessionState::Failed => \"failed\", _ => \"\" }",
+            "matches!(s, Stuck | Failed | Finished)",
+            "use SessionState::{Failed, Finished, Idle};",
+            "const ALL: [SessionState; 3] = [Idle, Finished, Failed];",
+            "Some(OpState::Running | OpState::Failed | OpState::Finished) => false,",
+            "let e = matches!(op, OpState::Finished | OpState::Failed);",
+            "#[cfg(test)]\nfn f() { matches!(s, Finished | Failed); }\n",
+            "// matches!(s, Finished | Failed)\nlet a = \"Finished | Failed)\";\n",
+        ] {
+            assert_eq!(count(other), 0, "{other}");
+        }
+        for elsewhere in [
+            "enum OpState { Running, Finished, Failed, Cancelled }",
+            "if matches!(state, Failed | Finished) {}",
+        ] {
+            let found = ended_copies(&tokens(&strip_test_items(&code_only(elsewhere))));
+            assert_eq!(found, 0, "{elsewhere}");
+        }
+    }
+
+    const LABEL_TEXT: &[(&str, usize, &str)] = &[
+        (
+            "factory/lifecycle/approval.rs",
+            1,
+            "a fixed refusal sentence that opens with factory:ready in prose; prose naming a label mid-sentence is out of this rule",
+        ),
+        (
+            "factory/lifecycle/state.rs",
+            8,
+            "State::PREFIX and State::label, the one table of the seven labels",
+        ),
+    ];
+
+    fn production_strings(source: &str) -> Vec<String> {
+        let code = strip_test_items(&code_only(source));
+        let lines: Vec<&str> = code.lines().collect();
+        lex(source)
+            .into_iter()
+            .filter(|span| span.kind == Kind::Str)
+            .filter(|span| {
+                let line = source[..span.start].matches('\n').count();
+                lines.get(line).is_some_and(|l| l.contains("\"\""))
+            })
+            .map(|span| string_content(&source[span.start..span.end]).to_owned())
+            .collect()
+    }
+
+    fn strings_where(wanted: impl Fn(&str) -> bool) -> BTreeMap<String, usize> {
+        production_files()
+            .into_keys()
+            .map(|path| {
+                let source = fs::read_to_string(src().join(&path)).unwrap();
+                let n = production_strings(&source)
+                    .iter()
+                    .filter(|s| wanted(s))
+                    .count();
+                (path, n)
+            })
+            .filter(|(_, n)| *n > 0)
+            .collect()
+    }
+
+    fn is_label(text: &str) -> bool {
+        text.strip_prefix("factory:")
+            .is_some_and(|rest| rest.chars().next().is_none_or(is_label_char))
+    }
+
+    fn is_label_char(c: char) -> bool {
+        c.is_ascii_lowercase() || c == '-' || c == '{'
+    }
+
+    #[test]
+    fn only_the_factory_state_writes_a_factory_label() {
+        let found = strings_where(is_label);
+        let owner: BTreeMap<String, usize> = LABEL_TEXT
+            .iter()
+            .map(|(path, n, _)| (path.to_string(), *n))
+            .collect();
+        assert_eq!(
+            found, owner,
+            "name a factory label through State::label, State::name or State::PREFIX"
+        );
+    }
+
+    #[test]
+    fn only_run_progress_names_a_factory_workspace() {
+        let found = strings_where(|text| text.starts_with("fac/"));
+        let owner = BTreeMap::from([("factory/runs/progress.rs".to_owned(), 1)]);
+        assert_eq!(
+            found, owner,
+            "name a factory workspace through runs::progress::build_name"
+        );
+    }
+
+    #[test]
+    fn production_strings_skip_tests_and_comments_but_see_raw_and_split_strings() {
+        let source = concat!(
+            "const A: &str = \"factory:ready\";\n",
+            "// \"factory:stuck\"\n",
+            "let b = r#\"factory:building\"#;\n",
+            "let c = format!(\n    \"{}\",\n    \"factory:pr-open\"\n);\n",
+            "let d = \"factory: no token\";\n",
+            "let e = name.strip_prefix(\"factory:\");\n",
+            "let f = \"factory:stuck\n  more\";\n",
+            "let g = format!(\"factory:{}\", name);\n",
+            "#[cfg(test)]\nmod tests {\n    const E: &str = \"factory:triage\";\n}\n",
+        );
+        let labels: Vec<String> = production_strings(source)
+            .into_iter()
+            .filter(|s| is_label(s))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "factory:ready",
+                "factory:building",
+                "factory:pr-open",
+                "factory:",
+                "factory:stuck\n  more",
+                "factory:{}"
+            ]
+        );
+    }
+
+    #[test]
+    fn each_pending_file_exists() {
+        for (path, _, _) in LABEL_TEXT {
+            assert!(src().join(path).is_file(), "{path}");
+        }
+    }
+}

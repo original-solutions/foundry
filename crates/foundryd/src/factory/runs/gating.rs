@@ -1423,10 +1423,6 @@ fn can_take_a_message(state: SessionState) -> bool {
     state == SessionState::Idle
 }
 
-fn process_ended(state: SessionState) -> bool {
-    matches!(state, SessionState::Finished | SessionState::Failed)
-}
-
 fn resumed(attempt: u32, step: ResumeStep) -> Result<GateStep, RunError> {
     match step {
         ResumeStep::Archiving { .. } => Ok(GateStep::Resuming { attempt }),
@@ -1833,7 +1829,7 @@ impl Gate<'_, '_> {
             let Some(state) = state else {
                 return self.stuck("session-gone", Stop::new(SESSION_GONE));
             };
-            if process_ended(state) {
+            if state.is_ended() {
                 if turn.is_some_and(|turn| turn > u64::from(owed.run_ordinal)) {
                     return self.taken_before_the_end(owed.attempt, owed.run_ordinal);
                 }
@@ -2322,7 +2318,10 @@ impl Gate<'_, '_> {
                 // A host with no room for the gate's machine keeps the gate where it is, and
                 // keeps the wait as the run's.
                 if host {
-                    if let Err(reason) = ctx.worker()?.gate_room(self.run, req.k) {
+                    if let Err(reason) = ctx
+                        .host()?
+                        .map_or(Ok(()), |host| host.gate_room(self.run, req.k))
+                    {
                         return waits(slots, reason);
                     }
                     if !placed_now {
@@ -2843,7 +2842,7 @@ impl Gate<'_, '_> {
         let Some(state) = state else {
             return self.stuck("session-gone", Stop::new(SESSION_GONE));
         };
-        if !process_ended(state) && (!can_take_a_message(state) || turn.is_none()) {
+        if !state.is_ended() && (!can_take_a_message(state) || turn.is_none()) {
             return Ok(GateStep::NotReady);
         }
         if let Some(read) = read {

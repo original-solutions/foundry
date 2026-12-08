@@ -14,6 +14,12 @@ pub enum SessionState {
     Unreachable,
 }
 
+impl SessionState {
+    pub fn is_ended(self) -> bool {
+        matches!(self, SessionState::Finished | SessionState::Failed)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -27,6 +33,22 @@ pub enum TerminalState {
 mod tests {
     use super::*;
     use crate::{assert_round_trip, parse_error};
+
+    #[test]
+    fn only_finished_and_failed_sessions_have_ended() {
+        let all = [
+            SessionState::Starting,
+            SessionState::Working,
+            SessionState::WaitingForYou,
+            SessionState::Idle,
+            SessionState::Finished,
+            SessionState::Failed,
+            SessionState::Stuck,
+            SessionState::Unreachable,
+        ];
+        let ended: Vec<SessionState> = all.into_iter().filter(|s| s.is_ended()).collect();
+        assert_eq!(ended, [SessionState::Finished, SessionState::Failed]);
+    }
 
     #[test]
     fn every_session_state_round_trips_under_its_spec_name() {

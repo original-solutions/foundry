@@ -221,8 +221,8 @@ use super::runs::building::{self, BuildStep, LimitStep};
 use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
 use super::runs::progress::{
-    Seen, newest_round_machine, read_placement, read_progress, session_of, stuck_machine,
-    workspaces_of,
+    Seen, build_name, newest_round_machine, read_placement, read_progress, session_of,
+    stuck_machine, workspaces_of,
 };
 use super::runs::resume::{self, ResumeStep};
 use super::runs::start::{self, ClaimOutcome, StartStep};
@@ -572,8 +572,10 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
     let config = match read_config(world, memo) {
         Ok(config) => config,
         Err(error) => {
-            if world.guard.check().is_ok() {
-                world.worker.tidy();
+            if world.guard.check().is_ok()
+                && let Some(host) = world.worker.host()
+            {
+                host.tidy();
             }
             return failed(world, memo, report, pass, error);
         }
@@ -590,7 +592,9 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
     report.generation = Some(generation);
     // What the project's host still owes on ended runs' workspaces is carried on each pass that
     // holds the lease, whatever the config says: a workspace left running costs money.
-    world.worker.tidy();
+    if let Some(host) = world.worker.host() {
+        host.tidy();
+    }
     let config = match config {
         Ok(config) => config,
         Err(idle) => {
@@ -601,7 +605,11 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             results.pass = pass;
             results.generation = generation;
             results.idle = Some(world.tracker.hide(&idle));
-            results.to_remove = world.worker.to_remove().unwrap_or_default();
+            results.to_remove = world
+                .worker
+                .host()
+                .and_then(|host| host.to_remove())
+                .unwrap_or_default();
             memo.last = Some(results.clone());
             write(world, &mut report, status::build(results));
             return report;
@@ -656,7 +664,11 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             } = one;
             // The host's workspaces as they stand once the pass has acted. A pass that fails
             // repeats these, as it repeats the rest of the last good results.
-            results.to_remove = world.worker.to_remove().unwrap_or_default();
+            results.to_remove = world
+                .worker
+                .host()
+                .and_then(|host| host.to_remove())
+                .unwrap_or_default();
             memo.failures = 0;
             memo.failed = None;
             memo.last = Some(results.clone());
@@ -803,7 +815,7 @@ fn failed(
     results.generation = generation;
     // The host's workspaces as the worker's records hold them now, which needs no read of
     // GitHub or the host; only a worker that read no records leaves the last good list.
-    if let Some(listed) = world.worker.to_remove() {
+    if let Some(listed) = world.worker.host().and_then(|host| host.to_remove()) {
         results.to_remove = listed;
     }
     if memo.failures >= IDLE_AFTER_FAILURES {
@@ -1083,7 +1095,7 @@ impl<'a, 'w> Pass<'a, 'w> {
     /// What this project's runs hold of the fleet, by their events, with the records of their
     /// sessions that `view` shows.
     fn holding(known: &[Known], view: Option<&dyn FleetView>, worker: Option<&dyn Worker>) -> Held {
-        let place = |k: &Known| worker.and_then(|worker| worker.host_place(&k.info.id));
+        let place = |k: &Known| worker.and_then(|worker| worker.host()?.host_place(&k.info.id));
         Held {
             runs: count(
                 known
@@ -1266,14 +1278,16 @@ impl<'a, 'w> Pass<'a, 'w> {
             && world
                 .book
                 .take_run(self.ticket, self.settings.fleet.max_runs);
-        if took {
-            world.worker.grant(run);
+        if took && let Some(host) = world.worker.host() {
+            host.grant(run);
         }
         let stepped = step(self);
         if took && self.slotless(run) {
             world.book.give_run(self.ticket);
             // The grant goes with the slot: no later step of the pass sends on it.
-            world.worker.revoke(run);
+            if let Some(host) = world.worker.host() {
+                host.revoke(run);
+            }
         }
         stepped
     }
@@ -1284,7 +1298,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             .world
             .project
             .host
-            .and_then(|_| self.world.worker.host_place(run));
+            .and_then(|_| self.world.worker.host()?.host_place(run));
         refused_on_host(place.as_ref())
     }
 
@@ -1299,7 +1313,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                 let rested = self
                     .world
                     .worker
-                    .host_place(&k.info.id)
+                    .host()
+                    .and_then(|host| host.host_place(&k.info.id))
                     .is_some_and(|place| place.rested);
                 if rested && !gating {
                     Turn::Wake
@@ -1324,7 +1339,11 @@ impl<'a, 'w> Pass<'a, 'w> {
         let Some(kind) = world.project.host else {
             return;
         };
-        let state = world.worker.host_state().unwrap_or_default();
+        let state = world
+            .worker
+            .host()
+            .and_then(|host| host.host_state())
+            .unwrap_or_default();
         let answering = world.view.online(Target::Host(kind)) && state.unasked.is_none();
         self.memo.waiting_passes = if state.waits.is_some() {
             self.memo.waiting_passes.saturating_add(1)
@@ -1430,12 +1449,11 @@ impl<'a, 'w> Pass<'a, 'w> {
             None => {
                 let next = self.ledger.next_attempt(repo, issue.number)?;
                 for attempt in (1..=next).rev() {
-                    let name = format!("fac/{}-{attempt}", issue.number);
-                    if world
-                        .view
-                        .workspace_named(world.project.id, &name)
-                        .is_some()
-                        && let Ok(run) = RunId::new(repo, issue.number, attempt)
+                    if let Ok(run) = RunId::new(repo, issue.number, attempt)
+                        && world
+                            .view
+                            .workspace_named(world.project.id, &build_name(&run))
+                            .is_some()
                     {
                         return Ok(Found::Ours(run));
                     }
@@ -1449,11 +1467,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         let claim = ForeignClaim {
             issue: issue.number,
             title: issue.title.clone(),
-            state: state
-                .label()
-                .strip_prefix("factory:")
-                .unwrap_or(state.label())
-                .to_owned(),
+            state: state.name().to_owned(),
         };
         self.report.foreign.push(claim.clone());
         self.results.foreign.push(claim);
@@ -1468,7 +1482,8 @@ impl<'a, 'w> Pass<'a, 'w> {
         let excused = self
             .world
             .worker
-            .host_place(&k.info.id)
+            .host()
+            .and_then(|host| host.host_place(&k.info.id))
             .map(|place| place.excused)
             .unwrap_or_default();
         Ok(match building::time_limit(ctx, &k.info.id, &excused)? {
@@ -1701,7 +1716,10 @@ impl<'a, 'w> Pass<'a, 'w> {
         let mut left = false;
         // What the host says of the project is read before the loop and again after a claim,
         // which may have left a step waiting.
-        let mut host_state = world.project.host.and(world.worker.host_state());
+        let mut host_state = world
+            .project
+            .host
+            .and(world.worker.host().and_then(|host| host.host_state()));
         let mut refreshed = false;
         for issue in issues {
             let n = issue.number;
@@ -1862,7 +1880,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             // Room for the build template's machine is counted only for an issue that could be
             // claimed, since each count asks Vims.
             if world.project.host.is_some()
-                && let Err(why) = world.worker.room(false)
+                && let Err(why) = world.worker.host().map_or(Ok(()), |host| host.room(false))
             {
                 no_room = Some(why.clone());
                 wait(self, why);
@@ -1954,7 +1972,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                         Err(error) => format!("claimed on {target}; {}", ending(error)?),
                     };
                     self.note(&run, said);
-                    host_state = world.project.host.and(world.worker.host_state());
+                    host_state = world
+                        .project
+                        .host
+                        .and(world.worker.host().and_then(|host| host.host_state()));
                 }
                 ClaimOutcome::Skipped { reason } => {
                     book.unclaimed(ticket);
@@ -2130,7 +2151,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                     let place = world
                         .project
                         .host
-                        .and_then(|_| world.worker.host_place(&run));
+                        .and_then(|_| world.worker.host()?.host_place(&run));
                     let excused = place
                         .as_ref()
                         .map(|place| place.excused.clone())
@@ -2158,11 +2179,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                     );
                     self.results.live(LiveRun {
                         title: self.title(run.issue()),
-                        step: state
-                            .map_or("claimed", |s| {
-                                s.label().strip_prefix("factory:").unwrap_or(s.label())
-                            })
-                            .to_owned(),
+                        step: state.map_or("claimed", State::name).to_owned(),
                         machine,
                         gate_retries_used: used,
                         minutes_used: minutes_used(&k.seen, now_ms, &excused),
@@ -2313,7 +2330,9 @@ impl<'a, 'w> Pass<'a, 'w> {
                 continue;
             }
             // The host forgets what it kept of the run in memory.
-            world.worker.ended(&summary.id);
+            if let Some(host) = world.worker.host() {
+                host.ended(&summary.id);
+            }
             let found = self.finishing_of(&summary.id);
             let (at, ms) = found.map_or((None, None), |f| (Some(f.at), Some(f.ms)));
             let id = summary.id.clone();

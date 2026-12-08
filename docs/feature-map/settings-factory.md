@@ -24,7 +24,7 @@ Source: web/src/SettingsFactory.tsx, web/src/ReviewBar.tsx, web/src/SettingsPage
 - Link `Settings` (sliders icon) in the top bar's banner, then link `Factory` in navigation `Settings`. `/settings` shows Factory by default (the URL stays `/settings`).
 - URL `/settings/factory`. An unknown category such as `/settings/nope` also shows Factory.
 - Link `Factory settings` at the end of the settings line on the `/factory` view.
-- In the jump palette (button `Jump to`), pick `Settings` or `Settings: Factory`.
+- In the jump palette (button `Jump to`), pick `Settings` (it lands on Factory at `/settings`) or `Settings: Factory`.
 - Per-project factory switches (`Factory for <project>`, GitHub logins, a project's `Pause claims`) are not here; they are in Settings → Projects.
 
 ## Driving it
@@ -46,7 +46,7 @@ Preconditions:
 - **When the model pool is spent.** Select `Hold back issues without priority:high` in combobox `When the model pool is spent`. The bar reads `When the model pool is spent Claim as usual → Hold back issues without priority:high`. Click `Save 1 change`. The bar leaves and the combobox keeps that choice (the settings line does not show it).
 - **Refusal.** Fill spinbutton `Poll seconds` with `5`, click `Save 1 change`. Text `the poll interval is a whole number of seconds from 10 to 60` shows beside the `Poll interval` row and as an alert in the bar, which keeps the change (`Poll interval 20 → 5`). Fix by filling `20` again; the bar then clears (value equals the saved one).
 - **Discard.** Fill textbox `Model` with `fm-settings-factory-discard`, click button `Discard`. The bar goes and `Model` shows the saved value.
-- **Leave guard.** Fill `Model` with `fm-settings-factory-leave`, click link `Projects` in navigation `Settings`. A confirm dialog reads `You have unsaved changes. Leave and lose them?`; dismiss it (`"$PWCLI" -s=<session> dialog-dismiss`). The URL stays `/settings/factory`, `Model` still holds the typed text. Click `Discard`.
+- **Leave guard.** Fill `Model` with `fm-settings-factory-leave`, click link `Projects` in navigation `Settings` (its accessible name is `Projects 1 project · factory on 0`, so match by prefix). A confirm dialog reads `You have unsaved changes. Leave and lose them?`; dismiss it (`"$PWCLI" -s=<session> dialog-dismiss`). The URL stays `/settings/factory`, `Model` still holds the typed text. Click `Discard`.
 - **Persistence.** Reload `/settings/factory`. Every saved value from the steps above is still in its field, and no bar shows. Open `/factory`: its settings line reads the same values (the same coordinator state as Settings), and while `Pause claims` is on it shows `Claims are paused for every project`.
 - **Cleanup.** Set `Pause claims` off, `Model` and `Effort` to their starting values, `Runs at once` `3`, `Max gates` `2`, `Poll seconds` `30`, `Feedback seconds` `600` and the pool choice to `Claim as usual`, then click `Save N changes`. Reload: every row shows its starting value and the settings line on `/factory` is back to `opus · high effort · 3 runs at once · 2 gates at once · looks every 30s · feedback every 600s`. Reverting all eight rows at once reads `Save 8 changes`.
 
@@ -62,6 +62,6 @@ Preconditions:
 - Typing a value equal to the saved one (including `05` for `5`) lists no change.
 - A blank number is sent as null and refused by the daemon.
 - If another tab or machine changes a field you are editing, its row turns amber and Save reads `Look again`. Not reproducible in one browser; it needs a second client.
-- Pause claims and the pool setting have no visible effect without a project whose factory is on, which needs GitHub and a labelled issue. Only the saved value is provable here. Setting the pool choice may be refused if the acting coordinator is older; one machine at this version takes it.
+- Pause claims and the pool setting have no visible effect without a project whose factory is on, which needs GitHub and a labelled issue. Only the saved value is provable here. The pool choice saves on the single-machine stack here; it may be refused if the acting coordinator is an older version.
 - If the factory overview cannot be read (`Could not read the factory settings: …`), the form is absent. That depends on the daemon answering, not on GitHub; this is not expected in the fresh stack but the page shows `Loading…` first.
 - The `Factory` nav line and `/factory` view are separate areas; the per-project switches are in Settings → Projects.

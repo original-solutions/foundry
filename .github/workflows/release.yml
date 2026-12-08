@@ -31,28 +31,34 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Stops the run before any build when the tag is not v followed by foundryd's version, and
-  # builds the web UI once for every binary to embed.
-  prepare:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+  # One runner per target, all at the same time. Each target builds on its own platform except
+  # x86_64-macos, which builds on Apple silicon and runs there under Rosetta. Each job checks the tag
+  # before it builds, and that the foundryd it built prints the tag's version, so a daemon never
+  # refuses a release for its version. The repository is public, so runner minutes cost nothing;
+  # the free plan's five macOS runners are shared with check.yml's macos-check job.
+  build:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, name: aarch64-macos, runner: macos-15 }
+          - { target: x86_64-apple-darwin, name: x86_64-macos, runner: macos-15 }
+          - { target: x86_64-unknown-linux-gnu, name: x86_64-linux, runner: ubuntu-24.04 }
+          - { target: aarch64-unknown-linux-gnu, name: aarch64-linux, runner: ubuntu-24.04-arm }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Rust toolchain
-        run: rustup toolchain install
-
       - name: The tag is v followed by foundryd's version
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          version=$(cargo metadata --no-deps --format-version 1 --locked \
-            | jq -r '.packages[] | select(.name == "foundryd") | .version')
+          version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
           if [ "$TAG" != "v$version" ]; then
-            echo "::error::tag $TAG is not v$version, the version of foundryd in Cargo.toml"
+            echo "::error::tag $TAG is not v$version, the version in Cargo.toml"
             exit 1
           fi
 
@@ -65,84 +71,6 @@ jobs:
       - name: npm --prefix web run build
         run: npm --prefix web run build
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: web-dist
-          path: web/dist
-          if-no-files-found: error
-
-  # Both macOS targets on one runner: macOS minutes cost ten times as much.
-  macos:
-    needs: prepare
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: web-dist
-          path: web/dist
-
-      - name: Rust toolchain
-        run: |
-          rustup toolchain install
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
-
-      - name: Build and pack
-        env:
-          COPYFILE_DISABLE: '1'
-        run: |
-          mkdir dist
-          for pair in aarch64-apple-darwin:aarch64-macos x86_64-apple-darwin:x86_64-macos; do
-            target=${pair%%:*}
-            name=${pair#*:}
-            cargo build --release --locked -p foundryd -p foundry-holder --target "$target"
-            tar -czf "dist/foundryd-$name.tar.gz" -C "target/$target/release" foundryd foundry-holder
-          done
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: foundryd-macos
-          path: dist/*.tar.gz
-          if-no-files-found: error
-
-  # aarch64-linux is cross-compiled here with the aarch64-linux-gnu toolchain.
-  linux:
-    needs: prepare
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    strategy:
-      matrix:
-        include:
-          - target: x86_64-unknown-linux-gnu
-            name: x86_64-linux
-          - target: aarch64-unknown-linux-gnu
-            name: aarch64-linux
-    env:
-      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-      CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
-      AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: web-dist
-          path: web/dist
-
-      - name: aarch64-linux-gnu toolchain
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu
-
       - name: Rust toolchain
         env:
           TARGET: ${{ matrix.target }}
@@ -150,12 +78,19 @@ jobs:
           rustup toolchain install
           rustup target add "$TARGET"
 
-      - name: Build and pack
+      - name: Build, check and pack
         env:
           TARGET: ${{ matrix.target }}
           NAME: ${{ matrix.name }}
+          TAG: ${{ github.ref_name }}
+          COPYFILE_DISABLE: '1'
         run: |
           cargo build --release --locked -p foundryd -p foundry-holder --target "$TARGET"
+          printed=$("target/$TARGET/release/foundryd" --version)
+          if [ "$printed" != "foundryd ${TAG#v}" ]; then
+            echo "::error::foundryd --version printed '$printed', not 'foundryd ${TAG#v}'"
+            exit 1
+          fi
           mkdir dist
           tar -czf "dist/foundryd-$NAME.tar.gz" -C "target/$TARGET/release" foundryd foundry-holder
 
@@ -167,7 +102,7 @@ jobs:
 
   # The only job in this workflow that reads the signing key.
   publish:
-    needs: [macos, linux]
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -239,6 +174,11 @@ jobs:
             fi
             openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/release-key.pem" -rawin \
               -in "$archive" -sigfile "$archive.sig"
+            # What the updater refuses a tag for, checked before anything is published.
+            if [ "$(tar -tzf "$archive" | LC_ALL=C sort | tr '\n' ' ')" != "foundry-holder foundryd " ]; then
+              echo "::error::$archive does not hold exactly foundryd and foundry-holder"
+              exit 1
+            fi
           done
 
       # gh creates the release as a draft, uploads every asset, then publishes it, so no daemon sees

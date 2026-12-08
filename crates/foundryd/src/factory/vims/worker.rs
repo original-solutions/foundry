@@ -29,7 +29,7 @@
 //! conditions of P2c's "Claiming" hold and the vCPU every Vims project's records hold as running
 //! leaves room for the machine ([`room`](super::room)). A create or a start Vims refuses for quota,
 //! credit or a member's limit, or that is held back, waits where it is: [`VimsState`] keeps the
-//! wait, with Vims's reason, and [`Worker::host_place`] and [`Worker::host_state`] say it. Such a
+//! wait, with Vims's reason, and [`HostWorker::host_place`] and [`HostWorker::host_state`] say it. Such a
 //! wait spends no retry and holds no slot for a create that was refused.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -308,7 +308,7 @@ struct Inner {
     waits: HashMap<WorkspaceId, Wait>,
     /// The spans, in milliseconds on the ledger's wall clock, in which each run waited in waits
     /// that `limits.minutes` leaves out and that have ended. They are kept until the pass sees
-    /// the run finished ([`Worker::ended`]), not when its workspaces are let go: a run's
+    /// the run finished ([`HostWorker::ended`]), not when its workspaces are let go: a run's
     /// workspaces can all be let go while it goes on (a resume).
     spans: HashMap<RunId, Vec<(u64, u64)>>,
     holds: HashMap<WorkspaceId, (RunId, u64)>,
@@ -1515,7 +1515,7 @@ impl<'a> VimsWorker<'a> {
     }
 
     /// The worker, paced by `room` for this pass: its creates, starts and retries wait for the
-    /// conditions and the room, and [`Worker::room`] says whether a claim or a gate has any. A
+    /// conditions and the room, and [`HostWorker::room`] says whether a claim or a gate has any. A
     /// template whose machine is bigger than the vCPU limit is a condition that fails. A
     /// pass that could not ask Vims, found a condition failing or could not confirm its lease
     /// stops excusing the project's waits, and one that found Vims ready excuses the waits on a
@@ -3433,25 +3433,41 @@ impl Worker for VimsWorker<'_> {
         self.keep_of(workspace)
     }
 
-    /// Carries on the end of every workspace that is ending ([`ends`]).
+    fn host(&self) -> Option<&dyn HostWorker> {
+        Some(self)
+    }
+}
+
+impl HostWorker for VimsWorker<'_> {
+    fn kind(&self) -> HostKind {
+        HostKind::Vims
+    }
+
+    fn owns_workspace(&self, id: WorkspaceId) -> bool {
+        VimsWorker::owns_workspace(self, id)
+    }
+
+    fn owns_terminal(&self, id: TerminalId) -> bool {
+        VimsWorker::owns_terminal(self, id)
+    }
+
+    fn owns_session(&self, id: SessionId) -> bool {
+        VimsWorker::owns_session(self, id)
+    }
+
     fn tidy(&self) {
         VimsWorker::tidy(self);
     }
 
-    /// The workspaces that are ending, from the records as this worker has written them.
     fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
         Some(VimsWorker::to_remove(self))
     }
 
-    /// The conditions of "Claiming" and room for the machine of the gate's template, or the
-    /// build template's.
     fn room(&self, gate: bool) -> Result<(), String> {
         let Some(room) = &self.paced else {
             return Ok(());
         };
         let sizes = room.ready.clone().map_err(|why| why.reason().to_owned())?;
-        // Room goes to wakes, gates, resumes and feedback rounds before claims (P2c,
-        // "Claiming"): while one of them waits for room, no claim takes it.
         if !gate && room.asker.is_none() && self.behind(Turn::Claim) {
             return Err(HELD_FOR_ROOM.to_owned());
         }
@@ -3462,10 +3478,6 @@ impl Worker for VimsWorker<'_> {
             .map_err(pacing::Hold::into_reason)
     }
 
-    /// [`room`](Worker::room) for gate `k` of `run`. A gate held back waits as the run's, under
-    /// the gate workspace's id, as a create does ([`start_room`](Self::start_room)): a hold for
-    /// room is left out of `limits.minutes`, and one for a condition that fails is not. The wait
-    /// ends on the pass that finds the room, which then makes the gate.
     fn gate_room(&self, run: &RunId, k: u32) -> Result<(), String> {
         let workspace = workspace_id(run, Role::Gate(k));
         if let Some(why) = self.held_for_fleet(workspace, run, false) {
@@ -3533,7 +3545,6 @@ impl Worker for VimsWorker<'_> {
             .insert(run.clone());
     }
 
-    /// Takes back the grant of `run`: the pass gave its slot back.
     fn revoke(&self, run: &RunId) {
         self.granted
             .lock()
@@ -3541,27 +3552,8 @@ impl Worker for VimsWorker<'_> {
             .remove(run);
     }
 
-    /// Forgets the run's waits and spans ([`VimsState`]).
     fn ended(&self, run: &RunId) {
         self.state.drop_run(run);
-    }
-}
-
-impl HostWorker for VimsWorker<'_> {
-    fn kind(&self) -> HostKind {
-        HostKind::Vims
-    }
-
-    fn owns_workspace(&self, id: WorkspaceId) -> bool {
-        VimsWorker::owns_workspace(self, id)
-    }
-
-    fn owns_terminal(&self, id: TerminalId) -> bool {
-        VimsWorker::owns_terminal(self, id)
-    }
-
-    fn owns_session(&self, id: SessionId) -> bool {
-        VimsWorker::owns_session(self, id)
     }
 }
 

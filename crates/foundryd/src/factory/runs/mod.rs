@@ -61,7 +61,7 @@ use super::ledger::{Ledger, LedgerError};
 use super::lifecycle::{Action, Event as LifecycleEvent, InvalidTransition, State, transition};
 use super::messages::{self, Message, WorkLeft};
 use super::text;
-use super::worker::{FleetView, LeaseLost, Target, Worker, WorkerError};
+use super::worker::{FleetView, HostWorker, LeaseLost, Target, Worker, WorkerError};
 use crate::clock::Clock;
 use crate::factory::ledger::steps::Step;
 use crate::sessions::factory::SendRefused;
@@ -329,6 +329,10 @@ impl<'a> RunContext<'a> {
 
     pub fn worker(&self) -> Result<&'a dyn Worker, RunError> {
         self.calls.worker()
+    }
+
+    pub fn host(&self) -> Result<Option<&'a dyn HostWorker>, RunError> {
+        Ok(self.calls.worker()?.host())
     }
 
     pub fn hide(&self, text: &str) -> String {
@@ -3895,6 +3899,7 @@ mod tests {
             ("keep", ctx.keep(workspace)),
             ("tracker", ctx.tracker().map(|_| ())),
             ("worker", ctx.worker().map(|_| ())),
+            ("host", ctx.host().map(|_| ())),
         ];
         for (name, result) in results {
             assert!(matches!(result, Err(RunError::LeaseLost(_))), "{name}");

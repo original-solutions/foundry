@@ -390,13 +390,13 @@ impl Repo {
         let stale = issue
             .labels
             .iter()
-            .any(|name| name.starts_with("factory:") && name != label);
+            .any(|name| name.starts_with(State::PREFIX) && name != label);
         if present && !stale {
             return Ok(());
         }
         issue
             .labels
-            .retain(|name| !name.starts_with("factory:") || name == label);
+            .retain(|name| !name.starts_with(State::PREFIX) || name == label);
         if !present {
             issue.labels.push(label.to_owned());
         }
@@ -622,7 +622,7 @@ impl Tracker for FakeGitHub {
                     .issues
                     .iter()
                     .filter(|(_, issue)| {
-                        !issue.closed && issue.labels.iter().any(|l| l.starts_with("factory:"))
+                        !issue.closed && issue.labels.iter().any(|l| l.starts_with(State::PREFIX))
                     })
                     .map(|(number, issue)| SnapshotIssue {
                         number: *number,
