@@ -99,7 +99,7 @@ When you press **Start**, Foundry makes the workspace, sends each file to the ma
 
 Files are not kept in the box's draft. Closing the dialog drops them.
 
-The New session dialog, which adds a session to a workspace that already exists, takes files the same way by the paperclip and by paste. Drop is New task's only. Each file is sent to the workspace's machine before the session starts, and Claude Code starts on your first prompt with the files' paths after it. With no first prompt written, it starts on the paths alone. The same limits hold. If a file cannot be sent, no session starts: the dialog keeps your prompt and files and says which file failed and why, and the next **Start** sends every file again.
+The New session dialog, which adds a session to a workspace that already exists, takes files the same way by the paperclip and by paste. Drop is New task's only. Each file is sent to the workspace's machine before the session starts, and Claude Code starts on your first prompt with the files' paths after it. With no first prompt written, it starts on the paths alone. A file can be up to 25 MB and you can attach up to 10, as above. The 1 GB and 4 MB limits are checked only when the file is sent. If a file cannot be sent, or you cancel while files are being sent, no session starts. After a failed send, the dialog keeps your prompt and files and says which file failed and why, and the next **Start** sends every file again.
 
 ## Repeat a task on a schedule
 
