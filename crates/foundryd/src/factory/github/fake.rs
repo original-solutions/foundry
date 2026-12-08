@@ -1286,6 +1286,10 @@ mod fake_github {
     use foundry_proto::ids::MachineId;
 
     use super::{FakeGitHub, FakeIssue, FakePull, Op};
+    use crate::factory::github::read::{
+        Actor, ApprovalIssue, EditEntry, EditHistory, LabelChange, LabelName, Timeline,
+        TimelineNode,
+    };
     use crate::factory::github::{
         Activity, Blocker, ChangedFile, CheckState, CheckStatus, Claim, Commenting,
         FactoryIdentity, Feedback, FeedbackKind, Hiding, MARKER, OtherKind, Retried, STATUS_MARKER,
@@ -1321,19 +1325,42 @@ mod fake_github {
         }
     }
 
-    fn failed(message: &str) -> TrackerError {
-        TrackerError::Other {
-            kind: OtherKind::Failed,
-            message: message.into(),
-        }
-    }
-
     fn is_not_found(error: &TrackerError) -> bool {
         matches!(error, TrackerError::NotFound { .. })
     }
 
     fn instructors() -> Vec<String> {
         vec!["alice".into()]
+    }
+
+    fn edited_by_a_stranger() -> ApprovalIssue {
+        let user = |login: &str| {
+            Some(Actor {
+                typename: Some("User".into()),
+                login: login.into(),
+            })
+        };
+        ApprovalIssue {
+            timeline_items: Timeline {
+                total_count: 1,
+                nodes: vec![TimelineNode::LabeledEvent(LabelChange {
+                    created_at: "2026-01-01T00:00:00Z".into(),
+                    actor: user("alice"),
+                    label: LabelName {
+                        name: "factory:ready".into(),
+                    },
+                })],
+            },
+            last_edited_at: Some("2026-01-01T00:05:00Z".into()),
+            editor: user("mallory"),
+            user_content_edits: EditHistory {
+                total_count: 1,
+                nodes: vec![EditEntry {
+                    edited_at: "2026-01-01T00:05:00Z".into(),
+                    editor: user("mallory"),
+                }],
+            },
+        }
     }
 
     #[test]
@@ -1451,7 +1478,7 @@ mod fake_github {
             REPO,
             3,
             FakeIssue {
-                text_check: TextCheck::Changed,
+                history: edited_by_a_stranger(),
                 ..labelled("edited", &["factory:stuck"])
             },
         );
@@ -1495,12 +1522,8 @@ mod fake_github {
     }
 
     #[test]
-    fn the_judged_reads_answer_what_the_issue_was_given() {
+    fn the_judged_reads_judge_the_history_the_issue_was_given() {
         let hub = hub();
-        let approved = Approval::Approved {
-            labeled_at: "2026-01-01T00:00:00Z".into(),
-            labeled_by: "alice".into(),
-        };
         let activity = Activity {
             comments: vec![],
             body_edit: None,
@@ -1514,9 +1537,7 @@ mod fake_github {
             REPO,
             1,
             FakeIssue {
-                approval: approved.clone(),
-                text_check: TextCheck::Unjudged,
-                text_edited: true,
+                history: edited_by_a_stranger(),
                 blocked_by: vec![blocker.clone()],
                 activity: activity.clone(),
                 ..labelled("t", &["factory:ready"])
@@ -1524,14 +1545,17 @@ mod fake_github {
         );
         hub.put_issue(REPO, 2, labelled("blocker", &[]));
         hub.put_issue(REPO, 5, labelled("t", &[]));
+        let refused = Approval::Refused(Refusal::EditedAfterLabel {
+            labeled_at: "2026-01-01T00:00:00Z".into(),
+        });
         assert_eq!(
             hub.approval(REPO, 1, &instructors(), None).unwrap(),
-            approved
+            refused
         );
         assert_eq!(
             hub.claimed_approval(REPO, 1, &identity(), &instructors())
                 .unwrap(),
-            approved
+            refused
         );
         assert_eq!(
             hub.approval(REPO, 5, &instructors(), None).unwrap(),
@@ -1540,7 +1564,12 @@ mod fake_github {
         assert_eq!(
             hub.text_check(REPO, 1, "2026-01-01T00:00:00Z", &instructors(), None)
                 .unwrap(),
-            TextCheck::Unjudged
+            TextCheck::Changed
+        );
+        assert_eq!(
+            hub.text_check(REPO, 5, "2026-01-01T00:00:00Z", &instructors(), None)
+                .unwrap(),
+            TextCheck::Unchanged
         );
         assert!(
             hub.text_edited_since(REPO, 1, "2026-01-01T00:00:00Z")
@@ -1859,19 +1888,19 @@ mod fake_github {
     fn an_injected_error_fails_the_next_call_of_its_operation_alone() {
         let hub = hub();
         hub.put_issue(REPO, 6, labelled("t", &["factory:ready"]));
-        hub.fail(Op::Issue, failed("injected"));
-        assert_eq!(hub.issue(REPO, 6).unwrap_err(), failed("injected"));
+        hub.fail(Op::Issue, 1);
+        assert!(matches!(
+            hub.issue(REPO, 6).unwrap_err(),
+            TrackerError::Other {
+                kind: OtherKind::Failed,
+                ..
+            }
+        ));
         assert_eq!(hub.issue(REPO, 6).unwrap().number, 6);
-        hub.fail(
-            Op::SetState,
-            TrackerError::Timeout {
-                command: "gh issue edit".into(),
-                seconds: 30,
-            },
-        );
+        hub.fail(Op::SetState, 1);
         assert!(matches!(
             hub.set_state(REPO, 6, State::Building).unwrap_err(),
-            TrackerError::Timeout { .. }
+            TrackerError::Other { .. }
         ));
         assert_eq!(hub.issue(REPO, 6).unwrap().state, Some(State::Ready));
         assert_eq!(hub.label_writes(REPO), 0);
@@ -1881,11 +1910,11 @@ mod fake_github {
     fn an_injected_error_on_a_post_leaves_no_comment() {
         let hub = hub();
         hub.put_issue(REPO, 6, labelled("t", &[]));
-        hub.fail(Op::PostComment, failed("refused"));
-        assert_eq!(
+        hub.fail(Op::PostComment, 1);
+        assert!(matches!(
             hub.post_comment(REPO, 6, "x").unwrap_err(),
-            failed("refused")
-        );
+            TrackerError::Other { .. }
+        ));
         assert!(hub.issue_comments(REPO, 6).unwrap().is_empty());
         hub.post_comment(REPO, 6, "x").unwrap();
         assert_eq!(hub.issue_comments(REPO, 6).unwrap().len(), 1);
@@ -1917,5 +1946,364 @@ mod fake_github {
             ]
         );
         assert_eq!(hiding.label_writes(REPO), 1);
+    }
+}
+
+#[cfg(test)]
+mod fake_github_typed_calls {
+    use std::sync::Arc;
+
+    use super::{FakeGitHub, FakeIssue, FakePull, Op};
+    use crate::factory::github::read::{
+        Activity, Actor, ApprovalIssue, Comment, EditEntry, EditHistory, FactoryIdentity, Feedback,
+        FeedbackKind, LabelChange, LabelName, Timeline, TimelineNode,
+    };
+    use crate::factory::github::{Commenting, MARKER, Tracker, TrackerError};
+    use crate::factory::lifecycle::State;
+    use crate::factory::lifecycle::approval::{Approval, Refusal, TextCheck};
+
+    const REPO: &str = "o/r";
+    const LOGIN: &str = "foundry-bot";
+    const LABELED_AT: &str = "2026-10-04T10:00:00Z";
+
+    fn hub() -> FakeGitHub {
+        let hub = FakeGitHub::new(LOGIN, Arc::new(|text: &str| text.to_owned()));
+        hub.add_repo(REPO, "main");
+        hub
+    }
+
+    fn user(login: &str) -> Option<Actor> {
+        Some(Actor {
+            typename: Some("User".into()),
+            login: login.into(),
+        })
+    }
+
+    fn history(labeled_by: &str, edits_by: &[(&str, &str)]) -> ApprovalIssue {
+        let last = edits_by.last();
+        ApprovalIssue {
+            timeline_items: Timeline {
+                total_count: 1,
+                nodes: vec![TimelineNode::LabeledEvent(LabelChange {
+                    created_at: LABELED_AT.into(),
+                    actor: user(labeled_by),
+                    label: LabelName {
+                        name: State::Ready.label().into(),
+                    },
+                })],
+            },
+            last_edited_at: last.map(|(at, _)| (*at).to_owned()),
+            editor: last.and_then(|(_, by)| user(by)),
+            user_content_edits: EditHistory {
+                total_count: edits_by.len() as u64,
+                nodes: edits_by
+                    .iter()
+                    .rev()
+                    .map(|(at, by)| EditEntry {
+                        edited_at: (*at).into(),
+                        editor: user(by),
+                    })
+                    .collect(),
+            },
+        }
+    }
+
+    fn ready(history: ApprovalIssue) -> FakeIssue {
+        FakeIssue {
+            title: "t".into(),
+            labels: vec![State::Ready.label().into()],
+            history,
+            ..FakeIssue::default()
+        }
+    }
+
+    fn instructors() -> Vec<String> {
+        vec!["alice".into()]
+    }
+
+    fn identity() -> FactoryIdentity {
+        FactoryIdentity {
+            logins: vec![LOGIN.into()],
+            bot: None,
+        }
+    }
+
+    fn line(op: Op, text: &str) -> (Op, String) {
+        (op, text.to_owned())
+    }
+
+    fn feedback(id: &str, author: &str, created_at: &str) -> Feedback {
+        Feedback {
+            id: id.into(),
+            author: author.into(),
+            kind: FeedbackKind::PrComment,
+            created_at: created_at.into(),
+            body: "please".into(),
+            inline: vec![],
+            inline_unread: 0,
+        }
+    }
+
+    fn activity(body: &str) -> Activity {
+        Activity {
+            comments: vec![Comment {
+                id: "c1".into(),
+                author: "alice".into(),
+                created_at: LABELED_AT.into(),
+                body: body.into(),
+            }],
+            body_edit: None,
+            dropped: vec![],
+        }
+    }
+
+    #[test]
+    fn every_call_is_logged_typed_and_in_order_a_refused_one_included() {
+        let hub = hub();
+        hub.put_issue(REPO, 6, ready(history("alice", &[])));
+        hub.issue(REPO, 6).unwrap();
+        hub.fail(Op::SetState, 1);
+        hub.set_state(REPO, 6, State::Building).unwrap_err();
+        hub.assign(REPO, 6, LOGIN).unwrap();
+        hub.post_comment(REPO, 6, "hi").unwrap();
+        let posted = format!("6 hi\n\n{MARKER}");
+        assert_eq!(
+            hub.calls(),
+            [
+                line(Op::Issue, "6"),
+                line(Op::SetState, "6 factory:building"),
+                line(Op::Assign, "6 foundry-bot"),
+                line(Op::PostComment, "6 hi"),
+                line(Op::CreateIssueComment, &posted),
+            ]
+        );
+        assert_eq!(
+            hub.writes(),
+            [
+                line(Op::SetState, "6 factory:building"),
+                line(Op::Assign, "6 foundry-bot"),
+                line(Op::PostComment, "6 hi"),
+                line(Op::CreateIssueComment, &posted),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_reads_are_the_feedback_and_activity_reads_with_their_window() {
+        let hub = hub();
+        hub.put_issue(REPO, 6, ready(history("alice", &[])));
+        hub.put_pull(REPO, FakePull::new(12, "feat", "0"));
+        hub.issue(REPO, 6).unwrap();
+        hub.pr_feedback(
+            REPO,
+            12,
+            "2026-10-04T10:00:00Z",
+            "2026-10-04T09:00:00Z",
+            &instructors(),
+        )
+        .unwrap();
+        hub.activity_since(REPO, 6, "2026-10-04T10:00:00Z", &instructors())
+            .unwrap();
+        assert_eq!(
+            hub.reads(),
+            [
+                line(
+                    Op::PrFeedback,
+                    "12 2026-10-04T10:00:00Z 2026-10-04T09:00:00Z alice"
+                ),
+                line(Op::ActivitySince, "6 2026-10-04T10:00:00Z alice"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_call_is_refused_with_no_effect_as_many_times_as_asked() {
+        let hub = hub();
+        hub.put_issue(REPO, 6, ready(history("alice", &[])));
+        hub.fail(Op::SetState, 2);
+        for _ in 0..2 {
+            assert!(matches!(
+                hub.set_state(REPO, 6, State::Building).unwrap_err(),
+                TrackerError::Other { .. }
+            ));
+        }
+        assert_eq!(hub.labels(REPO, 6), ["factory:ready"]);
+        assert_eq!(hub.label_writes(REPO), 0);
+        hub.set_state(REPO, 6, State::Building).unwrap();
+        assert_eq!(hub.labels(REPO, 6), ["factory:building"]);
+        assert_eq!(hub.calls().len(), 3);
+    }
+
+    #[test]
+    fn a_lost_call_takes_effect_and_answers_an_error() {
+        let hub = hub();
+        hub.put_issue(REPO, 6, ready(history("alice", &[])));
+        hub.lose(Op::CreateIssueComment, 1);
+        hub.post_comment(REPO, 6, "once").unwrap_err();
+        assert_eq!(hub.comments(REPO, 6), [format!("once\n\n{MARKER}")]);
+        hub.post_comment(REPO, 6, "twice").unwrap();
+        assert_eq!(
+            hub.comments(REPO, 6),
+            [format!("once\n\n{MARKER}"), format!("twice\n\n{MARKER}")]
+        );
+    }
+
+    #[test]
+    fn the_call_at_an_index_fails_with_its_effect_kept_or_not() {
+        let hub = hub();
+        hub.put_issue(REPO, 6, ready(history("alice", &[])));
+        hub.fail_at(1, false);
+        hub.issue(REPO, 6).unwrap();
+        hub.assign(REPO, 6, LOGIN).unwrap_err();
+        hub.assign(REPO, 6, "carol").unwrap();
+        assert_eq!(hub.assignees(REPO, 6), ["carol"]);
+        hub.fail_at(3, true);
+        hub.assign(REPO, 6, LOGIN).unwrap_err();
+        assert_eq!(hub.assignees(REPO, 6), ["carol", LOGIN]);
+        hub.unassign(REPO, 6, LOGIN).unwrap();
+        assert_eq!(hub.assignees(REPO, 6), ["carol"]);
+    }
+
+    #[test]
+    fn the_issue_closes_once_its_op_was_called_as_many_times_as_asked() {
+        let hub = hub();
+        hub.put_issue(REPO, 6, ready(history("alice", &[])));
+        hub.close_after(REPO, 6, Op::Issue, 2);
+        assert!(!hub.issue(REPO, 6).unwrap().closed);
+        hub.issue_comments(REPO, 6).unwrap();
+        assert!(!hub.issue(REPO, 6).unwrap().closed);
+        assert!(hub.issue(REPO, 6).unwrap().closed);
+    }
+
+    #[test]
+    fn an_instructors_label_with_no_edit_since_approves() {
+        let hub = hub();
+        hub.put_issue(REPO, 6, ready(history("alice", &[])));
+        let approved = Approval::Approved {
+            labeled_at: LABELED_AT.into(),
+            labeled_by: "alice".into(),
+        };
+        assert_eq!(
+            hub.approval(REPO, 6, &instructors(), None).unwrap(),
+            approved
+        );
+        assert_eq!(
+            hub.claimed_approval(REPO, 6, &identity(), &instructors())
+                .unwrap(),
+            approved
+        );
+        assert_eq!(
+            hub.text_check(REPO, 6, LABELED_AT, &instructors(), None)
+                .unwrap(),
+            TextCheck::Unchanged
+        );
+        assert!(!hub.text_edited_since(REPO, 6, LABELED_AT).unwrap());
+    }
+
+    #[test]
+    fn a_strangers_edit_after_the_label_refuses_the_approval() {
+        let hub = hub();
+        hub.put_issue(
+            REPO,
+            6,
+            ready(history("alice", &[("2026-10-04T10:05:00Z", "mallory")])),
+        );
+        let refused = Approval::Refused(Refusal::EditedAfterLabel {
+            labeled_at: LABELED_AT.into(),
+        });
+        assert_eq!(
+            hub.approval(REPO, 6, &instructors(), None).unwrap(),
+            refused
+        );
+        assert_eq!(
+            hub.claimed_approval(REPO, 6, &identity(), &instructors())
+                .unwrap(),
+            refused
+        );
+        assert_eq!(
+            hub.text_check(REPO, 6, LABELED_AT, &instructors(), None)
+                .unwrap(),
+            TextCheck::Changed
+        );
+        assert!(hub.text_edited_since(REPO, 6, LABELED_AT).unwrap());
+        assert!(
+            !hub.text_edited_since(REPO, 6, "2026-10-04T10:06:00Z")
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn a_strangers_label_refuses_and_a_history_set_later_is_judged() {
+        let hub = hub();
+        hub.put_issue(REPO, 6, ready(history("mallory", &[])));
+        assert_eq!(
+            hub.approval(REPO, 6, &instructors(), None).unwrap(),
+            Approval::Refused(Refusal::LabeledByNonInstructor {
+                by: Some("mallory".into()),
+                labeled_at: LABELED_AT.into(),
+            })
+        );
+        hub.set_history(REPO, 6, history("alice", &[]));
+        assert!(matches!(
+            hub.approval(REPO, 6, &instructors(), None).unwrap(),
+            Approval::Approved { .. }
+        ));
+    }
+
+    #[test]
+    fn the_setters_change_what_the_reads_answer() {
+        let hub = hub();
+        hub.put_issue(REPO, 6, ready(history("alice", &[])));
+        hub.set_labels(REPO, 6, &["factory:pr-open"]);
+        hub.set_assignees(REPO, 6, &[LOGIN]);
+        hub.set_closed(REPO, 6, true);
+        let detail = hub.issue(REPO, 6).unwrap();
+        assert_eq!(detail.labels, ["factory:pr-open"]);
+        assert_eq!(detail.assignees, [LOGIN]);
+        assert!(detail.closed);
+        assert_eq!(hub.labels(REPO, 6), ["factory:pr-open"]);
+        assert_eq!(hub.assignees(REPO, 6), [LOGIN]);
+        hub.set_activity(REPO, 6, activity("more"));
+        assert_eq!(
+            hub.activity_since(REPO, 6, LABELED_AT, &instructors())
+                .unwrap(),
+            activity("more")
+        );
+    }
+
+    #[test]
+    fn a_pull_set_over_a_known_one_keeps_its_feedback_and_feedback_is_filtered() {
+        let hub = hub();
+        let mut pull = FakePull::new(12, "feat", "0").pull;
+        hub.set_pull(REPO, pull.clone());
+        hub.set_feedback(
+            REPO,
+            12,
+            vec![
+                feedback("a", "alice", "2026-10-04T11:00:00Z"),
+                feedback("b", "mallory", "2026-10-04T11:00:00Z"),
+                feedback("c", "alice", "2026-10-04T09:00:00Z"),
+            ],
+        );
+        pull.is_draft = false;
+        hub.set_pull(REPO, pull.clone());
+        assert_eq!(hub.pull_request(REPO, 12).unwrap(), Some(pull));
+        assert_eq!(
+            hub.pr_feedback(REPO, 12, LABELED_AT, LABELED_AT, &instructors())
+                .unwrap(),
+            [feedback("a", "alice", "2026-10-04T11:00:00Z")]
+        );
+    }
+
+    #[test]
+    fn the_comments_read_their_bodies_in_order() {
+        let hub = hub();
+        hub.put_issue(REPO, 6, ready(history("alice", &[])));
+        hub.add_comment(REPO, 6, Some("alice"), "first");
+        hub.post_comment(REPO, 6, "second").unwrap();
+        assert_eq!(
+            hub.comments(REPO, 6),
+            ["first".to_owned(), format!("second\n\n{MARKER}")]
+        );
     }
 }
