@@ -9149,6 +9149,8 @@ mod review_stage {
 
     fn turned_on_hiding(rig: &mut Rig, hub: &Arc<Hub>, hider: crate::factory::github::Hider) {
         rig.config.review_gate = true;
+        rig.sim
+            .set_body("## Acceptance criteria\n\n- [ ] It works.\n");
         rig.tracker = Hiding::new(hub.clone(), hider).with_poster(Arc::new(|| {
             Ok(Poster {
                 login: BOT.into(),

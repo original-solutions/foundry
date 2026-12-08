@@ -150,7 +150,6 @@ pub(super) enum Worker {
     Start(WorkspaceId),
     /// The end of a workspace's factory sessions.
     End(WorkspaceId),
-    /// A read of a factory file of a workspace's worktree.
     File(WorkspaceId),
     /// A message to a factory session.
     Message(SessionId),

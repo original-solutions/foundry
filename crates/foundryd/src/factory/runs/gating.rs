@@ -340,6 +340,7 @@ use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::{SessionState, TerminalState};
 
 use super::binding::{self, NOT_BOUND_CODE};
+use super::building::finish_posted_questions;
 use super::progress::{
     CHECKS_TIMED_OUT, CiWaiting, PassRecord, Seen, UNREACHABLE_FOR, ci_waiting_of, read_progress,
     resume_interrupted, step_text,
@@ -347,8 +348,8 @@ use super::progress::{
 use super::resume::ResumeStep;
 use super::{
     ActionPayload, Closing, Ending, Progress, RunContext, RunError, STUCK_RESUMED, Stop, StuckEnd,
-    abandon, apply_actions, closed_issue, end_own_merge, end_run, go_stuck_after, progress_from,
-    recorded_decision, recorded_reason, session_id, workspace_id,
+    abandon, apply_actions, closed_issue, end_own_merge, end_run, go_stuck_after, issue_detail,
+    post_once, progress_from, recorded_decision, recorded_reason, session_id, workspace_id,
 };
 use crate::factory::gate::{self, CommandResult, GateResult};
 use crate::factory::gate_spend::{self, Open, Tally};
@@ -361,6 +362,7 @@ use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::{Action, Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{self, Message, SESSION_GONE, STOPPED_BY_HAND, prepare_output_tail};
 use crate::factory::placing::{self, Slots};
+use crate::factory::receipt;
 use crate::factory::review;
 use crate::factory::text::{self, is_commit_id};
 use crate::factory::worker::{Target, WorkerError, fleet_machine};
@@ -405,7 +407,6 @@ pub enum GateStep {
     /// work. Also the answer of a pass that found the head moved (the next pass gates the new
     /// head) and of a failed check read while the session works.
     NotReady,
-    /// The issue has no acceptance criteria: the run ended as `needs-info`.
     NeedsInfo,
     /// The pull request was merged or closed (or its own merge closed the issue): the run ended.
     Ended,
@@ -432,6 +433,8 @@ pub enum GateStep {
 
 /// The `merge` command line a conflict is recorded under.
 const MERGE_COMMAND: &str = "merge";
+
+const NO_CRITERIA: &str = "The issue has no acceptance criteria.";
 
 /// One pass over `run`, whose session reported its pull request. See the module's words.
 pub fn advance(
@@ -1917,6 +1920,11 @@ impl Gate<'_, '_> {
         if !pull.open {
             return self.pr_ended(seen, &pull);
         }
+        if self.ctx.config.review_gate
+            && receipt::criteria(&issue_detail(self.ctx, self.issue)?.detail.body).is_empty()
+        {
+            return self.no_criteria();
+        }
         if log.tally(attempt).gate_retries > self.retries() {
             return self.stuck("head-kept-moving", Stop::new(HEAD_KEPT_MOVING));
         }
@@ -1989,6 +1997,35 @@ impl Gate<'_, '_> {
             ..Req::default()
         };
         self.read_gate(req, slots, true)
+    }
+
+    fn no_criteria(&self) -> Result<GateStep, RunError> {
+        let (seen, _) = self.fresh()?;
+        if !seen.questions_posted {
+            let cause = self.cause("no-acceptance-criteria");
+            post_once(
+                self.ctx,
+                self.run,
+                self.issue,
+                |above| Step::QuestionsCommenting {
+                    above: Some(above.to_string()),
+                },
+                seen.questions_commenting,
+                NO_CRITERIA,
+                &cause,
+            )?;
+            self.ctx.record(
+                self.run,
+                Event::QuestionsPosted {
+                    questions: NO_CRITERIA.into(),
+                },
+                &cause,
+            )?;
+        }
+        let (seen, _) = self.fresh()?;
+        let mut at = self.at(&seen);
+        finish_posted_questions(self.ctx, self.run, &mut at)?;
+        Ok(GateStep::NeedsInfo)
     }
 
     // ----- an attempt gated in CI -----

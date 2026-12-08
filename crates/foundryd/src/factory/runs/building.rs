@@ -458,7 +458,7 @@ fn end_needs_info(ctx: &RunContext<'_>, at: &Progress) -> Result<(), RunError> {
 /// release and the status comment, then the end. The session is not read, and the transition is
 /// given no questions: `apply_actions` skips posting them once `questions_posted` is in the
 /// ledger, so their text is never used.
-fn finish_posted_questions(
+pub(super) fn finish_posted_questions(
     ctx: &RunContext<'_>,
     run: &RunId,
     at: &mut Progress,
