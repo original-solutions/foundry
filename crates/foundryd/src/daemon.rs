@@ -1258,6 +1258,31 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_built_nodes_workspaces_hold_the_review_link_and_the_gateway() {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path();
+            make_home(&home.join("data")).unwrap();
+            let node = build(NodeConfig {
+                home: home.join("data"),
+                port: PORT,
+                secrets: shared_store(secrets::MemorySecrets::default()),
+                exe: home.join("foundryd"),
+                holder: home.join("foundry-holder"),
+                claude_json: home.join(".claude.json"),
+                gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+                clock: clock::system(),
+            })
+            .await
+            .unwrap();
+            let link = crate::factory::held::review_link(std::env::var_os("HOME"));
+            assert!(link.is_some());
+            assert_eq!(
+                node.api.workspaces.review_wiring(),
+                (link.as_deref(), Some("http://127.0.0.1:9/gateway"))
+            );
+        }
+
+        #[tokio::test]
         async fn a_built_node_has_every_part_wired() {
             let dir = tempfile::tempdir().unwrap();
             make_home(&dir.path().join("data")).unwrap();

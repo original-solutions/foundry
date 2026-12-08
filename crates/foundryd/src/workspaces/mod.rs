@@ -697,6 +697,14 @@ impl Workspaces {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn review_wiring(&self) -> (Option<&Path>, Option<&str>) {
+        (
+            self.inner.review_link.as_deref(),
+            self.inner.gateway_url.as_deref(),
+        )
+    }
+
     /// The project workspace `id` was made for with a [`FactoryTag`], as its marker says, or
     /// `None` for a workspace made without one, one whose marker was removed, and one this
     /// machine knows nothing of. Answered from memory: the disk is not read.
