@@ -1,7 +1,6 @@
-import { createRootRoute, createRoute, createRouter, Link, useNavigate, useParams, useRouterState, useSearch } from "@tanstack/react-router";
+import { createRootRoute, createRoute, createRouter, Link, Outlet, useNavigate, useParams, useRouterState, useSearch } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Board, lensOf } from "./Board";
-import { FactoryView } from "./FactoryView";
+import { lensOf } from "./Board";
 import { FactoryContext } from "./factory";
 import { Keyboards } from "./HostRunCard";
 import { faces, Faces } from "./face";
@@ -31,7 +30,6 @@ import { Away } from "./Away";
 import { Toasts } from "./Toasts";
 import { onPlace, TopBar } from "./TopBar";
 import { PhoneNav } from "./PhoneNav";
-import { MachinesPage } from "./Machines";
 import { FleetViewProvider, useFleetView } from "./FleetView";
 import { MD, useMediaQuery } from "./media";
 import { FleetAlerts, useFleetAlerts, type FleetAlertsSummary } from "./attention/AttentionList";
@@ -39,14 +37,11 @@ import { WaitingList } from "./placement/WaitingList";
 import { upNext } from "./needing";
 import { NextUp, useOpenStanding } from "./NextUp";
 import { SplitEnded } from "./SplitTasks";
-import { SettingsPage } from "./SettingsPage";
+import { BoardRoute, FactoryRoute, MachinesRoute, SettingsRoute, Shell } from "./pages";
 
 function Layout() {
-  const { sent, state, connected, samples, link, memory, remembering, stale, here, machines } = useFleetView();
+  const { sent, state, link, memory, remembering, stale, here, machines } = useFleetView();
   const { terminalId } = useParams({ strict: false });
-  const onMachines = useRouterState({ select: (s) => onPlace("/machines", s.location.pathname) });
-  const onFactory = useRouterState({ select: (s) => onPlace("/factory", s.location.pathname) });
-  const onSettings = useRouterState({ select: (s) => s.location.pathname.startsWith("/settings") });
   const keyboards = useMemo(() => ({ sessions: state.hostSessions, factory: state.factory }), [state.hostSessions, state.factory]);
   const projectFaces = useMemo(() => faces(state.settings.projects), [state.settings.projects]);
   const narrow = useNarrow();
@@ -144,6 +139,10 @@ function Layout() {
   const openJump = () => setJump("jump");
   const openChanges = (workspace: string, file?: string) => setChangesOf({ workspace, file });
   const openCreate = (task = "", machine?: string) => setCreate({ open: true, task, machine });
+  const openSteps = (id: string) => {
+    setStepsOpen(true);
+    show(id);
+  };
   const shared = useSearch({ from: "__root__", select: (search) => search.share });
   useEffect(() => {
     if (shared === undefined) return;
@@ -185,7 +184,7 @@ function Layout() {
   }, [noneNext]);
   useShortcut("j", () => (next ? show(next.next.terminal) : setNoneNext((n) => n + 1)));
   const commands = useCommands({
-    screen: terminalId ? "terminal" : onMachines ? "machines" : onFactory ? "factory" : onSettings ? "settings" : lens && lens !== "lanes" ? lens : "board",
+    screen: terminalId ? "terminal" : onPlace("/machines", pathname) ? "machines" : onPlace("/factory", pathname) ? "factory" : pathname.startsWith("/settings") ? "settings" : lens && lens !== "lanes" ? lens : "board",
     next,
     onNext: show,
     onCreate: () => openCreate(),
@@ -197,9 +196,8 @@ function Layout() {
   if (!state.synced && link.lostAt !== undefined) return <Unreachable link={link} />;
   const frozen = { "data-fleet": true, "data-stale": stale || undefined };
   const workspaces = machines.flatMap((m) => m.workspaces);
-  const firstRun = !terminalId && !onMachines && !onFactory && !onSettings && state.synced && ((workspaces.length === 0 && !(state.hostWorkspaces ?? []).some((w) => !w.removed) && !Object.values(state.factory ?? {}).some((status) => status.runs.length > 0)) || launch.create.isPending || (launch.made && launch.create.isError));
-  const board = !terminalId && !onMachines && !onFactory && !onSettings && !firstRun && !sessionsPage;
-  const lanesShown = board && lens === "lanes";
+  const firstRun = lens !== undefined && state.synced && ((workspaces.length === 0 && !(state.hostWorkspaces ?? []).some((w) => !w.removed) && !Object.values(state.factory ?? {}).some((status) => status.runs.length > 0)) || launch.create.isPending || (launch.made && launch.create.isError));
+  const lanesShown = lens === "lanes" && !firstRun && !sessionsPage;
 
   return (
     <FactoryContext.Provider value={sent.synced ? (sent.settings.project_factory ?? {}) : undefined}>
@@ -212,10 +210,7 @@ function Layout() {
             current={terminalId}
             onOpen={show}
             onBeside={openBeside}
-            onSteps={(id) => {
-              setStepsOpen(true);
-              show(id);
-            }}
+            onSteps={openSteps}
             onChanges={openChanges}
             onFind={() => setFinding((n) => n + 1)}
             onNewSession={(id, name) => setSessionIn({ id, name })}
@@ -310,27 +305,10 @@ function Layout() {
                     <div {...frozen} className="absolute inset-0 empty:hidden">
                       {sessionsPage && <SessionList machines={machines} selected={terminalId} docked={false} page focus={false} onPick={() => setPageAt(undefined)} />}
                       {firstRun && !sessionsPage && <Launchpad projects={state.settings.projects} workspaces={workspaces} launch={launch} onCreated={started} onMenu={openSessionsPage} settings={state.settings} held={here ? state.held[here] : undefined} />}
-                      {!terminalId && !sessionsPage && onFactory && state.synced && <FactoryView statuses={state.factory} settings={state.settings} machines={machines} onChanges={openChanges} records={state.records} synced={sent.synced} />}
-                      {!terminalId && !sessionsPage && onSettings && state.synced && <SettingsPage notify={notify} machines={machines} here={here} state={state} />}
-                      {!terminalId && !sessionsPage && onMachines && <MachinesPage machines={machines} history={samples} here={here} connected={connected} onCreate={(machine) => openCreate("", machine)} factory={state.factory} settings={state.settings} hostWorkspaces={state.hostWorkspaces} hostSessions={state.hostSessions} />}
-                      {board && state.synced && (
-                        <Board
-                          machines={machines}
-                          projects={state.settings.projects}
-                          factory={state.factory}
-                          onJump={openJump}
-                          onCreated={started}
-                          onChanges={openChanges}
-                          stale={stale}
-                          hostSessions={state.hostSessions}
-                          hostWorkspaces={state.hostWorkspaces}
-                          settings={state.settings}
-                          held={here ? state.held[here] : undefined}
-                          onSteps={(id) => {
-                            setStepsOpen(true);
-                            show(id);
-                          }}
-                        />
+                      {!sessionsPage && !firstRun && (
+                        <Shell.Provider value={{ openJump, openCreate, openChanges, openSteps, started, notify }}>
+                          <Outlet />
+                        </Shell.Provider>
                       )}
                     </div>
                   </div>
@@ -412,6 +390,7 @@ function useNarrow(): boolean {
 
 const rootRoute = createRootRoute({
   validateSearch: rootSearch,
+  notFoundComponent: BoardRoute,
   component: () => (
     <ComposerDraftsProvider>
       <FleetViewProvider>
@@ -420,18 +399,26 @@ const rootRoute = createRootRoute({
     </ComposerDraftsProvider>
   ),
 });
-const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/" });
+const boardRoute = createRoute({ getParentRoute: () => rootRoute, id: "board", component: BoardRoute });
+const indexRoute = createRoute({ getParentRoute: () => boardRoute, path: "/" });
+const shippingRoute = createRoute({ getParentRoute: () => boardRoute, path: "/shipping" });
+const timelineRoute = createRoute({ getParentRoute: () => boardRoute, path: "/timeline" });
 const terminalRoute = createRoute({ getParentRoute: () => rootRoute, path: "/terminals/$terminalId" });
-const shippingRoute = createRoute({ getParentRoute: () => rootRoute, path: "/shipping" });
-const timelineRoute = createRoute({ getParentRoute: () => rootRoute, path: "/timeline" });
-const machinesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/machines" });
-const factoryRoute = createRoute({ getParentRoute: () => rootRoute, path: "/factory" });
-const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings" });
-const settingsCategoryRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings/$category" });
-const settingsMachineRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings/machines/$machine" });
-const settingsIntegrationRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings/integrations/$integration" });
+const machinesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/machines", component: MachinesRoute });
+const factoryRoute = createRoute({ getParentRoute: () => rootRoute, path: "/factory", component: FactoryRoute });
+const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings", component: SettingsRoute });
+const settingsIndexRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/" });
+const settingsCategoryRoute = createRoute({ getParentRoute: () => settingsRoute, path: "$category" });
+const settingsMachineRoute = createRoute({ getParentRoute: () => settingsRoute, path: "machines/$machine" });
+const settingsIntegrationRoute = createRoute({ getParentRoute: () => settingsRoute, path: "integrations/$integration" });
 
-export const routeTree = rootRoute.addChildren([indexRoute, shippingRoute, timelineRoute, terminalRoute, machinesRoute, factoryRoute, settingsRoute, settingsCategoryRoute, settingsMachineRoute, settingsIntegrationRoute]);
+export const routeTree = rootRoute.addChildren([
+  boardRoute.addChildren([indexRoute, shippingRoute, timelineRoute]),
+  terminalRoute,
+  machinesRoute,
+  factoryRoute,
+  settingsRoute.addChildren([settingsIndexRoute, settingsCategoryRoute, settingsMachineRoute, settingsIntegrationRoute]),
+]);
 export const router = createRouter({ routeTree });
 
 declare module "@tanstack/react-router" {
