@@ -389,17 +389,22 @@ impl Repo {
 
     fn move_to(&mut self, number: u64, state: State) -> Result<(), TrackerError> {
         let issue = self.issue_mut(number)?;
-        let mut labels: Vec<String> = issue
+        let label = state.label();
+        let present = issue.labels.iter().any(|name| name == label);
+        let stale = issue
             .labels
             .iter()
-            .filter(|label| !label.starts_with("factory:"))
-            .cloned()
-            .collect();
-        labels.push(state.label().to_owned());
-        if labels != issue.labels {
-            issue.labels = labels;
-            self.label_writes += 1;
+            .any(|name| name.starts_with("factory:") && name != label);
+        if present && !stale {
+            return Ok(());
         }
+        issue
+            .labels
+            .retain(|name| !name.starts_with("factory:") || name == label);
+        if !present {
+            issue.labels.push(label.to_owned());
+        }
+        self.label_writes += 1;
         Ok(())
     }
 }
@@ -1371,6 +1376,34 @@ mod fake_github {
         assert_eq!(hub.label_writes(REPO), 1);
         let snapshot = hub.snapshot(REPO, Duration::ZERO).unwrap();
         assert_eq!(snapshot.label_writes, 1);
+    }
+
+    #[test]
+    fn set_state_writes_nothing_when_the_label_is_there_and_no_other_factory_label_is() {
+        let hub = hub();
+        hub.put_issue(REPO, 6, labelled("t", &["factory:building", "help wanted"]));
+        hub.set_state(REPO, 6, State::Building).unwrap();
+        assert_eq!(
+            hub.issue(REPO, 6).unwrap().labels,
+            ["factory:building", "help wanted"]
+        );
+        assert_eq!(hub.label_writes(REPO), 0);
+    }
+
+    #[test]
+    fn set_state_removes_a_stale_factory_label_and_keeps_the_others_in_place() {
+        let hub = hub();
+        hub.put_issue(
+            REPO,
+            6,
+            labelled("t", &["factory:building", "bug", "factory:stuck"]),
+        );
+        hub.set_state(REPO, 6, State::Building).unwrap();
+        assert_eq!(
+            hub.issue(REPO, 6).unwrap().labels,
+            ["factory:building", "bug"]
+        );
+        assert_eq!(hub.label_writes(REPO), 1);
     }
 
     #[test]
