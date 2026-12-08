@@ -1953,6 +1953,32 @@ mod granted {
         }
     }
 
+    mod vims_key_rule_per_step {
+        use super::*;
+
+        #[test]
+        fn a_retry_whose_attempt_gains_a_digit_is_the_same_step_and_takes_its_grant() {
+            let run = RunId::new(&format!("o/{}", "r".repeat(96)), 7, 1).unwrap();
+            let create = |attempt| key(&run, Role::Build, &Step::Create, attempt);
+            assert_eq!(
+                attempt_of(&create(9)).map(|(step, _)| step),
+                attempt_of(&create(10)).map(|(step, _)| step)
+            );
+            let mut book = Book::default();
+            book.ask(ask(&create(9), AskKind::Resume, 4));
+            book.ask(ask("claim", AskKind::Claim, 4));
+            assert_eq!(
+                keys(&book.pass(&Count::default(), &HashSet::new(), 8, AT)),
+                [create(9).as_str(), "claim"]
+            );
+            assert!(granted(&book.ask(ask(&create(10), AskKind::Resume, 4))));
+            assert!(
+                !granted(&book.ask(ask(&create(9), AskKind::Resume, 4))),
+                "the grant moved on to attempt 10"
+            );
+        }
+    }
+
     mod idle_book {
         use super::*;
 

@@ -5,13 +5,12 @@
 //! have sent. It reads `foundry:<run>:<role>:<step>:<attempt>`, for example
 //! `foundry:trilogy-care__tc-supplier-portal-v2__1680__2:build:provision:3:1`. The attempt is
 //! last and is a number, so no two calls share a key even when a step carries an operation id.
-//! Vims takes only a key that matches `^[A-Za-z0-9:._-]{8,128}$`, so a key that would be longer
-//! names its run as `h` and the first 32 hex digits of the SHA-256 of the run id.
+//! Vims takes only a key matching `^[A-Za-z0-9:._-]{8,128}$`: a step longer at attempt `u32::MAX`
+//! names its run, at every attempt, as `h` and the first 32 hex digits of the run id's SHA-256.
 
 use std::fmt;
 
 use foundry_proto::factory::RunId;
-use ring::digest;
 
 /// A workspace's role in its run, and its round: the one type a `host_run` record stores, so the
 /// role a new lease holder reads back names the key the old holder built.
@@ -117,14 +116,13 @@ impl Step {
 /// The idempotency key of `step` on the workspace of `role` in `run`, at `attempt` (the first
 /// is 1). The run names the repo, the issue and the run's own attempt.
 pub fn key(run: &RunId, role: Role, step: &Step, attempt: u32) -> String {
-    let joined = |run: &dyn fmt::Display| {
+    let joined = |run: &dyn fmt::Display, attempt: u32| {
         format!("{ROOT}{SEPARATOR}{run}{SEPARATOR}{role}{SEPARATOR}{step}{SEPARATOR}{attempt}")
     };
-    let key = joined(run);
-    if key.len() <= LONGEST {
-        return key;
+    if joined(run, u32::MAX).len() <= LONGEST {
+        return joined(run, attempt);
     }
-    joined(&hashed(run))
+    joined(&hashed(run), attempt)
 }
 
 pub const ROOT: &str = "foundry";
@@ -139,12 +137,7 @@ pub fn accepted(key: &str) -> bool {
 }
 
 fn hashed(run: &RunId) -> String {
-    let sum = digest::digest(&digest::SHA256, run.to_string().as_bytes());
-    let mut name = String::from("h");
-    for byte in &sum.as_ref()[..16] {
-        name.push_str(&format!("{byte:02x}"));
-    }
-    name
+    format!("h{}", &crate::factory::text::sha256(&run.to_string())[..32])
 }
 
 #[cfg(test)]
@@ -439,6 +432,55 @@ mod tests {
                 key(&run, Role::Build, &Step::Create, 1),
                 "foundry:h8cb18f4bd20c3796587ff9ee3276beb5:build:create:1"
             );
+        }
+
+        fn run_of(repo: usize) -> RunId {
+            RunId::new(&format!("o/{}", "r".repeat(repo)), 7, 1).unwrap()
+        }
+
+        fn base(key: &str) -> &str {
+            key.rsplit_once(SEPARATOR).unwrap().0
+        }
+
+        #[test]
+        fn every_attempt_of_one_step_names_its_run_the_same_way() {
+            let run = run_of(96);
+            assert_eq!(
+                format!("foundry:{run}:build:create:9").len(),
+                128,
+                "a key of 128 at attempt 9 and 129 at attempt 10"
+            );
+            let at = |attempt| key(&run, Role::Build, &Step::Create, attempt);
+            assert_eq!(base(&at(9)), base(&at(10)));
+            assert_eq!(base(&at(1)), base(&at(u32::MAX)));
+        }
+
+        #[test]
+        fn a_run_whose_longest_attempt_fits_is_named_in_full_and_one_longer_by_its_hash() {
+            let fits = run_of(87);
+            let longest = key(&fits, Role::Build, &Step::Create, u32::MAX);
+            assert_eq!(longest.len(), 128);
+            assert_eq!(longest, format!("foundry:{fits}:build:create:4294967295"));
+            assert_eq!(
+                key(&fits, Role::Build, &Step::Create, 1),
+                format!("foundry:{fits}:build:create:1")
+            );
+            let over = run_of(88);
+            let first = key(&over, Role::Build, &Step::Create, 1);
+            let named = base(&first)
+                .strip_prefix("foundry:h")
+                .and_then(|rest| rest.strip_suffix(":build:create"))
+                .unwrap_or_else(|| panic!("{first}"));
+            assert_eq!(named.len(), 32);
+            assert!(
+                named
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            );
+            assert!(vims_accepts(&first), "{first}");
+            let last = key(&over, Role::Build, &Step::Create, u32::MAX);
+            assert_eq!(base(&first), base(&last));
+            assert!(vims_accepts(&last), "{last}");
         }
 
         #[test]

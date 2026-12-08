@@ -293,7 +293,7 @@ fn an_issue_on_vims_is_claimed_and_its_build_workspace_set_up_one_step_per_pass(
                 let calls = vims.calls();
                 calls
                     .iter()
-                    .position(|c| c.key().is_some_and(|k| k.contains("/provision:1/")))
+                    .position(|c| c.key().is_some_and(|k| k.contains(":provision:1:")))
                     .is_some_and(|at| calls[at..].iter().any(|c| c.command() == "operation show"))
             })
             .await;
@@ -307,18 +307,18 @@ fn an_issue_on_vims_is_claimed_and_its_build_workspace_set_up_one_step_per_pass(
                 "{comments:#?}"
             );
             // The calls, in order, with the keys of P2c.
-            let run = "foundry/acme__widgets__12__1/build";
+            let run = "foundry:acme__widgets__12__1:build";
             let sent: Vec<(String, Option<String>)> = vims
                 .calls()
                 .iter()
                 .filter(|c| matches!(c.command(), "new" | "exec"))
                 .map(|c| (c.command().to_owned(), c.key().map(str::to_owned)))
                 .collect();
-            let exec = |step: &str| ("exec".to_owned(), Some(format!("{run}/{step}/1")));
+            let exec = |step: &str| ("exec".to_owned(), Some(format!("{run}:{step}:1")));
             assert_eq!(
                 sent,
                 vec![
-                    ("new".to_owned(), Some(format!("{run}/create/1"))),
+                    ("new".to_owned(), Some(format!("{run}:create:1"))),
                     exec("fetch"),
                     exec("checkout"),
                     exec("provision:1"),
@@ -344,8 +344,10 @@ fn an_issue_on_vims_is_claimed_and_its_build_workspace_set_up_one_step_per_pass(
             assert_eq!(changing.len(), 4);
             for (call, held) in &changing {
                 let key = call.key().unwrap();
-                let mut parts = key.rsplit('/');
-                let (attempt, step) = (parts.next().unwrap(), parts.next().unwrap());
+                let (step, attempt) = key
+                    .strip_prefix(&format!("{run}:"))
+                    .and_then(|rest| rest.rsplit_once(':'))
+                    .unwrap();
                 let held = held
                     .as_ref()
                     .unwrap_or_else(|| panic!("no record before {key}"));
@@ -450,13 +452,13 @@ fn a_claim_that_waits_on_quota_across_passes_stays_in_triage_with_one_comment_an
                 new_keys(&h).len() >= 3
             })
             .await;
-            let run = "foundry/acme__widgets__12__1/build";
+            let run = "foundry:acme__widgets__12__1:build";
             assert_eq!(
                 &new_keys(&h)[..3],
                 [
-                    format!("{run}/create/1"),
-                    format!("{run}/create/2"),
-                    format!("{run}/create/3")
+                    format!("{run}:create:1"),
+                    format!("{run}:create:2"),
+                    format!("{run}:create:3")
                 ]
             );
             // Waiting on the quota, the run is claimed and has no session: it is still in triage.
@@ -610,10 +612,10 @@ fn a_create_refused_for_credit_is_sent_again_once_the_factory_s_feedback_seconds
             })
             .await;
             let again_by = h.clock_now();
-            let run = "foundry/acme__widgets__12__1/build";
+            let run = "foundry:acme__widgets__12__1:build";
             assert_eq!(
                 &new_keys(&h)[..2],
-                [format!("{run}/create/1"), format!("{run}/create/2")]
+                [format!("{run}:create:1"), format!("{run}:create:2")]
             );
             let waited = not_yet.saturating_sub(refused_by);
             assert!(
@@ -679,7 +681,7 @@ fn a_vcpu_limit_of_one_template_keeps_a_second_ready_issue_in_ready_while_the_fi
             );
             assert_eq!(
                 new_keys(&h),
-                ["foundry/acme__widgets__12__1/build/create/1"]
+                ["foundry:acme__widgets__12__1:build:create:1"]
             );
             assert_eq!(h.state(13), BTreeSet::from(["factory:ready".to_owned()]));
             assert!(h.github.comments_on(13).is_empty());
@@ -762,7 +764,7 @@ fn another_vims_projects_running_workspace_holds_a_claim_until_it_stops() {
             .await;
             assert_eq!(
                 new_keys(&h),
-                ["foundry/acme__widgets__12__1/build/create/1"]
+                ["foundry:acme__widgets__12__1:build:create:1"]
             );
             assert!(!h.github.comments_on(12).is_empty(), "issue 12 is claimed");
         },
@@ -848,7 +850,7 @@ fn a_run_stuck_on_vims_has_its_workspace_stopped_and_kept_and_its_comment_says_w
                 .filter(|c| c.command() == "stop")
                 .filter_map(|c| c.key().map(str::to_owned))
                 .collect();
-            assert_eq!(stops, ["foundry/acme__widgets__12__1/build/stop/1"]);
+            assert_eq!(stops, ["foundry:acme__widgets__12__1:build:stop:1"]);
             let comments = h.github.comments_on(12).join("\n");
             assert!(
                 comments.contains(
@@ -933,7 +935,7 @@ fn a_turn_on_vims_is_launched_once_and_its_text_is_hidden_after_its_result_line_
             .await;
             h.reaches(12, "factory:stuck").await;
             let vims = h.vims.clone().unwrap();
-            let run = "foundry/acme__widgets__12__1/build";
+            let run = "foundry:acme__widgets__12__1:build";
             let execs: Vec<_> = vims
                 .calls()
                 .into_iter()
@@ -950,8 +952,8 @@ fn a_turn_on_vims_is_launched_once_and_its_text_is_hidden_after_its_result_line_
             let (body, turn) = (with("foundry:body"), with("foundry:turn"));
             assert_eq!(body.len(), 1, "{body:?}");
             assert_eq!(turn.len(), 1, "{turn:?}");
-            assert_eq!(body[0].key(), Some(&format!("{run}/body:1/1")[..]));
-            assert_eq!(turn[0].key(), Some(&format!("{run}/turn:1/1")[..]));
+            assert_eq!(body[0].key(), Some(&format!("{run}:body:1:1")[..]));
+            assert_eq!(turn[0].key(), Some(&format!("{run}:turn:1:1")[..]));
             let at = |key: Option<&str>| execs.iter().position(|c| c.key() == key).unwrap();
             assert!(at(body[0].key()) < at(turn[0].key()));
             // The body is on standard input, and the line too: neither is an argument.
@@ -1008,7 +1010,7 @@ fn a_turn_on_vims_is_launched_once_and_its_text_is_hidden_after_its_result_line_
             // The turn's processes are ended once, before the workspace is stopped.
             let ends = with("foundry:end-turn");
             assert_eq!(ends.len(), 1, "{ends:?}");
-            assert_eq!(ends[0].key(), Some(&format!("{run}/end-turn:1/1")[..]));
+            assert_eq!(ends[0].key(), Some(&format!("{run}:end-turn:1:1")[..]));
             let ended_at = calls.iter().position(|c| c.key() == ends[0].key()).unwrap();
             let stopped_at = calls.iter().position(|c| c.command() == "stop").unwrap();
             assert!(
@@ -1419,11 +1421,11 @@ fn vims_gated_core(
             if done { "succeeded" } else { "running" }
         ))
     };
-    fake.when("new", "/build/create/", made("wsp_1", "op_bnew", false));
+    fake.when("new", ":build:create:", made("wsp_1", "op_bnew", false));
     often("operation show", "op_bnew", made("wsp_1", "op_bnew", true));
     for step in ["fetch", "checkout"] {
         let op = format!("op_b_{step}");
-        fake.when("exec", &format!("/build/{step}/"), running(&op));
+        fake.when("exec", &format!(":build:{step}:"), running(&op));
         often("operation show", &op, ended(&op, 0));
     }
     // The turns: each body and launch once, each read by a probe once its supervisor has gone.
@@ -1453,7 +1455,7 @@ fn vims_gated_core(
         let (workspace, new) = (format!("wsp_g{k}"), format!("op_g{k}new"));
         fake.when(
             "new",
-            &format!("/g{k}/create/"),
+            &format!(":g{k}:create:"),
             made(&workspace, &new, false),
         );
         often("operation show", &new, made(&workspace, &new, true));
@@ -1465,12 +1467,12 @@ fn vims_gated_core(
                 (Some(reply), 1, "grant") => reply.clone(),
                 _ => Reply::ok("{}"),
             };
-            fake.when(command, &format!("/g{k}/{step}/"), reply);
+            fake.when(command, &format!(":g{k}:{step}:"), reply);
         }
         for step in ["fetch", "checkout", "gate:1"] {
             let op = format!("op_g{k}_{}", step.replace(':', ""));
             let code = i32::from(k == 1 && step == "gate:1");
-            fake.when("exec", &format!("/g{k}/{step}/"), running(&op));
+            fake.when("exec", &format!(":g{k}:{step}:"), running(&op));
             if !(hold_gate1 && k == 1 && step == "gate:1") {
                 often("operation show", &op, ended(&op, code));
             }
@@ -1537,19 +1539,19 @@ fn a_failed_gate_is_sent_back_and_passes_on_the_retry_spending_one_of_gate_retri
                     .position(|c| c.key().is_some_and(|k| k.ends_with(key)))
                     .unwrap_or_else(|| panic!("no call keyed {key}: {calls:#?}"))
             };
-            let run = "foundry/acme__widgets__12__1";
+            let run = "foundry:acme__widgets__12__1";
             // Each gate is a fresh workspace of its own, made closed from the round's gate key.
             let news: Vec<_> = calls.iter().filter(|c| c.command() == "new").collect();
             assert_eq!(news.len(), 3, "the build and two gates: {news:#?}");
             for k in 1..=2 {
-                let gate = &calls[keyed(&format!("{run}/g{k}/create/1"))];
+                let gate = &calls[keyed(&format!("{run}:g{k}:create:1"))];
                 assert_eq!(
                     gate.argv()[..4],
                     ["new", "golden:abc123", "--egress", "closed"]
                 );
                 // Granted, fetched, the grant gone, then checked out at the head with no branch.
                 let order = ["grant", "fetch", "ungrant", "checkout", "gate:1"]
-                    .map(|step| keyed(&format!("{run}/g{k}/{step}/1")));
+                    .map(|step| keyed(&format!("{run}:g{k}:{step}:1")));
                 assert!(order.is_sorted(), "gate {k}: {order:?}");
                 let checkout = calls[order[3]].argv();
                 assert!(
@@ -1567,21 +1569,21 @@ fn a_failed_gate_is_sent_back_and_passes_on_the_retry_spending_one_of_gate_retri
             // The build is paused for each gate round, and woken for the failure only once the
             // failed gate's workspace has gone.
             let (first_pause, removed, woken, second_pause) = (
-                keyed(&format!("{run}/build/pause:1/1")),
-                keyed(&format!("{run}/g1/remove/1")),
-                keyed(&format!("{run}/build/start:1/1")),
-                keyed(&format!("{run}/build/pause:2/1")),
+                keyed(&format!("{run}:build:pause:1:1")),
+                keyed(&format!("{run}:g1:remove:1")),
+                keyed(&format!("{run}:build:start:1:1")),
+                keyed(&format!("{run}:build:pause:2:1")),
             );
-            assert!(first_pause < keyed(&format!("{run}/g1/create/1")));
+            assert!(first_pause < keyed(&format!("{run}:g1:create:1")));
             assert!(removed < woken, "the gate has gone before the wake");
-            assert!(woken < keyed(&format!("{run}/build/turn:2/1")));
+            assert!(woken < keyed(&format!("{run}:build:turn:2:1")));
             assert!(woken < second_pause);
-            assert!(second_pause < keyed(&format!("{run}/g2/create/1")));
+            assert!(second_pause < keyed(&format!("{run}:g2:create:1")));
             // The failure was sent back as turn 2, its body naming the command, with the gate's
             // log hidden and its link whole.
             let body = calls
                 .iter()
-                .find(|c| c.key().is_some_and(|k| k.ends_with("/build/body:2/1")))
+                .find(|c| c.key().is_some_and(|k| k.ends_with(":build:body:2:1")))
                 .unwrap();
             let body = String::from_utf8_lossy(body.stdin()).into_owned();
             assert!(body.contains("test -f fixed.txt"), "{body}");
@@ -1635,7 +1637,7 @@ async fn every_gate_removed(h: &Harness, gates: u32) {
     .await;
     let calls = h.vims.clone().unwrap().calls();
     for k in 1..=gates {
-        let key = format!("foundry/acme__widgets__12__1/g{k}/remove/1");
+        let key = format!("foundry:acme__widgets__12__1:g{k}:remove:1");
         let remove = calls
             .iter()
             .find(|c| c.key() == Some(key.as_str()))
