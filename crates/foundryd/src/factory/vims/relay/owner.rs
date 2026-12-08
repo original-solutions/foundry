@@ -122,7 +122,11 @@ enum Keyed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Lifecycle {
     Unsettled,
-    Settled { ours: bool, stage: Stage },
+    Settled {
+        ours: bool,
+        elsewhere: bool,
+        stage: Stage,
+    },
 }
 
 enum FailedRecord {
@@ -223,7 +227,6 @@ pub struct Owner {
     lifecycle: Lifecycle,
     unrecorded: Option<Unrecorded>,
     outranked: bool,
-    fenced_elsewhere: bool,
     background: bool,
     need: Need,
     pub(super) schedule: Schedule,
@@ -279,7 +282,6 @@ impl Owner {
             lifecycle: Lifecycle::Unsettled,
             unrecorded: None,
             outranked: false,
-            fenced_elsewhere: false,
             background: false,
             need: Need::None,
             schedule: Schedule::new(),
@@ -692,15 +694,13 @@ impl Owner {
         match self.standing {
             Standing::Owned => true,
             Standing::Settling => {
-                let fence = self.fence_step(ctx);
                 self.lifecycle != Lifecycle::Unsettled
-                    && !self.outranked
-                    && !self.fenced_elsewhere
-                    && !self.inflight.contains_key(&keys::session_key(
-                        self.plan.session,
-                        &fence,
-                        self.attempt(&fence),
-                    ))
+                    && self.unrecorded.is_none()
+                    && !self.fenced_elsewhere()
+                    && !self.fence_in_flight(ctx)
+                    && !self.newest(ctx).is_some_and(|newest| {
+                        self.newer_known(&newest) || self.outranks(&newest, ctx.me)
+                    })
             }
             Standing::Elsewhere | Standing::Overtaken => false,
         }
@@ -730,6 +730,12 @@ impl Owner {
         }
         (self.session, self.unwritten) = before;
         Err("the session could not be stored on this machine; try again".to_owned())
+    }
+
+    fn fence_in_flight(&self, ctx: &Ctx) -> bool {
+        let step = self.fence_step(ctx);
+        let key = keys::session_key(self.plan.session, &step, self.attempt(&step));
+        self.inflight.contains_key(&key)
     }
 
     fn launch_in_flight(&self) -> bool {
@@ -799,11 +805,12 @@ impl Owner {
         newest.generation > self.plan.generation
     }
 
+    fn outranks(&self, newest: &HostSession, me: MachineId) -> bool {
+        newest.generation == self.plan.generation && newest.owner != me && newest.failure.is_none()
+    }
+
     fn note_outranked(&mut self, newest: &HostSession, me: MachineId) {
-        if newest.generation == self.plan.generation
-            && newest.owner != me
-            && newest.failure.is_none()
-        {
+        if self.outranks(newest, me) {
             self.outranked = true;
         }
     }
@@ -856,6 +863,16 @@ impl Owner {
 
     fn ours(&self) -> bool {
         matches!(self.lifecycle, Lifecycle::Settled { ours: true, .. })
+    }
+
+    fn fenced_elsewhere(&self) -> bool {
+        matches!(
+            self.lifecycle,
+            Lifecycle::Settled {
+                elsewhere: true,
+                ..
+            }
+        )
     }
 
     fn over(&self) -> bool {
@@ -1257,9 +1274,9 @@ impl Owner {
         self.session.sent = sent;
         self.lifecycle = Lifecycle::Settled {
             ours: fenced,
+            elsewhere: fenced_elsewhere,
             stage,
         };
-        self.fenced_elsewhere = fenced_elsewhere;
         self.attempts = attempts;
         self.listed.clear();
         if self.session.stop_pending {

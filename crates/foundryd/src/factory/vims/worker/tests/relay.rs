@@ -3205,11 +3205,11 @@ mod end_not_running {
             .when("operation logs", "op_fence", Reply::ok(""));
     }
 
-    fn held_by_peer(relayed: &Relayed) {
+    fn held_by_peer(relayed: &Relayed, generation: u64) {
         use foundry_proto::factory::{FactoryBody, FactoryRecord};
         let mut store = relayed.rig.store.lock().unwrap();
         let mut held = store.newest_host_session(session()).unwrap().unwrap();
-        held.generation = 4;
+        held.generation = generation;
         held.owner = peer();
         held.failure = None;
         let record = FactoryRecord {
@@ -3219,7 +3219,7 @@ mod end_not_running {
         };
         store.apply_factory(&record, peer()).unwrap();
         let newest = store.newest_host_session(session()).unwrap().unwrap();
-        assert_eq!((newest.generation, newest.owner), (4, peer()));
+        assert_eq!((newest.generation, newest.owner), (generation, peer()));
     }
 
     #[test]
@@ -3228,9 +3228,102 @@ mod end_not_running {
         idle(&relayed);
         relayed.rig.fake.sleep(WS);
         relayed.ticks(4);
-        held_by_peer(&relayed);
+        held_by_peer(&relayed, 4);
         let (_second, worker) = adopted(&relayed);
         refused_with_nothing_recorded(&relayed, &worker);
+    }
+
+    #[test]
+    fn an_adopted_owner_whose_generation_another_machine_took_since_its_tick_records_no_end() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        let (_second, worker) = adopted(&relayed);
+        held_by_peer(&relayed, 4);
+        refused_with_nothing_recorded(&relayed, &worker);
+    }
+
+    #[test]
+    fn an_adopted_owner_a_newer_generation_took_over_since_its_tick_records_no_end() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        let (_second, worker) = adopted(&relayed);
+        held_by_peer(&relayed, 5);
+        refused_with_nothing_recorded(&relayed, &worker);
+    }
+
+    fn fence_failed_before_adoption(relayed: &Relayed) {
+        use crate::factory::vims::relay::keys::{self, SessionStep};
+        let fence = SessionStep::Fence {
+            generation: 4,
+            machine: me(),
+        };
+        relayed.rig.fake.when(
+            "operation list",
+            &keys::session_key(session(), &fence, 1),
+            Reply::ok(json!([{"id": "op_lost", "status": "succeeded", "exitCode": 1}]).to_string()),
+        );
+        for _ in 0..2 {
+            relayed.rig.fake.when(
+                "operation logs",
+                "op_lost",
+                Reply::refused("not_found", "the operation has expired"),
+            );
+        }
+        relayed.rig.fake.when(
+            "operation logs",
+            "op_lost",
+            Reply::ok("fence broke\n".to_owned()),
+        );
+    }
+
+    #[test]
+    fn an_adopted_owner_whose_fence_failed_ends_a_stopped_build_at_once_only_once_its_failure_is_recorded()
+     {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        fence_failed_before_adoption(&relayed);
+        let fences = relayed.relay_execs("fence");
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &second);
+        worker.tidy();
+        relayed.tick(&second, 1);
+        assert_eq!(
+            second.standing(session()),
+            Some(crate::factory::vims::relay::owner::Standing::Settling)
+        );
+        shown(&relayed, "stopped");
+        refused_with_nothing_recorded(&relayed, &worker);
+        relayed.tick(&second, 4);
+        let recorded = relayed
+            .rig
+            .store
+            .lock()
+            .unwrap()
+            .newest_host_session(session())
+            .unwrap()
+            .unwrap();
+        assert_eq!((recorded.generation, recorded.owner), (4, me()));
+        assert!(
+            recorded
+                .failure
+                .as_deref()
+                .is_some_and(|failure| failure.contains("fence broke")),
+            "{recorded:?}"
+        );
+        let execs = relayed.rig.calls_of("exec").len();
+        let ended = worker.end_sessions(build_id());
+        assert!(ended.is_ok(), "{ended:?}");
+        assert_eq!(end_turns(&relayed), vec![("end-turn:1".to_owned(), 1)]);
+        assert_eq!(relayed.rig.calls_of("exec").len(), execs);
+        assert_eq!(relayed.relay_execs("fence"), fences);
+        assert_eq!(relayed.relay_execs("kill"), 0);
+        assert!(relayed.rig.calls_of("start").is_empty());
     }
 
     #[test]
