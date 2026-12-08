@@ -760,15 +760,22 @@ fn creation(found: Vec<Operation>) -> Creation {
         let at = taken
             .iter()
             .position(|operation| operation.workspace.is_some())
-            .unwrap_or(taken.len() - 1);
-        return ended(taken.swap_remove(at), made);
+            .or_else(|| last_ended(&taken));
+        if let Some(at) = at {
+            return ended(taken.swap_remove(at), made);
+        }
     }
     if let Some(at) = taken.iter().position(finished) {
         return Creation::Unnamed(taken.swap_remove(at));
     }
+    last_ended(&taken).map_or(Creation::Unsent, |at| ended(taken.swap_remove(at), None))
+}
+
+fn last_ended(taken: &[Operation]) -> Option<usize> {
     taken
-        .pop()
-        .map_or(Creation::Unsent, |operation| ended(operation, None))
+        .iter()
+        .rposition(|operation| !refusal_state(operation))
+        .or_else(|| taken.len().checked_sub(1))
 }
 
 fn ended(operation: Operation, made: Option<String>) -> Creation {
@@ -1194,7 +1201,9 @@ impl Manual {
         };
         match vims.operations_by_key(key) {
             Ok(found) => match creation(found) {
-                Creation::Unsent => Some(read),
+                Creation::Unsent
+                | Creation::Refused { made: None, .. }
+                | Creation::Ended { made: None, .. } => Some(read),
                 again => Some(again),
             },
             Err(error) => {
@@ -4369,10 +4378,18 @@ mod tests {
                     Creation::Unnamed(entry("op_1", OpState::Finished, None)),
                 ),
                 (
-                    "the last of a refusal and a failure answers",
+                    "a failure outranks a refusal listed before it",
                     vec![refused("op_1"), entry("op_2", OpState::Failed, None)],
                     Creation::Ended {
                         operation: entry("op_2", OpState::Failed, None),
+                        made: None,
+                    },
+                ),
+                (
+                    "a failure outranks a refusal listed after it",
+                    vec![entry("op_1", OpState::Failed, None), refused("op_2")],
+                    Creation::Ended {
+                        operation: entry("op_1", OpState::Failed, None),
                         made: None,
                     },
                 ),
@@ -5070,6 +5087,40 @@ mod tests {
                 assert_eq!(rig.calls("new").len(), 1);
                 assert_eq!(rig.calls("operation list").len(), 1);
                 assert!(rig.execs("manual-fetch").is_empty());
+            }
+
+            #[test]
+            fn a_followed_failure_ends_as_its_own_answer_when_its_key_adds_only_a_sibling_refusal()
+            {
+                for listing in [
+                    json!([
+                        {"id": "op_new", "status": "failed"},
+                        {"id": "op_2", "status": "rejected",
+                         "error": {"code": "CREDIT_EXHAUSTED", "message": "no credit"}}
+                    ]),
+                    json!([
+                        {"id": "op_2", "status": "rejected",
+                         "error": {"code": "CREDIT_EXHAUSTED", "message": "no credit"}},
+                        {"id": "op_new", "status": "failed"}
+                    ]),
+                    json!([
+                        {"id": "op_2", "status": "rejected",
+                         "error": {"code": "CREDIT_EXHAUSTED", "message": "no credit"}}
+                    ]),
+                ] {
+                    let rig = Rig::new();
+                    rig.vims.on(
+                        "new",
+                        Reply::ok(json!({"id": "op_new", "status": "failed"}).to_string()),
+                    );
+                    listed(&rig, 1, listing.clone());
+                    rig.script("", 0);
+                    let (_, mut manual) = rig.begin(start()).unwrap();
+                    rig.finish(&mut manual);
+                    assert!(rig.records()[0].removed, "{listing}");
+                    assert_eq!(rig.calls("new").len(), 1, "{listing}");
+                    assert_eq!(rig.calls("operation list").len(), 1, "{listing}");
+                }
             }
 
             #[test]
