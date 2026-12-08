@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{FactorySettings, MachineHeld};
 use foundry_proto::ids::MachineId;
-use foundry_proto::messages::REVIEW_SETUP_SINCE;
+use foundry_proto::messages::{GATE_SESSION_SINCE, REVIEW_SETUP_SINCE};
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
 
@@ -251,8 +251,14 @@ pub fn place_gate(
     view: &dyn FleetView,
     settings: &SharedSettings,
     login: &str,
+    review_gate: bool,
 ) -> Result<Target, Vec<String>> {
-    place_check(view, settings, login, Need::Gate)
+    let need = if review_gate {
+        Need::GateSession
+    } else {
+        Need::Gate
+    };
+    place_check(view, settings, login, need)
 }
 
 pub fn place_review(
@@ -268,6 +274,7 @@ enum Need {
     Run,
     Gate,
     Review,
+    GateSession,
 }
 
 fn place_check(
@@ -281,7 +288,9 @@ fn place_check(
         .iter()
         .map(|(machine, limits)| {
             let mut limits = limits.clone();
-            limits.max_sessions = u32::MAX;
+            if !matches!(need, Need::GateSession) {
+                limits.max_sessions = u32::MAX;
+            }
             (*machine, limits)
         })
         .collect();
@@ -452,19 +461,22 @@ fn not_held(
     }
     match need {
         Need::Run | Need::Gate if !held.skill => why.push("no factory-build skill".to_owned()),
-        Need::Review if !held.review => why.push("no review-gate".to_owned()),
-        Need::Review => match speaks {
-            Some(speaks) if speaks >= REVIEW_SETUP_SINCE => {}
-            Some(speaks) => why.push(format!(
-                "speaks protocol {speaks}, below REVIEW_SETUP_SINCE"
-            )),
-            None => why.push(
-                "its protocol is not known, so it may be below REVIEW_SETUP_SINCE".to_owned(),
-            ),
-        },
+        Need::Review | Need::GateSession if !held.review => why.push("no review-gate".to_owned()),
+        Need::Review => why.extend(below(speaks, REVIEW_SETUP_SINCE, "REVIEW_SETUP_SINCE")),
+        Need::GateSession => why.extend(below(speaks, GATE_SESSION_SINCE, "GATE_SESSION_SINCE")),
         Need::Run | Need::Gate => {}
     }
     (!why.is_empty()).then(|| why.join(", "))
+}
+
+fn below(speaks: Option<u16>, since: u16, name: &str) -> Option<String> {
+    match speaks {
+        Some(speaks) if speaks >= since => None,
+        Some(speaks) => Some(format!("speaks protocol {speaks}, below {name}")),
+        None => Some(format!(
+            "its protocol is not known, so it may be below {name}"
+        )),
+    }
 }
 
 /// Each machine's newest sample, in the order each machine first appears in `samples`. A

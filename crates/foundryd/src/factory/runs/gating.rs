@@ -1956,7 +1956,7 @@ impl Gate<'_, '_> {
             .and_then(|machine| machine.parse::<Target>().ok())
             .filter(|target| matches!(target, Target::Host(_)));
         let target = match hosted.map_or_else(
-            || placing::place_gate(self.ctx.view, self.shared, &self.ctx.project.login),
+            || placing::place_gate(self.ctx.view, self.shared, &self.ctx.project.login, false),
             Ok,
         ) {
             Ok(target) => target,
