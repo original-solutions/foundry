@@ -482,7 +482,9 @@ pub fn gate_running(events: &[RunEvent]) -> bool {
 }
 
 pub fn review_running(events: &[RunEvent]) -> bool {
-    Log::read(events).in_flight().any(|req| req.review)
+    Log::read(events)
+        .in_flight()
+        .any(|(kind, _)| kind == ReqKind::Review)
 }
 
 /// Whether `events` show a gate that holds one of the fleet's gate slots: one in flight
@@ -491,7 +493,7 @@ pub fn review_running(events: &[RunEvent]) -> bool {
 /// workspace is made (P2c, V9: a slot is held by a step whose workspace exists): it takes one
 /// when it is made.
 pub fn gate_holds_slot(events: &[RunEvent]) -> bool {
-    Log::read(events).in_flight().any(|req| {
+    Log::read(events).in_flight().any(|(_, req)| {
         req.created.is_some() || !matches!(req.machine.parse::<Target>(), Ok(Target::Host(_)))
     })
 }
@@ -567,11 +569,13 @@ pub fn interrupted(
     let log = Log::read(events);
     // A fifth failure to run written by a pass cut short before its stuck path began.
     let fifth = log
+        .gates
         .active_cnr()
         .filter(|cnr| gate::backoff(cnr.failures).is_none())
         .cloned();
     let fifth_review = log
-        .active_review_cnr()
+        .reviews
+        .active_cnr()
         .filter(|cnr| gate::backoff(cnr.failures).is_none())
         .cloned();
     if fifth.is_none()
@@ -587,16 +591,20 @@ pub fn interrupted(
             None,
         )?);
     }
-    let Some(req) = log
+    let Some((kind, req)) = log
+        .gates
         .reqs
         .last()
         .filter(|req| fifth.is_some() || (!req.cnr && req.ended.is_none()))
+        .map(|req| (ReqKind::Gate, req))
         .or_else(|| {
             log.reviews
+                .reqs
                 .last()
                 .filter(|req| !req.cnr && req.ended.is_none())
+                .map(|req| (ReqKind::Review, req))
         })
-        .cloned()
+        .map(|(kind, req)| (kind, req.clone()))
     else {
         return Ok(Interrupted::Clear);
     };
@@ -608,7 +616,7 @@ pub fn interrupted(
     if let Some(cnr) = fifth {
         return stuck_path_end(gate.stuck("gate-could-not-run", could_not_run_stop(&cnr.reason))?);
     }
-    if req.review && gate.ended_review(&req, &log)?.is_some() {
+    if kind == ReqKind::Review && gate.ended_review(&req, &log)?.is_some() {
         return Ok(Interrupted::Clear);
     }
     let gone = uuid::Uuid::parse_str(&req.machine)
@@ -621,7 +629,7 @@ pub fn interrupted(
                 None,
             )
         });
-    if req.review {
+    if kind == ReqKind::Review {
         if gone.is_none() && gate.review_runs(&req) {
             return Ok(Interrupted::Waiting);
         }
@@ -630,7 +638,7 @@ pub fn interrupted(
         }
     }
     if gone.is_none() {
-        match gate.archive_gate(&req, Mode::Place)? {
+        match gate.archive_gate(kind, &req, Mode::Place)? {
             Archive::Done => {}
             Archive::Waiting | Archive::Refused(_) => return Ok(Interrupted::Waiting),
         }
@@ -639,8 +647,8 @@ pub fn interrupted(
     // A gate not shown yet is given its passes (`gate-unseen`) and may still be made.
     let held = log
         .all_reqs()
-        .find(|r| r.k == req.k)
-        .is_some_and(|r| !r.archived && r.left.is_none());
+        .find(|(_, r)| r.k == req.k)
+        .is_some_and(|(_, r)| !r.archived && r.left.is_none());
     if gone.is_none() && held {
         return Ok(Interrupted::Waiting);
     }
@@ -675,15 +683,19 @@ struct Req {
     archive_waiting: Option<(u64, u64)>,
     /// Passes that found the created gate's workspace or terminal missing from the fleet.
     unseen: u32,
-    review: bool,
 }
 
-impl Req {
-    fn workspace_name(&self, run: &RunId) -> String {
-        if self.review {
-            gate::review_name(run, self.k)
-        } else {
-            gate::name(run, self.k)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReqKind {
+    Gate,
+    Review,
+}
+
+impl ReqKind {
+    fn workspace_name(self, run: &RunId, k: u32) -> String {
+        match self {
+            ReqKind::Gate => gate::name(run, k),
+            ReqKind::Review => gate::review_name(run, k),
         }
     }
 }
@@ -705,13 +717,38 @@ struct Cnr {
     reqs_at: usize,
 }
 
-/// The gate's steps of the round the run is in, read from its events.
 #[derive(Default)]
-struct Log {
+struct Lane {
     reqs: Vec<Req>,
     cnrs: Vec<Cnr>,
     /// Passes spent waiting since the newest `gate-could-not-run`.
     waited: u32,
+}
+
+impl Lane {
+    /// The could-not-run no gate has been requested since: a gate waiting to be tried again.
+    fn active_cnr(&self) -> Option<&Cnr> {
+        self.cnrs
+            .last()
+            .filter(|cnr| cnr.reqs_at == self.reqs.len())
+    }
+
+    fn could_not_run(&mut self, attempt: u32, failures: u32, reason: String) {
+        self.waited = 0;
+        self.cnrs.push(Cnr {
+            attempt,
+            failures,
+            reason,
+            reqs_at: self.reqs.len(),
+        });
+    }
+}
+
+/// The gate's steps of the round the run is in, read from its events.
+#[derive(Default)]
+struct Log {
+    gates: Lane,
+    reviews: Lane,
     /// Attempts whose head moved.
     moved: BTreeSet<u32>,
     /// What each failed attempt is, as `gate-failing` says.
@@ -749,9 +786,6 @@ struct Log {
     /// The attempts gated in CI (`ci-waiting`), with how many gates had been requested when each
     /// was written.
     ci: Vec<(CiWaiting, usize)>,
-    reviews: Vec<Req>,
-    review_cnrs: Vec<Cnr>,
-    review_waited: u32,
     saved: Vec<SavedRound>,
     review_passed: BTreeSet<u32>,
 }
@@ -854,12 +888,20 @@ enum Choice {
 }
 
 impl Log {
-    fn all_reqs(&self) -> impl Iterator<Item = &Req> {
-        self.reqs.iter().chain(&self.reviews)
+    fn lane(&self, kind: ReqKind) -> &Lane {
+        match kind {
+            ReqKind::Gate => &self.gates,
+            ReqKind::Review => &self.reviews,
+        }
+    }
+
+    fn all_reqs(&self) -> impl Iterator<Item = (ReqKind, &Req)> {
+        let gates = self.gates.reqs.iter().map(|req| (ReqKind::Gate, req));
+        gates.chain(self.reviews.reqs.iter().map(|req| (ReqKind::Review, req)))
     }
 
     fn all_reqs_mut(&mut self) -> impl Iterator<Item = &mut Req> {
-        self.reqs.iter_mut().chain(&mut self.reviews)
+        self.gates.reqs.iter_mut().chain(&mut self.reviews.reqs)
     }
 
     /// The build session is ended, or given up on.
@@ -934,7 +976,7 @@ impl Log {
         }
         let tails: Vec<Option<String>> = log
             .all_reqs()
-            .map(|req| log.tail_of(req.k).cloned())
+            .map(|(_, req)| log.tail_of(req.k).cloned())
             .collect();
         for (req, tail) in log.all_reqs_mut().zip(tails) {
             if let Some((_, text)) = &mut req.ended {
@@ -952,8 +994,12 @@ impl Log {
             .or_else(|| self.tails.get(&gate::review_name(run, k)))
     }
 
-    fn is_review(&self, k: u32) -> bool {
-        self.reviews.iter().any(|req| req.k == k)
+    fn kind_of(&self, k: u32) -> ReqKind {
+        if self.reviews.reqs.iter().any(|req| req.k == k) {
+            ReqKind::Review
+        } else {
+            ReqKind::Gate
+        }
     }
 
     fn tally(&self, attempt: u32) -> Tally {
@@ -982,12 +1028,6 @@ impl Log {
         }
     }
 
-    fn active_review_cnr(&self) -> Option<&Cnr> {
-        self.review_cnrs
-            .last()
-            .filter(|cnr| cnr.reqs_at == self.reviews.len())
-    }
-
     fn passed_review(&self, attempt: u32, sha: &str) -> Option<&review::Saved> {
         self.saved
             .iter()
@@ -999,12 +1039,12 @@ impl Log {
             })
     }
 
-    fn in_flight(&self) -> impl Iterator<Item = &Req> {
-        self.reqs
-            .last()
-            .into_iter()
-            .chain(self.reviews.last())
-            .filter(|req| !req.archived && req.left.is_none() && !req.cnr)
+    fn in_flight(&self) -> impl Iterator<Item = (ReqKind, &Req)> {
+        let gate = self.gates.reqs.last().map(|req| (ReqKind::Gate, req));
+        let review = self.reviews.reqs.last().map(|req| (ReqKind::Review, req));
+        gate.into_iter()
+            .chain(review)
+            .filter(|(_, req)| !req.archived && req.left.is_none() && !req.cnr)
     }
 
     fn note(&mut self, attempt: u32, k: u32) {
@@ -1023,7 +1063,7 @@ impl Log {
             } => {
                 self.note(attempt, k);
                 self.lines.clear();
-                self.reqs.push(Req {
+                self.gates.reqs.push(Req {
                     attempt,
                     k,
                     sha: head,
@@ -1043,15 +1083,9 @@ impl Log {
                 if let Some(req) = self.req(Some(k)) {
                     req.cnr = true;
                 }
-                self.waited = 0;
-                self.cnrs.push(Cnr {
-                    attempt,
-                    failures,
-                    reason,
-                    reqs_at: self.reqs.len(),
-                });
+                self.gates.could_not_run(attempt, failures, reason);
             }
-            Step::GateWaiting { .. } => self.waited += 1,
+            Step::GateWaiting { .. } => self.gates.waited += 1,
             ci @ Step::CiWaiting { .. } => {
                 if let Some(wait) = ci_waiting_of(&ci) {
                     self.note(wait.attempt, 0);
@@ -1060,7 +1094,7 @@ impl Log {
                     // The wait for the checks begins with the attempt: a takeover restarts it with a
                     // `checks-waiting` step, as the wait after a local gate's pass does.
                     self.checks_wait = Some(wait.since);
-                    self.ci.push((wait, self.reqs.len()));
+                    self.ci.push((wait, self.gates.reqs.len()));
                 }
             }
             Step::ChecksWaiting { generation, ms } => {
@@ -1200,12 +1234,11 @@ impl Log {
                 target,
             } => {
                 self.note(attempt, k);
-                self.reviews.push(Req {
+                self.reviews.reqs.push(Req {
                     attempt,
                     k,
                     sha: head,
                     machine: target,
-                    review: true,
                     ..Req::default()
                 });
             }
@@ -1220,15 +1253,9 @@ impl Log {
                 if let Some(req) = self.req(Some(k)) {
                     req.cnr = true;
                 }
-                self.review_waited = 0;
-                self.review_cnrs.push(Cnr {
-                    attempt,
-                    failures,
-                    reason,
-                    reqs_at: self.reviews.len(),
-                });
+                self.reviews.could_not_run(attempt, failures, reason);
             }
-            Step::ReviewWaiting { .. } => self.review_waited += 1,
+            Step::ReviewWaiting { .. } => self.reviews.waited += 1,
             Step::ReviewSaved {
                 k,
                 status,
@@ -1242,6 +1269,7 @@ impl Log {
             } => {
                 let attempt = self
                     .reviews
+                    .reqs
                     .iter()
                     .find(|req| req.k == k)
                     .map_or(0, |req| req.attempt);
@@ -1276,7 +1304,7 @@ impl Log {
     fn ci_wait(&self) -> Option<&CiWaiting> {
         self.ci
             .last()
-            .filter(|(_, reqs_at)| *reqs_at == self.reqs.len())
+            .filter(|(_, reqs_at)| *reqs_at == self.gates.reqs.len())
             .map(|(wait, _)| wait)
     }
 
@@ -1287,7 +1315,7 @@ impl Log {
             .iter()
             .find(|(wait, reqs_at)| {
                 wait.attempt == attempt
-                    && !self.reqs[(*reqs_at).min(self.reqs.len())..]
+                    && !self.gates.reqs[(*reqs_at).min(self.gates.reqs.len())..]
                         .iter()
                         .any(|req| req.attempt == attempt)
             })
@@ -1308,13 +1336,6 @@ impl Log {
             .filter_map(|(_, command, _)| command.strip_prefix(CHECK_COMMAND))
             .map(str::to_owned)
             .collect()
-    }
-
-    /// The could-not-run no gate has been requested since: a gate waiting to be tried again.
-    fn active_cnr(&self) -> Option<&Cnr> {
-        self.cnrs
-            .last()
-            .filter(|cnr| cnr.reqs_at == self.reqs.len())
     }
 }
 
@@ -1748,8 +1769,8 @@ impl Gate<'_, '_> {
     /// stuck for a workspace that can never be archived.
     fn sweep_for_pr_open(&self) -> Result<Option<GateStep>, RunError> {
         let (_, log) = self.fresh()?;
-        for req in log.all_reqs().filter(|req| !req.archived) {
-            match self.archive_gate(req, Mode::PrOpen)? {
+        for (kind, req) in log.all_reqs().filter(|(_, req)| !req.archived) {
+            match self.archive_gate(kind, req, Mode::PrOpen)? {
                 Archive::Done => {}
                 Archive::Waiting => return Ok(Some(GateStep::NotReady)),
                 Archive::Refused(error) => {
@@ -1782,7 +1803,9 @@ impl Gate<'_, '_> {
                 // nothing more: a `pr-open` run is passed over on every pass.
                 let finished = log.session_done()
                     && (log.build_archived || log.build_left)
-                    && log.all_reqs().all(|req| req.archived || req.left.is_some());
+                    && log
+                        .all_reqs()
+                        .all(|(_, req)| req.archived || req.left.is_some());
                 if finished {
                     return Ok(GateStep::Passed { pr: self.pr });
                 }
@@ -1861,7 +1884,7 @@ impl Gate<'_, '_> {
                 || seen.passed_attempts.contains(&attempt)
                 || log.moved.contains(&attempt)
         };
-        match log.reqs.last() {
+        match log.gates.reqs.last() {
             Some(req) if !req.cnr && req.ended.is_none() => {
                 return self.read_gate(req.clone(), slots, false);
             }
@@ -1888,7 +1911,7 @@ impl Gate<'_, '_> {
         } else {
             latest
         };
-        if let Some(step) = self.wait_out_could_not_run(false, log, attempt)? {
+        if let Some(step) = self.wait_out_could_not_run(ReqKind::Gate, log, attempt)? {
             return Ok(step);
         }
         let pull = self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr)?;
@@ -2077,33 +2100,30 @@ impl Gate<'_, '_> {
         reason: &str,
         left: Option<&str>,
     ) -> Result<GateStep, RunError> {
-        self.could_not_run_as(log.is_review(k), log, attempt, k, reason, left)
+        self.could_not_run_as(log.kind_of(k), log, attempt, k, reason, left)
     }
 
     fn wait_out_could_not_run(
         &self,
-        of_review: bool,
+        kind: ReqKind,
         log: &Log,
         attempt: u32,
     ) -> Result<Option<GateStep>, RunError> {
         let held = |req: &&Req| req.cnr && !req.archived && req.left.is_none();
-        let reqs = if of_review { &log.reviews } else { &log.reqs };
+        let lane = log.lane(kind);
         // A gate that could not run is archived before another is placed.
-        for req in reqs.iter().filter(held) {
-            self.archive_gate(req, Mode::Place)?;
+        for req in lane.reqs.iter().filter(held) {
+            self.archive_gate(kind, req, Mode::Place)?;
         }
-        let (cnr, waited) = if of_review {
-            (
-                log.active_review_cnr().filter(|cnr| cnr.attempt == attempt),
-                log.review_waited,
-            )
-        } else {
-            (log.active_cnr(), log.waited)
+        let cnr = match kind {
+            ReqKind::Gate => lane.active_cnr(),
+            ReqKind::Review => lane.active_cnr().filter(|cnr| cnr.attempt == attempt),
         };
+        let waited = lane.waited;
         // A gate that could not run waits its passes out.
         if let Some(cnr) = cnr {
             match gate::backoff(cnr.failures) {
-                None if of_review => {
+                None if kind == ReqKind::Review => {
                     return self
                         .review_stuck(review::Stuck::CouldNotRun, Some(&cnr.reason), None)
                         .map(Some);
@@ -2115,10 +2135,9 @@ impl Gate<'_, '_> {
                 }
                 Some(wait) if waited < wait => {
                     let failures = cnr.failures.to_string();
-                    let (step, label) = if of_review {
-                        (Step::ReviewWaiting { failures }, "review-waiting")
-                    } else {
-                        (Step::GateWaiting { failures }, "gate-waiting")
+                    let (step, label) = match kind {
+                        ReqKind::Gate => (Step::GateWaiting { failures }, "gate-waiting"),
+                        ReqKind::Review => (Step::ReviewWaiting { failures }, "review-waiting"),
                     };
                     self.write(&step, label, Some(attempt))?;
                     return Ok(Some(GateStep::BackingOff {
@@ -2131,8 +2150,9 @@ impl Gate<'_, '_> {
         // A gate that could not run and has no workspace shown to archive may have made one:
         // nothing is placed until it is archived or recorded left.
         let (_, now) = self.fresh()?;
-        let reqs = if of_review { &now.reviews } else { &now.reqs };
-        Ok(reqs
+        Ok(now
+            .lane(kind)
+            .reqs
             .iter()
             .filter(held)
             .map(|req| UNSEEN_PASSES.saturating_sub(req.unseen + 1))
@@ -2173,7 +2193,7 @@ impl Gate<'_, '_> {
 
     fn could_not_run_as(
         &self,
-        of_review: bool,
+        kind: ReqKind,
         log: &Log,
         attempt: u32,
         k: u32,
@@ -2181,29 +2201,14 @@ impl Gate<'_, '_> {
         left: Option<&str>,
     ) -> Result<GateStep, RunError> {
         let reason = reason.replace('\n', " ");
-        let cnrs = if of_review {
-            &log.review_cnrs
-        } else {
-            &log.cnrs
-        };
+        let cnrs = &log.lane(kind).cnrs;
         let failures = u32::try_from(cnrs.iter().filter(|c| c.attempt == attempt).count())
             .unwrap_or(u32::MAX)
             + 1;
         let wait = gate::backoff(failures);
         let shown = wait.map_or("-".to_owned(), |wait| wait.to_string());
-        let (step, label) = if of_review {
-            (
-                Step::ReviewCouldNotRun {
-                    attempt,
-                    k,
-                    failures,
-                    wait: shown,
-                    reason: reason.clone(),
-                },
-                "review-could-not-run",
-            )
-        } else {
-            (
+        let (step, label) = match kind {
+            ReqKind::Gate => (
                 Step::GateCouldNotRun {
                     attempt,
                     k,
@@ -2212,7 +2217,17 @@ impl Gate<'_, '_> {
                     reason: reason.clone(),
                 },
                 "gate-could-not-run",
-            )
+            ),
+            ReqKind::Review => (
+                Step::ReviewCouldNotRun {
+                    attempt,
+                    k,
+                    failures,
+                    wait: shown,
+                    reason: reason.clone(),
+                },
+                "review-could-not-run",
+            ),
         };
         self.write(&step, label, Some(attempt))?;
         if let Some(why) = left {
@@ -2228,7 +2243,9 @@ impl Gate<'_, '_> {
         }
         match wait {
             Some(passes_left) => Ok(GateStep::BackingOff { passes_left }),
-            None if of_review => self.review_stuck(review::Stuck::CouldNotRun, Some(&reason), None),
+            None if kind == ReqKind::Review => {
+                self.review_stuck(review::Stuck::CouldNotRun, Some(&reason), None)
+            }
             None => self.stuck("gate-could-not-run", could_not_run_stop(&reason)),
         }
     }
@@ -2242,10 +2259,20 @@ impl Gate<'_, '_> {
         slots: &mut Slots,
         placed_now: bool,
     ) -> Result<GateStep, RunError> {
+        self.read_placed(ReqKind::Gate, req, slots, placed_now)
+    }
+
+    fn read_placed(
+        &self,
+        kind: ReqKind,
+        req: Req,
+        slots: &mut Slots,
+        placed_now: bool,
+    ) -> Result<GateStep, RunError> {
         let ctx = self.ctx;
         let bad_machine = || RunError::Invalid(format!("the gate's machine {:?}", req.machine));
         let target: Target = req.machine.parse().map_err(|_| bad_machine())?;
-        let name = req.workspace_name(self.run);
+        let name = kind.workspace_name(self.run, req.k);
         let found = ctx
             .view
             .workspace_named(ctx.project.id, &name)
@@ -2253,12 +2280,12 @@ impl Gate<'_, '_> {
         let (gate_workspace, setup, owner) = match found {
             Some((id, setup, owner)) => {
                 if req.created.is_none() {
-                    self.created(&req, id)?;
+                    self.created(kind, &req, id)?;
                 }
                 (id, setup, owner)
             }
             None if req.created.is_none() => {
-                let request = if req.review {
+                let request = if kind == ReqKind::Review {
                     match self.review_request(&req) {
                         Ok(Ok(request)) => request,
                         Ok(Err(reason)) => {
@@ -2283,7 +2310,7 @@ impl Gate<'_, '_> {
                     }
                     Ok(GateStep::Waiting { reason })
                 };
-                if !req.review
+                if kind == ReqKind::Gate
                     && let Some(workspace) = self.build_workspace(&seen)?
                 {
                     match ctx.rest(workspace) {
@@ -2313,7 +2340,7 @@ impl Gate<'_, '_> {
                 }
                 return match ctx.create(target, request) {
                     Ok(id) => {
-                        self.created(&req, id)?;
+                        self.created(kind, &req, id)?;
                         Ok(GateStep::Running)
                     }
                     Err(RunError::Worker(error)) => {
@@ -2384,13 +2411,17 @@ impl Gate<'_, '_> {
         let (_, before) = self.fresh()?;
         self.record_end(&req, &before, &name, code, || ctx.tail(terminal))?;
         let (_, log) = self.fresh()?;
-        let Some(ended) = log.all_reqs().find(|r| r.k == req.k).cloned() else {
+        let Some((ended_kind, ended)) = log
+            .all_reqs()
+            .find(|(_, r)| r.k == req.k)
+            .map(|(kind, r)| (kind, r.clone()))
+        else {
             return Err(RunError::Invalid(
                 "the gate's verdict is not on record".into(),
             ));
         };
         let turn = ctx.view.session_turn(self.session).map(|t| t.turn);
-        if ended.review {
+        if ended_kind == ReqKind::Review {
             return self.settle_review(ended, turn);
         }
         self.settle(ended, turn, slots)
@@ -2438,7 +2469,7 @@ impl Gate<'_, '_> {
         }
     }
 
-    fn created(&self, req: &Req, id: WorkspaceId) -> Result<(), RunError> {
+    fn created(&self, kind: ReqKind, req: &Req, id: WorkspaceId) -> Result<(), RunError> {
         self.write(
             &Step::GateCreated {
                 k: req.k,
@@ -2447,7 +2478,7 @@ impl Gate<'_, '_> {
             "gate-created",
             Some(req.attempt),
         )?;
-        if req.review {
+        if kind == ReqKind::Review {
             return Ok(());
         }
         self.record(
@@ -2471,7 +2502,7 @@ impl Gate<'_, '_> {
             return Err(RunError::Invalid("the gate has no verdict".into()));
         };
         // The verdict waits for the gate's workspace to be archived or left.
-        if self.archive_gate(&req, Mode::Place)? == Archive::Waiting {
+        if self.archive_gate(ReqKind::Gate, &req, Mode::Place)? == Archive::Waiting {
             return Ok(GateStep::NotReady);
         }
         let (result, commands) = self.read_tail(code, &tail)?;

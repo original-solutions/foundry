@@ -6266,7 +6266,7 @@ mod a_gate_that_waits_on_its_host {
             url: seen.last_pr.unwrap().url,
             session: session_id(&seen.thread_id.unwrap()).unwrap(),
         };
-        let req = Log::read(&events).reqs.last().cloned().unwrap();
+        let req = Log::read(&events).gates.reqs.last().cloned().unwrap();
         let mut slots = Slots {
             runs_free: 0,
             gates_free: 0,
@@ -6296,7 +6296,7 @@ mod a_gate_that_waits_on_its_host {
             url: seen.last_pr.unwrap().url,
             session: session_id(&seen.thread_id.unwrap()).unwrap(),
         };
-        let req = Log::read(&events).reqs.last().cloned().unwrap();
+        let req = Log::read(&events).gates.reqs.last().cloned().unwrap();
         let mut slots = Slots {
             runs_free: 0,
             gates_free: 0,
@@ -8936,9 +8936,9 @@ mod typed_step {
 
     fn read(variant: &str, log: &Log) -> bool {
         match variant {
-            "GateRequested" => !log.reqs.is_empty(),
-            "GateCouldNotRun" => !log.cnrs.is_empty(),
-            "GateWaiting" => log.waited == 1,
+            "GateRequested" => !log.gates.reqs.is_empty(),
+            "GateCouldNotRun" => !log.gates.cnrs.is_empty(),
+            "GateWaiting" => log.gates.waited == 1,
             "ChecksWaiting" => log.checks_wait.is_some(),
             "CiWaiting" => !log.ci.is_empty(),
             "GateHeadMoved" => !log.moved.is_empty(),
@@ -9046,14 +9046,18 @@ mod typed_end_step {
 
     fn read(variant: &str, log: &Log) -> bool {
         match variant {
-            "GateCreated" => log.reqs.iter().any(|req| req.created.is_some()),
-            "GateEnded" => log.reqs.iter().any(|req| req.ended.is_some()),
-            "GateUnseen" => log.reqs.iter().any(|req| req.unseen == 1),
-            "GateArchiving" => log.reqs.iter().any(|req| req.archiving),
-            "GateArchived" => log.reqs.iter().any(|req| req.archived),
-            "GateArchiveWaiting" => log.reqs.iter().any(|req| req.archive_waiting.is_some()),
-            "GateArchiveFailed" => log.reqs.iter().any(|req| req.archive_failed == 1),
-            "GateLeft" => log.reqs.iter().any(|req| req.left.is_some()),
+            "GateCreated" => log.gates.reqs.iter().any(|req| req.created.is_some()),
+            "GateEnded" => log.gates.reqs.iter().any(|req| req.ended.is_some()),
+            "GateUnseen" => log.gates.reqs.iter().any(|req| req.unseen == 1),
+            "GateArchiving" => log.gates.reqs.iter().any(|req| req.archiving),
+            "GateArchived" => log.gates.reqs.iter().any(|req| req.archived),
+            "GateArchiveWaiting" => log
+                .gates
+                .reqs
+                .iter()
+                .any(|req| req.archive_waiting.is_some()),
+            "GateArchiveFailed" => log.gates.reqs.iter().any(|req| req.archive_failed == 1),
+            "GateLeft" => log.gates.reqs.iter().any(|req| req.left.is_some()),
             "BuildSessionEnded" => log.session_ended,
             "BuildSessionWaiting" => log.session_waiting.is_some(),
             "BuildSessionLeft" => log.session_left,
@@ -9087,7 +9091,7 @@ mod typed_end_step {
     }
 
     fn req_of(log: &Log, k: u32) -> &super::super::Req {
-        log.reqs.iter().find(|req| req.k == k).unwrap()
+        log.gates.reqs.iter().find(|req| req.k == k).unwrap()
     }
 
     #[test]
