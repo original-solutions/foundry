@@ -1164,12 +1164,19 @@ impl Manual {
                 self.inflight.remove(&key);
                 self.created();
             }
-            Creation::Refused { operation, .. } => {
+            Creation::Refused { operation, made } => {
                 self.inflight.remove(&key);
-                self.create_refused(&Refusal::new(
+                let refusal = Refusal::new(
                     operation.error.clone().unwrap_or_default(),
                     operation.error_message.clone().unwrap_or_default(),
-                ));
+                );
+                match made {
+                    Some(made) => {
+                        self.name_workspace(made);
+                        self.abandon_create(&refusal.to_string());
+                    }
+                    None => self.create_refused(&refusal),
+                }
             }
             Creation::Running { operation, made } => {
                 if let Some(made) = made {
@@ -4510,6 +4517,29 @@ mod tests {
                 assert_eq!(rig.calls("operation list").len(), 1);
                 assert!(rig.calls("operation show").is_empty());
                 assert_eq!(rig.records()[0].vims_id.as_deref(), Some(MADE));
+            }
+
+            #[test]
+            fn a_lost_create_whose_key_lists_a_refusal_beside_a_workspace_keeps_the_workspace() {
+                let rig = Rig::new();
+                rig.vims.lose("golden:abc");
+                listed(
+                    &rig,
+                    2,
+                    json!([
+                        {"id": "op_1", "status": "refused",
+                         "error": {"code": "CREDIT_EXHAUSTED", "message": "no credit"}},
+                        {"id": MADE, "status": "ready"}
+                    ]),
+                );
+                rig.script("", 0);
+                let (_, mut manual) = rig.begin(start()).unwrap();
+                rig.finish(&mut manual);
+                let record = rig.records().remove(0);
+                assert!(!record.removed);
+                assert_eq!(record.vims_id.as_deref(), Some(MADE));
+                assert!(record.setup_failed);
+                assert_eq!(rig.calls("new").len(), 1);
             }
         }
 
