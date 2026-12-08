@@ -764,6 +764,20 @@ describe("SettingsProjects", () => {
       expect(calls).toEqual([]);
     });
 
+    it("keeps a pending confirm to its own project, and drops it when another project's menu opens", async () => {
+      const calls = mockFetch();
+      await show();
+      more("foundry");
+      fireEvent.click(within(block("foundry")).getByRole("button", { name: "Remove foundry" }));
+      more("demo");
+      expect(within(block("demo")).getByRole("button", { name: "Remove demo" })).toBeDefined();
+      expect(within(block("demo")).queryByRole("button", { name: "Remove from every machine" })).toBeNull();
+      more("foundry");
+      expect(within(block("foundry")).getByRole("button", { name: "Remove foundry" })).toBeDefined();
+      expect(within(block("foundry")).queryByRole("button", { name: "Remove from every machine" })).toBeNull();
+      expect(calls).toEqual([]);
+    });
+
     it("posts a remove for that project once confirmed, at once and outside the bar", async () => {
       const calls = mockFetch(new Response(null, { status: 204 }));
       await show();
@@ -1345,6 +1359,15 @@ describe("SettingsProjects: the projects table", () => {
     expect(children("foundry").map((r) => r.textContent)).toEqual(["No status yet."]);
   });
 
+  it("gives a Vims run's child row its Vims workspace, as the Factory view's Live row does", async () => {
+    const hosted = liveRun({ run: "o__demo__50__1", title: "On Vims", step: "building", machine: "vims", workspaces: [], sessions: [], host: { kind: "vims", workspace: "demo-50", unreachable: false } });
+    await show({ factory: both, statuses: { p1: status("p1", { runs: [hosted] }) } });
+    fireEvent.click(chevron("demo"));
+    const [row] = children("demo");
+    expect(row.textContent).toContain("demo-50");
+    expect(row.textContent).not.toContain("workspace not here yet");
+  });
+
   it("shows the Vims fields only in the open row, below its child rows", async () => {
     await show({ factory: { p1: off, p2: off }, vims: { kind: "vims", login: "tomkaczocha", vcpu_limit: 8 } });
     expect(screen.queryByRole("switch", { name: "Vims for foundry" })).toBeNull();
@@ -1375,7 +1398,19 @@ describe("SettingsProjects: the projects table", () => {
 
     it("reads held on N/N machines when every machine it knows holds the login", async () => {
       await show({ factory, machines, held: { m1: held(["os-factory"]), m2: held(["os-factory"]) } });
-      expect(within(block("demo")).getByTestId("coverage").textContent).toBe("held on 2/2 machines");
+      expect(within(block("demo")).getByTestId("coverage").textContent).toBe("os-factory · held on 2/2 machines");
+    });
+
+    it("names each login on its compact line, so two fully held logins read apart", async () => {
+      const two = { p1: { ...factory.p1, logins: ["os-factory", "os-backup"] } };
+      await show({ factory: two, machines, held: { m1: held(["os-factory", "os-backup"]), m2: held(["os-factory", "os-backup"]) } });
+      expect(within(block("demo")).getAllByTestId("coverage").map((l) => l.textContent)).toEqual(["os-factory · held on 2/2 machines", "os-backup · held on 2/2 machines"]);
+    });
+
+    it("keeps the amber line, not the compact one, when every machine holds the login but none is online", async () => {
+      const away = [machine("m1", "personal-mac", "offline"), machine("m2", "studio-mini", "offline")];
+      await show({ factory, machines: away, held: { m1: held(["os-factory"]), m2: held(["os-factory"]) } });
+      expect(within(block("demo")).getByTestId("coverage").textContent).toBe("No online machine reports holding this login.");
     });
 
     it("keeps the full line when a machine does not hold it", async () => {
