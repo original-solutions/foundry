@@ -38,8 +38,8 @@ gh run list -R original-solutions/foundry --workflow check.yml --event push --co
 Done when you are on `main`, level with `origin/main`, the tracked tree is clean, `check.yml` on `HEAD` is `completed` with `success`, and you hold the current version, the latest tag, the commits since it, and the open PRs.
 
 - A tracked change in the tree stops the release: name the files to the user and wait.
-- `check.yml` still running: `gh run watch <databaseId> -R original-solutions/foundry --exit-status`, then read it again.
-- `check.yml` red, cancelled, or no run for `HEAD`: stop, show `gh run view <databaseId> -R original-solutions/foundry --log-failed` when there is one, and wait. The release ships only a commit CI passed.
+- `check.yml` queued or running, or no run yet for a commit pushed in the last minute: `gh run watch <databaseId> -R original-solutions/foundry --exit-status` (read the run list again first when there was none), then `git pull --ff-only`. When that moved `HEAD`, run this step again for the new `HEAD`.
+- `check.yml` red or cancelled, or still no run a minute after the push: stop, show `gh run view <databaseId> -R original-solutions/foundry --log-failed` when there is one, and wait. The release ships only a commit CI passed.
 - No commits since the latest tag: nothing to release; say so and stop.
 
 ## 2. Plan and confirm
