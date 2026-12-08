@@ -2604,6 +2604,15 @@ mod fake_github_typed_calls {
     }
 
     #[test]
+    fn a_repo_is_found_whatever_the_case_of_its_name() {
+        let hub = hub();
+        hub.put_issue("O/R", 6, ready(history("alice", &[])));
+        hub.set_labels(REPO, 6, &["factory:pr-open"]);
+        assert_eq!(hub.default_branch("O/R").unwrap(), "main");
+        assert_eq!(hub.labels("O/R", 6), ["factory:pr-open"]);
+    }
+
+    #[test]
     fn the_comments_read_their_bodies_in_order() {
         let hub = hub();
         hub.put_issue(REPO, 6, ready(history("alice", &[])));
