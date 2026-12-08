@@ -36,7 +36,7 @@ You turn a project's factory on in **Settings → Projects**. On the Factory vie
 
 Each project has these settings:
 
-- **Factory**. A switch that reads **Factory off** or **Factory on**.
+- **Factory**. A switch that reads **Off** or **On**.
 - **GitHub logins**. The GitHub accounts the factory acts as for this project, in order, separated by commas or spaces, such as `docs-bot, ops-bot`. The factory claims issues as the first of them the coordinator holds a token for, and a run's session pushes and comments with that login's token, so the machine that runs it needs a token for it. The others stand in when the coordinator holds no token for the earlier ones. Where the coordinator holds the GitHub App of the repo's owner and the App is installed on the repo, the factory's own GitHub calls go through the App instead of a login. Leave the field blank and the factory takes the coordinator's default login when you turn it on. While the factory is on, a line under the field says, for each login, which machines hold a token for it.
 - **Pause claims**. Stops the project from claiming new issues. A project that is on keeps its logins when you pause or resume it.
 - **Priority**, in Settings → Projects only. **High**, **Normal** or **Low**: the project's share of the fleet beside the others', as [Projects](settings.md#projects) describes.

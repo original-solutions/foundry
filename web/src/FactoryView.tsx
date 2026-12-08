@@ -72,6 +72,16 @@ function HostWorkspace({ host }: { host: RunHost }) {
   );
 }
 
+export function RunWorkspace({ run, machines, children }: { run: LiveRun; machines: MachineView[]; children?: ReactNode }) {
+  return run.host ? (
+    <HostWorkspace host={run.host} />
+  ) : (
+    <WorkspaceLink workspaces={run.workspaces} sessions={run.sessions} machines={machines} missing="workspace not here yet">
+      {children}
+    </WorkspaceLink>
+  );
+}
+
 function Live({ run, machines, name }: { run: LiveRun; machines: MachineView[]; name: (id: string) => string }) {
   const parts = runParts(run);
   return (
@@ -87,7 +97,7 @@ function Live({ run, machines, name }: { run: LiveRun; machines: MachineView[]; 
         <span>{run.minutes_used} min</span>
       </p>
       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-        {run.host ? <HostWorkspace host={run.host} /> : <WorkspaceLink workspaces={run.workspaces} sessions={run.sessions} machines={machines} missing="workspace not here yet" />}
+        <RunWorkspace run={run} machines={machines} />
         {parts && <Stop run={run.run} issue={parts.issue} />}
       </div>
     </li>

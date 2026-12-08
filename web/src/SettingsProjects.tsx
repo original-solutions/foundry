@@ -8,13 +8,13 @@ import { PrLink } from "./FactoryMark";
 import { Issue, RunPlace } from "./FactoryRun";
 import { FACTORY_OFF, factoryKey, keepAnswer, prNumber, runParts, stillKept, useProjectFactory, type KeptAnswer } from "./factory";
 import { machineName, type MachineView } from "./fleet";
-import { WorkspaceLink } from "./FactoryView";
+import { RunWorkspace, WorkspaceLink } from "./FactoryView";
 import { button, dangerButton, field, fieldLook, Modal, primaryButton } from "./Modal";
 import { integrationOf, onGithub } from "./integrations";
 import { addProject, factoryRefusalField, hostRefusalField, newId, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type HostField, type Removal } from "./projectApi";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard } from "./ReviewBar";
-import { Row, type PageProps } from "./SettingsRow";
+import { changeMark, Page, Row, type PageProps } from "./SettingsRow";
 
 type Values = Record<string, boolean | string>;
 type Edits = Partial<Values>;
@@ -111,19 +111,21 @@ function Machines({ ids, machines }: { ids: string[]; machines: MachineView[] })
   ));
 }
 
+const heldPlace = (machine: string, name: (id: string) => string) => integrationOf(machine)?.label ?? name(machine);
+
 const withoutMachine = (message: string) => message.replace(/: [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} /i, ": ");
 
 type Unended = { run: string; parts?: RunParts; step: string; place: ReactNode; pr?: string; number?: number };
 
 const DRAIN_GUIDANCE =
-  "These runs end only while this project's Factory is on. In one save, tick this project's Pause claims and turn Factory on. On the Factory view, stop each building run, merge or close each open pull request, and close the issue of any run still in triage (reopen that issue only once Vims is on). Leave stuck and needs-info issues open; the next pass ends those runs. When the Factory view's Building and In review stations show none of this project's runs, turn Factory off and Vims on in one save, leaving Pause claims ticked. If this list is still here after that save, a run is still open: turn Factory back on and repeat. Once Vims is on, untick Pause claims.";
+  "These runs end only while this project's Factory is on. In one save, set this project's Pause claims to Paused and turn Factory on. On the Factory view, stop each building run, merge or close each open pull request, and close the issue of any run still in triage (reopen that issue only once Vims is on). Leave stuck and needs-info issues open; the next pass ends those runs. When the Factory view's Building and In review stations show none of this project's runs, turn Factory off and Vims on in one save, leaving Pause claims on Paused. If this list is still here after that save, a run is still open: turn Factory back on and repeat. Once Vims is on, set Pause claims back to Claiming.";
 
 function unendedRuns(runs: UnendedRun[], status: FactoryStatus | undefined, name: (id: string) => string): Unended[] {
   return runs.map((run): Unended => {
     const live = status?.runs.find((r) => r.run === run.run);
     const held = status?.held_up.find((h) => h.run === run.run);
     const pr = live?.pr_url ?? held?.pr_url ?? undefined;
-    const place = live ? <RunPlace run={live} name={name} /> : held?.machine && <span>{integrationOf(held.machine)?.label ?? name(held.machine)}</span>;
+    const place = live ? <RunPlace run={live} name={name} /> : held?.machine && <span>{heldPlace(held.machine, name)}</span>;
     return { run: run.run, parts: runParts(run), step: run.step, place, pr, number: prNumber(pr) };
   });
 }
@@ -158,8 +160,8 @@ function CoverageLine({ login, state, machines }: { login: string; state: PagePr
   }
   if (machines.length > 0 && found.holding.length === machines.length) {
     return (
-      <p data-testid="coverage" title={login.trim()} className="mt-1 text-xs text-neutral-400">
-        held on {machines.length}/{machines.length} machines
+      <p data-testid="coverage" className="mt-1 text-xs text-neutral-400">
+        {login.trim()} · held on {machines.length}/{machines.length} machines
       </p>
     );
   }
@@ -189,9 +191,9 @@ export const SettingsProjects: FC<PageProps> = ({ state, machines }) => {
   const drafts = useComposerDrafts();
   const [adding, setAdding] = useState(false);
   return (
-    <section aria-label="Projects">
-      <div className="flex items-center justify-between gap-3">
-        <h2 className="text-lg font-semibold text-neutral-100">Projects</h2>
+    <Page
+      title="Projects"
+      action={
         <Modal
           open={adding}
           onOpenChange={setAdding}
@@ -216,13 +218,12 @@ export const SettingsProjects: FC<PageProps> = ({ state, machines }) => {
             </button>
           </AddProjectForm>
         </Modal>
-      </div>
-      <div className="mt-3">
-        <p className="text-sm text-neutral-400">A project is a repo and a name, shared by every machine. A machine clones it the first time it hosts a workspace for it.</p>
-        {projects.length === 0 && <p className="mt-4 text-neutral-500">No projects yet.</p>}
-        <Blocks projects={projects} context={context} state={state} machines={machines} />
-      </div>
-    </section>
+      }
+    >
+      <p className="text-sm text-neutral-400">A project is a repo and a name, shared by every machine. A machine clones it the first time it hosts a workspace for it.</p>
+      {projects.length === 0 && <p className="mt-4 text-neutral-500">No projects yet.</p>}
+      <Blocks projects={projects} context={context} state={state} machines={machines} />
+    </Page>
   );
 };
 
@@ -383,6 +384,11 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
       return next;
     });
 
+  const openMenu = (projectId: string) => {
+    setMenu(projectId);
+    removal.setConfirming(null);
+  };
+
   const closeMenu = (projectId: string) => {
     setMenu(null);
     if (removal.confirming === projectId) removal.setConfirming(null);
@@ -393,10 +399,19 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
       {projects.length > 0 && (
         <>
           <div className="mt-4 overflow-x-auto rounded-lg border border-neutral-800">
-            <table className="w-full min-w-[56rem] border-collapse text-left text-sm">
+            <table className="w-full min-w-[44rem] table-fixed border-collapse text-left text-sm">
+              <colgroup>
+                <col className="w-9" />
+                <col />
+                <col className="w-24" />
+                <col className="w-26" />
+                <col className="w-24" />
+                <col />
+                <col className="w-28" />
+              </colgroup>
               <thead className="text-xs text-neutral-400">
                 <tr className="border-b border-neutral-800">
-                  <td className="w-8" />
+                  <td />
                   <th scope="col" className={headCell}>
                     Project
                   </th>
@@ -412,7 +427,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                   <th scope="col" title={HELP.logins} className={headCell}>
                     GitHub logins
                   </th>
-                  <td className="w-12" />
+                  <td />
                 </tr>
               </thead>
               {projects.map((p) => {
@@ -438,9 +453,9 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                   );
                 };
                 const cell = (key: string, control: ReactNode, extra?: ReactNode) => {
-                  const mark = isStale(key) ? "border-l-amber-400" : isChanged(key) ? "border-l-sky-400" : "border-l-transparent";
+                  const mark = changeMark({ changed: isChanged(key), stale: isStale(key) });
                   return (
-                    <td data-row="" data-changed={isChanged(key) || undefined} data-stale={isStale(key) || undefined} className={`border-l-2 px-3 py-2.5 align-top ${mark}`}>
+                    <td {...mark.attributes} className={`px-3 py-2.5 align-top ${mark.className}`}>
                       {control}
                       {noteFor(key)}
                       {extra}
@@ -466,7 +481,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                           {isOpen ? "⌄" : "›"}
                         </button>
                       </td>
-                      <td className="max-w-[16rem] px-3 py-2.5 align-top">
+                      <td className="px-3 py-2.5 align-top">
                         <p className="truncate font-medium text-neutral-100">{p.name}</p>
                         <p className="truncate font-mono text-xs text-neutral-500" title={p.repo}>
                           {p.repo}
@@ -534,7 +549,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                               placeholder="the coordinator's default"
                               value={String(values[keyLogins(p.id)])}
                               onChange={(e) => set(p.id, keyLogins(p.id), e.target.value)}
-                              className="w-full min-w-[12rem] rounded border border-transparent bg-transparent px-1.5 py-0.5 font-mono text-xs text-neutral-100 placeholder:text-neutral-600 hover:border-neutral-700 focus:border-neutral-400 focus:bg-neutral-950 focus:outline-none"
+                              className="w-full rounded border border-transparent bg-transparent px-1.5 py-0.5 font-mono text-xs text-neutral-100 placeholder:text-neutral-600 hover:border-neutral-700 focus:border-neutral-400 focus:bg-neutral-950 focus:outline-none"
                             />,
                             saved.on && saved.logins.map((login) => <CoverageLine key={login} login={login} state={state} machines={machines} />),
                           )}
@@ -544,12 +559,12 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                           The factory setting shows once the daemon&apos;s settings arrive.
                         </td>
                       )}
-                      <td className="px-2 py-2.5 text-right align-top">
-                        <button type="button" aria-label={`More for ${p.name}`} aria-expanded={menu === p.id} onClick={() => (menu === p.id ? closeMenu(p.id) : setMenu(p.id))} className={button}>
+                      <td className="relative px-2 py-2.5 text-right align-top">
+                        <button type="button" aria-label={`More for ${p.name}`} aria-expanded={menu === p.id} onClick={() => (menu === p.id ? closeMenu(p.id) : openMenu(p.id))} className={button}>
                           …
                         </button>
                         {menu === p.id && (
-                          <div data-menu="" className="mt-1.5 flex justify-end gap-1.5 whitespace-nowrap">
+                          <div data-menu="" className="absolute top-2 right-11 z-10 flex gap-1.5 rounded-md border border-neutral-700 bg-neutral-900 p-1.5 whitespace-nowrap shadow-lg">
                             <RemoveButtons project={p} removal={removal} />
                           </div>
                         )}
@@ -662,19 +677,19 @@ function ChildRows({ status, machines, name }: { status: FactoryStatus | undefin
           <tr key={run.run} data-child="" className={childRow}>
             <td />
             <td className={treeCell}>
-              <p className="truncate text-neutral-200">{run.title}</p>
+              <p className="break-words text-neutral-200">{run.title}</p>
               <p className="text-neutral-500">{parts ? <Issue number={parts.issue} repo={parts} /> : <span>{run.run}</span>}</p>
             </td>
-            <td className={`${childCell} font-mono`}>
+            <td className={`${childCell} truncate font-mono`}>
               <RunPlace run={run} name={name} />
             </td>
             <td className={`${childCell} text-sky-300`}>{run.step}</td>
             <td className={childCell}>{run.minutes_used} min</td>
             <td className={childCell}>{pr && number !== undefined && <PrLink url={pr} number={number} />}</td>
             <td className={`${childCell} text-right`}>
-              <WorkspaceLink workspaces={run.workspaces} sessions={run.sessions} machines={machines} missing="workspace not here yet">
+              <RunWorkspace run={run} machines={machines}>
                 ↗
-              </WorkspaceLink>
+              </RunWorkspace>
             </td>
           </tr>
         );
@@ -687,13 +702,13 @@ function ChildRows({ status, machines, name }: { status: FactoryStatus | undefin
           <tr key={item.run} data-child="" className={childRow}>
             <td />
             <td className={treeCell}>{parts ? <Issue number={parts.issue} repo={parts} /> : <span>{item.run}</span>}</td>
-            <td className={`${childCell} font-mono`}>{item.machine ? (integrationOf(item.machine)?.label ?? name(item.machine)) : "—"}</td>
+            <td className={`${childCell} truncate font-mono`}>{item.machine ? heldPlace(item.machine, name) : "—"}</td>
             <td className={`${childCell} ${stuck ? "text-red-400" : "text-amber-300"}`}>{stuck ? "stuck" : "needs info"}</td>
             <td className={childCell} />
             <td className={childCell}>
               <div className="flex min-w-0 items-center gap-2">
                 {item.pr_url && number !== undefined && <PrLink url={item.pr_url} number={number} />}
-                <span title={item.reason} className="block max-w-[16rem] truncate text-neutral-400">
+                <span title={item.reason} className="min-w-0 truncate text-neutral-400">
                   {item.reason}
                 </span>
               </div>
