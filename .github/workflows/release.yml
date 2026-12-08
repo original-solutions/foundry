@@ -71,11 +71,21 @@ jobs:
           path: web/dist
           if-no-files-found: error
 
-  # Both macOS targets on one runner: macOS minutes cost ten times as much.
+  # One runner per macOS target, so the two builds run at the same time: built one after the other
+  # they were most of the run's time. The repository is public, so macOS minutes cost nothing; the
+  # free plan's five macOS runners are shared with check.yml's macos-check job. x86_64-macos is
+  # cross-compiled on the Apple silicon runner.
   macos:
     needs: prepare
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            name: aarch64-macos
+          - target: x86_64-apple-darwin
+            name: x86_64-macos
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -88,25 +98,25 @@ jobs:
           path: web/dist
 
       - name: Rust toolchain
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           rustup toolchain install
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          rustup target add "$TARGET"
 
       - name: Build and pack
         env:
+          TARGET: ${{ matrix.target }}
+          NAME: ${{ matrix.name }}
           COPYFILE_DISABLE: '1'
         run: |
+          cargo build --release --locked -p foundryd -p foundry-holder --target "$TARGET"
           mkdir dist
-          for pair in aarch64-apple-darwin:aarch64-macos x86_64-apple-darwin:x86_64-macos; do
-            target=${pair%%:*}
-            name=${pair#*:}
-            cargo build --release --locked -p foundryd -p foundry-holder --target "$target"
-            tar -czf "dist/foundryd-$name.tar.gz" -C "target/$target/release" foundryd foundry-holder
-          done
+          tar -czf "dist/foundryd-$NAME.tar.gz" -C "target/$TARGET/release" foundryd foundry-holder
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: foundryd-macos
+          name: foundryd-${{ matrix.name }}
           path: dist/*.tar.gz
           if-no-files-found: error
 
@@ -224,6 +234,8 @@ jobs:
           rm -f "$key"
 
       - name: Check every archive and signature
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           expected=8
           found=$(find dist -type f | wc -l)
@@ -239,7 +251,20 @@ jobs:
             fi
             openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/release-key.pem" -rawin \
               -in "$archive" -sigfile "$archive.sig"
+            # What the updater refuses a tag for, checked before anything is published.
+            if [ "$(tar -tzf "$archive" | LC_ALL=C sort | tr '\n' ' ')" != "foundry-holder foundryd " ]; then
+              echo "::error::$archive does not hold exactly foundryd and foundry-holder"
+              exit 1
+            fi
           done
+          # This runner is x86_64 Linux, so that build can run: it must print the tag's version.
+          mkdir "$RUNNER_TEMP/x86_64-linux"
+          tar -xzf dist/foundryd-x86_64-linux.tar.gz -C "$RUNNER_TEMP/x86_64-linux"
+          printed=$("$RUNNER_TEMP/x86_64-linux/foundryd" --version)
+          if [ "$printed" != "foundryd ${TAG#v}" ]; then
+            echo "::error::foundryd --version printed '$printed', not 'foundryd ${TAG#v}'"
+            exit 1
+          fi
 
       # gh creates the release as a draft, uploads every asset, then publishes it, so no daemon sees
       # it before all eight files are there. A run that fails part way can leave that draft: delete
