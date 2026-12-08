@@ -223,6 +223,7 @@ pub struct Owner {
     lifecycle: Lifecycle,
     unrecorded: Option<Unrecorded>,
     outranked: bool,
+    fenced_elsewhere: bool,
     background: bool,
     need: Need,
     pub(super) schedule: Schedule,
@@ -278,6 +279,7 @@ impl Owner {
             lifecycle: Lifecycle::Unsettled,
             unrecorded: None,
             outranked: false,
+            fenced_elsewhere: false,
             background: false,
             need: Need::None,
             schedule: Schedule::new(),
@@ -692,6 +694,8 @@ impl Owner {
             Standing::Settling => {
                 let fence = self.fence_step(ctx);
                 self.lifecycle != Lifecycle::Unsettled
+                    && !self.outranked
+                    && !self.fenced_elsewhere
                     && !self.inflight.contains_key(&keys::session_key(
                         self.plan.session,
                         &fence,
@@ -1094,6 +1098,7 @@ impl Owner {
             return false;
         };
         let fenced = found.ran(0);
+        let fenced_elsewhere = found.ran(EXIT_NOT_OWNER);
         let fence_failure = found
             .failure(&[0, EXIT_NOT_OWNER])
             .map(|operation| (fence.clone(), operation));
@@ -1254,6 +1259,7 @@ impl Owner {
             ours: fenced,
             stage,
         };
+        self.fenced_elsewhere = fenced_elsewhere;
         self.attempts = attempts;
         self.listed.clear();
         if self.session.stop_pending {
