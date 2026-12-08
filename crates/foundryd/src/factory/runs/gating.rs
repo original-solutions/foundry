@@ -339,7 +339,6 @@ use foundry_proto::factory::{RunEvent, RunId, SessionTurn};
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::{SessionState, TerminalState};
-use serde_json::Value;
 
 use super::binding::{self, NOT_BOUND_CODE};
 use super::progress::{
@@ -829,10 +828,15 @@ impl Log {
             ..Log::default()
         };
         for event in events {
+            let decoded = || Event::from_parts(&event.event, &event.data);
             match event.event.as_str() {
                 names::STATE_CHANGED => {
-                    // A round starts again when the run comes back to building.
-                    if event.data["to"] == State::Building.name() {
+                    if let Some(Event::StateChanged {
+                        to: State::Building,
+                        ..
+                    }) = decoded()
+                    {
+                        // A round starts again when the run comes back to building.
                         let (attempt, k) = (log.max_attempt, log.max_k);
                         log = Log {
                             run: log.run.take(),
@@ -843,36 +847,41 @@ impl Log {
                         };
                     }
                 }
-                names::GATE_COMMAND | names::GATE_SENT_BACK | "gate_checkout" => {
-                    if let Some(attempt) = event.data["attempt"].as_u64() {
-                        let attempt = u32::try_from(attempt).unwrap_or(u32::MAX);
-                        log.note(attempt, 0);
-                        if event.event == names::GATE_COMMAND
-                            && let Some(command) = event.data["command"].as_str()
-                        {
-                            let code = event.data["exit_code"].as_i64().unwrap_or_default();
-                            log.lines.push((attempt, command.to_owned(), code));
-                        }
-                    }
-                }
-                "gate_cleanup_failed" => {
-                    // The gate's output, in a field the ledger cuts on its own, under the
-                    // gate's name.
-                    if let (Some(dir), Some(error)) =
-                        (event.data["dir"].as_str(), event.data["error"].as_str())
+                names::GATE_COMMAND => {
+                    if let Some(Event::GateCommand {
+                        attempt,
+                        command,
+                        exit_code,
+                        ..
+                    }) = decoded()
                     {
-                        log.tails.insert(dir.to_owned(), error.to_owned());
+                        log.note(attempt, 0);
+                        log.lines.push((attempt, command, i64::from(exit_code)));
                     }
                 }
-                "gate_finished" => {
-                    if let Some(attempt) = event.data["attempt"].as_u64() {
-                        log.finished
-                            .insert(u32::try_from(attempt).unwrap_or(u32::MAX));
+                names::GATE_SENT_BACK | names::GATE_CHECKOUT => {
+                    if let Some(
+                        Event::GateSentBack { attempt, .. } | Event::GateCheckout { attempt, .. },
+                    ) = decoded()
+                    {
+                        log.note(attempt, 0);
+                    }
+                }
+                names::GATE_CLEANUP_FAILED => {
+                    if let Some(Event::GateCleanupFailed { dir, error }) = decoded() {
+                        // The gate's output, in a field the ledger cuts on its own, under the
+                        // gate's name.
+                        log.tails.insert(dir, error);
+                    }
+                }
+                names::GATE_FINISHED => {
+                    if let Some(Event::GateFinished { attempt, .. }) = decoded() {
+                        log.finished.insert(attempt);
                     }
                 }
                 names::STEP_CHANGED => {
-                    if let Some(step) = step_text(event) {
-                        log.step(step);
+                    if let Some(Event::StepChanged { step }) = decoded() {
+                        log.step(&step);
                     }
                 }
                 _ => {}
@@ -1245,7 +1254,7 @@ fn resume_interruption(events: &[RunEvent]) -> Option<usize> {
 }
 
 fn failing_of(event: &RunEvent) -> Option<(u32, Kind)> {
-    match Step::parse(step_text(event)?) {
+    match Step::parse(&step_text(event)?) {
         Step::GateFailing { attempt, kind } => Some((attempt, Kind::of(&kind)?)),
         _ => None,
     }
@@ -1269,14 +1278,17 @@ fn owed(events: &[RunEvent]) -> Option<(usize, u32, Kind)> {
         .rposition(|event| event.event == names::SESSION_LAUNCHED)
         .map_or(0, |at| at + 1);
     let window = &events[from..interrupted];
-    let sent: BTreeSet<u64> = window
+    let sent: BTreeSet<u32> = window
         .iter()
         .filter(|event| event.event == names::GATE_SENT_BACK)
-        .filter_map(|event| event.data.get("attempt").and_then(Value::as_u64))
+        .filter_map(|event| match Event::from_parts(&event.event, &event.data) {
+            Some(Event::GateSentBack { attempt, .. }) => Some(attempt),
+            _ => None,
+        })
         .collect();
     window.iter().rev().find_map(|event| {
         let (attempt, kind) = failing_of(event)?;
-        (!sent.contains(&u64::from(attempt))).then_some((interrupted, attempt, kind))
+        (!sent.contains(&attempt)).then_some((interrupted, attempt, kind))
     })
 }
 

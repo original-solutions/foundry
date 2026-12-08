@@ -8,7 +8,7 @@ import { emptyState } from "./fleet";
 import { FleetViewContext, type FleetViewValue } from "./FleetView";
 import { buttonShape, fieldLook } from "./Modal";
 import { paths, rootSearch } from "./routing";
-import type { PageProps } from "./SettingsPage";
+import type { PageProps } from "./SettingsRow";
 
 export function pageProps(over: Partial<PageProps> = {}): PageProps {
   return {

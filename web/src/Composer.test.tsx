@@ -589,10 +589,10 @@ describe("Composer attachments", () => {
 describe("Composer on Vims", () => {
   const shop = { id: "p1", name: "shop", repo: "https://github.com/o/shop" };
   const held = (vims: boolean | null) => ({ logins: [], skill: false, default: null, gateway: null, vims });
-  const shared = (template: string, owners = ["o"]) =>
+  const shared = (template: string) =>
     settings({
       projects: [shop],
-      host: { vims: { kind: "vims", owners, login: "", vcpu_limit: 8 } },
+      host: { vims: { kind: "vims", login: "", vcpu_limit: 8 } },
       project_host: { p1: { kind: "vims", on: false, paused: false, login: "", template, gate_template: "" } },
     });
   function OnVims({ shown, has, onDone }: { shown: ReturnType<typeof settings>; has: ReturnType<typeof held> | undefined; onDone?: () => void }) {
@@ -601,7 +601,7 @@ describe("Composer on Vims", () => {
   }
   const machine = () => screen.queryByRole("combobox", { name: "Machine" });
 
-  it("offers on: Vims when the machine holds the token, the project has a template and its owner is listed, even with no other machine", async () => {
+  it("offers on: Vims when the machine holds the token, the project has a template and its repo is on GitHub, even with no other machine", async () => {
     mockFetch();
     await renderApp(<OnVims shown={shared("tpl")} has={held(true)} />);
     const select = await screen.findByRole("combobox", { name: "Machine" });
@@ -609,14 +609,13 @@ describe("Composer on Vims", () => {
     expect(within(select).queryByRole("option", { name: "let Foundry choose" })).toBeNull();
   });
 
-  it("offers no Vims without the vims token, without a template, or when the owner is not listed", async () => {
+  it("offers no Vims without the vims token, or without a template", async () => {
     mockFetch();
     for (const [shown, has] of [
       [shared("tpl"), held(false)],
       [shared("tpl"), held(null)],
       [shared("tpl"), undefined],
       [shared(""), held(true)],
-      [shared("tpl", ["x"]), held(true)],
     ] as const) {
       const view = await renderApp(<OnVims shown={shown} has={has} />);
       await waitFor(() => expect(screen.getByText("on this machine")).toBeDefined());

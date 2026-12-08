@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::factory::vims::Refusal;
-use foundry_proto::factory::{FactoryBody, FactoryRecord, ManualWorkspace, Power, SessionTask};
+use foundry_proto::factory::{ManualWorkspace, Power, SessionTask};
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::messages::HOST_SESSIONS_SINCE;
 use foundry_proto::settings::{Project, SharedSettings};
@@ -28,7 +28,6 @@ use crate::factory::vims::{
 };
 use crate::placement::{Outcome, Queue, Want, vims_reason};
 use crate::process;
-use crate::store::Applied;
 use crate::workspaces::{branch_refused, safe_branch};
 
 const REFUSED_WAIT: Duration = Duration::from_secs(30);
@@ -115,14 +114,8 @@ pub fn refused(
         };
         return Err(Refused::of(why, None));
     }
-    if !rules::allowed(held, &project.repo) {
-        return Err(Refused::of(
-            format!(
-                "the owner of {} is not in host:vims.owners, so its tasks do not start on Vims",
-                project.repo
-            ),
-            Some("project"),
-        ));
+    if !rules::on_github(&project.repo) {
+        return Err(Refused::of(rules::NOT_ON_GITHUB, Some("project")));
     }
     let template = held
         .project_host
@@ -620,7 +613,6 @@ impl Relay {
     }
 
     fn settle(&self, workspace: WorkspaceId, cut: Cut) {
-        let me = self.me;
         let mut store = lock(&self.store);
         let fresh = match store.manual_workspace(workspace) {
             Ok(Some(fresh)) => fresh,
@@ -653,22 +645,13 @@ impl Relay {
             (Cut::SetupFailed, true) => next.setup_failed = true,
             _ => return,
         }
-        let stored = store.own_next_factory_version().and_then(|version| {
-            store.apply_factory(
-                &FactoryRecord {
-                    owner: me,
-                    version,
-                    body: FactoryBody::ManualWorkspace(next),
-                },
-                me,
-            )
-        });
+        let written = self.write_workspace(&mut store, &next);
         drop(store);
-        if matches!(stored, Ok(Applied::Stored)) {
+        if written {
             self.forget_creates(workspace);
         } else {
             tracing::warn!(
-                "relay: manual workspace {workspace} cut off before launch was not settled: {stored:?}"
+                "relay: manual workspace {workspace} cut off before launch was not settled"
             );
         }
     }
@@ -1418,6 +1401,19 @@ impl Manual {
             return;
         };
         let workspace = self.record.workspace;
+        match self.relay.marked(workspace) {
+            Ok(true) => self.done = true,
+            Ok(false) => self.own_session(vims_id),
+            Err(refusal) => {
+                tracing::warn!(
+                    "relay: manual workspace {workspace} could not be read: {refusal:?}"
+                );
+            }
+        }
+    }
+
+    fn own_session(&mut self, vims_id: String) {
+        let workspace = self.record.workspace;
         let session = keys::session_of(workspace);
         let repo = crate::factory::github_repo(&self.project.repo).unwrap_or_default();
         let hooks =
@@ -1440,33 +1436,41 @@ impl Manual {
             }),
             prompt: self.start.prompt.clone(),
         });
+        match self.relay.marked(workspace) {
+            Ok(false) => {}
+            Ok(true) => self.relay.retire_on(workspace),
+            Err(refusal) => {
+                tracing::warn!(
+                    "relay: manual workspace {workspace} could not be read after its owner was made, so the owner is retired: {refusal:?}"
+                );
+                self.relay.retire_on(workspace);
+            }
+        }
         self.done = true;
     }
 
     fn write(&mut self, change: impl FnOnce(&mut ManualWorkspace)) -> bool {
         let mut next = self.record.clone();
         change(&mut next);
-        let me = self.relay.me;
-        let stored = {
+        let written = {
             let mut store = lock(&self.relay.store);
-            store.own_next_factory_version().and_then(|version| {
-                store.apply_factory(
-                    &FactoryRecord {
-                        owner: me,
-                        version,
-                        body: FactoryBody::ManualWorkspace(next.clone()),
-                    },
-                    me,
-                )
-            })
+            match store.manual_workspace(next.workspace) {
+                Ok(stored) => {
+                    if let Some(stored) = stored {
+                        next.removal_asked |= stored.removal_asked;
+                        next.removed |= stored.removed;
+                    }
+                    self.relay.write_workspace(&mut store, &next)
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        "relay: manual workspace {} could not be read: {error}",
+                        next.workspace
+                    );
+                    false
+                }
+            }
         };
-        let written = matches!(stored, Ok(Applied::Stored));
-        if !written {
-            tracing::warn!(
-                "relay: the record of manual workspace {} was not stored: {stored:?}",
-                self.record.workspace
-            );
-        }
         if written && (next.vims_id.is_some() || next.removed || next.setup_failed) {
             self.relay.forget_creates(next.workspace);
         }
@@ -1520,8 +1524,8 @@ mod tests {
 
     use bytes::Bytes;
     use foundry_proto::factory::{
-        HostKind, HostOptions, HostSettings, ManualWorkspace, ProjectHost, VimsOptions,
-        VimsSettings,
+        FactoryBody, FactoryRecord, HostKind, HostOptions, HostSettings, ManualWorkspace,
+        ProjectHost, VimsOptions, VimsSettings,
     };
     use foundry_proto::hex::Hex;
     use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
@@ -1573,7 +1577,7 @@ mod tests {
         }
     }
 
-    fn settings(owners: &[&str], template: &str) -> SharedSettings {
+    fn settings(template: &str) -> SharedSettings {
         let mut settings = SharedSettings {
             seq: 1,
             machines: vec![machine(me(), "here")],
@@ -1584,13 +1588,9 @@ mod tests {
             }],
             ..SharedSettings::default()
         };
-        settings.host.insert(
-            HostKind::Vims,
-            HostSettings::Vims(VimsSettings {
-                owners: owners.iter().map(|owner| (*owner).to_owned()).collect(),
-                ..VimsSettings::default()
-            }),
-        );
+        settings
+            .host
+            .insert(HostKind::Vims, HostSettings::Vims(VimsSettings::default()));
         settings.project_host.insert(
             project(),
             ProjectHost {
@@ -1607,7 +1607,7 @@ mod tests {
     }
 
     fn ready() -> SharedSettings {
-        settings(&["original-solutions"], "portal")
+        settings("portal")
     }
 
     fn typed(name: &str, base: &str) -> Start {
@@ -1826,17 +1826,29 @@ mod tests {
         }
 
         #[test]
-        fn an_owner_outside_host_vims_owners_is_refused() {
-            let held = settings(&["someone-else"], "portal");
+        fn a_github_project_of_any_owner_with_a_template_starts() {
+            for repo in [
+                "https://github.com/someone-else/foundry",
+                "https://github.com/Acme/widget.git",
+            ] {
+                let mut held = settings("portal");
+                held.projects[0].repo = repo.into();
+                assert!(check(&held, true, &start()).is_ok(), "{repo}");
+            }
+        }
+
+        #[test]
+        fn a_repo_that_is_not_on_github_is_refused_with_the_not_on_github_reason() {
+            let mut held = settings("portal");
+            held.projects[0].repo = "https://example.invalid/original-solutions/foundry".into();
             let why = check(&held, true, &start()).unwrap_err();
-            assert!(why.why.contains("host:vims.owners"), "{why:?}");
+            assert_eq!(why.why, rules::NOT_ON_GITHUB);
             assert_eq!(why.field, Some("project"));
-            assert!(check(&settings(&["Original-Solutions"], "portal"), true, &start()).is_ok());
         }
 
         #[test]
         fn a_project_with_no_template_is_refused() {
-            let held = settings(&["original-solutions"], "  ");
+            let held = settings("  ");
             let why = check(&held, true, &start()).unwrap_err();
             assert!(why.why.contains("template"), "{why:?}");
             assert_eq!(why.field, Some("project"));
@@ -4079,6 +4091,230 @@ mod tests {
             }
             assert_eq!(now(&rig, record.workspace), record);
             assert_eq!(list_calls(&rig), 0);
+        }
+    }
+
+    mod archive_mark {
+        use super::*;
+
+        fn mark(rig: &Rig, workspace: WorkspaceId, removed: bool) {
+            let mut store = rig.store.lock().unwrap();
+            let marked = ManualWorkspace {
+                removal_asked: true,
+                removed,
+                ..store.manual_workspace(workspace).unwrap().unwrap()
+            };
+            let version = store.own_next_factory_version().unwrap();
+            store
+                .apply_factory(
+                    &FactoryRecord {
+                        owner: me(),
+                        version,
+                        body: FactoryBody::ManualWorkspace(marked),
+                    },
+                    me(),
+                )
+                .unwrap();
+        }
+
+        fn stored(rig: &Rig, workspace: WorkspaceId) -> ManualWorkspace {
+            rig.store
+                .lock()
+                .unwrap()
+                .manual_workspace(workspace)
+                .unwrap()
+                .unwrap()
+        }
+
+        fn provision_failed(rig: &Rig) -> (WorkspaceId, Manual) {
+            rig.script("factory:\n  provision:\n    - make setup\n", 1);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            let workspace = manual.workspace();
+            for _ in 0..200 {
+                if stored(rig, workspace).setup_failed {
+                    break;
+                }
+                assert!(
+                    !manual.step(),
+                    "the start ended before its provision failed"
+                );
+                rig.clock.advance(READ_EVERY);
+            }
+            assert!(stored(rig, workspace).setup_failed);
+            (workspace, manual)
+        }
+
+        fn unreadable(rig: &Rig) {
+            rusqlite::Connection::open(rig._dir.path().join("a.db"))
+                .unwrap()
+                .execute(
+                    "UPDATE factory_records SET record = '{}' WHERE kind = 'host_workspace'",
+                    [],
+                )
+                .unwrap();
+        }
+
+        fn unreadable_rows(rig: &Rig) -> i64 {
+            rusqlite::Connection::open(rig._dir.path().join("a.db"))
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM factory_records \
+                     WHERE kind = 'host_workspace' AND record = '{}'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        }
+
+        #[test]
+        fn an_archive_between_a_failed_provision_and_the_launch_ends_the_start_with_no_launch() {
+            for (removal, removed) in [(Reply::ok("{}"), true), (Reply::timeout(), false)] {
+                let rig = Rig::new();
+                rig.vims.on("remove", removal);
+                let (workspace, mut manual) = provision_failed(&rig);
+                assert!(rig.execs("relay-launch").is_empty());
+
+                rig.relay.archive(workspace, true).unwrap();
+                rig.finish(&mut manual);
+                assert!(
+                    rig.relay.standing(keys::session_of(workspace)).is_none(),
+                    "{removed}"
+                );
+                for _ in 0..4 {
+                    rig.clock.advance(READ_EVERY);
+                    rig.relay.tick();
+                }
+
+                assert!(
+                    rig.execs("relay-launch").is_empty(),
+                    "{removed}: {:?}",
+                    rig.vims.calls()
+                );
+                assert!(!rig.relay.owns(keys::session_of(workspace)), "{removed}");
+                let record = stored(&rig, workspace);
+                assert!(record.removal_asked, "{record:?}");
+                assert_eq!(record.removed, removed, "{record:?}");
+                assert!(record.setup_failed, "{record:?}");
+            }
+        }
+
+        #[test]
+        fn an_archive_after_the_launch_check_retires_the_owner_before_it_launches() {
+            for (removal, removed) in [(Reply::ok("{}"), true), (Reply::timeout(), false)] {
+                let rig = Rig::new();
+                rig.vims.on("remove", removal);
+                let (workspace, mut manual) = provision_failed(&rig);
+
+                rig.relay.archive(workspace, true).unwrap();
+                let vims_id = manual.record.vims_id.clone().unwrap();
+                manual.own_session(vims_id);
+                rig.relay.tick();
+
+                assert!(
+                    rig.execs("relay-launch").is_empty(),
+                    "{removed}: {:?}",
+                    rig.vims.calls()
+                );
+                assert!(!rig.relay.owns(keys::session_of(workspace)), "{removed}");
+                assert!(manual.done, "{removed}");
+                let record = stored(&rig, workspace);
+                assert!(record.removal_asked, "{record:?}");
+                assert_eq!(record.removed, removed, "{record:?}");
+            }
+        }
+
+        #[test]
+        fn a_write_after_an_archive_mark_keeps_the_mark_as_stored() {
+            for removed in [false, true] {
+                let rig = Rig::new();
+                let (workspace, mut manual) = rig.ready_and_started();
+                mark(&rig, workspace, removed);
+
+                assert!(manual.write(|record| record.setup_failed = true));
+
+                let record = stored(&rig, workspace);
+                assert!(record.removal_asked, "{removed}: {record:?}");
+                assert_eq!(record.removed, removed, "{record:?}");
+                assert!(record.setup_failed, "{record:?}");
+                assert!(!manual.unwritten);
+            }
+        }
+
+        #[test]
+        fn a_write_that_is_not_stored_keeps_its_copy_and_is_left_unwritten() {
+            let rig = Rig::new();
+            let (workspace, mut manual) = rig.ready_and_started();
+            let ahead = stored(&rig, workspace);
+            rig.store
+                .lock()
+                .unwrap()
+                .apply_factory(
+                    &FactoryRecord {
+                        owner: me(),
+                        version: 1_000_000,
+                        body: FactoryBody::ManualWorkspace(ahead),
+                    },
+                    me(),
+                )
+                .unwrap();
+
+            assert!(!manual.write(|record| record.setup_failed = true));
+
+            assert!(manual.unwritten);
+            assert!(manual.record.setup_failed);
+            assert!(!stored(&rig, workspace).setup_failed);
+        }
+
+        #[test]
+        fn a_mark_that_cannot_be_read_before_the_launch_holds_the_start_with_no_owner() {
+            let rig = Rig::new();
+            let (workspace, mut manual) = provision_failed(&rig);
+            unreadable(&rig);
+
+            for _ in 0..4 {
+                assert!(!manual.step(), "the start ended on an unreadable mark");
+                rig.clock.advance(READ_EVERY);
+                rig.relay.tick();
+            }
+
+            assert!(rig.relay.standing(keys::session_of(workspace)).is_none());
+            assert!(
+                rig.execs("relay-launch").is_empty(),
+                "{:?}",
+                rig.vims.calls()
+            );
+        }
+
+        #[test]
+        fn a_mark_that_cannot_be_read_after_the_owner_is_made_retires_it_before_it_launches() {
+            let rig = Rig::new();
+            let (workspace, mut manual) = provision_failed(&rig);
+            unreadable(&rig);
+
+            let vims_id = manual.record.vims_id.clone().unwrap();
+            manual.own_session(vims_id);
+            rig.relay.tick();
+
+            assert!(
+                rig.execs("relay-launch").is_empty(),
+                "{:?}",
+                rig.vims.calls()
+            );
+            assert!(!rig.relay.owns(keys::session_of(workspace)));
+            assert!(manual.done);
+        }
+
+        #[test]
+        fn a_write_whose_stored_mark_cannot_be_read_stores_nothing_and_is_left_unwritten() {
+            let rig = Rig::new();
+            let (_, mut manual) = rig.ready_and_started();
+            unreadable(&rig);
+
+            assert!(!manual.write(|record| record.setup_failed = true));
+
+            assert!(manual.unwritten);
+            assert!(manual.record.setup_failed);
+            assert_eq!(unreadable_rows(&rig), 1);
         }
     }
 }

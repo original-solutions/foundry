@@ -2372,7 +2372,6 @@ pub(crate) mod tests {
 
     pub(crate) fn vims_settings() -> HostSettings {
         HostSettings::Vims(VimsSettings {
-            owners: vec!["Trilogy-Care".into(), "original-solutions".into()],
             login: "rawphp".into(),
             vcpu_limit: 12,
             relay: false,
@@ -2434,7 +2433,6 @@ pub(crate) mod tests {
         assert_eq!(
             defaults,
             VimsSettings {
-                owners: Vec::new(),
                 login: String::new(),
                 vcpu_limit: 8,
                 relay: false,
@@ -2476,7 +2474,6 @@ pub(crate) mod tests {
             serde_json::to_value(vims_settings()).unwrap(),
             serde_json::json!({
                 "kind": "vims",
-                "owners": ["Trilogy-Care", "original-solutions"],
                 "login": "rawphp",
                 "vcpu_limit": 12,
             })

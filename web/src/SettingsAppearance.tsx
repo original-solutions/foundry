@@ -1,6 +1,6 @@
 import type { FC } from "react";
 import { jumpKey } from "./JumpPalette";
-import { Page, Row, type PageProps } from "./SettingsPage";
+import { Page, Row, type PageProps } from "./SettingsRow";
 import { setTheme, useTheme, type Theme } from "./theme";
 import { viewLook } from "./Modal";
 

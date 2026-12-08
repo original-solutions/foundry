@@ -8,7 +8,7 @@ import { isPaused, limitsText, removeMachine, renameMachine, sendLimits } from "
 import { button, dangerButton, field, Modal, primaryButton } from "./Modal";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
-import { Page, Row, type PageProps } from "./SettingsPage";
+import { Page, Row, type PageProps } from "./SettingsRow";
 import { install, rowSays, useInstalls } from "./UpdateChecklist";
 
 export function SettingsMachine({ state, machines, here, machineId }: PageProps & { machineId: string }) {

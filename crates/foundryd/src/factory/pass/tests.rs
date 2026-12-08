@@ -11554,7 +11554,6 @@ mod relay_claims {
             HostKind::Vims,
             HostSettings::Vims(VimsSettings {
                 relay,
-                owners: vec!["Trilogy-Care".into()],
                 login: "tomkaczocha".into(),
                 ..VimsSettings::default()
             }),

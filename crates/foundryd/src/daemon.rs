@@ -479,7 +479,7 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         fetcher.clone(),
     );
     let placing = api.clone();
-    let attention_routes = attention.router();
+    let attention_routes = api::attention::router(attention, peers.clone());
     let project_routes = api::projects::router(coordinator.clone(), store.clone());
     let schedule_routes = api::schedules::router(coordinator.clone(), store.clone());
     let skill_routes = api::skills::router(home.clone(), coordinator.clone(), store.clone());

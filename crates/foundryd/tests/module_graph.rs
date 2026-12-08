@@ -25,10 +25,6 @@ const KNOWN_CYCLES: &[(&str, &str, &str)] = &[
 ];
 
 const API_IMPORTERS: &[(&str, &str)] = &[
-    (
-        "attention.rs",
-        "answers its routes with the api's edit and carry responses",
-    ),
     ("daemon.rs", "the daemon serves the api"),
     (
         "daemon/listen.rs",
@@ -71,6 +67,11 @@ fn the_known_two_module_cycles_are_the_only_ones() {
 const CUT_EDGES: &[(&str, &str, &str)] = &[
     (
         "api",
+        "attention",
+        "the api serves the attention routes and answers attention's typed refusals, so attention decides without naming the api",
+    ),
+    (
+        "api",
         "placement",
         "the api serves the placement routes and is placement's Makes port, so placement makes and starts without naming the api",
     ),
@@ -109,6 +110,31 @@ fn each_cut_cycle_keeps_only_its_one_direction() {
             !reaches(kept_to, kept_from),
             "{kept_to} -> {kept_from}: {why}"
         );
+    }
+}
+
+const ROUTE_FREE: &[&str] = &["attention"];
+
+const HTTP_NAMES: &[&str] = &["axum", "CARRIED"];
+
+#[test]
+fn the_route_free_modules_name_no_http() {
+    let files = production_files();
+    for module in ROUTE_FREE {
+        let paths: Vec<&String> = files
+            .iter()
+            .filter(|(_, file)| file.module == *module)
+            .map(|(path, _)| path)
+            .collect();
+        assert!(!paths.is_empty(), "{module} has no production file");
+        for path in paths {
+            for name in HTTP_NAMES {
+                assert!(
+                    !names(path, name),
+                    "{path} names {name}: its routes are served by the api"
+                );
+            }
+        }
     }
 }
 

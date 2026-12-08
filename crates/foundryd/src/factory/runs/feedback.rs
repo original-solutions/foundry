@@ -289,7 +289,6 @@ use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::SessionState;
-use serde_json::Value;
 
 use super::progress::{
     Fixes, Live, Seen, feedback_name, live_workspaces, pending_relaunch, read_progress, step_text,
@@ -850,7 +849,7 @@ impl ReadLog {
                 generation,
                 ms,
                 result,
-            }) = step_text(event).map(Step::parse)
+            }) = step_text(event).as_deref().map(Step::parse)
             else {
                 continue;
             };
@@ -933,29 +932,35 @@ impl Round {
     }
 
     pub(super) fn read(events: &[RunEvent]) -> Option<Round> {
-        let number = |event: &RunEvent| {
-            (event.event == names::FEEDBACK_RELAUNCHING)
-                .then(|| event.data.get("n").and_then(Value::as_u64))
-                .flatten()
-                .and_then(|n| u32::try_from(n).ok())
+        let newest = events
+            .iter()
+            .rposition(|event| event.event == names::FEEDBACK_RELAUNCHING)?;
+        let Some(Event::FeedbackRelaunching { .. }) =
+            Event::from_parts(&events[newest].event, &events[newest].data)
+        else {
+            return None;
         };
-        let n = events.iter().filter_map(number).max()?;
-        let at = events.iter().position(|event| number(event) == Some(n))?;
-        let data = &events[at].data;
+        let (at, n, branch, items, message) = events
+            .iter()
+            .enumerate()
+            .filter(|(_, event)| event.event == names::FEEDBACK_RELAUNCHING)
+            .filter_map(
+                |(at, event)| match Event::from_parts(&event.event, &event.data) {
+                    Some(Event::FeedbackRelaunching {
+                        n,
+                        branch,
+                        items,
+                        message,
+                    }) => Some((at, n, branch, items, message)),
+                    _ => None,
+                },
+            )
+            .reduce(|newest, next| if next.1 > newest.1 { next } else { newest })?;
         let mut round = Round {
             n,
-            branch: data.get("branch").and_then(Value::as_str)?.to_owned(),
-            items: data
-                .get("items")
-                .and_then(Value::as_array)
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|item| item.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            message: data.get("message").and_then(Value::as_str)?.to_owned(),
+            branch,
+            items,
+            message,
             ..Round::default()
         };
         for event in &events[at + 1..] {
@@ -963,7 +968,7 @@ impl Round {
                 round.launches += 1;
                 continue;
             }
-            let Some(step) = step_text(event).map(Step::parse) else {
+            let Some(step) = step_text(event).as_deref().map(Step::parse) else {
                 continue;
             };
             match step {
@@ -7141,7 +7146,7 @@ mod tests {
 
         fn event_of(text: &str) -> RunEvent {
             let event = event("step_changed", json!({ "step": text }));
-            assert_eq!(step_text(&event), Some(text));
+            assert_eq!(step_text(&event).as_deref(), Some(text));
             event
         }
 
@@ -7157,7 +7162,7 @@ mod tests {
             vec![
                 event(
                     names::FEEDBACK_RELAUNCHING,
-                    json!({ "n": n, "branch": "fac/8-1", "message": "Look again." }),
+                    json!({ "n": n, "branch": "fac/8-1", "items": [], "message": "Look again." }),
                 ),
                 event_of(&format!("feedback-machine {n} {M0}")),
                 event_of(&format!("feedback-workspace {n} {W0}")),
@@ -7172,6 +7177,20 @@ mod tests {
 
         fn round_of(n: u32) -> String {
             format!("{:?}", Round::read(&primed(n)).unwrap())
+        }
+
+        #[test]
+        fn a_newest_round_line_that_does_not_decode_leaves_no_round_to_read() {
+            let mut events = primed(1);
+            events.push(event(names::FEEDBACK_RELAUNCHING, json!({ "n": 2 })));
+            assert!(Round::read(&events).is_none());
+        }
+
+        #[test]
+        fn a_second_decision_line_keeps_the_round_read_from_its_first() {
+            let mut events = primed(1);
+            events.push(primed(1).remove(0));
+            assert_eq!(format!("{:?}", Round::read(&events).unwrap()), round_of(1));
         }
 
         #[test]

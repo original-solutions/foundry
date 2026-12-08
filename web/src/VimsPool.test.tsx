@@ -17,7 +17,7 @@ const vimsOn = (limit = 8, extra: Partial<SharedSettings> = {}): SharedSettings 
       { id: "p1", name: "demo", repo: "https://github.com/o/demo" },
       { id: "p2", name: "shop", repo: "https://github.com/o/shop" },
     ],
-    host: { vims: { kind: "vims", owners: ["o"], login: "tomkaczocha", vcpu_limit: limit } },
+    host: { vims: { kind: "vims", login: "tomkaczocha", vcpu_limit: limit } },
     project_host: { p1: projectHost },
     ...extra,
   });
@@ -272,12 +272,12 @@ describe("VimsPool manual workspaces", () => {
   });
 
   it("shows the card for manual workspaces even with no project switched on", () => {
-    render(<VimsPool statuses={undefined} settings={settings({ host: { vims: { kind: "vims", owners: ["o"], login: "", vcpu_limit: 8 } } })} now={NOW} manual={[manual("foundry-manual-ab12")]} />);
+    render(<VimsPool statuses={undefined} settings={settings({ host: { vims: { kind: "vims", login: "", vcpu_limit: 8 } } })} now={NOW} manual={[manual("foundry-manual-ab12")]} />);
     expect(within(rows()[0]).getByText("foundry-manual-ab12")).toBeDefined();
   });
 
   it("renders no card when every manual workspace is removed and no project is switched on", () => {
-    render(<VimsPool statuses={undefined} settings={settings({ host: { vims: { kind: "vims", owners: ["o"], login: "", vcpu_limit: 8 } } })} now={NOW} manual={[manual("foundry-manual-gone", { removed: true })]} />);
+    render(<VimsPool statuses={undefined} settings={settings({ host: { vims: { kind: "vims", login: "", vcpu_limit: 8 } } })} now={NOW} manual={[manual("foundry-manual-gone", { removed: true })]} />);
     expect(screen.queryByRole("article", { name: "Vims" })).toBeNull();
   });
 
