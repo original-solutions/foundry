@@ -1,3 +1,4 @@
+import { focusManager, onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -275,5 +276,62 @@ describe("StepsPanel reading again", () => {
     await watch(working);
     await wait(60_000);
     expect(reads).toBe(1);
+  });
+});
+
+describe("StepsPanel on a trail whose owner is gone", () => {
+  let reads = 0;
+  const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  const working: StepsOf = { ...session, glyph: "working", label: "Working" };
+
+  function Reopened() {
+    const [open, setOpen] = useState(true);
+    const [of, setOf] = useState(working);
+    return (
+      <>
+        <button type="button" onClick={() => setOpen(!open)}>
+          toggle
+        </button>
+        <button type="button" onClick={() => setOf({ ...working, glyph: "ready", label: "Ready" })}>
+          change state
+        </button>
+        {open && <StepsPanel of={of} onClose={() => {}} />}
+      </>
+    );
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    focusManager.setFocused(undefined);
+  });
+
+  it.each([
+    [404, "no session here"],
+    [400, "unknown route"],
+  ])("reads a session whose owner answers %i again only when its state changes, not when the panel opens again, the window takes focus or the network comes back", async (status, message) => {
+    reads = 0;
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        reads += 1;
+        return json(status, { error: message });
+      }),
+    );
+    await renderApp(<Reopened />);
+    await waitFor(() => expect(reads).toBe(1));
+    fireEvent.click(screen.getByRole("button", { name: "toggle" }));
+    await wait(10 * 60_000);
+    fireEvent.click(screen.getByRole("button", { name: "toggle" }));
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
+    });
+    await wait(STEPS_EVERY + 100);
+    expect(reads).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: "change state" }));
+    await waitFor(() => expect(reads).toBe(2));
   });
 });

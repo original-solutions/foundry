@@ -1,4 +1,5 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { focusManager, onlineManager } from "@tanstack/react-query";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { machineQuery, type Briefs, type Changes, type Mark } from "./api";
 import { fleet, withFactory, type MachineView } from "./fleet";
@@ -159,6 +160,67 @@ describe("the jump palette's preview", () => {
       await waitFor(() => expect(trailReads()).toBe(before + 1));
       await new Promise((r) => setTimeout(r, PEEK_REST + 100));
       expect(trailReads()).toBe(before + 1);
+    });
+  });
+
+  describe("on a trail whose owner is gone", () => {
+    function Moving() {
+      const [now, setNow] = useState(machines);
+      const stuck = fleet(
+        records.map((r) => (r.kind === "session" && r.body.id === "s1" ? { ...r, body: { ...r.body, state: "stuck" as const } } : r)),
+        settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }, { id: OTHER, name: "laptop", address: "b", key: "" }] }),
+        briefs,
+      );
+      return (
+        <>
+          <button type="button" onClick={() => setNow(stuck)}>
+            change state
+          </button>
+          <JumpPalette machines={now} open onOpenChange={() => {}} onCreate={() => {}} />
+        </>
+      );
+    }
+    const trailReads = () => urls.filter((u) => u === "/api/sessions/s1/trail").length;
+    const rest = () => act(() => new Promise((r) => setTimeout(r, PEEK_REST + 100)));
+
+    afterEach(() => focusManager.setFocused(undefined));
+
+    it.each([
+      [404, "no session here"],
+      [400, "unknown route"],
+    ])("reads a session whose owner answers %i again only when its state changes, not when the preview shows it again, the window takes focus or the network comes back", async (status, message) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          urls.push(url);
+          if (url === "/api/sessions/s1/trail") return json(status, { error: message });
+          if (url === "/api/sessions/s3/trail") return json(200, { steps: [] });
+          if (url.endsWith("/changes")) return json(200, changes);
+          throw new Error(`unexpected ${url}`);
+        }),
+      );
+      const view = await renderApp(<Moving />);
+      view.client.setQueryData(machineQuery.queryKey, ME);
+      const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+      const input = within(dialog).getByRole("combobox");
+      await waitFor(() => expect(trailReads()).toBe(1));
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      await waitFor(() => expect(urls).toContain("/api/sessions/s3/trail"));
+      fireEvent.keyDown(input, { key: "ArrowUp" });
+      fireEvent.keyDown(input, { key: "ArrowUp" });
+      await rest();
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+        onlineManager.setOnline(false);
+        onlineManager.setOnline(true);
+      });
+      await rest();
+      expect(within(dialog).getByRole("region", { name: "Preview of fix login / opus" })).toBeDefined();
+      expect(trailReads()).toBe(1);
+      fireEvent.click(screen.getByRole("button", { name: "change state", hidden: true }));
+      await waitFor(() => expect(trailReads()).toBe(2));
     });
   });
 
