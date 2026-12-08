@@ -2267,3 +2267,16 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod as_posted_body_form {
+    use super::as_posted_body;
+
+    #[test]
+    fn as_posted_body_ends_lines_with_lf_and_trims_the_end_only() {
+        assert_eq!(
+            as_posted_body("  said\r\nmore \r\n\r\n<!-- m -->\r\n \n"),
+            "  said\nmore \n\n<!-- m -->"
+        );
+    }
+}
