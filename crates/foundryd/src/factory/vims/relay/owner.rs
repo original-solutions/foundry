@@ -686,6 +686,22 @@ impl Owner {
         matches!(self.standing, Standing::Elsewhere | Standing::Overtaken)
     }
 
+    pub fn ends_without_kill(&self, ctx: &Ctx) -> bool {
+        match self.standing {
+            Standing::Owned => true,
+            Standing::Settling => {
+                let fence = self.fence_step(ctx);
+                self.lifecycle != Lifecycle::Unsettled
+                    && !self.inflight.contains_key(&keys::session_key(
+                        self.plan.session,
+                        &fence,
+                        self.attempt(&fence),
+                    ))
+            }
+            Standing::Elsewhere | Standing::Overtaken => false,
+        }
+    }
+
     fn settled_by_hand(&mut self, ctx: &Ctx) -> Result<(), String> {
         if self.stopped()
             || self

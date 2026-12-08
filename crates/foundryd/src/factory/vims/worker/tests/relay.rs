@@ -3107,12 +3107,14 @@ mod end_not_running {
     }
 
     fn adopted_ended_at_once_and_woken_by_nothing(relayed: &Relayed) {
+        let fences = relayed.relay_execs("fence");
         let (second, worker) = adopted(relayed);
+        assert_eq!(relayed.relay_execs("fence"), fences);
         let calls = relayed.rig.fake.calls().len();
         let execs = relayed.rig.calls_of("exec").len();
         let ended = worker.end_sessions(build_id());
         assert!(ended.is_ok(), "{ended:?}");
-        assert_eq!(relayed.relay_execs("fence"), 0);
+        assert_eq!(relayed.relay_execs("fence"), fences);
         assert_eq!(relayed.relay_execs("kill"), 0);
         assert_eq!(relayed.rig.calls_of("exec").len(), execs);
         assert!(relayed.rig.calls_of("start").is_empty());
@@ -3126,7 +3128,7 @@ mod end_not_running {
         assert_eq!(relayed.rig.fake.calls().len(), after);
         relayed.tick(&second, 8);
         assert_eq!(relayed.rig.calls_of("exec").len(), execs);
-        assert_eq!(relayed.relay_execs("fence"), 0);
+        assert_eq!(relayed.relay_execs("fence"), fences);
         assert!(relayed.rig.calls_of("start").is_empty());
         assert_eq!(end_turns(relayed), vec![("end-turn:1".to_owned(), 1)]);
     }
