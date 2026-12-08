@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { Popover } from "radix-ui";
 import { Fragment, useId, useRef, useState, type FC, type FormEvent, type ReactNode, type Ref } from "react";
 import { ApiError, type FactoryStatus, type Priority, type UnendedRun, type Project, type ProjectFactory, type ProjectHost, type RunParts } from "./api";
 import { useComposerDrafts } from "./composerDraft";
@@ -9,7 +10,7 @@ import { Issue, RunPlace } from "./FactoryRun";
 import { FACTORY_OFF, factoryKey, keepAnswer, prNumber, runParts, stillKept, useProjectFactory, type KeptAnswer } from "./factory";
 import { machineName, type MachineView } from "./fleet";
 import { RunWorkspace, WorkspaceLink } from "./FactoryView";
-import { button, dangerButton, field, fieldLook, Modal, primaryButton } from "./Modal";
+import { button, dangerButton, field, inlineField, Modal, primaryButton } from "./Modal";
 import { integrationOf, onGithub } from "./integrations";
 import { addProject, factoryRefusalField, hostRefusalField, newId, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type HostField, type Removal } from "./projectApi";
 import { diff, type Field, type Refusal } from "./reviewDiff";
@@ -153,7 +154,7 @@ function CoverageLine({ login, state, machines }: { login: string; state: PagePr
   if (!found) return null;
   if (machines.length > 0 && found.holding.length === machines.length) {
     return (
-      <p data-testid="coverage" title={login.trim()} className="mt-1 text-xs text-neutral-400">
+      <p data-testid="coverage" title={login.trim()} className={`mt-1 text-xs ${found.none ? "text-amber-300" : "text-neutral-400"}`}>
         held on {machines.length}/{machines.length} machines
       </p>
     );
@@ -237,7 +238,6 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
   const [answeredHost, setAnsweredHost] = useState<Record<string, { value: HostView; seq: number }>>({});
   const removal = useRemoval();
   const [open, setOpen] = useState<Set<string>>(() => new Set());
-  const [menu, setMenu] = useState<string | null>(null);
   const nameOf = machineName(machines, state.settings);
   const vimsIds = new Set(projects.filter((p) => onGithub(p.repo)).map((p) => p.id));
   const hostOf = (projectId: string): HostView | undefined => {
@@ -384,11 +384,6 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
       return next;
     });
 
-  const openMenu = (projectId: string) => {
-    setMenu(projectId);
-    removal.setConfirming(null);
-  };
-
   return (
     <>
       {projects.length > 0 && (
@@ -466,13 +461,13 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                     <tr
                       onClick={(e) => {
                         if (!(e.target instanceof Element) || !e.currentTarget.contains(e.target)) return;
-                        if (e.target.closest("button,a,input,select,textarea,label,[data-menu]")) return;
+                        if (forced || e.target.closest("button,a,input,select,textarea,label")) return;
                         toggle(p.id);
                       }}
                       className={`cursor-pointer ${isOpen ? "bg-neutral-900/70" : "hover:bg-neutral-900/40"}`}
                     >
                       <td className="px-2 py-2.5 align-top">
-                        <button type="button" aria-expanded={isOpen} aria-label={`Runs for ${p.name}`} onClick={() => toggle(p.id)} className="w-5 rounded text-neutral-400 hover:text-neutral-100">
+                        <button type="button" aria-expanded={isOpen} aria-label={`Runs for ${p.name}`} disabled={forced} onClick={() => toggle(p.id)} className="w-5 rounded text-neutral-400 hover:text-neutral-100 disabled:opacity-50">
                           {isOpen ? "⌄" : "›"}
                         </button>
                       </td>
@@ -525,7 +520,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                               aria-label={`Priority for ${p.name}`}
                               value={String(values[keyPriority(p.id)])}
                               onChange={(e) => set(p.id, keyPriority(p.id), e.target.value)}
-                              className={`rounded ${fieldLook} px-1.5 py-0.5 text-xs`}
+                              className={`${inlineField} font-sans text-xs`}
                             >
                               {PRIORITIES.map((o) => (
                                 <option key={o.value} value={o.value}>
@@ -554,15 +549,17 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                           The factory setting shows once the daemon&apos;s settings arrive.
                         </td>
                       )}
-                      <td className="relative px-2 py-2.5 text-right align-top">
-                        <button type="button" aria-label={`More for ${p.name}`} aria-expanded={menu === p.id} onClick={() => (menu === p.id ? setMenu(null) : openMenu(p.id))} className={button}>
-                          …
-                        </button>
-                        {menu === p.id && (
-                          <div data-menu="" className="absolute top-2 right-11 z-10 flex gap-1.5 rounded-md border border-neutral-700 bg-neutral-900 p-1.5 whitespace-nowrap shadow-lg">
-                            <RemoveButtons project={p} removal={removal} />
-                          </div>
-                        )}
+                      <td className="px-2 py-2.5 text-right align-top">
+                        <Popover.Root modal={false} onOpenChange={(opened) => opened && removal.setConfirming(null)}>
+                          <Popover.Trigger aria-label={`More for ${p.name}`} className={button}>
+                            …
+                          </Popover.Trigger>
+                          <Popover.Portal>
+                            <Popover.Content aria-label={`More for ${p.name}`} side="left" align="start" sideOffset={4} collisionPadding={8} className="z-50 flex gap-1.5 rounded-md border border-neutral-700 bg-neutral-900 p-1.5 whitespace-nowrap shadow-lg">
+                              <RemoveButtons project={p} removal={removal} />
+                            </Popover.Content>
+                          </Popover.Portal>
+                        </Popover.Root>
                       </td>
                     </tr>
                     {isOpen && <ChildRows status={status} machines={machines} name={nameOf} />}

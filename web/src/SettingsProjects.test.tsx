@@ -744,23 +744,29 @@ describe("SettingsProjects", () => {
   });
 
   describe("Remove", () => {
-    const more = (name: string) => fireEvent.click(within(block(name)).getByRole("button", { name: `More for ${name}` }));
+    const trigger = (name: string) => within(block(name)).getByRole("button", { name: `More for ${name}` });
+    const more = (name: string) => {
+      fireEvent.pointerDown(trigger(name));
+      fireEvent.click(trigger(name));
+    };
+    const menuOf = (name: string) => screen.queryByRole("dialog", { name: `More for ${name}` });
+    const inMenu = (name: string) => within(menuOf(name)!);
     const removeAndConfirm = (name: string) => {
       more(name);
-      fireEvent.click(within(block(name)).getByRole("button", { name: `Remove ${name}` }));
-      fireEvent.click(within(block(name)).getByRole("button", { name: "Remove from every machine" }));
+      fireEvent.click(inMenu(name).getByRole("button", { name: `Remove ${name}` }));
+      fireEvent.click(inMenu(name).getByRole("button", { name: "Remove from every machine" }));
     };
 
     it("asks once more before it removes, and sends nothing when cancelled", async () => {
       const calls = mockFetch();
       await show();
       more("foundry");
-      fireEvent.click(within(block("foundry")).getByRole("button", { name: "Remove foundry" }));
-      expect(within(block("foundry")).getByRole("button", { name: "Remove from every machine" })).toBeDefined();
-      expect(within(block("demo")).queryByRole("button", { name: "Remove from every machine" })).toBeNull();
-      fireEvent.click(within(block("foundry")).getByRole("button", { name: "Cancel" }));
+      fireEvent.click(inMenu("foundry").getByRole("button", { name: "Remove foundry" }));
+      expect(inMenu("foundry").getByRole("button", { name: "Remove from every machine" })).toBeDefined();
+      expect(menuOf("demo")).toBeNull();
+      fireEvent.click(inMenu("foundry").getByRole("button", { name: "Cancel" }));
 
-      expect(within(block("foundry")).getByRole("button", { name: "Remove foundry" })).toBeDefined();
+      expect(inMenu("foundry").getByRole("button", { name: "Remove foundry" })).toBeDefined();
       expect(calls).toEqual([]);
     });
 
@@ -768,13 +774,15 @@ describe("SettingsProjects", () => {
       const calls = mockFetch();
       await show();
       more("foundry");
-      fireEvent.click(within(block("foundry")).getByRole("button", { name: "Remove foundry" }));
+      fireEvent.click(inMenu("foundry").getByRole("button", { name: "Remove foundry" }));
       more("demo");
-      expect(within(block("demo")).getByRole("button", { name: "Remove demo" })).toBeDefined();
-      expect(within(block("demo")).queryByRole("button", { name: "Remove from every machine" })).toBeNull();
+      expect(menuOf("foundry")).toBeNull();
+      expect(inMenu("demo").getByRole("button", { name: "Remove demo" })).toBeDefined();
+      expect(inMenu("demo").queryByRole("button", { name: "Remove from every machine" })).toBeNull();
       more("foundry");
-      expect(within(block("foundry")).getByRole("button", { name: "Remove foundry" })).toBeDefined();
-      expect(within(block("foundry")).queryByRole("button", { name: "Remove from every machine" })).toBeNull();
+      expect(menuOf("demo")).toBeNull();
+      expect(inMenu("foundry").getByRole("button", { name: "Remove foundry" })).toBeDefined();
+      expect(inMenu("foundry").queryByRole("button", { name: "Remove from every machine" })).toBeNull();
       expect(calls).toEqual([]);
     });
 
@@ -782,14 +790,32 @@ describe("SettingsProjects", () => {
       const calls = mockFetch();
       await show();
       more("foundry");
-      fireEvent.click(within(block("foundry")).getByRole("button", { name: "Remove foundry" }));
+      fireEvent.click(inMenu("foundry").getByRole("button", { name: "Remove foundry" }));
       more("foundry");
-      expect(within(block("foundry")).getByRole("button", { name: "More for foundry" }).getAttribute("aria-expanded")).toBe("false");
-      expect(within(block("foundry")).queryByRole("button", { name: "Remove from every machine" })).toBeNull();
+      expect(trigger("foundry").getAttribute("aria-expanded")).toBe("false");
+      expect(menuOf("foundry")).toBeNull();
       more("foundry");
-      expect(within(block("foundry")).getByRole("button", { name: "Remove foundry" })).toBeDefined();
-      expect(within(block("foundry")).queryByRole("button", { name: "Remove from every machine" })).toBeNull();
+      expect(inMenu("foundry").getByRole("button", { name: "Remove foundry" })).toBeDefined();
+      expect(inMenu("foundry").queryByRole("button", { name: "Remove from every machine" })).toBeNull();
       expect(calls).toEqual([]);
+    });
+
+    it("moves focus into an opened menu, and closes it on Escape or a press elsewhere without toggling the row", async () => {
+      mockFetch();
+      await show();
+      more("foundry");
+      expect(document.activeElement).toBe(inMenu("foundry").getByRole("button", { name: "Remove foundry" }));
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      expect(menuOf("foundry")).toBeNull();
+      await waitFor(() => expect(document.activeElement).toBe(trigger("foundry")));
+      more("foundry");
+      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+      fireEvent.pointerDown(document.body);
+      fireEvent.click(document.body);
+      expect(menuOf("foundry")).toBeNull();
+      more("foundry");
+      fireEvent.click(inMenu("foundry").getByRole("button", { name: "Remove foundry" }).parentElement!);
+      expect(within(block("foundry")).getByRole("button", { name: "Runs for foundry" }).getAttribute("aria-expanded")).toBe("false");
     });
 
     it("posts a remove for that project once confirmed, at once and outside the bar", async () => {
@@ -1287,6 +1313,12 @@ describe("SettingsProjects: the projects table", () => {
     expect(foundry.closest("[data-row]")!.hasAttribute("data-changed")).toBe(true);
   });
 
+  it("shows the factory switch reading On or Off", async () => {
+    await show({ factory: { p1: both.p1, p2: off } });
+    expect(screen.getByRole("switch", { name: "Factory for demo" }).textContent).toBe("On");
+    expect(screen.getByRole("switch", { name: "Factory for foundry" }).textContent).toBe("Off");
+  });
+
   it("starts every row collapsed and opens one on its chevron, its runs then its held-up runs between it and the next project", async () => {
     await showRuns();
     expect(document.querySelectorAll("[data-child]")).toHaveLength(0);
@@ -1429,6 +1461,18 @@ describe("SettingsProjects: the projects table", () => {
     expect(input("Vims template for foundry").closest("[data-row]")!.textContent).toContain("no such template");
   });
 
+  it("ignores the chevron and a row click while a Vims field holds the row open, so it stays open once the hold ends", async () => {
+    await show({ factory: { p1: off, p2: off }, vims: { kind: "vims", login: "tomkaczocha", vcpu_limit: 8 }, projectHost: { p2: { kind: "vims", on: false, paused: false, login: "", template: "tpl", gate_template: "" } } });
+    fireEvent.click(chevron("foundry"));
+    type("Vims template for foundry", "other");
+    expect(chevron("foundry").hasAttribute("disabled")).toBe(true);
+    fireEvent.click(chevron("foundry"));
+    fireEvent.click(within(block("foundry")).getByText("foundry"));
+    type("Vims template for foundry", "tpl");
+    expect(chevron("foundry").hasAttribute("disabled")).toBe(false);
+    expect(chevron("foundry").getAttribute("aria-expanded")).toBe("true");
+  });
+
   describe("coverage", () => {
     const machines = [machine("m1", "personal-mac"), machine("m2", "studio-mini")];
     const factory = { p1: { on: true, logins: ["os-factory"], login: "os-factory", paused: false, priority: "normal" as const } };
@@ -1438,6 +1482,7 @@ describe("SettingsProjects: the projects table", () => {
       const line = within(block("demo")).getByTestId("coverage");
       expect(line.textContent).toBe("held on 2/2 machines");
       expect(line.getAttribute("title")).toBe("os-factory");
+      expect(line.className).not.toContain("text-amber-300");
     });
 
     it("gives each fully held login its own compact line, titled with that login", async () => {
@@ -1448,10 +1493,12 @@ describe("SettingsProjects: the projects table", () => {
       expect(lines.map((l) => l.getAttribute("title"))).toEqual(["os-factory", "os-backup"]);
     });
 
-    it("reads held on N/N machines when every machine it knows holds the login, even when none is online", async () => {
+    it("reads held on N/N machines in amber when every machine it knows holds the login but none is online", async () => {
       const away = [machine("m1", "personal-mac", "offline"), machine("m2", "studio-mini", "offline")];
       await show({ factory, machines: away, held: { m1: held(["os-factory"]), m2: held(["os-factory"]) } });
-      expect(within(block("demo")).getByTestId("coverage").textContent).toBe("held on 2/2 machines");
+      const line = within(block("demo")).getByTestId("coverage");
+      expect(line.textContent).toBe("held on 2/2 machines");
+      expect(line.className).toContain("text-amber-300");
     });
 
     it("keeps the amber line when no online machine reports the login and a machine is missing it", async () => {
