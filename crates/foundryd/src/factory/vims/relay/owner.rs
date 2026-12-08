@@ -1014,6 +1014,7 @@ impl Owner {
         detached: &Found,
     ) -> Option<String> {
         let handed_back = matches!(previous.keyboard, Keyboard::HandingBack { .. })
+            && previous.power == Power::Running
             && previous.generation == self.plan.generation
             && previous.owner == ctx.me
             && previous.attempts.contains_key(&detach.to_string());
