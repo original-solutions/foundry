@@ -2377,6 +2377,91 @@ pub(crate) mod testing {
 }
 
 #[cfg(test)]
+mod shared_fixtures {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
+    use foundry_proto::state::SessionState;
+
+    use super::testing::*;
+    use crate::factory::worker::Guard;
+
+    fn owner() -> MachineId {
+        MachineId(uuid::Uuid::from_u128(0x9))
+    }
+
+    #[test]
+    fn a_workspace_record_is_the_project_s_first_version_on_a_branch_of_its_name() {
+        let id = WorkspaceId(uuid::Uuid::from_u128(0xa11));
+        let record = workspace_record(owner(), id, "fac/8-1");
+        assert_eq!(record.owner, owner());
+        assert_eq!((record.version, record.deleted), (1, false));
+        assert_eq!(record.body.id, id);
+        assert_eq!(record.body.project, project_id());
+        assert_eq!(record.body.name, "fac/8-1");
+        assert_eq!(record.body.branch, "fac/8-1");
+        assert_eq!(record.body.base, "main");
+        assert_eq!(record.body.setup, None);
+    }
+
+    #[test]
+    fn a_session_record_is_the_first_version_of_the_session_in_its_workspace() {
+        let id = SessionId(uuid::Uuid::from_u128(0x5e5));
+        let workspace = WorkspaceId(uuid::Uuid::from_u128(0xa11));
+        let record = session_record(owner(), id, workspace, SessionState::Idle);
+        assert_eq!(record.owner, owner());
+        assert_eq!((record.version, record.deleted), (1, false));
+        assert_eq!(record.body.id, id);
+        assert_eq!(record.body.workspace, workspace);
+        assert_eq!(record.body.state, SessionState::Idle);
+        assert_eq!(record.body.terminal, TerminalId(uuid::Uuid::from_u128(0x5e6)));
+        assert_eq!(record.body.name, None);
+        assert_eq!(record.body.since, None);
+    }
+
+    #[test]
+    fn a_sample_counts_the_machine_s_sessions_with_room_to_spare() {
+        let record = sample(owner(), 2);
+        assert_eq!(record.owner, owner());
+        assert_eq!(record.version, 3);
+        assert_eq!(record.body.sessions, 2);
+        assert!(record.body.load_per_core < 1.0);
+    }
+
+    #[test]
+    fn a_revised_record_keeps_its_body_and_takes_the_version_the_deletion_and_the_change() {
+        let id = WorkspaceId(uuid::Uuid::from_u128(0xa11));
+        let record = workspace_record(owner(), id, "fac/8-1")
+            .at(4)
+            .gone()
+            .with(|workspace| workspace.branch = "feat/pr-12".into());
+        assert_eq!((record.version, record.deleted), (4, true));
+        assert_eq!(record.body.name, "fac/8-1");
+        assert_eq!(record.body.branch, "feat/pr-12");
+    }
+
+    #[test]
+    fn held_for_holds_the_lease_for_its_checks_at_its_generation_and_then_tells_of_the_loss() {
+        let lost = Arc::new(AtomicBool::new(false));
+        let guard = HeldFor::new(2).at(3).telling(lost.clone());
+        assert_eq!(guard.check().unwrap(), 3);
+        assert_eq!(guard.check().unwrap(), 3);
+        assert!(!lost.load(Ordering::SeqCst));
+        let gone = guard.check().unwrap_err();
+        assert!(gone.to_string().contains("lease"), "{gone}");
+        assert!(lost.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn held_for_holds_at_generation_one_by_default() {
+        let guard = HeldFor::new(1);
+        assert_eq!(guard.check().unwrap(), 1);
+        assert!(guard.check().is_err());
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use foundry_proto::factory::HostKind;
     use foundry_proto::ids::MachineId;
