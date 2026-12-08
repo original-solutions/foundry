@@ -105,11 +105,7 @@ describe("attached files", () => {
   };
   const pick = (dialog: HTMLElement, ...files: File[]) => fireEvent.change(within(dialog).getByLabelText("Attach files"), { target: { files } });
   const chips = (dialog: HTMLElement) => within(dialog).queryAllByRole("listitem").map((li) => li.textContent);
-  const paste = (box: HTMLElement, files: File[], text = "") => {
-    const event = new Event("paste", { bubbles: true, cancelable: true });
-    Object.defineProperty(event, "clipboardData", { value: { files, getData: () => text } });
-    return box.dispatchEvent(event);
-  };
+  const paste = (box: HTMLElement, files: File[], text = "") => fireEvent.paste(box, { clipboardData: { files, getData: () => text } });
 
   it("sends a picked file before the session and starts it on the prompt and the file's path", async () => {
     const calls = mockFetch(sent("shot.txt"), json(201, { id: "s2" }));
