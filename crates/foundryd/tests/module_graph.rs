@@ -1025,9 +1025,103 @@ mod one_rule_owners {
         }
     }
 
+    const LABEL_TEXT: &[(&str, usize, &str)] = &[
+        (
+            "factory/lifecycle/approval.rs",
+            1,
+            "a fixed refusal sentence that opens with factory:ready in prose; prose naming a label mid-sentence is out of this rule",
+        ),
+        (
+            "factory/lifecycle/state.rs",
+            8,
+            "State::PREFIX and State::label, the one table of the seven labels",
+        ),
+    ];
+
+    fn production_strings(source: &str) -> Vec<String> {
+        let code = strip_test_items(&code_only(source));
+        let lines: Vec<&str> = code.lines().collect();
+        lex(source)
+            .into_iter()
+            .filter(|span| span.kind == Kind::Str)
+            .filter(|span| {
+                let line = source[..span.start].matches('\n').count();
+                lines.get(line).is_some_and(|l| l.contains("\"\""))
+            })
+            .map(|span| string_content(&source[span.start..span.end]).to_owned())
+            .collect()
+    }
+
+    fn strings_where(wanted: impl Fn(&str) -> bool) -> BTreeMap<String, usize> {
+        production_files()
+            .into_keys()
+            .map(|path| {
+                let source = fs::read_to_string(src().join(&path)).unwrap();
+                let n = production_strings(&source)
+                    .iter()
+                    .filter(|s| wanted(s))
+                    .count();
+                (path, n)
+            })
+            .filter(|(_, n)| *n > 0)
+            .collect()
+    }
+
+    fn is_label(text: &str) -> bool {
+        text.strip_prefix("factory:")
+            .is_some_and(|rest| rest.chars().next().is_none_or(is_label_char))
+    }
+
+    fn is_label_char(c: char) -> bool {
+        c.is_ascii_lowercase() || c == '-' || c == '{'
+    }
+
+    #[test]
+    fn only_the_factory_state_writes_a_factory_label() {
+        let found = strings_where(is_label);
+        let owner: BTreeMap<String, usize> = LABEL_TEXT
+            .iter()
+            .map(|(path, n, _)| (path.to_string(), *n))
+            .collect();
+        assert_eq!(
+            found, owner,
+            "name a factory label through State::label, State::name or State::PREFIX"
+        );
+    }
+
+    #[test]
+    fn production_strings_skip_tests_and_comments_but_see_raw_and_split_strings() {
+        let source = concat!(
+            "const A: &str = \"factory:ready\";\n",
+            "// \"factory:stuck\"\n",
+            "let b = r#\"factory:building\"#;\n",
+            "let c = format!(\n    \"{}\",\n    \"factory:pr-open\"\n);\n",
+            "let d = \"factory: no token\";\n",
+            "let e = name.strip_prefix(\"factory:\");\n",
+            "let f = \"factory:stuck\n  more\";\n",
+            "let g = format!(\"factory:{}\", name);\n",
+            "#[cfg(test)]\nmod tests {\n    const E: &str = \"factory:triage\";\n}\n",
+        );
+        let labels: Vec<String> = production_strings(source)
+            .into_iter()
+            .filter(|s| is_label(s))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "factory:ready",
+                "factory:building",
+                "factory:pr-open",
+                "factory:",
+                "factory:stuck\n  more",
+                "factory:{}"
+            ]
+        );
+    }
+
     #[test]
     fn each_pending_file_exists() {
-        for (path, _, _) in ENDED_PENDING {
+        for (path, _, _) in ENDED_PENDING.iter().chain(LABEL_TEXT) {
             assert!(src().join(path).is_file(), "{path}");
         }
     }

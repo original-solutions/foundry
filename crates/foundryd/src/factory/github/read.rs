@@ -513,15 +513,19 @@ pub fn list_issues<G: Gh + ?Sized>(
 
 /// The labels the snapshot's search asks for, every `factory:*` label, in the order its query
 /// names them.
-pub const SNAPSHOT_LABELS: [&str; 7] = [
-    "factory:ready",
-    "factory:triage",
-    "factory:needs-info",
-    "factory:building",
-    "factory:pr-open",
-    "factory:stuck",
-    "factory:proposed",
+pub const SNAPSHOT_STATES: [State; 7] = [
+    State::Ready,
+    State::Triage,
+    State::NeedsInfo,
+    State::Building,
+    State::PrOpen,
+    State::Stuck,
+    State::Proposed,
 ];
+
+pub fn snapshot_labels() -> String {
+    SNAPSHOT_STATES.map(State::label).join(",")
+}
 
 /// The most pages one snapshot reads. With more left, every state of it is cut.
 pub const SNAPSHOT_PAGES: usize = 10;
@@ -664,10 +668,7 @@ pub fn snapshot<G: Gh + ?Sized>(
         return Err(invalid_argument(repo, "a repo written as owner/name"));
     }
     let label_writes = gh.label_writes(repo);
-    let q = format!(
-        "repo:{repo} is:issue is:open label:{}",
-        SNAPSHOT_LABELS.join(",")
-    );
+    let q = format!("repo:{repo} is:issue is:open label:{}", snapshot_labels());
     let mut issues: Vec<SnapshotIssue> = Vec::new();
     let mut seen: HashSet<u64> = HashSet::new();
     let mut after: Option<String> = None;
@@ -740,7 +741,7 @@ pub fn snapshot<G: Gh + ?Sized>(
 pub fn factory_state(labels: &[String]) -> Option<State> {
     let factory: Vec<&String> = labels
         .iter()
-        .filter(|name| name.starts_with("factory:"))
+        .filter(|name| name.starts_with(State::PREFIX))
         .collect();
     match factory.as_slice() {
         [one] => State::from_label(one),
@@ -10548,8 +10549,17 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_asks_for_the_labels_in_the_order_its_query_always_named_them() {
+        assert_eq!(
+            snapshot_labels(),
+            "factory:ready,factory:triage,factory:needs-info,factory:building,\
+             factory:pr-open,factory:stuck,factory:proposed"
+        );
+    }
+
+    #[test]
     fn snapshot_names_every_factory_label_but_none_other() {
-        let names: Vec<&str> = SNAPSHOT_LABELS.to_vec();
+        let names: Vec<&str> = SNAPSHOT_STATES.map(State::label).to_vec();
         let mut every: Vec<&str> = State::ALL.iter().map(|state| state.label()).collect();
         every.sort_unstable();
         let mut sorted = names.clone();

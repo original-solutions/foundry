@@ -45,6 +45,8 @@ impl State {
         }
     }
 
+    pub const PREFIX: &'static str = "factory:";
+
     /// The GitHub label for the state, e.g. `factory:needs-info`.
     pub fn label(self) -> &'static str {
         match self {
@@ -438,6 +440,14 @@ mod tests {
             assert_eq!(state.to_string(), name);
             assert_eq!(state.label(), label);
             assert_eq!(State::from_label(label), Some(state));
+        }
+    }
+
+    #[test]
+    fn every_label_is_the_prefix_then_the_name() {
+        assert_eq!(State::PREFIX, "factory:");
+        for state in State::ALL {
+            assert_eq!(state.label(), format!("{}{}", State::PREFIX, state.name()));
         }
     }
 

@@ -11180,7 +11180,7 @@ mod the_snapshot {
     use super::the_held_up_runs_of_the_status::held_up_run;
     use super::*;
     use crate::factory::github::Tracker;
-    use crate::factory::github::read::SNAPSHOT_LABELS;
+    use crate::factory::github::read::snapshot_labels;
     use crate::factory::pass::testing::is_search;
 
     fn searches(rig: &Rig) -> usize {
@@ -11213,7 +11213,7 @@ mod the_snapshot {
             .into_iter()
             .find(|args| is_search(args))
             .unwrap();
-        let labels = SNAPSHOT_LABELS.join(",");
+        let labels = snapshot_labels();
         assert_eq!(
             labels,
             "factory:ready,factory:triage,factory:needs-info,factory:building,factory:pr-open,factory:stuck,factory:proposed"

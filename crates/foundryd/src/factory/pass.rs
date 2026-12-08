@@ -1449,11 +1449,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         let claim = ForeignClaim {
             issue: issue.number,
             title: issue.title.clone(),
-            state: state
-                .label()
-                .strip_prefix("factory:")
-                .unwrap_or(state.label())
-                .to_owned(),
+            state: state.name().to_owned(),
         };
         self.report.foreign.push(claim.clone());
         self.results.foreign.push(claim);
@@ -2158,11 +2154,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                     );
                     self.results.live(LiveRun {
                         title: self.title(run.issue()),
-                        step: state
-                            .map_or("claimed", |s| {
-                                s.label().strip_prefix("factory:").unwrap_or(s.label())
-                            })
-                            .to_owned(),
+                        step: state.map_or("claimed", State::name).to_owned(),
                         machine,
                         gate_retries_used: used,
                         minutes_used: minutes_used(&k.seen, now_ms, &excused),
