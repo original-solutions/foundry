@@ -225,7 +225,7 @@ describe("attached files", () => {
     const started = vi.fn();
     await renderApp(<NewSession workspace="w1" name="fix login" onStarted={started} />);
     const dialog = await open();
-    pick(dialog, named("a.txt"));
+    pick(dialog, named("a.txt"), named("b.txt"));
     fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
     await waitFor(() => expect(fetched).toHaveBeenCalledTimes(1));
 
@@ -236,6 +236,26 @@ describe("attached files", () => {
 
     expect(fetched.mock.calls.map(([url]) => url)).toEqual(["/api/workspaces/w1/files?name=a.txt"]);
     expect(started).not.toHaveBeenCalled();
+  });
+
+  it("sends the files once when Start is pressed again while they are being sent", async () => {
+    let answer: (response: Response) => void = () => {};
+    const fetched = vi.fn((url: string) => (url.endsWith("/sessions") ? Promise.resolve(json(201, { id: "s2" })) : new Promise<Response>((resolve) => (answer = resolve))));
+    vi.stubGlobal("fetch", fetched);
+    await renderApp(<NewSession workspace="w1" name="fix login" />);
+    const dialog = await open();
+    pick(dialog, named("a.txt"));
+    const prompt = within(dialog).getByRole("textbox", { name: "First prompt" });
+    fireEvent.keyDown(prompt, { key: "Enter", metaKey: true });
+    await waitFor(() => expect(fetched).toHaveBeenCalledTimes(1));
+
+    fireEvent.keyDown(prompt, { key: "Enter", metaKey: true });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    answer(json(201, { path: "/kept/a.txt" }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(fetched.mock.calls.map(([url]) => url)).toEqual(["/api/workspaces/w1/files?name=a.txt"]);
   });
 
   it("drops the files when closed and reopened", async () => {
