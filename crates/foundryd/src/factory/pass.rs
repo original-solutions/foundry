@@ -221,8 +221,8 @@ use super::runs::building::{self, BuildStep, LimitStep};
 use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
 use super::runs::progress::{
-    Seen, newest_round_machine, read_placement, read_progress, session_of, stuck_machine,
-    workspaces_of,
+    Seen, build_name, newest_round_machine, read_placement, read_progress, session_of,
+    stuck_machine, workspaces_of,
 };
 use super::runs::resume::{self, ResumeStep};
 use super::runs::start::{self, ClaimOutcome, StartStep};
@@ -1430,12 +1430,11 @@ impl<'a, 'w> Pass<'a, 'w> {
             None => {
                 let next = self.ledger.next_attempt(repo, issue.number)?;
                 for attempt in (1..=next).rev() {
-                    let name = format!("fac/{}-{attempt}", issue.number);
-                    if world
-                        .view
-                        .workspace_named(world.project.id, &name)
-                        .is_some()
-                        && let Ok(run) = RunId::new(repo, issue.number, attempt)
+                    if let Ok(run) = RunId::new(repo, issue.number, attempt)
+                        && world
+                            .view
+                            .workspace_named(world.project.id, &build_name(&run))
+                            .is_some()
                     {
                         return Ok(Found::Ours(run));
                     }

@@ -1090,6 +1090,16 @@ mod one_rule_owners {
     }
 
     #[test]
+    fn only_run_progress_names_a_factory_workspace() {
+        let found = strings_where(|text| text.starts_with("fac/"));
+        let owner = BTreeMap::from([("factory/runs/progress.rs".to_owned(), 1)]);
+        assert_eq!(
+            found, owner,
+            "name a factory workspace through runs::progress::build_name"
+        );
+    }
+
+    #[test]
     fn production_strings_skip_tests_and_comments_but_see_raw_and_split_strings() {
         let source = concat!(
             "const A: &str = \"factory:ready\";\n",
