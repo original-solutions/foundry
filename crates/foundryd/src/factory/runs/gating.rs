@@ -2322,7 +2322,10 @@ impl Gate<'_, '_> {
                 // A host with no room for the gate's machine keeps the gate where it is, and
                 // keeps the wait as the run's.
                 if host {
-                    if let Err(reason) = ctx.worker()?.gate_room(self.run, req.k) {
+                    if let Err(reason) = ctx
+                        .host()?
+                        .map_or(Ok(()), |host| host.gate_room(self.run, req.k))
+                    {
                         return waits(slots, reason);
                     }
                     if !placed_now {

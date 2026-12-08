@@ -3072,7 +3072,7 @@ fn a_sleep_start_vims_refuses_for_credit_waits_with_its_reason_and_is_sent_again
     );
     assert_eq!(place.excused, [(100_000, 130_000)]);
     assert!(
-        Worker::host_state(&rig.paced(100, 130))
+        HostWorker::host_state(&rig.paced(100, 130))
             .unwrap()
             .waits
             .is_some_and(|why| why.contains("CREDIT_EXHAUSTED")),
@@ -3167,7 +3167,7 @@ fn a_sleep_start_s_refusal_wait_ends_when_its_retry_settles_another_way() {
         rig.paced(100, 200).tidy();
         assert_eq!(rig.calls_of("start").len(), 2);
         let after = rig.paced(100, 400);
-        assert_eq!(Worker::host_state(&after).unwrap().waits, None);
+        assert_eq!(HostWorker::host_state(&after).unwrap().waits, None);
         let place = rig.place(&after);
         assert_eq!(place.waits_on, None);
         assert_eq!(place.excused, [(100_000, 200_000)]);

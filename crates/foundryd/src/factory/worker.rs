@@ -171,8 +171,8 @@ pub trait Worker: Send + Sync {
     fn end_sessions(&self, workspace: WorkspaceId) -> Result<(), WorkerError>;
 
     /// Archives `workspace`, forced: uncommitted work is lost. On a host, `Ok` says the removal
-    /// is recorded and under way: [`tidy`](Worker::tidy) carries it on each pass, the workspace
-    /// stays in the view and in [`to_remove`](Worker::to_remove) until the host says it has
+    /// is recorded and under way: [`tidy`](HostWorker::tidy) carries it on each pass, the workspace
+    /// stays in the view and in [`to_remove`](HostWorker::to_remove) until the host says it has
     /// gone, and no other workspace of the issue is made until then.
     fn archive(&self, workspace: WorkspaceId) -> Result<(), WorkerError>;
 
@@ -194,60 +194,9 @@ pub trait Worker: Send + Sync {
     /// [`archive`](Worker::archive); the workspace is never started again.
     fn keep(&self, workspace: WorkspaceId) -> Result<(), WorkerError>;
 
-    /// Carries on, once a pass under the lease guard, what a host still owes on the workspaces
-    /// of runs that ended, went stuck or moved on: each stop and removal asked, until the host
-    /// has done it. The fleet does nothing: its archive is one call.
-    fn tidy(&self) {}
-
-    /// The workspaces on a host whose stop or removal was asked and that the host has not yet
-    /// said have gone, each with what is still owed on it, as the host's records stand now.
-    /// `None` from a worker that reads no host's records: the fleet's, and one that never read
-    /// them.
-    fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
+    fn host(&self) -> Option<&dyn HostWorker> {
         None
     }
-
-    /// Whether the host has room for one more step that starts a workspace: the conditions of
-    /// "Claiming" hold, and the vCPU in use leaves room for the machine of the gate's template
-    /// when `gate`, else the build template's. `Err` says why not. Nothing is changed on the
-    /// host: it may look its workspaces up read-only to count what runs, and remembers what it
-    /// found until the pass writes a record or sends a call, after which it may ask again. The
-    /// fleet always has room.
-    fn room(&self, _gate: bool) -> Result<(), String> {
-        Ok(())
-    }
-
-    /// [`room`](Worker::room) for gate `k` of `run`, at the gate template's machine. A host keeps
-    /// a gate held back as a wait of the run, which the Factory view shows and, when it is for
-    /// room, `limits.minutes` leaves out, until a pass finds the room.
-    fn gate_room(&self, run: &RunId, k: u32) -> Result<(), String> {
-        let _ = (run, k);
-        self.room(true)
-    }
-
-    /// What the host says of the project as a whole, this pass. `None` from the fleet.
-    fn host_state(&self) -> Option<HostState> {
-        None
-    }
-
-    /// Where `run` stands on its host. `None` from the fleet, and from a host with no record of
-    /// the run. Nothing is changed on the host; it may look a workspace up read-only, at most once
-    /// a pass, to tell whether it is at rest.
-    fn host_place(&self, _run: &RunId) -> Option<HostPlace> {
-        None
-    }
-
-    /// The pass took a run slot for `run` this pass, so a create the host refused may be sent
-    /// again. The fleet does nothing.
-    fn grant(&self, _run: &RunId) {}
-
-    /// The pass gave back the run slot it took for `run`: a create the host refused is not sent
-    /// again on that grant. The fleet does nothing.
-    fn revoke(&self, _run: &RunId) {}
-
-    /// The pass saw `run` finished: the host forgets what it kept of the run in memory, its
-    /// waits and the spans `limits.minutes` left out. The fleet keeps nothing.
-    fn ended(&self, _run: &RunId) {}
 }
 
 /// Why the factory may no longer act.
@@ -646,6 +595,24 @@ pub trait HostWorker: Worker {
 
     /// Whether `id` is the session of a workspace of this host.
     fn owns_session(&self, id: SessionId) -> bool;
+
+    fn tidy(&self);
+
+    fn to_remove(&self) -> Option<Vec<HostWorkspace>>;
+
+    fn room(&self, gate: bool) -> Result<(), String>;
+
+    fn gate_room(&self, run: &RunId, k: u32) -> Result<(), String>;
+
+    fn host_state(&self) -> Option<HostState>;
+
+    fn host_place(&self, run: &RunId) -> Option<HostPlace>;
+
+    fn grant(&self, run: &RunId);
+
+    fn revoke(&self, run: &RunId);
+
+    fn ended(&self, run: &RunId);
 }
 
 /// The worker a pass calls: the fleet's, and a host's when the project is on one. A create goes
@@ -743,49 +710,8 @@ impl Worker for Routed<'_> {
         self.of_workspace(workspace).keep(workspace)
     }
 
-    fn tidy(&self) {
-        self.fleet.tidy();
-        if let Some(host) = self.host {
-            host.tidy();
-        }
-    }
-
-    fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
-        self.host.and_then(Worker::to_remove)
-    }
-
-    fn room(&self, gate: bool) -> Result<(), String> {
-        self.host.map_or(Ok(()), |host| host.room(gate))
-    }
-
-    fn gate_room(&self, run: &RunId, k: u32) -> Result<(), String> {
-        self.host.map_or(Ok(()), |host| host.gate_room(run, k))
-    }
-
-    fn host_state(&self) -> Option<HostState> {
-        self.host.and_then(Worker::host_state)
-    }
-
-    fn host_place(&self, run: &RunId) -> Option<HostPlace> {
-        self.host.and_then(|host| host.host_place(run))
-    }
-
-    fn grant(&self, run: &RunId) {
-        if let Some(host) = self.host {
-            host.grant(run);
-        }
-    }
-
-    fn revoke(&self, run: &RunId) {
-        if let Some(host) = self.host {
-            host.revoke(run);
-        }
-    }
-
-    fn ended(&self, run: &RunId) {
-        if let Some(host) = self.host {
-            host.ended(run);
-        }
+    fn host(&self) -> Option<&dyn HostWorker> {
+        self.host
     }
 }
 
@@ -972,7 +898,7 @@ pub enum HostCall {
     Wake { workspace: WorkspaceId },
     /// [`Worker::keep`].
     Keep { workspace: WorkspaceId },
-    /// [`Worker::tidy`].
+    /// [`HostWorker::tidy`].
     Tidy,
 }
 
@@ -1126,7 +1052,7 @@ impl FakeWorker {
         self
     }
 
-    /// What [`Worker::to_remove`] answers from now on.
+    /// What [`HostWorker::to_remove`] answers from now on.
     pub fn on_to_remove(&self, left: Option<Vec<HostWorkspace>>) -> &Self {
         self.lock().to_remove = left;
         self
@@ -1138,58 +1064,58 @@ impl FakeWorker {
         self
     }
 
-    /// Queues an answer for [`Worker::room`]; once none is left it answers `Ok`.
+    /// Queues an answer for [`HostWorker::room`]; once none is left it answers `Ok`.
     pub fn on_room(&self, answer: Result<(), String>) -> &Self {
         self.lock().room.push_back(answer);
         self
     }
 
-    /// What [`Worker::host_state`] answers from now on.
+    /// What [`HostWorker::host_state`] answers from now on.
     pub fn on_host_state(&self, state: Option<HostState>) -> &Self {
         self.lock().host_state = state;
         self
     }
 
-    /// What [`Worker::host_place`] answers for `run` from now on.
+    /// What [`HostWorker::host_place`] answers for `run` from now on.
     pub fn on_host_place(&self, run: &RunId, place: HostPlace) -> &Self {
         self.lock().places.insert(run.clone(), place);
         self
     }
 
-    /// What [`Worker::host_place`] answers for `run` once [`Worker::grant`] was called for it:
+    /// What [`HostWorker::host_place`] answers for `run` once [`HostWorker::grant`] was called for it:
     /// a retry that was sent.
     pub fn on_place_after_grant(&self, run: &RunId, place: HostPlace) -> &Self {
         self.lock().after_grant.insert(run.clone(), place);
         self
     }
 
-    /// What [`Worker::host_state`] answers once a workspace has been created.
+    /// What [`HostWorker::host_state`] answers once a workspace has been created.
     pub fn on_host_state_after_create(&self, state: HostState) -> &Self {
         self.lock().after_create = Some(state);
         self
     }
 
-    /// The `gate` argument of every call of [`Worker::room`], in order.
+    /// The `gate` argument of every call of [`HostWorker::room`], in order.
     pub fn rooms(&self) -> Vec<bool> {
         self.lock().rooms.clone()
     }
 
-    /// The run and the gate of every call of [`Worker::gate_room`], in order.
+    /// The run and the gate of every call of [`HostWorker::gate_room`], in order.
     pub fn gate_rooms(&self) -> Vec<(RunId, u32)> {
         self.lock().gate_rooms.clone()
     }
 
-    /// Every run [`Worker::ended`] was called for, in order.
+    /// Every run [`HostWorker::ended`] was called for, in order.
     pub fn ended_runs(&self) -> Vec<RunId> {
         self.lock().ended.clone()
     }
 
-    /// Every run [`Worker::revoke`] was called for, in order.
+    /// Every run [`HostWorker::revoke`] was called for, in order.
     pub fn revokes(&self) -> Vec<RunId> {
         self.lock().revokes.clone()
     }
 
-    /// Every run [`Worker::grant`] was called for, in order.
+    /// Every run [`HostWorker::grant`] was called for, in order.
     pub fn grants(&self) -> Vec<RunId> {
         self.lock().grants.clone()
     }
@@ -1353,8 +1279,29 @@ impl Worker for FakeWorker {
         self.host_call(HostCall::Keep { workspace })
     }
 
+    fn host(&self) -> Option<&dyn HostWorker> {
+        Some(self)
+    }
+}
+
+impl HostWorker for FakeWorker {
+    fn kind(&self) -> HostKind {
+        HostKind::Vims
+    }
+
+    fn owns_workspace(&self, _id: WorkspaceId) -> bool {
+        false
+    }
+
+    fn owns_terminal(&self, _id: TerminalId) -> bool {
+        false
+    }
+
+    fn owns_session(&self, _id: SessionId) -> bool {
+        false
+    }
+
     fn tidy(&self) {
-        // Answers nothing: recorded only.
         let _ = self.host_call(HostCall::Tidy);
     }
 
@@ -1388,6 +1335,7 @@ impl Worker for FakeWorker {
             state.places.insert(run.clone(), place);
         }
     }
+
     fn revoke(&self, run: &RunId) {
         self.lock().revokes.push(run.clone());
     }
@@ -3038,6 +2986,24 @@ mod tests {
         fn keep(&self, w: WorkspaceId) -> Result<(), WorkerError> {
             self.worker.keep(w)
         }
+        fn host(&self) -> Option<&dyn HostWorker> {
+            Some(self)
+        }
+    }
+
+    impl HostWorker for HostFake {
+        fn kind(&self) -> HostKind {
+            HostKind::Vims
+        }
+        fn owns_workspace(&self, id: WorkspaceId) -> bool {
+            self.workspaces.contains(&id)
+        }
+        fn owns_terminal(&self, id: TerminalId) -> bool {
+            self.terminals.contains(&id)
+        }
+        fn owns_session(&self, id: SessionId) -> bool {
+            self.sessions.contains(&id)
+        }
         fn tidy(&self) {
             self.worker.tidy();
         }
@@ -3067,21 +3033,6 @@ mod tests {
         }
     }
 
-    impl HostWorker for HostFake {
-        fn kind(&self) -> HostKind {
-            HostKind::Vims
-        }
-        fn owns_workspace(&self, id: WorkspaceId) -> bool {
-            self.workspaces.contains(&id)
-        }
-        fn owns_terminal(&self, id: TerminalId) -> bool {
-            self.terminals.contains(&id)
-        }
-        fn owns_session(&self, id: SessionId) -> bool {
-            self.sessions.contains(&id)
-        }
-    }
-
     fn the_host() -> HostFake {
         HostFake {
             workspaces: vec![WorkspaceId(id(10))],
@@ -3096,7 +3047,7 @@ mod tests {
     }
 
     #[test]
-    fn a_routed_room_state_place_and_grant_reach_the_host_and_the_fleet_has_none() {
+    fn a_routed_room_state_place_and_grant_reach_the_host_through_host_and_a_fleet_has_none() {
         let (fleet, host) = (FakeWorker::new(), the_host());
         let place = HostPlace {
             workspace: "fac/7-1".into(),
@@ -3114,10 +3065,11 @@ mod tests {
         host.worker.on_room(Err("no room".into()));
         host.worker.on_host_state(Some(state.clone()));
         host.worker.on_host_place(&a_run(), place.clone());
-        let routed = Routed {
+        let with_host = Routed {
             fleet: &fleet,
             host: Some(&host),
         };
+        let routed = with_host.host().expect("the host's worker");
         assert_eq!(routed.room(true), Err("no room".to_owned()));
         assert_eq!(routed.room(false), Ok(()));
         assert_eq!(host.worker.rooms(), [true, false]);
@@ -3135,20 +3087,11 @@ mod tests {
         assert_eq!(host.worker.revokes(), [a_run()]);
         routed.ended(&a_run());
         assert_eq!(host.worker.ended_runs(), [a_run()]);
-        // A fleet project has no host: there is always room, and nothing to say or grant.
         let none = Routed {
             fleet: &fleet,
             host: None,
         };
-        assert_eq!(none.room(true), Ok(()));
-        assert_eq!(none.gate_room(&a_run(), 1), Ok(()));
-        assert!(fleet.gate_rooms().is_empty());
-        assert_eq!(none.host_state(), None);
-        assert_eq!(none.host_place(&a_run()), None);
-        none.grant(&a_run());
-        assert!(fleet.grants().is_empty());
-        none.revoke(&a_run());
-        assert!(fleet.revokes().is_empty());
+        assert!(none.host().is_none());
     }
 
     #[test]
@@ -3177,7 +3120,7 @@ mod tests {
     }
 
     #[test]
-    fn a_routed_tidy_and_what_is_left_to_remove_reach_the_host_and_the_fleet_has_none() {
+    fn a_routed_tidy_and_what_is_left_to_remove_reach_the_host_through_host_and_a_fleet_has_none() {
         let (fleet, host) = (FakeWorker::new(), the_host());
         let left = HostWorkspace {
             kind: HostKind::Vims,
@@ -3187,10 +3130,11 @@ mod tests {
             on_host: None,
         };
         host.worker.on_to_remove(Some(vec![left.clone()]));
-        let routed = Routed {
+        let with_host = Routed {
             fleet: &fleet,
             host: Some(&host),
         };
+        let routed = with_host.host().expect("the host's worker");
         routed.tidy();
         assert_eq!(routed.to_remove(), Some(vec![left]));
         let tidied = |worker: &FakeWorker| {
@@ -3201,13 +3145,11 @@ mod tests {
                 .count()
         };
         assert_eq!(tidied(&host.worker), 1);
-        assert_eq!(tidied(&fleet), 1);
         let fleet_only = Routed {
             fleet: &fleet,
             host: None,
         };
-        // A fleet with no host reads no host records.
-        assert_eq!(fleet_only.to_remove(), None);
+        assert!(fleet_only.host().is_none());
     }
 
     #[test]
@@ -3564,5 +3506,80 @@ mod tests {
         json["turn_mode"] = serde_json::json!("later");
         let read: CreateWorkspace = serde_json::from_value(json).unwrap();
         assert_eq!(read.turn_mode, TurnMode::Relay);
+    }
+
+    mod host_hooks {
+        use super::*;
+
+        struct Bare;
+
+        fn bare() -> WorkerError {
+            WorkerError::Failed("bare".into())
+        }
+
+        impl Worker for Bare {
+            fn create(&self, _: Target, _: CreateWorkspace) -> Result<WorkspaceId, WorkerError> {
+                Err(bare())
+            }
+            fn start_session(
+                &self,
+                _: WorkspaceId,
+                _: FactoryStart,
+                _: Message,
+            ) -> Result<SessionId, WorkerError> {
+                Err(bare())
+            }
+            fn send(&self, _: SessionId, _: Message, _: Option<u64>) -> Result<u64, SendRefused> {
+                Err(SendRefused::NoSuchSession)
+            }
+            fn turn(&self, _: SessionId, _: u64) -> Result<TurnText, WorkerError> {
+                Err(bare())
+            }
+            fn tail(&self, _: TerminalId) -> Result<String, WorkerError> {
+                Err(bare())
+            }
+            fn end_sessions(&self, _: WorkspaceId) -> Result<(), WorkerError> {
+                Err(bare())
+            }
+            fn archive(&self, _: WorkspaceId) -> Result<(), WorkerError> {
+                Err(bare())
+            }
+            fn advance(&self, _: WorkspaceId) -> Result<(), WorkerError> {
+                Err(bare())
+            }
+            fn rest(&self, _: WorkspaceId) -> Result<(), WorkerError> {
+                Err(bare())
+            }
+            fn wake(&self, _: WorkspaceId) -> Result<(), WorkerError> {
+                Err(bare())
+            }
+            fn keep(&self, _: WorkspaceId) -> Result<(), WorkerError> {
+                Err(bare())
+            }
+        }
+
+        #[test]
+        fn a_fleet_worker_has_no_host_and_a_routed_one_reaches_its_hosts_hooks() {
+            let fleet = Bare;
+            assert!(fleet.host().is_none());
+            let none = Routed {
+                fleet: &fleet,
+                host: None,
+            };
+            assert!(none.host().is_none());
+            let host = the_host();
+            host.worker.on_room(Err("no room".into()));
+            let routed = Routed {
+                fleet: &fleet,
+                host: Some(&host),
+            };
+            let reached = routed.host().expect("the host's worker");
+            assert_eq!(reached.kind(), HostKind::Vims);
+            assert_eq!(reached.room(false), Err("no room".to_owned()));
+            assert_eq!(host.worker.rooms(), [false]);
+            reached.ended(&a_run());
+            assert_eq!(host.worker.ended_runs(), [a_run()]);
+            assert!(reached.owns_workspace(WorkspaceId(id(10))));
+        }
     }
 }

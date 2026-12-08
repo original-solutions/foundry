@@ -910,7 +910,7 @@ fn a_round_whose_gate_key_or_path_is_not_known_makes_no_gate() {
     rig.on("templates show", &template());
     rig.on("connection list", CONNECTIONS);
     let looked = rig.calls_of("operation list").len();
-    assert_eq!(Worker::gate_room(&rig.worker(), &run(), 1), Ok(()));
+    assert_eq!(HostWorker::gate_room(&rig.worker(), &run(), 1), Ok(()));
     assert_eq!(rig.calls_of("operation list").len(), looked);
     let Err(WorkerError::Failed(said)) =
         rig.worker().create(VIMS, gate_request(1, HEAD, commands()))
@@ -1623,7 +1623,7 @@ fn a_gate_s_create_refused_for_quota_waits_and_is_sent_again_closed_from_its_rec
     assert_eq!(gate_steps(&rig, 1), ["new create"]);
     // The pass that has a slot for it sends the next attempt, closed and from the recorded key.
     let granted = rig.paced(100, 161);
-    Worker::grant(&granted, &run());
+    HostWorker::grant(&granted, &run());
     granted.advance(gate_id(1)).unwrap();
     let news: Vec<_> = rig
         .calls_of("new")
@@ -1680,24 +1680,24 @@ fn a_takeover_with_no_record_that_finds_the_build_by_its_key_waits_on_a_gate_key
     assert_eq!(entry.gate_source, None);
     assert_eq!(entry.gate_path, None);
     assert!(rig.calls_of("templates show").is_empty());
-    let Err(reason) = Worker::gate_room(&worker, &run(), 1) else {
+    let Err(reason) = HostWorker::gate_room(&worker, &run(), 1) else {
         panic!("the gate waits for a key nobody can show");
     };
     assert!(reason.contains("gate key"), "{reason}");
     rig.fake.on("operation list", Reply::timeout());
     let next_pass = paced_with_gate_template(&rig, state.clone());
-    let Err(reason) = Worker::gate_room(&next_pass, &run(), 1) else {
+    let Err(reason) = HostWorker::gate_room(&next_pass, &run(), 1) else {
         panic!("a gate key Vims cannot be asked for waits");
     };
     assert!(reason.contains("gate key"), "{reason}");
     assert!(reason.contains("could not be asked"), "{reason}");
-    let place = Worker::host_place(&worker, &run()).expect("the run has a place");
+    let place = HostWorker::host_place(&worker, &run()).expect("the run has a place");
     assert!(place.excused.is_empty(), "{place:?}");
     assert_eq!(rig.calls_of("new").len(), 1);
     assert!(rig.calls_of("templates show").is_empty());
     assert_eq!(rig.record().len(), 1);
     let _ = worker.keep(build_id());
-    let listed = Worker::to_remove(&worker).unwrap();
+    let listed = HostWorker::to_remove(&worker).unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].run, run());
 }
@@ -1730,7 +1730,7 @@ fn a_takeover_that_finds_a_gate_s_create_refused_for_quota_sends_the_next_attemp
     let pass = |now: u64, slot: bool| {
         let worker = rig.worker_with(state.clone()).paced(paced_room(100, now));
         if slot {
-            Worker::grant(&worker, &run());
+            HostWorker::grant(&worker, &run());
         }
         worker.advance(gate_id(1)).unwrap();
     };
@@ -1803,7 +1803,7 @@ fn a_takeover_that_finds_a_feedback_or_resume_create_adopts_it_from_its_own_shap
         assert_eq!(entry.setup.len(), 3, "{name}: {:?}", entry.setup);
         assert_eq!(entry.setup[2], "npm ci", "{name}");
         assert_eq!(entry.gate_source, None, "{name}");
-        let Err(reason) = Worker::gate_room(&worker, &run(), 1) else {
+        let Err(reason) = HostWorker::gate_room(&worker, &run(), 1) else {
             panic!("{name}: the round's gate waits for its key");
         };
         assert!(reason.contains("gate key"), "{name}: {reason}");
@@ -1864,7 +1864,7 @@ fn a_gate_key_found_by_the_gate_s_own_create_is_taken_and_the_round_s_key_waits_
     let _ = rig
         .fake
         .new_workspace("golden:gate9", Egress::Closed, &key_of(1, "create"));
-    assert_eq!(Worker::gate_room(&worker, &run(), 1), Ok(()));
+    assert_eq!(HostWorker::gate_room(&worker, &run(), 1), Ok(()));
     rig.fake.when(
         "show",
         "wsp_g1",
@@ -2484,11 +2484,11 @@ fn a_gate_waits_while_a_listed_machine_speaks_protocol_10_and_is_made_once_it_sp
         peer()
     );
     assert_eq!(
-        Worker::gate_room(&rig.worker(), &run(), 1),
+        HostWorker::gate_room(&rig.worker(), &run(), 1),
         Err(why.clone())
     );
     assert_eq!(
-        Worker::gate_room(&rig.paced(100, 100), &run(), 1),
+        HostWorker::gate_room(&rig.paced(100, 100), &run(), 1),
         Err(why.clone())
     );
     let waiting = rig.place(&rig.paced(100, 160));
@@ -2498,7 +2498,7 @@ fn a_gate_waits_while_a_listed_machine_speaks_protocol_10_and_is_made_once_it_sp
     assert!(rig.record().iter().all(|w| w.role != Role::Gate(1)));
     peer_speaks(&rig, 11);
     let ready = rig.paced(100, 200);
-    assert_eq!(Worker::gate_room(&ready, &run(), 1), Ok(()));
+    assert_eq!(HostWorker::gate_room(&ready, &run(), 1), Ok(()));
     ready
         .create(VIMS, gate_request(1, HEAD, commands()))
         .unwrap();
@@ -2518,12 +2518,18 @@ fn a_gate_waits_while_a_listed_machine_s_protocol_is_not_known() {
         peer()
     );
     let worker = rig.paced(100, 100);
-    assert_eq!(Worker::gate_room(&worker, &run(), 1), Err(why.clone()));
+    assert_eq!(HostWorker::gate_room(&worker, &run(), 1), Err(why.clone()));
     assert_eq!(rig.place(&worker).waits_on.as_deref(), Some(why.as_str()));
     peer_speaks(&rig, 11);
-    assert_eq!(Worker::gate_room(&rig.paced(100, 130), &run(), 1), Ok(()));
+    assert_eq!(
+        HostWorker::gate_room(&rig.paced(100, 130), &run(), 1),
+        Ok(())
+    );
     peer_speaks(&rig, 12);
-    assert_eq!(Worker::gate_room(&rig.paced(100, 140), &run(), 1), Ok(()));
+    assert_eq!(
+        HostWorker::gate_room(&rig.paced(100, 140), &run(), 1),
+        Ok(())
+    );
 }
 
 #[test]
@@ -2537,7 +2543,7 @@ fn a_gate_waits_while_the_machine_list_s_protocols_cannot_be_read() {
         .execute_batch("DROP TABLE factory_catch_up")
         .unwrap();
     let worker = rig.paced(100, 100);
-    let Err(why) = Worker::gate_room(&worker, &run(), 1) else {
+    let Err(why) = HostWorker::gate_room(&worker, &run(), 1) else {
         panic!("a store that cannot be read made room for the gate");
     };
     assert!(
@@ -2566,14 +2572,14 @@ fn a_gate_s_create_sent_again_waits_while_a_machine_has_fallen_behind_since_its_
     list_peer(&rig);
     peer_speaks(&rig, 11);
     let first = rig.paced(100, 100);
-    assert_eq!(Worker::gate_room(&first, &run(), 1), Ok(()));
+    assert_eq!(HostWorker::gate_room(&first, &run(), 1), Ok(()));
     first
         .create(VIMS, gate_request(1, HEAD, commands()))
         .unwrap();
     assert_eq!(gate_entry(&rig, 1).attempts["create"], 2);
     peer_speaks(&rig, 10);
     let behind = rig.paced(100, 160);
-    Worker::grant(&behind, &run());
+    HostWorker::grant(&behind, &run());
     behind.advance(gate_id(1)).unwrap();
     assert_eq!(gate_steps(&rig, 1), ["new create"]);
     let why = format!(
@@ -2582,10 +2588,13 @@ fn a_gate_s_create_sent_again_waits_while_a_machine_has_fallen_behind_since_its_
     );
     let held = rig.paced(100, 161);
     assert_eq!(rig.place(&held).waits_on.as_deref(), Some(why.as_str()));
-    let host_waits = Worker::host_state(&held).unwrap().waits.unwrap_or_default();
+    let host_waits = HostWorker::host_state(&held)
+        .unwrap()
+        .waits
+        .unwrap_or_default();
     assert!(host_waits.contains("the quota is spent"), "{host_waits}");
     let restarted = rig.worker_with(Arc::default());
-    Worker::grant(&restarted, &run());
+    HostWorker::grant(&restarted, &run());
     restarted.advance(gate_id(1)).unwrap();
     assert_eq!(gate_steps(&rig, 1), ["new create"]);
     peer_speaks(&rig, 11);
@@ -2595,7 +2604,7 @@ fn a_gate_s_create_sent_again_waits_while_a_machine_has_fallen_behind_since_its_
     let waits_on = rig.place(&no_slot).waits_on.unwrap_or_default();
     assert!(!waits_on.contains(&peer().to_string()), "{waits_on}");
     let caught_up = rig.paced(100, 163);
-    Worker::grant(&caught_up, &run());
+    HostWorker::grant(&caught_up, &run());
     caught_up.advance(gate_id(1)).unwrap();
     assert_eq!(gate_steps(&rig, 1), ["new create", "new create"]);
     assert_eq!(settle(&rig, 1, 10), SetupState::Done);
@@ -2609,7 +2618,7 @@ fn a_gate_s_grant_waits_while_a_machine_has_fallen_behind_since_its_create() {
     list_peer(&rig);
     peer_speaks(&rig, 11);
     let first = rig.paced(100, 100);
-    assert_eq!(Worker::gate_room(&first, &run(), 1), Ok(()));
+    assert_eq!(HostWorker::gate_room(&first, &run(), 1), Ok(()));
     first
         .create(VIMS, gate_request(1, HEAD, commands()))
         .unwrap();
@@ -2649,7 +2658,7 @@ fn a_gate_s_grant_held_for_a_machine_behind_counts_toward_limits_minutes_while_i
     list_peer(&rig);
     peer_speaks(&rig, 11);
     let first = rig.paced(100, 100);
-    assert_eq!(Worker::gate_room(&first, &run(), 1), Ok(()));
+    assert_eq!(HostWorker::gate_room(&first, &run(), 1), Ok(()));
     first
         .create(VIMS, gate_request(1, HEAD, commands()))
         .unwrap();
@@ -2679,12 +2688,12 @@ fn a_gate_held_for_a_machine_behind_on_a_pass_that_finds_vims_not_ready_counts()
     room.ready = Err(NotReady::Unasked("Vims could not be asked".into()));
     rig.wall.store(100_000, Ordering::SeqCst);
     let unready = rig.worker().paced(room);
-    assert!(Worker::gate_room(&unready, &run(), 1).is_err());
+    assert!(HostWorker::gate_room(&unready, &run(), 1).is_err());
     let mut room = paced_room(100, 160);
     room.ready = Err(NotReady::Unasked("Vims could not be asked".into()));
     rig.wall.store(160_000, Ordering::SeqCst);
     let still = rig.worker().paced(room);
-    assert!(Worker::gate_room(&still, &run(), 1).is_err());
+    assert!(HostWorker::gate_room(&still, &run(), 1).is_err());
     let place = rig.place(&still);
     assert!(place.excused.is_empty(), "{:?}", place.excused);
 }
@@ -2702,7 +2711,7 @@ fn a_gate_s_grant_sent_with_no_answer_is_sent_again_and_seen_through_while_a_mac
     list_peer(&rig);
     peer_speaks(&rig, 11);
     let first = rig.paced(100, 100);
-    assert_eq!(Worker::gate_room(&first, &run(), 1), Ok(()));
+    assert_eq!(HostWorker::gate_room(&first, &run(), 1), Ok(()));
     first
         .create(VIMS, gate_request(1, HEAD, commands()))
         .unwrap();
@@ -2727,7 +2736,7 @@ fn a_gate_whose_grant_was_sent_goes_on_to_its_removal_and_commands_while_a_machi
     list_peer(&rig);
     peer_speaks(&rig, 11);
     let first = rig.paced(100, 100);
-    assert_eq!(Worker::gate_room(&first, &run(), 1), Ok(()));
+    assert_eq!(HostWorker::gate_room(&first, &run(), 1), Ok(()));
     first
         .create(VIMS, gate_request(1, HEAD, commands()))
         .unwrap();
@@ -2756,7 +2765,7 @@ fn a_gate_create_held_then_sent_with_no_answer_once_caught_up_no_longer_names_th
     list_peer(&rig);
     peer_speaks(&rig, 11);
     let first = rig.paced(100, 100);
-    assert_eq!(Worker::gate_room(&first, &run(), 1), Ok(()));
+    assert_eq!(HostWorker::gate_room(&first, &run(), 1), Ok(()));
     peer_speaks(&rig, 10);
     first
         .create(VIMS, gate_request(1, HEAD, commands()))
