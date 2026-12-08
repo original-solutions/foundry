@@ -32,7 +32,7 @@ crates/foundryd/src/api/schedules.rs 50
 crates/foundryd/src/api/terminals.rs 11
 crates/foundryd/src/api/tests.rs 195
 crates/foundryd/src/api/trail.rs 4
-crates/foundryd/src/attention.rs 324
+crates/foundryd/src/attention.rs 320
 crates/foundryd/src/base64.rs 12
 crates/foundryd/src/clock.rs 29
 crates/foundryd/src/coordinator.rs 612
