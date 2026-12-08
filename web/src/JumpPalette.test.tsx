@@ -1,7 +1,6 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Changes } from "./api";
 import { fleet } from "./fleet";
 import { JumpPalette } from "./JumpPalette";
 import { TerminalActions } from "./TerminalMenu";
@@ -15,11 +14,7 @@ const machines = fleet(
   [ME],
 );
 
-const daemon = () =>
-  fakeDaemon({
-    "/api/machine": () => json(200, { id: ME }),
-    "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes),
-  });
+const daemon = () => fakeDaemon({ "/api/machine": () => json(200, { id: ME }) });
 
 beforeEach(() => {
   vi.stubGlobal(
