@@ -2292,12 +2292,10 @@ mod tests {
             SettingKey::Host(HostKind::Vims),
             Overwritten {
                 kept: Some(SettingValue::Host(HostSettings::Vims(VimsSettings {
-                    owners: vec!["Trilogy-Care".into(), "rawphp".into()],
                     login: "tomkaczocha".into(),
                     ..VimsSettings::default()
                 }))),
                 lost: Some(SettingValue::Host(HostSettings::Vims(VimsSettings {
-                    owners: vec![],
                     login: String::new(),
                     vcpu_limit: 8,
                     relay: false,
@@ -2321,8 +2319,7 @@ mod tests {
         let fleet = items.iter().find(|i| i.id.ends_with(":host:vims")).unwrap();
         assert!(
             fleet.what.contains(
-                "edited the vims host settings: kept owners Trilogy-Care, rawphp, as \
-                 tomkaczocha, 8 vCPU; replaced no owners, 8 vCPU"
+                "edited the vims host settings: kept as tomkaczocha, 8 vCPU; replaced 8 vCPU"
             ),
             "{}",
             fleet.what

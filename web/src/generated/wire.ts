@@ -140,7 +140,7 @@ export type UnendedRun = { run: RunId, step: string, };
 
 export type VimsOptions = { template: string, gate_template: string, };
 
-export type VimsSettings = { owners: Array<string>, login: string, vcpu_limit: number, relay?: boolean, };
+export type VimsSettings = { login: string, vcpu_limit: number, relay?: boolean, };
 
 export type Waiting = { issue: number, title: string, reason: string, run: RunId | null, };
 

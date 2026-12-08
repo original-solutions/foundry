@@ -823,22 +823,27 @@ describe("SettingsProjects", () => {
 });
 
 describe("SettingsProjects: Vims defaults", () => {
-  it("shows no Vims block for a Trilogy-Care repo while host:vims is unset", async () => {
-    const portal = [{ id: "p3", name: "portal", repo: "https://github.com/Trilogy-Care/portal.git" }];
-    const state = { ...emptyState, synced: true, settings: settings({ projects: portal }), held: {} };
+  it("shows the Vims block for projects under two never-listed GitHub owners and none for a repo not on GitHub, while host:vims is unset", async () => {
+    const three = [
+      { id: "p3", name: "portal", repo: "https://github.com/Trilogy-Care/portal.git" },
+      { id: "p4", name: "widget", repo: "https://github.com/Acme/widget.git" },
+      { id: "p5", name: "local", repo: "/tmp/local.git" },
+    ];
+    const state = { ...emptyState, synced: true, settings: settings({ projects: three }), held: {} };
     await renderApp(
-      <FactoryContext.Provider value={{ p3: off }}>
+      <FactoryContext.Provider value={{ p3: off, p4: off, p5: off }}>
         <SettingsProjects {...pageProps({ state, machines: [] })} />
       </FactoryContext.Provider>,
     );
-    expect(block("portal")).toBeDefined();
-    expect(screen.queryByTestId("host")).toBeNull();
-    expect(screen.queryByRole("switch", { name: "Vims for portal" })).toBeNull();
+    expect(screen.getByRole("switch", { name: "Vims for portal" })).toBeDefined();
+    expect(screen.getByRole("switch", { name: "Vims for widget" })).toBeDefined();
+    expect(screen.queryByRole("switch", { name: "Vims for local" })).toBeNull();
+    expect(within(block("local")).queryByTestId("host")).toBeNull();
   });
 });
 
 describe("SettingsProjects: Vims", () => {
-  const vims: VimsHost = { kind: "vims", owners: ["O"], login: "tomkaczocha", vcpu_limit: 8 };
+  const vims: VimsHost = { kind: "vims", login: "tomkaczocha", vcpu_limit: 8 };
   const hostOn = (over: Partial<ProjectHost> = {}): ProjectHost => ({ kind: "vims", on: true, paused: false, login: "tomkaczocha", template: "tpl", gate_template: "gate-tpl", ...over });
   const fleetOn = (): ProjectFactory => ({ on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal" });
   const none: Record<string, ProjectFactory> = { p1: off, p2: off };
@@ -849,17 +854,11 @@ describe("SettingsProjects: Vims", () => {
   const flipVims = () => fireEvent.click(vimsSwitch());
   const rowOf = (label: string) => vimsBlock().getByLabelText(label).closest("[data-row]") as HTMLElement;
 
-  it("shows the Vims block only for a repo whose owner is in host:vims.owners, in any case", async () => {
+  it("shows the Vims block only for a repo that is on GitHub", async () => {
     await showVims();
     expect(vimsBlock().getByRole("switch", { name: "Vims for foundry" })).toBeDefined();
     expect(within(block("demo")).queryByRole("switch", { name: "Vims for demo" })).toBeNull();
     expect(within(block("demo")).queryByTestId("host")).toBeNull();
-  });
-
-  it("shows no block for a project whose owner is not listed while host:vims is unset", async () => {
-    await show({ factory: none });
-    expect(screen.queryByTestId("host")).toBeNull();
-    expect(screen.queryByRole("switch", { name: /^Vims for/ })).toBeNull();
   });
 
   it("reads the host from the two switches: fleet, Vims, none and both", async () => {
@@ -1058,9 +1057,9 @@ describe("SettingsProjects: Vims", () => {
     });
 
     it("shows a key this block has no row for at the top of the project's block", async () => {
-      await refuse("owners", "cannot set a host setting for a repo whose owner is not in host:vims.owners", flipVims);
+      await refuse("kind", "a reason for a key with no row", flipVims);
       await waitFor(() => expect(topAlert()).toBeDefined());
-      expect(topAlert()!.textContent).toContain("host:vims.owners");
+      expect(topAlert()!.textContent).toContain("a reason for a key with no row");
     });
 
     it("takes the note away when the project is edited again", async () => {
@@ -1086,7 +1085,7 @@ describe("SettingsProjects: Vims", () => {
 });
 
 describe("SettingsProjects: runs that have not ended", () => {
-  const vims: VimsHost = { kind: "vims", owners: ["O"], login: "tomkaczocha", vcpu_limit: 8 };
+  const vims: VimsHost = { kind: "vims", login: "tomkaczocha", vcpu_limit: 8 };
   const vimsOff: ProjectHost = { kind: "vims", on: false, paused: false, login: "", template: "tpl", gate_template: "" };
   const machines = [machine("m1", "studio"), machine("m2", "laptop"), machine("m3", "desk")];
   const review = liveRun({ run: "O__foundry__915__1", step: "pr-open", machine: "m1", pr_url: "https://github.com/O/foundry/pull/916" });

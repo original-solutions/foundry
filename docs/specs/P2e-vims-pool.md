@@ -8,11 +8,11 @@ Status: draft 2026-12-01, nineteenth version, with the results of its checks app
 
 A Vims run is invisible. It takes a run slot and builds a pull request, but it has no card on the board, no terminal in Foundry and no state of its own. A machine's session is a real terminal that Tom can open and type into, with its state taken from Claude Code's hooks (P1 D5, D6). A Vims session is a headless `claude -p` turn that nobody can watch (P2c V15). So Foundry has two kinds of capacity that look and act differently, and only one of them can take manual work.
 
-Tom's brief: Vims becomes a source of workspaces that adds to the pool of slots, every session in it shows on the board, and only some projects qualify for it.
+Tom's brief: Vims becomes a source of workspaces that adds to the pool of slots, every session in it shows on the board, and every project on GitHub may use it.
 
 ## Goal
 
-Every Vims session is a session like any other. It has a card on the board with its state from hooks. Its terminal opens live in Foundry and takes typing, under the rules below. It raises attention items. Stop and archive work. The Machines view shows Vims as one pool card beside the machines. A qualifying project can take a manual task on Vims from the New task box.
+Every Vims session is a session like any other. It has a card on the board with its state from hooks. Its terminal opens live in Foundry and takes typing, under the rules below. It raises attention items. Stop and archive work. The Machines view shows Vims as one pool card beside the machines. A project on GitHub with a template can take a manual task on Vims from the New task box.
 
 Exit criterion: on tc-supplier-portal-v2, 10 factory runs on relay sessions end at `pr-open` or `stuck` and are no worse than the last 10 headless Vims runs on P2c's two counts (gate pass and stuck). During those runs Tom opens at least three of their terminals from the board while the session works and sees it live. One manual Vims task runs for a day through a sleep and a wake, and its archive removes the workspace.
 
@@ -38,7 +38,7 @@ In:
 - A Vims run's card on the board and a Vims pool card on Machines, from what P2c already records.
 - One account-wide vCPU count for every Foundry workspace on Vims.
 - Interactive Claude Code in a tmux session inside the workspace, with hooks written to a journal there, read back by the session's owner, and a terminal attached on demand.
-- Manual tasks on Vims for a qualifying project.
+- Manual tasks on Vims for a project on GitHub that has a template.
 - Factory build sessions moved from P2c's headless turns to that interactive session.
 
 Out:
@@ -233,7 +233,7 @@ What counts:
 
 ## Manual tasks on Vims
 
-The New task box offers **on: Vims** for a project whose owner is in `host:vims.owners` and that has a template set in its host setting, on a machine that holds the `vims` token. The project's factory switch can be on or off.
+The New task box offers **on: Vims** for a project whose repo is on GitHub and that has a template set in its host setting, on a machine that holds the `vims` token. The project's factory switch can be on or off.
 
 - Start writes the `host_workspace` record, then makes a workspace from the project's build template, fetches, makes the branch as P1 does from the typed name and base, runs `provision`, and launches one session, with the first prompt when there is one.
 - A `provision` that fails leaves the workspace usable and raises P1's "Setup failed" item.

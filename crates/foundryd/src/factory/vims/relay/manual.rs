@@ -115,14 +115,8 @@ pub fn refused(
         };
         return Err(Refused::of(why, None));
     }
-    if !rules::allowed(held, &project.repo) {
-        return Err(Refused::of(
-            format!(
-                "the owner of {} is not in host:vims.owners, so its tasks do not start on Vims",
-                project.repo
-            ),
-            Some("project"),
-        ));
+    if !rules::on_github(&project.repo) {
+        return Err(Refused::of(rules::NOT_ON_GITHUB, Some("project")));
     }
     let template = held
         .project_host
@@ -1573,7 +1567,7 @@ mod tests {
         }
     }
 
-    fn settings(owners: &[&str], template: &str) -> SharedSettings {
+    fn settings(template: &str) -> SharedSettings {
         let mut settings = SharedSettings {
             seq: 1,
             machines: vec![machine(me(), "here")],
@@ -1584,13 +1578,9 @@ mod tests {
             }],
             ..SharedSettings::default()
         };
-        settings.host.insert(
-            HostKind::Vims,
-            HostSettings::Vims(VimsSettings {
-                owners: owners.iter().map(|owner| (*owner).to_owned()).collect(),
-                ..VimsSettings::default()
-            }),
-        );
+        settings
+            .host
+            .insert(HostKind::Vims, HostSettings::Vims(VimsSettings::default()));
         settings.project_host.insert(
             project(),
             ProjectHost {
@@ -1607,7 +1597,7 @@ mod tests {
     }
 
     fn ready() -> SharedSettings {
-        settings(&["original-solutions"], "portal")
+        settings("portal")
     }
 
     fn typed(name: &str, base: &str) -> Start {
@@ -1826,17 +1816,29 @@ mod tests {
         }
 
         #[test]
-        fn an_owner_outside_host_vims_owners_is_refused() {
-            let held = settings(&["someone-else"], "portal");
+        fn a_github_project_of_any_owner_with_a_template_starts() {
+            for repo in [
+                "https://github.com/someone-else/foundry",
+                "https://github.com/Acme/widget.git",
+            ] {
+                let mut held = settings("portal");
+                held.projects[0].repo = repo.into();
+                assert!(check(&held, true, &start()).is_ok(), "{repo}");
+            }
+        }
+
+        #[test]
+        fn a_repo_that_is_not_on_github_is_refused_with_the_not_on_github_reason() {
+            let mut held = settings("portal");
+            held.projects[0].repo = "https://example.invalid/original-solutions/foundry".into();
             let why = check(&held, true, &start()).unwrap_err();
-            assert!(why.why.contains("host:vims.owners"), "{why:?}");
+            assert_eq!(why.why, rules::NOT_ON_GITHUB);
             assert_eq!(why.field, Some("project"));
-            assert!(check(&settings(&["Original-Solutions"], "portal"), true, &start()).is_ok());
         }
 
         #[test]
         fn a_project_with_no_template_is_refused() {
-            let held = settings(&["original-solutions"], "  ");
+            let held = settings("  ");
             let why = check(&held, true, &start()).unwrap_err();
             assert!(why.why.contains("template"), "{why:?}");
             assert_eq!(why.field, Some("project"));
