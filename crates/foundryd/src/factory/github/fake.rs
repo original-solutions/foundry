@@ -2491,6 +2491,19 @@ mod fake_github_typed_calls {
     }
 
     #[test]
+    fn the_issue_closes_on_its_own_calls_only_and_only_once() {
+        let hub = hub();
+        hub.put_issue(REPO, 6, ready(history("alice", &[])));
+        hub.put_issue(REPO, 7, ready(history("alice", &[])));
+        hub.close_after(REPO, 6, Op::Issue, 1);
+        hub.issue(REPO, 7).unwrap();
+        assert!(!hub.issue(REPO, 6).unwrap().closed);
+        assert!(hub.issue(REPO, 6).unwrap().closed);
+        hub.set_closed(REPO, 6, false);
+        assert!(!hub.issue(REPO, 6).unwrap().closed);
+    }
+
+    #[test]
     fn an_instructors_label_with_no_edit_since_approves() {
         let hub = hub();
         hub.put_issue(REPO, 6, ready(history("alice", &[])));
