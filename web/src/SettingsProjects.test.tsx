@@ -778,6 +778,20 @@ describe("SettingsProjects", () => {
       expect(calls).toEqual([]);
     });
 
+    it("closes a menu clicked again, and reopens it without the confirm left pending", async () => {
+      const calls = mockFetch();
+      await show();
+      more("foundry");
+      fireEvent.click(within(block("foundry")).getByRole("button", { name: "Remove foundry" }));
+      more("foundry");
+      expect(within(block("foundry")).getByRole("button", { name: "More for foundry" }).getAttribute("aria-expanded")).toBe("false");
+      expect(within(block("foundry")).queryByRole("button", { name: "Remove from every machine" })).toBeNull();
+      more("foundry");
+      expect(within(block("foundry")).getByRole("button", { name: "Remove foundry" })).toBeDefined();
+      expect(within(block("foundry")).queryByRole("button", { name: "Remove from every machine" })).toBeNull();
+      expect(calls).toEqual([]);
+    });
+
     it("posts a remove for that project once confirmed, at once and outside the bar", async () => {
       const calls = mockFetch(new Response(null, { status: 204 }));
       await show();
