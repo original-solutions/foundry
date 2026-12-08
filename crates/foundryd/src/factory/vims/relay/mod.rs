@@ -178,7 +178,7 @@ impl Relay {
             .is_some_and(|standing| matches!(standing, Standing::Settling | Standing::Owned))
     }
 
-    pub fn unrecorded(&self, session: SessionId, task: &SessionTask) -> bool {
+    pub fn holds_no_record_of(&self, session: SessionId, task: &SessionTask) -> bool {
         match lock(&self.store).newest_host_session(session) {
             Ok(record) => record.is_none_or(|record| &record.task != task),
             Err(error) => {
