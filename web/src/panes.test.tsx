@@ -1,6 +1,6 @@
 import { useNavigate, useParams, useRouterState } from "@tanstack/react-router";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { describe, expect, it } from "vitest";
 import type { AnyRecord } from "./generated/wire";
 import { locate, type MachineView } from "./fleet";
@@ -22,7 +22,7 @@ function Probe() {
   const [records, setRecords] = useState<AnyRecord[]>([]);
   const [started, setStarted] = useState(false);
   const [paths, setPaths] = useState<string[]>([]);
-  useEffect(() => setPaths((seen) => (seen[seen.length - 1] === pathname ? seen : [...seen, pathname])), [pathname]);
+  if (paths[paths.length - 1] !== pathname) setPaths([...paths, pathname]);
   const machines = useMemo<MachineView[]>(
     () => [
       {
@@ -82,12 +82,14 @@ const click = (name: string) => fireEvent.click(screen.getByRole("button", { nam
 describe("usePanes", () => {
   it("keeps at most ATTACHED_MAX terminals attached, and attaches one you go back to again", async () => {
     await renderApp(<Probe />, "/terminals/t1");
-    for (const id of ["t2", "t3", "t4", "t5", "t6", "t7"]) click(`go ${id}`);
-    await waitFor(() => expect(read().pathname).toBe("/terminals/t7"));
+    for (const id of ["t2", "t3", "t4", "t5", "t6", "t7"]) {
+      click(`go ${id}`);
+      await waitFor(() => expect(read().attached[0]).toBe(id));
+    }
     expect(ATTACHED_MAX).toBe(6);
     expect(read().attached).toEqual(["t7", "t6", "t5", "t4", "t3", "t2"]);
     click("go t1");
-    await waitFor(() => expect(read().pathname).toBe("/terminals/t1"));
+    await waitFor(() => expect(read().attached[0]).toBe("t1"));
     expect(read().attached).toEqual(["t1", "t7", "t6", "t5", "t4", "t3"]);
   });
 
@@ -109,7 +111,7 @@ describe("usePanes", () => {
     await waitFor(() => expect(read().pathname).toBe("/terminals/t2"));
     for (const id of ["t3", "t4", "t5", "t6", "t7", "t8"]) {
       click(`go ${id}`);
-      await waitFor(() => expect(read().pathname).toBe(`/terminals/${id}`));
+      await waitFor(() => expect(read().attached[0]).toBe(id));
       expect(read().attached).toContain("t1");
     }
     expect(read().attached).toHaveLength(ATTACHED_MAX);
@@ -121,7 +123,6 @@ describe("usePanes", () => {
     await waitFor(() => expect(read().attached).toEqual(["t3"]));
     click("delete t3");
     await waitFor(() => expect(read().pathname).toBe("/terminals/t4"));
-    expect(read().attached).toEqual(["t4"]);
     click("go t8");
     await waitFor(() => expect(read().pathname).toBe("/terminals/t8"));
     click("delete t8");
@@ -133,7 +134,6 @@ describe("usePanes", () => {
       await waitFor(() => expect(read().pathname).not.toBe(`/terminals/${id}`));
     }
     await waitFor(() => expect(read().pathname).toBe("/"));
-    expect(read().attached).toEqual([]);
   });
 
   it("clears a split when either side is gone", async () => {

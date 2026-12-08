@@ -17,12 +17,11 @@ import { rootSearch } from "./routing";
 import { readShare, SHARE_FAILED, SHARE_GONE } from "./share";
 import { SessionList, useSessionsList } from "./SessionList";
 import { StepsPanel, type StepsOf } from "./StepsPanel";
-import { beside, follow, type Split } from "./split";
-import { touched, withoutTab } from "./tabs";
+import { usePanes } from "./panes";
 import { TerminalHeader } from "./TerminalHeader";
 import { TerminalPane } from "./TerminalPane";
 import { TerminalActions } from "./TerminalMenu";
-import { locate, needsYouIn, rows, terminalRunning } from "./fleet";
+import { locate, needsYouIn, terminalRunning } from "./fleet";
 import { useSettingsKey, useShortcut } from "./shortcut";
 import { Announcer, useAlerts } from "./AlertsBell";
 import { KeySheet, useHelpKey } from "./KeySheet";
@@ -48,7 +47,6 @@ function Layout() {
   const sessionsButton = useRef<HTMLButtonElement>(null);
   const list = useSessionsList(terminalId, sessionsButton);
   const [jump, setJump] = useState<"jump" | "beside">();
-  const [split, setSplit] = useState<Split>();
   const [create, setCreate] = useState<{ open: boolean; task: string; machine: string | undefined; files?: File[]; note?: string; share?: string }>({ open: false, task: "", machine: undefined });
   const [stepsOpen, setStepsOpen] = useState(false);
   const [finding, setFinding] = useState(0);
@@ -64,10 +62,9 @@ function Layout() {
   if (pageAt !== undefined && pageAt !== pathname) setPageAt(undefined);
   const sessionsPage = narrow && pageAt === pathname;
   const [sessionIn, setSessionIn] = useState<{ id: string; name: string }>();
-  const [landing, setLanding] = useState<string>();
   const [taskWarning, setTaskWarning] = useState<string>();
   const started = (session: string, warning: string | null) => {
-    setLanding(session);
+    land(session);
     setTaskWarning(warning ?? undefined);
   };
   const launch = useCreateWorkspace();
@@ -78,60 +75,13 @@ function Layout() {
     : located.session
       ? { kind: "session", id: located.session, name: located.name, title: located.title, glyph: located.glyph, label: located.label, workspace: located.workspace.id }
       : { kind: "shell", name: located.name };
+  const { attached, split, pair, changed, closePane, openBeside, closeSplit, land } = usePanes({ terminalId, machines, records: state.records, located });
 
-  const gone = useMemo(() => new Set(state.records.flatMap((r) => (r.kind === "terminal" && r.deleted ? [r.body.id] : []))), [state.records]);
-  const [attached, setAttached] = useState<string[]>([]);
-  const [seen, setSeen] = useState<Record<string, string>>({});
-  const [opened, setOpened] = useState<string>();
-  if (terminalId !== opened) {
-    setOpened(terminalId);
-    const next = follow(split, opened, terminalId);
-    setSplit(next);
-    if (terminalId) setAttached(touched(attached, terminalId, next ? [next.left, next.right] : []));
-  }
-  if (terminalId && located && seen[terminalId] !== located.label) setSeen({ ...seen, [terminalId]: located.label });
-  const tabs = located ? rows(located.workspace) : [];
-  const [lastTabs, setLastTabs] = useState<string[]>([]);
-  if (located && tabs.map((t) => t.terminal).join() !== lastTabs.join()) setLastTabs(tabs.map((t) => t.terminal));
-  const [left, setLeft] = useState<{ from: string; to?: string }>();
-  if (terminalId && gone.has(terminalId) && left?.from !== terminalId) {
-    setLeft({ from: terminalId, to: withoutTab(lastTabs.filter((id) => id === terminalId || !gone.has(id)), terminalId).next });
-  }
-  useEffect(() => {
-    if (left) void navigate(left.to ? { to: "/terminals/$terminalId", params: { terminalId: left.to } } : { to: "/" });
-  }, [left, navigate]);
-  if (attached.some((id) => id !== terminalId && gone.has(id))) setAttached(attached.filter((id) => id === terminalId || !gone.has(id)));
-  if (split && (gone.has(split.left) || gone.has(split.right))) setSplit(undefined);
-  const pair = split && terminalId && (split.left === terminalId || split.right === terminalId) ? split : undefined;
-
-  const [landed, setLanded] = useState<string>();
-  const arrived = landing ? machines.flatMap((m) => m.workspaces).find((w) => w.sessions.some((s) => s.id === landing)) : undefined;
-  if (arrived) {
-    const session = arrived.sessions.find((s) => s.id === landing)!;
-    setLanding(undefined);
-    setLanded(session.terminal);
-  }
-  useEffect(() => {
-    if (landed) void navigate({ to: "/terminals/$terminalId", params: { terminalId: landed } });
-  }, [landed, navigate]);
-
-  const changed = new Set(
-    machines.flatMap((m) => m.workspaces.flatMap((w) => rows(w).flatMap((t) => (seen[t.terminal] !== undefined && seen[t.terminal] !== t.label ? [t.terminal] : [])))),
-  );
   const show = (id: string) => void navigate({ to: "/terminals/$terminalId", params: { terminalId: id } });
   const { spoken, news, ...notify } = useAlerts(machines, sent.synced, show);
   const [caughtUp, setCaughtUp] = useState<string[]>([]);
   const [keysOpen, setKeysOpen] = useState(false);
   useHelpKey(() => setKeysOpen(true));
-  const closePane = (id: string) => {
-    setSplit(undefined);
-    if (pair && id === terminalId) show(id === pair.left ? pair.right : pair.left);
-  };
-  const openBeside = (id: string) => {
-    if (!terminalId || id === terminalId) return;
-    setSplit(beside(pair, terminalId, id));
-    show(id);
-  };
   const focusPane = (id: string) => (event: React.SyntheticEvent) => {
     if (id === terminalId || (event.target instanceof Element && event.target.closest("button"))) return;
     show(id);
@@ -171,7 +121,7 @@ function Layout() {
   useShortcut("b", toggleSessions);
   useSettingsKey(() => void navigate({ to: "/settings" }));
   useShortcut("f", terminalId ? () => setFinding((n) => n + 1) : undefined);
-  useShortcut("\\", terminalId ? () => (split ? setSplit(undefined) : setJump("beside")) : undefined);
+  useShortcut("\\", terminalId ? () => (split ? closeSplit() : setJump("beside")) : undefined);
   const fleetAlerts = useFleetAlerts();
   const alerts: FleetAlertsSummary = { count: fleetAlerts.items.length, failed: fleetAlerts.error !== null, present: fleetAlerts.present };
   const next = upNext(machines, terminalId);
@@ -353,7 +303,7 @@ function Layout() {
                 share={create.share}
                 settings={state.settings}
                 held={here ? state.held[here] : undefined}
-                onCreated={setLanding}
+                onCreated={land}
               />
               <KeySheet open={keysOpen} onOpenChange={setKeysOpen} />
               <Announcer spoken={spoken} />
@@ -374,7 +324,7 @@ function Layout() {
                 )}
                 <Toasts news={news} machines={machines} here={here} onScreen={pair ? [pair.left, pair.right] : terminalId ? [terminalId] : []} covered={notify.notify.away ? caughtUp : []} onOpen={show} />
               </div>
-              {sessionIn && <NewSession key={sessionIn.id} workspace={sessionIn.id} name={sessionIn.name} onClose={() => setSessionIn(undefined)} onStarted={setLanding} />}
+              {sessionIn && <NewSession key={sessionIn.id} workspace={sessionIn.id} name={sessionIn.name} onClose={() => setSessionIn(undefined)} onStarted={land} />}
             </div>
           </TerminalActions>
         </SplitEnded.Provider>
