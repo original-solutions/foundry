@@ -18,10 +18,13 @@
 //!   second create with the same `tag` and `name` answers with the first workspace. A workspace
 //!   made whose setup could not be started is still `201`, with an `error` beside the `id`.
 //! - `POST /api/workspaces/{id}/factory/session` `{project, login, model, effort, message}`:
-//!   starts a factory session in the workspace on `message`, `201 {id}`. While a factory session
-//!   of the project runs in the workspace, it is `200 {id}` with that session, and nothing
-//!   starts, so a start sent again after its answer was lost starts no second session. A login
-//!   this machine holds no token for is `422`.
+//!   starts a factory session in the workspace on `message`, `201 {id}`; with no `login`, a gate
+//!   session with no GitHub token. A factory session of the project started the same way that
+//!   runs in the workspace is `200 {id}` and nothing starts, so a resend starts no second one; one
+//!   started the other way is `409`. A login this machine holds no token for is `422`.
+//! - `POST /api/workspaces/{id}/factory/file` `{path, commit}`: `.factory/ac-receipt.txt` or
+//!   `.factory/review-result.txt` and the worktree read at `commit`, `200 {text, head, status,
+//!   blobs, texts, too_large}` with the known secrets hidden; `422`, `404` or `503` otherwise.
 //! - `POST /api/workspaces/{id}/factory/end`: ends each factory session of the workspace,
 //!   `204`. A forced archive is P1's carried archive route.
 //! - `POST /api/sessions/{id}/factory/message` `{message, only_if_prompts}`: sends `message` to
@@ -401,8 +404,6 @@ impl Sent {
         Ok(Message { line, body })
     }
 }
-
-// --- workspaces ---
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -932,8 +933,6 @@ fn status_paths(porcelain: &str) -> Vec<String> {
     paths
 }
 
-// --- sessions ---
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Sending {
@@ -1051,8 +1050,6 @@ async fn turn(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiErr
     ))
 }
 
-// --- terminals ---
-
 /// Only a terminal this machine owns that its workspace's record names as its setup has a tail.
 /// The setup terminal is named only once it has started, and a session's terminal never is, so
 /// a session's terminal has no tail even before its session's record is written.
@@ -1099,8 +1096,6 @@ fn last_bytes(text: &str, max: usize) -> &str {
     }
     &text[at..]
 }
-
-// --- the Factory view ---
 
 /// The start every repo URL a factory may be turned on for has.
 pub const GITHUB_HTTPS: &str = "https://github.com/";
