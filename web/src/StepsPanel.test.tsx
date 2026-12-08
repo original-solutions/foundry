@@ -334,4 +334,27 @@ describe("StepsPanel on a trail whose owner is gone", () => {
     fireEvent.click(screen.getByRole("button", { name: "change state" }));
     await waitFor(() => expect(reads).toBe(2));
   });
+
+  it.each([
+    [404, "no session here"],
+    [400, "unknown route"],
+  ])("reads a session whose owner answered %i again when the panel opens after its state changed while it was closed", async (status, message) => {
+    reads = 0;
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        reads += 1;
+        return json(status, { error: message });
+      }),
+    );
+    await renderApp(<Reopened />);
+    await waitFor(() => expect(reads).toBe(1));
+    fireEvent.click(screen.getByRole("button", { name: "toggle" }));
+    fireEvent.click(screen.getByRole("button", { name: "change state" }));
+    fireEvent.click(screen.getByRole("button", { name: "toggle" }));
+    await waitFor(() => expect(reads).toBe(2));
+    await wait(STEPS_EVERY + 100);
+    expect(reads).toBe(2);
+  });
 });

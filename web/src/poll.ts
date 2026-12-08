@@ -25,7 +25,7 @@ export function readAgainOnlyOnChange(client: QueryClient, queryKey: QueryKey) {
 
 export function keepGone(client: QueryClient, queryKey: readonly unknown[]) {
   return {
-    enabled: (query: { state: { error: Error | null } }) => !gone(query.state.error),
+    enabled: notGone,
     ...(gone(client.getQueryState(queryKey)?.error) && { gcTime: Infinity }),
     notifyOnChangeProps: ["data", "error"] as ("data" | "error")[],
   };
