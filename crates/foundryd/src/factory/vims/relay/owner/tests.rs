@@ -6096,3 +6096,1079 @@ mod log_reads {
         );
     }
 }
+
+mod split_fleet_takeover {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::test_log::Logged;
+
+    const LAUNCH_FAILURE: &str = "no such file: claude";
+    const FENCE_FAILURE: &str = "flock: no space left on device";
+
+    fn c() -> MachineId {
+        machine(3)
+    }
+
+    fn d() -> MachineId {
+        machine(4)
+    }
+
+    fn put(rig: &Rig, record: HostSession) {
+        let mut store = rig.store.lock().unwrap();
+        let version = store.own_next_factory_version().unwrap();
+        let owner = record.owner;
+        let applied = store
+            .apply_factory(
+                &FactoryRecord {
+                    owner,
+                    version,
+                    body: FactoryBody::HostSession(record),
+                },
+                owner,
+            )
+            .unwrap();
+        assert_eq!(applied, crate::store::Applied::Stored);
+    }
+
+    fn record(
+        session: SessionId,
+        generation: u64,
+        owner: MachineId,
+        failure: Option<&str>,
+    ) -> HostSession {
+        HostSession {
+            owner,
+            state: if failure.is_some() {
+                SessionState::Stuck
+            } else {
+                SessionState::Working
+            },
+            failure: failure.map(str::to_owned),
+            steps: SessionSteps {
+                launch: 1,
+                ..SessionSteps::default()
+            },
+            ..Owner::new(factory_plan(session, generation)).session
+        }
+    }
+
+    fn advanced(session: SessionId, generation: u64, owner: MachineId) -> HostSession {
+        HostSession {
+            offset: 700,
+            prompts: 3,
+            steps: SessionSteps {
+                launch: PROBES + 8,
+                capture: 2,
+                kill: 0,
+                wake: 1,
+            },
+            sent: Some(5),
+            attempts: BTreeMap::from([(format!("launch:{}", PROBES + 8), 2)]),
+            ..record(session, generation, owner, Some(LAUNCH_FAILURE))
+        }
+    }
+
+    fn stale_copy(live: &HostSession, owner: MachineId) -> HostSession {
+        HostSession {
+            owner,
+            offset: 0,
+            prompts: 0,
+            steps: SessionSteps {
+                launch: 1,
+                ..SessionSteps::default()
+            },
+            sent: None,
+            attempts: BTreeMap::new(),
+            failure: Some(FENCE_FAILURE.to_owned()),
+            ..live.clone()
+        }
+    }
+
+    fn fence_listed(
+        rig: &Rig,
+        session: SessionId,
+        generation: u64,
+        machine: MachineId,
+        attempt: u32,
+        operations: serde_json::Value,
+    ) {
+        let step = SessionStep::Fence {
+            generation,
+            machine,
+        };
+        rig.vims.when(
+            "operation list",
+            &keys::session_key(session, &step, attempt),
+            Reply::ok(operations.to_string()),
+        );
+    }
+
+    fn fence_ran(
+        rig: &Rig,
+        session: SessionId,
+        generation: u64,
+        machine: MachineId,
+        attempt: u32,
+        code: i32,
+    ) {
+        fence_listed(
+            rig,
+            session,
+            generation,
+            machine,
+            attempt,
+            json!([{
+                "id": format!("op_fence_{generation}_{machine}_{attempt}"),
+                "status": "succeeded",
+                "exitCode": code,
+            }]),
+        );
+    }
+
+    fn step_exited(rig: &Rig, session: SessionId, step: &SessionStep, code: i32) {
+        rig.vims.when(
+            "operation list",
+            &keys::session_key(session, step, 1),
+            Reply::ok(
+                json!([{"id": format!("op_{step}"), "status": "succeeded", "exitCode": code}])
+                    .to_string(),
+            ),
+        );
+    }
+
+    fn fence_never_ran(
+        rig: &Rig,
+        session: SessionId,
+        generation: u64,
+        machine: MachineId,
+        attempt: u32,
+    ) {
+        fence_listed(rig, session, generation, machine, attempt, json!([]));
+    }
+
+    fn spent_by(session: SessionId, live: &HostSession) -> Vec<String> {
+        let launches = (1..=live.steps.launch).map(SessionStep::Launch);
+        let sends = (1..=u32::try_from(live.sent.unwrap_or(0)).unwrap()).map(SessionStep::Send);
+        launches
+            .chain(sends)
+            .map(|step| keys::session_key(session, &step, 1))
+            .collect()
+    }
+
+    fn keys_sent(rig: &Rig) -> Vec<String> {
+        rig.vims
+            .calls()
+            .into_iter()
+            .filter(|call| call.command() == "exec")
+            .filter_map(|call| call.key().map(str::to_owned))
+            .collect()
+    }
+
+    fn takeover(rig: &Rig, session: SessionId, generation: u64, ticks: usize) -> Owner {
+        let mut owner = Owner::new(factory_plan(session, generation));
+        rig.ticks(&mut owner, c(), ticks);
+        owner
+    }
+
+    fn assert_settled_from(rig: &Rig, live: &HostSession) {
+        let written = rig.records_by(c());
+        let written = written.last().expect("the takeover wrote its record");
+        let attempts = |record: &HostSession| {
+            record
+                .attempts
+                .iter()
+                .filter(|(name, _)| !name.starts_with("fence:"))
+                .map(|(name, attempt)| (name.clone(), *attempt))
+                .collect::<BTreeMap<_, _>>()
+        };
+        assert_eq!(
+            (
+                written.offset,
+                written.prompts,
+                written.steps,
+                written.sent,
+                attempts(written)
+            ),
+            (
+                live.offset,
+                live.prompts,
+                live.steps,
+                live.sent,
+                attempts(live)
+            ),
+            "{written:?}"
+        );
+        assert_eq!(written.failure, live.failure, "{written:?}");
+        let spent = spent_by(live.session, live);
+        let sent = keys_sent(rig);
+        assert!(
+            !sent.iter().any(|key| spent.contains(key)),
+            "a spent step key was sent again: {sent:?}"
+        );
+    }
+
+    #[test]
+    fn a_takeover_settles_from_the_record_of_the_machine_whose_fence_passed_and_not_from_the_stale_copy_a_failed_fence_wrote()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let live = advanced(session, 1, b());
+        put(&rig, live.clone());
+        put(&rig, stale_copy(&live, a()));
+        fence_ran(&rig, session, 1, b(), 1, 0);
+        fence_ran(&rig, session, 1, a(), 1, 1);
+
+        takeover(&rig, session, 2, 4);
+
+        assert_settled_from(&rig, &live);
+        assert_eq!(rig.record(session).unwrap().owner, c());
+    }
+
+    #[test]
+    fn a_lone_fence_failure_is_not_the_session_s_state_and_the_takeover_settles_from_the_generation_below()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let below = HostSession {
+            steps: SessionSteps {
+                launch: 3,
+                capture: 1,
+                kill: 0,
+                wake: 0,
+            },
+            sent: Some(2),
+            offset: 300,
+            prompts: 2,
+            ..record(session, 1, b(), None)
+        };
+        put(&rig, below.clone());
+        put(&rig, record(session, 2, a(), Some(FENCE_FAILURE)));
+        fence_ran(&rig, session, 2, a(), 1, 1);
+
+        let owner = takeover(&rig, session, 3, 4);
+
+        assert_eq!(owner.standing(), Standing::Owned);
+        let written = rig.records_by(c());
+        let written = written.last().expect("the takeover wrote its record");
+        assert_eq!(written.failure, None, "{written:?}");
+        assert_ne!(written.state, SessionState::Stuck, "{written:?}");
+        assert_eq!(
+            (written.offset, written.steps, written.sent),
+            (below.offset, below.steps, below.sent)
+        );
+        let spent = spent_by(session, &below);
+        let sent = keys_sent(&rig);
+        assert!(
+            !sent.iter().any(|key| spent.contains(key)),
+            "a spent step key was sent again: {sent:?}"
+        );
+        assert!(rig.execs("launch").is_empty());
+    }
+
+    #[test]
+    fn a_failure_written_by_the_machine_whose_fence_passed_still_ends_the_session_for_a_takeover() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let live = advanced(session, 1, b());
+        put(&rig, live.clone());
+        fence_ran(&rig, session, 1, b(), 1, 0);
+
+        takeover(&rig, session, 2, 4);
+
+        assert_settled_from(&rig, &live);
+        let written = rig.records_by(c());
+        assert_eq!(written.last().unwrap().state, SessionState::Stuck);
+    }
+
+    #[test]
+    fn a_failed_record_whose_writer_s_fence_was_refused_once_and_then_passed_is_kept_and_the_session_ends()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let live = HostSession {
+            attempts: BTreeMap::from([(
+                SessionStep::Fence {
+                    generation: 1,
+                    machine: a(),
+                }
+                .to_string(),
+                2,
+            )]),
+            ..advanced(session, 1, a())
+        };
+        put(&rig, live.clone());
+        fence_never_ran(&rig, session, 1, a(), 1);
+        fence_ran(&rig, session, 1, a(), 2, 0);
+
+        takeover(&rig, session, 2, 4);
+
+        assert_settled_from(&rig, &live);
+        let written = rig.records_by(c());
+        assert_eq!(written.last().unwrap().state, SessionState::Stuck);
+    }
+
+    #[test]
+    fn a_failed_record_whose_writer_s_fence_was_refused_once_and_then_failed_is_dropped() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let fence = SessionStep::Fence {
+            generation: 1,
+            machine: a(),
+        }
+        .to_string();
+        put(
+            &rig,
+            HostSession {
+                attempts: BTreeMap::from([(fence, 2)]),
+                ..record(session, 1, a(), Some(FENCE_FAILURE))
+            },
+        );
+        fence_never_ran(&rig, session, 1, a(), 1);
+        fence_ran(&rig, session, 1, a(), 2, 1);
+
+        takeover(&rig, session, 2, 4);
+
+        let written = rig.records_by(c());
+        let written = written.last().expect("the takeover wrote its record");
+        assert_eq!(written.failure, None, "{written:?}");
+        assert_eq!(rig.execs("launch").len(), 1, "settled as if no record");
+    }
+
+    #[test]
+    fn one_settle_drops_failed_fence_records_across_generations_and_ends_from_the_record_that_kept_its_fence()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let live = advanced(session, 1, b());
+        put(&rig, live.clone());
+        put(&rig, stale_copy(&live, a()));
+        put(&rig, record(session, 2, d(), Some(FENCE_FAILURE)));
+        fence_ran(&rig, session, 1, b(), 1, 0);
+        fence_ran(&rig, session, 1, a(), 1, 1);
+        fence_ran(&rig, session, 2, d(), 1, 1);
+
+        takeover(&rig, session, 3, 4);
+
+        assert_settled_from(&rig, &live);
+        let written = rig.records_by(c());
+        assert_eq!(written.last().unwrap().state, SessionState::Stuck);
+    }
+
+    #[test]
+    fn a_failed_listing_of_the_writer_s_fence_makes_settle_wait_and_write_nothing_until_it_succeeds()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        put(&rig, record(session, 1, a(), Some(FENCE_FAILURE)));
+        let key = keys::session_key(
+            session,
+            &SessionStep::Fence {
+                generation: 1,
+                machine: a(),
+            },
+            1,
+        );
+        for _ in 0..3 {
+            rig.vims.when("operation list", &key, Reply::timeout());
+        }
+        fence_ran(&rig, session, 1, a(), 1, 1);
+        let mut owner = Owner::new(factory_plan(session, 2));
+
+        rig.ticks(&mut owner, c(), 3);
+
+        assert!(rig.records_by(c()).is_empty(), "{:?}", rig.records_by(c()));
+        assert!(rig.execs("launch").is_empty());
+
+        rig.ticks(&mut owner, c(), 4);
+
+        let written = rig.records_by(c());
+        let written = written.last().expect("settled once the listing worked");
+        assert_eq!(written.failure, None, "{written:?}");
+        assert_eq!(rig.execs("launch").len(), 1);
+    }
+
+    #[test]
+    fn a_failed_record_whose_writer_s_fence_lists_no_operation_is_kept_with_a_warning_and_the_session_ends()
+     {
+        let logged = Logged::default();
+        let _guard = logged.capture();
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let live = advanced(session, 1, a());
+        put(&rig, live.clone());
+
+        takeover(&rig, session, 2, 4);
+
+        assert_settled_from(&rig, &live);
+        let written = rig.records_by(c());
+        assert_eq!(written.last().unwrap().state, SessionState::Stuck);
+        let warned = logged.warnings();
+        assert!(
+            warned.iter().any(|line| line.contains(&session.to_string())
+                && line.contains(&a().to_string())
+                && line.contains("generation 1")),
+            "{warned:?}"
+        );
+    }
+
+    #[test]
+    fn a_sole_holder_s_fence_failure_is_skipped_by_the_next_takeover_which_resumes_from_the_record_below_it_or_from_none()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let below = HostSession {
+            steps: SessionSteps {
+                launch: 2,
+                ..SessionSteps::default()
+            },
+            sent: Some(1),
+            offset: 120,
+            ..record(session, 1, b(), None)
+        };
+        put(&rig, below.clone());
+        put(&rig, record(session, 2, a(), Some(FENCE_FAILURE)));
+        fence_ran(&rig, session, 2, a(), 1, 1);
+
+        takeover(&rig, session, 3, 4);
+
+        let written = rig.records_by(c());
+        let written = written.last().expect("the takeover wrote its record");
+        assert_eq!(written.failure, None, "{written:?}");
+        assert_eq!(
+            (written.offset, written.steps, written.sent),
+            (below.offset, below.steps, below.sent)
+        );
+        let spent = spent_by(session, &below);
+        assert!(!keys_sent(&rig).iter().any(|key| spent.contains(key)));
+
+        let bare = Rig::new();
+        let alone = SessionId::random();
+        put(&bare, record(alone, 2, a(), Some(FENCE_FAILURE)));
+        fence_ran(&bare, alone, 2, a(), 1, 1);
+
+        takeover(&bare, alone, 3, 4);
+
+        let written = bare.records_by(c());
+        let written = written.last().expect("the takeover wrote its record");
+        assert_eq!(written.failure, None, "{written:?}");
+        assert_eq!(bare.execs("launch").len(), 1, "as if there were no record");
+    }
+
+    #[test]
+    fn a_failed_record_whose_writer_s_fence_exited_0_once_and_non_zero_once_is_kept_and_the_session_ends()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let live = advanced(session, 1, a());
+        put(&rig, live.clone());
+        fence_ran(&rig, session, 1, a(), 1, 0);
+        fence_ran(&rig, session, 1, a(), 2, 1);
+
+        takeover(&rig, session, 2, 4);
+
+        assert_settled_from(&rig, &live);
+        let written = rig.records_by(c());
+        assert_eq!(written.last().unwrap().state, SessionState::Stuck);
+    }
+
+    #[test]
+    fn one_writer_s_failed_records_at_two_generations_are_judged_each_by_its_own_fence() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let live = advanced(session, 1, a());
+        put(&rig, live.clone());
+        put(&rig, record(session, 2, a(), Some(FENCE_FAILURE)));
+        fence_ran(&rig, session, 1, a(), 1, 0);
+        fence_ran(&rig, session, 2, a(), 1, 1);
+
+        takeover(&rig, session, 3, 4);
+
+        assert_settled_from(&rig, &live);
+        let written = rig.records_by(c());
+        assert_eq!(written.last().unwrap().state, SessionState::Stuck);
+    }
+
+    #[test]
+    fn this_machine_s_own_failed_fence_record_of_a_lower_generation_is_dropped_by_its_takeover() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let below = HostSession {
+            steps: SessionSteps {
+                launch: 2,
+                ..SessionSteps::default()
+            },
+            sent: Some(1),
+            offset: 120,
+            ..record(session, 1, b(), None)
+        };
+        put(&rig, below.clone());
+        put(&rig, record(session, 2, c(), Some(FENCE_FAILURE)));
+        fence_ran(&rig, session, 2, c(), 1, 1);
+
+        takeover(&rig, session, 3, 4);
+
+        let written = rig.records_by(c());
+        let written = written.last().expect("the takeover wrote its record");
+        assert_eq!(written.generation, 3, "{written:?}");
+        assert_eq!(written.failure, None, "{written:?}");
+        assert_eq!(
+            (written.offset, written.steps, written.sent),
+            (below.offset, below.steps, below.sent)
+        );
+
+        let bare = Rig::new();
+        let alone = SessionId::random();
+        put(&bare, record(alone, 2, c(), Some(FENCE_FAILURE)));
+        fence_ran(&bare, alone, 2, c(), 1, 1);
+
+        takeover(&bare, alone, 3, 4);
+
+        let written = bare.records_by(c());
+        let written = written.last().expect("the takeover wrote its record");
+        assert_eq!(written.generation, 3, "{written:?}");
+        assert_eq!(written.failure, None, "{written:?}");
+        assert_eq!(bare.execs("launch").len(), 1, "as if there were no record");
+    }
+
+    #[test]
+    fn a_takeover_with_nothing_to_launch_keeps_the_only_record_it_would_drop_and_ends_the_session_from_it()
+     {
+        let logged = Logged::default();
+        let _guard = logged.capture();
+        let rig = Rig::new();
+        let session = SessionId::random();
+        put(&rig, record(session, 1, a(), Some(FENCE_FAILURE)));
+        fence_ran(&rig, session, 1, a(), 1, 1);
+        let mut owner = Owner::new(Plan {
+            launch: None,
+            ..factory_plan(session, 2)
+        });
+
+        rig.ticks(&mut owner, c(), 4);
+
+        let written = rig.records_by(c());
+        let written = written.last().expect("the takeover wrote its record");
+        assert_eq!(written.state, SessionState::Stuck, "{written:?}");
+        assert_eq!(
+            written.failure.as_deref(),
+            Some(FENCE_FAILURE),
+            "{written:?}"
+        );
+        assert!(rig.execs("launch").is_empty());
+        let warned = logged.warnings();
+        assert!(
+            warned.iter().any(|line| line.contains(&session.to_string())
+                && line.contains(&a().to_string())
+                && line.contains("generation 1")
+                && line.contains("nothing to launch")),
+            "{warned:?}"
+        );
+    }
+
+    #[test]
+    fn a_takeover_with_nothing_to_launch_does_not_end_the_session_from_a_dropped_record_when_the_other_machine_launched()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        put(&rig, record(session, 1, b(), Some(FENCE_FAILURE)));
+        fence_ran(&rig, session, 1, b(), 1, 1);
+        fence_ran(&rig, session, 1, a(), 1, 0);
+        step_exited(&rig, session, &SessionStep::Launch(1), 0);
+        step_exited(&rig, session, &SessionStep::Send(1), 0);
+        let mut owner = Owner::new(Plan {
+            launch: None,
+            ..factory_plan(session, 2)
+        });
+
+        rig.ticks(&mut owner, c(), 1);
+
+        let written = rig.records_by(c());
+        let written = written.first().expect("the takeover wrote its record");
+        assert_eq!(written.failure, None, "{written:?}");
+        assert!(
+            !matches!(written.state, SessionState::Stuck | SessionState::Failed),
+            "{written:?}"
+        );
+        let sent = keys_sent(&rig);
+        for step in [SessionStep::Launch(1), SessionStep::Send(1)] {
+            let key = keys::session_key(session, &step, 1);
+            assert!(!sent.contains(&key), "a spent key was sent again: {sent:?}");
+        }
+    }
+
+    #[test]
+    fn a_takeover_with_nothing_to_launch_keeps_the_last_record_it_dropped_and_not_the_newest() {
+        let logged = Logged::default();
+        let _guard = logged.capture();
+        let rig = Rig::new();
+        let session = SessionId::random();
+        put(
+            &rig,
+            HostSession {
+                steps: SessionSteps {
+                    launch: 2,
+                    capture: 1,
+                    ..SessionSteps::default()
+                },
+                sent: Some(1),
+                ..record(session, 1, b(), Some(FENCE_FAILURE))
+            },
+        );
+        put(
+            &rig,
+            HostSession {
+                steps: SessionSteps {
+                    launch: 4,
+                    capture: 3,
+                    kill: 2,
+                    wake: 1,
+                },
+                sent: Some(6),
+                ..record(session, 2, d(), Some(LAUNCH_FAILURE))
+            },
+        );
+        fence_ran(&rig, session, 1, b(), 1, 1);
+        fence_ran(&rig, session, 2, d(), 1, 1);
+        let mut owner = Owner::new(Plan {
+            launch: None,
+            ..factory_plan(session, 3)
+        });
+
+        rig.ticks(&mut owner, c(), 4);
+
+        let written = rig.records_by(c());
+        let written = written.last().expect("the takeover wrote its record");
+        assert_eq!(
+            written.failure.as_deref(),
+            Some(FENCE_FAILURE),
+            "{written:?}"
+        );
+        assert_eq!(
+            (written.steps, written.sent),
+            (
+                SessionSteps {
+                    launch: 4,
+                    capture: 3,
+                    kill: 2,
+                    wake: 1,
+                },
+                Some(6)
+            ),
+            "{written:?}"
+        );
+        let warned = logged.warnings();
+        assert!(
+            warned.iter().any(|line| line.contains(&session.to_string())
+                && line.contains(&b().to_string())
+                && line.contains("generation 1")),
+            "{warned:?}"
+        );
+    }
+
+    #[test]
+    fn a_takeover_with_nothing_to_launch_keeps_the_counters_of_the_record_it_keeps_above_what_the_probes_find()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let counters = SessionSteps {
+            launch: PROBES + 2,
+            capture: 2,
+            kill: 1,
+            wake: 1,
+        };
+        put(
+            &rig,
+            HostSession {
+                steps: counters,
+                sent: Some(3),
+                ..record(session, 1, a(), Some(FENCE_FAILURE))
+            },
+        );
+        fence_ran(&rig, session, 1, a(), 1, 1);
+        let mut owner = Owner::new(Plan {
+            launch: None,
+            ..factory_plan(session, 2)
+        });
+
+        rig.ticks(&mut owner, c(), 4);
+
+        let written = rig.records_by(c());
+        let written = written.last().expect("the takeover wrote its record");
+        assert_eq!(
+            written.failure.as_deref(),
+            Some(FENCE_FAILURE),
+            "{written:?}"
+        );
+        assert_eq!((written.steps, written.sent), (counters, Some(3)));
+    }
+
+    #[test]
+    fn a_takeover_that_drops_every_record_starts_its_counters_at_the_highest_a_dropped_record_holds()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let counters = SessionSteps {
+            launch: PROBES + 8,
+            capture: PROBES + 8,
+            kill: 2,
+            wake: 2,
+        };
+        let dropped = HostSession {
+            steps: counters,
+            sent: Some(3),
+            ..record(session, 1, a(), Some(FENCE_FAILURE))
+        };
+        put(&rig, dropped.clone());
+        fence_ran(&rig, session, 1, a(), 1, 1);
+        for k in 1..=PROBES + 8 {
+            step_exited(&rig, session, &SessionStep::Launch(k), 0);
+            step_exited(&rig, session, &SessionStep::Capture(k), 0);
+        }
+        for step in [
+            SessionStep::Kill(1),
+            SessionStep::Wake(1),
+            SessionStep::Send(1),
+        ] {
+            step_exited(&rig, session, &step, 0);
+        }
+
+        takeover(&rig, session, 2, 4);
+
+        let written = rig.records_by(c());
+        let written = written.first().expect("the takeover wrote its record");
+        assert_eq!(written.failure, None, "{written:?}");
+        assert_eq!(
+            (written.steps, written.sent),
+            (counters, Some(3)),
+            "{written:?}"
+        );
+        let spent = spent_by(session, &dropped);
+        let sent = keys_sent(&rig);
+        assert!(
+            !sent.iter().any(|key| spent.contains(key)),
+            "a spent step key was sent again: {sent:?}"
+        );
+    }
+
+    #[test]
+    fn a_takeover_that_settles_from_a_record_below_a_dropped_one_starts_at_the_dropped_copy_s_higher_attempts_and_counters()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let below = HostSession {
+            steps: SessionSteps {
+                launch: 1,
+                capture: 1,
+                ..SessionSteps::default()
+            },
+            sent: Some(1),
+            ..record(session, 1, b(), None)
+        };
+        put(&rig, below);
+        put(
+            &rig,
+            HostSession {
+                steps: SessionSteps {
+                    launch: 1,
+                    capture: 3,
+                    ..SessionSteps::default()
+                },
+                sent: Some(2),
+                attempts: BTreeMap::from([("send:3".to_owned(), 2)]),
+                ..record(session, 2, d(), Some(FENCE_FAILURE))
+            },
+        );
+        fence_ran(&rig, session, 2, d(), 1, 1);
+        step_exited(&rig, session, &SessionStep::Send(1), 0);
+        for message in [2, 3] {
+            rig.vims.when(
+                "operation list",
+                &keys::session_key(session, &SessionStep::Send(message), 2),
+                Reply::ok(
+                    json!([{"id": format!("op_send_{message}"), "status": "succeeded", "exitCode": 0}])
+                        .to_string(),
+                ),
+            );
+        }
+
+        takeover(&rig, session, 3, 4);
+
+        let written = rig.records_by(c());
+        let written = written.first().expect("the takeover wrote its record");
+        assert_eq!(written.failure, None, "{written:?}");
+        assert_eq!(
+            (written.steps.capture, written.sent),
+            (3, Some(3)),
+            "{written:?}"
+        );
+        let sent = keys_sent(&rig);
+        for message in [2, 3] {
+            for attempt in 1..=3 {
+                let key = keys::session_key(session, &SessionStep::Send(message), attempt);
+                assert!(!sent.contains(&key), "a sent message went again: {sent:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_takeover_writes_the_attempt_a_dropped_record_holds_for_a_step_it_has_not_run() {
+        for below in [true, false] {
+            let rig = Rig::new();
+            let session = SessionId::random();
+            if below {
+                put(
+                    &rig,
+                    HostSession {
+                        steps: SessionSteps {
+                            launch: 1,
+                            capture: 1,
+                            ..SessionSteps::default()
+                        },
+                        sent: Some(2),
+                        ..record(session, 1, b(), None)
+                    },
+                );
+            }
+            put(
+                &rig,
+                HostSession {
+                    steps: SessionSteps {
+                        launch: 1,
+                        capture: 1,
+                        ..SessionSteps::default()
+                    },
+                    sent: Some(2),
+                    attempts: BTreeMap::from([("send:3".to_owned(), 2)]),
+                    ..record(session, 2, d(), Some(FENCE_FAILURE))
+                },
+            );
+            fence_ran(&rig, session, 2, d(), 1, 1);
+            step_exited(&rig, session, &SessionStep::Launch(1), 0);
+            step_exited(&rig, session, &SessionStep::Capture(1), 0);
+
+            takeover(&rig, session, 3, 4);
+
+            let written = rig.records_by(c());
+            let written = written.last().expect("the takeover wrote its record");
+            assert_eq!(written.failure, None, "below: {below}, {written:?}");
+            assert_eq!(
+                (written.sent, written.attempts.get("send:3")),
+                (Some(2), Some(&2)),
+                "below: {below}, {written:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_kept_record_whose_writer_s_fence_lists_no_operation_is_warned_of_once_while_settle_waits_on_another_step()
+     {
+        let logged = Logged::default();
+        let _guard = logged.capture();
+        let rig = Rig::new();
+        let session = SessionId::random();
+        put(&rig, record(session, 1, a(), Some(FENCE_FAILURE)));
+        for _ in 0..2 {
+            rig.vims.when(
+                "operation list",
+                &keys::session_key(session, &SessionStep::Launch(1), 1),
+                Reply::ok(json!([{"id": "op_launch", "status": "running"}]).to_string()),
+            );
+        }
+
+        takeover(&rig, session, 2, 4);
+
+        let written = rig.records_by(c());
+        let written = written.last().expect("the takeover wrote its record");
+        assert_eq!(
+            written.failure.as_deref(),
+            Some(FENCE_FAILURE),
+            "{written:?}"
+        );
+        let warned = logged
+            .warnings()
+            .into_iter()
+            .filter(|line| {
+                line.contains(&session.to_string()) && line.contains("lists no operation")
+            })
+            .count();
+        assert_eq!(warned, 1);
+    }
+
+    #[test]
+    fn a_takeover_with_nothing_to_launch_probes_from_the_attempt_a_dropped_record_copied() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        put(
+            &rig,
+            HostSession {
+                attempts: BTreeMap::from([("launch:1".to_owned(), 2)]),
+                ..record(session, 1, b(), Some(FENCE_FAILURE))
+            },
+        );
+        fence_ran(&rig, session, 1, b(), 1, 1);
+        fence_ran(&rig, session, 1, a(), 1, 0);
+        fence_never_ran(&rig, session, 1, a(), 2);
+        rig.vims.when(
+            "operation list",
+            &keys::session_key(session, &SessionStep::Launch(1), 1),
+            Reply::ok("[]".to_owned()),
+        );
+        rig.vims.when(
+            "operation list",
+            &keys::session_key(session, &SessionStep::Launch(1), 2),
+            Reply::ok(
+                json!([{"id": "op_launch_2", "status": "succeeded", "exitCode": 0}]).to_string(),
+            ),
+        );
+        let mut owner = Owner::new(Plan {
+            launch: None,
+            ..factory_plan(session, 2)
+        });
+
+        rig.ticks(&mut owner, c(), 1);
+
+        let written = rig.records_by(c());
+        let written = written.first().expect("the takeover wrote its record");
+        assert_eq!(written.failure, None, "{written:?}");
+        assert!(
+            !matches!(written.state, SessionState::Stuck | SessionState::Failed),
+            "{written:?}"
+        );
+        let sent = keys_sent(&rig);
+        for attempt in [1, 2] {
+            let key = keys::session_key(session, &SessionStep::Launch(1), attempt);
+            assert!(!sent.contains(&key), "a spent key was sent again: {sent:?}");
+        }
+    }
+
+    fn drained_takeover_probes_from_the_highest_attempt(newer_copied: u32, older_copied: u32) {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        put(
+            &rig,
+            HostSession {
+                attempts: BTreeMap::from([("launch:1".to_owned(), newer_copied)]),
+                ..record(session, 2, d(), Some(FENCE_FAILURE))
+            },
+        );
+        put(
+            &rig,
+            HostSession {
+                attempts: BTreeMap::from([("launch:1".to_owned(), older_copied)]),
+                ..record(session, 1, b(), Some(FENCE_FAILURE))
+            },
+        );
+        fence_ran(&rig, session, 2, d(), 1, 1);
+        fence_ran(&rig, session, 1, b(), 1, 1);
+        for attempt in [1, 2] {
+            rig.vims.when(
+                "operation list",
+                &keys::session_key(session, &SessionStep::Launch(1), attempt),
+                Reply::ok("[]".to_owned()),
+            );
+        }
+        rig.vims.when(
+            "operation list",
+            &keys::session_key(session, &SessionStep::Launch(1), 3),
+            Reply::ok(
+                json!([{"id": "op_launch_3", "status": "succeeded", "exitCode": 0}]).to_string(),
+            ),
+        );
+        let mut owner = Owner::new(Plan {
+            launch: None,
+            ..factory_plan(session, 3)
+        });
+
+        rig.ticks(&mut owner, c(), 1);
+
+        let written = rig.records_by(c());
+        let written = written.first().expect("the takeover wrote its record");
+        assert_eq!(written.failure, None, "{written:?}");
+        assert!(
+            !matches!(written.state, SessionState::Stuck | SessionState::Failed),
+            "{written:?}"
+        );
+        let sent = keys_sent(&rig);
+        for attempt in [1, 2, 3] {
+            let key = keys::session_key(session, &SessionStep::Launch(1), attempt);
+            assert!(!sent.contains(&key), "a spent key was sent again: {sent:?}");
+        }
+    }
+
+    #[test]
+    fn a_takeover_that_drops_two_records_probes_from_the_highest_attempt_when_the_older_holds_it() {
+        drained_takeover_probes_from_the_highest_attempt(2, 3);
+    }
+
+    #[test]
+    fn a_takeover_that_drops_two_records_probes_from_the_highest_attempt_when_the_newer_holds_it() {
+        drained_takeover_probes_from_the_highest_attempt(3, 2);
+    }
+
+    #[test]
+    fn a_fence_refused_once_then_ended_by_vims_then_failed_leaves_its_attempt_for_a_takeover_that_drops_it()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let fence = SessionStep::Fence {
+            generation: 1,
+            machine: a(),
+        };
+        rig.vims
+            .when(
+                "exec",
+                "foundry-relay-fence",
+                Reply::refused("FORBIDDEN", "the member's limit is reached"),
+            )
+            .when(
+                "exec",
+                "foundry-relay-fence",
+                Reply::ok(
+                    json!({
+                        "id": "op_fence_2",
+                        "status": "failed",
+                        "error": {"code": "HOST_COMMAND_TIMEOUT", "message": "ran past its limit"},
+                    })
+                    .to_string(),
+                ),
+            )
+            .when(
+                "exec",
+                "foundry-relay-fence",
+                Reply::ok(
+                    json!({"id": "op_fence_3", "status": "succeeded", "exitCode": 1}).to_string(),
+                ),
+            )
+            .when(
+                "operation logs",
+                "op_fence_3",
+                Reply::ok(format!("{FENCE_FAILURE}\n")),
+            );
+        let mut loser = Owner::new(factory_plan(session, 1));
+        for _ in 0..12 {
+            rig.tick(&mut loser, a());
+            rig.clock.advance(Duration::from_secs(30));
+        }
+
+        let written = rig.records_by(a());
+        let written = written
+            .last()
+            .expect("the losing machine wrote its failure");
+        assert_eq!(written.state, SessionState::Stuck, "{written:?}");
+        assert_eq!(
+            written.attempts.get(&fence.to_string()),
+            Some(&3),
+            "{written:?}"
+        );
+
+        fence_never_ran(&rig, session, 1, a(), 1);
+        fence_never_ran(&rig, session, 1, a(), 1);
+        takeover(&rig, session, 2, 4);
+
+        let taken = rig.records_by(c());
+        let taken = taken.last().expect("the takeover wrote its record");
+        assert_eq!(taken.failure, None, "{taken:?}");
+        assert_eq!(rig.execs("launch").len(), 1, "settled as if no record");
+    }
+}
