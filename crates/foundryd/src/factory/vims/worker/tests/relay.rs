@@ -3092,4 +3092,90 @@ mod end_not_running {
         assert!(relayed.rig.calls_of("start").is_empty());
         assert!(end_turns(&relayed).is_empty());
     }
+
+    fn adopted(relayed: &Relayed) -> (Arc<Relay>, VimsWorker<'_>) {
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &second);
+        worker.tidy();
+        relayed.tick(&second, 1);
+        assert_eq!(
+            second.standing(session()),
+            Some(crate::factory::vims::relay::owner::Standing::Settling),
+            "the adopted owner has not fenced"
+        );
+        (second, worker)
+    }
+
+    fn adopted_ended_at_once_and_woken_by_nothing(relayed: &Relayed) {
+        let (second, worker) = adopted(relayed);
+        let calls = relayed.rig.fake.calls().len();
+        let execs = relayed.rig.calls_of("exec").len();
+        let ended = worker.end_sessions(build_id());
+        assert!(ended.is_ok(), "{ended:?}");
+        assert_eq!(relayed.relay_execs("fence"), 0);
+        assert_eq!(relayed.relay_execs("kill"), 0);
+        assert_eq!(relayed.rig.calls_of("exec").len(), execs);
+        assert!(relayed.rig.calls_of("start").is_empty());
+        assert_eq!(end_turns(relayed), vec![("end-turn:1".to_owned(), 1)]);
+        assert!(
+            relayed.rig.fake.calls().len() > calls,
+            "the workspace is read before it is ended"
+        );
+        let after = relayed.rig.fake.calls().len();
+        worker.end_sessions(build_id()).unwrap();
+        assert_eq!(relayed.rig.fake.calls().len(), after);
+        relayed.tick(&second, 8);
+        assert_eq!(relayed.rig.calls_of("exec").len(), execs);
+        assert_eq!(relayed.relay_execs("fence"), 0);
+        assert!(relayed.rig.calls_of("start").is_empty());
+        assert_eq!(end_turns(relayed), vec![("end-turn:1".to_owned(), 1)]);
+    }
+
+    #[test]
+    fn an_adopted_owner_of_a_build_asleep_ends_it_at_once_with_no_fence_and_nothing_woken() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        adopted_ended_at_once_and_woken_by_nothing(&relayed);
+    }
+
+    #[test]
+    fn an_adopted_owner_of_a_build_at_rest_for_its_gate_ends_it_at_once_with_no_fence_and_nothing_woken()
+     {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        rested(&relayed);
+        adopted_ended_at_once_and_woken_by_nothing(&relayed);
+    }
+
+    #[test]
+    fn an_adopted_owner_of_a_build_vims_shows_stopped_ends_it_at_once_with_no_fence_and_nothing_woken()
+     {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        shown(&relayed, "stopped");
+        relayed.ticks(4);
+        adopted_ended_at_once_and_woken_by_nothing(&relayed);
+    }
+
+    #[test]
+    fn an_adopted_owner_not_yet_settled_records_no_end_and_sends_nothing() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &second);
+        worker.tidy();
+        let execs = relayed.rig.calls_of("exec").len();
+        let Err(WorkerError::Unreachable(why)) = worker.end_sessions(build_id()) else {
+            panic!("an owner that has not read its records waits");
+        };
+        assert!(why.contains("not ready to end it"), "{why}");
+        assert_eq!(relayed.rig.calls_of("exec").len(), execs);
+        assert!(relayed.rig.calls_of("start").is_empty());
+        assert!(end_turns(&relayed).is_empty());
+    }
 }
