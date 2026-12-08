@@ -166,6 +166,9 @@ jobs:
           tool: cargo-nextest@0.9.151
       - name: cargo clippy --workspace --all-targets --locked -- -D warnings
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # The tests start the holder and the fake agent built beside them.
+      - name: cargo build -p foundry-holder -p foundry-fake-agent --locked
+        run: cargo build -p foundry-holder -p foundry-fake-agent --locked
       - name: cargo nextest run on the macOS-sensitive tests
         env:
           MACOS_MODULES: secrets|service|clock|update|tailscale|dashboard|daemon|workspaces|terminals|process|sessions
