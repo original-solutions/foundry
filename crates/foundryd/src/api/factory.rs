@@ -136,6 +136,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
@@ -599,7 +600,7 @@ fn factory_file_named(path: &str) -> Option<FactoryFile> {
 }
 
 fn is_commit(commit: &str) -> bool {
-    !commit.is_empty() && commit.len() <= 40 && commit.bytes().all(|b| b.is_ascii_hexdigit())
+    commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 async fn file(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
@@ -627,9 +628,18 @@ async fn file(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiE
     let found = api
         .workspaces
         .start_in(id, move |worktree| async move {
-            blocking(move || file_read(&worktree, file, &commit)).await
+            Ok::<_, ApiError>(file_read(&Git::new(), &worktree, file, &commit).await)
         })
-        .await?;
+        .await?
+        .map_err(|e| match e {
+            ReadError::BadCommit => ApiError::Rejected(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "commit is not a commit of this workspace".to_owned(),
+            ),
+            ReadError::Failed(why) => {
+                ApiError::Rejected(StatusCode::SERVICE_UNAVAILABLE, why.to_owned())
+            }
+        })?;
     let mut value = serde_json::to_value(found).map_err(|e| {
         ApiError::Rejected(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -656,42 +666,137 @@ async fn file(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiE
     Ok(Json(value).into_response())
 }
 
-fn file_read(worktree: &std::path::Path, file: FactoryFile, commit: &str) -> FileRead {
+const GIT_LIMIT: Duration = Duration::from_secs(30);
+
+struct Git {
+    program: std::ffi::OsString,
+    limit: Duration,
+}
+
+#[derive(Debug)]
+enum ReadError {
+    BadCommit,
+    Failed(&'static str),
+}
+
+impl Git {
+    fn new() -> Self {
+        Self {
+            program: "git".into(),
+            limit: GIT_LIMIT,
+        }
+    }
+
+    async fn run(
+        &self,
+        worktree: &std::path::Path,
+        args: &[&str],
+    ) -> Result<std::process::Output, ReadError> {
+        let mut command = std::process::Command::new(&self.program);
+        crate::git_auth::harden(&mut command);
+        command
+            .arg("--literal-pathspecs")
+            .args(args)
+            .current_dir(worktree)
+            .stdin(std::process::Stdio::null());
+        let mut command = tokio::process::Command::from(command);
+        match crate::process::output_within(&mut command, self.limit).await {
+            None => Err(ReadError::Failed("a git call did not finish in time")),
+            Some(Err(_)) => Err(ReadError::Failed("a git call could not run")),
+            Some(Ok(out)) => Ok(out),
+        }
+    }
+
+    async fn out(&self, worktree: &std::path::Path, args: &[&str]) -> Result<String, ReadError> {
+        let out = self.run(worktree, args).await?;
+        if !out.status.success() {
+            return Err(ReadError::Failed("a git call failed"));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+}
+
+async fn file_read(
+    git: &Git,
+    worktree: &std::path::Path,
+    file: FactoryFile,
+    commit: &str,
+) -> Result<FileRead, ReadError> {
+    let verified = git
+        .run(
+            worktree,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{commit}^{{commit}}"),
+            ],
+        )
+        .await?;
+    match verified.status.code() {
+        Some(0) => {}
+        Some(1) => return Err(ReadError::BadCommit),
+        _ => return Err(ReadError::Failed("a git call failed")),
+    }
     let text = file_text(worktree, file);
     let mut found = FileRead {
-        head: git_out(worktree, &["rev-parse", "HEAD"])
-            .map(|out| out.trim().to_owned())
-            .unwrap_or_default(),
-        status: git_out(
-            worktree,
-            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-        )
-        .map(|out| status_paths(&out))
-        .unwrap_or_default(),
+        head: git
+            .out(worktree, &["rev-parse", "HEAD"])
+            .await?
+            .trim()
+            .to_owned(),
+        status: status_paths(
+            &git.out(
+                worktree,
+                &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+            )
+            .await?,
+        ),
         ..FileRead::default()
     };
     if let (FactoryFile::AcReceipt, Some(text)) = (file, &text) {
         let named = receipt::named_paths(text);
-        for path in &named.paths {
-            if !plain_path(path) {
-                continue;
-            }
-            let object = format!("{commit}:{path}");
-            let is_blob = git_out(worktree, &["cat-file", "-t", &object])
-                .is_some_and(|kind| kind.trim() == "blob");
-            if !is_blob {
-                continue;
-            }
-            found.blobs.insert(path.clone());
-            if named.tests.contains(path)
-                && let Some(shown) = git_out(worktree, &["show", &object])
-            {
-                found.texts.insert(path.clone(), shown);
+        let wanted: Vec<&str> = named
+            .paths
+            .iter()
+            .map(String::as_str)
+            .filter(|path| plain_path(path))
+            .collect();
+        if !wanted.is_empty() {
+            let mut args = vec!["ls-tree", "-z", "--long", commit, "--"];
+            args.extend(&wanted);
+            let listed = git.out(worktree, &args).await?;
+            for (path, object) in tree_blobs(&listed) {
+                if !named.paths.contains(&path) {
+                    continue;
+                }
+                found.blobs.insert(path.clone());
+                if named.tests.contains(&path) {
+                    let shown = git.run(worktree, &["cat-file", "blob", &object]).await?;
+                    if !shown.status.success() {
+                        return Err(ReadError::Failed("a git call failed"));
+                    }
+                    found
+                        .texts
+                        .insert(path, String::from_utf8_lossy(&shown.stdout).into_owned());
+                }
             }
         }
     }
     found.text = text;
-    found
+    Ok(found)
+}
+
+fn tree_blobs(listed: &str) -> Vec<(String, String)> {
+    listed
+        .split('\0')
+        .filter_map(|entry| {
+            let (meta, path) = entry.split_once('\t')?;
+            let mut fields = meta.split_whitespace();
+            let (_mode, kind, object) = (fields.next()?, fields.next()?, fields.next()?);
+            (kind == "blob").then(|| (path.to_owned(), object.to_owned()))
+        })
+        .collect()
 }
 
 fn file_text(worktree: &std::path::Path, file: FactoryFile) -> Option<String> {
@@ -711,18 +816,6 @@ fn plain_path(path: &str) -> bool {
         && std::path::Path::new(path)
             .components()
             .all(|part| matches!(part, std::path::Component::Normal(_)))
-}
-
-fn git_out(worktree: &std::path::Path, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .args(args)
-        .current_dir(worktree)
-        .envs(crate::git_auth::helpers_off_env())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn status_paths(porcelain: &str) -> Vec<String> {

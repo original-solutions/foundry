@@ -226,21 +226,27 @@ impl GitAuth {
     /// allows a `file://` base; both repositories must then be ones only the daemon writes,
     /// since the calling one can name an `uploadpack` to run with the token.
     pub fn apply(&self, command: &mut Command) {
-        assert!(
-            command.get_args().len() == 0,
-            "GitAuth::apply goes before any argument of the git call"
-        );
-        for setting in CONFIG {
-            command.arg("-c").arg(setting);
-        }
-        for name in INHERITED {
-            command.env_remove(name);
-        }
+        harden(command);
         command
-            .envs(ENV)
             .env("GIT_ASKPASS", &self.askpass)
             .env(TOKEN_VAR, &self.token);
     }
+}
+
+/// Gives `command`, a git call with no arguments yet, the hardening of [`GitAuth::apply`] and no
+/// token: the `-c` settings, git's repo-local variables cleared and the pinned environment.
+pub fn harden(command: &mut Command) {
+    assert!(
+        command.get_args().len() == 0,
+        "harden goes before any argument of the git call"
+    );
+    for setting in CONFIG {
+        command.arg("-c").arg(setting);
+    }
+    for name in INHERITED {
+        command.env_remove(name);
+    }
+    command.envs(ENV);
 }
 
 pub fn usable_token(secrets: &dyn Secrets, login: &str) -> Result<Option<String>, SecretsError> {
