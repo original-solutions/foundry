@@ -3,9 +3,12 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter, Router
 import { render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { expect, vi } from "vitest";
+import type { Briefs } from "./api";
+import type { AttentionItem } from "./attention/attention";
 import { ComposerDraftsProvider } from "./composerDraft";
 import { emptyState } from "./fleet";
 import { FleetViewContext, type FleetViewValue } from "./FleetView";
+import type { MachineList, Placement, PlacementPreview, Shipping, UsageAnswer } from "./generated/rest";
 import { buttonShape, fieldLook } from "./Modal";
 import { paths, rootSearch } from "./routing";
 import type { PageProps } from "./SettingsRow";
@@ -55,24 +58,61 @@ export function expectFieldLook(element: HTMLElement) {
   expect(classes).not.toContain("focus:outline-none");
 }
 
-export function mockFetch(...answers: Response[]): Call[] {
+export type Reply = (init: RequestInit, url: string) => Response | Promise<Response>;
+export type Routes = Record<string, Reply>;
+export type FakeDaemon = { calls: Call[]; reads: Call[]; answer: (key: string, reply: Reply) => void };
+
+const daemonDefaults: Routes = {
+  "/api/briefs": () => json(200, {} satisfies Briefs),
+  "/api/attention": () => json(200, { items: [] satisfies AttentionItem[] }),
+  "/api/placements": () => json(200, { requests: [] satisfies Placement[] }),
+  "/api/placements/preview": () => json(200, { pick: null, room: {}, reasons: [] } satisfies PlacementPreview),
+  "/api/machines": () => json(200, { me: "me", machines: [] } satisfies MachineList),
+  "/api/machines/:id/usage": () => json(200, { bucket_seconds: 3600, from: 0, to: 3600, points: [] } satisfies UsageAnswer),
+  "/api/workspaces/:id/pr": () => json(200, { branch: "b", pushed: false, unpushed: 0, pr: null, unreachable: false } satisfies Shipping),
+};
+
+function routeFor(routes: Routes, method: string, url: string): Reply | undefined {
+  const segments = url.split("/");
+  const fits = (key: string) => {
+    const [want, path] = key.includes(" ") ? key.split(" ", 2) : [undefined, key];
+    if (want !== undefined && want !== method) return false;
+    const pattern = path.split("/");
+    return pattern.length === segments.length && pattern.every((part, i) => (part.startsWith(":") ? segments[i] !== "" : part === segments[i]));
+  };
+  const rank = (key: string) => (key.includes(" ") ? 0 : 1) * 1000 + key.split("/").filter((part) => part.startsWith(":")).length;
+  const best = Object.keys(routes)
+    .filter(fits)
+    .sort((a, b) => rank(a) - rank(b))[0];
+  return best === undefined ? undefined : routes[best];
+}
+
+export function fakeDaemon(routes: Routes, ...answers: (Response | Promise<Response>)[]): FakeDaemon {
+  const table: Routes = { ...routes };
   const calls: Call[] = [];
+  const reads: Call[] = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init: RequestInit = {}) => {
-      if (url === "/api/briefs") return json(200, {});
-      if (url === "/api/attention") return json(200, { items: [] });
-      if (url === "/api/placements") return json(200, { requests: [] });
-      if (url === "/api/placements/preview") return json(200, { pick: null, room: {}, reasons: [] });
-      if (url === "/api/machines") return json(200, { me: "me", machines: [] });
-      if (/^\/api\/workspaces\/[^/]+\/pr$/.test(url)) return json(200, { branch: "b", pushed: false, unpushed: 0, pr: null, unreachable: false });
-      calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : undefined });
+      const method = init.method ?? "GET";
+      const call: Call = { url, method, body: init.body ? JSON.parse(String(init.body)) : undefined };
+      reads.push(call);
+      const reply = routeFor(table, method, url) ?? routeFor(daemonDefaults, method, url);
+      if (reply) return reply(init, url);
+      calls.push(call);
       const next = answers.shift();
       if (!next) throw new Error("unexpected request");
       return next;
     }),
   );
-  return calls;
+  const answer = (key: string, reply: Reply) => {
+    table[key] = reply;
+  };
+  return { calls, reads, answer };
+}
+
+export function mockFetch(...answers: Response[]): Call[] {
+  return fakeDaemon({}, ...answers).calls;
 }
 
 export const json = (status: number, body: unknown) =>
