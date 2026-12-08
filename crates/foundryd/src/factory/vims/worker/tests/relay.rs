@@ -1608,6 +1608,27 @@ mod hand_back_detach {
 
         assert_eq!(keyboard(&relayed), Keyboard::Factory);
     }
+
+    #[test]
+    fn the_pass_is_handed_no_turn_and_sends_nothing_while_the_detach_runs() {
+        let relayed = Relayed::new();
+        let id = idle(&relayed);
+        handed_back_while_detaching(&relayed);
+        settle(&relayed);
+        let worker = relayed.worker();
+
+        assert!(matches!(
+            worker.turn(id, 1),
+            Err(WorkerError::Unreachable(_))
+        ));
+        let asked = worker.send(id, crate::factory::messages::reminder(), Some(1));
+        assert!(matches!(asked, Err(SendRefused::NotIdle)), "{asked:?}");
+
+        detach_exits(&relayed, 0);
+        settle(&relayed);
+
+        assert!(relayed.worker().turn(id, 1).is_ok());
+    }
 }
 
 mod hand_back_without_a_result_line {
