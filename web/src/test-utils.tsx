@@ -73,7 +73,7 @@ const daemonDefaults: Routes = {
 };
 
 function routeFor(routes: Routes, method: string, url: string): Reply | undefined {
-  const segments = url.split("/");
+  const segments = url.split(/[?#]/, 1)[0].split("/");
   const fits = (key: string) => {
     const [want, path] = key.includes(" ") ? key.split(" ", 2) : [undefined, key];
     if (want !== undefined && want !== method) return false;

@@ -67,13 +67,9 @@ vi.mock("@xterm/xterm", () => ({
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 
 type Answer = Response | Promise<Response>;
-const isAnswer = (value: unknown): value is Answer => value instanceof Response || value instanceof Promise;
 
-function mockActions(...args: [Routes, ...Answer[]] | Answer[]): Call[] & Omit<FakeDaemon, "calls"> {
-  const [first, ...rest] = args;
-  const routes = first === undefined || isAnswer(first) ? {} : first;
-  const answers = (first === undefined || isAnswer(first) ? args : rest) as Answer[];
-  const { calls, reads, answer } = fakeDaemon(
+function daemonActions(routes: Routes = {}, ...answers: Answer[]): FakeDaemon {
+  return fakeDaemon(
     {
       "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes),
       "/api/machines": () => json(200, { me: ME, machines: [] } satisfies MachineList),
@@ -81,8 +77,9 @@ function mockActions(...args: [Routes, ...Answer[]] | Answer[]): Call[] & Omit<F
     },
     ...answers,
   );
-  return Object.defineProperties(calls, { reads: { value: reads }, answer: { value: answer } }) as Call[] & Omit<FakeDaemon, "calls">;
 }
+
+const mockActions = (...answers: Answer[]): Call[] => daemonActions({}, ...answers).calls;
 
 const alertsAre = (...items: AttentionItem[]): Routes => ({ "/api/attention": () => json(200, { items }) });
 const waitingAre = (...requests: Placement[]): Routes => ({ "/api/placements": () => json(200, { requests }) });
@@ -202,7 +199,7 @@ describe("App", () => {
     for (const path of ["/terminals/t1", "/", "/machines", "/shipping"]) {
       it(`with ${screenIs} on ${path}, puts neither the fleet alerts nor the waiting list in the strip`, async () => {
         size();
-        const { reads } = mockActions({ ...alertsAre(diskLow), ...waitingAre(held) });
+        const { reads } = daemonActions({ ...alertsAre(diskLow), ...waitingAre(held) });
         await open(path, live);
         await waitFor(() => expect(readsOf(reads, "/api/attention").length).toBeGreaterThan(0));
         if (path === "/" || path === "/shipping") {
@@ -223,7 +220,7 @@ describe("App", () => {
   }
 
   it("on the first-run page, where no board is mounted, the strip holds the waiting list and the Fleet alerts group, and no chip", async () => {
-    mockActions({ ...alertsAre(diskLow), ...waitingAre(held) });
+    daemonActions({ ...alertsAre(diskLow), ...waitingAre(held) });
     await open("/", { type: "state", protocol: 1, records: [sample(ME, 1)], settings: settings() });
     const group = await screen.findByRole("region", { name: "Fleet alerts" });
     const waiting = await screen.findByRole("region", { name: "Waiting for a machine" });
@@ -234,7 +231,7 @@ describe("App", () => {
   });
 
   it("gives the first-run page's Fleet alerts group a row of its own, so its one-line alerts have width", async () => {
-    mockActions(alertsAre(diskLow));
+    daemonActions(alertsAre(diskLow));
     await open("/", { type: "state", protocol: 1, records: [sample(ME, 1)], settings: settings() });
     const group = await screen.findByRole("region", { name: "Fleet alerts" });
     const row = group.closest(".basis-full")!;
@@ -244,7 +241,7 @@ describe("App", () => {
   });
 
   it("leaves the first-run page's strip empty while there are no alerts and nothing waits for a machine", async () => {
-    const { reads } = mockActions();
+    const { reads } = daemonActions();
     await open("/", { type: "state", protocol: 1, records: [sample(ME, 1)], settings: settings() });
     await waitFor(() => expect(readsOf(reads, "/api/attention").length).toBeGreaterThan(0));
     await waitFor(() => expect(readsOf(reads, "/api/placements").length).toBeGreaterThan(0));
@@ -253,7 +250,7 @@ describe("App", () => {
   });
 
   it("with only a run the Factory view holds listed, has no Needs you section on /, and no chip or dot on /machines", async () => {
-    const { reads } = mockActions(alertsAre({ ...diskLow, id: "run_stuck:r1", kind: "run_stuck" }));
+    const { reads } = daemonActions(alertsAre({ ...diskLow, id: "run_stuck:r1", kind: "run_stuck" }));
     await open("/", live);
     await waitFor(() => expect(readsOf(reads, "/api/attention").length).toBeGreaterThan(0));
     await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
@@ -269,7 +266,7 @@ describe("App", () => {
   });
 
   it("off the board, says the alerts could not be read, in the chip and on the Board link's dot, when the first read fails", async () => {
-    mockActions({ "/api/attention": () => json(500, { error: "the store cannot be read" }) });
+    daemonActions({ "/api/attention": () => json(500, { error: "the store cannot be read" }) });
     await open("/machines", live);
     const unread = await screen.findByRole("link", { name: "Alerts unread" });
     expect(unread.getAttribute("href")).toBe("/");
@@ -291,7 +288,7 @@ describe("App", () => {
 
   for (const path of ["/terminals/t1", "/machines", "/factory", "/shipping", "/timeline"]) {
     it(`on ${path}, says how many fleet alerts there are in a chip beside the strip that goes to the board`, async () => {
-      mockActions(alertsAre(diskLow));
+      daemonActions(alertsAre(diskLow));
       await open(path, live);
       const one = await screen.findByRole("link", { name: "1 alert" });
       expect(slot().contains(one)).toBe(true);
@@ -303,13 +300,13 @@ describe("App", () => {
   }
 
   it("counts the chip's alerts, leaving out the kinds the Factory view holds", async () => {
-    mockActions(alertsAre(diskLow, otherAlert, { ...diskLow, id: "run_stuck:r1", kind: "run_stuck" }, { ...diskLow, id: "factory_idle:p1", kind: "factory_idle" }));
+    daemonActions(alertsAre(diskLow, otherAlert, { ...diskLow, id: "run_stuck:r1", kind: "run_stuck" }, { ...diskLow, id: "factory_idle:p1", kind: "factory_idle" }));
     await open("/machines", live);
     expect(await screen.findByRole("link", { name: "2 alerts" })).toBeDefined();
   });
 
   it("has no chip on / or while there are no fleet alerts", async () => {
-    const { answer } = mockActions(alertsAre(diskLow));
+    const { answer } = daemonActions(alertsAre(diskLow));
     await open("/", live);
     await screen.findByRole("region", { name: "Fleet alerts" });
     expect(chip(/^\d+ alerts?$/)).toBeNull();
@@ -322,21 +319,21 @@ describe("App", () => {
   });
 
   it("hands the top bar the same count, so the Board link carries its grey dot", async () => {
-    mockActions(alertsAre(diskLow));
+    daemonActions(alertsAre(diskLow));
     await open("/machines", live);
     const board = within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name: /^Board/ });
     await waitFor(() => expect(board.textContent).toContain(", 1 fleet alert"));
   });
 
   it("shows the fleet alerts in the Needs you section of the board", async () => {
-    mockActions(alertsAre(diskLow));
+    daemonActions(alertsAre(diskLow));
     await open("/", live);
     const needs = await screen.findByRole("region", { name: "Needs you" });
     expect(within(within(needs).getByRole("region", { name: "Fleet alerts" })).getByText(diskLow.what)).toBeDefined();
   });
 
   it("puts the waiting list under the board's task box", async () => {
-    mockActions(waitingAre(held));
+    daemonActions(waitingAre(held));
     await open("/", live);
     const waiting = await screen.findByRole("region", { name: "Waiting for a machine" });
     const task = screen.getByRole("textbox", { name: "New task" });
@@ -561,7 +558,7 @@ describe("App", () => {
   });
 
   it("names the open session by its first prompt on its tab in the header and in the Sessions list, and says what it is doing", async () => {
-    mockActions({ "/api/briefs": () => json(200, { s1: { title: "fix the login bug", now: { kind: "tool", tool: "Edit", text: "Edit src/login.ts" } } } satisfies Briefs) });
+    daemonActions({ "/api/briefs": () => json(200, { s1: { title: "fix the login bug", now: { kind: "tool", tool: "Edit", text: "Edit src/login.ts" } } } satisfies Briefs) });
     await open("/terminals/t1", live);
 
     const header = screen.getByLabelText("Open terminal");
@@ -967,7 +964,7 @@ describe("App", () => {
 
     it("takes Settings' own content away while the page shows", async () => {
       phone();
-      mockActions(factoryIs({ settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" }, projects: [] }));
+      daemonActions(factoryIs({ settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" }, projects: [] }));
       await open("/settings", live);
       expect(await screen.findByRole("spinbutton", { name: "Runs at once" })).toBeDefined();
       fireEvent.click(tab());
@@ -1052,7 +1049,7 @@ describe("App", () => {
 
   it("lists this machine's own session in the Sessions list once the machine query answers after the state, with no record arriving", async () => {
     let answer: (response: Response) => void = () => {};
-    mockActions({ "/api/machine": () => new Promise<Response>((resolve) => (answer = resolve)) });
+    daemonActions({ "/api/machine": () => new Promise<Response>((resolve) => (answer = resolve)) });
     await open(
       "/",
       {
@@ -1111,7 +1108,7 @@ describe("App", () => {
   });
 
   it("starts a task from a machine's card in the New task dialog, with no button on the head for it", async () => {
-    const calls = mockActions({ "/api/placements/preview": () => json(200, { pick: OTHER, room: { [OTHER]: { kind: "pick" }, [ME]: { kind: "room" } }, reasons: [] } satisfies PlacementPreview) }, json(202, { request: "r1", reasons: [] }));
+    const { calls } = daemonActions({ "/api/placements/preview": () => json(200, { pick: OTHER, room: { [OTHER]: { kind: "pick" }, [ME]: { kind: "room" } }, reasons: [] } satisfies PlacementPreview) }, json(202, { request: "r1", reasons: [] }));
     const fleet = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "laptop", address: "100.64.0.2", key: "" }] });
     await open("/machines", { type: "state", protocol: 1, records: [sample(ME, 1), sample(OTHER, 1, { load: 0.1 })], settings: fleet, online: [ME, OTHER] });
 
@@ -1277,7 +1274,7 @@ describe("App", () => {
 
   it("does not mark a Slots row dead for a session with no record in a remembered fleet, until the daemon's state arrives", async () => {
     const running = { ...heldStatus(9), runs: [{ run: "acme__demo__9__1", title: "Run 9", step: "building", machine: ME, gate_retries_used: 0, minutes_used: 3, workspaces: [], sessions: ["s9"], holds_slot: true, holds_gate: false, relaunching: false }] };
-    mockActions(
+    daemonActions(
       factoryIs({
         settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 2, max_gates: 3, model: "opus", effort: "high" },
         projects: [{ id: "p1", name: "demo", factory: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" }, writer: null, status: running }],
@@ -1780,7 +1777,7 @@ describe("App", () => {
     const pathname = (r: Awaited<ReturnType<typeof open>>) => r.state.location.pathname;
 
     it("shows Factory at /settings and for a category it does not know, in a nav with each entry's values", async () => {
-      mockActions(factoryIs(fleetFactory));
+      daemonActions(factoryIs(fleetFactory));
       await open("/settings", live);
       const nav = await screen.findByRole("navigation", { name: "Settings" });
       expect(within(nav).queryByRole("link", { name: "← Board" })).toBeNull();
@@ -1799,7 +1796,7 @@ describe("App", () => {
     });
 
     it("scrolls the open category into sight in the nav, as a phone's row of categories cuts the last ones off", async () => {
-      mockActions(factoryIs(fleetFactory));
+      daemonActions(factoryIs(fleetFactory));
       const scrolled: Element[] = [];
       Element.prototype.scrollIntoView = function (this: Element) {
         scrolled.push(this);
@@ -1816,7 +1813,7 @@ describe("App", () => {
     });
 
     it("lists each machine under Machines, linked to its page, with a chip", async () => {
-      mockActions(factoryIs(fleetFactory));
+      daemonActions(factoryIs(fleetFactory));
       await open("/settings/machines", {
         ...live,
         records: [sample(ME, 1), sample(OTHER, 1)],
@@ -1832,7 +1829,7 @@ describe("App", () => {
     });
 
     it("shows the Projects page, and the Machines page and a machine's page with their controls", async () => {
-      mockActions(factoryIs(fleetFactory));
+      daemonActions(factoryIs(fleetFactory));
       const r = await open("/settings/projects", { ...live, settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }] }) });
       expect(await screen.findByRole("heading", { name: "Projects" })).toBeDefined();
       expect(screen.getByRole("region", { name: "demo" }).id).toBe("project-p1");
@@ -1847,7 +1844,7 @@ describe("App", () => {
 
     it("opens on Cmd+, from the board, but not from a text field or a terminal", async () => {
       vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
-      mockActions(factoryIs(fleetFactory));
+      daemonActions(factoryIs(fleetFactory));
       const r = await open("/", live);
       const field = await screen.findByRole("textbox", { name: "New task" });
       fireEvent.keyDown(field, { key: ",", metaKey: true });
@@ -1864,7 +1861,7 @@ describe("App", () => {
     });
 
     it("opens from the palette's Settings, and each category from its own entry", async () => {
-      mockActions(factoryIs(fleetFactory));
+      daemonActions(factoryIs(fleetFactory));
       const r = await open("/", live);
       const pick = async (query: string, expected: RegExp) => {
         fireEvent.keyDown(window, { key: "k", metaKey: true });
@@ -1882,7 +1879,7 @@ describe("App", () => {
     });
 
     it("offers the Settings view in the palette's strip, saying when you are on it", async () => {
-      mockActions(factoryIs(fleetFactory));
+      daemonActions(factoryIs(fleetFactory));
       await open("/settings", live);
       fireEvent.keyDown(window, { key: "k", metaKey: true });
       const palette = await screen.findByRole("dialog", { name: "Jump to" });
@@ -1890,7 +1887,7 @@ describe("App", () => {
     });
 
     it("asks before leaving with an unsaved edit, and Cancel stays", async () => {
-      mockActions(factoryIs(fleetFactory));
+      daemonActions(factoryIs(fleetFactory));
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
       const r = await open("/settings", live);
       fireEvent.change(await screen.findByRole("spinbutton", { name: "Runs at once" }), { target: { value: "4" } });
@@ -1908,7 +1905,7 @@ describe("App", () => {
     });
 
     it("leaves without asking when nothing is unsaved", async () => {
-      mockActions(factoryIs(fleetFactory));
+      daemonActions(factoryIs(fleetFactory));
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
       const r = await open("/settings", live);
       await screen.findByRole("spinbutton", { name: "Runs at once" });
@@ -1919,21 +1916,21 @@ describe("App", () => {
     });
 
     it("shows the alerts chip on /settings, as on /factory", async () => {
-      mockActions({ ...factoryIs(fleetFactory), ...alertsAre(diskLow) });
+      daemonActions({ ...factoryIs(fleetFactory), ...alertsAre(diskLow) });
       await open("/settings", live);
       const one = await screen.findByRole("link", { name: "1 alert" });
       expect(slot().contains(one)).toBe(true);
     });
 
     it("shows Settings, not the launchpad, for a fleet with no workspaces", async () => {
-      mockActions(factoryIs(fleetFactory));
+      daemonActions(factoryIs(fleetFactory));
       await open("/settings", { type: "state", protocol: 1, records: [sample(ME, 1)], settings: settings() });
       expect(await screen.findByRole("spinbutton", { name: "Runs at once" })).toBeDefined();
       expect(screen.queryByText("What should Claude work on?")).toBeNull();
     });
 
     it("reads the overview again when the settings or a factory status arrive, so the page and the nav follow", async () => {
-      const { answer } = mockActions(factoryIs(fleetFactory));
+      const { answer } = daemonActions(factoryIs(fleetFactory));
       await open("/settings/factory", live);
       expect(((await screen.findByRole("spinbutton", { name: "Runs at once" })) as HTMLInputElement).value).toBe("3");
       const events = sockets("/api/events").at(-1)!;
@@ -1951,7 +1948,7 @@ describe("App", () => {
     });
 
     it("does not render the board at /settings, for a fleet that has workspaces", async () => {
-      mockActions(factoryIs(fleetFactory));
+      daemonActions(factoryIs(fleetFactory));
       await open("/settings", live);
       await screen.findByRole("spinbutton", { name: "Runs at once" });
       expect(screen.queryByRole("radiogroup", { name: "View" })).toBeNull();
@@ -1959,7 +1956,7 @@ describe("App", () => {
     });
 
     it("shows the whole Factory summary in a title on the nav entry", async () => {
-      mockActions(factoryIs(fleetFactory));
+      daemonActions(factoryIs(fleetFactory));
       await open("/settings", live);
       const nav = await screen.findByRole("navigation", { name: "Settings" });
       const line = "opus · high effort · 3 runs at once · 2 gates at once · looks every 30s · feedback every 300s";
@@ -1968,7 +1965,7 @@ describe("App", () => {
 
     it("counts desktop alerts in the Notifications summary only when the browser allows them", async () => {
       localStorage.setItem("foundry.notify", JSON.stringify({ cards: true, desktop: true, away: true }));
-      mockActions(factoryIs(fleetFactory));
+      daemonActions(factoryIs(fleetFactory));
       await open("/settings", live);
       const nav = await screen.findByRole("navigation", { name: "Settings" });
       expect(within(nav).getByRole("link", { name: /^Notifications/ }).textContent).toContain("cards · catch-up");
@@ -1976,7 +1973,7 @@ describe("App", () => {
     });
 
     it("shows the notification choices at /settings/notifications, from Settings' own list", async () => {
-      mockActions(factoryIs(fleetFactory));
+      daemonActions(factoryIs(fleetFactory));
       const r = await open("/settings", live);
       fireEvent.click(await within(await screen.findByRole("navigation", { name: "Settings" })).findByRole("link", { name: /^Notifications/ }));
       await waitFor(() => expect(pathname(r)).toBe("/settings/notifications"));
@@ -2853,7 +2850,7 @@ describe("App", () => {
       pr: { number: 7, title: "Fix login", url: "https://github.com/o/r/pull/7", state: "merged", draft: false, checks: "passing", review: "approved" },
       unreachable: false,
     };
-    const calls = mockActions({ "/api/workspaces/:id/pr": () => json(200, merged) });
+    const { calls } = daemonActions({ "/api/workspaces/:id/pr": () => json(200, merged) });
     await open("/", live);
     const card = screen.getByRole("article", { name: "fix login" });
     const link = await within(card).findByRole("link", { name: /PR #7 merged/ });
@@ -3035,7 +3032,7 @@ describe("App", () => {
 
   it("offers an idle session's next step in its header, and sends it to the session as a prompt", async () => {
     const changes = { base: "main", commits: [], files: [{ path: "a.ts", from: null, status: "modified", added: 4, removed: 2, uncommitted: true, patch: null }] };
-    mockActions({ "/api/workspaces/:id/changes": () => json(200, changes) });
+    daemonActions({ "/api/workspaces/:id/changes": () => json(200, changes) });
     const idle = { ...live, records: live.records.map((r) => (r.kind === "session" ? session(ME, "s1", "w1", "t1", "idle", { model: "sonnet" }) : r)) };
     await open("/terminals/t1", idle);
     const header = screen.getByLabelText("Open terminal");
@@ -3075,7 +3072,7 @@ describe("App", () => {
   });
 
   it("renames a session from its tab: a double-click swaps the name for a field, Enter saves, and the name the owner writes shows everywhere", async () => {
-    const calls = mockActions({ "/api/briefs": () => json(200, { s1: { title: "fix the login redirect", now: null } } satisfies Briefs) }, new Response(null, { status: 204 }));
+    const { calls } = daemonActions({ "/api/briefs": () => json(200, { s1: { title: "fix the login redirect", now: null } } satisfies Briefs) }, new Response(null, { status: 204 }));
     await open("/terminals/t1", live);
     const tabs = screen.getByRole("tablist", { name: "Terminals in fix login" });
     const tab = await within(tabs).findByRole("tab", { name: /^sonnet fix the login redirect/ });
@@ -3236,7 +3233,7 @@ describe("App", () => {
   it("opens a workspace's changes at a file its terminal names, on ⌘-click", async () => {
     const login = { path: "src/login.ts", from: null, status: "modified", added: 1, removed: 0, uncommitted: true, patch: "@@ -1 +1,2 @@\n a\n+b" };
     const named = { base: "main", commits: [], files: [{ ...login, path: "README.md" }, login] };
-    mockActions({ "/api/workspaces/:id/changes": () => json(200, named) });
+    daemonActions({ "/api/workspaces/:id/changes": () => json(200, named) });
     xtermScreen.text = "● Update(src/login.ts)";
     try {
       await open("/terminals/t1", live);

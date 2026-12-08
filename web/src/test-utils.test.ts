@@ -83,8 +83,21 @@ describe("fakeDaemon", () => {
   it("answers a route whose request body is not JSON, and records the body as sent", async () => {
     const file = new Blob(["bytes"]);
     const { reads } = fakeDaemon({ "POST /api/workspaces/:id/files": () => json(201, { saved: true }) });
-    expect(await body(await fetch("/api/workspaces/w1/files", { method: "POST", body: file }))).toEqual({ saved: true });
-    expect(reads).toEqual([{ url: "/api/workspaces/w1/files", method: "POST", body: file }]);
+    expect(await body(await fetch("/api/workspaces/w1/files?name=a.txt", { method: "POST", body: file }))).toEqual({ saved: true });
+    expect(reads).toEqual([{ url: "/api/workspaces/w1/files?name=a.txt", method: "POST", body: file }]);
+  });
+
+  it("matches a route on the path alone, and hands the reply the whole URL", async () => {
+    const seen: string[] = [];
+    fakeDaemon({
+      "/api/terminals/:id/files": (_init, url) => {
+        seen.push(url);
+        return json(201, { path: "/tmp/a b.txt" });
+      },
+    });
+    expect(await body(await fetch("/api/terminals/t1/files?name=a%20b.txt", { method: "POST" }))).toEqual({ path: "/tmp/a b.txt" });
+    expect(await body(await fetch("/api/attention?after=3#top"))).toEqual({ items: [] });
+    expect(seen).toEqual(["/api/terminals/t1/files?name=a%20b.txt"]);
   });
 
   it("throws unexpected request for a request with no route, no default and an empty queue", async () => {
