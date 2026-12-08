@@ -593,7 +593,7 @@ mod tests {
             Ok(Target::Machine(vps))
         );
         assert_eq!(
-            place_gate(&view, &settings, LOGIN),
+            place_gate(&view, &settings, LOGIN, false),
             Ok(Target::Machine(vps))
         );
     }
@@ -612,7 +612,7 @@ mod tests {
             place_run(&view, &settings, LOGIN, &mut reserved),
             Err(reasons.clone())
         );
-        assert_eq!(place_gate(&view, &settings, LOGIN), Err(reasons));
+        assert_eq!(place_gate(&view, &settings, LOGIN, false), Err(reasons));
     }
 
     #[test]
@@ -648,7 +648,7 @@ mod tests {
             Ok(Target::Machine(vps))
         );
         assert_eq!(
-            place_gate(&view, &settings, LOGIN),
+            place_gate(&view, &settings, LOGIN, false),
             Ok(Target::Machine(vps))
         );
 
@@ -661,7 +661,7 @@ mod tests {
             place_run(&alone, &settings, LOGIN, &mut reserved),
             Err(reasons.clone())
         );
-        assert_eq!(place_gate(&alone, &settings, LOGIN), Err(reasons));
+        assert_eq!(place_gate(&alone, &settings, LOGIN, false), Err(reasons));
     }
 
     #[test]
@@ -681,7 +681,7 @@ mod tests {
             Ok(Target::Machine(vps))
         );
         assert_eq!(
-            place_gate(&view, &settings, LOGIN),
+            place_gate(&view, &settings, LOGIN, false),
             Ok(Target::Machine(vps))
         );
     }
@@ -719,7 +719,7 @@ mod tests {
             Ok(Target::Machine(vps))
         );
         assert_eq!(
-            place_gate(&view, &settings, LOGIN),
+            place_gate(&view, &settings, LOGIN, false),
             Ok(Target::Machine(vps))
         );
 
@@ -919,7 +919,7 @@ mod tests {
             Err(vec!["mac: sessions 4 at limit 4".to_owned()])
         );
         assert_eq!(
-            place_gate(&view, &settings, LOGIN),
+            place_gate(&view, &settings, LOGIN, false),
             Ok(Target::Machine(mac))
         );
     }
@@ -1057,7 +1057,7 @@ mod tests {
             Ok(Target::Machine(vps))
         );
         assert_eq!(
-            place_gate(&view(None), &settings, LOGIN),
+            place_gate(&view(None), &settings, LOGIN, false),
             Err(vec!["vps: no factory-build skill".to_owned()])
         );
     }
@@ -1118,7 +1118,7 @@ mod tests {
             .online(mac)
             .build();
         assert_eq!(
-            place_gate(&view, &settings, LOGIN),
+            place_gate(&view, &settings, LOGIN, false),
             Ok(Target::Machine(mac))
         );
     }
@@ -1137,7 +1137,7 @@ mod tests {
             .online(vps)
             .build();
         assert_eq!(
-            place_gate(&view, &settings, LOGIN),
+            place_gate(&view, &settings, LOGIN, false),
             Err(vec![
                 "mac: load 1.5 over limit 1.0".to_owned(),
                 "vps: free disk 1.0 GB under limit 10.0 GB".to_owned(),
@@ -1249,7 +1249,7 @@ mod tests {
             Ok(Target::Machine(mac))
         );
         assert_eq!(
-            place_gate(&view, &settings, LOGIN),
+            place_gate(&view, &settings, LOGIN, false),
             Ok(Target::Machine(mac))
         );
     }
@@ -1521,7 +1521,7 @@ mod tests {
         );
         // A gate keeps today's order: the lowest load.
         assert_eq!(
-            place_gate(&view, &settings, "tomkaczocha"),
+            place_gate(&view, &settings, "tomkaczocha", false),
             Ok(Target::Machine(vps))
         );
     }
@@ -1708,5 +1708,126 @@ mod tests {
             place_run(&view, &settings, "tomkaczocha", &mut Reserved::default()),
             Ok(Target::Machine(vps))
         );
+    }
+
+    mod gate_session {
+        use super::*;
+        use foundry_proto::messages::GATE_SESSION_SINCE;
+
+        fn reviewing() -> MachineHeld {
+            MachineHeld {
+                review: true,
+                ..holds(&[LOGIN], false)
+            }
+        }
+
+        #[test]
+        fn with_review_gate_a_gate_needs_review_gate_and_no_factory_build_skill() {
+            let (mac, vps, settings) = two();
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 0, 0.5))
+                .held(mac, holds(&[LOGIN], true))
+                .held(vps, reviewing())
+                .online(mac)
+                .online(vps)
+                .speaks(mac, GATE_SESSION_SINCE)
+                .speaks(vps, GATE_SESSION_SINCE)
+                .build();
+            assert_eq!(
+                place_gate(&view, &settings, LOGIN, true),
+                Ok(Target::Machine(vps))
+            );
+            assert_eq!(
+                place_gate(&view, &settings, LOGIN, false),
+                Ok(Target::Machine(mac))
+            );
+        }
+
+        #[test]
+        fn with_review_gate_a_gate_needs_a_free_session_and_a_paused_machine_takes_none() {
+            let (mac, _, settings) = two();
+            let full = StoreView::builder()
+                .sample(sample(mac, 4, 0.1))
+                .held(mac, reviewing())
+                .online(mac)
+                .speaks(mac, GATE_SESSION_SINCE)
+                .build();
+            assert_eq!(
+                place_gate(&full, &settings, LOGIN, true),
+                Err(vec!["mac: sessions 4 at limit 4".to_owned()])
+            );
+            let free = StoreView::builder()
+                .sample(sample(mac, 3, 0.1))
+                .held(mac, reviewing())
+                .online(mac)
+                .speaks(mac, GATE_SESSION_SINCE)
+                .build();
+            assert_eq!(
+                place_gate(&free, &settings, LOGIN, true),
+                Ok(Target::Machine(mac))
+            );
+            assert!(place_gate(&free, &paused(settings.clone(), mac), LOGIN, true).is_err());
+            assert_eq!(
+                place_gate(&free, &paused(settings, mac), LOGIN, false),
+                Err(vec!["mac: no factory-build skill".to_owned()])
+            );
+        }
+
+        #[test]
+        fn with_review_gate_a_gate_goes_to_no_machine_older_than_gate_session_since() {
+            let (_, vps, settings) = two();
+            let view = |speaks: Option<u16>| {
+                let view = StoreView::builder()
+                    .sample(sample(vps, 0, 0.1))
+                    .held(vps, reviewing())
+                    .online(vps);
+                match speaks {
+                    Some(speaks) => view.speaks(vps, speaks),
+                    None => view,
+                }
+                .build()
+            };
+            assert_eq!(
+                place_gate(&view(Some(GATE_SESSION_SINCE - 1)), &settings, LOGIN, true),
+                Err(vec![format!(
+                    "vps: speaks protocol {}, below GATE_SESSION_SINCE",
+                    GATE_SESSION_SINCE - 1
+                )])
+            );
+            assert_eq!(
+                place_gate(&view(None), &settings, LOGIN, true),
+                Err(vec![
+                    "vps: its protocol is not known, so it may be below GATE_SESSION_SINCE"
+                        .to_owned()
+                ])
+            );
+            assert_eq!(
+                place_gate(&view(Some(GATE_SESSION_SINCE)), &settings, LOGIN, true),
+                Ok(Target::Machine(vps))
+            );
+        }
+
+        #[test]
+        fn with_review_gate_a_gate_lists_each_machine_it_refused() {
+            let (mac, vps, settings) = two();
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 4, 0.5))
+                .held(mac, holds(&[LOGIN], true))
+                .held(vps, reviewing())
+                .online(mac)
+                .online(vps)
+                .speaks(mac, GATE_SESSION_SINCE)
+                .speaks(vps, GATE_SESSION_SINCE)
+                .build();
+            assert_eq!(
+                place_gate(&view, &settings, LOGIN, true),
+                Err(vec![
+                    "mac: no review-gate".to_owned(),
+                    "vps: sessions 4 at limit 4".to_owned(),
+                ])
+            );
+        }
     }
 }
