@@ -224,7 +224,7 @@ pub fn render(
                 }
             }
             AnyRecord::Session(r) => {
-                if !r.deleted {
+                if r.is_live() {
                     by_machine.entry(r.owner).or_default().live_sessions.push(r);
                 }
             }
@@ -250,7 +250,7 @@ pub fn render(
     out
 }
 
-/// The machine's line, then a line for each of its sessions that is not deleted.
+/// The machine's line, then a line for each of its live sessions.
 fn write_machine_lines(
     out: &mut String,
     name: &str,

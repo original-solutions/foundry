@@ -62,6 +62,16 @@ pub struct Session {
     pub since: Option<u64>,
 }
 
+impl Record<Session> {
+    pub fn is_live(&self) -> bool {
+        !self.deleted
+            && !matches!(
+                self.body.state,
+                SessionState::Finished | SessionState::Failed
+            )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct MachineSample {
