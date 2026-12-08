@@ -736,20 +736,20 @@ fn open(operation: &Operation) -> bool {
 fn creation(found: Vec<Operation>) -> Creation {
     let made = named(&found);
     let mut taken = taken(found);
+    let finished = taken
+        .iter()
+        .position(|operation| operation.state == OpState::Finished);
+    if let (Some(made), Some(_)) = (&made, finished) {
+        return Creation::Named(made.clone());
+    }
     if let Some(at) = taken.iter().position(open) {
         return Creation::Running {
             operation: taken.swap_remove(at),
             made,
         };
     }
-    if let Some(at) = taken
-        .iter()
-        .position(|operation| operation.state == OpState::Finished)
-    {
-        return match made {
-            Some(made) => Creation::Named(made),
-            None => Creation::Unnamed(taken.swap_remove(at)),
-        };
+    if let Some(at) = finished {
+        return Creation::Unnamed(taken.swap_remove(at));
     }
     match taken.pop() {
         None => made.map_or(Creation::Unsent, Creation::Named),
@@ -1165,17 +1165,23 @@ impl Manual {
                 self.created();
             }
             Creation::Refused { operation, made } => {
-                self.inflight.remove(&key);
                 let refusal = Refusal::new(
                     operation.error.clone().unwrap_or_default(),
                     operation.error_message.clone().unwrap_or_default(),
                 );
                 match made {
-                    Some(made) => {
-                        self.name_workspace(made);
-                        self.abandon_create(&refusal.to_string());
+                    Some(made) => self.name_workspace(made),
+                    None => {
+                        if !self.read_key_again(vims, &key, &operation) {
+                            return;
+                        }
                     }
-                    None => self.create_refused(&refusal),
+                }
+                self.inflight.remove(&key);
+                if self.record.vims_id.is_some() {
+                    self.abandon_create(&refusal.to_string());
+                } else {
+                    self.create_refused(&refusal);
                 }
             }
             Creation::Running { operation, made } => {
@@ -1211,43 +1217,53 @@ impl Manual {
     }
 
     fn read_key_again(&mut self, vims: &dyn Vims, key: &str, operation: &Operation) -> bool {
-        if self.record.vims_id.is_some() {
-            return true;
-        }
-        match vims.operations_by_key(key) {
-            Ok(found) => match creation(found) {
-                Creation::Running { operation, made } => {
-                    if let Some(made) = made {
-                        self.name_workspace(made);
-                    }
-                    self.inflight.insert(key.to_owned(), Some(operation.id));
-                    false
-                }
-                Creation::Unnamed(operation) => {
-                    self.inflight.insert(key.to_owned(), Some(operation.id));
-                    self.unknown_create("Vims ended the create without naming a workspace");
-                    false
-                }
-                Creation::Named(made)
-                | Creation::Refused {
-                    made: Some(made), ..
-                }
-                | Creation::Ended {
-                    made: Some(made), ..
-                } => {
-                    self.name_workspace(made);
-                    true
-                }
-                Creation::Unsent
-                | Creation::Refused { made: None, .. }
-                | Creation::Ended { made: None, .. } => true,
-            },
+        let found = match vims.operations_by_key(key) {
+            Ok(found) => found,
+            Err(_) if self.record.vims_id.is_some() => return true,
             Err(error) => {
                 self.inflight
                     .insert(key.to_owned(), Some(operation.id.clone()));
                 self.unknown_create(&error.to_string());
+                return false;
+            }
+        };
+        let held = self.record.vims_id.is_some();
+        match creation(found) {
+            Creation::Running { operation, made } => {
+                if let Some(made) = made {
+                    self.name_workspace(made);
+                }
+                self.inflight.insert(key.to_owned(), Some(operation.id));
                 false
             }
+            Creation::Named(made) => {
+                self.name_workspace(made);
+                self.inflight.remove(key);
+                self.created();
+                false
+            }
+            Creation::Unnamed(_) if held => {
+                self.inflight.remove(key);
+                self.created();
+                false
+            }
+            Creation::Unnamed(operation) => {
+                self.inflight.insert(key.to_owned(), Some(operation.id));
+                self.unknown_create("Vims ended the create without naming a workspace");
+                false
+            }
+            Creation::Refused {
+                made: Some(made), ..
+            }
+            | Creation::Ended {
+                made: Some(made), ..
+            } => {
+                self.name_workspace(made);
+                true
+            }
+            Creation::Unsent
+            | Creation::Refused { made: None, .. }
+            | Creation::Ended { made: None, .. } => true,
         }
     }
 
@@ -4308,6 +4324,15 @@ mod tests {
                     },
                 ),
                 (
+                    "a finished operation beside a workspace outranks a running one",
+                    vec![
+                        entry("op_1", OpState::Running, None),
+                        entry("op_2", OpState::Finished, None),
+                        entry(MADE, OpState::Running, None),
+                    ],
+                    Creation::Named(MADE.to_owned()),
+                ),
+                (
                     "finished naming no workspace",
                     vec![finished.clone()],
                     Creation::Unnamed(finished),
@@ -4661,6 +4686,293 @@ mod tests {
                 assert_eq!(rig.records()[0].vims_id.as_deref(), Some(MADE));
                 assert_eq!(rig.execs("manual-fetch").len(), 1);
                 assert!(rig.calls("operation show").is_empty());
+            }
+
+            fn shown(rig: &Rig, id: &str) -> bool {
+                rig.calls("operation show")
+                    .iter()
+                    .any(|call| call.argv().iter().any(|arg| arg == id))
+            }
+
+            fn shows(rig: &Rig, id: &str, found: serde_json::Value) {
+                rig.vims
+                    .when("operation show", id, Reply::ok(found.to_string()));
+            }
+
+            #[test]
+            fn a_lost_create_whose_followed_operation_fails_beside_a_finished_one_naming_the_workspace_goes_on()
+             {
+                let rig = Rig::new();
+                rig.vims.lose("golden:abc");
+                listed(
+                    &rig,
+                    1,
+                    json!([
+                        {"id": "op_1", "status": "running"},
+                        {"id": "op_2", "status": "running"}
+                    ]),
+                );
+                listed(
+                    &rig,
+                    1,
+                    json!([
+                        {"id": "op_1", "status": "failed"},
+                        {"id": "op_2", "status": "succeeded", "workspaceId": MADE}
+                    ]),
+                );
+                shows(&rig, "op_1", json!({"id": "op_1", "status": "failed"}));
+                rig.script("", 0);
+                let (_, mut manual) = rig.begin(start()).unwrap();
+                rig.finish(&mut manual);
+                let record = rig.records().remove(0);
+                assert!(!record.removed);
+                assert!(!record.setup_failed);
+                assert_eq!(record.vims_id.as_deref(), Some(MADE));
+                assert_eq!(rig.calls("new").len(), 1);
+                assert_eq!(rig.execs("manual-fetch").len(), 1);
+                assert!(!shown(&rig, "op_2"));
+            }
+
+            #[test]
+            fn a_lost_create_whose_followed_operation_finishes_unnamed_beside_a_running_one_follows_that_one()
+             {
+                let rig = Rig::new();
+                rig.vims.lose("golden:abc");
+                listed(
+                    &rig,
+                    1,
+                    json!([
+                        {"id": "op_1", "status": "running"},
+                        {"id": "op_2", "status": "running"}
+                    ]),
+                );
+                listed(
+                    &rig,
+                    1,
+                    json!([
+                        {"id": "op_1", "status": "succeeded"},
+                        {"id": "op_2", "status": "running"}
+                    ]),
+                );
+                shows(&rig, "op_1", json!({"id": "op_1", "status": "succeeded"}));
+                shows(
+                    &rig,
+                    "op_2",
+                    json!({"id": "op_2", "status": "succeeded", "workspaceId": MADE}),
+                );
+                rig.script("", 0);
+                let (_, mut manual) = rig.begin(start()).unwrap();
+                rig.finish(&mut manual);
+                let record = rig.records().remove(0);
+                assert!(!record.removed);
+                assert!(!record.setup_failed);
+                assert_eq!(record.vims_id.as_deref(), Some(MADE));
+                assert_eq!(rig.calls("new").len(), 1);
+                assert_eq!(rig.execs("manual-fetch").len(), 1);
+                assert!(shown(&rig, "op_2"));
+                assert!(rig.queue.list().is_empty(), "{:?}", rig.queue.list());
+            }
+
+            #[test]
+            fn a_lost_create_whose_followed_operation_finishes_unnamed_beside_a_running_one_and_a_workspace_goes_on()
+             {
+                let rig = Rig::new();
+                rig.vims.lose("golden:abc");
+                listed(
+                    &rig,
+                    1,
+                    json!([
+                        {"id": "op_1", "status": "running"},
+                        {"id": "op_2", "status": "running"}
+                    ]),
+                );
+                listed(
+                    &rig,
+                    1,
+                    json!([
+                        {"id": "op_1", "status": "succeeded"},
+                        {"id": "op_2", "status": "running"},
+                        {"id": MADE, "status": "ready"}
+                    ]),
+                );
+                shows(&rig, "op_1", json!({"id": "op_1", "status": "succeeded"}));
+                rig.script("", 0);
+                let (_, mut manual) = rig.begin(start()).unwrap();
+                rig.finish(&mut manual);
+                let record = rig.records().remove(0);
+                assert!(!record.removed);
+                assert!(!record.setup_failed);
+                assert_eq!(record.vims_id.as_deref(), Some(MADE));
+                assert_eq!(rig.execs("manual-fetch").len(), 1);
+                assert!(!shown(&rig, "op_2"));
+            }
+
+            #[test]
+            fn a_lost_create_named_beside_two_running_operations_follows_the_other_when_its_own_fails()
+             {
+                let rig = Rig::new();
+                rig.vims.lose("golden:abc");
+                listed(
+                    &rig,
+                    1,
+                    json!([
+                        {"id": "op_1", "status": "running"},
+                        {"id": "op_2", "status": "running"},
+                        {"id": MADE, "status": "ready"}
+                    ]),
+                );
+                listed(
+                    &rig,
+                    1,
+                    json!([
+                        {"id": "op_1", "status": "failed"},
+                        {"id": "op_2", "status": "running"},
+                        {"id": MADE, "status": "ready"}
+                    ]),
+                );
+                shows(&rig, "op_1", json!({"id": "op_1", "status": "failed"}));
+                shows(
+                    &rig,
+                    "op_2",
+                    json!({"id": "op_2", "status": "succeeded", "workspaceId": MADE}),
+                );
+                rig.script("", 0);
+                let (_, mut manual) = rig.begin(start()).unwrap();
+                rig.finish(&mut manual);
+                let record = rig.records().remove(0);
+                assert!(!record.removed);
+                assert!(!record.setup_failed);
+                assert_eq!(record.vims_id.as_deref(), Some(MADE));
+                assert_eq!(rig.execs("manual-fetch").len(), 1);
+                assert!(shown(&rig, "op_2"));
+            }
+
+            #[test]
+            fn a_lost_create_whose_followed_operation_fails_beside_a_running_one_and_a_workspace_names_it_at_once()
+             {
+                let rig = Rig::new();
+                rig.vims.lose("golden:abc");
+                listed(
+                    &rig,
+                    1,
+                    json!([
+                        {"id": "op_1", "status": "running"},
+                        {"id": "op_2", "status": "running"}
+                    ]),
+                );
+                listed(
+                    &rig,
+                    1,
+                    json!([
+                        {"id": "op_1", "status": "failed"},
+                        {"id": "op_2", "status": "running"},
+                        {"id": MADE, "status": "ready"}
+                    ]),
+                );
+                shows(&rig, "op_1", json!({"id": "op_1", "status": "failed"}));
+                rig.vims.when("operation show", "op_2", Reply::timeout());
+                rig.script("", 0);
+                let (_, mut manual) = rig.begin(start()).unwrap();
+                for _ in 0..40 {
+                    if rig.calls("operation list").len() == 2 {
+                        break;
+                    }
+                    assert!(!manual.step());
+                    rig.clock.advance(Duration::from_secs(31));
+                }
+                assert_eq!(rig.calls("operation list").len(), 2);
+                assert!(!shown(&rig, "op_2"));
+                let record = rig.records().remove(0);
+                assert_eq!(record.vims_id.as_deref(), Some(MADE));
+                assert!(!record.removed);
+                assert!(!record.setup_failed);
+            }
+
+            #[test]
+            fn a_lost_create_whose_followed_operation_is_rejected_beside_a_finished_one_waits_on_vims()
+             {
+                let rig = Rig::new();
+                rig.vims.lose("golden:abc");
+                listed(
+                    &rig,
+                    1,
+                    json!([
+                        {"id": "op_1", "status": "queued"},
+                        {"id": "op_2", "status": "succeeded"}
+                    ]),
+                );
+                listed(
+                    &rig,
+                    1,
+                    json!([
+                        {"id": "op_1", "status": "rejected",
+                         "error": {"code": "CREDIT_EXHAUSTED", "message": "no credit"}},
+                        {"id": "op_2", "status": "succeeded"}
+                    ]),
+                );
+                shows(
+                    &rig,
+                    "op_1",
+                    json!({"id": "op_1", "status": "rejected",
+                           "error": {"code": "CREDIT_EXHAUSTED", "message": "no credit"}}),
+                );
+                rig.script("", 0);
+                let (_, mut manual) = rig.begin(start()).unwrap();
+                for _ in 0..40 {
+                    if rig.calls("operation list").len() == 2 {
+                        break;
+                    }
+                    assert!(!manual.step());
+                    rig.clock.advance(Duration::from_secs(31));
+                }
+                assert_eq!(rig.calls("operation list").len(), 2);
+                waiting_on_vims(&rig);
+                assert!(!rig.records()[0].setup_failed);
+            }
+
+            #[test]
+            fn a_lost_create_named_while_running_goes_on_when_it_finishes_unnamed() {
+                let rig = Rig::new();
+                rig.vims.lose("golden:abc");
+                listed(
+                    &rig,
+                    1,
+                    json!([{"id": "op_1", "status": "running", "workspaceId": MADE}]),
+                );
+                listed(&rig, 1, json!([{"id": "op_1", "status": "succeeded"}]));
+                shows(&rig, "op_1", json!({"id": "op_1", "status": "succeeded"}));
+                rig.script("", 0);
+                let (_, mut manual) = rig.begin(start()).unwrap();
+                rig.finish(&mut manual);
+                let record = rig.records().remove(0);
+                assert!(!record.removed);
+                assert!(!record.setup_failed);
+                assert_eq!(record.vims_id.as_deref(), Some(MADE));
+                assert_eq!(rig.calls("operation list").len(), 2);
+                assert_eq!(rig.execs("manual-fetch").len(), 1);
+                assert!(rig.queue.list().is_empty(), "{:?}", rig.queue.list());
+            }
+
+            #[test]
+            fn a_create_answered_with_a_refusal_naming_its_workspace_keeps_the_workspace() {
+                let rig = Rig::new();
+                rig.vims.on(
+                    "new",
+                    Reply::ok(
+                        json!({"id": "op_1", "status": "refused", "workspaceId": MADE,
+                               "error": {"code": "CREDIT_EXHAUSTED", "message": "no credit"}})
+                        .to_string(),
+                    ),
+                );
+                rig.script("", 0);
+                let (_, mut manual) = rig.begin(start()).unwrap();
+                rig.finish(&mut manual);
+                let record = rig.records().remove(0);
+                assert!(!record.removed);
+                assert!(record.setup_failed);
+                assert_eq!(record.vims_id.as_deref(), Some(MADE));
+                assert_eq!(rig.calls("new").len(), 1);
+                assert!(rig.execs("manual-fetch").is_empty());
             }
         }
 
