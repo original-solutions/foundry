@@ -233,8 +233,6 @@ impl GitAuth {
     }
 }
 
-/// Gives `command`, a git call with no arguments yet, the hardening of [`GitAuth::apply`] and no
-/// token: the `-c` settings, git's repo-local variables cleared and the pinned environment.
 pub fn harden(command: &mut Command) {
     assert!(
         command.get_args().len() == 0,
