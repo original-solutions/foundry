@@ -482,7 +482,18 @@ mod tests {
     #[test]
     fn the_review_setup_comes_with_the_protocol_after_refused_runs_and_this_build_speaks_it() {
         assert_eq!(REVIEW_SETUP_SINCE, REFUSED_RUNS_SINCE + 1);
-        assert_eq!(PROTOCOL, REVIEW_SETUP_SINCE);
+        const { assert!(PROTOCOL >= REVIEW_SETUP_SINCE) };
+    }
+
+    mod gate_session {
+        use super::super::*;
+
+        #[test]
+        fn the_gate_session_comes_with_the_protocol_after_the_review_setup_and_this_build_speaks_it()
+        {
+            assert_eq!(GATE_SESSION_SINCE, REVIEW_SETUP_SINCE + 1);
+            assert_eq!(PROTOCOL, GATE_SESSION_SINCE);
+        }
     }
 
     #[test]
