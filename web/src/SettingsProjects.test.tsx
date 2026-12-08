@@ -1423,6 +1423,11 @@ describe("SettingsProjects: the projects table", () => {
       expect(within(block("demo")).getByTestId("coverage").textContent).toBe("No online machine reports holding this login.");
     });
 
+    it("keeps the amber line, not held on 0/0 machines, when it knows no machine", async () => {
+      await show({ factory, machines: [], held: {} });
+      expect(within(block("demo")).getByTestId("coverage").textContent).toBe("No online machine reports holding this login.");
+    });
+
     it("keeps the full line when a machine does not hold it", async () => {
       await show({ factory, machines, held: { m1: held(["os-factory"]), m2: held([]) } });
       expect(within(block("demo")).getByTestId("coverage").textContent).toBe("os-factory · held on personal-mac · not on studio-mini");
