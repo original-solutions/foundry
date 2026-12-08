@@ -2467,7 +2467,21 @@ mod tests {
                 assert_eq!(pass(&rig, &run), ready(), "{state:?}");
                 assert_eq!(rig.events(&run).len(), before, "{state:?}");
                 assert_eq!(turn_reads(&rig), reads, "{state:?}");
+                no_writes(&rig);
             }
+        }
+
+        #[test]
+        fn an_idle_session_asking_a_question_still_goes_stuck() {
+            let (mut rig, run) = sent_back_unrecorded();
+            show_with(&mut rig, SessionState::Idle, 2, 2, true);
+            rig.worker.on_turn(Ok(TurnText {
+                message: String::new(),
+                question: Some("Which one?".into()),
+                api_error: None,
+            }));
+            let step = pass(&rig, &run);
+            assert!(matches!(step, BuildStep::Stuck { .. }), "{step:?}");
         }
 
         #[test]
