@@ -15,9 +15,11 @@ use foundry_proto::factory::{RunId, TurnMode};
 
 use super::gh::{Answer, command_text, finish, label_write_of};
 use super::read::{
-    Activity, Blocker, ChangedFile, ChangedFiles, CheckState, CheckStatus, FactoryIdentity,
-    Feedback, IssueDetail, IssueLabels, IssueSnapshot, IssueSummary, Listing, Mergeable,
-    OpenPullRequest, PullRequest, SnapshotIssue, factory_state, is_instructor,
+    Activity, ApprovalIssue, Blocker, ChangedFile, ChangedFiles, CheckState, CheckStatus,
+    EditHistory, FactoryIdentity, Feedback, IssueDetail, IssueLabels, IssueSnapshot, IssueSummary,
+    Listing, Mergeable, OpenPullRequest, PullRequest, SnapshotIssue, Timeline, edited_since,
+    factory_state, is_instructor, judge_approval, judge_claimed_approval, text_changes_since,
+    timeline_reaches,
 };
 use super::write::{IssueComment, OwnComment, Retried};
 use super::{
@@ -25,7 +27,7 @@ use super::{
     forward_tracker,
 };
 use crate::factory::lifecycle::State;
-use crate::factory::lifecycle::approval::{Approval, Refusal};
+use crate::factory::lifecycle::approval::Approval;
 use crate::factory::worker::Target;
 
 /// A tracker that answers from a script and records every call.
@@ -264,6 +266,29 @@ pub enum Op {
     NewestOwn,
 }
 
+impl Op {
+    fn writes(self) -> bool {
+        matches!(
+            self,
+            Op::SetState
+                | Op::RetryStuck
+                | Op::Assign
+                | Op::Unassign
+                | Op::CreateIssueComment
+                | Op::CreatePrComment
+                | Op::EditIssueComment
+                | Op::CreateLabel
+                | Op::EnsureLabels
+                | Op::MarkPrReady
+                | Op::MarkPrDraft
+                | Op::PostComment
+                | Op::CommentOnPr
+                | Op::UpsertStatusComment
+                | Op::PostClaim
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FakeIssue {
     pub title: String,
@@ -272,9 +297,7 @@ pub struct FakeIssue {
     pub assignees: Vec<String>,
     pub labels: Vec<String>,
     pub closed: bool,
-    pub approval: Approval,
-    pub text_check: TextCheck,
-    pub text_edited: bool,
+    pub history: ApprovalIssue,
     pub blocked_by: Vec<Blocker>,
     pub activity: Activity,
 }
@@ -288,9 +311,18 @@ impl Default for FakeIssue {
             assignees: Vec::new(),
             labels: Vec::new(),
             closed: false,
-            approval: Approval::Refused(Refusal::LabelNotFound),
-            text_check: TextCheck::Unchanged,
-            text_edited: false,
+            history: ApprovalIssue {
+                timeline_items: Timeline {
+                    total_count: 0,
+                    nodes: Vec::new(),
+                },
+                last_edited_at: None,
+                editor: None,
+                user_content_edits: EditHistory {
+                    total_count: 0,
+                    nodes: Vec::new(),
+                },
+            },
             blocked_by: Vec::new(),
             activity: Activity {
                 comments: Vec::new(),
@@ -405,11 +437,22 @@ impl Repo {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Fault {
+    Fail,
+    Lose,
+}
+
 #[derive(Debug, Default)]
 struct Hub {
     repos: BTreeMap<String, Repo>,
-    failures: BTreeMap<Op, TrackerError>,
     next_comment: u64,
+    calls: Vec<(Op, String)>,
+    fails: Vec<(Op, usize)>,
+    loses: Vec<(Op, usize)>,
+    fail_at: Option<(usize, bool)>,
+    close_after: Option<(String, u64, Op, usize)>,
+    quiet: Option<std::thread::ThreadId>,
 }
 
 impl Hub {
@@ -425,6 +468,61 @@ impl Hub {
         self.next_comment += 1;
         self.next_comment
     }
+
+    fn enter(&mut self, op: Op, line: String) -> Option<Fault> {
+        if self.quiet == Some(std::thread::current().id()) {
+            return None;
+        }
+        if let Some((repo, issue, watched, times)) = &self.close_after
+            && *watched == op
+            && self.calls.iter().filter(|(known, _)| *known == op).count() >= *times
+            && let Some(known) = self
+                .repos
+                .get_mut(repo)
+                .and_then(|at| at.issues.get_mut(issue))
+        {
+            known.closed = true;
+        }
+        self.calls.push((op, line));
+        let index = self.calls.len() - 1;
+        if let Some((at, lose)) = self.fail_at
+            && at == index
+        {
+            self.fail_at = None;
+            return Some(if lose { Fault::Lose } else { Fault::Fail });
+        }
+        if take(&mut self.fails, op) {
+            return Some(Fault::Fail);
+        }
+        if take(&mut self.loses, op) {
+            return Some(Fault::Lose);
+        }
+        None
+    }
+}
+
+fn take(faults: &mut [(Op, usize)], op: Op) -> bool {
+    match faults
+        .iter_mut()
+        .find(|(known, left)| *known == op && *left > 0)
+    {
+        Some((_, left)) => {
+            *left -= 1;
+            true
+        }
+        None => false,
+    }
+}
+
+fn injected(op: Op, why: &str) -> TrackerError {
+    TrackerError::Other {
+        kind: OtherKind::Failed,
+        message: format!("`{op:?}` failed: {why}"),
+    }
+}
+
+fn joined(names: &[String]) -> String {
+    names.join(",")
 }
 
 fn stamp(id: u64) -> String {
@@ -547,8 +645,143 @@ impl FakeGitHub {
             .unwrap_or_default()
     }
 
-    pub fn fail(&self, op: Op, error: TrackerError) {
-        self.lock().failures.insert(op, error);
+    pub fn calls(&self) -> Vec<(Op, String)> {
+        self.lock().calls.clone()
+    }
+
+    pub fn writes(&self) -> Vec<(Op, String)> {
+        self.calls_where(Op::writes)
+    }
+
+    pub fn reads(&self) -> Vec<(Op, String)> {
+        self.calls_where(|op| matches!(op, Op::PrFeedback | Op::ActivitySince))
+    }
+
+    pub fn fail(&self, op: Op, times: usize) {
+        self.lock().fails.push((op, times));
+    }
+
+    pub fn lose(&self, op: Op, times: usize) {
+        self.lock().loses.push((op, times));
+    }
+
+    pub fn fail_at(&self, index: usize, lose: bool) {
+        self.lock().fail_at = Some((index, lose));
+    }
+
+    pub fn close_after(&self, repo: &str, issue: u64, op: Op, times: usize) {
+        self.lock().close_after = Some((repo.to_owned(), issue, op, times));
+    }
+
+    pub fn set_pull(&self, repo: &str, pull: PullRequest) {
+        self.edit(repo, |at| match at.pulls.get_mut(&pull.number) {
+            Some(known) => known.pull = pull,
+            None => {
+                let number = pull.number;
+                let mut fresh = FakePull::new(number, &pull.head_ref, &pull.head_sha);
+                fresh.pull = pull;
+                at.pulls.insert(number, fresh);
+            }
+        });
+    }
+
+    pub fn set_feedback(&self, repo: &str, pr: u64, feedback: Vec<Feedback>) {
+        self.edit(repo, |at| {
+            at.pulls
+                .get_mut(&pr)
+                .unwrap_or_else(|| panic!("no pull {pr} in {repo}"))
+                .feedback = feedback;
+        });
+    }
+
+    pub fn set_closed(&self, repo: &str, issue: u64, closed: bool) {
+        self.edit_issue(repo, issue, |known| known.closed = closed);
+    }
+
+    pub fn set_labels(&self, repo: &str, issue: u64, labels: &[&str]) {
+        self.edit_issue(repo, issue, |known| {
+            known.labels = labels.iter().map(|label| (*label).to_owned()).collect();
+        });
+    }
+
+    pub fn set_assignees(&self, repo: &str, issue: u64, assignees: &[&str]) {
+        self.edit_issue(repo, issue, |known| {
+            known.assignees = assignees.iter().map(|login| (*login).to_owned()).collect();
+        });
+    }
+
+    pub fn set_activity(&self, repo: &str, issue: u64, activity: Activity) {
+        self.edit_issue(repo, issue, |known| known.activity = activity);
+    }
+
+    pub fn set_history(&self, repo: &str, issue: u64, history: ApprovalIssue) {
+        self.edit_issue(repo, issue, |known| known.history = history);
+    }
+
+    pub fn comments(&self, repo: &str, issue: u64) -> Vec<String> {
+        self.lock()
+            .repos
+            .get(repo)
+            .and_then(|at| at.comments.get(&issue))
+            .map(|comments| comments.iter().map(|c| c.body.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn labels(&self, repo: &str, issue: u64) -> Vec<String> {
+        self.known_issue(repo, issue).labels
+    }
+
+    pub fn assignees(&self, repo: &str, issue: u64) -> Vec<String> {
+        self.known_issue(repo, issue).assignees
+    }
+
+    fn calls_where(&self, keep: impl Fn(Op) -> bool) -> Vec<(Op, String)> {
+        self.lock()
+            .calls
+            .iter()
+            .filter(|(op, _)| keep(*op))
+            .cloned()
+            .collect()
+    }
+
+    fn known_issue(&self, repo: &str, issue: u64) -> FakeIssue {
+        self.lock()
+            .repos
+            .get(repo)
+            .and_then(|at| at.issues.get(&issue))
+            .cloned()
+            .unwrap_or_else(|| panic!("no issue {issue} in {repo}"))
+    }
+
+    fn edit_issue(&self, repo: &str, issue: u64, change: impl FnOnce(&mut FakeIssue)) {
+        change(
+            self.lock()
+                .repos
+                .get_mut(repo)
+                .and_then(|at| at.issues.get_mut(&issue))
+                .unwrap_or_else(|| panic!("no issue {issue} in {repo}")),
+        );
+    }
+
+    fn call<T>(
+        &self,
+        op: Op,
+        line: String,
+        run: impl FnOnce() -> Result<T, TrackerError>,
+    ) -> Result<T, TrackerError> {
+        let fault = self.lock().enter(op, line);
+        match fault {
+            None => run(),
+            Some(Fault::Fail) => Err(injected(op, "injected failure")),
+            Some(Fault::Lose) => run().and_then(|_| Err(injected(op, "answer lost"))),
+        }
+    }
+
+    fn quietly<T>(&self, run: impl FnOnce() -> T) -> T {
+        let before = self.lock().quiet.replace(std::thread::current().id());
+        let answer = run();
+        self.lock().quiet = before;
+        answer
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Hub> {
@@ -559,31 +792,76 @@ impl FakeGitHub {
         change(self.lock().repos.entry(repo.to_owned()).or_default());
     }
 
-    fn failure(&self, op: Op) -> Result<(), TrackerError> {
-        match self.lock().failures.remove(&op) {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
-    }
-
     fn read<T>(
         &self,
         op: Op,
+        line: String,
         repo: &str,
         answer: impl FnOnce(&Repo) -> Result<T, TrackerError>,
     ) -> Result<T, TrackerError> {
-        self.failure(op)?;
-        answer(self.lock().repo(repo)?)
+        self.call(op, line, || answer(self.lock().repo(repo)?))
     }
 
     fn write<T>(
         &self,
         op: Op,
+        line: String,
         repo: &str,
         change: impl FnOnce(&mut Repo) -> Result<T, TrackerError>,
     ) -> Result<T, TrackerError> {
-        self.failure(op)?;
-        change(self.lock().repo_mut(repo)?)
+        self.call(op, line, || change(self.lock().repo_mut(repo)?))
+    }
+
+    fn open_blockers_of(&self, repo: &str, issue: u64) -> Result<Vec<Blocker>, TrackerError> {
+        let hub = self.lock();
+        let blocked_by = hub.repo(repo)?.issue(issue)?.blocked_by.clone();
+        Ok(blocked_by
+            .into_iter()
+            .filter(|blocker| {
+                !hub.repos
+                    .get(&blocker.repo)
+                    .and_then(|at| at.issues.get(&blocker.number))
+                    .is_some_and(|known| known.closed)
+            })
+            .collect())
+    }
+
+    fn text_blockers_of(&self, repo: &str, body: &str) -> Result<Vec<Blocker>, TrackerError> {
+        let hub = self.lock();
+        let mut open = Vec::new();
+        for named in crate::factory::lifecycle::depends_on::blockers(body) {
+            let in_repo = named.repo.unwrap_or_else(|| repo.to_owned());
+            let known = hub.repo(&in_repo)?.issue(named.number)?;
+            if !known.closed {
+                open.push(Blocker {
+                    repo: in_repo,
+                    number: named.number,
+                });
+            }
+        }
+        Ok(open)
+    }
+
+    fn retry_stuck_of(&self, repo: &str, issue: u64, since: &str) -> Result<Retried, TrackerError> {
+        let stuck = self
+            .lock()
+            .repo(repo)?
+            .issue(issue)?
+            .labels
+            .iter()
+            .any(|l| l == State::Stuck.label());
+        if !stuck {
+            return Ok(Retried::NotStuck);
+        }
+        let instructors = match crate::factory::config::instructors(self, repo)? {
+            Ok(instructors) => instructors,
+            Err(why) => return Ok(Retried::NoInstructors(why)),
+        };
+        if self.text_check(repo, issue, since, &instructors, None)? != TextCheck::Unchanged {
+            return Ok(Retried::TextNotApproved);
+        }
+        self.lock().repo_mut(repo)?.move_to(issue, State::Ready)?;
+        Ok(Retried::Ready)
     }
 
     fn add_own_comment(
@@ -614,7 +892,7 @@ impl Tracker for FakeGitHub {
     }
 
     fn snapshot(&self, repo: &str, read_at: Duration) -> Result<IssueSnapshot, TrackerError> {
-        self.read(Op::Snapshot, repo, |at| {
+        self.read(Op::Snapshot, String::new(), repo, |at| {
             Ok(IssueSnapshot {
                 read_at,
                 label_writes: at.label_writes,
@@ -640,7 +918,7 @@ impl Tracker for FakeGitHub {
     }
 
     fn list_issues(&self, repo: &str, state: State) -> Result<Listing<IssueSummary>, TrackerError> {
-        self.read(Op::ListIssues, repo, |at| {
+        self.read(Op::ListIssues, state.label().to_owned(), repo, |at| {
             Ok(Listing {
                 items: at
                     .issues
@@ -661,7 +939,7 @@ impl Tracker for FakeGitHub {
     }
 
     fn issue(&self, repo: &str, number: u64) -> Result<IssueDetail, TrackerError> {
-        self.read(Op::Issue, repo, |at| {
+        self.read(Op::Issue, number.to_string(), repo, |at| {
             let issue = at.issue(number)?;
             Ok(IssueDetail {
                 number,
@@ -681,34 +959,49 @@ impl Tracker for FakeGitHub {
         repo: &str,
         numbers: &[u64],
     ) -> Result<BTreeMap<u64, IssueLabels>, TrackerError> {
-        self.read(Op::IssueLabels, repo, |at| {
-            Ok(numbers
+        self.read(
+            Op::IssueLabels,
+            numbers
                 .iter()
-                .filter_map(|number| {
-                    at.issues.get(number).map(|issue| {
-                        (
-                            *number,
-                            IssueLabels {
-                                number: *number,
-                                labels: issue.labels.clone(),
-                                closed: issue.closed,
-                            },
-                        )
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+            repo,
+            |at| {
+                Ok(numbers
+                    .iter()
+                    .filter_map(|number| {
+                        at.issues.get(number).map(|issue| {
+                            (
+                                *number,
+                                IssueLabels {
+                                    number: *number,
+                                    labels: issue.labels.clone(),
+                                    closed: issue.closed,
+                                },
+                            )
+                        })
                     })
-                })
-                .collect())
-        })
+                    .collect())
+            },
+        )
     }
 
     fn approval(
         &self,
         repo: &str,
         issue: u64,
-        _: &[String],
-        _: Option<&str>,
+        instructors: &[String],
+        bot: Option<&str>,
     ) -> Result<Approval, TrackerError> {
-        self.read(Op::Approval, repo, |at| {
-            Ok(at.issue(issue)?.approval.clone())
+        let line = format!("{issue} {}", joined(instructors));
+        self.read(Op::Approval, line, repo, |at| {
+            Ok(judge_approval(
+                &at.issue(issue)?.history,
+                State::Ready.label(),
+                instructors,
+                bot,
+            ))
         })
     }
 
@@ -716,11 +1009,17 @@ impl Tracker for FakeGitHub {
         &self,
         repo: &str,
         issue: u64,
-        _: &FactoryIdentity,
-        _: &[String],
+        identity: &FactoryIdentity,
+        instructors: &[String],
     ) -> Result<Approval, TrackerError> {
-        self.read(Op::ClaimedApproval, repo, |at| {
-            Ok(at.issue(issue)?.approval.clone())
+        let line = format!("{issue} {}", joined(instructors));
+        self.read(Op::ClaimedApproval, line, repo, |at| {
+            Ok(judge_claimed_approval(
+                &at.issue(issue)?.history,
+                State::Ready.label(),
+                identity,
+                instructors,
+            ))
         })
     }
 
@@ -728,59 +1027,58 @@ impl Tracker for FakeGitHub {
         &self,
         repo: &str,
         issue: u64,
-        _: &str,
-        _: &[String],
-        _: Option<&str>,
+        since: &str,
+        instructors: &[String],
+        bot: Option<&str>,
     ) -> Result<TextCheck, TrackerError> {
-        self.read(Op::TextCheck, repo, |at| Ok(at.issue(issue)?.text_check))
-    }
-
-    fn text_edited_since(&self, repo: &str, issue: u64, _: &str) -> Result<bool, TrackerError> {
-        self.read(Op::TextEditedSince, repo, |at| {
-            Ok(at.issue(issue)?.text_edited)
+        let line = format!("{issue} {since} {}", joined(instructors));
+        self.read(Op::TextCheck, line, repo, |at| {
+            let history = &at.issue(issue)?.history;
+            Ok(text_changes_since(
+                history,
+                since,
+                instructors,
+                bot,
+                timeline_reaches(history, since),
+            ))
         })
     }
 
-    fn open_blockers(&self, repo: &str, issue: u64) -> Result<Vec<Blocker>, TrackerError> {
-        self.failure(Op::OpenBlockers)?;
-        let hub = self.lock();
-        let blocked_by = hub.repo(repo)?.issue(issue)?.blocked_by.clone();
-        Ok(blocked_by
-            .into_iter()
-            .filter(|blocker| {
-                !hub.repos
-                    .get(&blocker.repo)
-                    .and_then(|at| at.issues.get(&blocker.number))
-                    .is_some_and(|known| known.closed)
-            })
-            .collect())
+    fn text_edited_since(&self, repo: &str, issue: u64, since: &str) -> Result<bool, TrackerError> {
+        self.read(
+            Op::TextEditedSince,
+            format!("{issue} {since}"),
+            repo,
+            |at| Ok(edited_since(&at.issue(issue)?.history, since)),
+        )
     }
 
-    fn text_blockers(&self, repo: &str, _: u64, body: &str) -> Result<Vec<Blocker>, TrackerError> {
-        self.failure(Op::TextBlockers)?;
-        let hub = self.lock();
-        let mut open = Vec::new();
-        for named in crate::factory::lifecycle::depends_on::blockers(body) {
-            let in_repo = named.repo.unwrap_or_else(|| repo.to_owned());
-            let known = hub.repo(&in_repo)?.issue(named.number)?;
-            if !known.closed {
-                open.push(Blocker {
-                    repo: in_repo,
-                    number: named.number,
-                });
-            }
-        }
-        Ok(open)
+    fn open_blockers(&self, repo: &str, issue: u64) -> Result<Vec<Blocker>, TrackerError> {
+        self.call(Op::OpenBlockers, issue.to_string(), || {
+            self.open_blockers_of(repo, issue)
+        })
+    }
+
+    fn text_blockers(
+        &self,
+        repo: &str,
+        issue: u64,
+        body: &str,
+    ) -> Result<Vec<Blocker>, TrackerError> {
+        self.call(Op::TextBlockers, issue.to_string(), || {
+            self.text_blockers_of(repo, body)
+        })
     }
 
     fn activity_since(
         &self,
         repo: &str,
         issue: u64,
-        _: &str,
-        _: &[String],
+        since: &str,
+        instructors: &[String],
     ) -> Result<Activity, TrackerError> {
-        self.read(Op::ActivitySince, repo, |at| {
+        let line = format!("{issue} {since} {}", joined(instructors));
+        self.read(Op::ActivitySince, line, repo, |at| {
             Ok(at.issue(issue)?.activity.clone())
         })
     }
@@ -793,7 +1091,8 @@ impl Tracker for FakeGitHub {
         floor: &str,
         instructors: &[String],
     ) -> Result<Vec<Feedback>, TrackerError> {
-        self.read(Op::PrFeedback, repo, |at| {
+        let line = format!("{pr} {since} {floor} {}", joined(instructors));
+        self.read(Op::PrFeedback, line, repo, |at| {
             let fake = at.pulls.get(&pr).ok_or_else(not_found)?;
             Ok(fake
                 .feedback
@@ -809,13 +1108,13 @@ impl Tracker for FakeGitHub {
     }
 
     fn pull_request(&self, repo: &str, number: u64) -> Result<Option<PullRequest>, TrackerError> {
-        self.read(Op::PullRequest, repo, |at| {
+        self.read(Op::PullRequest, number.to_string(), repo, |at| {
             Ok(at.pulls.get(&number).map(|fake| fake.pull.clone()))
         })
     }
 
     fn pull_request_text(&self, repo: &str, number: u64) -> Result<(String, String), TrackerError> {
-        self.read(Op::PullRequestText, repo, |at| {
+        self.read(Op::PullRequestText, number.to_string(), repo, |at| {
             let fake = at.pulls.get(&number).ok_or_else(not_found)?;
             Ok((fake.title.clone(), fake.body.clone()))
         })
@@ -826,7 +1125,7 @@ impl Tracker for FakeGitHub {
         repo: &str,
         head: &str,
     ) -> Result<Vec<OpenPullRequest>, TrackerError> {
-        self.read(Op::OpenPullRequestsOnHead, repo, |at| {
+        self.read(Op::OpenPullRequestsOnHead, head.to_owned(), repo, |at| {
             Ok(at.open_pulls(|fake| fake.pull.head_ref == head, repo, &self.login))
         })
     }
@@ -836,7 +1135,7 @@ impl Tracker for FakeGitHub {
         repo: &str,
         issue: u64,
     ) -> Result<Vec<OpenPullRequest>, TrackerError> {
-        self.read(Op::OpenPullRequestsClosing, repo, |at| {
+        self.read(Op::OpenPullRequestsClosing, issue.to_string(), repo, |at| {
             Ok(at.open_pulls(
                 |fake| fake.closes.contains(&issue) && fake.pull.base_ref == at.default_branch,
                 repo,
@@ -851,13 +1150,13 @@ impl Tracker for FakeGitHub {
         sha: &str,
         names: &[String],
     ) -> Result<Vec<CheckStatus>, TrackerError> {
-        self.read(Op::Checks, repo, |at| {
+        self.read(Op::Checks, sha.to_owned(), repo, |at| {
             Ok(checks_named(at.checks.get(sha), names))
         })
     }
 
     fn pull_request_files(&self, repo: &str, pr: u64) -> Result<ChangedFiles, TrackerError> {
-        self.read(Op::PullRequestFiles, repo, |at| {
+        self.read(Op::PullRequestFiles, pr.to_string(), repo, |at| {
             let fake = at.pulls.get(&pr).ok_or_else(not_found)?;
             Ok(ChangedFiles {
                 files: fake.files.clone(),
@@ -872,23 +1171,25 @@ impl Tracker for FakeGitHub {
         sha: &str,
         names: &[String],
     ) -> Result<Vec<CheckStatus>, TrackerError> {
-        self.read(Op::ActionsChecks, repo, |at| {
+        self.read(Op::ActionsChecks, sha.to_owned(), repo, |at| {
             Ok(checks_named(at.actions_checks.get(sha), names))
         })
     }
 
     fn default_branch(&self, repo: &str) -> Result<String, TrackerError> {
-        self.read(Op::DefaultBranch, repo, |at| Ok(at.default_branch.clone()))
+        self.read(Op::DefaultBranch, String::new(), repo, |at| {
+            Ok(at.default_branch.clone())
+        })
     }
 
     fn branch_tip(&self, repo: &str, branch: &str) -> Result<String, TrackerError> {
-        self.read(Op::BranchTip, repo, |at| {
+        self.read(Op::BranchTip, branch.to_owned(), repo, |at| {
             at.tips.get(branch).cloned().ok_or_else(not_found)
         })
     }
 
     fn file_at(&self, repo: &str, path: &str, sha: &str) -> Result<String, TrackerError> {
-        self.read(Op::FileAt, repo, |at| {
+        self.read(Op::FileAt, format!("{path} {sha}"), repo, |at| {
             at.files
                 .get(&(path.to_owned(), sha.to_owned()))
                 .cloned()
@@ -897,34 +1198,22 @@ impl Tracker for FakeGitHub {
     }
 
     fn set_state(&self, repo: &str, issue: u64, state: State) -> Result<(), TrackerError> {
-        self.write(Op::SetState, repo, |at| at.move_to(issue, state))
+        self.write(
+            Op::SetState,
+            format!("{issue} {}", state.label()),
+            repo,
+            |at| at.move_to(issue, state),
+        )
     }
 
-    fn retry_stuck(&self, repo: &str, issue: u64, _: &str) -> Result<Retried, TrackerError> {
-        self.failure(Op::RetryStuck)?;
-        let (stuck, text_check) = {
-            let hub = self.lock();
-            let known = hub.repo(repo)?.issue(issue)?;
-            (
-                known.labels.iter().any(|l| l == State::Stuck.label()),
-                known.text_check,
-            )
-        };
-        if !stuck {
-            return Ok(Retried::NotStuck);
-        }
-        if let Err(why) = crate::factory::config::instructors(self, repo)? {
-            return Ok(Retried::NoInstructors(why));
-        }
-        if text_check != TextCheck::Unchanged {
-            return Ok(Retried::TextNotApproved);
-        }
-        self.lock().repo_mut(repo)?.move_to(issue, State::Ready)?;
-        Ok(Retried::Ready)
+    fn retry_stuck(&self, repo: &str, issue: u64, since: &str) -> Result<Retried, TrackerError> {
+        self.call(Op::RetryStuck, format!("{issue} {since}"), || {
+            self.quietly(|| self.retry_stuck_of(repo, issue, since))
+        })
     }
 
     fn assign(&self, repo: &str, issue: u64, login: &str) -> Result<(), TrackerError> {
-        self.write(Op::Assign, repo, |at| {
+        self.write(Op::Assign, format!("{issue} {login}"), repo, |at| {
             let known = at.issue_mut(issue)?;
             if !known.assignees.iter().any(|a| a == login) {
                 known.assignees.push(login.to_owned());
@@ -934,14 +1223,14 @@ impl Tracker for FakeGitHub {
     }
 
     fn unassign(&self, repo: &str, issue: u64, login: &str) -> Result<(), TrackerError> {
-        self.write(Op::Unassign, repo, |at| {
+        self.write(Op::Unassign, format!("{issue} {login}"), repo, |at| {
             at.issue_mut(issue)?.assignees.retain(|a| a != login);
             Ok(())
         })
     }
 
     fn issue_comments(&self, repo: &str, issue: u64) -> Result<Vec<IssueComment>, TrackerError> {
-        self.read(Op::IssueComments, repo, |at| {
+        self.read(Op::IssueComments, issue.to_string(), repo, |at| {
             if !at.issues.contains_key(&issue) && !at.pulls.contains_key(&issue) {
                 return Err(not_found());
             }
@@ -950,11 +1239,13 @@ impl Tracker for FakeGitHub {
     }
 
     fn label_names(&self, repo: &str) -> Result<Vec<String>, TrackerError> {
-        self.read(Op::LabelNames, repo, |at| Ok(at.labels.clone()))
+        self.read(Op::LabelNames, String::new(), repo, |at| {
+            Ok(at.labels.clone())
+        })
     }
 
     fn create_label(&self, repo: &str, name: &str, _: &str, _: &str) -> Result<(), TrackerError> {
-        self.write(Op::CreateLabel, repo, |at| {
+        self.write(Op::CreateLabel, name.to_owned(), repo, |at| {
             if at.labels.iter().any(|known| known == name) {
                 return Err(TrackerError::Other {
                     kind: OtherKind::Failed,
@@ -967,19 +1258,20 @@ impl Tracker for FakeGitHub {
     }
 
     fn ensure_labels(&self, repo: &str) -> Result<Vec<State>, TrackerError> {
-        self.failure(Op::EnsureLabels)?;
-        super::write::ensure_labels(self, repo)
+        self.call(Op::EnsureLabels, String::new(), || {
+            self.quietly(|| super::write::ensure_labels(self, repo))
+        })
     }
 
     fn mark_pr_ready(&self, repo: &str, pr: u64) -> Result<(), TrackerError> {
-        self.write(Op::MarkPrReady, repo, |at| {
+        self.write(Op::MarkPrReady, pr.to_string(), repo, |at| {
             at.pull_mut(pr)?.pull.is_draft = false;
             Ok(())
         })
     }
 
     fn mark_pr_draft(&self, repo: &str, pr: u64) -> Result<(), TrackerError> {
-        self.write(Op::MarkPrDraft, repo, |at| {
+        self.write(Op::MarkPrDraft, pr.to_string(), repo, |at| {
             at.pull_mut(pr)?.pull.is_draft = true;
             Ok(())
         })
@@ -991,8 +1283,11 @@ impl Tracker for FakeGitHub {
         issue: u64,
         body: &CommentBody,
     ) -> Result<(), TrackerError> {
-        self.failure(Op::CreateIssueComment)?;
-        self.add_own_comment(repo, issue, body)
+        self.call(
+            Op::CreateIssueComment,
+            format!("{issue} {}", body.text()),
+            || self.add_own_comment(repo, issue, body),
+        )
     }
 
     fn create_pr_comment(
@@ -1001,16 +1296,21 @@ impl Tracker for FakeGitHub {
         pr: u64,
         body: &CommentBody,
     ) -> Result<(), TrackerError> {
-        self.write(Op::CreatePrComment, repo, |at| {
-            if !at.pulls.contains_key(&pr) {
-                return Err(not_found());
-            }
-            at.pr_comments
-                .entry(pr)
-                .or_default()
-                .push(body.text().to_owned());
-            Ok(())
-        })
+        self.write(
+            Op::CreatePrComment,
+            format!("{pr} {}", body.text()),
+            repo,
+            |at| {
+                if !at.pulls.contains_key(&pr) {
+                    return Err(not_found());
+                }
+                at.pr_comments
+                    .entry(pr)
+                    .or_default()
+                    .push(body.text().to_owned());
+                Ok(())
+            },
+        )
     }
 
     fn edit_issue_comment(
@@ -1019,16 +1319,21 @@ impl Tracker for FakeGitHub {
         id: u64,
         body: &CommentBody,
     ) -> Result<(), TrackerError> {
-        self.write(Op::EditIssueComment, repo, |at| {
-            let comment = at
-                .comments
-                .values_mut()
-                .flatten()
-                .find(|comment| comment.id == id)
-                .ok_or_else(not_found)?;
-            comment.body = body.text().to_owned();
-            Ok(())
-        })
+        self.write(
+            Op::EditIssueComment,
+            format!("{id} {}", body.text()),
+            repo,
+            |at| {
+                let comment = at
+                    .comments
+                    .values_mut()
+                    .flatten()
+                    .find(|comment| comment.id == id)
+                    .ok_or_else(not_found)?;
+                comment.body = body.text().to_owned();
+                Ok(())
+            },
+        )
     }
 }
 
@@ -1038,13 +1343,15 @@ impl Commenting for FakeGitHub {
     }
 
     fn post_comment(&self, repo: &str, issue: u64, body: &str) -> Result<(), TrackerError> {
-        self.failure(Op::PostComment)?;
-        super::write::post_comment(self, repo, issue, body)
+        self.call(Op::PostComment, format!("{issue} {body}"), || {
+            self.quietly(|| super::write::post_comment(self, repo, issue, body))
+        })
     }
 
     fn comment_on_pr(&self, repo: &str, pr: u64, body: &str) -> Result<(), TrackerError> {
-        self.failure(Op::CommentOnPr)?;
-        super::write::comment_on_pr(self, repo, pr, body)
+        self.call(Op::CommentOnPr, format!("{pr} {body}"), || {
+            self.quietly(|| super::write::comment_on_pr(self, repo, pr, body))
+        })
     }
 
     fn upsert_status_comment(
@@ -1054,8 +1361,9 @@ impl Commenting for FakeGitHub {
         identity: &FactoryIdentity,
         body: &str,
     ) -> Result<(), TrackerError> {
-        self.failure(Op::UpsertStatusComment)?;
-        super::write::upsert_status_comment(self, repo, issue, identity, body)
+        self.call(Op::UpsertStatusComment, format!("{issue} {body}"), || {
+            self.quietly(|| super::write::upsert_status_comment(self, repo, issue, identity, body))
+        })
     }
 
     fn post_claim(
@@ -1066,8 +1374,9 @@ impl Commenting for FakeGitHub {
         target: &Target,
         mode: TurnMode,
     ) -> Result<(), TrackerError> {
-        self.failure(Op::PostClaim)?;
-        super::write::post_claim(self, repo, issue, run, target, mode)
+        self.call(Op::PostClaim, issue.to_string(), || {
+            self.quietly(|| super::write::post_claim(self, repo, issue, run, target, mode))
+        })
     }
 
     fn newest_own(
@@ -1076,8 +1385,9 @@ impl Commenting for FakeGitHub {
         issue: u64,
         identity: &FactoryIdentity,
     ) -> Result<Option<OwnComment>, TrackerError> {
-        self.failure(Op::NewestOwn)?;
-        super::write::newest_own(self, repo, issue, identity)
+        self.call(Op::NewestOwn, issue.to_string(), || {
+            self.quietly(|| super::write::newest_own(self, repo, issue, identity))
+        })
     }
 }
 
@@ -2066,7 +2376,6 @@ mod fake_github_typed_calls {
         hub.set_state(REPO, 6, State::Building).unwrap_err();
         hub.assign(REPO, 6, LOGIN).unwrap();
         hub.post_comment(REPO, 6, "hi").unwrap();
-        let posted = format!("6 hi\n\n{MARKER}");
         assert_eq!(
             hub.calls(),
             [
@@ -2074,7 +2383,6 @@ mod fake_github_typed_calls {
                 line(Op::SetState, "6 factory:building"),
                 line(Op::Assign, "6 foundry-bot"),
                 line(Op::PostComment, "6 hi"),
-                line(Op::CreateIssueComment, &posted),
             ]
         );
         assert_eq!(
@@ -2083,9 +2391,9 @@ mod fake_github_typed_calls {
                 line(Op::SetState, "6 factory:building"),
                 line(Op::Assign, "6 foundry-bot"),
                 line(Op::PostComment, "6 hi"),
-                line(Op::CreateIssueComment, &posted),
             ]
         );
+        assert_eq!(hub.comments(REPO, 6), [format!("hi\n\n{MARKER}")]);
     }
 
     #[test]
@@ -2138,7 +2446,7 @@ mod fake_github_typed_calls {
     fn a_lost_call_takes_effect_and_answers_an_error() {
         let hub = hub();
         hub.put_issue(REPO, 6, ready(history("alice", &[])));
-        hub.lose(Op::CreateIssueComment, 1);
+        hub.lose(Op::PostComment, 1);
         hub.post_comment(REPO, 6, "once").unwrap_err();
         assert_eq!(hub.comments(REPO, 6), [format!("once\n\n{MARKER}")]);
         hub.post_comment(REPO, 6, "twice").unwrap();
