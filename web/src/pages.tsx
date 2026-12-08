@@ -3,7 +3,8 @@ import { Board } from "./Board";
 import { FactoryView } from "./FactoryView";
 import { useFleetView } from "./FleetView";
 import { MachinesPage } from "./Machines";
-import { SettingsPage, type PageProps } from "./SettingsPage";
+import { SettingsPage } from "./SettingsPage";
+import type { PageProps } from "./SettingsRow";
 
 export interface ShellValue {
   openJump: () => void;
