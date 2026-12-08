@@ -1,0 +1,257 @@
+import { useNavigate, useParams, useRouterState } from "@tanstack/react-router";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { useMemo, useState } from "react";
+import { describe, expect, it } from "vitest";
+import type { AnyRecord } from "./generated/wire";
+import { locate, type MachineView } from "./fleet";
+import { usePanes } from "./panes";
+import { ATTACHED_MAX } from "./tabs";
+import { renderApp } from "./test-utils";
+
+const IDS = ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"];
+
+function terminalRecord(id: string): AnyRecord {
+  return { kind: "terminal", owner: "me", version: 2, deleted: true, body: { id, workspace: "w1", state: "exited", exit_code: null } };
+}
+
+function Probe() {
+  const { terminalId } = useParams({ strict: false });
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const navigate = useNavigate();
+  const [live, setLive] = useState(IDS);
+  const [records, setRecords] = useState<AnyRecord[]>([]);
+  const [started, setStarted] = useState(false);
+  const [exited, setExited] = useState<string[]>([]);
+  const [paths, setPaths] = useState<string[]>([]);
+  if (paths[paths.length - 1] !== pathname) setPaths([...paths, pathname]);
+  const machines = useMemo<MachineView[]>(
+    () => [
+      {
+        id: "me",
+        name: "me",
+        listed: true,
+        status: "online",
+        sample: null,
+        workspaces: [
+          {
+            id: "w1",
+            name: "w1",
+            branch: null,
+            base: "main",
+            project: "p",
+            projectId: "p",
+            sessions: started ? [{ id: "s9", model: "sonnet", name: "new", state: "idle", terminal: "t9" }] : [],
+            shells: live.map((id) => ({ id, name: id, state: exited.includes(id) ? "exited" : "running", exitCode: null })),
+          },
+        ],
+      },
+    ],
+    [live, started, exited],
+  );
+  const located = terminalId ? locate(machines, terminalId) : undefined;
+  const panes = usePanes({ terminalId, machines, records, located });
+  const go = (id: string) => void navigate({ to: "/terminals/$terminalId", params: { terminalId: id } });
+  return (
+    <div>
+      {IDS.map((id) => (
+        <span key={id}>
+          <button onClick={() => go(id)}>go {id}</button>
+          <button onClick={() => panes.openBeside(id)}>beside {id}</button>
+          <button
+            onClick={() => {
+              setLive((ids) => ids.filter((t) => t !== id));
+              setRecords((all) => [...all, terminalRecord(id)]);
+            }}
+          >
+            delete {id}
+          </button>
+          <button onClick={() => panes.closePane(id)}>close {id}</button>
+          <button onClick={() => setExited((ids) => [...ids, id])}>exit {id}</button>
+        </span>
+      ))}
+      <button
+        onClick={() => {
+          setLive([]);
+          setRecords((all) => [...all, ...IDS.map(terminalRecord)]);
+        }}
+      >
+        delete all
+      </button>
+      <button
+        onClick={() => {
+          setLive((ids) => ids.filter((t) => t !== "t3" && t !== "t4"));
+          setRecords((all) => [...all, terminalRecord("t3"), terminalRecord("t4")]);
+        }}
+      >
+        delete t3 t4
+      </button>
+      <button onClick={() => panes.land("s9")}>land</button>
+      <button onClick={() => setStarted(true)}>appear</button>
+      <button onClick={() => panes.closeSplit()}>unsplit</button>
+      <output aria-label="panes">{JSON.stringify({ attached: panes.attached, split: panes.split ?? null, pair: panes.pair ?? null, changed: [...panes.changed], pathname })}</output>
+      <output aria-label="paths">{JSON.stringify(paths)}</output>
+    </div>
+  );
+}
+
+const read = () => JSON.parse(screen.getByLabelText("panes").textContent!) as { attached: string[]; split: { left: string; right: string } | null; pair: { left: string; right: string } | null; changed: string[]; pathname: string };
+const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+
+describe("usePanes", () => {
+  it("keeps at most ATTACHED_MAX terminals attached, and attaches one you go back to again", async () => {
+    await renderApp(<Probe />, "/terminals/t1");
+    for (const id of ["t2", "t3", "t4", "t5", "t6", "t7"]) {
+      click(`go ${id}`);
+      await waitFor(() => expect(read().attached[0]).toBe(id));
+    }
+    expect(ATTACHED_MAX).toBe(6);
+    expect(read().attached).toEqual(["t7", "t6", "t5", "t4", "t3", "t2"]);
+    click("go t1");
+    await waitFor(() => expect(read().attached[0]).toBe("t1"));
+    expect(read().attached).toEqual(["t1", "t7", "t6", "t5", "t4", "t3"]);
+  });
+
+  it("keeps a split when its focused side moves to another terminal", async () => {
+    await renderApp(<Probe />, "/terminals/t1");
+    click("beside t2");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t2"));
+    expect(read().split).toEqual({ left: "t1", right: "t2" });
+    expect(read().pair).toEqual({ left: "t1", right: "t2" });
+    click("go t3");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t3"));
+    expect(read().split).toEqual({ left: "t1", right: "t3" });
+    expect(read().pair).toEqual({ left: "t1", right: "t3" });
+  });
+
+  it("never detaches the other side of a split, however many terminals pass through the focused side", async () => {
+    await renderApp(<Probe />, "/terminals/t1");
+    click("beside t2");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t2"));
+    for (const id of ["t3", "t4", "t5", "t6", "t7", "t8"]) {
+      click(`go ${id}`);
+      await waitFor(() => expect(read().attached[0]).toBe(id));
+      expect(read().attached).toContain("t1");
+    }
+    expect(read().attached).toHaveLength(ATTACHED_MAX);
+    expect(read().split).toEqual({ left: "t1", right: "t8" });
+  });
+
+  it("moves from a terminal that is gone to its neighbour tab, and to / with none left", async () => {
+    await renderApp(<Probe />, "/terminals/t3");
+    await waitFor(() => expect(read().attached).toEqual(["t3"]));
+    click("delete t3");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t4"));
+    click("go t8");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t8"));
+    click("delete t8");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t7"));
+    for (const id of ["t7", "t4", "t5", "t6", "t1", "t2"]) {
+      click(`go ${id}`);
+      await waitFor(() => expect(read().pathname).toBe(`/terminals/${id}`));
+      click(`delete ${id}`);
+      await waitFor(() => expect(read().pathname).not.toBe(`/terminals/${id}`));
+    }
+    await waitFor(() => expect(read().pathname).toBe("/"));
+  });
+
+  it("clears a split when either side is gone", async () => {
+    await renderApp(<Probe />, "/terminals/t1");
+    click("beside t2");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t2"));
+    expect(read().split).not.toBeNull();
+    click("delete t1");
+    await waitFor(() => expect(read().split).toBeNull());
+    expect(read().pathname).toBe("/terminals/t2");
+
+    click("beside t3");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t3"));
+    expect(read().split).toEqual({ left: "t2", right: "t3" });
+    click("delete t3");
+    await waitFor(() => expect(read().split).toBeNull());
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t4"));
+    expect(read().pair).toBeNull();
+  });
+
+  it("lands in a started session once, when its terminal appears in machines", async () => {
+    await renderApp(<Probe />, "/terminals/t1");
+    click("land");
+    expect(read().pathname).toBe("/terminals/t1");
+    click("appear");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t9"));
+    click("go t2");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t2"));
+    expect(JSON.parse(screen.getByLabelText("paths").textContent!)).toEqual(["/terminals/t1", "/terminals/t9", "/terminals/t2"]);
+  });
+
+  it("closing the focused side of a split moves to the other side, and closing the other side stays", async () => {
+    await renderApp(<Probe />, "/terminals/t1");
+    click("beside t2");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t2"));
+    expect(read().split).toEqual({ left: "t1", right: "t2" });
+    click("close t2");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t1"));
+    expect(read().split).toBeNull();
+
+    click("beside t2");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t2"));
+    expect(read().split).not.toBeNull();
+    click("close t1");
+    await waitFor(() => expect(read().split).toBeNull());
+    expect(read().pathname).toBe("/terminals/t2");
+  });
+
+  it("unsplit clears the split", async () => {
+    await renderApp(<Probe />, "/terminals/t1");
+    click("beside t2");
+    await waitFor(() => expect(read().split).not.toBeNull());
+    click("unsplit");
+    await waitFor(() => expect(read().split).toBeNull());
+  });
+
+  it("leaves to / when every terminal goes at once, never visiting another gone terminal", async () => {
+    await renderApp(<Probe />, "/terminals/t3");
+    await waitFor(() => expect(read().attached).toEqual(["t3"]));
+    click("delete all");
+    await waitFor(() => expect(read().pathname).toBe("/"));
+    const paths = JSON.parse(screen.getByLabelText("paths").textContent!) as string[];
+    expect(paths.slice(paths.indexOf("/terminals/t3") + 1)).toEqual(["/"]);
+  });
+
+  it("leaves to the first surviving neighbour when several terminals go at once", async () => {
+    await renderApp(<Probe />, "/terminals/t3");
+    await waitFor(() => expect(read().attached).toEqual(["t3"]));
+    click("delete t3 t4");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t5"));
+    expect(JSON.parse(screen.getByLabelText("paths").textContent!)).toEqual(["/terminals/t3", "/terminals/t5"]);
+  });
+
+  it("marks a terminal whose label changed since it was open, and not the open one", async () => {
+    await renderApp(<Probe />, "/terminals/t1");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t1"));
+    click("go t2");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t2"));
+    expect(read().changed).toEqual([]);
+    click("exit t1");
+    await waitFor(() => expect(read().changed).toEqual(["t1"]));
+    click("exit t2");
+    await waitFor(() => expect(read().changed).toEqual(["t1"]));
+  });
+
+  it("drops a gone terminal from the attached panes when it is not the open one", async () => {
+    await renderApp(<Probe />, "/terminals/t1");
+    click("go t2");
+    await waitFor(() => expect(read().attached).toEqual(["t2", "t1"]));
+    click("delete t1");
+    await waitFor(() => expect(read().attached).toEqual(["t2"]));
+    expect(read().pathname).toBe("/terminals/t2");
+  });
+
+  it("does not open the open terminal beside itself", async () => {
+    await renderApp(<Probe />, "/terminals/t1");
+    await waitFor(() => expect(read().attached).toEqual(["t1"]));
+    click("beside t1");
+    expect(read().split).toBeNull();
+    expect(read().pair).toBeNull();
+    expect(read().pathname).toBe("/terminals/t1");
+  });
+});
