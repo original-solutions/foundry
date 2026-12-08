@@ -1506,6 +1506,131 @@ mod hand_back {
     }
 }
 
+mod hand_back_detach {
+    use super::hold::{idle, keyboard, note, view};
+    use super::*;
+    use foundry_proto::factory::Keyboard;
+
+    fn settle(relayed: &Relayed) {
+        let worker = relayed.worker();
+        for _ in 0..4 {
+            worker.tidy();
+            relayed.tick(&relayed.relay, 2);
+        }
+    }
+
+    fn reminders(relayed: &Relayed) -> usize {
+        relayed
+            .kept()
+            .typed
+            .iter()
+            .filter(|line| line.contains(crate::factory::messages::RESULT_LINE_REMINDER))
+            .count()
+    }
+
+    fn handed_back_while_detaching(relayed: &Relayed) {
+        relayed.relay.take_over(session()).unwrap();
+        relayed.rig.fake.when(
+            "exec",
+            "foundry-relay-fence",
+            Reply::ok(json!({"id": "op_detach", "status": "running"}).to_string()),
+        );
+        relayed.relay.hand_back(session()).unwrap();
+    }
+
+    fn detach_exits(relayed: &Relayed, code: i32) {
+        relayed.rig.fake.when(
+            "operation show",
+            "op_detach",
+            Reply::ok(
+                json!({"id": "op_detach", "status": "succeeded", "exitCode": code}).to_string(),
+            ),
+        );
+    }
+
+    #[test]
+    fn a_hand_back_whose_detach_is_running_gets_no_reminder_until_the_detach_exits_zero() {
+        let relayed = Relayed::new();
+        relayed.started();
+        relayed.append(&marked(1));
+        relayed.append(r#"{"hook_event_name":"UserPromptSubmit"}"#);
+        relayed.append(&stopped("a person's turn"));
+        relayed.ticks(4);
+        handed_back_while_detaching(&relayed);
+        let sends = relayed.relay_execs("send");
+
+        settle(&relayed);
+
+        assert_eq!(reminders(&relayed), 0, "{:?}", relayed.kept());
+        assert_eq!(relayed.relay_execs("send"), sends);
+        assert_eq!(keyboard(&relayed), Keyboard::HandingBack { target: 1 });
+
+        detach_exits(&relayed, 0);
+        settle(&relayed);
+
+        assert_eq!(reminders(&relayed), 1, "{:?}", relayed.kept());
+        assert_eq!(keyboard(&relayed), Keyboard::Factory);
+    }
+
+    #[test]
+    fn a_hand_back_whose_detach_is_running_shows_no_result_until_the_detach_exits_zero() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        handed_back_while_detaching(&relayed);
+
+        settle(&relayed);
+
+        assert_eq!(keyboard(&relayed), Keyboard::HandingBack { target: 1 });
+        assert_eq!(view(&relayed, &relayed.relay).0, SessionState::Working);
+
+        detach_exits(&relayed, 0);
+        settle(&relayed);
+
+        assert_eq!(
+            view(&relayed, &relayed.relay),
+            (SessionState::Idle, 1, false)
+        );
+    }
+
+    #[test]
+    fn a_hand_back_whose_turn_was_already_read_keeps_handing_back_until_the_detach_exits_zero() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        note(&relayed, "turn-read 1");
+        handed_back_while_detaching(&relayed);
+
+        settle(&relayed);
+
+        assert_eq!(keyboard(&relayed), Keyboard::HandingBack { target: 1 });
+
+        detach_exits(&relayed, 0);
+        settle(&relayed);
+
+        assert_eq!(keyboard(&relayed), Keyboard::Factory);
+    }
+
+    #[test]
+    fn the_pass_is_handed_no_turn_and_sends_nothing_while_the_detach_runs() {
+        let relayed = Relayed::new();
+        let id = idle(&relayed);
+        handed_back_while_detaching(&relayed);
+        settle(&relayed);
+        let worker = relayed.worker();
+
+        assert!(matches!(
+            worker.turn(id, 1),
+            Err(WorkerError::Unreachable(_))
+        ));
+        let asked = worker.send(id, crate::factory::messages::reminder(), Some(1));
+        assert!(matches!(asked, Err(SendRefused::NotIdle)), "{asked:?}");
+
+        detach_exits(&relayed, 0);
+        settle(&relayed);
+
+        assert!(relayed.worker().turn(id, 1).is_ok());
+    }
+}
+
 mod hand_back_without_a_result_line {
     use super::hold::{grip, idle, keyboard};
     use super::*;

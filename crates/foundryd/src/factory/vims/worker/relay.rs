@@ -111,7 +111,7 @@ impl VimsView {
                     let settled = owner.last_turn_settled(ctx);
                     let turn = if settled { sent } else { sent - 1 };
                     let shown = owner.record().is_some_and(|record| {
-                        matches!(record.keyboard, Keyboard::HandingBack { target }
+                        matches!(owner.factory_keyboard(), Some(Keyboard::HandingBack { target })
                         if record.state == SessionState::Idle
                             && sent == target
                             && u32::try_from(target).is_ok_and(|n| {
@@ -285,9 +285,7 @@ impl VimsWorker<'_> {
 
     fn relay_keyboard(&self, relay: &Relay, session: SessionId) -> Option<Keyboard> {
         relay
-            .with(session, |owner, _| {
-                owner.record().map(|record| record.keyboard)
-            })
+            .with(session, |owner, _| owner.factory_keyboard())
             .flatten()
     }
 

@@ -4899,6 +4899,10 @@ mod refused_attempts {
         };
         let mut expected = [
             fence,
+            SessionStep::Detach {
+                generation: 2,
+                machine: b(),
+            },
             SessionStep::Prompt,
             SessionStep::Launch(1),
             SessionStep::Capture(1),

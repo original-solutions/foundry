@@ -7,6 +7,7 @@ use crate::factory::vims::ids::{NAMESPACE, v5};
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SessionStep {
     Fence { generation: u64, machine: MachineId },
+    Detach { generation: u64, machine: MachineId },
     Launch(u32),
     Prompt,
     Send(u32),
@@ -22,6 +23,10 @@ impl fmt::Display for SessionStep {
                 generation,
                 machine,
             } => write!(f, "fence:{generation}:{machine}"),
+            SessionStep::Detach {
+                generation,
+                machine,
+            } => write!(f, "detach:{generation}:{machine}"),
             SessionStep::Launch(k) => write!(f, "launch:{k}"),
             SessionStep::Prompt => f.write_str("prompt"),
             SessionStep::Send(n) => write!(f, "send:{n}"),
@@ -125,6 +130,13 @@ mod tests {
                 },
                 format!("fence:7:{MACHINE}"),
             ),
+            (
+                SessionStep::Detach {
+                    generation: 7,
+                    machine: machine(),
+                },
+                format!("detach:7:{MACHINE}"),
+            ),
             (SessionStep::Launch(2), "launch:2".to_owned()),
             (SessionStep::Prompt, "prompt".to_owned()),
             (SessionStep::Send(4), "send:4".to_owned()),
@@ -166,6 +178,22 @@ mod tests {
         assert_ne!(
             session_key(session(), &fence(machine()), 1),
             session_key(session(), &fence(other), 1)
+        );
+    }
+
+    #[test]
+    fn a_detach_and_the_fence_of_one_generation_and_machine_send_different_keys() {
+        let fence = SessionStep::Fence {
+            generation: 3,
+            machine: machine(),
+        };
+        let detach = SessionStep::Detach {
+            generation: 3,
+            machine: machine(),
+        };
+        assert_ne!(
+            session_key(session(), &fence, 1),
+            session_key(session(), &detach, 1)
         );
     }
 
