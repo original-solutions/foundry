@@ -309,9 +309,7 @@ impl Owner {
         let shown = match self.standing {
             Standing::Owned => true,
             Standing::Settling => {
-                self.stage() == Some(&Stage::FenceFailed)
-                    && self.unrecorded.is_none()
-                    && !self.outranked
+                self.stage() == Some(&Stage::FenceFailed) && self.settling_sound()
             }
             Standing::Elsewhere | Standing::Overtaken => false,
         };
@@ -695,17 +693,15 @@ impl Owner {
             Standing::Owned => true,
             Standing::Settling => {
                 self.lifecycle != Lifecycle::Unsettled
-                    && self.unrecorded.is_none()
+                    && self.settling_sound()
                     && !self.unwritten
                     && !self.fenced_elsewhere()
                     && !self.fence_in_flight(ctx)
-                    && lock(&ctx.store)
-                        .newest_host_session(self.plan.session)
-                        .is_ok_and(|newest| {
-                            !newest.is_some_and(|newest| {
-                                self.newer_known(&newest) || self.outranks(&newest, ctx.me)
-                            })
+                    && self.read_newest(ctx).is_ok_and(|newest| {
+                        !newest.is_some_and(|newest| {
+                            self.newer_known(&newest) || self.outranks(&newest, ctx.me)
                         })
+                    })
             }
             Standing::Elsewhere | Standing::Overtaken => false,
         }
@@ -796,13 +792,16 @@ impl Owner {
     }
 
     fn newest(&self, ctx: &Ctx) -> Option<HostSession> {
+        self.read_newest(ctx).ok().flatten()
+    }
+
+    fn read_newest(&self, ctx: &Ctx) -> Result<Option<HostSession>, ()> {
         let read = lock(&ctx.store).newest_host_session(self.plan.session);
-        read.unwrap_or_else(|error| {
+        read.map_err(|error| {
             tracing::warn!(
                 "relay: the record of session {} could not be read: {error}",
                 self.plan.session
             );
-            None
         })
     }
 
@@ -868,6 +867,10 @@ impl Owner {
 
     fn ours(&self) -> bool {
         matches!(self.lifecycle, Lifecycle::Settled { ours: true, .. })
+    }
+
+    fn settling_sound(&self) -> bool {
+        self.unrecorded.is_none() && !self.outranked
     }
 
     fn fenced_elsewhere(&self) -> bool {

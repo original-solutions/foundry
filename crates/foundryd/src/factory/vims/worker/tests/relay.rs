@@ -3206,15 +3206,19 @@ mod end_not_running {
     }
 
     fn held_by_peer(relayed: &Relayed, generation: u64) {
+        peer_record(relayed, generation, 1, None);
+    }
+
+    fn peer_record(relayed: &Relayed, generation: u64, version: u64, failure: Option<&str>) {
         use foundry_proto::factory::{FactoryBody, FactoryRecord};
         let mut store = relayed.rig.store.lock().unwrap();
         let mut held = store.newest_host_session(session()).unwrap().unwrap();
         held.generation = generation;
         held.owner = peer();
-        held.failure = None;
+        held.failure = failure.map(str::to_owned);
         let record = FactoryRecord {
             owner: peer(),
-            version: 1,
+            version,
             body: FactoryBody::HostSession(held),
         };
         store.apply_factory(&record, peer()).unwrap();
@@ -3230,6 +3234,28 @@ mod end_not_running {
         relayed.ticks(4);
         held_by_peer(&relayed, 4);
         let (_second, worker) = adopted(&relayed);
+        refused_with_nothing_recorded(&relayed, &worker);
+    }
+
+    #[test]
+    fn an_adopted_owner_whose_peer_at_its_generation_failed_ends_the_build_at_once() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        peer_record(&relayed, 4, 1, Some("the peer's fence broke"));
+        adopted_ended_at_once_and_woken_by_nothing(&relayed);
+    }
+
+    #[test]
+    fn an_adopted_owner_outranked_at_its_tick_records_no_end_once_that_peer_s_record_fails() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        held_by_peer(&relayed, 4);
+        let (_second, worker) = adopted(&relayed);
+        peer_record(&relayed, 4, 2, Some("the peer's fence broke"));
         refused_with_nothing_recorded(&relayed, &worker);
     }
 
