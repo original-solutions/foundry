@@ -11,7 +11,7 @@ use crate::factory::ledger::events::names;
 use crate::factory::ledger::steps;
 use crate::factory::messages;
 use crate::factory::vims::relay::hook;
-use crate::factory::vims::relay::owner::{Plan, Progress, Standing};
+use crate::factory::vims::relay::owner::{Plan, Progress};
 use crate::factory::vims::relay::schedule::Gate;
 use crate::factory::vims::relay::scripts::{self as relay_scripts, Kind, Launch};
 use crate::factory::vims::relay::sends::{Queued, TurnRead};
@@ -741,7 +741,7 @@ impl VimsWorker<'_> {
             self.owe(run, entry.clone(), &Step::EndTurn(n)).map(|_| ())
         };
         let halted = entry.vims_id.as_deref().and_then(|vims_id| {
-            relay.with(session, |owner, _| {
+            relay.with(session, |owner, ctx| {
                 let running = match self.client()?.show(vims_id) {
                     Ok(shown) => shown.state == WorkspaceState::Running,
                     Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => false,
@@ -755,7 +755,7 @@ impl VimsWorker<'_> {
                 if running {
                     return Ok(None);
                 }
-                if owner.standing() != Standing::Owned {
+                if !owner.ends_without_kill(ctx) {
                     return Err(WorkerError::Unreachable(
                         "the session's owner is not ready to end it".into(),
                     ));

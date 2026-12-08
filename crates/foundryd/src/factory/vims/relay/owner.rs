@@ -122,7 +122,11 @@ enum Keyed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Lifecycle {
     Unsettled,
-    Settled { ours: bool, stage: Stage },
+    Settled {
+        ours: bool,
+        elsewhere: bool,
+        stage: Stage,
+    },
 }
 
 enum FailedRecord {
@@ -305,9 +309,7 @@ impl Owner {
         let shown = match self.standing {
             Standing::Owned => true,
             Standing::Settling => {
-                self.stage() == Some(&Stage::FenceFailed)
-                    && self.unrecorded.is_none()
-                    && !self.outranked
+                self.stage() == Some(&Stage::FenceFailed) && self.settling_sound()
             }
             Standing::Elsewhere | Standing::Overtaken => false,
         };
@@ -686,6 +688,25 @@ impl Owner {
         matches!(self.standing, Standing::Elsewhere | Standing::Overtaken)
     }
 
+    pub fn ends_without_kill(&self, ctx: &Ctx) -> bool {
+        match self.standing {
+            Standing::Owned => true,
+            Standing::Settling => {
+                self.lifecycle != Lifecycle::Unsettled
+                    && self.settling_sound()
+                    && !self.unwritten
+                    && !self.fenced_elsewhere()
+                    && !self.fence_in_flight(ctx)
+                    && self.read_newest(ctx).is_ok_and(|newest| {
+                        !newest.is_some_and(|newest| {
+                            self.newer_known(&newest) || self.outranks(&newest, ctx.me)
+                        })
+                    })
+            }
+            Standing::Elsewhere | Standing::Overtaken => false,
+        }
+    }
+
     fn settled_by_hand(&mut self, ctx: &Ctx) -> Result<(), String> {
         if self.stopped()
             || self
@@ -710,6 +731,12 @@ impl Owner {
         }
         (self.session, self.unwritten) = before;
         Err("the session could not be stored on this machine; try again".to_owned())
+    }
+
+    fn fence_in_flight(&self, ctx: &Ctx) -> bool {
+        let step = self.fence_step(ctx);
+        let key = keys::session_key(self.plan.session, &step, self.attempt(&step));
+        self.inflight.contains_key(&key)
     }
 
     fn launch_in_flight(&self) -> bool {
@@ -765,13 +792,16 @@ impl Owner {
     }
 
     fn newest(&self, ctx: &Ctx) -> Option<HostSession> {
+        self.read_newest(ctx).ok().flatten()
+    }
+
+    fn read_newest(&self, ctx: &Ctx) -> Result<Option<HostSession>, ()> {
         let read = lock(&ctx.store).newest_host_session(self.plan.session);
-        read.unwrap_or_else(|error| {
+        read.map_err(|error| {
             tracing::warn!(
                 "relay: the record of session {} could not be read: {error}",
                 self.plan.session
             );
-            None
         })
     }
 
@@ -779,11 +809,12 @@ impl Owner {
         newest.generation > self.plan.generation
     }
 
+    fn outranks(&self, newest: &HostSession, me: MachineId) -> bool {
+        newest.generation == self.plan.generation && newest.owner != me && newest.failure.is_none()
+    }
+
     fn note_outranked(&mut self, newest: &HostSession, me: MachineId) {
-        if newest.generation == self.plan.generation
-            && newest.owner != me
-            && newest.failure.is_none()
-        {
+        if self.outranks(newest, me) {
             self.outranked = true;
         }
     }
@@ -836,6 +867,20 @@ impl Owner {
 
     fn ours(&self) -> bool {
         matches!(self.lifecycle, Lifecycle::Settled { ours: true, .. })
+    }
+
+    fn settling_sound(&self) -> bool {
+        self.unrecorded.is_none() && !self.outranked
+    }
+
+    fn fenced_elsewhere(&self) -> bool {
+        matches!(
+            self.lifecycle,
+            Lifecycle::Settled {
+                elsewhere: true,
+                ..
+            }
+        )
     }
 
     fn over(&self) -> bool {
@@ -1078,6 +1123,7 @@ impl Owner {
             return false;
         };
         let fenced = found.ran(0);
+        let fenced_elsewhere = found.ran(EXIT_NOT_OWNER);
         let fence_failure = found
             .failure(&[0, EXIT_NOT_OWNER])
             .map(|operation| (fence.clone(), operation));
@@ -1236,6 +1282,7 @@ impl Owner {
         self.session.sent = sent;
         self.lifecycle = Lifecycle::Settled {
             ours: fenced,
+            elsewhere: fenced_elsewhere,
             stage,
         };
         self.attempts = attempts;
