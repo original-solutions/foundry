@@ -2482,6 +2482,18 @@ mod fake_github_typed_calls {
     }
 
     #[test]
+    fn a_composite_call_logs_itself_alone_and_the_calls_after_it_are_logged_again() {
+        let hub = hub();
+        hub.put_issue(REPO, 6, ready(history("alice", &[])));
+        hub.post_comment(REPO, 6, "hi").unwrap();
+        hub.issue(REPO, 6).unwrap();
+        assert_eq!(
+            hub.calls(),
+            [line(Op::PostComment, "6 hi"), line(Op::Issue, "6")]
+        );
+    }
+
+    #[test]
     fn the_reads_are_the_feedback_and_activity_reads_with_their_window() {
         let hub = hub();
         hub.put_issue(REPO, 6, ready(history("alice", &[])));
@@ -2650,6 +2662,27 @@ mod fake_github_typed_calls {
         assert_eq!(check(6), TextCheck::Unchanged);
         assert_eq!(check(7), TextCheck::Changed);
         assert_eq!(check(8), TextCheck::Unjudged);
+    }
+
+    #[test]
+    fn text_check_passes_an_issue_an_instructor_edited_twice_after_the_label() {
+        let hub = hub();
+        hub.put_issue(
+            REPO,
+            6,
+            ready(history(
+                "alice",
+                &[
+                    ("2026-10-04T10:05:00Z", "alice"),
+                    ("2026-10-04T10:10:00Z", "alice"),
+                ],
+            )),
+        );
+        assert_eq!(
+            hub.text_check(REPO, 6, LABELED_AT, &instructors(), None)
+                .unwrap(),
+            TextCheck::Unchanged
+        );
     }
 
     #[test]
