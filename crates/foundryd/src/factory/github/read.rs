@@ -1,6 +1,6 @@
 //! Reads from GitHub: issues, comments, labels and pull requests.
 //!
-//! Each read runs `gh` through [`Tracker::gh`] and reads its answer, so the real `gh` and the
+//! Each read runs `gh` through [`Gh::gh`] and reads its answer, so the real `gh` and the
 //! fake are read alike. Ported from the reading half of the runner's `src/tracker/github.ts`,
 //! and from `src/tracker/approvalHistory.ts`, the pure half of the approval rule.
 
@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 
 use super::gh::{invalid_argument, one_line, parse_error};
-use super::{OtherKind, Tracker, TrackerError};
+use super::{Gh, OtherKind, TrackerError};
 use crate::factory::lifecycle::approval::{Approval, Refusal, TextCheck};
 use crate::factory::lifecycle::{State, depends_on};
 use crate::factory::text::is_commit_id;
@@ -24,7 +24,7 @@ use crate::factory::text::is_commit_id;
 pub(crate) fn gh_json<T, G>(gh: &G, args: &[String], expected: &str) -> Result<T, TrackerError>
 where
     T: DeserializeOwned,
-    G: Tracker + ?Sized,
+    G: Gh + ?Sized,
 {
     let stdout = gh.gh(args)?;
     decode(args, expected, &stdout)
@@ -58,7 +58,7 @@ pub(crate) fn gh_pages<T, G>(
 ) -> Result<Vec<T>, TrackerError>
 where
     T: DeserializeOwned,
-    G: Tracker + ?Sized,
+    G: Gh + ?Sized,
 {
     let stdout = gh.gh(args)?;
     let mut rows = Vec::new();
@@ -477,7 +477,7 @@ fn is_plain_segment(part: &str) -> bool {
 }
 
 /// The open issues with `state`'s label.
-pub fn list_issues<G: Tracker + ?Sized>(
+pub fn list_issues<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     state: State,
@@ -650,7 +650,7 @@ struct RawNodes<T> {
 /// 100 at a time until GitHub says there are no more, at most [`SNAPSHOT_PAGES`] pages.
 /// `read_at` is the caller's clock reading as the read begins, and the snapshot keeps the
 /// tracker's count of the repo's label writes from before the first page.
-pub fn snapshot<G: Tracker + ?Sized>(
+pub fn snapshot<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     read_at: Duration,
@@ -749,11 +749,7 @@ pub fn factory_state(labels: &[String]) -> Option<State> {
 }
 
 /// One issue with its labels, assignees, body, author and state.
-pub fn issue<G: Tracker + ?Sized>(
-    gh: &G,
-    repo: &str,
-    number: u64,
-) -> Result<IssueDetail, TrackerError> {
+pub fn issue<G: Gh + ?Sized>(gh: &G, repo: &str, number: u64) -> Result<IssueDetail, TrackerError> {
     let args = vec![
         "issue".to_string(),
         "view".into(),
@@ -791,7 +787,7 @@ const LABELLED_PER_CALL: usize = 100;
 /// (one call up to 100 numbers, none for no number); any failed call fails the read. A number
 /// GitHub has no issue for is not in the answer: each is looked up by its URL, which GitHub
 /// answers with null, where `issue(number:)` would fail the whole call.
-pub fn issue_labels<G: Tracker + ?Sized>(
+pub fn issue_labels<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     numbers: &[u64],
@@ -822,7 +818,7 @@ pub fn issue_labels<G: Tracker + ?Sized>(
 
 /// One call of [`issue_labels`]: `numbers`, at most [`LABELLED_PER_CALL`] of them. Each URL is
 /// passed as a variable, so the query text holds nothing read from outside.
-fn issue_labels_of<G: Tracker + ?Sized>(
+fn issue_labels_of<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     numbers: &[u64],
@@ -880,7 +876,7 @@ fn issue_labels_of<G: Tracker + ?Sized>(
 }
 
 /// The open issues GitHub's dependency links say block `issue`.
-pub fn open_blockers<G: Tracker + ?Sized>(
+pub fn open_blockers<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     issue: u64,
@@ -920,7 +916,7 @@ pub fn open_blockers<G: Tracker + ?Sized>(
 
 /// The issues the `## Depends on` section of `body`, the body of `repo`'s issue `issue`, names
 /// that are not closed. The body is the caller's; each named issue's state is read by REST.
-pub fn text_blockers<G: Tracker + ?Sized>(
+pub fn text_blockers<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     issue: u64,
@@ -956,7 +952,7 @@ pub fn text_blockers<G: Tracker + ?Sized>(
 }
 
 /// The pull request; `None` for a number the repo does not have.
-pub fn pull_request<G: Tracker + ?Sized>(
+pub fn pull_request<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     number: u64,
@@ -1020,7 +1016,7 @@ pub fn pull_request<G: Tracker + ?Sized>(
 }
 
 /// The open pull requests from a branch named `head`, forks included.
-pub fn open_pull_requests_on_head<G: Tracker + ?Sized>(
+pub fn open_pull_requests_on_head<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     head: &str,
@@ -1065,8 +1061,90 @@ pub fn open_pull_requests_on_head<G: Tracker + ?Sized>(
         .collect())
 }
 
+pub const CLOSING_PRS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { closedByPullRequestsReferences(first: 50, includeClosedPrs: false) { nodes { number url state headRefName baseRefName isCrossRepository author { __typename login } } } } } }";
+
+pub fn open_pull_requests_closing<G: Gh + ?Sized>(
+    tracker: &G,
+    repo: &str,
+    issue: u64,
+) -> Result<Vec<OpenPullRequest>, TrackerError> {
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        data: Data,
+    }
+    #[derive(serde::Deserialize)]
+    struct Data {
+        repository: Repository,
+    }
+    #[derive(serde::Deserialize)]
+    struct Repository {
+        issue: ClosingIssue,
+    }
+    #[derive(serde::Deserialize)]
+    struct ClosingIssue {
+        #[serde(rename = "closedByPullRequestsReferences")]
+        closed_by: Nodes,
+    }
+    #[derive(serde::Deserialize)]
+    struct Nodes {
+        nodes: Vec<Listed>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Listed {
+        number: u64,
+        url: String,
+        state: String,
+        #[serde(rename = "headRefName")]
+        head_ref_name: String,
+        #[serde(rename = "baseRefName")]
+        base_ref_name: String,
+        #[serde(rename = "isCrossRepository")]
+        is_cross_repository: bool,
+        #[serde(default)]
+        author: Option<Author>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Author {
+        login: String,
+        #[serde(rename = "__typename", default)]
+        typename: Option<String>,
+    }
+    let args = issue_query_args(repo, CLOSING_PRS_QUERY, issue)?;
+    let answer: Answer = gh_json(
+        tracker,
+        &args,
+        "a GraphQL response with the issue's closing pull requests",
+    )?;
+    Ok(answer
+        .data
+        .repository
+        .issue
+        .closed_by
+        .nodes
+        .into_iter()
+        .filter(|node| node.state == "OPEN")
+        .map(|node| OpenPullRequest {
+            number: node.number,
+            url: node.url,
+            head_ref: node.head_ref_name,
+            base_ref: node.base_ref_name,
+            cross_repository: node.is_cross_repository,
+            author: node
+                .author
+                .filter(|author| !author.login.is_empty())
+                .map(|author| {
+                    if author.typename.as_deref() == Some("Bot") {
+                        format!("app/{}", author.login)
+                    } else {
+                        author.login
+                    }
+                }),
+        })
+        .collect())
+}
+
 /// How each check in `names` stands on the commit `sha`.
-pub fn checks<G: Tracker + ?Sized>(
+pub fn checks<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     sha: &str,
@@ -1144,7 +1222,7 @@ struct RawChangedFile {
 }
 
 /// The files pull request `pr` changes. A blank path in the answer is an unreadable answer.
-pub fn pull_request_files<G: Tracker + ?Sized>(
+pub fn pull_request_files<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     pr: u64,
@@ -1206,7 +1284,7 @@ fn actions_outcome(status: &str, conclusion: Option<&str>) -> (CheckState, Strin
 
 /// How each check in `names` stands on the commit `sha`, by the GitHub Actions runs alone. A run
 /// passes only when it completed with `success`; a run another app made is not counted.
-pub fn actions_checks<G: Tracker + ?Sized>(
+pub fn actions_checks<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     sha: &str,
@@ -1263,7 +1341,7 @@ pub fn actions_checks<G: Tracker + ?Sized>(
 }
 
 /// The repo's default branch.
-pub fn default_branch<G: Tracker + ?Sized>(gh: &G, repo: &str) -> Result<String, TrackerError> {
+pub fn default_branch<G: Gh + ?Sized>(gh: &G, repo: &str) -> Result<String, TrackerError> {
     let args = vec!["api".to_string(), format!("repos/{repo}")];
     let view: RawRepoView = gh_json(gh, &args, "an object with the repo's default branch")?;
     match view.default_branch {
@@ -1276,7 +1354,7 @@ pub fn default_branch<G: Tracker + ?Sized>(gh: &G, repo: &str) -> Result<String,
 }
 
 /// The full commit id at the tip of `branch`.
-pub fn branch_tip<G: Tracker + ?Sized>(
+pub fn branch_tip<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     branch: &str,
@@ -1302,7 +1380,7 @@ pub fn branch_tip<G: Tracker + ?Sized>(
 }
 
 /// The text of the file at `path` in the commit `sha`.
-pub fn file_at<G: Tracker + ?Sized>(
+pub fn file_at<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     path: &str,
@@ -1901,7 +1979,7 @@ pub fn edited_since(issue: &ApprovalIssue, since: &str) -> bool {
 }
 
 /// Runs the approval query for the issue and checks every timestamp in the answer.
-fn read_history<G: Tracker + ?Sized>(
+fn read_history<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     issue: u64,
@@ -2337,7 +2415,7 @@ pub struct Feedback {
 
 /// Whether an instructor or the project's App bot `bot` applied the `factory:ready` label in
 /// force, and every edit and rename since was an instructor's or the bot's.
-pub fn approval<G: Tracker + ?Sized>(
+pub fn approval<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     issue: u64,
@@ -2355,7 +2433,7 @@ pub fn approval<G: Tracker + ?Sized>(
 
 /// The approval a takeover's claim was made on: [`judge_claimed_approval`] over one read of
 /// the issue's history, its timestamps checked.
-pub fn claimed_approval<G: Tracker + ?Sized>(
+pub fn claimed_approval<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     issue: u64,
@@ -2373,7 +2451,7 @@ pub fn claimed_approval<G: Tracker + ?Sized>(
 
 /// Whether the issue text is as an instructor left it at `since`: edited and renamed since by
 /// instructors and the project's App bot `bot` alone.
-pub fn text_check<G: Tracker + ?Sized>(
+pub fn text_check<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     issue: u64,
@@ -2393,7 +2471,7 @@ pub fn text_check<G: Tracker + ?Sized>(
 }
 
 /// Whether anyone edited the body or renamed the title at or after `since`.
-pub fn text_edited_since<G: Tracker + ?Sized>(
+pub fn text_edited_since<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     issue: u64,
@@ -2404,7 +2482,7 @@ pub fn text_edited_since<G: Tracker + ?Sized>(
 }
 
 /// What the instructors wrote on the issue after `since`.
-pub fn activity_since<G: Tracker + ?Sized>(
+pub fn activity_since<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     issue: u64,
@@ -2550,7 +2628,7 @@ fn check_edits(node: Option<&CommentEditors>, instructors: &[String]) -> EditVer
 /// The last editor and the last 100 edits of the comments with these node ids, by id: one call
 /// for each 100 ids, and none for no ids. A comment that is gone is not in the map. A call that
 /// fails fails the read.
-fn comment_editors<G: Tracker + ?Sized>(
+fn comment_editors<G: Gh + ?Sized>(
     gh: &G,
     ids: &[&str],
 ) -> Result<HashMap<String, CommentEditors>, TrackerError> {
@@ -2577,7 +2655,7 @@ fn comment_editors<G: Tracker + ?Sized>(
 
 /// The instructors' feedback on pull request `pr` after `since`, reading back no further than
 /// `floor`.
-pub fn pr_feedback<G: Tracker + ?Sized>(
+pub fn pr_feedback<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     pr: u64,
@@ -2772,7 +2850,7 @@ fn page_back<G, N>(
     list: &PagedList<N>,
 ) -> Result<Vec<N>, TrackerError>
 where
-    G: Tracker + ?Sized,
+    G: Gh + ?Sized,
     N: DeserializeOwned,
 {
     let name = list.name;
@@ -2844,7 +2922,7 @@ mod tests {
 
     use super::*;
     use crate::factory::github::gh::command_text;
-    use crate::factory::github::{Answer, FakeTracker};
+    use crate::factory::github::{Answer, FakeTracker, Tracker};
 
     fn args(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|part| part.to_string()).collect()

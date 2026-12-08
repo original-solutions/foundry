@@ -13,7 +13,7 @@ use std::process::Command;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use foundryd::factory::github::{OtherKind, Tracker, TrackerError, label_write_of};
+use foundryd::factory::github::{OtherKind, TrackerError, label_write_of};
 use serde_json::{Value, json};
 
 /// The factory's labels, as GitHub has them on the repo.
@@ -673,7 +673,7 @@ impl FakeTracker {
     }
 }
 
-impl Tracker for FakeTracker {
+impl foundryd::factory::github::Gh for FakeTracker {
     fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
         let answer = self.answer(args);
         if answer.is_ok()

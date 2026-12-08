@@ -266,11 +266,15 @@ impl Trackers {
         Some(Credential::Login { login, token })
     }
 
-    pub(crate) fn tracker(&self, repo: &str, logins: &[String]) -> Option<(github::Gh, ActingAs)> {
+    pub(crate) fn tracker(
+        &self,
+        repo: &str,
+        logins: &[String],
+    ) -> Option<(github::GhCli, ActingAs)> {
         let credential = self.credential(repo, logins)?;
         let acting = credential.acting_as();
         let label = credential.label();
-        let gh = github::Gh::new(
+        let gh = github::GhCli::new(
             label.clone(),
             credential.token(),
             self.clock.clone(),
@@ -311,7 +315,7 @@ impl Trackers {
         self.bots.of(owner, self.app_tokens.bot(owner))
     }
 
-    pub(crate) fn gh(&self, login: &str) -> Option<github::Gh> {
+    pub(crate) fn gh(&self, login: &str) -> Option<github::GhCli> {
         let token = match usable_token(&*self.secrets, login) {
             Ok(token) => token?,
             Err(error) => {
@@ -319,7 +323,7 @@ impl Trackers {
                 return None;
             }
         };
-        Some(github::Gh::new(
+        Some(github::GhCli::new(
             login,
             token,
             self.clock.clone(),

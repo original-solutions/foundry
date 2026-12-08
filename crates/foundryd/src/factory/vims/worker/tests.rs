@@ -13,7 +13,7 @@ use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::state::TerminalState;
 
 use super::*;
-use crate::factory::github::{OtherKind, Tracker, TrackerError};
+use crate::factory::github::{Gh, OtherKind, Tracker, TrackerError};
 use crate::factory::runs::progress::{build_name, feedback_name, resume_name};
 use crate::factory::vims::fake::real;
 use crate::factory::vims::ids::{session_id, setup_terminal, workspace_id};
@@ -98,13 +98,25 @@ impl Hub {
     }
 }
 
-impl Tracker for Hub {
+struct NoGh;
+
+impl Gh for NoGh {
     fn gh(&self, _: &[String]) -> Result<String, TrackerError> {
         Err(TrackerError::Other {
             kind: OtherKind::NotStarted,
             message: "the hub answers no gh call".into(),
         })
     }
+}
+
+impl Hub {
+    fn no_gh(&self) -> &NoGh {
+        &NoGh
+    }
+}
+
+impl Tracker for Hub {
+    crate::factory::github::forward_tracker!(no_gh => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft);
 
     fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
         self.reads.lock().unwrap().push("default branch".into());

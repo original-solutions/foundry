@@ -1,13 +1,13 @@
 //! The tracker behind a trait: GitHub through `gh`, or a fake in tests.
 //!
-//! [`Tracker`] has one required call, [`Tracker::gh`], which runs `gh` once with the arguments
-//! given. Every read is a provided method built on it, in [`read`], and so is every write, in
-//! [`write`](mod@write), so the real [`Gh`] and the [`FakeTracker`] read and write GitHub by the same code,
+//! [`Gh`] has one required call, [`Gh::gh`], which runs `gh` once with the arguments given, and
+//! every [`Gh`] is a [`Tracker`] whose reads are in [`read`] and whose writes are in
+//! [`write`](mod@write), so the real [`GhCli`] and the [`FakeTracker`] read and write GitHub by the same code,
 //! and a test scripts the fake by the `gh` arguments as the runner's tests script `gh`. Ported
 //! from the runner's `src/tracker/github.ts` and `src/tracker/approvalHistory.ts`.
 //!
 //! Only a tracker built with a hider can post a comment: the comment writes are on
-//! [`Commenting`], which [`Hiding`] implements and a bare [`Gh`] or [`FakeTracker`] does not.
+//! [`Commenting`], which [`Hiding`] implements and a bare [`GhCli`] or [`FakeTracker`] does not.
 //! Every comment body goes through the hider and then `text::for_comment`, and the factory's
 //! own markers are added after both. Nothing in the daemon builds a [`Hiding`] yet: the run
 //! code that will (tasks 22 and on) is to pass a hider that calls `secrets::hide_known` on the
@@ -28,9 +28,9 @@ use super::lifecycle::State;
 use super::lifecycle::approval::{Approval, TextCheck};
 use super::worker::Target;
 
-pub use fake::FakeTracker;
+pub use fake::{FakeGitHub, FakeIssue, FakePull, FakeTracker};
 pub use gh::{
-    Answer, Budget, Budgets, Gh, LoginBudget, Quota, Spent, UNKNOWN_RESET_WAIT, budget_of,
+    Answer, Budget, Budgets, GhCli, LoginBudget, Quota, Spent, UNKNOWN_RESET_WAIT, budget_of,
     command_key, label_write_of,
 };
 pub use read::{
@@ -40,8 +40,8 @@ pub use read::{
     SnapshotIssue,
 };
 pub use write::{
-    Claim, IssueComment, MARKER, Retried, STATUS_MARKER, claim_comment, claim_comment_in,
-    claim_marker, newest_claim,
+    Claim, CommentBody, IssueComment, MARKER, OwnComment, Retried, STATUS_MARKER, claim_comment,
+    claim_comment_in, claim_marker, newest_claim,
 };
 
 /// Hides the secrets it knows in text that is about to leave the machine. The factory's is to
@@ -61,6 +61,10 @@ impl Hiding {
     pub fn new(tracker: Arc<dyn Tracker>, hider: Hider) -> Self {
         Self { tracker, hider }
     }
+
+    fn target(&self) -> &dyn Tracker {
+        self.tracker.as_ref()
+    }
 }
 
 impl std::fmt::Debug for Hiding {
@@ -70,13 +74,7 @@ impl std::fmt::Debug for Hiding {
 }
 
 impl Tracker for Hiding {
-    fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
-        self.tracker.gh(args)
-    }
-
-    fn label_writes(&self, repo: &str) -> u64 {
-        self.tracker.label_writes(repo)
-    }
+    forward_tracker!(target => ALL);
 }
 
 impl Commenting for Hiding {
@@ -84,6 +82,192 @@ impl Commenting for Hiding {
         (self.hider)(text)
     }
 }
+
+macro_rules! forward_tracker {
+    ($to:ident => ALL) => {
+        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft);
+    };
+    ($to:ident => $($method:ident),+ $(,)?) => {
+        $($crate::factory::github::forward_tracker!(@ $to $method);)+
+    };
+    (@ $to:ident label_writes) => {
+        fn label_writes(&self, repo: &str) -> u64 {
+            $crate::factory::github::Tracker::label_writes(self.$to(), repo)
+        }
+    };
+    (@ $to:ident snapshot) => {
+        fn snapshot(&self, repo: &str, read_at: ::std::time::Duration) -> ::std::result::Result<$crate::factory::github::IssueSnapshot, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::snapshot(self.$to(), repo, read_at)
+        }
+    };
+    (@ $to:ident list_issues) => {
+        fn list_issues(&self, repo: &str, state: $crate::factory::lifecycle::State) -> ::std::result::Result<$crate::factory::github::Listing<$crate::factory::github::IssueSummary>, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::list_issues(self.$to(), repo, state)
+        }
+    };
+    (@ $to:ident issue) => {
+        fn issue(&self, repo: &str, number: u64) -> ::std::result::Result<$crate::factory::github::IssueDetail, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::issue(self.$to(), repo, number)
+        }
+    };
+    (@ $to:ident issue_labels) => {
+        fn issue_labels(&self, repo: &str, numbers: &[u64]) -> ::std::result::Result<::std::collections::BTreeMap<u64, $crate::factory::github::IssueLabels>, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::issue_labels(self.$to(), repo, numbers)
+        }
+    };
+    (@ $to:ident approval) => {
+        fn approval(&self, repo: &str, issue: u64, instructors: &[String], bot: Option<&str>) -> ::std::result::Result<$crate::factory::lifecycle::approval::Approval, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::approval(self.$to(), repo, issue, instructors, bot)
+        }
+    };
+    (@ $to:ident claimed_approval) => {
+        fn claimed_approval(&self, repo: &str, issue: u64, identity: &$crate::factory::github::FactoryIdentity, instructors: &[String]) -> ::std::result::Result<$crate::factory::lifecycle::approval::Approval, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::claimed_approval(self.$to(), repo, issue, identity, instructors)
+        }
+    };
+    (@ $to:ident text_check) => {
+        fn text_check(&self, repo: &str, issue: u64, since: &str, instructors: &[String], bot: Option<&str>) -> ::std::result::Result<$crate::factory::lifecycle::approval::TextCheck, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::text_check(self.$to(), repo, issue, since, instructors, bot)
+        }
+    };
+    (@ $to:ident text_edited_since) => {
+        fn text_edited_since(&self, repo: &str, issue: u64, since: &str) -> ::std::result::Result<bool, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::text_edited_since(self.$to(), repo, issue, since)
+        }
+    };
+    (@ $to:ident open_blockers) => {
+        fn open_blockers(&self, repo: &str, issue: u64) -> ::std::result::Result<Vec<$crate::factory::github::Blocker>, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::open_blockers(self.$to(), repo, issue)
+        }
+    };
+    (@ $to:ident text_blockers) => {
+        fn text_blockers(&self, repo: &str, issue: u64, body: &str) -> ::std::result::Result<Vec<$crate::factory::github::Blocker>, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::text_blockers(self.$to(), repo, issue, body)
+        }
+    };
+    (@ $to:ident activity_since) => {
+        fn activity_since(&self, repo: &str, issue: u64, since: &str, instructors: &[String]) -> ::std::result::Result<$crate::factory::github::Activity, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::activity_since(self.$to(), repo, issue, since, instructors)
+        }
+    };
+    (@ $to:ident pr_feedback) => {
+        fn pr_feedback(&self, repo: &str, pr: u64, since: &str, floor: &str, instructors: &[String]) -> ::std::result::Result<Vec<$crate::factory::github::Feedback>, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::pr_feedback(self.$to(), repo, pr, since, floor, instructors)
+        }
+    };
+    (@ $to:ident pull_request) => {
+        fn pull_request(&self, repo: &str, number: u64) -> ::std::result::Result<Option<$crate::factory::github::PullRequest>, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::pull_request(self.$to(), repo, number)
+        }
+    };
+    (@ $to:ident open_pull_requests_on_head) => {
+        fn open_pull_requests_on_head(&self, repo: &str, head: &str) -> ::std::result::Result<Vec<$crate::factory::github::OpenPullRequest>, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::open_pull_requests_on_head(self.$to(), repo, head)
+        }
+    };
+    (@ $to:ident open_pull_requests_closing) => {
+        fn open_pull_requests_closing(&self, repo: &str, issue: u64) -> ::std::result::Result<Vec<$crate::factory::github::OpenPullRequest>, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::open_pull_requests_closing(self.$to(), repo, issue)
+        }
+    };
+    (@ $to:ident checks) => {
+        fn checks(&self, repo: &str, sha: &str, names: &[String]) -> ::std::result::Result<Vec<$crate::factory::github::CheckStatus>, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::checks(self.$to(), repo, sha, names)
+        }
+    };
+    (@ $to:ident pull_request_files) => {
+        fn pull_request_files(&self, repo: &str, pr: u64) -> ::std::result::Result<$crate::factory::github::ChangedFiles, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::pull_request_files(self.$to(), repo, pr)
+        }
+    };
+    (@ $to:ident actions_checks) => {
+        fn actions_checks(&self, repo: &str, sha: &str, names: &[String]) -> ::std::result::Result<Vec<$crate::factory::github::CheckStatus>, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::actions_checks(self.$to(), repo, sha, names)
+        }
+    };
+    (@ $to:ident default_branch) => {
+        fn default_branch(&self, repo: &str) -> ::std::result::Result<String, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::default_branch(self.$to(), repo)
+        }
+    };
+    (@ $to:ident branch_tip) => {
+        fn branch_tip(&self, repo: &str, branch: &str) -> ::std::result::Result<String, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::branch_tip(self.$to(), repo, branch)
+        }
+    };
+    (@ $to:ident file_at) => {
+        fn file_at(&self, repo: &str, path: &str, sha: &str) -> ::std::result::Result<String, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::file_at(self.$to(), repo, path, sha)
+        }
+    };
+    (@ $to:ident set_state) => {
+        fn set_state(&self, repo: &str, issue: u64, state: $crate::factory::lifecycle::State) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::set_state(self.$to(), repo, issue, state)
+        }
+    };
+    (@ $to:ident retry_stuck) => {
+        fn retry_stuck(&self, repo: &str, issue: u64, approved_at: &str) -> ::std::result::Result<$crate::factory::github::Retried, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::retry_stuck(self.$to(), repo, issue, approved_at)
+        }
+    };
+    (@ $to:ident assign) => {
+        fn assign(&self, repo: &str, issue: u64, login: &str) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::assign(self.$to(), repo, issue, login)
+        }
+    };
+    (@ $to:ident unassign) => {
+        fn unassign(&self, repo: &str, issue: u64, login: &str) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::unassign(self.$to(), repo, issue, login)
+        }
+    };
+    (@ $to:ident issue_comments) => {
+        fn issue_comments(&self, repo: &str, issue: u64) -> ::std::result::Result<Vec<$crate::factory::github::IssueComment>, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::issue_comments(self.$to(), repo, issue)
+        }
+    };
+    (@ $to:ident create_issue_comment) => {
+        fn create_issue_comment(&self, repo: &str, issue: u64, body: &$crate::factory::github::CommentBody) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::create_issue_comment(self.$to(), repo, issue, body)
+        }
+    };
+    (@ $to:ident create_pr_comment) => {
+        fn create_pr_comment(&self, repo: &str, pr: u64, body: &$crate::factory::github::CommentBody) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::create_pr_comment(self.$to(), repo, pr, body)
+        }
+    };
+    (@ $to:ident edit_issue_comment) => {
+        fn edit_issue_comment(&self, repo: &str, id: u64, body: &$crate::factory::github::CommentBody) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::edit_issue_comment(self.$to(), repo, id, body)
+        }
+    };
+    (@ $to:ident label_names) => {
+        fn label_names(&self, repo: &str) -> ::std::result::Result<Vec<String>, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::label_names(self.$to(), repo)
+        }
+    };
+    (@ $to:ident create_label) => {
+        fn create_label(&self, repo: &str, name: &str, color: &str, description: &str) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::create_label(self.$to(), repo, name, color, description)
+        }
+    };
+    (@ $to:ident ensure_labels) => {
+        fn ensure_labels(&self, repo: &str) -> ::std::result::Result<Vec<$crate::factory::lifecycle::State>, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::ensure_labels(self.$to(), repo)
+        }
+    };
+    (@ $to:ident mark_pr_ready) => {
+        fn mark_pr_ready(&self, repo: &str, pr: u64) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::mark_pr_ready(self.$to(), repo, pr)
+        }
+    };
+    (@ $to:ident mark_pr_draft) => {
+        fn mark_pr_draft(&self, repo: &str, pr: u64) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::mark_pr_draft(self.$to(), repo, pr)
+        }
+    };
+}
+
+pub(crate) use forward_tracker;
 
 /// Why a `gh` call gave no answer. The text names the command with every comment body shown
 /// as its size, and never holds a token: a token reaches `gh` only through its environment.
@@ -138,17 +322,15 @@ pub enum OtherKind {
     Failed,
 }
 
-/// GitHub read through `gh`. Each call names the repo (`owner/name`) it reads, so one tracker
-/// serves every repo of a login.
-pub trait Tracker: Send + Sync {
+pub trait Gh: Send + Sync {
     /// Runs `gh` once with `args` and answers its stdout, or why it gave none.
     fn gh(&self, args: &[String]) -> Result<String, TrackerError>;
 
-    /// How many label writes of `repo` succeeded through this tracker's `gh` seam: an `issue
-    /// edit` that adds or removes a label, an `issue close`, an `issue reopen`. It only grows, so
-    /// a snapshot that kept it can tell a write came after it. A tracker that does not count
-    /// answers 0. A tracker that wraps another must forward this to it (as [`Hiding`] does): the
-    /// default 0 would keep the pass on a snapshot up to [`SNAPSHOT_EVERY`] old after its own
+    /// How many label writes of `repo` succeeded through this `gh` seam: an `issue edit` that
+    /// adds or removes a label, an `issue close`, an `issue reopen`. It only grows, so a snapshot
+    /// that kept it can tell a write came after it. A seam that does not count answers 0. A
+    /// tracker that wraps another must forward [`Tracker::label_writes`] to it (as [`Hiding`]
+    /// does): 0 would keep the pass on a snapshot up to [`SNAPSHOT_EVERY`] old after its own
     /// label writes, and nothing would say so.
     ///
     /// [`SNAPSHOT_EVERY`]: crate::factory::pass::SNAPSHOT_EVERY
@@ -156,25 +338,226 @@ pub trait Tracker: Send + Sync {
         let _ = repo;
         0
     }
+}
+
+/// GitHub read and written by typed calls. Each call names the repo (`owner/name`) it reads,
+/// so one tracker serves every repo of a login.
+pub trait Tracker: Send + Sync {
+    fn label_writes(&self, repo: &str) -> u64;
 
     /// The project's open issues with any `factory:*` label, read by one GraphQL search, and
     /// `read_at`, the clock reading as the read begins: [`read::snapshot`].
+    fn snapshot(&self, repo: &str, read_at: Duration) -> Result<IssueSnapshot, TrackerError>;
+
+    /// The open issues with the state's label, at most [`read::LIST_LIMIT`].
+    fn list_issues(&self, repo: &str, state: State) -> Result<Listing<IssueSummary>, TrackerError>;
+
+    /// One issue with its labels, assignees and body.
+    fn issue(&self, repo: &str, number: u64) -> Result<IssueDetail, TrackerError>;
+
+    /// The labels and open or closed state of each issue numbered, read 100 to a call; a number
+    /// GitHub has no issue for is not in the answer.
+    fn issue_labels(
+        &self,
+        repo: &str,
+        numbers: &[u64],
+    ) -> Result<std::collections::BTreeMap<u64, IssueLabels>, TrackerError>;
+
+    /// Whether an instructor or the project's GitHub App bot `bot` applied the `factory:ready`
+    /// label in force and every edit since was an instructor's or the bot's.
+    fn approval(
+        &self,
+        repo: &str,
+        issue: u64,
+        instructors: &[String],
+        bot: Option<&str>,
+    ) -> Result<Approval, TrackerError>;
+
+    fn claimed_approval(
+        &self,
+        repo: &str,
+        issue: u64,
+        identity: &FactoryIdentity,
+        instructors: &[String],
+    ) -> Result<Approval, TrackerError>;
+
+    /// Whether the issue text is as an instructor left it at `since`, edited since by
+    /// instructors and the project's GitHub App bot `bot` alone.
+    fn text_check(
+        &self,
+        repo: &str,
+        issue: u64,
+        since: &str,
+        instructors: &[String],
+        bot: Option<&str>,
+    ) -> Result<TextCheck, TrackerError>;
+
+    /// Whether anyone, an instructor included, edited the body or renamed the title at or
+    /// after `since`.
+    fn text_edited_since(&self, repo: &str, issue: u64, since: &str) -> Result<bool, TrackerError>;
+
+    /// The open issues GitHub's dependency links say block `issue`.
+    fn open_blockers(&self, repo: &str, issue: u64) -> Result<Vec<Blocker>, TrackerError>;
+
+    /// The issues the `## Depends on` section of `body`, issue `issue`'s body, names that are
+    /// not closed.
+    fn text_blockers(
+        &self,
+        repo: &str,
+        issue: u64,
+        body: &str,
+    ) -> Result<Vec<Blocker>, TrackerError>;
+
+    /// What the instructors wrote on the issue after `since`: comments and a body edit.
+    fn activity_since(
+        &self,
+        repo: &str,
+        issue: u64,
+        since: &str,
+        instructors: &[String],
+    ) -> Result<Activity, TrackerError>;
+
+    /// The instructors' reviews and comments on pull request `pr` after `since`, oldest first,
+    /// reading back no further than `floor`.
+    fn pr_feedback(
+        &self,
+        repo: &str,
+        pr: u64,
+        since: &str,
+        floor: &str,
+        instructors: &[String],
+    ) -> Result<Vec<Feedback>, TrackerError>;
+
+    /// The pull request with its head and state; `None` for a number the repo does not have.
+    fn pull_request(&self, repo: &str, number: u64) -> Result<Option<PullRequest>, TrackerError>;
+
+    /// The open pull requests from the branch `head`, forks included.
+    fn open_pull_requests_on_head(
+        &self,
+        repo: &str,
+        head: &str,
+    ) -> Result<Vec<OpenPullRequest>, TrackerError>;
+
+    /// How each named check stands on the commit `sha`, in the order asked.
+    fn checks(
+        &self,
+        repo: &str,
+        sha: &str,
+        names: &[String],
+    ) -> Result<Vec<CheckStatus>, TrackerError>;
+
+    /// The files pull request `pr` changes, and whether GitHub listed them all. The CI gate reads
+    /// them to choose where an attempt is gated.
+    fn pull_request_files(&self, repo: &str, pr: u64) -> Result<ChangedFiles, TrackerError>;
+
+    /// How each named check stands on the commit `sha`, by the GitHub Actions runs alone. An
+    /// attempt gated in CI is decided by it.
+    fn actions_checks(
+        &self,
+        repo: &str,
+        sha: &str,
+        names: &[String],
+    ) -> Result<Vec<CheckStatus>, TrackerError>;
+
+    /// The repo's default branch.
+    fn default_branch(&self, repo: &str) -> Result<String, TrackerError>;
+
+    /// The full commit id at the tip of `branch`.
+    fn branch_tip(&self, repo: &str, branch: &str) -> Result<String, TrackerError>;
+
+    /// The text of the file at `path` in the commit `sha`.
+    fn file_at(&self, repo: &str, path: &str, sha: &str) -> Result<String, TrackerError>;
+
+    /// Moves the issue to `state`: adds its label, removes every other `factory:*` label, and
+    /// touches nothing else. Makes no edit when the labels are already so.
+    fn set_state(&self, repo: &str, issue: u64, state: State) -> Result<(), TrackerError>;
+
+    /// Moves a stuck issue to ready: reads its labels and, only when it carries `factory:stuck`
+    /// and its text is still as an instructor approved it at `approved_at`, makes the one edit
+    /// that swaps it for `factory:ready`. Writes nothing otherwise.
+    fn retry_stuck(
+        &self,
+        repo: &str,
+        issue: u64,
+        approved_at: &str,
+    ) -> Result<Retried, TrackerError>;
+
+    /// Assigns `login` to the issue.
+    fn assign(&self, repo: &str, issue: u64, login: &str) -> Result<(), TrackerError>;
+
+    /// Takes `login` off the issue's assignees.
+    fn unassign(&self, repo: &str, issue: u64, login: &str) -> Result<(), TrackerError>;
+
+    /// Every comment on the issue, in the order GitHub lists them, for [`newest_claim`].
+    fn issue_comments(&self, repo: &str, issue: u64) -> Result<Vec<IssueComment>, TrackerError>;
+
+    /// The names of every label the repo has.
+    fn label_names(&self, repo: &str) -> Result<Vec<String>, TrackerError>;
+
+    /// Creates a label. `color` is six hex digits without the `#`. One that exists is an error.
+    fn create_label(
+        &self,
+        repo: &str,
+        name: &str,
+        color: &str,
+        description: &str,
+    ) -> Result<(), TrackerError>;
+
+    /// Creates the factory labels the repo lacks, in lifecycle order, and answers their states.
+    fn ensure_labels(&self, repo: &str) -> Result<Vec<State>, TrackerError>;
+
+    /// Takes pull request `pr` out of draft. One already ready counts as done.
+    fn mark_pr_ready(&self, repo: &str, pr: u64) -> Result<(), TrackerError>;
+
+    /// Puts pull request `pr` back to draft. One already a draft, or no longer open, counts as
+    /// done.
+    fn mark_pr_draft(&self, repo: &str, pr: u64) -> Result<(), TrackerError>;
+
+    fn open_pull_requests_closing(
+        &self,
+        repo: &str,
+        issue: u64,
+    ) -> Result<Vec<OpenPullRequest>, TrackerError>;
+
+    fn create_issue_comment(
+        &self,
+        repo: &str,
+        issue: u64,
+        body: &CommentBody,
+    ) -> Result<(), TrackerError>;
+
+    fn create_pr_comment(
+        &self,
+        repo: &str,
+        pr: u64,
+        body: &CommentBody,
+    ) -> Result<(), TrackerError>;
+
+    fn edit_issue_comment(
+        &self,
+        repo: &str,
+        id: u64,
+        body: &CommentBody,
+    ) -> Result<(), TrackerError>;
+}
+
+impl<T: Gh> Tracker for T {
+    fn label_writes(&self, repo: &str) -> u64 {
+        Gh::label_writes(self, repo)
+    }
+
     fn snapshot(&self, repo: &str, read_at: Duration) -> Result<IssueSnapshot, TrackerError> {
         read::snapshot(self, repo, read_at)
     }
 
-    /// The open issues with the state's label, at most [`read::LIST_LIMIT`].
     fn list_issues(&self, repo: &str, state: State) -> Result<Listing<IssueSummary>, TrackerError> {
         read::list_issues(self, repo, state)
     }
 
-    /// One issue with its labels, assignees and body.
     fn issue(&self, repo: &str, number: u64) -> Result<IssueDetail, TrackerError> {
         read::issue(self, repo, number)
     }
 
-    /// The labels and open or closed state of each issue numbered, read 100 to a call; a number
-    /// GitHub has no issue for is not in the answer.
     fn issue_labels(
         &self,
         repo: &str,
@@ -183,8 +566,6 @@ pub trait Tracker: Send + Sync {
         read::issue_labels(self, repo, numbers)
     }
 
-    /// Whether an instructor or the project's GitHub App bot `bot` applied the `factory:ready`
-    /// label in force and every edit since was an instructor's or the bot's.
     fn approval(
         &self,
         repo: &str,
@@ -205,8 +586,6 @@ pub trait Tracker: Send + Sync {
         read::claimed_approval(self, repo, issue, identity, instructors)
     }
 
-    /// Whether the issue text is as an instructor left it at `since`, edited since by
-    /// instructors and the project's GitHub App bot `bot` alone.
     fn text_check(
         &self,
         repo: &str,
@@ -218,19 +597,14 @@ pub trait Tracker: Send + Sync {
         read::text_check(self, repo, issue, since, instructors, bot)
     }
 
-    /// Whether anyone, an instructor included, edited the body or renamed the title at or
-    /// after `since`.
     fn text_edited_since(&self, repo: &str, issue: u64, since: &str) -> Result<bool, TrackerError> {
         read::text_edited_since(self, repo, issue, since)
     }
 
-    /// The open issues GitHub's dependency links say block `issue`.
     fn open_blockers(&self, repo: &str, issue: u64) -> Result<Vec<Blocker>, TrackerError> {
         read::open_blockers(self, repo, issue)
     }
 
-    /// The issues the `## Depends on` section of `body`, issue `issue`'s body, names that are
-    /// not closed.
     fn text_blockers(
         &self,
         repo: &str,
@@ -240,7 +614,6 @@ pub trait Tracker: Send + Sync {
         read::text_blockers(self, repo, issue, body)
     }
 
-    /// What the instructors wrote on the issue after `since`: comments and a body edit.
     fn activity_since(
         &self,
         repo: &str,
@@ -251,8 +624,6 @@ pub trait Tracker: Send + Sync {
         read::activity_since(self, repo, issue, since, instructors)
     }
 
-    /// The instructors' reviews and comments on pull request `pr` after `since`, oldest first,
-    /// reading back no further than `floor`.
     fn pr_feedback(
         &self,
         repo: &str,
@@ -264,12 +635,10 @@ pub trait Tracker: Send + Sync {
         read::pr_feedback(self, repo, pr, since, floor, instructors)
     }
 
-    /// The pull request with its head and state; `None` for a number the repo does not have.
     fn pull_request(&self, repo: &str, number: u64) -> Result<Option<PullRequest>, TrackerError> {
         read::pull_request(self, repo, number)
     }
 
-    /// The open pull requests from the branch `head`, forks included.
     fn open_pull_requests_on_head(
         &self,
         repo: &str,
@@ -278,7 +647,14 @@ pub trait Tracker: Send + Sync {
         read::open_pull_requests_on_head(self, repo, head)
     }
 
-    /// How each named check stands on the commit `sha`, in the order asked.
+    fn open_pull_requests_closing(
+        &self,
+        repo: &str,
+        issue: u64,
+    ) -> Result<Vec<OpenPullRequest>, TrackerError> {
+        read::open_pull_requests_closing(self, repo, issue)
+    }
+
     fn checks(
         &self,
         repo: &str,
@@ -288,14 +664,10 @@ pub trait Tracker: Send + Sync {
         read::checks(self, repo, sha, names)
     }
 
-    /// The files pull request `pr` changes, and whether GitHub listed them all. The CI gate reads
-    /// them to choose where an attempt is gated.
     fn pull_request_files(&self, repo: &str, pr: u64) -> Result<ChangedFiles, TrackerError> {
         read::pull_request_files(self, repo, pr)
     }
 
-    /// How each named check stands on the commit `sha`, by the GitHub Actions runs alone. An
-    /// attempt gated in CI is decided by it.
     fn actions_checks(
         &self,
         repo: &str,
@@ -305,60 +677,74 @@ pub trait Tracker: Send + Sync {
         read::actions_checks(self, repo, sha, names)
     }
 
-    /// The repo's default branch.
     fn default_branch(&self, repo: &str) -> Result<String, TrackerError> {
         read::default_branch(self, repo)
     }
 
-    /// The full commit id at the tip of `branch`.
     fn branch_tip(&self, repo: &str, branch: &str) -> Result<String, TrackerError> {
         read::branch_tip(self, repo, branch)
     }
 
-    /// The text of the file at `path` in the commit `sha`.
     fn file_at(&self, repo: &str, path: &str, sha: &str) -> Result<String, TrackerError> {
         read::file_at(self, repo, path, sha)
     }
 
-    /// Moves the issue to `state`: adds its label, removes every other `factory:*` label, and
-    /// touches nothing else. Makes no edit when the labels are already so.
     fn set_state(&self, repo: &str, issue: u64, state: State) -> Result<(), TrackerError> {
         write::set_state(self, repo, issue, state)
     }
 
-    /// Moves a stuck issue to ready: reads its labels and, only when it carries `factory:stuck`
-    /// and its text is still as an instructor approved it at `approved_at`, makes the one edit
-    /// that swaps it for `factory:ready`. Writes nothing otherwise.
     fn retry_stuck(
         &self,
         repo: &str,
         issue: u64,
         approved_at: &str,
     ) -> Result<Retried, TrackerError> {
-        write::retry_stuck(self, repo, issue, approved_at)
+        write::retry_stuck(self, self, repo, issue, approved_at)
     }
 
-    /// Assigns `login` to the issue.
     fn assign(&self, repo: &str, issue: u64, login: &str) -> Result<(), TrackerError> {
         write::assign(self, repo, issue, login)
     }
 
-    /// Takes `login` off the issue's assignees.
     fn unassign(&self, repo: &str, issue: u64, login: &str) -> Result<(), TrackerError> {
         write::unassign(self, repo, issue, login)
     }
 
-    /// Every comment on the issue, in the order GitHub lists them, for [`newest_claim`].
     fn issue_comments(&self, repo: &str, issue: u64) -> Result<Vec<IssueComment>, TrackerError> {
         write::issue_comments(self, repo, issue)
     }
 
-    /// The names of every label the repo has.
+    fn create_issue_comment(
+        &self,
+        repo: &str,
+        issue: u64,
+        body: &CommentBody,
+    ) -> Result<(), TrackerError> {
+        write::create_issue_comment(self, repo, issue, body)
+    }
+
+    fn create_pr_comment(
+        &self,
+        repo: &str,
+        pr: u64,
+        body: &CommentBody,
+    ) -> Result<(), TrackerError> {
+        write::create_pr_comment(self, repo, pr, body)
+    }
+
+    fn edit_issue_comment(
+        &self,
+        repo: &str,
+        id: u64,
+        body: &CommentBody,
+    ) -> Result<(), TrackerError> {
+        write::edit_issue_comment(self, repo, id, body)
+    }
+
     fn label_names(&self, repo: &str) -> Result<Vec<String>, TrackerError> {
         write::label_names(self, repo)
     }
 
-    /// Creates a label. `color` is six hex digits without the `#`. One that exists is an error.
     fn create_label(
         &self,
         repo: &str,
@@ -369,18 +755,14 @@ pub trait Tracker: Send + Sync {
         write::create_label(self, repo, name, color, description)
     }
 
-    /// Creates the factory labels the repo lacks, in lifecycle order, and answers their states.
     fn ensure_labels(&self, repo: &str) -> Result<Vec<State>, TrackerError> {
         write::ensure_labels(self, repo)
     }
 
-    /// Takes pull request `pr` out of draft. One already ready counts as done.
     fn mark_pr_ready(&self, repo: &str, pr: u64) -> Result<(), TrackerError> {
         write::mark_pr_ready(self, repo, pr)
     }
 
-    /// Puts pull request `pr` back to draft. One already a draft, or no longer open, counts as
-    /// done.
     fn mark_pr_draft(&self, repo: &str, pr: u64) -> Result<(), TrackerError> {
         write::mark_pr_draft(self, repo, pr)
     }
@@ -446,5 +828,14 @@ pub trait Commenting: Tracker {
         mode: TurnMode,
     ) -> Result<(), TrackerError> {
         write::post_claim(self, repo, issue, run, target, mode)
+    }
+
+    fn newest_own(
+        &self,
+        repo: &str,
+        issue: u64,
+        identity: &FactoryIdentity,
+    ) -> Result<Option<OwnComment>, TrackerError> {
+        write::newest_own(self, repo, issue, identity)
     }
 }

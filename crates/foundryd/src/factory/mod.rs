@@ -983,7 +983,7 @@ async fn lease_task(
 /// called, since the pass reads such a project as holding no token.
 struct NoTracker;
 
-impl github::Tracker for NoTracker {
+impl github::Gh for NoTracker {
     fn gh(&self, _: &[String]) -> Result<String, github::TrackerError> {
         Err(github::TrackerError::Other {
             kind: github::OtherKind::NotStarted,
@@ -1648,7 +1648,7 @@ mod tests {
     use super::*;
     use crate::clock::FakeClock;
     use crate::factory::credential::{Bots, MINT_BACKOFF, REACH_KEPT};
-    use crate::factory::github::{Hiding, Tracker, TrackerError};
+    use crate::factory::github::{Gh, Hiding, TrackerError};
     use crate::factory::ledger::testing::open_store;
     use crate::factory::pass::testing::{Hub, LOGIN};
     use crate::factory::worker::{AlwaysHeld, FakeWorker};
@@ -1939,7 +1939,7 @@ mod tests {
         entered: AtomicBool,
     }
 
-    impl Tracker for Slow {
+    impl crate::factory::github::Gh for Slow {
         fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
             self.entered.store(true, Ordering::SeqCst);
             let (open, turned) = &*self.gate;
@@ -1951,7 +1951,7 @@ mod tests {
         }
 
         fn label_writes(&self, repo: &str) -> u64 {
-            self.inner.label_writes(repo)
+            crate::factory::github::Gh::label_writes(&*self.inner, repo)
         }
     }
 
@@ -2112,7 +2112,7 @@ mod tests {
     /// A tracker that panics on every call.
     struct Panics;
 
-    impl Tracker for Panics {
+    impl crate::factory::github::Gh for Panics {
         fn gh(&self, _: &[String]) -> Result<String, TrackerError> {
             panic!("an answer of a shape nobody expected");
         }
@@ -4001,7 +4001,7 @@ mod tests {
         refused: AtomicUsize,
     }
 
-    impl Tracker for Flaky {
+    impl crate::factory::github::Gh for Flaky {
         fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
             if self.down.load(Ordering::SeqCst) {
                 self.refused.fetch_add(1, Ordering::SeqCst);
@@ -4014,7 +4014,7 @@ mod tests {
         }
 
         fn label_writes(&self, repo: &str) -> u64 {
-            self.inner.label_writes(repo)
+            crate::factory::github::Gh::label_writes(&*self.inner, repo)
         }
     }
 

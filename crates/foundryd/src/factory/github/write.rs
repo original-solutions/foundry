@@ -1,6 +1,6 @@
 //! Writes to GitHub: labels, comments and claims.
 //!
-//! Each write runs `gh` through [`Tracker::gh`], so the real `gh` and the fake are written to
+//! Each write runs `gh` through [`Gh::gh`], so the real `gh` and the fake are written to
 //! alike. Ported from the writing half of the runner's `src/tracker/github.ts`. Every comment
 //! body goes through the tracker's hider ([`Commenting::hide`]) and then [`text::for_comment`],
 //! and the factory's own marker is added after both, since `for_comment` would hide the run id
@@ -13,7 +13,7 @@ use foundry_proto::factory::{RunId, TurnMode};
 use serde::Deserialize;
 
 use super::read::{FactoryIdentity, gh_json, gh_pages, pull_request};
-use super::{Commenting, OtherKind, TextCheck, Tracker, TrackerError};
+use super::{Commenting, Gh, OtherKind, TextCheck, Tracker, TrackerError};
 use crate::factory::lifecycle::State;
 use crate::factory::text;
 use crate::factory::worker::Target;
@@ -62,7 +62,7 @@ fn repo_args(parts: &[&str], repo: &str) -> Vec<String> {
 }
 
 /// Runs a write and drops its stdout.
-fn call<G: Tracker + ?Sized>(gh: &G, args: &[String]) -> Result<(), TrackerError> {
+fn call<G: Gh + ?Sized>(gh: &G, args: &[String]) -> Result<(), TrackerError> {
     gh.gh(args).map(drop)
 }
 
@@ -86,11 +86,7 @@ struct LabelRow {
 }
 
 /// The issue's labels, read with one `gh issue view`.
-fn labels<G: Tracker + ?Sized>(
-    gh: &G,
-    repo: &str,
-    issue: u64,
-) -> Result<Vec<String>, TrackerError> {
+fn labels<G: Gh + ?Sized>(gh: &G, repo: &str, issue: u64) -> Result<Vec<String>, TrackerError> {
     let mut view = repo_args(&["issue", "view", &issue.to_string()], repo);
     view.extend(["--json".to_string(), "labels".to_string()]);
     let current: LabelsView = gh_json(gh, &view, "an object with `labels`")?;
@@ -99,7 +95,7 @@ fn labels<G: Tracker + ?Sized>(
 
 /// Moves the issue to `state` from the `current` labels: adds its label, removes every other
 /// `factory:*` label, and touches nothing else. Makes no edit when the labels are already so.
-fn move_to<G: Tracker + ?Sized>(
+fn move_to<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     issue: u64,
@@ -128,7 +124,7 @@ fn move_to<G: Tracker + ?Sized>(
 
 /// Moves the issue to `state`: adds its label, removes every other `factory:*` label, and
 /// touches nothing else. Makes no edit when the labels are already so.
-pub fn set_state<G: Tracker + ?Sized>(
+pub fn set_state<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     issue: u64,
@@ -159,8 +155,9 @@ pub enum Retried {
 /// its default branch), makes the one edit [`set_state`] makes to ready. Writes nothing
 /// otherwise. GitHub has no conditional label edit, so an edit landing between the check and
 /// the label edit is not seen, as when a person reads an issue and labels it by hand.
-pub fn retry_stuck<G: Tracker + ?Sized>(
+pub fn retry_stuck<G: Gh + ?Sized, T: Tracker + ?Sized>(
     gh: &G,
+    tracker: &T,
     repo: &str,
     issue: u64,
     approved_at: &str,
@@ -169,14 +166,11 @@ pub fn retry_stuck<G: Tracker + ?Sized>(
     if !current.iter().any(|name| name == State::Stuck.label()) {
         return Ok(Retried::NotStuck);
     }
-    let instructors = match crate::factory::config::instructors(gh, repo)? {
+    let instructors = match crate::factory::config::instructors(tracker, repo)? {
         Ok(instructors) => instructors,
         Err(why) => return Ok(Retried::NoInstructors(why)),
     };
-    // Deliberately stricter than a run's text checks, which also let the project's App bot
-    // edit: the Retry runs on whichever machine is asked, which need not hold the App, and it
-    // knows the project's login alone. Stricter only refuses a retry; it never approves text.
-    if gh.text_check(repo, issue, approved_at, &instructors, None)? != TextCheck::Unchanged {
+    if tracker.text_check(repo, issue, approved_at, &instructors, None)? != TextCheck::Unchanged {
         return Ok(Retried::TextNotApproved);
     }
     move_to(gh, repo, issue, &current, State::Ready)?;
@@ -184,7 +178,7 @@ pub fn retry_stuck<G: Tracker + ?Sized>(
 }
 
 /// Assigns `login` to the issue.
-pub fn assign<G: Tracker + ?Sized>(
+pub fn assign<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     issue: u64,
@@ -196,7 +190,7 @@ pub fn assign<G: Tracker + ?Sized>(
 }
 
 /// Takes `login` off the issue's assignees.
-pub fn unassign<G: Tracker + ?Sized>(
+pub fn unassign<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     issue: u64,
@@ -219,6 +213,23 @@ pub struct IssueComment {
     /// Its author's login; `None` for a deleted account.
     pub author: Option<String>,
     pub body: String,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnComment {
+    pub id: u64,
+    pub body: String,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommentBody(String);
+
+impl CommentBody {
+    pub fn text(&self) -> &str {
+        &self.0
+    }
 }
 
 #[derive(Deserialize)]
@@ -228,6 +239,8 @@ struct CommentRow {
     user: Option<UserRow>,
     #[serde(default)]
     body: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -245,7 +258,7 @@ fn comments_call(repo: &str, issue: u64) -> Vec<String> {
 }
 
 /// Every comment on the issue, in the order GitHub lists them.
-pub fn issue_comments<G: Tracker + ?Sized>(
+pub fn issue_comments<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     issue: u64,
@@ -258,8 +271,69 @@ pub fn issue_comments<G: Tracker + ?Sized>(
             id: row.id,
             author: row.user.map(|user| user.login),
             body: row.body.unwrap_or_default(),
+            created_at: row.created_at.unwrap_or_default(),
         })
         .collect())
+}
+
+pub fn newest_own<G: Tracker + ?Sized>(
+    tracker: &G,
+    repo: &str,
+    issue: u64,
+    identity: &FactoryIdentity,
+) -> Result<Option<OwnComment>, TrackerError> {
+    Ok(tracker
+        .issue_comments(repo, issue)?
+        .into_iter()
+        .filter(|comment| identity.is_own_comment(comment.author.as_deref()))
+        .map(|comment| OwnComment {
+            id: comment.id,
+            body: comment.body.replace("\r\n", "\n").trim_end().to_owned(),
+            created_at: comment.created_at,
+        })
+        .filter(|comment| comment.body.ends_with(MARKER))
+        .max_by_key(|comment| comment.id))
+}
+
+pub fn create_issue_comment<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    issue: u64,
+    body: &CommentBody,
+) -> Result<(), TrackerError> {
+    let mut args = repo_args(&["issue", "comment", &issue.to_string()], repo);
+    args.extend(["--body".to_string(), body.text().to_string()]);
+    call(gh, &args)
+}
+
+pub fn create_pr_comment<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    pr: u64,
+    body: &CommentBody,
+) -> Result<(), TrackerError> {
+    let mut args = repo_args(&["pr", "comment", &pr.to_string()], repo);
+    args.extend(["--body".to_string(), body.text().to_string()]);
+    call(gh, &args)
+}
+
+pub fn edit_issue_comment<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    id: u64,
+    body: &CommentBody,
+) -> Result<(), TrackerError> {
+    call(
+        gh,
+        &[
+            "api".into(),
+            "-X".into(),
+            "PATCH".into(),
+            format!("repos/{repo}/issues/comments/{id}"),
+            "-f".into(),
+            format!("body={}", body.text()),
+        ],
+    )
 }
 
 /// Posts a comment on the issue, hidden, ending with [`MARKER`].
@@ -283,9 +357,8 @@ pub fn post_comment_if<G: Commenting + ?Sized>(
     if !keep(&hidden) {
         return Ok(false);
     }
-    let mut args = repo_args(&["issue", "comment", &issue.to_string()], repo);
-    args.extend(["--body".to_string(), with_marker(&hidden, MARKER)]);
-    call(gh, &args).map(|()| true)
+    gh.create_issue_comment(repo, issue, &CommentBody(with_marker(&hidden, MARKER)))
+        .map(|()| true)
 }
 
 /// Posts a comment on pull request `pr`, hidden, ending with [`MARKER`].
@@ -295,9 +368,7 @@ pub fn comment_on_pr<G: Commenting + ?Sized>(
     pr: u64,
     body: &str,
 ) -> Result<(), TrackerError> {
-    let mut args = repo_args(&["pr", "comment", &pr.to_string()], repo);
-    args.extend(["--body".to_string(), comment_body(gh, body, MARKER)]);
-    call(gh, &args)
+    gh.create_pr_comment(repo, pr, &CommentBody(comment_body(gh, body, MARKER)))
 }
 
 pub fn upsert_status_comment<G: Commenting + ?Sized>(
@@ -307,29 +378,15 @@ pub fn upsert_status_comment<G: Commenting + ?Sized>(
     identity: &FactoryIdentity,
     body: &str,
 ) -> Result<(), TrackerError> {
-    let existing = issue_comments(gh, repo, issue)?;
+    let existing = gh.issue_comments(repo, issue)?;
     let status = existing.iter().find(|comment| {
         identity.is_own_comment(comment.author.as_deref())
             && comment.body.trim_end().ends_with(STATUS_MARKER)
     });
-    let text = comment_body(gh, body, STATUS_MARKER);
+    let text = CommentBody(comment_body(gh, body, STATUS_MARKER));
     match status {
-        None => {
-            let mut args = repo_args(&["issue", "comment", &issue.to_string()], repo);
-            args.extend(["--body".to_string(), text]);
-            call(gh, &args)
-        }
-        Some(status) => call(
-            gh,
-            &[
-                "api".into(),
-                "-X".into(),
-                "PATCH".into(),
-                format!("repos/{repo}/issues/comments/{}", status.id),
-                "-f".into(),
-                format!("body={text}"),
-            ],
-        ),
+        None => gh.create_issue_comment(repo, issue, &text),
+        Some(status) => gh.edit_issue_comment(repo, status.id, &text),
     }
 }
 
@@ -379,12 +436,8 @@ pub fn post_claim<G: Commenting + ?Sized>(
     target: &Target,
     mode: TurnMode,
 ) -> Result<(), TrackerError> {
-    let mut args = repo_args(&["issue", "comment", &issue.to_string()], repo);
-    args.extend([
-        "--body".to_string(),
-        comment_body(gh, CLAIM_TEXT, &claim_marker(run, target, mode)),
-    ]);
-    call(gh, &args)
+    let text = comment_body(gh, CLAIM_TEXT, &claim_marker(run, target, mode));
+    gh.create_issue_comment(repo, issue, &CommentBody(text))
 }
 
 /// What a comment's last line says when it is a claim marker: Foundry's, with what it names
@@ -446,7 +499,7 @@ pub fn newest_claim(comments: &[IssueComment], identity: &FactoryIdentity) -> Op
 // ---------------------------------------------------------------------------------------------
 
 /// The names of every label the repo has.
-pub fn label_names<G: Tracker + ?Sized>(gh: &G, repo: &str) -> Result<Vec<String>, TrackerError> {
+pub fn label_names<G: Gh + ?Sized>(gh: &G, repo: &str) -> Result<Vec<String>, TrackerError> {
     let args = vec![
         "api".to_string(),
         format!("repos/{repo}/labels?per_page=100"),
@@ -457,7 +510,7 @@ pub fn label_names<G: Tracker + ?Sized>(gh: &G, repo: &str) -> Result<Vec<String
 }
 
 /// Creates a label. `color` is six hex digits without the `#`. One that exists is an error.
-pub fn create_label<G: Tracker + ?Sized>(
+pub fn create_label<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
     name: &str,
@@ -476,14 +529,17 @@ pub fn create_label<G: Tracker + ?Sized>(
 
 /// Creates the factory labels the repo lacks, in lifecycle order, and answers their states.
 /// Stops at the first that fails.
-pub fn ensure_labels<G: Tracker + ?Sized>(gh: &G, repo: &str) -> Result<Vec<State>, TrackerError> {
-    let existing = label_names(gh, repo)?;
+pub fn ensure_labels<G: Tracker + ?Sized>(
+    tracker: &G,
+    repo: &str,
+) -> Result<Vec<State>, TrackerError> {
+    let existing = tracker.label_names(repo)?;
     let mut created = Vec::new();
     for state in State::ALL {
         if existing.iter().any(|name| name == state.label()) {
             continue;
         }
-        create_label(gh, repo, state.label(), state.color(), state.description())?;
+        tracker.create_label(repo, state.label(), state.color(), state.description())?;
         created.push(state);
     }
     Ok(created)
@@ -497,7 +553,7 @@ pub fn ensure_labels<G: Tracker + ?Sized>(gh: &G, repo: &str) -> Result<Vec<Stat
 /// `Pull request <repo>#<n> is already "ready for review"` and exits 0, and should a version
 /// fail on it the pull request is still ready. An answer lost on the way back leaves a caller
 /// asking again.
-pub fn mark_pr_ready<G: Tracker + ?Sized>(gh: &G, repo: &str, pr: u64) -> Result<(), TrackerError> {
+pub fn mark_pr_ready<G: Gh + ?Sized>(gh: &G, repo: &str, pr: u64) -> Result<(), TrackerError> {
     match call(gh, &repo_args(&["pr", "ready", &pr.to_string()], repo)) {
         Err(error) if failed_saying(&error, "is already \"ready for review\"") => Ok(()),
         done => done,
@@ -509,7 +565,7 @@ pub fn mark_pr_ready<G: Tracker + ?Sized>(gh: &G, repo: &str, pr: u64) -> Result
 /// not fail on it. On any other failure the pull request is read and its state decides, not
 /// the error's words; a failed read, one that is gone or one still open leaves the original
 /// error.
-pub fn mark_pr_draft<G: Tracker + ?Sized>(gh: &G, repo: &str, pr: u64) -> Result<(), TrackerError> {
+pub fn mark_pr_draft<G: Gh + ?Sized>(gh: &G, repo: &str, pr: u64) -> Result<(), TrackerError> {
     let mut args = repo_args(&["pr", "ready", &pr.to_string()], repo);
     args.push("--undo".into());
     let Err(original) = call(gh, &args) else {
@@ -667,9 +723,9 @@ mod tests {
     /// `for_comment` leaves it.
     struct Plain<'a>(&'a FakeTracker);
 
-    impl Tracker for Plain<'_> {
+    impl Gh for Plain<'_> {
         fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
-            self.0.gh(args)
+            Gh::gh(self.0, args)
         }
     }
 
@@ -1475,16 +1531,19 @@ mod tests {
                     id: 1,
                     author: Some("rawphp".into()),
                     body: "a".into(),
+                    created_at: "2026-10-04T10:13:16Z".into(),
                 },
                 IssueComment {
                     id: 2,
                     author: None,
                     body: String::new(),
+                    created_at: String::new(),
                 },
                 IssueComment {
                     id: 3,
                     author: None,
                     body: String::new(),
+                    created_at: String::new(),
                 },
             ]
         );
@@ -1802,6 +1861,7 @@ mod tests {
             id,
             author: author.map(str::to_string),
             body: body.into(),
+            created_at: String::new(),
         }
     }
 

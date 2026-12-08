@@ -13,7 +13,7 @@ use super::super::StuckStop;
 use super::super::testing::*;
 use super::*;
 use crate::factory::gate;
-use crate::factory::github::{Hiding, OtherKind, Tracker, TrackerError};
+use crate::factory::github::{Hiding, OtherKind, TrackerError};
 use crate::factory::ledger::events::{Event, ResumedFrom};
 use crate::factory::lifecycle::State;
 use crate::factory::messages::{
@@ -237,7 +237,7 @@ impl Hub {
     }
 }
 
-impl Tracker for Hub {
+impl crate::factory::github::Gh for Hub {
     fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
         let joined = args.join(" ");
         let word = |at: usize| args.get(at).map(String::as_str);
@@ -1533,7 +1533,7 @@ mod gate_the_sessions_pr_becomes_ready_or_it_does_not {
 
     struct RateLimitedDraft(Arc<Hub>);
 
-    impl Tracker for RateLimitedDraft {
+    impl crate::factory::github::Gh for RateLimitedDraft {
         fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
             if args.iter().any(|arg| arg == "--undo") {
                 return Err(TrackerError::RateLimited {
@@ -1698,7 +1698,7 @@ mod gate_the_not_bound_stops_are_pinned {
 
     struct GoneOnUndo(Arc<Hub>);
 
-    impl Tracker for GoneOnUndo {
+    impl crate::factory::github::Gh for GoneOnUndo {
         fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
             if args.iter().any(|arg| arg == "--undo") {
                 self.0.remove_pull();
@@ -4689,7 +4689,7 @@ mod review_putting_the_pr_back_to_draft {
         failed: std::sync::atomic::AtomicBool,
     }
 
-    impl Tracker for Draft {
+    impl crate::factory::github::Gh for Draft {
         fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
             use std::sync::atomic::Ordering;
             if args.iter().any(|arg| arg == "--undo") {

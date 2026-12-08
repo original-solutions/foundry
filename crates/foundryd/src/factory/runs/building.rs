@@ -1045,7 +1045,7 @@ mod tests {
     use super::super::progress::excused_in;
     use super::super::testing::*;
     use super::*;
-    use crate::factory::github::{Hiding, Tracker, TrackerError};
+    use crate::factory::github::{Hiding, TrackerError};
     use crate::factory::ledger::events::{Event, ResumedFrom};
     use crate::factory::ledger::testing::T0;
     use crate::factory::lifecycle::State;
@@ -1654,7 +1654,7 @@ mod tests {
             gone: bool,
         }
 
-        impl Tracker for AfterFailure {
+        impl crate::factory::github::Gh for AfterFailure {
             fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
                 use std::sync::atomic::Ordering;
                 if args.iter().any(|arg| arg == "--undo") {
@@ -1809,7 +1809,7 @@ mod tests {
         /// the pull request says: a transient failure, which is an error and writes nothing.
         struct Failing(Arc<Sim>, fn() -> TrackerError);
 
-        impl Tracker for Failing {
+        impl crate::factory::github::Gh for Failing {
             fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
                 if args.iter().any(|arg| arg == "--undo") {
                     return Err((self.1)());
@@ -1832,7 +1832,7 @@ mod tests {
             read_failed: std::sync::atomic::AtomicBool,
         }
 
-        impl Tracker for EndedFirst {
+        impl crate::factory::github::Gh for EndedFirst {
             fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
                 use std::sync::atomic::Ordering;
                 if args.iter().any(|arg| arg == "--undo") {
@@ -1930,7 +1930,7 @@ mod tests {
             read_failed: std::sync::atomic::AtomicBool,
         }
 
-        impl Tracker for OkThen {
+        impl crate::factory::github::Gh for OkThen {
             fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
                 use std::sync::atomic::Ordering;
                 if args.iter().any(|arg| arg == "--undo") {
@@ -2094,7 +2094,7 @@ mod tests {
         /// change was made).
         struct Lands(Arc<Sim>);
 
-        impl Tracker for Lands {
+        impl crate::factory::github::Gh for Lands {
             fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
                 if args.iter().any(|arg| arg == "--undo") {
                     self.0.set_pull(12, draft_on(BRANCH));
