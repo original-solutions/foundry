@@ -28,7 +28,8 @@ export function vimsOffered(project: { id: string; repo: string }, settings: Sha
 }
 
 export function withPaths(task: string, paths: string[]): string {
-  return paths.length === 0 ? task : `${task}\n\n${paths.join(" ")}`;
+  if (paths.length === 0) return task;
+  return task === "" ? paths.join(" ") : `${task}\n\n${paths.join(" ")}`;
 }
 
 export async function makeWorkspace(

@@ -1,10 +1,14 @@
 import { useMutation } from "@tanstack/react-query";
 import { useState, type ReactElement } from "react";
 import { Dialog } from "radix-ui";
-import { startSession } from "./api";
+import { sendWorkspaceFile, startSession } from "./api";
+import { AttachButton, addFiles, FileChips } from "./Attachments";
 import { couldNot } from "./labels";
+import { withPaths } from "./launch";
 import { FirstPrompt, promptOf } from "./FirstPrompt";
 import { button, field, Modal, primaryButton } from "./Modal";
+
+class FileNotSent extends Error {}
 
 export function NewSession({
   workspace,
@@ -21,14 +25,36 @@ export function NewSession({
 }) {
   const [open, setOpen] = useState(!!onClose);
   const [prompt, setPrompt] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
+  const [refusals, setRefusals] = useState<string[]>([]);
   const start = useMutation({
-    mutationFn: (input: { model: string; prompt?: string }) => startSession(workspace, input.model, input.prompt),
+    mutationFn: async (input: { model: string; prompt?: string; files: File[] }) => {
+      const paths: string[] = [];
+      for (const file of input.files) {
+        try {
+          paths.push(await sendWorkspaceFile(workspace, file));
+        } catch (error) {
+          const why = (error instanceof Error ? error.message : String(error)).trim().replace(/\.$/, "");
+          throw new FileNotSent(`${file.name} could not be sent: ${why}. The session did not start.`);
+        }
+      }
+      return startSession(workspace, input.model, paths.length > 0 ? withPaths(input.prompt ?? "", paths) : input.prompt);
+    },
   });
   const change = (next: boolean) => {
     setOpen(next);
-    if (next) setPrompt("");
-    else onClose?.();
+    if (next) {
+      setPrompt("");
+      setFiles([]);
+      setRefusals([]);
+    } else onClose?.();
     start.reset();
+  };
+  const attach = (added: File[]) => {
+    if (start.isPending || added.length === 0) return;
+    const next = addFiles(files, added);
+    setRefusals(next.refused);
+    setFiles(next.files);
   };
 
   return (
@@ -38,7 +64,7 @@ export function NewSession({
         onSubmit={(event) => {
           event.preventDefault();
           const model = String(new FormData(event.currentTarget).get("model"));
-          start.mutate({ model, prompt: promptOf(prompt) }, {
+          start.mutate({ model, prompt: promptOf(prompt), files }, {
               onSuccess: (session) => {
                 onStarted?.(session);
                 change(false);
@@ -50,10 +76,25 @@ export function NewSession({
           Model
           <input name="model" className={field} defaultValue="opus" required />
         </label>
-        <FirstPrompt id={`first-prompt-${workspace}`} value={prompt} onChange={setPrompt} autoFocus />
+        <div>
+          <FirstPrompt id={`first-prompt-${workspace}`} value={prompt} onChange={setPrompt} autoFocus onFiles={start.isPending ? undefined : attach} />
+          <div className="-ml-2 flex items-start">
+            <AttachButton onFiles={attach} disabled={start.isPending} />
+            {files.length > 0 && (
+              <div className="min-w-0 flex-1 py-2">
+                <FileChips files={files} disabled={start.isPending} onRemove={(gone) => setFiles(files.filter((f) => f !== gone))} />
+              </div>
+            )}
+          </div>
+          {refusals.map((refusal) => (
+            <p key={refusal} role="alert" className="text-xs text-red-400">
+              {refusal}
+            </p>
+          ))}
+        </div>
         {start.isError && (
           <p role="alert" className="text-red-400">
-            {couldNot(`start a session in ${name}`, start.error)}
+            {start.error instanceof FileNotSent ? start.error.message : couldNot(`start a session in ${name}`, start.error)}
           </p>
         )}
         <div className="flex justify-end gap-2">
