@@ -443,6 +443,10 @@ enum Fault {
     Lose,
 }
 
+fn key(repo: &str) -> String {
+    repo.to_ascii_lowercase()
+}
+
 #[derive(Debug, Default)]
 struct Hub {
     repos: BTreeMap<String, Repo>,
@@ -457,11 +461,11 @@ struct Hub {
 
 impl Hub {
     fn repo(&self, repo: &str) -> Result<&Repo, TrackerError> {
-        self.repos.get(repo).ok_or_else(not_found)
+        self.repos.get(&key(repo)).ok_or_else(not_found)
     }
 
     fn repo_mut(&mut self, repo: &str) -> Result<&mut Repo, TrackerError> {
-        self.repos.get_mut(repo).ok_or_else(not_found)
+        self.repos.get_mut(&key(repo)).ok_or_else(not_found)
     }
 
     fn comment_id(&mut self) -> u64 {
@@ -478,7 +482,7 @@ impl Hub {
             && self.calls.iter().filter(|(known, _)| *known == op).count() >= *times
             && let Some(known) = self
                 .repos
-                .get_mut(repo)
+                .get_mut(&key(repo))
                 .and_then(|at| at.issues.get_mut(issue))
         {
             known.closed = true;
@@ -577,7 +581,7 @@ impl FakeGitHub {
     pub fn add_repo(&self, repo: &str, default_branch: &str) {
         self.lock()
             .repos
-            .entry(repo.to_owned())
+            .entry(key(repo))
             .or_default()
             .default_branch = default_branch.to_owned();
     }
@@ -623,7 +627,7 @@ impl FakeGitHub {
         let mut hub = self.lock();
         let id = hub.comment_id();
         hub.repos
-            .entry(repo.to_owned())
+            .entry(key(repo))
             .or_default()
             .comments
             .entry(issue)
@@ -639,7 +643,7 @@ impl FakeGitHub {
     pub fn pr_comments(&self, repo: &str, pr: u64) -> Vec<String> {
         self.lock()
             .repos
-            .get(repo)
+            .get(&key(repo))
             .and_then(|at| at.pr_comments.get(&pr))
             .cloned()
             .unwrap_or_default()
@@ -721,7 +725,7 @@ impl FakeGitHub {
     pub fn comments(&self, repo: &str, issue: u64) -> Vec<String> {
         self.lock()
             .repos
-            .get(repo)
+            .get(&key(repo))
             .and_then(|at| at.comments.get(&issue))
             .map(|comments| comments.iter().map(|c| c.body.clone()).collect())
             .unwrap_or_default()
@@ -747,7 +751,7 @@ impl FakeGitHub {
     fn known_issue(&self, repo: &str, issue: u64) -> FakeIssue {
         self.lock()
             .repos
-            .get(repo)
+            .get(&key(repo))
             .and_then(|at| at.issues.get(&issue))
             .cloned()
             .unwrap_or_else(|| panic!("no issue {issue} in {repo}"))
@@ -757,7 +761,7 @@ impl FakeGitHub {
         change(
             self.lock()
                 .repos
-                .get_mut(repo)
+                .get_mut(&key(repo))
                 .and_then(|at| at.issues.get_mut(&issue))
                 .unwrap_or_else(|| panic!("no issue {issue} in {repo}")),
         );
@@ -789,7 +793,7 @@ impl FakeGitHub {
     }
 
     fn edit(&self, repo: &str, change: impl FnOnce(&mut Repo)) {
-        change(self.lock().repos.entry(repo.to_owned()).or_default());
+        change(self.lock().repos.entry(key(repo)).or_default());
     }
 
     fn read<T>(
@@ -819,7 +823,7 @@ impl FakeGitHub {
             .into_iter()
             .filter(|blocker| {
                 !hub.repos
-                    .get(&blocker.repo)
+                    .get(&key(&blocker.repo))
                     .and_then(|at| at.issues.get(&blocker.number))
                     .is_some_and(|known| known.closed)
             })
@@ -888,7 +892,7 @@ impl FakeGitHub {
 
 impl Tracker for FakeGitHub {
     fn label_writes(&self, repo: &str) -> u64 {
-        self.lock().repos.get(repo).map_or(0, |at| at.label_writes)
+        self.lock().repos.get(&key(repo)).map_or(0, |at| at.label_writes)
     }
 
     fn snapshot(&self, repo: &str, read_at: Duration) -> Result<IssueSnapshot, TrackerError> {
