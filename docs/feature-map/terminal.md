@@ -28,7 +28,7 @@ Source: web/src/TerminalPane.tsx, web/src/TerminalHeader.tsx, web/src/TabStrip.t
 - Starting a task (see [new-task](new-task.md)), a link in region `Sessions`, or a row on a board card. The URL is `/terminals/<id>`.
 - Header buttons: `Changes`, `Steps`, `Find`, `Open beside`, `More`.
 - Button `More`, or right-click a tab, for `Changes in …`, `New session in …`, `New shell in …`, `End …` (a running terminal), `Clear` (an ended one), `Clear N ended in …` (when others have ended) and `Archive …`. `Steps` and `Rename` show for a session only. Right-clicking a tab other than the open one also lists `Open` and `Open beside`.
-- `⌘F` finds, `⌘\` splits, `⌘,` opens `/settings`, and `?` with nothing focused opens the keyboard sheet.
+- `⌘F` finds and `⌘\` splits. With nothing focused, `⌘,` opens `/settings` and `?` opens the keyboard sheet; neither works while the terminal has focus.
 
 ## Driving it
 
