@@ -1021,16 +1021,12 @@ impl Owner {
     }
 
     fn undetached_hand_back(
-        &self,
-        ctx: &Ctx,
         previous: &HostSession,
         detach: &SessionStep,
         detached: &Found,
     ) -> Option<String> {
         let handed_back = matches!(previous.keyboard, Keyboard::HandingBack { .. })
             && previous.power == Power::Running
-            && previous.generation == self.plan.generation
-            && previous.owner == ctx.me
             && previous.attempts.contains_key(&detach.to_string());
         if !handed_back {
             return None;
@@ -1234,7 +1230,7 @@ impl Owner {
             self.session.prompts = previous.prompts;
             self.session.acted = previous.acted;
             self.session.keyboard = previous.keyboard;
-            if let Some(reason) = self.undetached_hand_back(ctx, &previous, &detach, &detached) {
+            if let Some(reason) = Self::undetached_hand_back(&previous, &detach, &detached) {
                 self.given_back(&reason);
                 self.session.keyboard = Keyboard::Person;
             }
