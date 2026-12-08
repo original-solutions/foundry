@@ -238,7 +238,7 @@ describe("attached files", () => {
     expect(started).not.toHaveBeenCalled();
   });
 
-  it("sends the files once when Start is pressed again while they are being sent", async () => {
+  it("sends the files once when Cmd+Enter is pressed again while they are being sent", async () => {
     let answer: (response: Response) => void = () => {};
     const fetched = vi.fn((url: string) => (url.endsWith("/sessions") ? Promise.resolve(json(201, { id: "s2" })) : new Promise<Response>((resolve) => (answer = resolve))));
     vi.stubGlobal("fetch", fetched);
