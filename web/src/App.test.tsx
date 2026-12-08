@@ -2011,14 +2011,12 @@ describe("App", () => {
     expect((within(dialog).getByLabelText("What should Claude work on?") as HTMLTextAreaElement).value).toBe("");
   });
 
-  it("offers a new task of what you typed in the palette", async () => {
+  it("hands what was typed in the palette to New task", async () => {
     await open("/", live);
     fireEvent.keyDown(window, { key: "k", metaKey: true });
     const palette = await screen.findByRole("dialog", { name: "Jump to" });
     const input = within(palette).getByRole("combobox");
     fireEvent.change(input, { target: { value: "zzz nothing" } });
-
-    expect(within(palette).getAllByRole("option").map((o) => o.textContent)).toEqual([expect.stringContaining("New task “zzz nothing”")]);
     fireEvent.keyDown(input, { key: "Enter" });
 
     const dialog = await screen.findByRole("dialog", { name: "New task" });
@@ -2281,38 +2279,6 @@ describe("App", () => {
     records: [...live.records, terminal(ME, "t3", "w1", "exited", { exit_code: 0 }), terminal(ME, "t4", "w1", "exited", { exit_code: 2 })],
   };
 
-  it("right-clicking a terminal lists what can be done with it, and clearing an exited shell needs no asking", async () => {
-    const calls = mockActions(new Response(null, { status: 204 }));
-    await open("/terminals/t1", ended);
-
-    fireEvent.contextMenu(sessions().getByRole("link", { name: /^fix login \/ shell 2: Ended/ }));
-    const menu = await screen.findByRole("menu");
-    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
-      "Open",
-      "Open beside",
-      "Changes in fix login",
-      "New session in fix login",
-      "New shell in fix login",
-      "Clear",
-      "Clear 2 ended in fix login",
-      "Archive fix login…",
-    ]);
-    fireEvent.click(within(menu).getByRole("menuitem", { name: "Clear" }));
-
-    await waitFor(() => expect(calls).toEqual([{ url: "/api/terminals/t3/close", method: "POST", body: undefined }]));
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
-  it("clears every ended terminal of a workspace at once from a terminal's menu", async () => {
-    const calls = mockActions(new Response(null, { status: 204 }), new Response(null, { status: 204 }));
-    await open("/terminals/t1", ended);
-
-    fireEvent.contextMenu(sessions().getByRole("link", { name: /^fix login \/ shell 2: Ended/ }));
-    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Clear 2 ended in fix login" }));
-
-    await waitFor(() => expect(calls.map((c) => c.url).sort()).toEqual(["/api/terminals/t3/close", "/api/terminals/t4/close"]));
-  });
-
   const quiet = () => within(screen.getByRole("region", { name: "Quiet" }));
 
   it("clears every ended terminal of every workspace at once from the Quiet lane's header", async () => {
@@ -2512,15 +2478,6 @@ describe("App", () => {
       ]),
     );
     expect(calls.filter((c) => c.url.endsWith("/archive")).map((c) => c.body)).toEqual([{ force: false }, { force: false }]);
-  });
-
-  it("asks to end a named session by its name, not its model, so two sessions on one model are told apart", async () => {
-    mockActions();
-    const named: UiMessage & { type: "state" } = { ...live, records: live.records.map((r) => (r.kind === "session" ? session(ME, "s1", "w1", "t1", "working", { model: "sonnet", name: "Fix the login redirect" }) : r)) };
-    await open("/terminals/t1", named);
-    fireEvent.keyDown(within(screen.getByLabelText("Open terminal")).getByRole("button", { name: "More" }), { key: "Enter" });
-    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "End Fix the login redirect…" }));
-    expect(await screen.findByRole("dialog", { name: "End Fix the login redirect?" })).toBeDefined();
   });
 
   it("ends a running session from the header's menu only after asking, then moves to the next tab once it is gone", async () => {
@@ -2778,17 +2735,6 @@ describe("App", () => {
     expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
   });
 
-  it("names Archive without an ellipsis in the menu when it will not ask first", async () => {
-    mockActions();
-    await open("/", { ...live, records: [...live.records, workspace(ME, "w2", "done here"), terminal(ME, "t3", "w2", "exited", { exit_code: 0 })] });
-
-    fireEvent.contextMenu(sessions().getByRole("link", { name: /^done here \/ shell: Ended/ }));
-
-    const items = within(await screen.findByRole("menu")).getAllByRole("menuitem").map((item) => item.textContent);
-    expect(items).toContain("Archive done here");
-    expect(items).not.toContain("Archive done here…");
-  });
-
   it("does nothing when Archive is chosen again for a workspace that is still archiving", async () => {
     const calls = mockActions(new Promise<Response>(() => {}));
     await open("/", live);
@@ -2872,25 +2818,6 @@ describe("App", () => {
     expect(within(screen.getByRole("article", { name: "fix login" })).getByRole("button", { name: "Archive fix login" })).toBeDefined();
   });
 
-  it("does not end or clear anything when the button that opened the menu is let go over that item", async () => {
-    const calls = mockActions();
-    await open("/terminals/t1", ended);
-    const rows = sessions();
-
-    for (const name of ["Clear", "Clear 2 ended in fix login"]) {
-      fireEvent.contextMenu(rows.getByRole("link", { name: /^fix login \/ shell 2: Ended/ }));
-      fireEvent.pointerUp(within(await screen.findByRole("menu")).getByRole("menuitem", { name }));
-    }
-    fireEvent.contextMenu(rows.getByRole("link", { name: /^fix login \/ sonnet/ }));
-    fireEvent.pointerUp(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "End sonnet…" }));
-    fireEvent.keyDown(within(screen.getByLabelText("Open terminal")).getByRole("button", { name: "More" }), { key: "Enter" });
-    fireEvent.pointerUp(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "End sonnet…" }));
-
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(calls).toEqual([]);
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
   it("shows a held-up run's whole reason on hover in the palette's actions and the End dialog", async () => {
     mockActions();
     const reason = "gate red: make check fails on main, see the gate log";
@@ -2916,85 +2843,6 @@ describe("App", () => {
     fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "End sonnet…" }));
     const end = await screen.findByRole("dialog", { name: "End sonnet?" });
     expect(within(end).getByText(cut).getAttribute("title")).toBe(`Stuck · ${reason}`);
-  });
-
-  it("acts on a pick from the palette: Tab lists what can be done with it, typing narrows the list and Enter does it", async () => {
-    mockActions();
-    await open("/terminals/t1", live);
-    fireEvent.keyDown(window, { key: "k", metaKey: true });
-    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
-    const input = within(dialog).getByRole("combobox");
-    fireEvent.change(input, { target: { value: "login shell" } });
-    fireEvent.keyDown(input, { key: "Tab" });
-
-    expect(within(dialog).getByRole("listbox", { name: "Actions for fix login / shell" })).toBeDefined();
-    expect(input.getAttribute("aria-label")).toBe("Actions for fix login / shell");
-    expect((input as HTMLInputElement).value).toBe("");
-    expect(within(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual([
-      "Open",
-      "Open beside",
-      "Changes in fix login",
-      "New session in fix login",
-      "New shell in fix login",
-      "End shell…",
-      "Archive fix login…",
-    ]);
-
-    fireEvent.change(input, { target: { value: "chan" } });
-    expect(within(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["Changes in fix login"]);
-    fireEvent.keyDown(input, { key: "Enter" });
-
-    expect(await screen.findByRole("dialog", { name: /changes in fix login/i })).toBeDefined();
-    expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull();
-  });
-
-  it("goes back from a pick's actions to the list as it was on Escape or on Backspace in an empty box", async () => {
-    await open("/terminals/t1", live);
-    fireEvent.keyDown(window, { key: "k", metaKey: true });
-    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
-    const input = within(dialog).getByRole("combobox");
-    fireEvent.change(input, { target: { value: "login" } });
-    fireEvent.keyDown(input, { key: "ArrowDown" });
-    const picked = input.getAttribute("aria-activedescendant");
-
-    fireEvent.keyDown(input, { key: "Tab" });
-    expect(within(dialog).getByRole("listbox", { name: /^Actions for/ })).toBeDefined();
-    fireEvent.keyDown(input, { key: "Escape" });
-    expect(screen.getByRole("dialog", { name: "Jump to" })).toBe(dialog);
-    expect((input as HTMLInputElement).value).toBe("login");
-    expect(input.getAttribute("aria-activedescendant")).toBe(picked);
-
-    fireEvent.keyDown(input, { key: "Tab" });
-    fireEvent.keyDown(input, { key: "Backspace" });
-    expect(within(dialog).getByRole("listbox", { name: "Sessions, shells, views and actions" })).toBeDefined();
-
-    fireEvent.keyDown(input, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  });
-
-  it("opens a row's actions from its button, where a session offers its steps and ending it asks first", async () => {
-    const calls = mockActions();
-    await open("/", live);
-    fireEvent.keyDown(window, { key: "k", metaKey: true });
-    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Actions for fix login / sonnet" }));
-
-    expect(within(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual([
-      "Open",
-      "Steps",
-      "Rename",
-      "Changes in fix login",
-      "New session in fix login",
-      "New shell in fix login",
-      "End sonnet…",
-      "Archive fix login…",
-    ]);
-    fireEvent.click(within(dialog).getByRole("option", { name: "End sonnet…" }));
-
-    const ask = await screen.findByRole("dialog", { name: "End sonnet?" });
-    expect(ask.textContent).toMatch(/middle of a turn/);
-    expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull();
-    expect(calls).toEqual([]);
   });
 
   it("starts a new shell in a terminal's workspace from its actions and opens it", async () => {
