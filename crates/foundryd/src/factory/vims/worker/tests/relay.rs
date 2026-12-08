@@ -2998,6 +2998,28 @@ mod end_not_running {
     }
 
     #[test]
+    fn an_end_whose_owner_was_overtaken_records_no_end_though_the_build_is_not_running() {
+        let relayed = Relayed::new();
+        let id = idle(&relayed);
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        relayed.worker_at(4, &second).tidy();
+        relayed.tick(&second, 3);
+        relayed.ticks(4);
+        assert_eq!(
+            relayed.relay.standing(id),
+            Some(crate::factory::vims::relay::owner::Standing::Overtaken)
+        );
+        shown(&relayed, "stopped");
+        let ended = relayed.worker().end_sessions(build_id());
+        assert!(
+            matches!(ended, Err(WorkerError::Unreachable(_))),
+            "{ended:?}"
+        );
+        assert!(end_turns(&relayed).is_empty());
+        assert_eq!(relayed.relay_execs("kill"), 0);
+    }
+
+    #[test]
     fn a_build_whose_show_vims_refuses_for_another_reason_is_unreachable_with_it_and_nothing_sent()
     {
         let relayed = Relayed::new();
