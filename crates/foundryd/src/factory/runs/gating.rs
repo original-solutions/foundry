@@ -707,13 +707,11 @@ struct SavedRound {
     saved: review::Saved,
 }
 
-/// A `gate-could-not-run` step.
 #[derive(Clone, Debug)]
 struct Cnr {
     attempt: u32,
     failures: u32,
     reason: String,
-    /// How many gates had been requested when it was written.
     reqs_at: usize,
 }
 
@@ -721,12 +719,10 @@ struct Cnr {
 struct Lane {
     reqs: Vec<Req>,
     cnrs: Vec<Cnr>,
-    /// Passes spent waiting since the newest `gate-could-not-run`.
     waited: u32,
 }
 
 impl Lane {
-    /// The could-not-run no gate has been requested since: a gate waiting to be tried again.
     fn active_cnr(&self) -> Option<&Cnr> {
         self.cnrs
             .last()
