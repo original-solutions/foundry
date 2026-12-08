@@ -741,7 +741,15 @@ impl VimsWorker<'_> {
             entry.vims_id.as_deref(),
         ) {
             let running = match self.client()?.show(vims_id) {
-                Ok(shown) => shown.state == WorkspaceState::Running,
+                Ok(shown) => match shown.state {
+                    WorkspaceState::Running => true,
+                    WorkspaceState::Other(state) => {
+                        return Err(WorkerError::Unreachable(format!(
+                            "the workspace is {state}, so whether it runs is not known yet"
+                        )));
+                    }
+                    _ => false,
+                },
                 Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => false,
                 Err(error) => {
                     return Err(WorkerError::Unreachable(format!(
