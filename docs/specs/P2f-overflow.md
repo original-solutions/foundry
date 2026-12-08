@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: draft 2026-12-09. Drafted by Claude from Tom's brief in #1186, against `main` at `37b7f789`. It changes P2 (`docs/specs/P2-factory.md`), P2c (`docs/specs/P2c-vims-host.md`), P2e (`docs/specs/P2e-vims-pool.md`) and pool pressure (`docs/specs/pool-pressure.md`). Each rule it changes is cited where it changes it. See [docs/specs/README.md](README.md) for build status.
+Status: draft 2026-12-09. Drafted by Claude from Tom's brief in #1186, against `main` at `37b7f789`. It changes P2 (`docs/specs/P2-factory.md`), P2c (`docs/specs/P2c-vims-host.md`), and P2e (`docs/specs/P2e-vims-pool.md`), and cites pool pressure (`docs/specs/pool-pressure.md`), which it leaves unchanged. Each rule it changes is cited where it changes it. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
@@ -79,20 +79,20 @@ P2c's operating rule (while any Vims switch is on, every machine stays on `HOST_
 
 ### What Machines and Vims needs
 
-The edit that makes Machines and Vims is the one that turns the second switch on. It is refused unless all of these hold. They are P2c's turn-on checks in the order `coordinator.rs` makes them today, with today's refusal of a fleet switch that is on taken out and two checks added. Each refusal is the first that fails, and names the field it is about:
+The edit that makes Machines and Vims is the one that turns the second switch on. It is refused unless all of these hold. They are P2c's turn-on checks in the order `coordinator.rs` makes them today, with two of today's refusals taken out, that of a fleet switch that is on and that of a fleet run that has not ended ("P2c's refusals, one by one": step 8 means every machine speaks `OVERFLOW_SINCE`, under which that run finishes on its machine), and two checks added. Each refusal is the first that fails, and names the field it is about:
 
 1. `NOT_ON_GITHUB`, unchanged.
 2. `LOGIN_EDITED`, unchanged. It applies only when the second switch is the Vims one.
 3. A Vims template that is not blank: "cannot have vims on with a blank template", unchanged.
 4. P2c's dashed template check, unchanged.
 5. `host:vims.login` is set: `NO_FLEET_LOGIN`, unchanged.
-6. **The login rule** (new). The same GitHub login on both hosts: `factory:<project>.logins` is exactly one login, and it is `host:vims.login`, compared without case, refused as "cannot build on machines and vims while factory:<project>.logins is not host:vims.login alone", field `logins`. When the Vims switch is already on, `host:<project>.login` is `host:vims.login` as well, refused as "cannot build on machines and vims while host:<project>.login is not host:vims.login: turn vims off and on again", field `login`.
+6. **The login rule** (new). The same GitHub login on both hosts: `factory:<project>.logins` is exactly one login, and it is `host:vims.login`, compared without case, refused as "cannot build on machines and vims while factory:<project>.logins is not host:vims.login alone", field `logins`. When the Vims switch is already on, `host:<project>.login` is `host:vims.login` as well, refused as "cannot build on machines and vims while host:<project>.login is not host:vims.login: turn the factory off, then choose machines and vims", field `login`, since turning Vims on writes `host:<project>.login` again.
 7. Every machine on `HOST_GATES_SINCE`, and its protocol known, unchanged.
 8. **Every machine speaks `OVERFLOW_SINCE`** (new), read as step 7 reads `HOST_GATES_SINCE`. Refused as "cannot turn machines and vims on while machine {machine} speaks protocol {speaks}, below {OVERFLOW_SINCE}", or "cannot turn machines and vims on while the protocol of machine {machine} is not known", field `on`.
 9. `NO_TOKEN`, unchanged.
 10. The ask of Vims, unchanged: `vims github` for the repo's organisation, the template and gate template checks, and the `factory-build` skill.
 
-These run whichever switch is the second. When the second is the fleet switch, they run against the stored `host:<project>`, since the stored Vims switch passed them at its own turn-on and may no longer.
+These run whichever switch is the second, and one function in `coordinator.rs` judges them for either edit: a `SetProjectFactory` edit that turns the fleet switch on second may ask Vims (step 10), and the edit that asked is the one held. When the second is the fleet switch, they run against the stored `host:<project>`, since the stored Vims switch passed them at its own turn-on and may no longer.
 
 While the choice is Machines and Vims, an edit of `factory:<project>.logins` that breaks the login rule is refused with the same text. An edit of `host:vims.login` is not refused for it. Each pass checks both parts of the login rule again ("Claiming").
 
@@ -105,7 +105,7 @@ The web sends each change as edits of single keys, since each edit writes one ke
 | off | Machines | factory on | P2, unchanged |
 | off | Vims | Vims on | Allowed, and a fleet run that has not ended finishes on its machine, while every machine speaks `OVERFLOW_SINCE` (below) |
 | off | Machines and Vims | factory on, then Vims on | The Vims edit needs "What Machines and Vims needs". A refused Vims edit leaves the project on Machines, with the refusal shown |
-| Machines | Vims | factory off, then Vims on | Factory off is refused while the project has a Vims run that has not ended or a Vims workspace still to be removed, and nothing changes. To move now, choose Machines and Vims, save, then choose Vims. Otherwise allowed, and fleet runs finish on their machines, under the same rule as off to Vims |
+| Machines | Vims | factory off, then Vims on | Factory off is refused while the project has a Vims run that has not ended or a Vims workspace still to be removed, and nothing changes. To move now, choose Machines and Vims, save, then choose Vims. Otherwise allowed, and fleet runs finish on their machines, under the same rule as off to Vims. A refused Vims edit leaves the project off, with the refusal shown |
 | Machines | Machines and Vims | Vims on | Needs "What Machines and Vims needs" |
 | Vims | Machines | Vims off, then factory on | Vims off is refused while the project has a run that has not ended or a workspace still to be removed, and nothing changes. To move now, choose Machines and Vims, save, then choose Machines |
 | Vims | Machines and Vims | factory on | Needs "What Machines and Vims needs" |
@@ -127,7 +127,7 @@ An edit that would leave a run draining, a run going on on a host the choice no 
 | "A protocol 8 coordinator that finds both of a project's switches on leaves the project idle and says why" | **Goes**. Both on is Machines and Vims |
 | "cannot turn vims on while the fleet switch (factory:<project>) is on" and "cannot turn the fleet switch (factory:<project>) on while the vims switch (host:<project>) is on" | **Go** at `OVERFLOW_SINCE`. The turn-on makes Machines and Vims, under "What Machines and Vims needs" |
 | "Removing a project, turning Vims off or changing either template is refused while the project has a run that has not ended, `pr-open` and `stuck` included, or a workspace still to be removed" ("When things go wrong") | **Changes**, split by what the edit does: |
-| — removing a project | **Unchanged**, as `coordinator.rs` has it today: refused while either switch is on, while a machine holds a live workspace made from the project, or while a workspace of it is still to be removed. P2f adds no check of runs |
+| — removing a project | **Unchanged**, as `coordinator.rs` has it today: refused while its Vims switch is on, while a machine holds a live workspace made from the project, or while a workspace of it is still to be removed. P2f adds no check of runs |
 | — turning Vims off while the fleet switch is on | **Changes**: allowed with live Vims runs, which finish on Vims |
 | — turning Vims off while the fleet switch is off | **Stays**: refused while any run has not ended or a workspace is still to be removed, with P2c's text |
 | — changing either template | **Changes**: refused only while a Vims run has not ended or a Vims workspace is still to be removed, with P2c's text, and whether or not the Vims switch is on. Today the check runs only while the stored Vims switch is on; it moves out from behind it, since a draining Vims run still makes its gate from the gate template. A fleet run uses no template |
@@ -159,6 +159,7 @@ An edit that would leave a run draining, a run going on on a host the choice no 
 ## Live runs
 
 - **A run is driven by its own host.** Each run's host is the target its claim marker names (`<!-- foundry:claim <run> <target> -->`): a machine, or `vims`. Its gate, resumes, feedback rounds and wakes go to that host: through placement, or CI as the gate, for a fleet run, and through Vims under V6 and P2e's room order for a Vims run. This replaces the project-wide `host` the pass reads today for a run's pause, its claim mode, its order and its gate.
+- **A run acts as its own host's login.** A fleet run is placed and acts as the first login of `factory:<project>.logins`, as a fleet project's run does today, and a Vims run as `host:<project>.login`, each read from its own key, which keeps its login while its switch is off. This replaces the one project-wide `Watched.login` that every round reads today (feedback, resumes, wakes and the session's `github_user`), which with one switch off is the other host's login. P2c's claiming condition that a Vims run's login is the project's is read against `host:<project>.login`.
 - **A project's hosts.** The pass watches a project with its Vims host while its choice includes Vims, or while it has a Vims run that has not ended or a Vims workspace still to be removed. It drives the fleet runs of a project whose choice is Vims, as it drives a fleet project's. A run on a host the choice no longer includes is draining: it goes on to its end, and no new claim goes to that host.
 - **Whose claim is whose.** A claim naming `vims` on a project whose choice is not Vims, and a fleet claim on a project whose choice is Vims, are the project's own while that run has not ended. `pass.rs` and `runs/start.rs` read the project's choice and its draining runs, not its Vims switch alone, before they call a claim another factory's.
 - **The status.** `LiveRun.host` is set for each Vims run and absent for each fleet run, as P2c has it. A Machines and Vims project has both in its `runs`. `FactoryStatus` keeps its list of workspaces still to be removed.
@@ -182,7 +183,11 @@ The Vims block, shown when the row is opened:
 - "Vims gate template" and "Vims login" stay as they are.
 - When the project's status has an idle reason, the block shows "Idle: <reason>" in amber, as the readout did.
 
-Refusals show under the field they name, as P3's "Saving" has it. When a change from Vims to Machines, or from Machines to Vims, is refused because a run has not ended or a workspace is still to be removed, Settings adds: "Runs are still going on the host this project is leaving. To move it now, choose Machines and Vims and save, then choose the host you want and save again. Each run finishes on the host it started on." The list of runs and its steps ("These runs end only while this project's Factory is on. …") show only for a refusal that carries `runs`, which is made only while a machine speaks below `OVERFLOW_SINCE` ("Changing the choice").
+Refusals show under the field they name, as P3's "Saving" has it. When a change from Vims to Machines is refused at its Vims edit, or a change from Machines to Vims at its factory edit, because a run has not ended or a workspace is still to be removed, Settings adds: "Runs are still going on the host this project is leaving. To move it now, choose Machines and Vims and save, then choose the host you want and save again. Each run finishes on the host it started on." Following it while a machine speaks below `OVERFLOW_SINCE` is refused by step 8 of "What Machines and Vims needs", whose text names that machine.
+
+A refusal that carries `runs` is made only while a machine speaks below `OVERFLOW_SINCE` ("Changing the choice"). Settings shows its list of runs and the steps below in place of the added text. The steps are P2c's, rewritten in the terms of the Factory switch and the Host select, since the Vims switch they named goes:
+
+"These runs end only while this project's Factory is on. In one save, set this project's Pause claims to Paused, choose Machines as its Host and turn Factory on. On the Factory view, stop each building run, merge or close each open pull request, and close the issue of any run still in triage (reopen that issue only once the project builds on Vims). Leave stuck and needs-info issues open; the next pass ends those runs. When the Factory view's Building and In review stations show none of this project's runs, choose Vims as its Host and save, leaving Pause claims on Paused. If this list is still here after that save, a run is still open: choose Machines, turn Factory on and repeat. Once the project builds on Vims, set Pause claims back to Claiming."
 
 ### The Projects modal
 
@@ -203,10 +208,10 @@ ADR 0023 (`docs/adr/0023-turning-vims-off-goes-first.md`) is not retired. Its de
 
 In dependency order. Each cut ships alone and leaves `main` working.
 
-1. **Each run on its own host.** `crates/foundryd/src/factory/pass.rs`, `crates/foundryd/src/factory/runs/start.rs`, `crates/foundryd/src/factory/mod.rs` (`Watched`, and `run_pass` building the Vims worker and view for a project with Vims runs draining) and `crates/foundryd/src/factory/worker.rs` (`Routed`): a run is driven by its claim's target; a project's hosts are its switches and its draining runs; the checks of whose claim is whose read them. Nothing on the wire. On its own it changes nothing a person sees, since no change of choice yet leaves a run draining.
+1. **Each run on its own host.** `crates/foundryd/src/factory/pass.rs`, `crates/foundryd/src/factory/runs/start.rs`, `crates/foundryd/src/factory/mod.rs` (`Watched`, with a login for each host, and `one_pass` building the Vims worker and view for a project with Vims runs draining) and `crates/foundryd/src/factory/worker.rs` (`Routed`): a run is driven by its claim's target, as its host's login; a project's hosts are its switches and its draining runs; the checks of whose claim is whose read them. Nothing on the wire. On its own it changes nothing a person sees, since no change of choice yet leaves a run draining.
 2. **Claims on both hosts.** `crates/foundry-proto/src/messages.rs` (`OVERFLOW_SINCE`, and `PROTOCOL` raised to it), `Pass::claims` in `crates/foundryd/src/factory/pass.rs`, `crates/foundryd/src/factory/mod.rs` (`watched_and_left_out` and `both_on_reason`, which leave a project with both switches on idle today) and `crates/foundryd/src/attention.rs` (the "factory idle" item for both switches on): both switches on is Machines and Vims; Vims's steps rule Vims out; machines first, then Vims's room; the pass's memory, the waiting rule, the reason, priority, factory idle and O6. Needs cut 1. On its own it builds a project whose switches are both on, which only a copy written before this change, or crossed saves, can leave.
 3. **The settings shape and the coordinator's rules.** `crates/foundry-proto/src/factory.rs` (`ProjectFactory.hosts`, through `ProjectFactoryRead`, `ProjectFactoryWrite` and its `PartialEq`), `crates/foundryd/src/api/factory.rs` (`ProjectEdit.hosts`: absent or `null` keeps the stored choice, as `priority` does), `crates/foundryd/src/coordinator.rs` and `crates/foundryd/src/factory/vims/rules.rs`: "What Machines and Vims needs", the refusals "P2c's refusals, one by one" keeps, changes or drops, the new one, and the `OVERFLOW_SINCE` rule for an edit that leaves a run draining. Regenerates `web/src/generated/wire.ts`. Needs cuts 1 and 2, since it lets a choice change leave runs draining and lets a person make Machines and Vims.
-4. **Settings → Projects and the Projects modal.** `web/src/SettingsProjects.tsx`, `web/src/projectApi.ts`, `web/src/FactorySettings.tsx` (`ProjectFactoryControls`), `web/src/Projects.tsx` and their tests: the one Factory switch, the Host select, the one pause, `saveOne`'s edits, the copy, the refusal's added text, and the modal's switch and pause. Rewrites ADR 0023's Context. Updates `docs/feature-map/settings-projects.md` with steps driven on the branch's own build. Needs cut 3.
+4. **Settings → Projects and the Projects modal.** `web/src/SettingsProjects.tsx`, `web/src/projectApi.ts`, `web/src/FactorySettings.tsx` (`ProjectFactoryControls`), `web/src/Projects.tsx` and their tests: the one Factory switch, the Host select, the one pause, `saveOne`'s edits, the copy, the refusal's added text, the rewritten steps of a refusal that carries `runs`, and the modal's switch and pause. Rewrites ADR 0023's Context. Updates `docs/feature-map/settings-projects.md` with steps driven on the branch's own build. Needs cut 3.
 5. **The Factory view.** `web/src/FactoryView.tsx`, `web/src/factory.ts` and their tests: the "Builds on" line, the pause and the draining count. Updates `docs/feature-map/factory.md` with steps driven on the branch's own build. Needs cut 1.
 
 ## Tests
@@ -219,6 +224,7 @@ No test spends a model call or Vims credit. Vims is the fake P2c's tests use.
 - A Vims run of a project whose choice is now Machines gates on Vims under V6, wakes and resumes there, its workspaces are removed, and its claim is not read as another factory's.
 - While a run drains on Vims, no new claim goes to Vims.
 - A Vims run's turn mode, pause and order come from the run's host, not the project's switches.
+- With `factory:<project>.logins` and `host:<project>.login` different, a draining fleet run is placed on a machine holding the fleet login and its session's `github_user` is that login, and a draining Vims run acts as `host:<project>.login`, also after `factory:<project>.logins` is edited.
 
 ### Cut 2
 
@@ -246,7 +252,7 @@ No test spends a model call or Vims credit. Vims is the fake P2c's tests use.
 - Vims turned off while the fleet switch is on is allowed with a Vims run not ended; while it is off, it is refused with P2c's text.
 - A template change is refused with a Vims run not ended, with the Vims switch on and with it off, and allowed with only fleet runs.
 - The fleet switch turned off while the Vims switch is off is refused with a Vims run not ended, and with a Vims workspace still to be removed, and allowed with only fleet runs; a factory edit that leaves the fleet switch off and writes only `hosts` is allowed with a Vims run not ended.
-- Removing a project is refused while either switch is on, while a workspace made from it is live, and while a workspace of it is still to be removed, as today.
+- Removing a project is refused while its Vims switch is on, allowed with only the fleet switch on and no live workspace, while a workspace made from it is live, and while a workspace of it is still to be removed, as today.
 - `ProjectEdit` with `hosts` writes it; one without it keeps the stored choice.
 - An edit judged by a coordinator below `OVERFLOW_SINCE` keeps P2c's refusals (the fake older coordinator of P2c's tests).
 - `wire.ts` is regenerated and the wire test passes.
@@ -260,7 +266,8 @@ No test spends a model call or Vims credit. Vims is the fake P2c's tests use.
 - The Projects modal's switch reads Factory on for each choice, sends the edits of "Changing the choice", and its Pause claims sends each switch that is on.
 - The pause shows as "The pause" says, and a change sends each switch that is on.
 - The Vims block has no Host readout, no Vims switch and no Vims pause; the template help reads as quoted.
-- The refused change from Vims to Machines, and from Machines to Vims, shows the added text; a refusal carrying `runs` still shows the list and its steps.
+- A change from Vims to Machines refused at its Vims edit, and one from Machines to Vims refused at its factory edit, show the added text. A refusal carrying `runs` shows the list and the rewritten steps as quoted, and not the added text.
+- From Machines to Vims with the Vims edit refused, the project is left off and the refusal shows.
 - The help and labels read as quoted.
 
 ### Cut 5
