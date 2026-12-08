@@ -1030,6 +1030,7 @@ mod tests {
         WorkspaceId(uuid::Uuid::from_u128(0xa11))
     }
 
+    /// The fleet with the build machine online and the build workspace on it.
     fn fleet(rig: &Rig) -> StoreView {
         StoreView::builder()
             .online(rig.machine)
@@ -1037,6 +1038,7 @@ mod tests {
             .build()
     }
 
+    /// The build machine has been unreachable for `span`, its workspace as it left it.
     fn cut_off(rig: &Rig, span: Duration) -> StoreView {
         StoreView::builder()
             .workspace(workspace_record(rig.machine, ws(), BRANCH))
@@ -1044,6 +1046,7 @@ mod tests {
             .build()
     }
 
+    /// A run as `start` leaves it building: approved, claimed, launched, labelled and assigned.
     fn built(rig: &mut Rig, run: &RunId) {
         let machine = rig.machine.to_string();
         built_at(rig, run, &machine);
@@ -1144,6 +1147,8 @@ mod tests {
     fn event_count(rig: &Rig, run: &RunId) -> usize {
         rig.events(run).len()
     }
+
+    // ----- the runner's `requestStop` -----
 
     mod request_stop {
         use super::*;
@@ -1252,6 +1257,8 @@ mod tests {
         }
     }
 
+    // ----- the runner's `notBuildingMessage` -----
+
     mod not_building_message {
         use super::*;
 
@@ -1310,6 +1317,8 @@ mod tests {
             );
         }
     }
+
+    // ----- `control.ts`'s `stopRun` words -----
 
     mod stop_run {
         use super::*;
@@ -1387,6 +1396,8 @@ mod tests {
             ));
         }
     }
+
+    // ----- a requested stop is stuck on the next pass -----
 
     mod advance_a_requested_stop {
         use super::*;
@@ -1521,6 +1532,9 @@ mod tests {
             WorkspaceId(uuid::Uuid::from_u128(0xb11))
         }
 
+        /// A building run whose session was interrupted, a resume decided (`resumes` 1), the
+        /// steps of its set-up recorded, and a stop asked for. The old workspace is archived
+        /// once the resume has one, and shows no more.
         fn resume_being_set_up(steps: &[String]) -> (Rig, RunId) {
             let (mut rig, run) = requested();
             rig.write(
@@ -1587,6 +1601,9 @@ mod tests {
             );
         }
 
+        /// `resume-ending-sessions <k>` alone says a start may have gone out, as
+        /// `resume-sending <k>` does. A cut ledger: the factory writes it only after a
+        /// `resume-sending <k>`.
         #[test]
         fn a_stop_after_a_resumes_ending_sessions_step_alone_ends_them() {
             let (rig, run) = resume_being_set_up(&[
@@ -1613,6 +1630,9 @@ mod tests {
             assert!(rig.finished(&run));
         }
 
+        /// A start sent (and its sessions being ended again) on one machine is that machine's:
+        /// once the resume's machine changes and the workspace made on it is shown with no start
+        /// yet, a stop ends nothing.
         #[test]
         fn a_stop_after_a_new_machines_resume_workspace_and_before_its_start_ends_nothing() {
             const NEXT_MACHINE: &str = "00000000-0000-0000-0000-000000000c22";
@@ -2046,6 +2066,8 @@ mod tests {
         }
     }
 
+    // ----- the runner's `watch`, and what a person's move and the end of a run mean -----
+
     mod reconcile_a_run {
         use super::*;
         use crate::factory::github::PullRequest;
@@ -2108,6 +2130,7 @@ mod tests {
             (rig, run)
         }
 
+        /// The fleet shows a feedback round's workspace, which that round's session is in.
         fn with_feedback_workspace(rig: &mut Rig, span: Option<Duration>) {
             let builder =
                 StoreView::builder().workspace(workspace_record(rig.machine, fws(), "fac/8-1-f1"));
@@ -2119,6 +2142,7 @@ mod tests {
 
         const ROUND_SESSION: &str = "00000000-0000-0000-0000-0000000005e9";
 
+        /// A feedback round's decision, as `feedback` records it.
         fn round_decision() -> Event {
             Event::FeedbackRelaunching {
                 n: 1,
@@ -2128,6 +2152,7 @@ mod tests {
             }
         }
 
+        /// The round's session, launched in the round's workspace.
         fn round_session_launched(run: &RunId) -> Event {
             Event::SessionLaunched {
                 thread_id: ROUND_SESSION.into(),
@@ -2156,6 +2181,7 @@ mod tests {
             (rig, run)
         }
 
+        /// [`round_moved`] with the round's session launched and working.
         fn round_launched() -> (Rig, RunId) {
             let (rig, run) = round_moved();
             rig.write(&run, round_session_launched(&run));
@@ -2192,6 +2218,8 @@ mod tests {
             assert!(rig.fake.writes().is_empty(), "{:?}", rig.fake.writes());
         }
 
+        // ----- the runner's `watch` -----
+
         mod watch {
             use super::*;
 
@@ -2203,6 +2231,7 @@ mod tests {
                 assert_eq!(text_reads(&rig), 1);
                 nothing_asked(&rig);
                 assert_eq!(rig.events(&run).len(), events);
+                // And again: the same read each pass, never a step that says it passed.
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
                 assert_eq!(text_reads(&rig), 2);
                 assert_eq!(rig.events(&run).len(), events);
@@ -2597,6 +2626,8 @@ mod tests {
             }
         }
 
+        // ----- a merged or closed pull request, a closed issue -----
+
         mod the_end_of_a_run {
             use super::*;
 
@@ -2932,6 +2963,8 @@ mod tests {
             }
         }
 
+        // ----- a person's edit, a removed label, an assignee -----
+
         mod a_persons_move {
             use super::*;
 
@@ -3167,6 +3200,8 @@ mod tests {
                 assert_eq!(stuck_comments(rig), 1);
             }
 
+            /// Pins the mutant that skips a begun shared stuck path whether or not a round is
+            /// pending: with no round at all, the stop is this step's to finish.
             #[test]
             fn a_text_stop_begun_with_no_feedback_round_is_finished() {
                 let (rig, run) = building_run();
@@ -3174,6 +3209,7 @@ mod tests {
                 text_stop_finished(&rig, &run, ws());
             }
 
+            /// The same pin: a round whose session is launched is not pending.
             #[test]
             fn a_text_stop_begun_after_a_feedback_rounds_session_launched_is_finished() {
                 let (rig, run) = round_launched();
@@ -3405,6 +3441,8 @@ mod tests {
             }
         }
 
+        // ----- a stuck run's workspace is kept until the issue leaves `stuck` -----
+
         mod a_stuck_runs_workspace {
             use super::*;
 
@@ -3537,6 +3575,7 @@ mod tests {
                 (rig, run)
             }
 
+            /// The stuck run's `finished` time, and a ledger whose wall clock reads `now`.
             fn on_host_at(rig: &mut Rig, run: &RunId) -> (u64, Arc<AtomicU64>) {
                 let stopped = rig
                     .events(run)
@@ -3616,6 +3655,8 @@ mod tests {
             }
         }
     }
+
+    // ----- a run of another repo -----
 
     mod a_run_of_another_repo {
         use super::*;
