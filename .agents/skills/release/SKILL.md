@@ -1,6 +1,6 @@
 ---
 name: release
-description: Ship a foundryd release by hand (version bump, v* tag, signed GitHub Release that every machine downloads and holds ready until it is picked in the UI). Arguments - patch (default), minor, major, X.Y.Z, --dry-run.
+description: Ship a foundryd release by hand (version bump, v* tag, signed GitHub Release that every machine downloads and holds ready until it is picked in the UI). Arguments - patch (default), minor, major, X.Y.Z, --yes, --dry-run.
 disable-model-invocation: true
 ---
 
@@ -10,91 +10,148 @@ A release is a pushed `vX.Y.Z` tag. `.github/workflows/release.yml` builds four 
 
 The workflow publishes nothing unless the tag is exactly `v` + the `version` in the root `Cargo.toml` `[workspace.package]`. It refuses a tag that already has a release, so each tag publishes once. A pushed tag is never moved or deleted: a failed run is either run again on the same tag (step 5) or, when the fix is a code change, replaced by the next patch.
 
-The gate is CI. `check.yml` on the commit being released runs everything the factory gate runs and more (macOS, the browser test, the release-cfg tests), so the release reads its verdict and runs nothing locally. The release commit changes only version strings, which every test reads through `env!("CARGO_PKG_VERSION")`.
+**What gets tagged.** The base is the newest commit on `main`'s first-parent line whose `check.yml` push run is green: CI's verdict is the gate, and nothing runs locally. The tag points at a release commit on top of that base, which changes only the version in `Cargo.toml` and `Cargo.lock` (every test reads it through `env!("CARGO_PKG_VERSION")`). Only the tag is pushed, so the release never waits for CI on a commit the factory just merged, never races `main`, and starts no `check.yml` run of its own while it builds. The same version bump lands on `main` once the release is published (step 6). The next version always comes from the highest `v*` tag, never from `main`'s `Cargo.toml`.
+
+All the git work happens in a throwaway worktree, so the primary checkout's branch and state do not matter. Each block below runs as its own shell call: write the values earlier steps printed (`<base>`, `<wt>`, `<id>`, `X.Y.Z`) into the commands literally.
+
+The clock is the session, from the command to the report. Run `date +%s` first and keep the number for the report.
 
 ## Arguments
 
 | Token | Meaning |
 |---|---|
-| `patch` / `minor` / `major` | The bump. `patch` when none is given; take minor or major only when the user names it |
-| `X.Y.Z` or `vX.Y.Z` | That exact version, higher than the latest tag |
-| `--dry-run` | Steps 1–3 only, then `git checkout -- Cargo.toml Cargo.lock`: nothing is committed, tagged or pushed |
+| `patch` / `minor` / `major` | The bump from the highest `v*` tag. `patch` when none is given; take minor or major only when the user names it |
+| `X.Y.Z` or `vX.Y.Z` | That exact version. It must sort above the highest tag (`sort -V`), or stop |
+| `--yes` | The user's yes for step 2, given up front. "Release now" and "ship it" count the same |
+| `--dry-run` | Steps 1–3 only, then remove the worktree: nothing is committed to a branch or pushed |
 
-## 1. Preflight
+## 1. Pick the base
 
-Run from the primary checkout (`git worktree list`, first line):
-
-```sh
-git switch main && git pull --ff-only && git fetch origin --tags
-git status --porcelain --untracked-files=no      # must print nothing
-sed -n '/^\[workspace.package\]/,/^\[/p' Cargo.toml | grep '^version'
-git tag -l 'v*' --sort=-v:refname | head -1
-git log --oneline "$(git describe --tags --abbrev=0)"..HEAD
-gh pr list -R original-solutions/foundry --state open --json number,title
-gh run list -R original-solutions/foundry --workflow check.yml --event push --commit "$(git rev-parse HEAD)" \
-  --json databaseId,status,conclusion --jq '.[0]'
+```bash
+git fetch -q origin main --tags --force
+top=$(git tag -l 'v*' --sort=-v:refname | head -1)
+shipped=$(gh release view -R original-solutions/foundry --json tagName --jq .tagName)
+runs=$(gh run list -R original-solutions/foundry --workflow check.yml --branch main --event push \
+  --limit 200 --json headSha,conclusion --jq 'unique_by(.headSha) | .[] | select(.conclusion=="success") | .headSha') || exit 1
+base=$(git rev-list --first-parent -n 100 origin/main | grep -Fx -m1 -f <(printf '%s\n' "$runs"))
+echo "top=$top shipped=$shipped base=${base:-NONE}"
 ```
 
-Done when you are on `main`, level with `origin/main`, the tracked tree is clean, `check.yml` on `HEAD` is `completed` with `success`, and you hold the current version, the latest tag, the commits since it, and the open PRs.
+Stop when `top`, `shipped` or `base` is empty, and say which. `gh run list` returns the newest run first and `unique_by` keeps one run per commit; a commit pushed to `main` twice is rare, and its runs are listed for the user in step 2 if they disagree. Then:
 
-- A tracked change in the tree stops the release: name the files to the user and wait.
-- `check.yml` queued or running, or no run yet for a commit pushed in the last minute: `gh run watch <databaseId> -R original-solutions/foundry --exit-status` (read the run list again first when there was none), then `git pull --ff-only`. When that moved `HEAD`, run this step again for the new `HEAD`.
-- `check.yml` red or cancelled, or still no run a minute after the push: stop, show `gh run view <databaseId> -R original-solutions/foundry --log-failed` when there is one, and wait. The release ships only a commit CI passed.
-- No commits since the latest tag: nothing to release; say so and stop.
+```bash
+git log -1 --format='%h %s' <base>
+git log --oneline --first-parent --invert-grep --grep='^chore(release): ' <shipped>..<base>   # what ships
+git log --oneline --first-parent <base>..origin/main                                          # left for the next release
+gh pr list -R original-solutions/foundry --state open --json number,title
+```
+
+Done when you hold the highest tag, the last published release, the base, what ships, what is left out, and the open PRs.
+
+- Nothing listed as shipping: nothing new since the last release. Say so and stop.
+- A commit left out that the user needs (a fix the release exists for): wait for its run (`gh run watch`), then pick the base again. That wait is part of the release.
+- `top` differs from `shipped`: a tag was pushed and never published (step 5's code-change case). The new version still goes above `top`.
 
 ## 2. Plan and confirm
 
-Tell the user, in one short block: current version → new version (say whether the bump was the default or theirs), the tag, the commits it ships, any open PR they may want in first, and that every machine holds it ready within about 10 minutes and installs it when someone picks it in the UI. Wait for their yes. "Release now", "ship it" or `--yes` given with the request counts as a yes.
+Tell the user, in one short block: `top` → new version (say whether the bump was the default or theirs), the base, the commits it ships, the commits it leaves out, any open PR they may want in first, and that every machine holds it ready within about 10 minutes and installs it when someone picks it in the UI. Wait for their yes, unless it came with the request.
 
-## 3. Bump
+## 3. Make the release commit
 
-```sh
-perl -pi -e 's/^version = ".*"/version = "X.Y.Z"/ if /^\[workspace\.package\]/ ... /^\[/' Cargo.toml
-cargo update --workspace --offline
-git diff --stat
-cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.name=="foundryd") | .version'
+```bash
+wt=$(mktemp -d)/release
+git worktree add -q --detach "$wt" <base> && cd "$wt" || exit 1
+perl -pi -e 's/^version = "[^"]*"/version = "X.Y.Z"/ if /^\[workspace\.package\]/ ... /^\[/' Cargo.toml
+cargo update --workspace --offline || cargo update --workspace
+git diff --numstat
+cargo metadata --format-version 1 --locked --offline | jq -r '.packages[] | select(.name=="foundryd") | .version'
+echo "wt=$wt"
 ```
 
-Done when the diff touches only `Cargo.toml` (one line) and `Cargo.lock` (the workspace crates' versions), and `cargo metadata` prints `X.Y.Z`. Anything else in the diff: put the tree back (`git checkout -- Cargo.toml Cargo.lock`) and stop.
+The perl range must stay `...`: with `..` the `[workspace.package]` header also matches `/^\[/`, the range closes on that line, and the version is never rewritten.
 
-## 4. Commit, tag, push
+Check before committing. `git diff --numstat` lists exactly `1 1 Cargo.toml` and `4 4 Cargo.lock` (one version line per workspace crate), and `cargo metadata` (which resolves the lock, so `--locked` proves it is current) prints `X.Y.Z`. Anything else, including an unchanged `Cargo.toml` because perl matched nothing, or a `cargo update` without `--offline` that changed more than those four lines: remove the worktree (`git worktree remove --force <wt>`) and stop. On `--dry-run`, remove it here and report.
 
-```sh
-git commit -am "chore(release): vX.Y.Z"
-git tag vX.Y.Z
-git push --atomic origin main vX.Y.Z
+```bash
+git -C <wt> commit -qam "chore(release): vX.Y.Z" && git -C <wt> rev-parse HEAD
 ```
 
-`--atomic` pushes both refs or neither, so a refused `main` (origin moved since step 1) never leaves a tag that ships a commit `main` lacks. On that refusal, delete the local tag (`git tag -d vX.Y.Z`), drop the release commit (`git reset --hard HEAD~1`; step 1 left the tree clean, so it holds only the bump), and start again at step 1. The commit carries the change only, with no trailers. Push the tag yourself. The workflow creates the release, and one made first in the GitHub UI makes the run fail.
+The commit carries the change only, with no trailers.
+
+## 4. Tag and push the tag
+
+```bash
+git -C <wt> tag vX.Y.Z HEAD && git push origin refs/tags/vX.Y.Z
+```
+
+Push the tag yourself. The workflow creates the release, and one made first in the GitHub UI makes the run fail. A refused push means someone else holds `vX.Y.Z`: delete the local tag (`git tag -d vX.Y.Z`), remove the worktree, and stop. A local tag left behind would become the next release's `top`.
 
 ## 5. Watch it publish
 
 The run for this tag, not the newest release run (a tag push takes a few seconds to register a run):
 
-```sh
+```bash
 for i in $(seq 24); do
   id=$(gh run list -R original-solutions/foundry --workflow release.yml --branch vX.Y.Z --limit 1 --json databaseId --jq '.[0].databaseId // empty')
   [ -n "$id" ] && break; sleep 5
-done; echo "run: ${id:-none after 2 minutes}"
-gh run watch "$id" -R original-solutions/foundry --exit-status
-gh release view vX.Y.Z -R original-solutions/foundry --json assets --jq '[.assets[].name]'
+done; echo "run: ${id:-NONE}"
 ```
 
-Done when the run is green and the release lists 8 assets: an archive and its `.sig` for each of `aarch64-macos`, `x86_64-macos`, `aarch64-linux`, `x86_64-linux`. Before it publishes, the run has verified every signature against `RELEASE_KEY`, that every archive holds exactly `foundryd` and `foundry-holder`, and that every target's `foundryd --version` prints `X.Y.Z` on its own runner: the reasons a daemon refuses a tag.
+No run after 2 minutes: stop and report that the tag is pushed and no run started. Never tag again. Otherwise:
 
-A red run: show the failing step's log (`gh run view "$id" -R original-solutions/foundry --log-failed`) and tell the user which case it is. Rerun only on their yes.
+```bash
+gh run watch <id> -R original-solutions/foundry --exit-status \
+  && gh release view vX.Y.Z -R original-solutions/foundry --json isDraft,assets --jq '{isDraft, assets: [.assets[].name]}'
+```
 
-- **Failed before `Publish`** with a cause outside the code (a runner, a network fetch): nothing was released. Rerun the same tag: `gh run rerun "$id" -R original-solutions/foundry --failed`.
-- **Failed in `Publish`:** it can leave a draft release for the tag, and the rerun then fails on it. Delete the draft (`gh release delete vX.Y.Z -R original-solutions/foundry --yes`, never `--cleanup-tag`), then rerun as above. This is what the comment above `Publish` in `release.yml` says.
-- **Needs a code change** (a build or a check that fails on the tagged commit): the tag stays. Fix it on `main` and release the next patch.
+A tool timeout on `gh run watch` is not a red run: watch the same id again. Done when the run is green, `isDraft` is `false`, and the release lists 8 assets: an archive and its `.sig` for each of `aarch64-macos`, `x86_64-macos`, `aarch64-linux`, `x86_64-linux`. Before it publishes, the run has verified every signature against `RELEASE_KEY`, that every archive holds exactly `foundryd` and `foundry-holder`, and that every target's `foundryd --version` prints `X.Y.Z` on its own runner: the reasons a daemon refuses a tag.
+
+A red run: show the failing step's log (`gh run view <id> -R original-solutions/foundry --log-failed`) and tell the user which case it is. Rerun only on their yes.
+
+- **Failed before `Publish`** with a cause outside the code (a runner, a network fetch): nothing was released. Rerun the same tag: `gh run rerun <id> -R original-solutions/foundry --failed`.
+- **Failed in `Publish`:** read the release first (`gh release view vX.Y.Z -R original-solutions/foundry --json isDraft`). No release: rerun as above. `isDraft` is `true`: delete that draft (`gh release delete vX.Y.Z -R original-solutions/foundry --yes`, never `--cleanup-tag`), then rerun. `isDraft` is `false`: the release is public; leave it and check its 8 assets. This is what the comment above `Publish` in `release.yml` says.
+- **Needs a code change** (a build or a check that fails on the tagged commit): the tag stays and nothing was published. Skip step 6, remove the worktree, fix it on `main`, and release the next patch.
 
 A machine that later shows the tag refused or rolled back: `docs/install.md`, "Updates", says how to read `update.json` and the log.
 
+## 6. Bump `main`
+
+Only after a green publish. Up to 3 attempts, each one from the top:
+
+```bash
+cd <wt> && git fetch -q origin main && git reset -q --hard origin/main || exit 1
+now=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+if [ "$(printf '%s\n' "$now" X.Y.Z | sort -V | tail -1)" = "$now" ]; then echo "main already at $now"; exit 0; fi
+perl -pi -e 's/^version = "[^"]*"/version = "X.Y.Z"/ if /^\[workspace\.package\]/ ... /^\[/' Cargo.toml
+cargo update --workspace --offline || cargo update --workspace
+git diff --numstat
+git commit -qam "chore(release): vX.Y.Z" && git push origin HEAD:main && git rev-parse --short HEAD
+```
+
+`main` already at `X.Y.Z` or higher is done; nothing is written. The same `git diff --numstat` check as step 3 applies before the commit. A push refused as non-fast-forward (`main` moved) is the only case to retry. Any other refusal, or three non-fast-forward refusals, stops here: report that `vX.Y.Z` is published and `main` was not bumped. That is bookkeeping, not a failed release: the next release takes its version from the highest tag and bumps `main` then.
+
+Then remove the worktree and its temporary parent:
+
+```bash
+git worktree remove --force <wt> && rmdir "$(dirname <wt>)"
+```
+
 ## Report
 
+From the run's jobs, take the seconds for each stage:
+
+```bash
+gh run view <id> -R original-solutions/foundry --json createdAt,jobs --jq '.createdAt as $c | (.jobs | map(select(.name|startswith("build")))) as $b | (.jobs[] | select(.name=="publish")) as $p |
+  "builds done +\([$b[].completedAt|fromdate]|max - ($c|fromdate))s, publish queued \(($p.startedAt|fromdate) - ([$b[].completedAt|fromdate]|max))s, published +\(($p.completedAt|fromdate) - ($c|fromdate))s"'
 ```
-Released vX.Y.Z
-  commit:  <short sha> on main (check.yml green on its parent <short sha>)
+
+```
+Released vX.Y.Z in <session seconds>s (target 354s: 80% under the old 29.5 min)
+  stages:  <the line above>
+  base:    <short sha> on main, check.yml green (<n> newer main commits not in it)
   release: https://github.com/original-solutions/foundry/releases/tag/vX.Y.Z (8 assets)
+  main:    bumped to X.Y.Z in <short sha>   (or: already at <version>; or: not bumped after 3 tries, next release bumps it)
   machines: hold it ready within 10 minutes; install from Settings → Machines
 ```
+
+A run that was rerun measures from its first attempt, so its stages include the time before the rerun: say so in the report.
