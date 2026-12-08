@@ -526,6 +526,14 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
             })
             .await?;
             if let Some(session) = found {
+                let gated = sessions.is_gate_session(session);
+                if gated != matches!(factory, Begin::Gate(_)) {
+                    return Err(ApiError::Rejected(
+                        StatusCode::CONFLICT,
+                        "a factory session of another kind already runs in this workspace"
+                            .to_owned(),
+                    ));
+                }
                 return Ok(Started::Running(session));
             }
             match factory {

@@ -39,6 +39,7 @@ const MARK: &str = "factory";
 
 /// The name of the file beside the mark that holds the session's workspace.
 const WORKSPACE: &str = "workspace";
+const GATE: &str = "gate";
 
 /// The folder in a session's folder that holds the files of its messages' bodies.
 const MESSAGES: &str = "messages";
@@ -82,6 +83,7 @@ pub(super) struct FactoryState {
     /// A session is in it from the moment it is live in its start, is taken out if the start
     /// fails, or was found by adopt.
     pub marks: HashMap<SessionId, ProjectId>,
+    pub gate: HashSet<SessionId>,
     /// Per workspace, the number of `end_factory` calls so far.
     pub ended: HashMap<WorkspaceId, u64>,
     /// The workspace of each session whose workspace is known: every session this daemon
@@ -100,6 +102,7 @@ impl FactoryState {
     /// Takes a session whose start failed out of everything but the ends asked for.
     pub fn forget(&mut self, id: SessionId) {
         self.marks.remove(&id);
+        self.gate.remove(&id);
         self.workspaces.remove(&id);
         self.counts.remove(&id);
     }
@@ -799,7 +802,8 @@ impl Sessions {
                 generation,
                 first_body,
             };
-            inner
+            let id = inner
+                .clone()
                 .start(
                     workspace,
                     &worktree,
@@ -807,9 +811,15 @@ impl Sessions {
                     prompt.as_deref(),
                     Some(&launch),
                 )
-                .await
+                .await?;
+            inner.record_gate(id).await?;
+            Ok(id)
         })
         .await?
+    }
+
+    pub fn is_gate_session(&self, session: SessionId) -> bool {
+        lock(&self.inner.factory).gate.contains(&session)
     }
 
     /// The project session `session` is a factory session of, whether it still runs or has
@@ -914,6 +924,24 @@ impl Sessions {
 }
 
 impl Inner {
+    pub(super) async fn record_gate(&self, id: SessionId) -> Result<(), SessionError> {
+        let mark = folder(&self.dir, id).join(GATE);
+        let written = blocking(move || claude::write_new_private(&mark, b"gate")).await?;
+        match written {
+            Ok(()) => {
+                lock(&self.factory).gate.insert(id);
+                Ok(())
+            }
+            Err(error) => {
+                if let Some(live) = self.live(id) {
+                    let terminal = live.body.lock().await.terminal;
+                    let _ = self.terminals.close(terminal).await;
+                }
+                Err(error)
+            }
+        }
+    }
+
     /// Tests: the home whose git setup and factory-build skill a factory start reads. Tests only.
     pub(super) fn git_home(&self) -> Option<PathBuf> {
         #[cfg(test)]
@@ -1209,6 +1237,7 @@ impl Inner {
                 }
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let session = uuid::Uuid::parse_str(&name).map(SessionId);
+                let gate = entry.path().join(GATE).is_file();
                 let project = std::fs::read_to_string(&mark)
                     .ok()
                     .and_then(|text| uuid::Uuid::parse_str(text.trim()).ok())
@@ -1220,7 +1249,7 @@ impl Inner {
                             .ok()
                             .and_then(|text| uuid::Uuid::parse_str(text.trim()).ok())
                             .map(WorkspaceId);
-                        found.push((session, project, workspace));
+                        found.push((session, project, workspace, gate));
                     }
                     _ => tracing::warn!(
                         folder = %name,
@@ -1234,8 +1263,11 @@ impl Inner {
         .unwrap_or_default();
         let any = !found.is_empty();
         let mut state = lock(&self.factory);
-        for (session, project, workspace) in found {
+        for (session, project, workspace, gate) in found {
             state.marks.insert(session, project);
+            if gate {
+                state.gate.insert(session);
+            }
             if let Some(workspace) = workspace {
                 state.workspaces.insert(session, workspace);
             }
