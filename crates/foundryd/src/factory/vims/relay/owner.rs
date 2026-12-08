@@ -1805,6 +1805,10 @@ impl Owner {
 
     fn turned_away(&mut self, step: &SessionStep) {
         self.next_attempt(step);
+        self.unlist(step);
+    }
+
+    fn unlist(&mut self, step: &SessionStep) {
         self.unlisted.insert(step.to_string());
     }
 
@@ -1845,7 +1849,7 @@ impl Owner {
                 Ran::Waiting
             }
             Keyed::Refused(refusal) if refusal.code == PRECONDITION_FAILED => {
-                self.unlisted.insert(step.to_string());
+                self.unlist(step);
                 self.waiting = Some(failure_text(ctx, &refusal.to_string()));
                 if self.session.power != Power::Asleep {
                     self.set_power(Power::Paused, ctx);
@@ -1853,7 +1857,7 @@ impl Owner {
                 Ran::Waiting
             }
             Keyed::Refused(refusal) => {
-                self.unlisted.insert(step.to_string());
+                self.unlist(step);
                 self.wait_out(ctx, step, &refusal.to_string());
                 Ran::Waiting
             }
