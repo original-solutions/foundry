@@ -55,7 +55,7 @@ export function NewSession({
     start.reset();
   };
   const attach = (added: File[]) => {
-    if (start.isPending || added.length === 0) return;
+    if (added.length === 0) return;
     const next = addFiles(files, added);
     setRefusals(next.refused);
     setFiles(next.files);
