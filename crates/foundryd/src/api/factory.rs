@@ -2155,11 +2155,18 @@ mod tests {
             String::from_utf8(out.stdout).unwrap().trim().to_owned()
         }
 
-        #[test]
-        fn a_missing_file_has_no_text_and_the_head_is_read_with_a_clean_status() {
+        #[tokio::test]
+        async fn a_missing_file_has_no_text_and_the_head_is_read_with_a_clean_status() {
             let dir = repo();
 
-            let read = file_read(dir.path(), FactoryFile::ReviewResult, &head(dir.path()));
+            let read = file_read(
+                &Git::new(),
+                dir.path(),
+                FactoryFile::ReviewResult,
+                &head(dir.path()),
+            )
+            .await
+            .unwrap();
 
             assert_eq!(read.text, None);
             assert_eq!(read.head, head(dir.path()));
@@ -2167,21 +2174,23 @@ mod tests {
             assert!(read.blobs.is_empty() && read.texts.is_empty());
         }
 
-        #[test]
-        fn a_review_result_is_read_as_text_and_names_no_blobs() {
+        #[tokio::test]
+        async fn a_review_result_is_read_as_text_and_names_no_blobs() {
             let dir = repo();
             write(dir.path(), ".factory/review-result.txt", "pass\n");
             let sha = head(dir.path());
 
-            let read = file_read(dir.path(), FactoryFile::ReviewResult, &sha);
+            let read = file_read(&Git::new(), dir.path(), FactoryFile::ReviewResult, &sha)
+                .await
+                .unwrap();
 
             assert_eq!(read.text.as_deref(), Some("pass\n"));
             assert_eq!(read.status, vec![".factory/review-result.txt".to_owned()]);
             assert!(read.blobs.is_empty() && read.texts.is_empty());
         }
 
-        #[test]
-        fn the_status_names_each_changed_and_untracked_path_and_a_rename_by_its_new_path() {
+        #[tokio::test]
+        async fn the_status_names_each_changed_and_untracked_path_and_a_rename_by_its_new_path() {
             let dir = repo();
             write(dir.path(), "src/a.rs", "fn changed() {}\n");
             write(dir.path(), "new/one.txt", "1\n");
@@ -2189,7 +2198,9 @@ mod tests {
             git(dir.path(), &["mv", "old.txt", "renamed.txt"]);
             let sha = head(dir.path());
 
-            let read = file_read(dir.path(), FactoryFile::AcReceipt, &sha);
+            let read = file_read(&Git::new(), dir.path(), FactoryFile::AcReceipt, &sha)
+                .await
+                .unwrap();
 
             let mut status = read.status;
             status.sort();
@@ -2199,8 +2210,8 @@ mod tests {
             );
         }
 
-        #[test]
-        fn a_receipt_names_the_blobs_of_the_commit_and_the_text_of_its_tests_only() {
+        #[tokio::test]
+        async fn a_receipt_names_the_blobs_of_the_commit_and_the_text_of_its_tests_only() {
             let dir = repo();
             let receipt = "criterion: One.\n\
                 test: tests/a.rs\n\
@@ -2214,7 +2225,9 @@ mod tests {
             write(dir.path(), ".factory/ac-receipt.txt", receipt);
             let sha = head(dir.path());
 
-            let read = file_read(dir.path(), FactoryFile::AcReceipt, &sha);
+            let read = file_read(&Git::new(), dir.path(), FactoryFile::AcReceipt, &sha)
+                .await
+                .unwrap();
 
             assert_eq!(read.text.as_deref(), Some(receipt));
             let blobs: Vec<&str> = read.blobs.iter().map(String::as_str).collect();
@@ -2225,8 +2238,8 @@ mod tests {
             );
         }
 
-        #[test]
-        fn a_path_is_blob_of_the_named_commit_not_of_the_worktree() {
+        #[tokio::test]
+        async fn a_path_is_blob_of_the_named_commit_not_of_the_worktree() {
             let dir = repo();
             let first = head(dir.path());
             write(dir.path(), "later.rs", "fn later() {}\n");
@@ -2238,7 +2251,9 @@ mod tests {
                 "criterion: One.\ntest: later.rs\nimplementation: src/a.rs\nresult: pass\n",
             );
 
-            let read = file_read(dir.path(), FactoryFile::AcReceipt, &first);
+            let read = file_read(&Git::new(), dir.path(), FactoryFile::AcReceipt, &first)
+                .await
+                .unwrap();
 
             let blobs: Vec<&str> = read.blobs.iter().map(String::as_str).collect();
             assert_eq!(blobs, vec!["src/a.rs"]);
@@ -2258,15 +2273,18 @@ mod tests {
             assert_eq!(factory_file_named(".factory/other.txt"), None);
             assert_eq!(factory_file_named("../.factory/ac-receipt.txt"), None);
             assert!(is_commit("0123456789abcdef0123456789abcdef01234567"));
-            assert!(is_commit("abc123"));
+            assert!(!is_commit("abc123"));
+            assert!(is_commit("0123456789ABCDEF0123456789abcdef01234567"));
+            assert!(!is_commit("0123456789abcdef0123456789abcdef0123456"));
+            assert!(!is_commit("0123456789abcdef0123456789abcdef0123456g"));
             assert!(!is_commit(""));
             assert!(!is_commit("--all"));
             assert!(!is_commit("HEAD"));
             assert!(!is_commit(&"a".repeat(41)));
         }
 
-        #[test]
-        fn a_linked_factory_file_that_leaves_the_worktree_is_not_read() {
+        #[tokio::test]
+        async fn a_linked_factory_file_that_leaves_the_worktree_is_not_read() {
             let dir = repo();
             let outside = tempfile::tempdir().unwrap();
             write(outside.path(), "secret.txt", "outside\n");
@@ -2277,9 +2295,187 @@ mod tests {
             )
             .unwrap();
 
-            let read = file_read(dir.path(), FactoryFile::ReviewResult, &head(dir.path()));
+            let read = file_read(
+                &Git::new(),
+                dir.path(),
+                FactoryFile::ReviewResult,
+                &head(dir.path()),
+            )
+            .await
+            .unwrap();
 
             assert_eq!(read.text, None);
+        }
+
+        fn script(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        }
+
+        fn receipt_for(dir: &Path) -> String {
+            let receipt =
+                "criterion: One.\ntest: tests/a.rs\nimplementation: src/a.rs\nresult: pass\n";
+            write(dir, ".factory/ac-receipt.txt", receipt);
+            head(dir)
+        }
+
+        #[tokio::test]
+        async fn a_replace_ref_in_the_worktree_does_not_change_what_is_read_at_the_commit() {
+            let dir = repo();
+            let sha = receipt_for(dir.path());
+            let blob = |text: &str| {
+                let path = dir.path().join("swap.txt");
+                std::fs::write(&path, text).unwrap();
+                let out = std::process::Command::new("git")
+                    .args(["hash-object", "-w", "swap.txt"])
+                    .current_dir(dir.path())
+                    .output()
+                    .unwrap();
+                String::from_utf8(out.stdout).unwrap().trim().to_owned()
+            };
+            let original = blob("#[test]\nfn a() {}\n");
+            let other = blob("fn swapped() {}\n");
+            git(dir.path(), &["replace", &original, &other]);
+            let shown = std::process::Command::new("git")
+                .args(["show", &format!("{sha}:tests/a.rs")])
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&shown.stdout), "fn swapped() {}\n");
+
+            let read = file_read(&Git::new(), dir.path(), FactoryFile::AcReceipt, &sha)
+                .await
+                .unwrap();
+
+            assert_eq!(
+                read.texts.get("tests/a.rs").map(String::as_str),
+                Some("#[test]\nfn a() {}\n")
+            );
+        }
+
+        #[tokio::test]
+        async fn a_repo_config_that_names_an_fsmonitor_command_is_not_run() {
+            let dir = repo();
+            let sha = receipt_for(dir.path());
+            let ran = dir
+                .path()
+                .join("..")
+                .join(format!("ran-{}", uuid::Uuid::new_v4()));
+            let hook = script(dir.path(), "hook.sh", &format!("touch '{}'", ran.display()));
+            git(
+                dir.path(),
+                &["config", "core.fsmonitor", &hook.display().to_string()],
+            );
+
+            file_read(&Git::new(), dir.path(), FactoryFile::AcReceipt, &sha)
+                .await
+                .unwrap();
+
+            assert!(!ran.exists(), "the fsmonitor command ran");
+        }
+
+        #[tokio::test]
+        async fn every_call_is_hardened_and_blob_text_is_read_with_cat_file_not_show() {
+            let dir = repo();
+            let sha = receipt_for(dir.path());
+            let tools = tempfile::tempdir().unwrap();
+            let log = tools.path().join("log");
+            let program = script(
+                tools.path(),
+                "git",
+                &format!(
+                    "printf '%s|%s|%s\\n' \"$*\" \"$GIT_NO_REPLACE_OBJECTS\" \"$GIT_NO_LAZY_FETCH\" >> '{}'\nexec git \"$@\"",
+                    log.display()
+                ),
+            );
+            let git_run = Git {
+                program: program.into(),
+                limit: std::time::Duration::from_secs(30),
+            };
+
+            file_read(&git_run, dir.path(), FactoryFile::AcReceipt, &sha)
+                .await
+                .unwrap();
+
+            let calls = std::fs::read_to_string(&log).unwrap();
+            assert!(calls.lines().count() >= 4, "{calls}");
+            for call in calls.lines() {
+                for flag in [
+                    "core.fsmonitor=false",
+                    "core.hooksPath=/dev/null",
+                    "core.attributesFile=/dev/null",
+                ] {
+                    assert!(call.contains(&format!("-c {flag}")), "{call}");
+                }
+                assert!(call.ends_with("|1|1"), "{call}");
+            }
+            assert!(calls.contains("cat-file blob"), "{calls}");
+            assert!(!calls.contains(" show "), "{calls}");
+        }
+
+        #[tokio::test]
+        async fn a_commit_that_is_not_a_commit_here_is_a_bad_commit() {
+            let dir = repo();
+            let blob = std::process::Command::new("git")
+                .args(["rev-parse", "HEAD:old.txt"])
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            let blob = String::from_utf8(blob.stdout).unwrap().trim().to_owned();
+            for commit in [blob.as_str(), &"1".repeat(40)] {
+                let read = file_read(&Git::new(), dir.path(), FactoryFile::AcReceipt, commit).await;
+
+                assert!(
+                    matches!(read, Err(ReadError::BadCommit)),
+                    "{commit}: {read:?}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_call_past_its_limit_is_killed_and_fails_without_holding_the_read() {
+            let dir = repo();
+            let sha = head(dir.path());
+            let tools = tempfile::tempdir().unwrap();
+            let program = script(tools.path(), "git", "sleep 30");
+            let slow = Git {
+                program: program.into(),
+                limit: std::time::Duration::from_millis(300),
+            };
+            let began = std::time::Instant::now();
+
+            let read = file_read(&slow, dir.path(), FactoryFile::AcReceipt, &sha).await;
+
+            assert!(matches!(read, Err(ReadError::Failed(_))), "{read:?}");
+            assert!(began.elapsed() < std::time::Duration::from_secs(10));
+        }
+
+        #[tokio::test]
+        async fn a_failed_status_or_head_is_a_failed_read_not_an_empty_answer() {
+            let dir = repo();
+            let sha = head(dir.path());
+            let tools = tempfile::tempdir().unwrap();
+            for failing in ["status", "rev-parse HEAD"] {
+                let program = script(
+                    tools.path(),
+                    "git",
+                    &format!("case \"$*\" in *'{failing}'*) exit 1;; esac\nexec git \"$@\""),
+                );
+                let broken = Git {
+                    program: program.into(),
+                    limit: std::time::Duration::from_secs(30),
+                };
+
+                let read = file_read(&broken, dir.path(), FactoryFile::AcReceipt, &sha).await;
+
+                assert!(
+                    matches!(read, Err(ReadError::Failed(_))),
+                    "{failing}: {read:?}"
+                );
+            }
         }
     }
 }

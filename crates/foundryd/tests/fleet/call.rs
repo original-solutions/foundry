@@ -2070,8 +2070,9 @@ fn a() {}
             || async {
                 let pair = Pair::start().await;
                 let workspace = made(&pair, "gate-1").await;
+                let commit = head_of(&worktree_of(&pair));
                 let path = format!("/api/workspaces/{workspace}/factory/file");
-                let ask = json!({"path": ".factory/review-result.txt", "commit": "abc123"});
+                let ask = json!({"path": ".factory/review-result.txt", "commit": commit});
 
                 let (status, text) = pair.call(&path, Some(ask)).await;
 
@@ -2108,6 +2109,40 @@ fn a() {}
     }
 
     #[test]
+    fn a_commit_that_is_not_a_commit_of_the_worktree_is_422_and_a_failed_git_call_is_503_and_frees_the_workspace()
+     {
+        isolated(
+            "factory_file::a_commit_that_is_not_a_commit_of_the_worktree_is_422_and_a_failed_git_call_is_503_and_frees_the_workspace",
+            || async {
+                let pair = Pair::start().await;
+                let workspace = made(&pair, "gate-1").await;
+                let worktree = worktree_of(&pair);
+                let commit = head_of(&worktree);
+                let path = format!("/api/workspaces/{workspace}/factory/file");
+                let ask =
+                    |commit: &str| json!({"path": ".factory/review-result.txt", "commit": commit});
+
+                let (status, text) = pair.call(&path, Some(ask(&"1".repeat(40)))).await;
+                assert_eq!(status, 422, "{text}");
+
+                let link = std::fs::read_to_string(worktree.join(".git")).unwrap();
+                std::fs::write(worktree.join(".git"), "gitdir: /nonexistent\n").unwrap();
+                let (status, text) = pair.call(&path, Some(ask(&commit))).await;
+                assert_eq!(status, 503, "{text}");
+                std::fs::write(worktree.join(".git"), link).unwrap();
+
+                let (status, text) = tokio::time::timeout(
+                    Duration::from_secs(20),
+                    pair.call(&path, Some(ask(&commit))),
+                )
+                .await
+                .expect("the workspace's lifecycle lock was released");
+                assert_eq!(status, 200, "{text}");
+            },
+        );
+    }
+
+    #[test]
     fn a_workspace_another_machine_owns_is_404_where_the_call_is_answered() {
         isolated(
             "factory_file::a_workspace_another_machine_owns_is_404_where_the_call_is_answered",
@@ -2115,7 +2150,7 @@ fn a() {}
                 let pair = Pair::start().await;
                 let workspace = made(&pair, "gate-1").await;
                 let path = format!("/api/workspaces/{workspace}/factory/file");
-                let ask = json!({"path": ".factory/ac-receipt.txt", "commit": "abc123"});
+                let ask = json!({"path": ".factory/ac-receipt.txt", "commit": "a".repeat(40)});
 
                 let (status, text) = pair
                     .on_a
