@@ -110,15 +110,14 @@ impl VimsView {
                     let sent = owner.sent().unwrap_or(0);
                     let settled = owner.last_turn_settled(ctx);
                     let turn = if settled { sent } else { sent - 1 };
-                    let shown = !owner.detaching()
-                        && owner.record().is_some_and(|record| {
-                            matches!(record.keyboard, Keyboard::HandingBack { target }
-                            if record.state == SessionState::Idle
-                                && sent == target
-                                && u32::try_from(target).is_ok_and(|n| {
-                                    matches!(owner.turn(ctx, n), TurnRead::Written { .. })
-                                }))
-                        });
+                    let shown = owner.record().is_some_and(|record| {
+                        matches!(owner.factory_keyboard(), Some(Keyboard::HandingBack { target })
+                        if record.state == SessionState::Idle
+                            && sent == target
+                            && u32::try_from(target).is_ok_and(|n| {
+                                matches!(owner.turn(ctx, n), TurnRead::Written { .. })
+                            }))
+                    });
                     let mut read = owner.record().map(reading);
                     if let Some(read) = read.as_mut().filter(|_| shown) {
                         read.state = SessionState::Idle;
@@ -286,12 +285,7 @@ impl VimsWorker<'_> {
 
     fn relay_keyboard(&self, relay: &Relay, session: SessionId) -> Option<Keyboard> {
         relay
-            .with(session, |owner, _| {
-                owner.record().map(|record| match record.keyboard {
-                    Keyboard::HandingBack { .. } if owner.detaching() => Keyboard::Person,
-                    keyboard => keyboard,
-                })
-            })
+            .with(session, |owner, _| owner.factory_keyboard())
             .flatten()
     }
 

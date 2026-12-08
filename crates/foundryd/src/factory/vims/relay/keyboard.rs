@@ -135,42 +135,37 @@ impl Owner {
         if !running {
             return Ok(());
         }
-        match self.detach(ctx) {
-            Detach::Running | Detach::Exited(0) => Ok(()),
-            Detach::Exited(EXIT_NOT_OWNER) => {
-                self.overtaken();
-                Ok(())
-            }
-            Detach::Exited(code) => {
-                let reason = format!("the detach exited {code}");
-                self.give_back(ctx, &reason);
-                Err(not_detached(&reason))
-            }
-            Detach::Failed(reason) => {
-                self.give_back(ctx, &reason);
-                Err(not_detached(&reason))
-            }
-        }
+        let detach = self.detach(ctx);
+        let Some(reason) = self.detach_failure(detach) else {
+            return Ok(());
+        };
+        self.give_back(ctx, &reason);
+        Err(not_detached(&reason))
     }
 
     pub(super) fn follow_detach(&mut self, ctx: &Ctx) {
-        let reason = match self.read_detach(ctx) {
-            None | Some(Detach::Running | Detach::Exited(0)) => return,
-            Some(Detach::Exited(EXIT_NOT_OWNER)) => {
-                self.overtaken();
-                return;
-            }
-            Some(Detach::Exited(code)) => format!("the detach exited {code}"),
-            Some(Detach::Failed(reason)) => reason,
+        let Some(detach) = self.read_detach(ctx) else {
+            return;
         };
-        self.give_back(ctx, &reason);
+        if let Some(reason) = self.detach_failure(detach) {
+            self.give_back(ctx, &reason);
+        }
+    }
+
+    fn detach_failure(&mut self, detach: Detach) -> Option<String> {
+        match detach {
+            Detach::Running | Detach::Exited(0) => None,
+            Detach::Exited(EXIT_NOT_OWNER) => {
+                self.overtaken();
+                None
+            }
+            Detach::Exited(code) => Some(format!("the detach exited {code}")),
+            Detach::Failed(reason) => Some(reason),
+        }
     }
 
     fn give_back(&mut self, ctx: &Ctx, reason: &str) {
-        tracing::warn!(
-            "relay: the terminals of session {} could not be detached, so the keyboard is the person's again: {reason}",
-            self.plan.session
-        );
+        self.given_back(reason);
         self.write(ctx, |session| session.keyboard = Keyboard::Person);
     }
 }

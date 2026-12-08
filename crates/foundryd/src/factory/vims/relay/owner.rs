@@ -889,6 +889,20 @@ impl Owner {
         self.detaching.is_some()
     }
 
+    pub fn factory_keyboard(&self) -> Option<Keyboard> {
+        self.record().map(|record| match record.keyboard {
+            Keyboard::HandingBack { .. } if self.detaching() => Keyboard::Person,
+            keyboard => keyboard,
+        })
+    }
+
+    pub(super) fn given_back(&self, reason: &str) {
+        tracing::warn!(
+            "relay: the terminals of session {} could not be detached, so the keyboard is the person's again: {reason}",
+            self.plan.session
+        );
+    }
+
     pub(super) fn detach_refused(&self, now: Duration) -> Option<String> {
         self.detach_refused
             .as_ref()
@@ -1006,7 +1020,7 @@ impl Owner {
         }
     }
 
-    fn not_detached(
+    fn undetached_hand_back(
         &self,
         ctx: &Ctx,
         previous: &HostSession,
@@ -1220,11 +1234,8 @@ impl Owner {
             self.session.prompts = previous.prompts;
             self.session.acted = previous.acted;
             self.session.keyboard = previous.keyboard;
-            if let Some(reason) = self.not_detached(ctx, &previous, &detach, &detached) {
-                tracing::warn!(
-                    "relay: the terminals of session {} could not be detached, so the keyboard is the person's again: {reason}",
-                    self.plan.session
-                );
+            if let Some(reason) = self.undetached_hand_back(ctx, &previous, &detach, &detached) {
+                self.given_back(&reason);
                 self.session.keyboard = Keyboard::Person;
             }
             self.session.open = previous.open;
