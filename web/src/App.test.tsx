@@ -9,6 +9,8 @@ import { button, dangerButton, pressed, viewLook } from "./Modal";
 import { keep, KEEP_AFTER, recall } from "./memory";
 import { nextSteps } from "./next";
 import { factoryStatus, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
+import type { AttentionItem } from "./attention/attention";
+import type { FactoryOverview, MachineList, Placement, PlacementPreview } from "./generated/rest";
 import { fakeDaemon, FakeSocket, json, mockFetch, type Call, type FakeDaemon, type Routes } from "./test-utils";
 
 const xtermScreen = vi.hoisted(() => ({ text: "cargo test: 1 error", links: null as ILinkProvider | null }));
@@ -74,7 +76,7 @@ function mockActions(...args: [Routes, ...Answer[]] | Answer[]): Call[] & Omit<F
   const { calls, reads, answer } = fakeDaemon(
     {
       "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes),
-      "/api/machines": () => json(200, { me: ME, machines: [] }),
+      "/api/machines": () => json(200, { me: ME, machines: [] } satisfies MachineList),
       ...routes,
     },
     ...answers,
@@ -82,9 +84,9 @@ function mockActions(...args: [Routes, ...Answer[]] | Answer[]): Call[] & Omit<F
   return Object.defineProperties(calls, { reads: { value: reads }, answer: { value: answer } }) as Call[] & Omit<FakeDaemon, "calls">;
 }
 
-const alertsAre = (...items: unknown[]): Routes => ({ "/api/attention": () => json(200, { items }) });
-const waitingAre = (...requests: unknown[]): Routes => ({ "/api/placements": () => json(200, { requests }) });
-const factoryIs = (overview: unknown): Routes => ({ "GET /api/factory": () => json(200, overview) });
+const alertsAre = (...items: AttentionItem[]): Routes => ({ "/api/attention": () => json(200, { items }) });
+const waitingAre = (...requests: Placement[]): Routes => ({ "/api/placements": () => json(200, { requests }) });
+const factoryIs = (overview: FactoryOverview): Routes => ({ "GET /api/factory": () => json(200, overview) });
 const readsOf = (reads: Call[], path: string) => reads.filter((read) => read.url.endsWith(path));
 
 const sockets = (path: string) => FakeSocket.all.filter((s) => s.url.endsWith(path));
@@ -178,7 +180,7 @@ describe("App", () => {
     waiting_since: Date.now(),
     reasons: ["laptop: offline"],
     error: null,
-  };
+  } satisfies Placement;
   const slot = () => document.querySelector("main")!.firstElementChild!;
   const list = () => screen.queryByRole("region", { name: "Sessions" });
   const topButton = () => within(screen.getByRole("navigation", { name: "Foundry" }).closest("header")!).getByRole("button", { name: "Sessions" });
@@ -1109,7 +1111,7 @@ describe("App", () => {
   });
 
   it("starts a task from a machine's card in the New task dialog, with no button on the head for it", async () => {
-    const calls = mockActions({ "/api/placements/preview": () => json(200, { pick: OTHER, room: { [OTHER]: { kind: "pick" }, [ME]: { kind: "room" } }, reasons: [] }) }, json(202, { request: "r1", reasons: [] }));
+    const calls = mockActions({ "/api/placements/preview": () => json(200, { pick: OTHER, room: { [OTHER]: { kind: "pick" }, [ME]: { kind: "room" } }, reasons: [] } satisfies PlacementPreview) }, json(202, { request: "r1", reasons: [] }));
     const fleet = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "laptop", address: "100.64.0.2", key: "" }] });
     await open("/machines", { type: "state", protocol: 1, records: [sample(ME, 1), sample(OTHER, 1, { load: 0.1 })], settings: fleet, online: [ME, OTHER] });
 
@@ -1258,6 +1260,7 @@ describe("App", () => {
     gate_infra: [],
     finished: [],
     foreign: [],
+    credential: null,
   });
 
   it("shows the Factory view at /factory in place of the board, and a factory_status reaches it", async () => {
@@ -1273,7 +1276,7 @@ describe("App", () => {
   });
 
   it("does not mark a Slots row dead for a session with no record in a remembered fleet, until the daemon's state arrives", async () => {
-    const running = { ...heldStatus(9), runs: [{ run: "acme__demo__9__1", title: "Run 9", step: "building", machine: ME, gate_retries_used: 0, minutes_used: 3, workspaces: [], sessions: ["s9"], holds_slot: true, holds_gate: false }] };
+    const running = { ...heldStatus(9), runs: [{ run: "acme__demo__9__1", title: "Run 9", step: "building", machine: ME, gate_retries_used: 0, minutes_used: 3, workspaces: [], sessions: ["s9"], holds_slot: true, holds_gate: false, relaunching: false }] };
     mockActions(
       factoryIs({
         settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 2, max_gates: 3, model: "opus", effort: "high" },

@@ -95,7 +95,7 @@ export function fakeDaemon(routes: Routes, ...answers: (Response | Promise<Respo
     "fetch",
     vi.fn(async (url: string, init: RequestInit = {}) => {
       const method = init.method ?? "GET";
-      const call: Call = { url, method, body: init.body ? JSON.parse(String(init.body)) : undefined };
+      const call: Call = { url, method, body: typeof init.body !== "string" ? (init.body ?? undefined) : init.body ? JSON.parse(init.body) : undefined };
       reads.push(call);
       const reply = routeFor(table, method, url) ?? routeFor(daemonDefaults, method, url);
       if (reply) return reply(init, url);
