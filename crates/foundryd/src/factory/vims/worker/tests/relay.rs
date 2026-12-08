@@ -2717,4 +2717,36 @@ mod unowned_rule {
         assert!(reowned(&relayed));
         assert!(listed(&relayed));
     }
+
+    #[test]
+    fn an_owned_session_whose_turns_are_ending_keeps_its_gate_through_a_tidy() {
+        use crate::factory::vims::relay::schedule::Gate;
+        let relayed = Relayed::new();
+        relayed.started();
+        relayed
+            .relay
+            .with(session(), |owner, _| owner.set_gate(Gate::Paused));
+        change(&relayed, |entry| {
+            entry.attempts.insert(Step::EndTurn(1).to_string(), 1);
+        });
+        relayed.worker().tidy();
+        assert_eq!(
+            relayed.relay.with(session(), |owner, _| owner.gate()),
+            Some(Gate::Paused)
+        );
+    }
+
+    #[test]
+    fn a_session_whose_record_cannot_be_read_and_whose_workspace_has_no_vims_id_is_not_listed() {
+        let relayed = Relayed::new();
+        record(&relayed, SessionTask::Factory { run: run() });
+        change(&relayed, |entry| entry.vims_id = None);
+        let db = rusqlite::Connection::open(relayed.rig._dir.path().join("foundry.db")).unwrap();
+        db.execute(
+            "UPDATE factory_records SET record = 'not json' WHERE kind = 'host_session'",
+            [],
+        )
+        .unwrap();
+        assert!(!listed(&relayed));
+    }
 }
