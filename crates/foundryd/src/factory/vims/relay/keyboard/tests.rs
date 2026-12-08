@@ -1278,4 +1278,60 @@ mod detach {
         assert!(keys[1].ends_with("/2"), "{keys:?}");
         assert_eq!(rig.record(session).attempts.get(&name), Some(&2));
     }
+
+    mod keyed_runner {
+        use super::*;
+
+        fn goes_again_at_once(rig: &Rig, session: SessionId) {
+            detach_runs(rig);
+
+            rig.relay.hand_back(session).unwrap();
+
+            assert_eq!(rig.keyboard(session), Keyboard::HandingBack { target: 1 });
+            let keys = detach_keys(rig);
+            assert_eq!(keys.len(), 2, "{keys:?}");
+            assert!(keys[0].ends_with("/1"), "{keys:?}");
+            assert!(keys[1].ends_with("/2"), "{keys:?}");
+        }
+
+        #[test]
+        fn a_hand_back_right_after_a_detach_vims_could_not_run_is_held_and_runs_nothing() {
+            let rig = Rig::new();
+            let session = taken(&rig);
+            detach_answers(&rig, Reply::not_run("vims went away"));
+            refused(rig.relay.hand_back(session));
+            let fences = rig.execs("fence").len();
+
+            let reason = refused(rig.relay.hand_back(session));
+
+            assert!(reason.contains("vims went away"), "{reason}");
+            assert_eq!(rig.execs("fence").len(), fences);
+            assert_eq!(rig.keyboard(session), Keyboard::Person);
+        }
+
+        #[test]
+        fn a_hand_back_right_after_a_detach_that_ended_with_no_exit_code_runs_a_new_detach() {
+            let rig = Rig::new();
+            let session = taken(&rig);
+            detach_answers(&rig, detach_failed());
+            refused(rig.relay.hand_back(session));
+
+            goes_again_at_once(&rig, session);
+        }
+
+        #[test]
+        fn a_hand_back_right_after_a_detach_that_exited_non_zero_runs_a_new_detach() {
+            let rig = Rig::new();
+            let session = taken(&rig);
+            detach_answers(
+                &rig,
+                Reply::ok(
+                    json!({"id": "op_detach", "status": "succeeded", "exitCode": 1}).to_string(),
+                ),
+            );
+            refused(rig.relay.hand_back(session));
+
+            goes_again_at_once(&rig, session);
+        }
+    }
 }

@@ -26,7 +26,7 @@ use crate::factory::ledger::Hide;
 use crate::factory::text::{for_comment, sanitize, tail};
 use crate::factory::vims::admission::{Admitted, AskKind, Asker, RoomAsk};
 use crate::factory::vims::{
-    Exec, LOG_READS, OpState, Operation, PRECONDITION_FAILED, Vims, VimsError,
+    Exec, LOG_READS, OpState, Operation, PRECONDITION_FAILED, Refusal, Vims, VimsError,
 };
 use crate::sessions::state::Hook;
 use crate::store::{Applied, Store};
@@ -109,6 +109,14 @@ pub(super) enum Ran {
         read: bool,
     },
     Waiting,
+}
+
+enum Keyed {
+    Refused(Refusal),
+    NotRun(String),
+    Running,
+    Exited { code: i32, operation: String },
+    NoExit(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -916,54 +924,42 @@ impl Owner {
     pub(super) fn detach(&mut self, ctx: &Ctx) -> Detach {
         let step = self.detach_step(ctx);
         let key = keys::session_key(self.plan.session, &step, self.attempt(&step));
-        self.exec_detach(ctx, key)
+        self.detaching = Some(key.clone());
+        let exec = scripts::fence_exec(&self.caller(ctx));
+        let keyed = self.exec_keyed(ctx, &step, &exec, key);
+        self.detached(ctx, &step, keyed)
     }
 
     pub(super) fn read_detach(&mut self, ctx: &Ctx) -> Option<Detach> {
         let key = self.detaching.clone()?;
-        Some(match self.look_up(ctx, &key) {
-            Looked::Found(operation) => self.detach_ended(ctx, key, operation),
-            Looked::Unread => Detach::Running,
-            Looked::Missing => self.exec_detach(ctx, key),
-        })
+        let step = self.detach_step(ctx);
+        let exec = scripts::fence_exec(&self.caller(ctx));
+        let keyed = self.follow_keyed(ctx, &step, &exec, key);
+        Some(self.detached(ctx, &step, keyed))
     }
 
-    fn exec_detach(&mut self, ctx: &Ctx, key: String) -> Detach {
-        self.detaching = Some(key.clone());
-        let exec = scripts::fence_exec(&self.caller(ctx));
-        let reason = match ctx.vims.exec(&self.plan.vims, &exec, &key) {
-            Ok(operation) => return self.detach_ended(ctx, key, operation),
-            Err(VimsError::Timeout { .. } | VimsError::Unknown { .. }) => {
-                self.inflight.insert(key, None);
-                return Detach::Running;
+    fn detached(&mut self, ctx: &Ctx, step: &SessionStep, keyed: Keyed) -> Detach {
+        let reason = match keyed {
+            Keyed::Running => return Detach::Running,
+            Keyed::Exited { code, .. } => {
+                self.detaching = None;
+                self.next_attempt(step);
+                return Detach::Exited(code);
             }
-            Err(VimsError::Refused { refusal, .. }) => {
-                let step = self.detach_step(ctx);
-                self.next_attempt(&step);
-                self.keep_attempt(&step);
+            Keyed::NoExit(reason) => {
+                self.detaching = None;
+                return Detach::Failed(failure_text(ctx, &reason));
+            }
+            Keyed::Refused(refusal) => {
+                self.keep_attempt(step);
                 refusal.to_string()
             }
-            Err(error @ VimsError::NotRun { .. }) => error.to_string(),
+            Keyed::NotRun(reason) => reason,
         };
-        self.inflight.remove(&key);
         self.detaching = None;
         let reason = failure_text(ctx, &reason);
         self.detach_refused = Some((ctx.now + REFUSED_WAIT, reason.clone()));
         Detach::Failed(reason)
-    }
-
-    fn detach_ended(&mut self, ctx: &Ctx, key: String, operation: Operation) -> Detach {
-        if operation.state == OpState::Running {
-            self.inflight.insert(key, Some(operation.id));
-            return Detach::Running;
-        }
-        self.inflight.remove(&key);
-        self.detaching = None;
-        self.next_attempt(&self.detach_step(ctx));
-        match (&operation.state, operation.exit_code) {
-            (OpState::Finished, Some(code)) => Detach::Exited(code),
-            _ => Detach::Failed(failure_text(ctx, &ended_reason(&operation))),
-        }
     }
 
     #[cfg(test)]
@@ -1797,6 +1793,10 @@ impl Owner {
 
     fn turned_away(&mut self, step: &SessionStep) {
         self.next_attempt(step);
+        self.unlist(step);
+    }
+
+    fn unlist(&mut self, step: &SessionStep) {
         self.unlisted.insert(step.to_string());
     }
 
@@ -1821,13 +1821,42 @@ impl Owner {
             return Ran::Waiting;
         }
         let key = keys::session_key(self.plan.session, step, self.attempt(step));
-        match self.look_up(ctx, &key) {
-            Looked::Found(operation) => self.ended(ctx, step, key, operation),
-            Looked::Unread => Ran::Waiting,
-            Looked::Missing => {
-                self.inflight.remove(&key);
-                self.exec_keyed(ctx, step, exec, key)
+        match self.follow_keyed(ctx, step, exec, key.clone()) {
+            Keyed::Running => Ran::Waiting,
+            Keyed::Exited { code, operation } => {
+                let Some((output, read)) = self.output(ctx, step, &operation) else {
+                    self.inflight.insert(key, Some(operation));
+                    return Ran::Waiting;
+                };
+                self.held.remove(&step.to_string());
+                self.waiting = None;
+                Ran::Exited { code, output, read }
             }
+            Keyed::NoExit(reason) | Keyed::NotRun(reason) => {
+                self.wait_out(ctx, step, &reason);
+                Ran::Waiting
+            }
+            Keyed::Refused(refusal) if refusal.code == PRECONDITION_FAILED => {
+                self.unlist(step);
+                self.waiting = Some(failure_text(ctx, &refusal.to_string()));
+                if self.session.power != Power::Asleep {
+                    self.set_power(Power::Paused, ctx);
+                }
+                Ran::Waiting
+            }
+            Keyed::Refused(refusal) => {
+                self.unlist(step);
+                self.wait_out(ctx, step, &refusal.to_string());
+                Ran::Waiting
+            }
+        }
+    }
+
+    fn follow_keyed(&mut self, ctx: &Ctx, step: &SessionStep, exec: &Exec, key: String) -> Keyed {
+        match self.look_up(ctx, &key) {
+            Looked::Found(operation) => self.ended(step, key, operation),
+            Looked::Unread => Keyed::Running,
+            Looked::Missing => self.exec_keyed(ctx, step, exec, key),
         }
     }
 
@@ -1845,55 +1874,39 @@ impl Owner {
         }
     }
 
-    fn exec_keyed(&mut self, ctx: &Ctx, step: &SessionStep, exec: &Exec, key: String) -> Ran {
+    fn exec_keyed(&mut self, ctx: &Ctx, step: &SessionStep, exec: &Exec, key: String) -> Keyed {
+        self.inflight.remove(&key);
         if !self.record_attempt(ctx, step) {
-            return Ran::Waiting;
+            return Keyed::Running;
         }
         match ctx.vims.exec(&self.plan.vims, exec, &key) {
-            Ok(operation) => self.ended(ctx, step, key, operation),
-            Err(VimsError::Refused { refusal, .. }) if refusal.code == PRECONDITION_FAILED => {
-                self.turned_away(step);
-                self.waiting = Some(failure_text(ctx, &refusal.to_string()));
-                if self.session.power != Power::Asleep {
-                    self.set_power(Power::Paused, ctx);
-                }
-                Ran::Waiting
-            }
+            Ok(operation) => self.ended(step, key, operation),
             Err(VimsError::Refused { refusal, .. }) => {
-                self.refused(ctx, step, &refusal.to_string());
-                Ran::Waiting
+                self.next_attempt(step);
+                Keyed::Refused(refusal)
             }
             Err(VimsError::Timeout { .. } | VimsError::Unknown { .. }) => {
                 self.inflight.insert(key, None);
-                Ran::Waiting
+                Keyed::Running
             }
-            Err(error @ VimsError::NotRun { .. }) => {
-                self.wait_out(ctx, step, &error.to_string());
-                Ran::Waiting
-            }
+            Err(error @ VimsError::NotRun { .. }) => Keyed::NotRun(error.to_string()),
         }
     }
 
-    fn ended(&mut self, ctx: &Ctx, step: &SessionStep, key: String, operation: Operation) -> Ran {
+    fn ended(&mut self, step: &SessionStep, key: String, operation: Operation) -> Keyed {
         if operation.state == OpState::Running {
             self.inflight.insert(key, Some(operation.id));
-            return Ran::Waiting;
+            return Keyed::Running;
         }
-        let (OpState::Finished, Some(code)) = (&operation.state, operation.exit_code) else {
-            self.inflight.remove(&key);
-            let reason = ended_reason(&operation);
-            self.next_attempt(step);
-            self.wait_out(ctx, step, &reason);
-            return Ran::Waiting;
-        };
-        let Some((output, read)) = self.output(ctx, step, &operation.id) else {
-            self.inflight.insert(key, Some(operation.id));
-            return Ran::Waiting;
-        };
         self.inflight.remove(&key);
-        self.held.remove(&step.to_string());
-        self.waiting = None;
-        Ran::Exited { code, output, read }
+        let (OpState::Finished, Some(code)) = (&operation.state, operation.exit_code) else {
+            self.next_attempt(step);
+            return Keyed::NoExit(ended_reason(&operation));
+        };
+        Keyed::Exited {
+            code,
+            operation: operation.id,
+        }
     }
 
     fn output(&mut self, ctx: &Ctx, step: &SessionStep, operation: &str) -> Option<(String, bool)> {
