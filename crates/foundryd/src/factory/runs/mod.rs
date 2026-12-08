@@ -1632,6 +1632,7 @@ pub(crate) mod testing {
     use super::*;
     use crate::clock::FakeClock;
     use crate::factory::config::Limits;
+    use crate::factory::github::fake::Op;
     pub use crate::factory::github::fake::approval_history;
     use crate::factory::github::{
         FakeGitHub, FakeIssue, Hider, Hiding, IssueSnapshot, OtherKind, SnapshotIssue,
@@ -2338,6 +2339,14 @@ pub(crate) mod testing {
             .filter(|args| {
                 args.first().is_some_and(|w| w == "pr") && args.get(1).is_some_and(|w| w == "view")
             })
+            .count()
+    }
+
+    pub fn counted(fake: &FakeGitHub, op: Op, target: u64) -> usize {
+        let target = target.to_string();
+        fake.calls()
+            .iter()
+            .filter(|(made, said)| *made == op && said.split(' ').next() == Some(target.as_str()))
             .count()
     }
 
