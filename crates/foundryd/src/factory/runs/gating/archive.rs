@@ -102,9 +102,8 @@ impl Gate<'_, '_> {
             return Ok(Archive::Done);
         }
         let ctx = self.ctx;
-        let live = ctx
-            .view
-            .workspaces_named(ctx.project.id, &gate::name(self.run, req.k));
+        let name = req.workspace_name(self.run);
+        let live = ctx.view.workspaces_named(ctx.project.id, &name);
         let recorded = req.created.as_deref().map(workspace_id).transpose()?;
         let mut ids: Vec<WorkspaceId> = recorded.into_iter().collect();
         for record in &live {
@@ -199,8 +198,7 @@ impl Gate<'_, '_> {
     pub(super) fn archive_all(&self) -> Result<(), RunError> {
         let (_, log) = self.fresh()?;
         for req in log
-            .reqs
-            .iter()
+            .all_reqs()
             .filter(|req| !req.archived && req.left.is_none())
         {
             self.archive_gate(req, Mode::Exit)?;

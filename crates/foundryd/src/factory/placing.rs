@@ -27,6 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{FactorySettings, MachineHeld};
 use foundry_proto::ids::MachineId;
+use foundry_proto::messages::REVIEW_SETUP_SINCE;
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
 
@@ -237,7 +238,7 @@ pub fn place_claim(
     kept: &[Kept],
 ) -> Result<Target, Refused> {
     let machine = reserved.choose(view, |on| {
-        pick(view, settings, login, on, &settings.limits, kept, true)
+        pick(view, settings, login, on, &settings.limits, kept, Need::Run)
     })?;
     Ok(Target::Machine(machine))
 }
@@ -251,6 +252,30 @@ pub fn place_gate(
     settings: &SharedSettings,
     login: &str,
 ) -> Result<Target, Vec<String>> {
+    place_check(view, settings, login, Need::Gate)
+}
+
+pub fn place_review(
+    view: &dyn FleetView,
+    settings: &SharedSettings,
+    login: &str,
+) -> Result<Target, Vec<String>> {
+    place_check(view, settings, login, Need::Review)
+}
+
+#[derive(Clone, Copy)]
+enum Need {
+    Run,
+    Gate,
+    Review,
+}
+
+fn place_check(
+    view: &dyn FleetView,
+    settings: &SharedSettings,
+    login: &str,
+    need: Need,
+) -> Result<Target, Vec<String>> {
     let limits = settings
         .limits
         .iter()
@@ -260,7 +285,7 @@ pub fn place_gate(
             (*machine, limits)
         })
         .collect();
-    pick(view, settings, login, &|_| 0, &limits, &[], false)
+    pick(view, settings, login, &|_| 0, &limits, &[], need)
         .map(Target::Machine)
         .map_err(|refused| refused.reasons)
 }
@@ -279,12 +304,6 @@ fn saturated(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
-/// The pick of [`placement::place`] among the machines that qualify, under `limits`, with the
-/// sessions `on` counts held added to each machine's newest sample. A machine that qualifies
-/// but lists the login of a project in `kept` is refused as kept before any limit is looked at.
-/// With `narrow`, the machines that pass every limit are found by asking `place` again with
-/// each pick removed, so they come in its order, and the pick is the one that lists the fewest
-/// logins of projects whose factory is on, the first of them in that order.
 fn pick(
     view: &dyn FleetView,
     settings: &SharedSettings,
@@ -292,7 +311,7 @@ fn pick(
     on: &Count<'_>,
     limits: &BTreeMap<MachineId, Limits>,
     kept: &[Kept],
-    narrow: bool,
+    need: Need,
 ) -> Result<MachineId, Refused> {
     let samples = newest(view.samples());
     let mut refused: BTreeMap<MachineId, String> = BTreeMap::new();
@@ -306,7 +325,7 @@ fn pick(
         // be out of date.
         let online = view.online(target);
         let why = if online {
-            not_held(view.held(target), login)
+            not_held(view.held(target), view.protocol(target), login, need)
         } else {
             None
         };
@@ -339,7 +358,7 @@ fn pick(
         match placement::place(&candidates, limits, &online) {
             Ok(machine) => {
                 passing.push(machine);
-                if !narrow {
+                if !matches!(need, Need::Run) {
                     break Vec::new();
                 }
                 candidates.retain(|s| s.owner != machine);
@@ -348,7 +367,7 @@ fn pick(
         }
     };
     if let Some(first) = passing.first().copied() {
-        if !narrow {
+        if !matches!(need, Need::Run) {
             return Ok(first);
         }
         return Ok(narrowest(view, settings, &passing).unwrap_or(first));
@@ -418,7 +437,12 @@ fn kept_for(held: Option<&MachineHeld>, kept: &[Kept]) -> Vec<String> {
 
 /// Why a machine that holds `held` cannot take a run of `login`, or `None` when it can. The
 /// login is matched in its exact case, as the machine's secret store looks its token up.
-fn not_held(held: Option<&MachineHeld>, login: &str) -> Option<String> {
+fn not_held(
+    held: Option<&MachineHeld>,
+    speaks: Option<u16>,
+    login: &str,
+    need: Need,
+) -> Option<String> {
     let Some(held) = held else {
         return Some("has said nothing of the logins it holds (protocol 4)".to_owned());
     };
@@ -426,8 +450,19 @@ fn not_held(held: Option<&MachineHeld>, login: &str) -> Option<String> {
     if !held.logins.iter().any(|held| held == login) {
         why.push(format!("no token for {login}"));
     }
-    if !held.skill {
-        why.push("no factory-build skill".to_owned());
+    match need {
+        Need::Run | Need::Gate if !held.skill => why.push("no factory-build skill".to_owned()),
+        Need::Review if !held.review => why.push("no review-gate".to_owned()),
+        Need::Review => match speaks {
+            Some(speaks) if speaks >= REVIEW_SETUP_SINCE => {}
+            Some(speaks) => why.push(format!(
+                "speaks protocol {speaks}, below REVIEW_SETUP_SINCE"
+            )),
+            None => why.push(
+                "its protocol is not known, so it may be below REVIEW_SETUP_SINCE".to_owned(),
+            ),
+        },
+        Need::Run | Need::Gate => {}
     }
     (!why.is_empty()).then(|| why.join(", "))
 }
@@ -476,6 +511,7 @@ mod tests {
     use crate::factory::lifecycle::state::State;
     use crate::factory::worker::StoreView;
     use foundry_proto::hex::Hex;
+    use foundry_proto::messages::REVIEW_SETUP_SINCE;
     use foundry_proto::units::Bytes;
 
     const LOGIN: &str = "rawphp";
@@ -885,6 +921,144 @@ mod tests {
         assert_eq!(
             place_gate(&view, &settings, LOGIN),
             Ok(Target::Machine(mac))
+        );
+    }
+
+    #[test]
+    fn a_review_goes_only_to_a_machine_that_can_review_and_needs_no_skill_or_free_session() {
+        let (mac, vps, settings) = two();
+        let reviewing = MachineHeld {
+            review: true,
+            ..holds(&[LOGIN], false)
+        };
+        let view = StoreView::builder()
+            .sample(sample(mac, 0, 0.1))
+            .sample(sample(vps, 4, 0.5))
+            .held(mac, holds(&[LOGIN], true))
+            .held(vps, reviewing)
+            .online(mac)
+            .online(vps)
+            .speaks(vps, REVIEW_SETUP_SINCE)
+            .build();
+        assert_eq!(
+            place_review(&view, &settings, LOGIN),
+            Ok(Target::Machine(vps))
+        );
+        let alone = StoreView::builder()
+            .sample(sample(mac, 0, 0.1))
+            .held(mac, holds(&[LOGIN], true))
+            .online(mac)
+            .build();
+        assert_eq!(
+            place_review(&alone, &settings, LOGIN),
+            Err(vec!["mac: no review-gate".to_owned()])
+        );
+    }
+
+    struct OnlineHost;
+
+    impl crate::factory::worker::HostSource for OnlineHost {
+        fn workspaces_named(
+            &self,
+            _: foundry_proto::ids::ProjectId,
+            _: &str,
+        ) -> Vec<&Record<foundry_proto::record::Workspace>> {
+            Vec::new()
+        }
+        fn terminal(
+            &self,
+            _: foundry_proto::ids::TerminalId,
+        ) -> Option<(foundry_proto::state::TerminalState, Option<i32>)> {
+            None
+        }
+        fn online(&self) -> bool {
+            true
+        }
+        fn unreachable_for(&self) -> std::time::Duration {
+            std::time::Duration::ZERO
+        }
+    }
+
+    #[test]
+    fn a_review_of_a_run_on_a_host_goes_to_a_fleet_machine_that_can_review_never_the_host() {
+        let (mac, vps, settings) = two();
+        let fleet = StoreView::builder()
+            .sample(sample(mac, 0, 0.1))
+            .sample(sample(vps, 4, 0.5))
+            .held(mac, holds(&[LOGIN], true))
+            .held(
+                vps,
+                MachineHeld {
+                    review: true,
+                    ..holds(&[LOGIN], false)
+                },
+            )
+            .online(mac)
+            .online(vps)
+            .speaks(vps, REVIEW_SETUP_SINCE)
+            .build();
+        let host = OnlineHost;
+        let hosted = crate::factory::worker::HostedView {
+            fleet: &fleet,
+            host: Some((foundry_proto::factory::HostKind::Vims, &host)),
+        };
+        assert_eq!(
+            place_review(&hosted, &settings, LOGIN),
+            Ok(Target::Machine(vps))
+        );
+        let without = StoreView::builder()
+            .sample(sample(mac, 0, 0.1))
+            .held(mac, holds(&[LOGIN], true))
+            .online(mac)
+            .build();
+        let hosted = crate::factory::worker::HostedView {
+            fleet: &without,
+            host: Some((foundry_proto::factory::HostKind::Vims, &host)),
+        };
+        assert_eq!(
+            place_review(&hosted, &settings, LOGIN),
+            Err(vec!["mac: no review-gate".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_review_goes_to_no_machine_whose_link_is_older_than_review_setup_since() {
+        let (_, vps, settings) = two();
+        let reviewing = MachineHeld {
+            review: true,
+            ..holds(&[LOGIN], false)
+        };
+        let view = |speaks: Option<u16>| {
+            let view = StoreView::builder()
+                .sample(sample(vps, 0, 0.1))
+                .held(vps, reviewing.clone())
+                .online(vps);
+            match speaks {
+                Some(speaks) => view.speaks(vps, speaks),
+                None => view,
+            }
+            .build()
+        };
+        assert_eq!(
+            place_review(&view(Some(REVIEW_SETUP_SINCE - 1)), &settings, LOGIN),
+            Err(vec![format!(
+                "vps: speaks protocol {}, below REVIEW_SETUP_SINCE",
+                REVIEW_SETUP_SINCE - 1
+            )])
+        );
+        assert_eq!(
+            place_review(&view(None), &settings, LOGIN),
+            Err(vec![
+                "vps: its protocol is not known, so it may be below REVIEW_SETUP_SINCE".to_owned()
+            ])
+        );
+        assert_eq!(
+            place_review(&view(Some(REVIEW_SETUP_SINCE)), &settings, LOGIN),
+            Ok(Target::Machine(vps))
+        );
+        assert_eq!(
+            place_gate(&view(None), &settings, LOGIN),
+            Err(vec!["vps: no factory-build skill".to_owned()])
         );
     }
 

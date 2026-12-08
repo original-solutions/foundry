@@ -341,9 +341,7 @@ fn refuse_start(
     })
 }
 
-/// Whether `events` end with a gate that was checked out and has not finished: its workspace is
-/// running, where the runner's gate holds a lock file.
-fn gate_running(events: &[foundry_proto::factory::RunEvent]) -> bool {
+fn checkout_running(events: &[foundry_proto::factory::RunEvent]) -> bool {
     events
         .iter()
         .rev()
@@ -380,7 +378,7 @@ fn unfinished_runs(
         if seen.finished || !wanted(&seen) {
             continue;
         }
-        if gate_running(&events) {
+        if checkout_running(&events) || super::gating::gate_running(&events) {
             return Err(RunError::GateRunning { run: id });
         }
         runs.push((id, seen));
@@ -1073,7 +1071,7 @@ fn launch_message(
     resumed: Option<&Resumed>,
 ) -> Message {
     let named = (base != ctx.config.base).then_some(base);
-    match resumed {
+    let first = match resumed {
         None => messages::launch(
             ctx.repo(),
             run.issue(),
@@ -1089,7 +1087,8 @@ fn launch_message(
             named,
             BODY_PATH,
         ),
-    }
+    };
+    messages::reviewed(first, ctx.config.review_gate)
 }
 
 /// What the ledger recorded a launch was decided on: the base, and what it continues from.

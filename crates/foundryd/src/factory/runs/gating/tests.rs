@@ -278,6 +278,8 @@ impl Tracker for Hub {
                     "headRefOid": pull.head,
                     "mergeable": pull.mergeable,
                     "createdAt": LABELED_AT,
+                    "title": "Make it faster",
+                    "body": "Closes #8",
                 })
                 .to_string())
             }
@@ -1890,9 +1892,9 @@ mod gate_a_failed_attempt_goes_back_into_the_session {
         assert_eq!(line.data["exit_code"], 2);
     }
 
-    const HELD: &str = "ghp_held0123456789";
+    pub(super) const HELD: &str = "ghp_held0123456789";
 
-    fn built_hiding() -> (Rig, RunId, Arc<Hub>) {
+    pub(super) fn built_hiding() -> (Rig, RunId, Arc<Hub>) {
         let hider = || Arc::new(|text: &str| text.replace(HELD, "***"));
         let mut rig = Rig::new();
         let (dir, store) = crate::factory::ledger::testing::open_store();
@@ -7979,11 +7981,11 @@ mod a_failure_owed_to_a_session_that_has_ended {
     use crate::factory::runs::resume::{self, ResumeStep, Wait, gate_failure_unsent};
     use crate::sessions::turns::TurnText;
 
-    fn resume_workspace() -> WorkspaceId {
+    pub(super) fn resume_workspace() -> WorkspaceId {
         WorkspaceId(uuid::Uuid::from_u128(0xc01))
     }
 
-    fn resumed_session() -> SessionId {
+    pub(super) fn resumed_session() -> SessionId {
         SessionId(uuid::Uuid::from_u128(0x5e7))
     }
 
@@ -7994,7 +7996,7 @@ mod a_failure_owed_to_a_session_that_has_ended {
             .count()
     }
 
-    fn sent_back(rig: &Rig, run: &RunId) -> Vec<(u64, u64)> {
+    pub(super) fn sent_back(rig: &Rig, run: &RunId) -> Vec<(u64, u64)> {
         rig.events(run)
             .iter()
             .filter(|event| event.event == "gate_sent_back")
@@ -8049,7 +8051,7 @@ mod a_failure_owed_to_a_session_that_has_ended {
         rig.view = view.build();
     }
 
-    fn placed(rig: &mut Rig, run: &RunId) {
+    pub(super) fn placed(rig: &mut Rig, run: &RunId) {
         assert!(matches!(
             resume::advance(&rig.ctx(), run).unwrap(),
             ResumeStep::NeedsMachine(_)
@@ -8085,7 +8087,7 @@ mod a_failure_owed_to_a_session_that_has_ended {
         )
     }
 
-    fn firsts(rig: &Rig) -> Vec<(WorkspaceId, messages::Message)> {
+    pub(super) fn firsts(rig: &Rig) -> Vec<(WorkspaceId, messages::Message)> {
         rig.worker
             .calls()
             .into_iter()
@@ -8283,7 +8285,7 @@ mod a_failure_owed_to_a_session_that_has_ended {
         assert!(firsts(&rig).is_empty());
     }
 
-    fn launch_of(run: &RunId) -> messages::Message {
+    pub(super) fn launch_of(run: &RunId) -> messages::Message {
         messages::resumed(
             REPO,
             run.issue(),
@@ -9160,6 +9162,1538 @@ mod typed_end_step {
         assert!(log_of("build-left ").build_left);
         assert!(log_of("build-session-left ").session_left);
         assert_eq!(log_of("build-archive-failed").build_failed, 1);
+    }
+}
+
+mod review_stage {
+    use super::*;
+    use crate::factory::gate_spend::Open;
+    use crate::factory::github::Poster;
+    use crate::factory::review::Saved;
+    use crate::factory::worker::CreateWorkspace;
+    use crate::workspaces::ReviewSetup;
+
+    const TOKEN: &str = "ghs_review0123456789abcdefghij";
+    const BOT: &str = "softfac-app[bot]";
+    const COMMENT: &str = "https://github.com/rawphp/softfac/pull/12#issuecomment-77";
+    const FINDING: &str = "F1 | blocker | src/a.rs:1 | it breaks | fix: mend it";
+
+    fn turned_on(rig: &mut Rig, hub: &Arc<Hub>) {
+        turned_on_hiding(rig, hub, Arc::new(|text: &str| text.to_string()));
+    }
+
+    fn turned_on_hiding(rig: &mut Rig, hub: &Arc<Hub>, hider: crate::factory::github::Hider) {
+        rig.config.review_gate = true;
+        rig.tracker = Hiding::new(hub.clone(), hider).with_poster(Arc::new(|| {
+            Ok(Poster {
+                login: BOT.into(),
+                token: TOKEN.into(),
+            })
+        }));
+    }
+
+    fn on() -> (Rig, RunId, Arc<Hub>) {
+        let (mut rig, run, hub) = built();
+        turned_on(&mut rig, &hub);
+        (rig, run, hub)
+    }
+
+    fn view(rig: &mut Rig, run: &RunId, turn: u64, gates: &[G], reviews: &[G], can: bool) {
+        view_in(rig, run, turn, gates, reviews, can, SessionState::Idle);
+    }
+
+    fn view_in(
+        rig: &mut Rig,
+        run: &RunId,
+        turn: u64,
+        gates: &[G],
+        reviews: &[G],
+        can: bool,
+        state: SessionState,
+    ) {
+        let mut view = gate_machine(StoreView::builder())
+            .speaks(machine(), foundry_proto::messages::PROTOCOL)
+            .held(
+                machine(),
+                MachineHeld {
+                    logins: vec![LOGIN.into()],
+                    skill: true,
+                    review: can,
+                    ..Default::default()
+                },
+            )
+            .session(session_record(state))
+            .turn(SessionTurn {
+                session: session(),
+                workspace: workspace(),
+                project: project_id(),
+                turn,
+                prompts: turn,
+                question: false,
+            });
+        for (workspace, terminal) in gate_records(run, gates) {
+            view = view.workspace(workspace).terminal(terminal);
+        }
+        for (g, (mut workspace, terminal)) in reviews.iter().zip(gate_records(run, reviews)) {
+            workspace.body.name = gate::review_name(run, g.k);
+            view = view.workspace(workspace).terminal(terminal);
+        }
+        rig.view = view.build();
+    }
+
+    fn gate_passes(rig: &mut Rig, run: &RunId, turn: u64, k: u32) -> GateStep {
+        rig.worker.on_create(Ok(gate_ws(k)));
+        view(rig, run, turn, &[], &[], true);
+        assert_eq!(go(rig, run), GateStep::Running);
+        view(rig, run, turn, &[exited(k, 0)], &[], true);
+        rig.worker.on_tail(Ok(PASS_TAIL.into()));
+        rig.worker.on_create(Ok(gate_ws(k + 1)));
+        go(rig, run)
+    }
+
+    fn reviewed(rig: &mut Rig, run: &RunId, turn: u64, k: u32, code: i32, tail: &str) -> GateStep {
+        view(rig, run, turn, &[], &[exited(k, code)], true);
+        rig.worker.on_tail(Ok(tail.into()));
+        go(rig, run)
+    }
+
+    fn round_tail(code: i32, status: &str, round: u64, open: (u64, u64), state: &str) -> String {
+        let score = if status == "done" { 5 } else { 3 };
+        let mut text = format!("$ foundryd review-round\ncommit: {HEAD}\nexit: {code}\n{state}");
+        if status == "open" {
+            text.push_str(&format!("finding: {FINDING}\n"));
+        }
+        text.push_str(&format!(
+            "last: review-gate: {status} round {round} score {score}/5 head {HEAD} open {}/{} comment {COMMENT}\n",
+            open.0, open.1
+        ));
+        text
+    }
+
+    fn passing(round: u64) -> String {
+        round_tail(0, "done", round, (0, 0), "")
+    }
+
+    fn open(round: u64, open: (u64, u64)) -> String {
+        round_tail(10, "open", round, open, "")
+    }
+
+    fn bare(code: i32) -> String {
+        format!("commit: {HEAD}\nexit: {code}\n")
+    }
+
+    fn saved(round: u64, open: (u64, u64)) -> Saved {
+        Saved {
+            status: "open".into(),
+            round,
+            score: "3".into(),
+            head: HEAD.into(),
+            open: Open {
+                blockers: open.0,
+                actions: open.1,
+            },
+            settled: 0,
+            comment: COMMENT.into(),
+        }
+    }
+
+    fn found(round: u64, open: (u64, u64)) -> messages::Message {
+        messages::review_found(&saved(round, open), &[FINDING.into()], BODY_PATH)
+    }
+
+    fn review_creates(rig: &Rig) -> Vec<CreateWorkspace> {
+        calls(rig)
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::Create { request, .. } if matches!(request.setup, Setup::Review(_)) => {
+                    Some(request)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn found_round(
+        rig: &mut Rig,
+        run: &RunId,
+        hub: &Hub,
+        round: u64,
+        open_now: (u64, u64),
+    ) -> GateStep {
+        if round > 1 {
+            reported_again(rig, run, hub, round);
+        }
+        let k = 2 * u32::try_from(round).unwrap() - 1;
+        assert_eq!(gate_passes(rig, run, round, k), GateStep::Running);
+        reviewed(rig, run, round, k + 1, 10, &open(round, open_now))
+    }
+
+    #[track_caller]
+    fn stuck_with(rig: &Rig, run: &RunId, step: &GateStep, code: &str, public: &str) {
+        let GateStep::Stuck { .. } = step else {
+            panic!("expected a stuck run, got {step:?}");
+        };
+        let comment = rig
+            .sim
+            .comments()
+            .into_iter()
+            .find(|comment| comment.contains("could not finish"))
+            .expect("a stuck comment");
+        assert!(comment.contains(&format!("Reason: {public}")), "{comment}");
+        let last = rig.events(run).last().cloned().unwrap();
+        assert_eq!(last.event, "finished");
+        assert_eq!(last.cause.as_ref().unwrap()["reason"], code);
+        assert_eq!(rig.sim.labels(), ["factory:stuck"]);
+    }
+
+    #[test]
+    fn a_passing_gate_runs_one_review_round_on_its_head_before_the_pr_is_ready() {
+        let (mut rig, run, hub) = on();
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+        assert!(hub.lock().pulls[&12].draft);
+        assert_eq!(rig.sim.labels(), ["factory:building"]);
+        assert!(archived(&rig).contains(&gate_ws(1)));
+        let [request] = &review_creates(&rig)[..] else {
+            panic!("expected one review create in {:?}", calls(&rig));
+        };
+        assert_eq!(request.name, "fac/8-1-v2");
+        assert_eq!(request.checkout, Checkout::Commit { sha: HEAD.into() });
+        let Setup::Review(setup) = &request.setup else {
+            panic!("not a review");
+        };
+        let ReviewSetup {
+            repo,
+            pr,
+            issue,
+            attempt,
+            k,
+            head,
+            title,
+            poster,
+            token,
+            ..
+        } = setup;
+        assert_eq!(
+            (repo.as_str(), *pr, *issue, *attempt, *k, head.as_str()),
+            (REPO, 12, 8, 1, 2, HEAD)
+        );
+        assert_eq!(
+            (title.as_str(), poster.as_str(), token.as_str()),
+            ("Make it faster", BOT, TOKEN)
+        );
+        assert!(
+            setup.body.starts_with("Closes #8\n\n## Issue #8"),
+            "{}",
+            setup.body
+        );
+        assert!(has_step(
+            &rig,
+            &run,
+            &format!("review-requested 1 2 {HEAD}")
+        ));
+        assert!(!format!("{:?}", rig.events(&run)).contains(TOKEN));
+    }
+
+    #[test]
+    fn a_review_that_exits_0_marks_the_pr_ready_with_its_round_in_the_results_comment() {
+        let (mut rig, run, hub) = on();
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+        view(&mut rig, &run, 1, &[], &[running(2)], true);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert_eq!(
+            reviewed(&mut rig, &run, 1, 2, 0, &passing(1)),
+            GateStep::Passed { pr: 12 }
+        );
+        assert!(!hub.lock().pulls[&12].draft);
+        assert_eq!(rig.sim.labels(), ["factory:pr-open"]);
+        assert!(archived(&rig).contains(&gate_ws(2)));
+        let comment = rig
+            .sim
+            .comments()
+            .into_iter()
+            .find(|c| c.contains("**Factory gate: passed**"))
+            .expect("a results comment");
+        assert!(
+            comment.contains(&format!("[review-gate: round 1, 5/5]({COMMENT})")),
+            "{comment}"
+        );
+        assert!(has_step(&rig, &run, "review-saved 2"));
+        assert!(has_step(&rig, &run, "review-passed 2"));
+        assert!(sends(&rig).is_empty());
+    }
+
+    #[test]
+    fn a_round_saved_by_a_review_that_could_not_run_never_marks_the_pr_ready() {
+        let (mut rig, run, hub) = on();
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+        let tail = format!(
+            "commit: {HEAD}\nexit: 15\nlast: review-gate: done round 1 score 4/5 head {HEAD} open 0/0 comment {COMMENT}\n"
+        );
+        assert_eq!(
+            reviewed(&mut rig, &run, 1, 2, 15, &tail),
+            GateStep::BackingOff { passes_left: 1 }
+        );
+        assert!(has_step(&rig, &run, "review-saved 2 done 1 4 "));
+        let mut step = GateStep::NotReady;
+        for _ in 0..4 {
+            view(&mut rig, &run, 1, &[], &[], true);
+            rig.worker.on_create(Ok(gate_ws(3)));
+            step = go(&rig, &run);
+            if step == GateStep::Running {
+                break;
+            }
+        }
+        assert_eq!(step, GateStep::Running);
+        assert_eq!(review_creates(&rig).len(), 2);
+        assert!(hub.lock().pulls[&12].draft);
+        assert!(!has_step(&rig, &run, "review-passed "));
+    }
+
+    #[test]
+    fn a_review_with_open_findings_goes_back_into_the_session_and_spends_no_gate_retry() {
+        let (mut rig, run, hub) = on();
+        rig.config.limits.gate_retries = 1;
+        assert_eq!(
+            found_round(&mut rig, &run, &hub, 1, (1, 0)),
+            GateStep::SentBack { attempt: 1 }
+        );
+        assert_eq!(sends(&rig), vec![sent(1, found(1, (1, 0)))]);
+        assert!(archived(&rig).contains(&gate_ws(2)));
+        assert!(hub.lock().pulls[&12].draft);
+        assert_eq!(rig.sim.labels(), ["factory:building"]);
+        assert!(has_step(&rig, &run, "gate-failing 1 review"));
+        reported_again(&mut rig, &run, &hub, 2);
+        rig.worker.on_create(Ok(gate_ws(3)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert!(has_step(&rig, &run, &format!("gate-requested 2 3 {HEAD}")));
+        assert_eq!(
+            ends(&mut rig, &run, 2, 3, 101, FAIL_TAIL),
+            GateStep::SentBack { attempt: 2 }
+        );
+    }
+
+    #[test]
+    fn the_next_push_after_findings_is_gated_and_then_reviewed_again() {
+        let (mut rig, run, hub) = on();
+        assert_eq!(
+            found_round(&mut rig, &run, &hub, 1, (2, 0)),
+            GateStep::SentBack { attempt: 1 }
+        );
+        reported_again(&mut rig, &run, &hub, 2);
+        assert_eq!(gate_passes(&mut rig, &run, 2, 3), GateStep::Running);
+        assert_eq!(review_creates(&rig).last().unwrap().name, "fac/8-1-v4");
+        assert_eq!(
+            reviewed(&mut rig, &run, 2, 4, 0, &passing(2)),
+            GateStep::Passed { pr: 12 }
+        );
+    }
+
+    #[test]
+    fn the_fifth_round_with_open_findings_is_stuck_as_review_rounds_spent() {
+        let (mut rig, run, hub) = on();
+        for round in 1..5 {
+            assert_eq!(
+                found_round(&mut rig, &run, &hub, round, (6 - round, 0)),
+                GateStep::SentBack {
+                    attempt: u32::try_from(round).unwrap()
+                }
+            );
+        }
+        let step = found_round(&mut rig, &run, &hub, 5, (1, 0));
+        stuck_with(
+            &rig,
+            &run,
+            &step,
+            "review-rounds-spent",
+            "review-gate still had open findings when the review rounds ran out",
+        );
+        let comment = rig
+            .sim
+            .comments()
+            .into_iter()
+            .find(|comment| comment.contains("could not finish"))
+            .unwrap();
+        assert!(
+            comment.contains(&format!(
+                "[review-gate: round 5, 3/5]({COMMENT}), open findings F1"
+            )),
+            "{comment}"
+        );
+        assert_eq!(step_count(&rig, &run, "gate-requested "), 5);
+    }
+
+    #[test]
+    fn a_round_that_does_not_improve_on_the_one_before_is_stuck_as_no_progress() {
+        let (mut rig, run, hub) = on();
+        assert_eq!(
+            found_round(&mut rig, &run, &hub, 1, (1, 2)),
+            GateStep::SentBack { attempt: 1 }
+        );
+        let step = found_round(&mut rig, &run, &hub, 2, (1, 2));
+        stuck_with(
+            &rig,
+            &run,
+            &step,
+            "review-no-progress",
+            "a review-gate round did not improve on the round before it",
+        );
+    }
+
+    fn fed_back(rig: &mut Rig, run: &RunId, hub: &Hub) {
+        fed_back_after(rig, run, hub, 0);
+    }
+
+    fn fed_back_after(rig: &mut Rig, run: &RunId, hub: &Hub, sent_back: u64) {
+        for round in 1..=sent_back {
+            assert_eq!(
+                found_round(rig, run, hub, round, (0, sent_back + 1 - round)),
+                GateStep::SentBack {
+                    attempt: u32::try_from(round).unwrap()
+                }
+            );
+        }
+        let round = sent_back + 1;
+        if round > 1 {
+            reported_again(rig, run, hub, round);
+        }
+        let k = 2 * u32::try_from(round).unwrap() - 1;
+        assert_eq!(gate_passes(rig, run, round, k), GateStep::Running);
+        assert_eq!(
+            reviewed(rig, run, round, k + 1, 0, &passing(round)),
+            GateStep::Passed { pr: 12 }
+        );
+        rig.moved(run, State::PrOpen, State::Building);
+        rig.sim.set_labels(&["factory:building"]);
+        rig.worker.on_start_session(Ok(session()));
+        rig.ctx()
+            .start_session(
+                workspace(),
+                FactoryStart {
+                    project: project_id(),
+                    login: LOGIN.into(),
+                    model: "opus".into(),
+                    effort: "high".into(),
+                },
+                messages::reminder(),
+            )
+            .unwrap();
+        reported_again(rig, run, hub, round + 1);
+        assert_eq!(gate_passes(rig, run, round + 1, k + 2), GateStep::Running);
+    }
+
+    #[test]
+    fn a_feedback_round_counts_its_review_rounds_and_progress_afresh() {
+        let (mut rig, run, hub) = on();
+        let sent_back = rig.config.limits.review_rounds - 1;
+        fed_back_after(&mut rig, &run, &hub, sent_back);
+        let round = sent_back + 2;
+        let attempt = u32::try_from(round).unwrap();
+        assert_eq!(
+            reviewed(&mut rig, &run, round, 2 * attempt, 10, &open(round, (1, 0))),
+            GateStep::SentBack { attempt }
+        );
+    }
+
+    #[test]
+    fn review_state_that_changed_while_the_pr_was_open_is_not_held_against_a_feedback_round() {
+        let (mut rig, run, hub) = on();
+        fed_back(&mut rig, &run, &hub);
+        let state = format!("review-gate-state: round 1 head {HEAD} settled 2\n");
+        let tail = round_tail(0, "done", 2, (0, 0), &state);
+        assert_eq!(
+            reviewed(&mut rig, &run, 2, 4, 0, &tail),
+            GateStep::Passed { pr: 12 }
+        );
+        assert!(has_step(&rig, &run, "review-passed 4"));
+    }
+
+    #[test]
+    fn a_review_that_could_not_run_is_tried_after_1_2_4_and_8_passes_then_stuck() {
+        let (mut rig, run, _hub) = on();
+        rig.config.limits.gate_retries = 0;
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+        let mut k = 2;
+        let mut step = reviewed(&mut rig, &run, 1, k, 11, &bare(11));
+        for _ in 0..40 {
+            match step {
+                GateStep::BackingOff { .. } => {
+                    view(&mut rig, &run, 1, &[], &[], true);
+                    rig.worker.on_create(Ok(gate_ws(k + 1)));
+                    step = go(&rig, &run);
+                }
+                GateStep::Running => {
+                    k += 1;
+                    step = reviewed(&mut rig, &run, 1, k, 11, &bare(11));
+                }
+                _ => break,
+            }
+        }
+        stuck_with(
+            &rig,
+            &run,
+            &step,
+            "review-could-not-run",
+            "the review could not run",
+        );
+        assert_eq!(review_creates(&rig).len(), 5);
+        assert_eq!(step_count(&rig, &run, "review-could-not-run "), 5);
+        assert_eq!(step_count(&rig, &run, "review-waiting "), 1 + 2 + 4 + 8);
+        assert_eq!(step_count(&rig, &run, "gate-requested "), 1);
+        assert_eq!(step_count(&rig, &run, "gate-failing "), 0);
+        assert!(sends(&rig).is_empty());
+    }
+
+    #[test]
+    fn with_no_machine_that_can_review_the_review_could_not_run_and_none_is_made() {
+        let (mut rig, run, _hub) = on();
+        rig.worker.on_create(Ok(gate_ws(1)));
+        view(&mut rig, &run, 1, &[], &[], false);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        view(&mut rig, &run, 1, &[exited(1, 0)], &[], false);
+        rig.worker.on_tail(Ok(PASS_TAIL.into()));
+        let mut step = go(&rig, &run);
+        for _ in 0..40 {
+            if !matches!(step, GateStep::BackingOff { .. }) {
+                break;
+            }
+            step = go(&rig, &run);
+        }
+        stuck_with(
+            &rig,
+            &run,
+            &step,
+            "review-could-not-run",
+            "the review could not run",
+        );
+        assert!(review_creates(&rig).is_empty());
+        assert_eq!(step_count(&rig, &run, "review-could-not-run "), 5);
+        assert!(
+            rig.steps(&run)
+                .iter()
+                .any(|step| step.contains("no machine can review now")
+                    && step.contains("no review-gate"))
+        );
+        assert_eq!(step_count(&rig, &run, "gate-requested "), 1);
+    }
+
+    #[test]
+    fn a_review_exit_12_13_or_14_makes_the_run_stuck_with_its_reason() {
+        for (code, reason, public) in [
+            (
+                12,
+                "review-handed-off",
+                "review-gate's state no longer fits in a pull request comment",
+            ),
+            (
+                13,
+                "review-file-changed",
+                "the pull request changes .review.md, so a person reviews it",
+            ),
+            (
+                14,
+                "review-no-change",
+                "review-gate was asked to review a head it already reviewed with findings still open",
+            ),
+        ] {
+            let (mut rig, run, _hub) = on();
+            assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+            let step = reviewed(&mut rig, &run, 1, 2, code, &bare(code));
+            stuck_with(&rig, &run, &step, reason, public);
+            assert!(sends(&rig).is_empty());
+        }
+    }
+
+    #[track_caller]
+    fn names_round_1(rig: &Rig) {
+        let comment = rig
+            .sim
+            .comments()
+            .into_iter()
+            .find(|comment| comment.contains("could not finish"))
+            .unwrap();
+        assert!(
+            comment.contains(&format!(
+                "[review-gate: round 1, 3/5]({COMMENT}), open findings F1"
+            )),
+            "{comment}"
+        );
+    }
+
+    #[test]
+    fn a_review_that_cannot_run_after_a_saved_round_names_that_rounds_findings() {
+        let (mut rig, run, hub) = on();
+        rig.config.limits.gate_retries = 0;
+        assert_eq!(
+            found_round(&mut rig, &run, &hub, 1, (1, 0)),
+            GateStep::SentBack { attempt: 1 }
+        );
+        reported_again(&mut rig, &run, &hub, 2);
+        assert_eq!(gate_passes(&mut rig, &run, 2, 3), GateStep::Running);
+        let mut k = 4;
+        let mut step = reviewed(&mut rig, &run, 2, k, 11, &bare(11));
+        for _ in 0..40 {
+            match step {
+                GateStep::BackingOff { .. } => {
+                    view(&mut rig, &run, 2, &[], &[], true);
+                    rig.worker.on_create(Ok(gate_ws(k + 1)));
+                    step = go(&rig, &run);
+                }
+                GateStep::Running => {
+                    k += 1;
+                    step = reviewed(&mut rig, &run, 2, k, 11, &bare(11));
+                }
+                _ => break,
+            }
+        }
+        stuck_with(
+            &rig,
+            &run,
+            &step,
+            "review-could-not-run",
+            "the review could not run",
+        );
+        names_round_1(&rig);
+    }
+
+    #[test]
+    fn an_unchanged_head_after_a_saved_round_names_that_rounds_findings() {
+        let (mut rig, run, hub) = on();
+        assert_eq!(
+            found_round(&mut rig, &run, &hub, 1, (1, 0)),
+            GateStep::SentBack { attempt: 1 }
+        );
+        reported_again(&mut rig, &run, &hub, 2);
+        assert_eq!(gate_passes(&mut rig, &run, 2, 3), GateStep::Running);
+        let step = reviewed(&mut rig, &run, 2, 4, 14, &bare(14));
+        stuck_with(
+            &rig,
+            &run,
+            &step,
+            "review-no-change",
+            "review-gate was asked to review a head it already reviewed with findings still open",
+        );
+        names_round_1(&rig);
+    }
+
+    #[test]
+    fn a_review_whose_state_names_another_round_than_the_last_saved_is_stuck() {
+        let (mut rig, run, hub) = on();
+        assert_eq!(
+            found_round(&mut rig, &run, &hub, 1, (2, 0)),
+            GateStep::SentBack { attempt: 1 }
+        );
+        reported_again(&mut rig, &run, &hub, 2);
+        assert_eq!(gate_passes(&mut rig, &run, 2, 3), GateStep::Running);
+        let state = format!("review-gate-state: round 7 head {HEAD}\n");
+        let tail = round_tail(10, "open", 2, (1, 0), &state);
+        let step = reviewed(&mut rig, &run, 2, 4, 10, &tail);
+        stuck_with(
+            &rig,
+            &run,
+            &step,
+            "review-state-changed",
+            "review-gate's state on the pull request changed under the run",
+        );
+    }
+
+    fn review_gone(rig: &mut Rig, run: &RunId, k: u32, span: Duration) {
+        let mut view = StoreView::builder()
+            .online(builder())
+            .session(session_record(SessionState::Idle))
+            .turn(SessionTurn {
+                session: session(),
+                workspace: workspace(),
+                project: project_id(),
+                turn: 1,
+                prompts: 1,
+                question: false,
+            })
+            .unreachable(machine(), span);
+        for (mut workspace, terminal) in gate_records(run, &[running(k)]) {
+            workspace.body.name = gate::review_name(run, k);
+            view = view.workspace(workspace).terminal(terminal);
+        }
+        rig.view = view.build();
+    }
+
+    fn reviewing(rig: &mut Rig, run: &RunId) {
+        assert_eq!(gate_passes(rig, run, 1, 1), GateStep::Running);
+        view(rig, run, 1, &[], &[running(2)], true);
+    }
+
+    #[test]
+    fn a_run_stopped_by_hand_while_its_review_runs_archives_the_review() {
+        let (mut rig, run, _hub) = on();
+        reviewing(&mut rig, &run);
+        rig.write(&run, Event::StopRequested { by: "tom".into() });
+        let step = go(&rig, &run);
+        stuck_with(&rig, &run, &step, "stop-requested", STOPPED_BY_HAND);
+        assert!(archived(&rig).contains(&gate_ws(2)));
+        assert!(!gate_holds_slot(&rig.events(&run)));
+    }
+
+    #[test]
+    fn a_run_past_its_minutes_waits_for_its_review_and_stops_with_the_review_archived() {
+        use crate::factory::runs::building::{LimitStep, time_limit};
+        let (mut rig, run, hub) = on();
+        std::thread::sleep(Duration::from_millis(5));
+        reviewing(&mut rig, &run);
+        let live =
+            crate::factory::runs::progress::live_workspaces(&rig.ctx(), &run, &rig.events(&run));
+        assert!(live.iter().any(|live| live.id == gate_ws(2) && live.gate));
+        rig.config.limits.minutes = 0;
+        let step = time_limit(&rig.ctx(), &run, &[]).unwrap();
+        assert!(matches!(step, LimitStep::Skipped { .. }), "{step:?}");
+        assert!(!archived(&rig).contains(&gate_ws(2)));
+        assert_eq!(
+            reviewed(&mut rig, &run, 1, 2, 10, &open(1, (1, 0))),
+            GateStep::SentBack { attempt: 1 }
+        );
+        assert!(archived(&rig).contains(&gate_ws(2)));
+        std::thread::sleep(Duration::from_millis(5));
+        let step = time_limit(&rig.ctx(), &run, &[]).unwrap();
+        assert!(matches!(step, LimitStep::Stopped { .. }), "{step:?}");
+        assert!(!gate_holds_slot(&rig.events(&run)));
+        assert!(hub.lock().pulls[&12].draft);
+    }
+
+    #[test]
+    fn an_interruption_while_the_review_machine_is_gone_is_a_review_that_could_not_run() {
+        let (mut rig, run, _hub) = on();
+        reviewing(&mut rig, &run);
+        review_gone(&mut rig, &run, 2, Duration::from_secs(6 * 60));
+        let events = rig.events(&run);
+        assert_eq!(
+            interrupted(&rig.ctx(), &run, &events).unwrap(),
+            Interrupted::Clear
+        );
+        assert!(has_step(&rig, &run, "review-could-not-run 1 2 1 1 "));
+        assert!(!has_step(&rig, &run, "gate-could-not-run "));
+    }
+
+    #[test]
+    fn an_interruption_while_the_review_runs_waits_for_it_and_keeps_its_workspace() {
+        let (mut rig, run, _hub) = on();
+        reviewing(&mut rig, &run);
+        let events = rig.events(&run);
+        assert_eq!(
+            interrupted(&rig.ctx(), &run, &events).unwrap(),
+            Interrupted::Waiting
+        );
+        assert!(!archived(&rig).contains(&gate_ws(2)));
+        assert!(gate_holds_slot(&rig.events(&run)));
+        assert!(!has_step(&rig, &run, "review-could-not-run "));
+        view(&mut rig, &run, 1, &[], &[exited(2, 10)], true);
+        rig.worker.on_tail(Ok(open(1, (1, 0))));
+        let events = rig.events(&run);
+        assert_eq!(
+            interrupted(&rig.ctx(), &run, &events).unwrap(),
+            Interrupted::Clear
+        );
+        assert!(has_step(&rig, &run, "gate-ended 2 10"));
+        assert!(!has_step(&rig, &run, "review-could-not-run "));
+        assert!(!has_step(&rig, &run, "gate-could-not-run "));
+    }
+
+    fn cut_off_on_a_gone_machine(rig: &mut Rig, run: &RunId, tail: String) -> Interrupted {
+        reviewing(rig, run);
+        rig.write(
+            run,
+            Event::GateCleanupFailed {
+                dir: gate::review_name(run, 2),
+                error: tail,
+            },
+        );
+        review_gone(rig, run, 2, Duration::from_secs(6 * 60));
+        let events = rig.events(run);
+        interrupted(&rig.ctx(), run, &events).unwrap()
+    }
+
+    #[test]
+    fn a_done_round_on_the_head_of_a_review_cut_off_on_a_gone_machine_passes() {
+        let (mut rig, run, hub) = on();
+        assert_eq!(
+            cut_off_on_a_gone_machine(&mut rig, &run, passing(1)),
+            Interrupted::Clear
+        );
+        assert!(has_step(&rig, &run, "gate-ended 2 0"));
+        let mut step = GateStep::NotReady;
+        for _ in 0..4 {
+            review_gone(&mut rig, &run, 2, Duration::from_secs(6 * 60));
+            step = go(&rig, &run);
+            if step != GateStep::NotReady {
+                break;
+            }
+        }
+        assert_eq!(step, GateStep::Passed { pr: 12 }, "{:?}", rig.steps(&run));
+        assert!(has_step(&rig, &run, "review-passed 2"));
+        assert!(has_step(
+            &rig,
+            &run,
+            &format!("gate-left 2 {} its machine is gone", gate_ws(2))
+        ));
+        assert!(!gate_holds_slot(&rig.events(&run)));
+        assert!(!hub.lock().pulls[&12].draft);
+        assert!(!has_step(&rig, &run, "review-could-not-run "));
+    }
+
+    #[test]
+    fn a_round_on_another_head_of_a_review_cut_off_on_a_gone_machine_could_not_run() {
+        let (mut rig, run, hub) = on();
+        let tail = format!(
+            "commit: {HEAD}\nexit: 10\nfinding: {FINDING}\nlast: review-gate: open round 1 score 3/5 head {MOVED} open 1/0 comment {COMMENT}\n"
+        );
+        assert_eq!(
+            cut_off_on_a_gone_machine(&mut rig, &run, tail),
+            Interrupted::Clear
+        );
+        assert!(has_step(&rig, &run, "review-could-not-run 1 2 1 1 "));
+        assert!(!has_step(&rig, &run, "gate-ended 2 "));
+        assert!(!has_step(&rig, &run, "review-saved "));
+        assert!(sends(&rig).is_empty());
+        assert!(hub.lock().pulls[&12].draft);
+    }
+
+    #[test]
+    fn a_review_whose_terminal_is_not_running_on_a_reachable_machine_is_archived_and_frees_its_slot()
+     {
+        let (mut rig, run, _hub) = on();
+        reviewing(&mut rig, &run);
+        let stopped = G {
+            k: 2,
+            state: TerminalState::Exited,
+            code: None,
+        };
+        let mut answer = Interrupted::Waiting;
+        for _ in 0..4 {
+            view(&mut rig, &run, 1, &[], &[stopped], true);
+            let events = rig.events(&run);
+            answer = interrupted(&rig.ctx(), &run, &events).unwrap();
+            if answer != Interrupted::Waiting {
+                break;
+            }
+        }
+        assert_eq!(answer, Interrupted::Clear, "{:?}", rig.steps(&run));
+        assert!(archived(&rig).contains(&gate_ws(2)));
+        assert!(!gate_holds_slot(&rig.events(&run)));
+        assert!(has_step(&rig, &run, "review-could-not-run 1 2 1 1 "));
+        assert!(!has_step(&rig, &run, "gate-ended 2 "));
+    }
+
+    #[test]
+    fn a_review_cut_off_on_a_gone_machine_acts_on_the_round_its_tail_names() {
+        let (mut rig, run, hub) = on();
+        reviewing(&mut rig, &run);
+        rig.write(
+            &run,
+            Event::GateCleanupFailed {
+                dir: gate::review_name(&run, 2),
+                error: open(1, (1, 0)),
+            },
+        );
+        review_gone(&mut rig, &run, 2, Duration::from_secs(6 * 60));
+        let events = rig.events(&run);
+        assert_eq!(
+            interrupted(&rig.ctx(), &run, &events).unwrap(),
+            Interrupted::Clear
+        );
+        assert!(!has_step(&rig, &run, "review-could-not-run "));
+        let mut step = GateStep::NotReady;
+        for _ in 0..4 {
+            review_gone(&mut rig, &run, 2, Duration::from_secs(6 * 60));
+            step = go(&rig, &run);
+            if step != GateStep::NotReady {
+                break;
+            }
+        }
+        assert_eq!(
+            step,
+            GateStep::SentBack { attempt: 1 },
+            "{:?}",
+            rig.steps(&run)
+        );
+        assert!(has_step(
+            &rig,
+            &run,
+            &format!("review-saved 2 open 1 3 {HEAD} 1 0 0 ")
+        ));
+        assert!(has_step(&rig, &run, "gate-failing 1 review"));
+        assert_eq!(sends(&rig), vec![sent(1, found(1, (1, 0)))]);
+        assert!(!has_step(&rig, &run, "review-could-not-run "));
+
+        reported_again(&mut rig, &run, &hub, 2);
+        assert_eq!(gate_passes(&mut rig, &run, 2, 3), GateStep::Running);
+        let state = format!("review-gate-state: round 1 head {HEAD} settled 0\n");
+        let tail = round_tail(0, "done", 2, (0, 0), &state);
+        assert_eq!(
+            reviewed(&mut rig, &run, 2, 4, 0, &tail),
+            GateStep::Passed { pr: 12 }
+        );
+        assert!(!has_step(&rig, &run, "review-could-not-run "));
+        assert_eq!(rig.sim.labels(), ["factory:pr-open"]);
+    }
+
+    #[test]
+    fn a_review_no_login_can_post_could_not_run_and_none_is_made() {
+        let (mut rig, run, hub) = on();
+        rig.tracker = Hiding::new(hub.clone(), Arc::new(|text: &str| text.to_string()))
+            .with_poster(Arc::new(|| {
+                Err(crate::factory::github::NoPoster::Never(
+                    "the App is not installed on the repo".into(),
+                ))
+            }));
+        assert_eq!(
+            gate_passes(&mut rig, &run, 1, 1),
+            GateStep::BackingOff { passes_left: 1 }
+        );
+        let steps = rig.steps(&run);
+        assert!(
+            steps
+                .iter()
+                .any(|step| step.starts_with("review-could-not-run 1 2 1 1 ")
+                    && step.contains("no login can post the review")),
+            "{steps:?}"
+        );
+        assert!(review_creates(&rig).is_empty());
+        assert!(hub.lock().pulls[&12].draft);
+    }
+
+    fn token_unanswered(rig: &mut Rig, hub: &Arc<Hub>, failing: u32) {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let asked = AtomicU32::new(0);
+        rig.tracker = Hiding::new(hub.clone(), Arc::new(|text: &str| text.to_string()))
+            .with_poster(Arc::new(move || {
+                if asked.fetch_add(1, Ordering::SeqCst) < failing {
+                    return Err(crate::factory::github::NoPoster::from(
+                        crate::factory::github::app::MintError::Refused {
+                            owner: "o".into(),
+                            call: "POST /app/installations/{id}/access_tokens",
+                            status: 502,
+                        },
+                    ));
+                }
+                Ok(Poster {
+                    login: BOT.into(),
+                    token: TOKEN.into(),
+                })
+            }));
+    }
+
+    fn gate_ended(rig: &mut Rig, run: &RunId) {
+        rig.worker.on_create(Ok(gate_ws(1)));
+        view(rig, run, 1, &[], &[], true);
+        assert_eq!(go(rig, run), GateStep::Running);
+        view(rig, run, 1, &[exited(1, 0)], &[], true);
+        rig.worker.on_tail(Ok(PASS_TAIL.into()));
+    }
+
+    #[test]
+    fn a_review_token_github_answers_in_time_is_never_counted() {
+        let (mut rig, run, hub) = on();
+        token_unanswered(&mut rig, &hub, super::super::UNSEEN_PASSES - 1);
+        gate_ended(&mut rig, &run);
+        for left in (1..super::super::UNSEEN_PASSES).rev() {
+            assert_eq!(go(&rig, &run), GateStep::BackingOff { passes_left: left });
+        }
+        assert!(review_creates(&rig).is_empty());
+        rig.worker.on_create(Ok(gate_ws(2)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert_eq!(review_creates(&rig).len(), 1);
+        assert!(!has_step(&rig, &run, "review-could-not-run "));
+    }
+
+    #[test]
+    fn a_review_token_github_never_answers_waits_its_passes_then_could_not_run() {
+        let (mut rig, run, hub) = on();
+        token_unanswered(&mut rig, &hub, u32::MAX);
+        gate_ended(&mut rig, &run);
+        for _ in 1..super::super::UNSEEN_PASSES {
+            assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
+            assert!(!has_step(&rig, &run, "review-could-not-run "));
+        }
+        assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
+        let steps = rig.steps(&run);
+        assert!(
+            steps
+                .iter()
+                .any(|step| step.starts_with("review-could-not-run 1 2 1 1 ")
+                    && step.contains("HTTP 502")),
+            "{steps:?}"
+        );
+        assert!(review_creates(&rig).is_empty());
+        assert!(!gate_holds_slot(&rig.events(&run)));
+    }
+
+    #[test]
+    fn a_pr_or_issue_closed_while_its_review_runs_archives_it_and_saves_no_round() {
+        for closed in ["pr", "issue"] {
+            let (mut rig, run, hub) = on();
+            reviewing(&mut rig, &run);
+            if closed == "pr" {
+                hub.set_state("CLOSED");
+            } else {
+                rig.sim.set_closed(true);
+            }
+            let mut step = go(&rig, &run);
+            for _ in 0..4 {
+                if !gate_holds_slot(&rig.events(&run)) {
+                    break;
+                }
+                view(&mut rig, &run, 1, &[], &[], true);
+                step = go(&rig, &run);
+            }
+            assert!(archived(&rig).contains(&gate_ws(2)), "{closed}: {step:?}");
+            assert!(!gate_holds_slot(&rig.events(&run)), "{closed}: {step:?}");
+            assert!(!has_step(&rig, &run, "review-saved "), "{closed}");
+            assert!(!has_step(&rig, &run, "review-passed "), "{closed}");
+            assert!(hub.lock().pulls[&12].draft, "{closed}");
+        }
+    }
+
+    #[test]
+    fn a_pass_gated_in_ci_is_reviewed_once_when_its_checks_are_green_and_then_is_ready() {
+        use crate::factory::github::read::ACTIONS_APP_ID;
+        let (mut rig, run, hub) = on();
+        rig.config.gate_in_ci = true;
+        rig.config.required_checks = vec!["lint".into(), "test".into()];
+        hub.set_changed(&[("src/lib.rs", None)]);
+        hub.set_runs(
+            HEAD,
+            &[
+                ("lint", "completed", Some("success"), ACTIONS_APP_ID),
+                ("test", "completed", Some("success"), ACTIONS_APP_ID),
+            ],
+        );
+        view(&mut rig, &run, 1, &[], &[], true);
+        rig.worker.on_create(Ok(gate_ws(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        let [request] = &review_creates(&rig)[..] else {
+            panic!("expected one review create in {:?}", calls(&rig));
+        };
+        assert_eq!(request.name, "fac/8-1-v1");
+        assert!(hub.lock().pulls[&12].draft);
+        assert_eq!(
+            reviewed(&mut rig, &run, 1, 1, 0, &passing(1)),
+            GateStep::Passed { pr: 12 }
+        );
+        assert_eq!(review_creates(&rig).len(), 1);
+        let comment = rig
+            .sim
+            .comments()
+            .into_iter()
+            .find(|c| c.contains(&format!("[review-gate: round 1, 5/5]({COMMENT})")));
+        assert!(comment.is_some(), "{:?}", rig.sim.comments());
+        assert!(!hub.lock().pulls[&12].draft);
+    }
+
+    #[test]
+    fn a_required_check_that_fails_after_a_local_pass_sends_it_back_and_no_review_is_made() {
+        let (mut rig, run, hub) = on();
+        rig.config.required_checks = vec!["ci".into()];
+        hub.set_checks(HEAD, &[("ci", "in_progress", None)]);
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::ChecksPending);
+        assert!(review_creates(&rig).is_empty());
+        hub.set_checks(HEAD, &[("ci", "completed", Some("failure"))]);
+        view(&mut rig, &run, 1, &[], &[], true);
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        assert!(review_creates(&rig).is_empty());
+        assert!(has_step(&rig, &run, "gate-failing 1 checks"));
+        assert!(hub.lock().pulls[&12].draft);
+    }
+
+    #[test]
+    fn an_interruption_after_the_review_posted_its_round_acts_on_that_round() {
+        let (mut rig, run, hub) = on();
+        reviewing(&mut rig, &run);
+        view(&mut rig, &run, 1, &[], &[exited(2, 0)], true);
+        rig.worker.on_tail(Ok(passing(1)));
+        let events = rig.events(&run);
+        assert_eq!(
+            interrupted(&rig.ctx(), &run, &events).unwrap(),
+            Interrupted::Clear
+        );
+        assert!(has_step(&rig, &run, "gate-ended 2 0"));
+        assert!(!has_step(&rig, &run, "review-could-not-run "));
+        assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+        assert!(has_step(&rig, &run, "review-saved 2 done 1 5 "));
+        assert!(has_step(&rig, &run, "review-passed 2"));
+        assert!(archived(&rig).contains(&gate_ws(2)));
+        assert!(!hub.lock().pulls[&12].draft);
+    }
+
+    #[test]
+    fn an_interruption_that_is_a_reviews_fifth_failure_to_run_is_stuck() {
+        let (mut rig, run, _hub) = on();
+        reviewing(&mut rig, &run);
+        for failures in 1..=4 {
+            rig.step(
+                &run,
+                &format!("review-could-not-run 1 0 {failures} 1 earlier"),
+            );
+        }
+        review_gone(&mut rig, &run, 2, Duration::from_secs(6 * 60));
+        let events = rig.events(&run);
+        let Interrupted::Stuck { reason } = interrupted(&rig.ctx(), &run, &events).unwrap() else {
+            panic!("a fifth failure to run is stuck");
+        };
+        assert!(reason.starts_with("the review could not run"), "{reason}");
+        assert!(has_step(&rig, &run, "review-could-not-run 1 2 5 - "));
+        assert!(!has_step(&rig, &run, "gate-could-not-run "));
+        assert_eq!(rig.sim.labels(), ["factory:stuck"]);
+    }
+
+    #[test]
+    fn an_interruption_after_a_fifth_review_failure_written_before_its_stuck_path_is_stuck() {
+        let (mut rig, run, _hub) = on();
+        reviewing(&mut rig, &run);
+        rig.step(&run, "review-could-not-run 1 2 5 - cut short");
+        let events = rig.events(&run);
+        assert_eq!(
+            interrupted(&rig.ctx(), &run, &events).unwrap(),
+            Interrupted::Stuck {
+                reason: "the review could not run: cut short".into()
+            }
+        );
+        assert_eq!(rig.sim.labels(), ["factory:stuck"]);
+    }
+
+    #[test]
+    fn a_round_saved_before_the_head_moved_is_recorded_and_the_next_review_may_name_it() {
+        for code in [15, 10] {
+            let (mut rig, run, hub) = on();
+            assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+            hub.set_head(MOVED);
+            hub.set_file(MOVED, DEFAULT_CONFIG);
+            view(&mut rig, &run, 1, &[], &[exited(2, code)], true);
+            rig.worker
+                .on_tail(Ok(round_tail(code, "open", 1, (1, 0), "")));
+            rig.worker.on_create(Ok(gate_ws(3)));
+            let mut step = go(&rig, &run);
+            for _ in 0..4 {
+                if step == GateStep::Running {
+                    break;
+                }
+                view(&mut rig, &run, 1, &[], &[], true);
+                step = go(&rig, &run);
+            }
+            assert_eq!(step, GateStep::Running, "{code}");
+            assert!(
+                has_step(
+                    &rig,
+                    &run,
+                    &format!("review-saved 2 open 1 3 {HEAD} 1 0 0 ")
+                ),
+                "{code}: {:?}",
+                rig.steps(&run)
+            );
+            assert!(archived(&rig).contains(&gate_ws(2)));
+            assert!(has_step(&rig, &run, &format!("gate-requested 2 3 {MOVED}")));
+            view(&mut rig, &run, 1, &[exited(3, 0)], &[], true);
+            rig.worker.on_tail(Ok(PASS_TAIL.into()));
+            rig.worker.on_create(Ok(gate_ws(4)));
+            assert_eq!(go(&rig, &run), GateStep::Running);
+            let tail = format!(
+                "commit: {MOVED}\nexit: 0\nreview-gate-state: round 1 head {HEAD} settled 0\nlast: review-gate: done round 2 score 5/5 head {MOVED} open 0/0 comment {COMMENT}\n"
+            );
+            assert_eq!(
+                reviewed(&mut rig, &run, 1, 4, 0, &tail),
+                GateStep::Passed { pr: 12 },
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_round_dropped_for_a_moved_head_is_no_baseline_for_progress() {
+        let (mut rig, run, hub) = on();
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+        hub.set_head(MOVED);
+        hub.set_file(MOVED, DEFAULT_CONFIG);
+        view(&mut rig, &run, 1, &[], &[exited(2, 10)], true);
+        rig.worker
+            .on_tail(Ok(round_tail(10, "open", 1, (1, 0), "")));
+        rig.worker.on_create(Ok(gate_ws(3)));
+        let mut step = go(&rig, &run);
+        for _ in 0..4 {
+            if step == GateStep::Running {
+                break;
+            }
+            view(&mut rig, &run, 1, &[], &[], true);
+            step = go(&rig, &run);
+        }
+        assert_eq!(step, GateStep::Running);
+        assert!(has_step(&rig, &run, "review-saved 2 open 1 3 "));
+        assert!(sends(&rig).is_empty());
+        view(&mut rig, &run, 1, &[exited(3, 0)], &[], true);
+        rig.worker.on_tail(Ok(PASS_TAIL.into()));
+        rig.worker.on_create(Ok(gate_ws(4)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        let tail = format!(
+            "commit: {MOVED}\nexit: 10\nreview-gate-state: round 1 head {HEAD} settled 0\nfinding: {FINDING}\nlast: review-gate: open round 2 score 3/5 head {MOVED} open 1/0 comment {COMMENT}\n"
+        );
+        assert_eq!(
+            reviewed(&mut rig, &run, 1, 4, 10, &tail),
+            GateStep::SentBack { attempt: 2 }
+        );
+    }
+
+    #[test]
+    fn a_review_that_could_not_run_after_saving_its_round_acts_on_that_round() {
+        let (mut rig, run, hub) = on();
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+        let open_tail = round_tail(11, "open", 1, (1, 0), "");
+        assert_eq!(
+            reviewed(&mut rig, &run, 1, 2, 11, &open_tail),
+            GateStep::SentBack { attempt: 1 }
+        );
+        assert!(has_step(&rig, &run, "review-saved 2 open 1 3 "));
+        assert_eq!(sends(&rig), vec![sent(1, found(1, (1, 0)))]);
+        assert!(!has_step(&rig, &run, "review-could-not-run "));
+
+        let (mut rig, run, hub2) = on();
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+        let done_tail = round_tail(11, "done", 1, (0, 0), "");
+        assert_eq!(
+            reviewed(&mut rig, &run, 1, 2, 11, &done_tail),
+            GateStep::Passed { pr: 12 }
+        );
+        assert!(has_step(&rig, &run, "review-saved 2 done 1 5 "));
+        assert!(!hub2.lock().pulls[&12].draft);
+        assert!(hub.lock().pulls[&12].draft);
+    }
+
+    #[test]
+    fn a_saved_done_round_on_the_reviewed_head_passes_on_a_code_that_is_not_stale_and_one_on_another_head_does_not()
+     {
+        let (mut rig, run, hub) = on();
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+        let tail = round_tail(11, "done", 1, (0, 0), "");
+        assert_eq!(
+            reviewed(&mut rig, &run, 1, 2, 11, &tail),
+            GateStep::Passed { pr: 12 }
+        );
+        assert!(has_step(&rig, &run, "review-saved 2 done 1 5 "));
+        assert!(has_step(&rig, &run, "review-passed 2"));
+        assert!(!hub.lock().pulls[&12].draft);
+
+        for code in [11, 15] {
+            let (mut rig, run, hub) = on();
+            assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+            let tail = format!(
+                "commit: {HEAD}\nexit: {code}\nlast: review-gate: done round 1 score 5/5 head {MOVED} open 0/0 comment {COMMENT}\n"
+            );
+            assert_eq!(
+                reviewed(&mut rig, &run, 1, 2, code, &tail),
+                GateStep::BackingOff { passes_left: 1 },
+                "{code}"
+            );
+            assert!(!has_step(&rig, &run, "review-saved "), "{code}");
+            assert!(!has_step(&rig, &run, "review-passed "), "{code}");
+            assert!(hub.lock().pulls[&12].draft, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_held_secret_in_a_review_tail_is_hidden_in_the_send_back_and_the_ledger() {
+        use super::gate_a_failed_attempt_goes_back_into_the_session::{HELD, built_hiding};
+        let (mut rig, run, hub) = built_hiding();
+        turned_on_hiding(
+            &mut rig,
+            &hub,
+            Arc::new(|text: &str| text.replace(HELD, "***")),
+        );
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+        let tail = open(1, (1, 0)).replace(FINDING, &format!("{FINDING} {HELD}"));
+        assert!(tail.contains(HELD));
+        assert_eq!(
+            reviewed(&mut rig, &run, 1, 2, 10, &tail),
+            GateStep::SentBack { attempt: 1 }
+        );
+        let calls = format!("{:?}", sends(&rig));
+        assert!(!calls.contains(HELD), "{calls}");
+        assert!(calls.contains(&format!("{FINDING} ***")), "{calls}");
+        let events = format!("{:?}", rig.events(&run));
+        assert!(!events.contains(HELD), "{events}");
+    }
+
+    #[test]
+    fn a_secret_held_after_the_review_tail_was_recorded_is_hidden_in_the_send_back() {
+        use super::gate_a_failed_attempt_goes_back_into_the_session::HELD;
+        let (mut rig, run, hub) = on();
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+        let tail = open(1, (1, 0)).replace(FINDING, &format!("{FINDING} {HELD}"));
+        view(&mut rig, &run, 1, &[], &[exited(2, 10)], true);
+        rig.worker.on_tail(Ok(tail));
+        turned_on_hiding(
+            &mut rig,
+            &hub,
+            Arc::new(|text: &str| text.replace(HELD, "***")),
+        );
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        let calls = format!("{:?}", sends(&rig));
+        assert!(!calls.contains(HELD), "{calls}");
+        assert!(calls.contains(&format!("{FINDING} ***")), "{calls}");
+    }
+
+    #[test]
+    fn a_review_read_while_the_secret_store_cannot_be_read_saves_sends_and_readies_nothing() {
+        let (mut rig, run, hub) = on();
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+        turned_on_hiding(
+            &mut rig,
+            &hub,
+            Arc::new(|_: &str| crate::secrets::HIDDEN_UNREADABLE.to_owned()),
+        );
+        view(&mut rig, &run, 1, &[], &[exited(2, 0)], true);
+        rig.worker.on_tail(Ok(passing(1)));
+        assert!(try_go(&rig, &run).is_err());
+        assert!(!has_step(&rig, &run, "review-saved "));
+        assert!(!has_step(&rig, &run, "review-passed "));
+        assert!(sends(&rig).is_empty());
+        assert!(hub.lock().pulls[&12].draft);
+    }
+
+    #[test]
+    fn findings_owed_to_a_finished_session_resume_it_with_the_review_after_the_launch() {
+        use super::a_failure_owed_to_a_session_that_has_ended::{
+            firsts, launch_of, placed, resume_workspace, resumed_session, sent_back,
+        };
+        use crate::factory::messages::GATE_FAILED_AFTER_END;
+        use crate::factory::runs::resume::{self, ResumeStep};
+        let (mut rig, run, _hub) = on();
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+        view_in(
+            &mut rig,
+            &run,
+            1,
+            &[],
+            &[exited(2, 10)],
+            true,
+            SessionState::Finished,
+        );
+        rig.worker.on_tail(Ok(open(1, (1, 0))));
+        assert_eq!(go(&rig, &run), GateStep::Resuming { attempt: 1 });
+        assert!(has_step(&rig, &run, "gate-failing 1 review"));
+        assert!(sends(&rig).is_empty());
+        placed(&mut rig, &run);
+        assert_eq!(
+            resume::advance(&rig.ctx(), &run).unwrap(),
+            ResumeStep::Started {
+                resumes: 1,
+                session: resumed_session()
+            }
+        );
+        let launch = messages::reviewed(launch_of(&run), true);
+        let expected = messages::Message::new(
+            launch.line,
+            format!(
+                "{}\n\n{GATE_FAILED_AFTER_END}\n\n{}",
+                launch.body.unwrap(),
+                found(1, (1, 0)).body.unwrap()
+            ),
+        );
+        assert_eq!(firsts(&rig), [(resume_workspace(), expected)]);
+        assert_eq!(sent_back(&rig, &run), [(1, 0)]);
+    }
+
+    #[test]
+    fn a_stale_post_on_an_unmoved_head_could_not_run_whatever_its_round_says() {
+        for status in ["done", "open"] {
+            let (mut rig, run, hub) = on();
+            assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+            let open = if status == "done" { (0, 0) } else { (1, 0) };
+            let stale = round_tail(15, status, 1, open, "");
+            assert_eq!(
+                reviewed(&mut rig, &run, 1, 2, 15, &stale),
+                GateStep::BackingOff { passes_left: 1 }
+            );
+            assert!(has_step(&rig, &run, "review-could-not-run 1 2 1 1 "));
+            assert!(!has_step(&rig, &run, "review-passed "));
+            assert!(hub.lock().pulls[&12].draft);
+            assert!(sends(&rig).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_review_whose_code_disagrees_with_its_tail_could_not_run_and_the_pr_stays_draft() {
+        for code in [10, 11] {
+            let (mut rig, run, hub) = on();
+            assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+            assert_eq!(
+                reviewed(&mut rig, &run, 1, 2, code, &passing(1)),
+                GateStep::BackingOff { passes_left: 1 }
+            );
+            assert!(has_step(&rig, &run, "review-could-not-run 1 2 1 1 "));
+            assert!(!has_step(&rig, &run, "review-saved "));
+            assert!(hub.lock().pulls[&12].draft);
+            assert!(sends(&rig).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_finding_settled_during_the_run_is_a_state_changed_under_it() {
+        let (mut rig, run, hub) = on();
+        assert_eq!(
+            found_round(&mut rig, &run, &hub, 1, (2, 0)),
+            GateStep::SentBack { attempt: 1 }
+        );
+        reported_again(&mut rig, &run, &hub, 2);
+        assert_eq!(gate_passes(&mut rig, &run, 2, 3), GateStep::Running);
+        let state = format!("review-gate-state: round 1 head {HEAD} settled 1\n");
+        let tail = round_tail(0, "done", 2, (0, 0), &state);
+        let step = reviewed(&mut rig, &run, 2, 4, 0, &tail);
+        stuck_with(
+            &rig,
+            &run,
+            &step,
+            "review-state-changed",
+            "review-gate's state on the pull request changed under the run",
+        );
+        assert!(hub.lock().pulls[&12].draft);
+    }
+
+    #[test]
+    fn a_review_whose_state_names_the_last_saved_round_goes_on() {
+        let (mut rig, run, hub) = on();
+        assert_eq!(
+            found_round(&mut rig, &run, &hub, 1, (2, 0)),
+            GateStep::SentBack { attempt: 1 }
+        );
+        reported_again(&mut rig, &run, &hub, 2);
+        assert_eq!(gate_passes(&mut rig, &run, 2, 3), GateStep::Running);
+        let state = format!("review-gate-state: round 1 head {HEAD}\n");
+        let tail = round_tail(10, "open", 2, (1, 0), &state);
+        assert_eq!(
+            reviewed(&mut rig, &run, 2, 4, 10, &tail),
+            GateStep::SentBack { attempt: 2 }
+        );
+    }
+
+    #[test]
+    fn a_head_that_moves_while_the_review_runs_drops_it_and_spends_a_gate_retry() {
+        let (mut rig, run, hub) = on();
+        rig.config.limits.gate_retries = 0;
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+        hub.set_head(MOVED);
+        view(&mut rig, &run, 1, &[], &[exited(2, 0)], true);
+        let step = go(&rig, &run);
+        assert!(archived(&rig).contains(&gate_ws(2)));
+        assert!(!has_step(&rig, &run, "review-saved "));
+        assert!(has_step(&rig, &run, "gate-head-moved "));
+        let GateStep::Stuck { .. } = step else {
+            panic!("a moved head with no gate retries is stuck, got {step:?}");
+        };
+        let last = rig.events(&run).last().cloned().unwrap();
+        assert_eq!(last.cause.as_ref().unwrap()["reason"], "head-kept-moving");
+    }
+
+    #[test]
+    fn a_moved_head_within_the_gate_retries_is_gated_again_before_any_review() {
+        let (mut rig, run, hub) = on();
+        rig.config.limits.gate_retries = 1;
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+        hub.set_head(MOVED);
+        hub.set_file(MOVED, DEFAULT_CONFIG);
+        view(&mut rig, &run, 1, &[], &[running(2)], true);
+        rig.worker.on_create(Ok(gate_ws(3)));
+        let mut step = go(&rig, &run);
+        for _ in 0..4 {
+            if step == GateStep::Running {
+                break;
+            }
+            view(&mut rig, &run, 1, &[], &[], true);
+            step = go(&rig, &run);
+        }
+        assert_eq!(step, GateStep::Running);
+        assert!(archived(&rig).contains(&gate_ws(2)));
+        assert!(has_step(&rig, &run, &format!("gate-requested 2 3 {MOVED}")));
+        assert_eq!(review_creates(&rig).len(), 1);
+    }
+
+    #[test]
+    fn a_worker_that_refuses_the_review_setup_is_a_review_that_could_not_run() {
+        let (mut rig, run, _hub) = on();
+        rig.worker.on_create(Ok(gate_ws(1)));
+        view(&mut rig, &run, 1, &[], &[], true);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        view(&mut rig, &run, 1, &[exited(1, 0)], &[], true);
+        rig.worker.on_tail(Ok(PASS_TAIL.into()));
+        rig.worker
+            .on_create(Err(WorkerError::Failed("unknown variant `review`".into())));
+        assert_eq!(go(&rig, &run), GateStep::BackingOff { passes_left: 1 });
+        assert!(has_step(&rig, &run, "review-could-not-run 1 2 1 1 "));
+        assert!(has_step(&rig, &run, "gate-left 2 "));
+        assert_eq!(step_count(&rig, &run, "gate-failing "), 0);
+        assert_eq!(rig.sim.labels(), ["factory:building"]);
+    }
+
+    #[test]
+    fn the_time_a_review_runs_is_not_counted_as_worked() {
+        let (mut rig, run, _hub) = on();
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+        let seen = read_progress(&rig.events(&run));
+        assert_eq!(seen.working_since, None);
+        let before = seen.worked_ms;
+        rig.clock.advance(Duration::from_secs(45 * 60));
+        view(&mut rig, &run, 1, &[], &[running(2)], true);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        let seen = read_progress(&rig.events(&run));
+        assert_eq!(seen.working_since, None);
+        assert_eq!(seen.worked_ms, before);
+    }
+
+    #[test]
+    fn a_review_holds_a_gate_slot_and_waits_for_one() {
+        let (mut rig, run, _hub) = on();
+        rig.worker.on_create(Ok(gate_ws(1)));
+        view(&mut rig, &run, 1, &[], &[], true);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        view(&mut rig, &run, 1, &[exited(1, 0)], &[], true);
+        rig.worker.on_tail(Ok(PASS_TAIL.into()));
+        let mut none = Slots {
+            runs_free: 1,
+            gates_free: 0,
+        };
+        assert_eq!(
+            advance(&rig.ctx(), &run, &shared(), &mut none).unwrap(),
+            GateStep::Queued
+        );
+        assert!(review_creates(&rig).is_empty());
+        rig.worker.on_create(Ok(gate_ws(2)));
+        let mut one = open_slots();
+        assert_eq!(
+            advance(&rig.ctx(), &run, &shared(), &mut one).unwrap(),
+            GateStep::Running
+        );
+        assert_eq!(one.gates_free, 0);
+        assert!(gate_holds_slot(&rig.events(&run)));
+        assert!(gate_running(&rig.events(&run)));
+        assert_eq!(
+            reviewed(&mut rig, &run, 1, 2, 0, &passing(1)),
+            GateStep::Passed { pr: 12 }
+        );
+        assert!(!gate_holds_slot(&rig.events(&run)));
+    }
+
+    #[test]
+    fn with_review_gate_off_a_pass_is_ready_with_no_review_and_no_poster_asked() {
+        let (mut rig, run, hub) = built();
+        rig.tracker = Hiding::new(hub.clone(), Arc::new(|text: &str| text.to_string()))
+            .with_poster(Arc::new(|| {
+                panic!("no poster is asked for with review_gate off")
+            }));
+        assert_eq!(
+            gated(&mut rig, &run, 0, PASS_TAIL),
+            GateStep::Passed { pr: 12 }
+        );
+        assert!(review_creates(&rig).is_empty());
+        assert!(!has_step(&rig, &run, "review-"));
+        assert!(
+            !rig.sim
+                .comments()
+                .iter()
+                .any(|comment| comment.contains("review-gate"))
+        );
     }
 }
 

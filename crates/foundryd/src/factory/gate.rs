@@ -49,6 +49,23 @@ pub fn name(run: &RunId, k: u32) -> String {
     format!("fac/{}-{}-g{k}", run.issue(), run.attempt())
 }
 
+pub fn review_name(run: &RunId, k: u32) -> String {
+    format!("fac/{}-{}-v{k}", run.issue(), run.attempt())
+}
+
+pub fn review_line(round: u64, score: &str, comment: &str) -> String {
+    let score: String = score
+        .chars()
+        .filter(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let text = format!("review-gate: round {round}, {score}/5");
+    if plain_github_link(comment) {
+        format!("[{text}]({comment})")
+    } else {
+        text
+    }
+}
+
 /// The workspace for the `k`-th gate of `run` on commit `sha` of `project`: detached at `sha`
 /// with no branch, its setup `config.provision` then `config.gate`, each stopped after
 /// [`COMMAND_LIMIT`]. `config` is the default branch's, never the worktree's.
@@ -360,6 +377,22 @@ mod tests {
     const BASE: &str = "89abcdef0123456789abcdef0123456789abcdef";
     const SHORT: &str = "0123456";
     const BASE_SHORT: &str = "89abcde";
+
+    #[test]
+    fn a_review_workspace_is_named_apart_from_a_gate_and_its_line_links_only_github() {
+        let run = RunId::new("rawphp/softfac", 8, 1).unwrap();
+        assert_eq!(review_name(&run, 2), "fac/8-1-v2");
+        assert_eq!(name(&run, 2), "fac/8-1-g2");
+        let url = "https://github.com/rawphp/softfac/pull/12#issuecomment-9";
+        assert_eq!(
+            review_line(3, "5", url),
+            format!("[review-gate: round 3, 5/5]({url})")
+        );
+        assert_eq!(
+            review_line(3, "5](x) <b>", "https://evil.example/x"),
+            "review-gate: round 3, 5/5"
+        );
+    }
 
     fn strs(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()

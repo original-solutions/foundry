@@ -1074,7 +1074,8 @@ fn one_pass<H: Host>(
         .map_or(default, |f| Duration::from_secs(u64::from(f.poll_seconds)));
     let online = shared.host.online();
     let unreachable = lock(&shared.offline).update(&settings, &online, shared.clock.now());
-    let fleet = match worker::StoreView::read(&lock(&shared.store), online, unreachable) {
+    let fleet = match worker::StoreView::read(&lock(&shared.store), shared.me, online, unreachable)
+    {
         Ok(view) => view,
         Err(error) => return Err((poll, format!("the fleet could not be read: {error}"))),
     };
@@ -1425,8 +1426,14 @@ impl Host for Daemon {
 
     fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
         let (gh, acting) = self.trackers.tracker(&watched.repo, &watched.logins)?;
+        let (trackers, repo, logins) = (
+            self.trackers.clone(),
+            watched.repo.clone(),
+            watched.logins.clone(),
+        );
+        let poster: github::Posting = Arc::new(move || trackers.review_poster(&repo, &logins));
         Some((
-            Arc::new(github::Hiding::new(Arc::new(gh), self.hide())),
+            Arc::new(github::Hiding::new(Arc::new(gh), self.hide()).with_poster(poster)),
             acting,
         ))
     }
@@ -6273,6 +6280,32 @@ mod tests {
                 home: data.to_path_buf(),
                 runtime: tokio::runtime::Handle::current(),
             }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_daemons_tracker_names_the_projects_login_to_post_a_review() {
+            let dir = tempfile::tempdir().unwrap();
+            let host = daemon(dir.path());
+            host.secrets
+                .set("github:softfac-bot", "ghp_loginTokenValue0123456789")
+                .unwrap();
+            let watched = Watched {
+                project: project(1),
+                repo: "rawphp/softfac".into(),
+                login: "softfac-bot".into(),
+                logins: vec!["softfac-bot".into()],
+                host: None,
+            };
+            tokio::task::spawn_blocking(move || {
+                let (tracker, _) = host
+                    .tracker(&watched)
+                    .expect("a tracker for the held login");
+                let poster = tracker.review_poster().unwrap();
+                assert_eq!(poster.login, "softfac-bot");
+                assert_eq!(poster.token, "ghp_loginTokenValue0123456789");
+            })
+            .await
+            .unwrap();
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

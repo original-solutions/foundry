@@ -439,6 +439,18 @@ fn regate_paragraph(branch: &str, pr_url: &str) -> String {
 /// `git push origin HEAD:<branch>` below it wins.
 const STAY_ON_BRANCH: &str = "Stay on the branch the worktree was launched on: never run `git checkout -b`, `git switch -c` or any command that creates or switches branches, and push the current branch with `git push -u origin HEAD`, unless told below to push to a named branch.";
 
+const GATE_SENTENCE: &str = "runs its own gate after your draft PR.";
+
+const REVIEW_LINE: &str = "The factory reviews this pull request with review-gate after its gate passes. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`.";
+
+pub fn reviewed(message: Message, review_gate: bool) -> Message {
+    let Some(body) = message.body.as_deref().filter(|_| review_gate) else {
+        return message;
+    };
+    let body = body.replacen(GATE_SENTENCE, &format!("{GATE_SENTENCE} {REVIEW_LINE}"), 1);
+    Message::new(message.line, body)
+}
+
 /// The body of a launch: says nobody is in the chat, tells the session to stay on its branch,
 /// names the base branch when the issue's `## Base` differs from the repo's (`base`), adds the
 /// paragraph that says what a resumed launch continues from (`resume`), and names the GitHub
@@ -456,7 +468,7 @@ fn launch_body(login: &str, resume: Option<String>, base: Option<&str>) -> Strin
     let resume = resume.map_or(String::new(), |paragraph| format!("\n\n{paragraph}"));
     let token = token_sentence(&login);
     format!(
-        "The factory daemon launched this session unattended, in a worktree it created for you. Nobody is in the chat. The daemon owns the issue's labels and comments and runs its own gate after your draft PR. {STAY_ON_BRANCH}{base}{resume}\n\nYou act on GitHub as {login}. {token} Before anything else run gh api user --jq .login exactly as written, in the environment you were started with. Never set GH_CONFIG_DIR, GH_TOKEN or GH_HOST, and never use gh auth token or gh auth switch, on any command. If it prints any other login, end with FACTORY-STOP: stuck and make the first line of your message \"{WRONG_ACCOUNT_PREFIX}<x>, not {login}\"."
+        "The factory daemon launched this session unattended, in a worktree it created for you. Nobody is in the chat. The daemon owns the issue's labels and comments and {GATE_SENTENCE} {STAY_ON_BRANCH}{base}{resume}\n\nYou act on GitHub as {login}. {token} Before anything else run gh api user --jq .login exactly as written, in the environment you were started with. Never set GH_CONFIG_DIR, GH_TOKEN or GH_HOST, and never use gh auth token or gh auth switch, on any command. If it prints any other login, end with FACTORY-STOP: stuck and make the first line of your message \"{WRONG_ACCOUNT_PREFIX}<x>, not {login}\"."
     )
 }
 
@@ -1143,32 +1155,51 @@ pub fn check_failed(sha: &str, failed: &[FailedCheck], body_path: &str) -> Messa
 }
 
 pub fn review_found(saved: &Saved, findings: &[String], body_path: &str) -> Message {
-    let mut text = format!(
+    review_found_within(saved, findings, body_path, BODY_LIMIT)
+}
+
+pub fn review_found_within(
+    saved: &Saved,
+    findings: &[String],
+    body_path: &str,
+    room: usize,
+) -> Message {
+    let head = format!(
         "review-gate round {} scored {}/5 on commit {}. Fix each finding you agree with, commit and push. Do not settle a finding, and do not edit `.review.md`. If you disagree with a finding, or cannot fix it without more information, push what you fixed first, then end with `FACTORY-STOP: stuck` and name each such finding's id with your reason. Otherwise reply `FACTORY-DONE: <PR URL>`. The full review is at {}.",
         saved.round,
         check_field(&saved.score),
         short_sha(&saved.head),
         check_field(&saved.comment)
     );
-    if !findings.is_empty() {
-        text.push('\n');
-    }
-    for finding in findings.iter().take(MAX_LISTED_CHECKS) {
-        text.push('\n');
-        text.push_str(&check_field(finding));
-    }
-    if findings.len() > MAX_LISTED_CHECKS {
-        text.push_str(&format!(
-            "\n\nand {} more",
-            findings.len() - MAX_LISTED_CHECKS
-        ));
-    }
+    let listed: Vec<String> = findings
+        .iter()
+        .take(MAX_LISTED_CHECKS)
+        .map(|finding| check_field(finding))
+        .collect();
+    let body = |shown: usize| {
+        let mut text = format!("{END_WITH_DONE}\n\n{head}");
+        if shown > 0 {
+            text.push('\n');
+        }
+        for finding in &listed[..shown] {
+            text.push('\n');
+            text.push_str(finding);
+        }
+        if findings.len() > shown {
+            text.push_str(&format!("\n\nand {} more", findings.len() - shown));
+        }
+        text
+    };
+    let shown = (0..=listed.len())
+        .rev()
+        .find(|&shown| body(shown).len() <= room)
+        .unwrap_or(0);
     Message::new(
         format!(
             "The factory review found open findings. Read {}",
             on_the_line(body_path)
         ),
-        format!("{END_WITH_DONE}\n\n{text}"),
+        body(shown),
     )
 }
 
@@ -1177,6 +1208,53 @@ mod tests {
     use super::*;
     use crate::factory::lifecycle::State;
     use crate::factory::lifecycle::approval::{Refusal, unapproved_comment};
+
+    mod review_line {
+        use super::*;
+
+        const LINE: &str = "The factory reviews this pull request with review-gate after its gate passes. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`.";
+
+        fn firsts() -> Vec<Message> {
+            vec![
+                launch("acme/w", 7, "bot", None, "p"),
+                resumed(
+                    "acme/w",
+                    7,
+                    "bot",
+                    &ResumeFrom::Interrupted {
+                        run: RunId::new("acme/w", 7, 1).unwrap(),
+                        branch: "fac/7-1".into(),
+                    },
+                    Some("dev"),
+                    "p",
+                ),
+                feedback("acme/w", 7, "bot", "fac/7-1", "https://x/pull/3", &[], "p"),
+            ]
+        }
+
+        #[test]
+        fn a_first_message_names_the_review_once_with_review_gate_on_and_is_unchanged_without() {
+            for first in firsts() {
+                let off = reviewed(first.clone(), false);
+                assert_eq!(off, first);
+                assert!(!off.body.as_deref().unwrap().contains("review-gate"));
+
+                let on = reviewed(first.clone(), true);
+                assert_eq!(on.line, first.line);
+                let body = on.body.unwrap();
+                assert_eq!(body.matches(LINE).count(), 1, "{body}");
+                assert!(
+                    body.contains(&format!("after your draft PR. {LINE} Stay on the branch")),
+                    "{body}"
+                );
+                assert!(!body.contains("persona"), "{body}");
+                assert_eq!(
+                    body.replacen(&format!(" {LINE}"), "", 1),
+                    first.body.unwrap()
+                );
+            }
+        }
+    }
 
     const PATH: &str = "/var/lib/foundry/sessions/s1/message-1.md";
 
@@ -2074,6 +2152,7 @@ mod tests {
                     blockers: 1,
                     actions: 1,
                 },
+                settled: 0,
                 comment: comment.to_string(),
             }
         }
@@ -2136,6 +2215,32 @@ mod tests {
             assert!(text.contains("\nF7 | action\n"));
             assert!(!text.contains("F8 | action"));
             assert!(text.ends_with("\nF7 | action\n\nand 6 more"), "{text}");
+        }
+
+        #[test]
+        fn findings_that_do_not_fit_the_room_are_counted_instead_of_listed() {
+            let findings: Vec<String> = (0..10)
+                .map(|i| format!("F{i} {}", "x".repeat(150)))
+                .collect();
+            let all = body(&review_found(&saved("4", URL), &findings, PATH)).to_string();
+            let room = all.len() - 400;
+            let text = body(&review_found_within(
+                &saved("4", URL),
+                &findings,
+                PATH,
+                room,
+            ))
+            .to_string();
+            assert!(text.len() <= room, "{} > {room}", text.len());
+            assert!(
+                text.starts_with(&format!("{END_WITH_DONE}\n\n{WORDS}\n\nF0 ")),
+                "{text}"
+            );
+            assert!(text.contains("\nF6 "), "{text}");
+            assert!(!text.contains("F7 "), "{text}");
+            assert!(text.ends_with("\n\nand 3 more"), "{text}");
+            let none = body(&review_found_within(&saved("4", URL), &findings, PATH, 0)).to_string();
+            assert_eq!(none, format!("{END_WITH_DONE}\n\n{WORDS}\n\nand 10 more"));
         }
 
         #[test]

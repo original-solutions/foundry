@@ -7,13 +7,18 @@ pub struct Saved {
     pub score: String,
     pub head: String,
     pub open: Open,
+    pub settled: u64,
     pub comment: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
     None,
-    Round { round: u64, head: String },
+    Round {
+        round: u64,
+        head: String,
+        settled: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +94,7 @@ const OPEN: i64 = 10;
 const HANDED_OFF: i64 = 12;
 const FILE_CHANGED: i64 = 13;
 const NO_CHANGE: i64 = 14;
+pub const STALE: i64 = 15;
 
 const VERDICT_LINE: &str = "review-gate:";
 
@@ -143,13 +149,29 @@ fn state(value: &str) -> Option<State> {
         ["round", round, "head", head] => Some(State::Round {
             round: round.parse().ok()?,
             head: nonempty(head)?.to_string(),
+            settled: 0,
+        }),
+        ["round", round, "head", head, "settled", settled] => Some(State::Round {
+            round: round.parse().ok()?,
+            head: nonempty(head)?.to_string(),
+            settled: settled.parse().ok()?,
         }),
         _ => None,
     }
 }
 
 fn saved(value: &str) -> Option<Saved> {
-    match value.split(' ').collect::<Vec<_>>()[..] {
+    let mut parts = value.split(' ').collect::<Vec<_>>();
+    let settled = match parts.iter().position(|part| *part == "settled") {
+        Some(at) if at + 1 < parts.len() => {
+            let count = parts[at + 1].parse().ok()?;
+            parts.drain(at..at + 2);
+            count
+        }
+        Some(_) => return None,
+        None => 0,
+    };
+    match parts[..] {
         [
             VERDICT_LINE,
             status,
@@ -174,6 +196,7 @@ fn saved(value: &str) -> Option<Saved> {
                     blockers: blockers.parse().ok()?,
                     actions: actions.parse().ok()?,
                 },
+                settled,
                 comment: nonempty(comment)?.to_string(),
             })
         }
@@ -188,7 +211,11 @@ fn same_head(a: &str, b: &str) -> bool {
 fn names(state: &State, saved: &Saved) -> bool {
     match state {
         State::None => false,
-        State::Round { round, head } => *round == saved.round && same_head(head, &saved.head),
+        State::Round {
+            round,
+            head,
+            settled,
+        } => *round == saved.round && same_head(head, &saved.head) && *settled <= saved.settled,
     }
 }
 
@@ -262,6 +289,7 @@ mod tests {
                 blockers: open.0,
                 actions: open.1,
             },
+            settled: 0,
             comment: URL.to_string(),
         }
     }
@@ -314,6 +342,7 @@ mod tests {
                     state: Some(State::Round {
                         round: 2,
                         head: OTHER.to_string(),
+                        settled: 0,
                     }),
                     findings: vec![
                         "F1 | blocker | src/a.rs:12 | two lines | fix: do this".to_string(),
@@ -322,6 +351,47 @@ mod tests {
                     last: Some(saved("open", 3, (1, 1))),
                 })
             );
+        }
+
+        #[test]
+        fn the_state_and_last_lines_name_their_settled_count_and_older_lines_read_zero() {
+            let last_line = format!(
+                "review-gate: open round 3 score 3/5 head {GATED} open 1/1 settled 2 comment {URL}"
+            );
+            let state = format!("round 2 head {OTHER} settled 3");
+            let file_now = parse(file(10, Some(&state), &[], Some(&last_line)).as_bytes()).unwrap();
+            assert_eq!(
+                file_now.state,
+                Some(State::Round {
+                    round: 2,
+                    head: OTHER.to_string(),
+                    settled: 3,
+                })
+            );
+            assert_eq!(file_now.last.map(|last| last.settled), Some(2));
+            let older = format!("round 2 head {OTHER}");
+            let file_then =
+                parse(file(10, Some(&older), &[], Some(&last("open", 3, (1, 1)))).as_bytes())
+                    .unwrap();
+            assert_eq!(
+                file_then.state,
+                Some(State::Round {
+                    round: 2,
+                    head: OTHER.to_string(),
+                    settled: 0,
+                })
+            );
+            assert_eq!(file_then.last.map(|last| last.settled), Some(0));
+            for broken in [
+                format!("round 2 head {OTHER} settled"),
+                format!("round 2 head {OTHER} settled x"),
+            ] {
+                assert_eq!(parse(file(10, Some(&broken), &[], None).as_bytes()), None);
+            }
+            let dangling = format!(
+                "review-gate: open round 3 score 3/5 head {GATED} open 1/1 comment {URL} settled"
+            );
+            assert_eq!(parse(file(10, None, &[], Some(&dangling)).as_bytes()), None);
         }
 
         #[test]
@@ -732,6 +802,43 @@ mod tests {
                         "{text:?}"
                     );
                 }
+            }
+        }
+
+        #[test]
+        fn a_state_with_more_settled_findings_than_the_last_saved_round_is_a_change() {
+            let earlier = Saved {
+                settled: 1,
+                ..saved("open", 2, (1, 0))
+            };
+            let round = Round {
+                state_must_name: Some(&earlier),
+                ..unmoved()
+            };
+            let next = Some(last("open", 3, (1, 0)));
+            let more = format!("round 2 head {GATED} settled 2");
+            assert_eq!(
+                verdict(
+                    file(10, Some(&more), &["F1"], next.as_deref()).as_bytes(),
+                    &round
+                ),
+                Some(Outcome::StateChanged)
+            );
+            for same_or_fewer in [
+                format!("round 2 head {GATED} settled 1"),
+                format!("round 2 head {GATED} settled 0"),
+                format!("round 2 head {GATED}"),
+            ] {
+                assert!(
+                    matches!(
+                        verdict(
+                            file(10, Some(&same_or_fewer), &["F1"], next.as_deref()).as_bytes(),
+                            &round
+                        ),
+                        Some(Outcome::Findings { .. })
+                    ),
+                    "{same_or_fewer}"
+                );
             }
         }
 

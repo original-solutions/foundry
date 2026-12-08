@@ -32,6 +32,8 @@ Exit criterion: on foundry, of the first 10 pull requests that reach `factory:pr
 
 With `review_gate` on, a Vims project's gate session and `review-round` are placed on a fleet machine, never on the Vims host. A local suite for that project stays on the Vims host, in the gate workspace it uses today. The fleet session is placed only after that suite exits 0, at the same commit. The workspace fetch uses the login the placement carries, including when that project's fleet factory is off.
 
+Until the acceptance receipt is built (#961), `review-round` runs where P2b put it, in its own `-v<k>` workspace placed after the gate passes, with no gate session. When this spec is built, the round moves into the gate workspace and that workspace kind is dropped.
+
 ## Scope
 
 In, only when `review_gate` is on:

@@ -54,12 +54,73 @@ pub type Hider = Arc<dyn Fn(&str) -> String + Send + Sync>;
 pub struct Hiding {
     tracker: Arc<dyn Tracker>,
     hider: Hider,
+    poster: Option<Posting>,
 }
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Poster {
+    pub login: String,
+    pub token: String,
+}
+
+impl std::fmt::Debug for Poster {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Poster")
+            .field("login", &self.login)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
+pub enum NoPoster {
+    Never(String),
+    Later(TrackerError),
+}
+
+impl From<app::MintError> for NoPoster {
+    fn from(error: app::MintError) -> Self {
+        use app::MintError;
+        let message = error.to_string();
+        match error {
+            MintError::RateLimited { .. } => Self::Later(TrackerError::RateLimited {
+                command: "mint the review token".into(),
+                stderr: message,
+            }),
+            MintError::Network { .. } | MintError::Answer { .. } | MintError::Store { .. } => {
+                Self::Later(TrackerError::Other {
+                    kind: OtherKind::NoAnswer,
+                    message,
+                })
+            }
+            MintError::Refused { status, .. } if status >= 500 => {
+                Self::Later(TrackerError::Other {
+                    kind: OtherKind::NoAnswer,
+                    message,
+                })
+            }
+            MintError::NoApp { .. }
+            | MintError::KeyRefused { .. }
+            | MintError::NoInstallation { .. }
+            | MintError::Refused { .. } => Self::Never(message),
+        }
+    }
+}
+
+pub type Posting = Arc<dyn Fn() -> Result<Poster, NoPoster> + Send + Sync>;
 
 impl Hiding {
     /// `tracker` with every comment body it posts also through `hider`.
     pub fn new(tracker: Arc<dyn Tracker>, hider: Hider) -> Self {
-        Self { tracker, hider }
+        Self {
+            tracker,
+            hider,
+            poster: None,
+        }
+    }
+
+    pub fn with_poster(mut self, poster: Posting) -> Self {
+        self.poster = Some(poster);
+        self
     }
 }
 
@@ -82,6 +143,15 @@ impl Tracker for Hiding {
 impl Commenting for Hiding {
     fn hide(&self, text: &str) -> String {
         (self.hider)(text)
+    }
+
+    fn review_poster(&self) -> Result<Poster, NoPoster> {
+        match &self.poster {
+            Some(poster) => poster(),
+            None => Err(NoPoster::Never(
+                "this tracker names no one to post a review".into(),
+            )),
+        }
     }
 }
 
@@ -269,6 +339,10 @@ pub trait Tracker: Send + Sync {
         read::pull_request(self, repo, number)
     }
 
+    fn pull_request_text(&self, repo: &str, number: u64) -> Result<(String, String), TrackerError> {
+        read::pull_request_text(self, repo, number)
+    }
+
     /// The open pull requests from the branch `head`, forks included.
     fn open_pull_requests_on_head(
         &self,
@@ -415,6 +489,12 @@ pub trait Tracker: Send + Sync {
 pub trait Commenting: Tracker {
     /// `text` with the secrets this tracker's hider knows hidden, before it goes into a comment.
     fn hide(&self, text: &str) -> String;
+
+    fn review_poster(&self) -> Result<Poster, NoPoster> {
+        Err(NoPoster::Never(
+            "this tracker names no one to post a review".into(),
+        ))
+    }
 
     /// Posts a comment on the issue, hidden, ending with [`MARKER`].
     fn post_comment(&self, repo: &str, issue: u64, body: &str) -> Result<(), TrackerError> {

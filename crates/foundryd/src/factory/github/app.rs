@@ -73,6 +73,7 @@ pub struct Request {
     pub method: Method,
     pub path: String,
     pub bearer: String,
+    pub body: Option<String>,
 }
 
 impl std::fmt::Debug for Request {
@@ -81,6 +82,7 @@ impl std::fmt::Debug for Request {
             .field("method", &self.method)
             .field("path", &self.path)
             .field("bearer", &"[hidden]")
+            .field("body", &self.body)
             .finish()
     }
 }
@@ -152,7 +154,12 @@ impl Http for UreqHttp {
         let bearer = format!("Bearer {}", request.bearer);
         let answer = match request.method {
             Method::Get => with_headers(self.agent.get(&url), &bearer).call(),
-            Method::Post => with_headers(self.agent.post(&url), &bearer).send_empty(),
+            Method::Post => match &request.body {
+                Some(body) => with_headers(self.agent.post(&url), &bearer)
+                    .header("Content-Type", "application/json")
+                    .send(body.as_str()),
+                None => with_headers(self.agent.post(&url), &bearer).send_empty(),
+            },
         };
         // ureq's errors name the URL, never a header; the bearer is taken out all the same.
         let why = |error: ureq::Error| {
@@ -304,6 +311,27 @@ impl AppTokens {
         Ok(self.current(owner)?.token)
     }
 
+    pub fn review(&self, owner: &str, repo: &str) -> Result<AppToken, MintError> {
+        let app = self.app(owner)?;
+        let scope = serde_json::json!({
+            "repositories": [repo],
+            "permissions": {
+                "issues": "write",
+                "pull_requests": "write",
+                "contents": "read",
+                "metadata": "read",
+            },
+        });
+        let held = self.mint_scoped(
+            owner,
+            &app,
+            fingerprint(&app),
+            (self.wall)(),
+            Some(scope.to_string()),
+        )?;
+        Ok(held.token)
+    }
+
     /// The bot login of the App held for `owner`, `<slug>[bot]`: the author GitHub names for
     /// what the App's tokens write, and so the factory itself on `owner`'s repos. The slug is
     /// read from `GET /app` once for each App and kept, the same slug a mint reads and keeps,
@@ -399,12 +427,23 @@ impl AppTokens {
     /// A new token for `owner`'s installation of `app`, whose fingerprint is `mark`, at `now`
     /// (Unix epoch milliseconds).
     fn mint(&self, owner: &str, app: &GithubApp, mark: u64, now: u64) -> Result<Held, MintError> {
+        self.mint_scoped(owner, app, mark, now, None)
+    }
+
+    fn mint_scoped(
+        &self,
+        owner: &str,
+        app: &GithubApp,
+        mark: u64,
+        now: u64,
+        scope: Option<String>,
+    ) -> Result<Held, MintError> {
         let jwt = app_jwt(owner, app, now)?;
         let slug = self.slug(owner, mark, &jwt)?;
         let installation = self.installation(owner, &jwt)?;
         let call = "minting an installation token";
         let path = format!("/app/installations/{}/access_tokens", installation.id);
-        let minted: Minted = self.read(owner, Method::Post, &path, &jwt, call)?;
+        let minted: Minted = self.send(owner, Method::Post, &path, &jwt, scope, call)?;
         let unreadable = || MintError::Answer {
             owner: owner.to_owned(),
             call,
@@ -482,10 +521,23 @@ impl AppTokens {
         bearer: &str,
         call: &'static str,
     ) -> Result<T, MintError> {
+        self.send(owner, method, path, bearer, None, call)
+    }
+
+    fn send<T: DeserializeOwned>(
+        &self,
+        owner: &str,
+        method: Method,
+        path: &str,
+        bearer: &str,
+        body: Option<String>,
+        call: &'static str,
+    ) -> Result<T, MintError> {
         let request = Request {
             method,
             path: path.to_owned(),
             bearer: bearer.to_owned(),
+            body,
         };
         let reply = self
             .http
@@ -658,6 +710,7 @@ mod tests {
     struct FakeGitHub {
         script: Script,
         calls: Mutex<Vec<(String, String)>>,
+        bodies: Mutex<Vec<Option<String>>>,
     }
     impl FakeGitHub {
         fn new(
@@ -666,7 +719,11 @@ mod tests {
             Self {
                 script: Box::new(script),
                 calls: Mutex::default(),
+                bodies: Mutex::default(),
             }
+        }
+        fn bodies(&self) -> Vec<Option<String>> {
+            self.bodies.lock().unwrap().clone()
         }
         fn calls(&self) -> Vec<String> {
             self.calls
@@ -699,6 +756,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((call.clone(), request.bearer.clone()));
+            self.bodies.lock().unwrap().push(request.body.clone());
             (self.script)(&call, &request.bearer)
         }
 
@@ -828,6 +886,289 @@ mod tests {
         assert_eq!(github.calls(), ["GET /app", PAGE_ONE, MINT_11]);
         for bearer in github.bearers() {
             assert_signed_at(&bearer, NOW / 1000);
+        }
+    }
+
+    #[test]
+    fn a_review_token_is_minted_for_one_repo_with_only_the_reviews_permissions_and_never_kept() {
+        let wall = Wall::at(NOW);
+        let github = Arc::new(github(&wall));
+        let tokens = minter(holding(&["original-solutions"]), github.clone(), &wall);
+        let kept = tokens.token("original-solutions").unwrap();
+        let review = tokens.review("original-solutions", "foundry").unwrap();
+        assert_ne!(review.token, kept.token);
+        assert_eq!(review.bot, "original-solutions-foundry[bot]");
+        assert_eq!(
+            github.calls(),
+            ["GET /app", PAGE_ONE, MINT_11, PAGE_ONE, MINT_11]
+        );
+        let bodies = github.bodies();
+        assert_eq!(bodies[2], None);
+        let body: serde_json::Value =
+            serde_json::from_str(bodies[4].as_deref().expect("a scoped mint has a body")).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "repositories": ["foundry"],
+                "permissions": {
+                    "issues": "write",
+                    "pull_requests": "write",
+                    "contents": "read",
+                    "metadata": "read",
+                },
+            })
+        );
+        assert_eq!(tokens.token("original-solutions").unwrap(), kept);
+        assert_eq!(github.count(MINT_11), 2);
+    }
+
+    #[test]
+    fn the_review_poster_of_an_app_repo_is_its_bot_with_a_token_newer_than_the_kept_one() {
+        let wall = Wall::at(NOW);
+        let github = Arc::new(github(&wall));
+        let secrets = holding(&["original-solutions"]);
+        let minter = Arc::new(minter(secrets.clone(), github.clone(), &wall));
+        let trackers = crate::factory::credential::Trackers::with_app_tokens(
+            secrets.clone(),
+            Arc::new(crate::clock::FakeClock::new()),
+            minter.clone(),
+        );
+        let repo = "original-solutions/foundry";
+        let Some(crate::factory::credential::Credential::App { token: kept, .. }) =
+            trackers.credential(repo, &[])
+        else {
+            panic!("the App is the credential");
+        };
+        let poster = trackers.review_poster(repo, &[]).unwrap();
+        assert_eq!(poster.login, "original-solutions-foundry[bot]");
+        assert_ne!(poster.token, kept);
+        let minted: serde_json::Value = serde_json::from_str(
+            github
+                .bodies()
+                .last()
+                .and_then(Option::as_deref)
+                .expect("the review mint has a body"),
+        )
+        .unwrap();
+        assert_eq!(minted["repositories"], serde_json::json!(["foundry"]));
+        assert_eq!(minter.token("original-solutions").unwrap().token, kept);
+        assert!(!format!("{poster:?}").contains(&poster.token));
+
+        secrets
+            .set("github:softfac-bot", "ghp_loginTokenValue0123456789")
+            .unwrap();
+        let poster = trackers
+            .review_poster("acme/thing", &["softfac-bot".into()])
+            .unwrap();
+        assert_eq!(poster.login, "softfac-bot");
+        assert_eq!(poster.token, "ghp_loginTokenValue0123456789");
+        assert!(trackers.review_poster("acme/thing", &[]).is_err());
+    }
+
+    #[test]
+    fn while_the_apps_mints_back_off_a_review_waits_and_never_posts_as_the_login() {
+        let wall = Wall::at(NOW);
+        let wall_now = wall.clone();
+        let failing = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let fails = failing.clone();
+        let minted = AtomicU64::new(0);
+        let github = Arc::new(FakeGitHub::new(move |call, _| match call {
+            "GET /app" => ok(200, SLUG),
+            PAGE_ONE => ok(200, INSTALLATIONS),
+            MINT_11 if fails.load(Ordering::SeqCst) => ok(502, "{}"),
+            MINT_11 => {
+                let n = minted.fetch_add(1, Ordering::SeqCst) + 1;
+                let expires = format_ts(wall_now.now() + HOUR);
+                ok(
+                    201,
+                    &format!(r#"{{"token":"ghs_11_{n}","expires_at":"{expires}"}}"#),
+                )
+            }
+            other => panic!("unexpected call {other}"),
+        }));
+        let secrets = holding(&["original-solutions"]);
+        secrets
+            .set("github:softfac-bot", "ghp_loginTokenValue0123456789")
+            .unwrap();
+        let clock = Arc::new(crate::clock::FakeClock::new());
+        let trackers = crate::factory::credential::Trackers::with_app_tokens(
+            secrets.clone(),
+            clock.clone(),
+            Arc::new(minter(secrets, github, &wall)),
+        );
+        let repo = "original-solutions/foundry";
+        let logins = ["softfac-bot".to_owned()];
+        let Some(crate::factory::credential::Credential::Login { .. }) =
+            trackers.credential(repo, &logins)
+        else {
+            panic!("a failed mint falls back to the login for the factory's own calls");
+        };
+        for _ in 0..2 {
+            let Err(crate::factory::github::NoPoster::Later(_)) =
+                trackers.review_poster(repo, &logins)
+            else {
+                panic!("the review waits for the App");
+            };
+        }
+        failing.store(false, Ordering::SeqCst);
+        clock.advance(crate::factory::credential::MINT_BACKOFF);
+        let poster = trackers.review_poster(repo, &logins).unwrap();
+        assert_eq!(poster.login, "original-solutions-foundry[bot]");
+    }
+
+    #[test]
+    fn while_the_apps_mints_back_off_a_repo_it_does_not_reach_posts_as_the_login() {
+        let wall = Wall::at(NOW);
+        let wall_now = wall.clone();
+        let failing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fails = failing.clone();
+        let minted = AtomicU64::new(0);
+        let github = Arc::new(FakeGitHub::new(move |call, _| match call {
+            "GET /app" => ok(200, SLUG),
+            PAGE_ONE => ok(200, INSTALLATIONS),
+            MINT_12 if fails.load(Ordering::SeqCst) => ok(502, "{}"),
+            MINT_12 => {
+                let n = minted.fetch_add(1, Ordering::SeqCst) + 1;
+                let expires = format_ts(wall_now.now() + HOUR);
+                ok(
+                    201,
+                    &format!(r#"{{"token":"ghs_12_{n}","expires_at":"{expires}"}}"#),
+                )
+            }
+            "GET /installation/repositories?per_page=100&page=1" => ok(
+                200,
+                r#"{"total_count":2,"repositories":[{"full_name":"rawphp/one"},{"full_name":"RawPHP/Two"}]}"#,
+            ),
+            other => panic!("unexpected call {other}"),
+        }));
+        let secrets = holding(&["rawphp"]);
+        secrets
+            .set("github:softfac-bot", "ghp_loginTokenValue0123456789")
+            .unwrap();
+        let trackers = crate::factory::credential::Trackers::with_app_tokens(
+            secrets.clone(),
+            Arc::new(crate::clock::FakeClock::new()),
+            Arc::new(minter(secrets, github, &wall)),
+        );
+        let logins = ["softfac-bot".to_owned()];
+        let Some(crate::factory::credential::Credential::Login { .. }) =
+            trackers.credential("rawphp/three", &logins)
+        else {
+            panic!("the App does not reach rawphp/three");
+        };
+        failing.store(true, Ordering::SeqCst);
+        let Err(crate::factory::github::NoPoster::Later(_)) =
+            trackers.review_poster("rawphp/one", &logins)
+        else {
+            panic!("a failed mint for a repo the App reaches waits");
+        };
+        let poster = trackers.review_poster("rawphp/three", &logins).unwrap();
+        assert_eq!(poster.login, "softfac-bot");
+        let Err(crate::factory::github::NoPoster::Later(_)) =
+            trackers.review_poster("rawphp/four", &logins)
+        else {
+            panic!("a repo whose reach is not known waits out the backoff");
+        };
+    }
+
+    struct LoginsUnreadable(MemorySecrets);
+
+    impl Secrets for LoginsUnreadable {
+        fn get(&self, name: &str) -> Result<Option<String>, crate::secrets::SecretsError> {
+            if name.starts_with("github:") {
+                return Err(crate::secrets::SecretsError::Unreadable {
+                    path: "/secrets.json".into(),
+                });
+            }
+            self.0.get(name)
+        }
+        fn set(&self, name: &str, value: &str) -> Result<(), crate::secrets::SecretsError> {
+            self.0.set(name, value)
+        }
+        fn update(
+            &self,
+            name: &str,
+            edit: crate::secrets::Edit<'_>,
+        ) -> Result<(), crate::secrets::SecretsError> {
+            self.0.update(name, edit)
+        }
+    }
+
+    #[test]
+    fn a_login_poster_whose_token_cannot_be_read_now_is_asked_again() {
+        let wall = Wall::at(NOW);
+        let secrets: Arc<dyn Secrets> = Arc::new(LoginsUnreadable(MemorySecrets::default()));
+        let trackers = crate::factory::credential::Trackers::with_app_tokens(
+            secrets.clone(),
+            Arc::new(crate::clock::FakeClock::new()),
+            Arc::new(AppTokens::new(
+                secrets,
+                Arc::new(github(&wall)),
+                wall.clock(),
+            )),
+        );
+        let Err(crate::factory::github::NoPoster::Later(error)) =
+            trackers.review_poster("acme/thing", &["softfac-bot".into()])
+        else {
+            panic!("the review waits for the store");
+        };
+        assert!(error.to_string().contains("could not be read"), "{error}");
+    }
+
+    #[test]
+    fn a_review_mint_github_does_not_answer_is_asked_again_and_one_it_refuses_is_not() {
+        use crate::factory::github::{NoPoster, OtherKind, TrackerError};
+        let owner = || "acme".to_owned();
+        let call = "POST /app/installations/{id}/access_tokens";
+        let later = [
+            MintError::Refused {
+                owner: owner(),
+                call,
+                status: 503,
+            },
+            MintError::Network {
+                owner: owner(),
+                reason: "connection reset".into(),
+            },
+            MintError::Answer {
+                owner: owner(),
+                call,
+            },
+            MintError::Store {
+                owner: owner(),
+                reason: "the keychain is locked".into(),
+            },
+        ];
+        for error in later {
+            let NoPoster::Later(TrackerError::Other {
+                kind: OtherKind::NoAnswer,
+                ..
+            }) = NoPoster::from(error)
+            else {
+                panic!("not asked again");
+            };
+        }
+        let limited = MintError::RateLimited {
+            owner: owner(),
+            call,
+            status: 429,
+        };
+        assert!(matches!(
+            NoPoster::from(limited),
+            NoPoster::Later(TrackerError::RateLimited { .. })
+        ));
+        let never = [
+            MintError::Refused {
+                owner: owner(),
+                call,
+                status: 422,
+            },
+            MintError::NoApp { owner: owner() },
+            MintError::KeyRefused { owner: owner() },
+            MintError::NoInstallation { owner: owner() },
+        ];
+        for error in never {
+            assert!(matches!(NoPoster::from(error), NoPoster::Never(_)));
         }
     }
 
@@ -1508,6 +1849,7 @@ mod tests {
             method: Method::Get,
             path: "/app".into(),
             bearer: jwt.clone(),
+            body: None,
         };
         for debug in [
             format!("{token:?}"),
@@ -1567,6 +1909,7 @@ mod tests {
                 method: Method::Post,
                 path: "/app/installations/11/access_tokens".into(),
                 bearer: "the-jwt".into(),
+                body: Some(r#"{"repositories":["foundry"]}"#.into()),
             })
             .unwrap();
         assert_eq!(
@@ -1578,6 +1921,7 @@ mod tests {
                 method: Method::Get,
                 path: "/app".into(),
                 bearer: "the-token".into(),
+                body: None,
             })
             .unwrap();
         assert_eq!(missing.status, 404);
@@ -1598,6 +1942,15 @@ mod tests {
             assert_eq!(header("accept"), Some("application/vnd.github+json"));
             assert_eq!(header("x-github-api-version"), Some("2022-11-28"));
         }
+        let content_type = |at: usize| {
+            seen[at]
+                .1
+                .iter()
+                .find(|(n, _)| n == "content-type")
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(content_type(0).as_deref(), Some("application/json"));
+        assert_eq!(content_type(1), None);
     }
 
     #[test]
@@ -1611,6 +1964,7 @@ mod tests {
                 method: Method::Get,
                 path: "/app".into(),
                 bearer: "the-jwt-0123456789".into(),
+                body: None,
             })
             .unwrap_err();
         assert!(!reason.is_empty());

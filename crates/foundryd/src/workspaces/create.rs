@@ -1,14 +1,14 @@
 use std::ffi::OsStr;
-use std::io;
-use std::path::Path;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
 
 use foundry_proto::ids::{ProjectId, WorkspaceId};
 use foundry_proto::record::Workspace;
 
 use super::{
-    Branched, Checkout, FactoryTag, Inner, Marker, Plan, SETUP_LIMITED, Setup, WorkspaceError,
-    branch_refused, fold, is_commit_id, legacy_able, lock, marker_of, safe_branch, setup, sh,
-    worktrees_in,
+    Branched, Checkout, FactoryTag, Inner, Marker, Plan, ReviewSetup, SETUP_LIMITED, Setup,
+    WorkspaceError, branch_refused, fold, is_commit_id, legacy_able, lock, marker_of, safe_branch,
+    setup, sh, worktrees_in,
 };
 
 impl Inner {
@@ -35,6 +35,7 @@ impl Inner {
             }
             _ => {}
         }
+        let env = self.setup_env(&provision, factory.is_some()).await?;
         let (repo, logins) = self
             .with_store(move |store| {
                 let settings = store.settings()?;
@@ -58,7 +59,7 @@ impl Inner {
         if let Some(tag) = factory
             && let Some((made, due)) = self.answered(project, tag, name).await?
         {
-            return self.retry_setup(made, due).await;
+            return self.retry_setup(made, due, env).await;
         }
         let auth = match logins {
             Some(logins) => Some(self.auth(logins).await?),
@@ -184,7 +185,7 @@ impl Inner {
                 base: base.to_owned(),
                 setup: None,
             };
-            let argv = self.resolve_setup(&folder, provision).await;
+            let argv = self.resolve_setup(&folder, provision).await?;
             if let Some(tag) = factory {
                 self.mark(project, id, tag, name, argv.clone()).await?;
             }
@@ -200,14 +201,14 @@ impl Inner {
                 return Err(e);
             }
         };
-        self.start_setup(body, &folder, argv, factory.is_some())
-            .await
+        self.start_setup(body, &folder, argv, env).await
     }
 
     async fn retry_setup(
         &self,
         made: Workspace,
         due: Option<Vec<String>>,
+        env: Vec<(String, String)>,
     ) -> Result<WorkspaceId, WorkspaceError> {
         let id = made.id;
         let Some(due) = due else {
@@ -217,11 +218,15 @@ impl Inner {
             return Ok(id);
         }
         let folder = self.folder(&made).await;
-        self.start_setup(made, &folder, Some(due), true).await
+        self.start_setup(made, &folder, Some(due), env).await
     }
 
-    async fn resolve_setup(&self, folder: &Path, provision: Setup) -> Option<Vec<String>> {
-        match provision {
+    async fn resolve_setup(
+        &self,
+        folder: &Path,
+        provision: Setup,
+    ) -> Result<Option<Vec<String>>, WorkspaceError> {
+        Ok(match provision {
             Setup::Own => setup(folder).await,
             Setup::Commands { commands, .. } if commands.is_empty() => None,
             Setup::Commands {
@@ -232,7 +237,78 @@ impl Inner {
                 std::iter::once(limit_secs.to_string()).chain(commands),
             )),
             Setup::None => None,
+            Setup::Review(review) => Some(self.review_request(folder, review).await?),
+        })
+    }
+
+    async fn setup_env(
+        &self,
+        provision: &Setup,
+        tagged: bool,
+    ) -> Result<Vec<(String, String)>, WorkspaceError> {
+        let Setup::Review(review) = provision else {
+            return Ok(if tagged {
+                crate::git_auth::helpers_off_env()
+            } else {
+                Vec::new()
+            });
+        };
+        if review.token.is_empty() {
+            return Err(WorkspaceError::ReviewNotReady(
+                "the review came with no GitHub token".into(),
+            ));
         }
+        let mut env: Vec<(String, String)> = crate::git_auth::helpers_off_env()
+            .into_iter()
+            .filter(|(key, _)| key != "GITHUB_TOKEN")
+            .collect();
+        env.push(("GITHUB_TOKEN".into(), review.token.clone()));
+        let Some(url) = crate::sessions::gateway_url(self.gateway_url.clone()) else {
+            return Ok(env);
+        };
+        let secrets = self.secrets.clone();
+        let key = tokio::task::spawn_blocking(move || match secrets {
+            Some(secrets) => secrets.get(crate::secrets::GATEWAY),
+            None => Ok(None),
+        })
+        .await?;
+        match crate::sessions::gateway(Some(url), key) {
+            Ok(Some(gateway)) => {
+                env.push(("ANTHROPIC_BASE_URL".into(), gateway.base_url));
+                env.push(("ANTHROPIC_AUTH_TOKEN".into(), gateway.key));
+                Ok(env)
+            }
+            Ok(None) => Ok(env),
+            Err(missing) => {
+                tracing::warn!(reason = %missing.log, "a review round cannot start");
+                Err(WorkspaceError::ReviewNotReady(missing.said))
+            }
+        }
+    }
+
+    async fn review_request(
+        &self,
+        folder: &Path,
+        review: ReviewSetup,
+    ) -> Result<Vec<String>, WorkspaceError> {
+        let link = self.review_link.clone();
+        let program = self.review_program.clone();
+        let folder = folder.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            let checkout = link
+                .as_deref()
+                .and_then(super::review_checkout)
+                .ok_or_else(|| {
+                    WorkspaceError::ReviewNotReady("it has no review-gate checkout".into())
+                })?;
+            write_request(&folder, &review, checkout)?;
+            Ok(vec![
+                program.to_string_lossy().into_owned(),
+                "review-round".into(),
+                format!("{REVIEW_SCRATCH}/{REVIEW_REQUEST}"),
+            ])
+        })
+        .await?
     }
 
     async fn start_setup(
@@ -240,15 +316,10 @@ impl Inner {
         body: Workspace,
         folder: &Path,
         argv: Option<Vec<String>>,
-        tagged: bool,
+        env: Vec<(String, String)>,
     ) -> Result<WorkspaceId, WorkspaceError> {
         let id = body.id;
         if let Some(argv) = argv {
-            let env = if tagged {
-                crate::git_auth::helpers_off_env()
-            } else {
-                Vec::new()
-            };
             let terminal = self
                 .terminals
                 .start(id, folder, &argv, &env)
@@ -512,4 +583,68 @@ impl Inner {
             }
         }
     }
+}
+
+const REVIEW_SCRATCH: &str = ".factory";
+const REVIEW_REQUEST: &str = "review-request.json";
+const REVIEW_OUT: &str = ".factory/review-out";
+
+#[derive(serde::Serialize)]
+struct ReviewRequest<'a> {
+    repo: &'a str,
+    pr: u64,
+    issue: u64,
+    attempt: u32,
+    k: u32,
+    base: &'a str,
+    head: &'a str,
+    title: &'a str,
+    body: &'a str,
+    login: &'a str,
+    checkout: PathBuf,
+    out: &'a str,
+}
+
+fn write_request(
+    folder: &Path,
+    review: &ReviewSetup,
+    checkout: PathBuf,
+) -> Result<(), WorkspaceError> {
+    let scratch = folder.join(REVIEW_SCRATCH);
+    match std::fs::symlink_metadata(&scratch) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => {
+            return Err(WorkspaceError::ReviewNotReady(format!(
+                "{REVIEW_SCRATCH} in the reviewed commit is not a plain folder"
+            )));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => std::fs::create_dir(&scratch)?,
+        Err(error) => return Err(error.into()),
+    }
+    let path = scratch.join(REVIEW_REQUEST);
+    match std::fs::remove_file(&path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    let request = ReviewRequest {
+        repo: &review.repo,
+        pr: review.pr,
+        issue: review.issue,
+        attempt: review.attempt,
+        k: review.k,
+        base: &review.base,
+        head: &review.head,
+        title: &review.title,
+        body: &review.body,
+        login: &review.poster,
+        checkout,
+        out: REVIEW_OUT,
+    };
+    let json = serde_json::to_vec(&request).map_err(io::Error::other)?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?
+        .write_all(&json)?;
+    Ok(())
 }
