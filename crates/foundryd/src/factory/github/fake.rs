@@ -2421,64 +2421,34 @@ mod fake_github_typed_calls {
 
     #[test]
     fn every_op_that_changes_github_is_a_write_and_no_other_is() {
-        let changes = [
-            Op::SetState,
-            Op::RetryStuck,
-            Op::Assign,
-            Op::Unassign,
-            Op::CreateIssueComment,
-            Op::CreatePrComment,
-            Op::EditIssueComment,
-            Op::CreateLabel,
-            Op::EnsureLabels,
-            Op::MarkPrReady,
-            Op::MarkPrDraft,
-            Op::PostComment,
-            Op::CommentOnPr,
-            Op::UpsertStatusComment,
-            Op::PostClaim,
-        ];
-        let looks = [
-            Op::Snapshot,
-            Op::ListIssues,
-            Op::Issue,
-            Op::IssueLabels,
-            Op::Approval,
-            Op::ClaimedApproval,
-            Op::TextCheck,
-            Op::TextEditedSince,
-            Op::OpenBlockers,
-            Op::TextBlockers,
-            Op::ActivitySince,
-            Op::PrFeedback,
-            Op::PullRequest,
-            Op::PullRequestText,
-            Op::OpenPullRequestsOnHead,
-            Op::OpenPullRequestsClosing,
-            Op::Checks,
-            Op::PullRequestFiles,
-            Op::ActionsChecks,
-            Op::DefaultBranch,
-            Op::BranchTip,
-            Op::FileAt,
-            Op::IssueComments,
-            Op::LabelNames,
-            Op::NewestOwn,
-        ];
-        assert_eq!(
-            changes
-                .into_iter()
-                .filter(|op| !op.writes())
-                .collect::<Vec<_>>(),
-            Vec::<Op>::new()
-        );
-        assert_eq!(
-            looks
-                .into_iter()
-                .filter(|op| op.writes())
-                .collect::<Vec<_>>(),
-            Vec::<Op>::new()
-        );
+        macro_rules! sorted {
+            (writes: $($write:ident),+; reads: $($read:ident),+ $(,)?) => {{
+                let exhaustive = |op: Op| match op {
+                    $(Op::$write => true,)+
+                    $(Op::$read => false,)+
+                };
+                [$(Op::$write),+]
+                    .into_iter()
+                    .chain([$(Op::$read),+])
+                    .map(move |op| (op, exhaustive(op)))
+            }};
+        }
+        let misfiled: Vec<Op> = sorted!(
+            writes:
+                SetState, RetryStuck, Assign, Unassign, CreateIssueComment, CreatePrComment,
+                EditIssueComment, CreateLabel, EnsureLabels, MarkPrReady, MarkPrDraft, PostComment,
+                CommentOnPr, UpsertStatusComment, PostClaim;
+            reads:
+                Snapshot, ListIssues, Issue, IssueLabels, Approval, ClaimedApproval, TextCheck,
+                TextEditedSince, OpenBlockers, TextBlockers, ActivitySince, PrFeedback, PullRequest,
+                PullRequestText, OpenPullRequestsOnHead, OpenPullRequestsClosing, Checks,
+                PullRequestFiles, ActionsChecks, DefaultBranch, BranchTip, FileAt, IssueComments,
+                LabelNames, NewestOwn,
+        )
+        .filter(|(op, writes)| op.writes() != *writes)
+        .map(|(op, _)| op)
+        .collect();
+        assert_eq!(misfiled, Vec::<Op>::new());
     }
 
     #[test]
