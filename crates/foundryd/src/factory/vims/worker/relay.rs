@@ -11,7 +11,7 @@ use crate::factory::ledger::events::names;
 use crate::factory::ledger::steps;
 use crate::factory::messages;
 use crate::factory::vims::relay::hook;
-use crate::factory::vims::relay::owner::{Plan, Progress};
+use crate::factory::vims::relay::owner::{Plan, Progress, Standing};
 use crate::factory::vims::relay::schedule::Gate;
 use crate::factory::vims::relay::scripts::{self as relay_scripts, Kind, Launch};
 use crate::factory::vims::relay::sends::{Queued, TurnRead};
@@ -736,15 +736,43 @@ impl VimsWorker<'_> {
         if turns_ending(entry) {
             return Ok(());
         }
+        let end = |sent: Option<u64>| {
+            let n = u32::try_from(sent.unwrap_or(0)).unwrap_or(u32::MAX);
+            self.owe(run, entry.clone(), &Step::EndTurn(n)).map(|_| ())
+        };
+        let halted = entry.vims_id.as_deref().and_then(|vims_id| {
+            relay.with(session, |owner, _| {
+                let running = match self.client()?.show(vims_id) {
+                    Ok(shown) => shown.state == WorkspaceState::Running,
+                    Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => false,
+                    Err(error) => {
+                        return Err(WorkerError::Unreachable(format!(
+                            "whether the workspace runs cannot be read ({})",
+                            said(&error)
+                        )));
+                    }
+                };
+                if running {
+                    return Ok(None);
+                }
+                if owner.standing() != Standing::Owned {
+                    return Err(WorkerError::Unreachable(
+                        "the session's owner is not ready to end it".into(),
+                    ));
+                }
+                owner.set_halted(true);
+                Ok(Some(owner.sent()))
+            })
+        });
+        if let Some(sent) = halted.transpose()?.flatten() {
+            return end(sent);
+        }
         match relay.with(session, |owner, ctx| (owner.kill(ctx), owner.sent())) {
             None if self.unrecorded(session) => Ok(()),
             None => Err(WorkerError::Unreachable(
                 "the relay holds no owner for the session yet, so it is not killed yet".into(),
             )),
-            Some((Progress::Done, sent)) => {
-                let n = u32::try_from(sent.unwrap_or(0)).unwrap_or(u32::MAX);
-                self.owe(run, entry.clone(), &Step::EndTurn(n)).map(|_| ())
-            }
+            Some((Progress::Done, sent)) => end(sent),
             Some((Progress::Overtaken, _)) => Err(WorkerError::Unreachable(
                 "the session's owner was overtaken, so it is killed once it is owned again".into(),
             )),
