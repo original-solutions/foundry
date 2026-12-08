@@ -736,6 +736,27 @@ impl VimsWorker<'_> {
         if turns_ending(entry) {
             return Ok(());
         }
+        if let (Some(sent), Some(vims_id)) = (
+            relay.with(session, |owner, _| owner.sent()),
+            entry.vims_id.as_deref(),
+        ) {
+            let running = match self.client()?.show(vims_id) {
+                Ok(shown) => shown.state == WorkspaceState::Running,
+                Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => false,
+                Err(error) => {
+                    return Err(WorkerError::Unreachable(format!(
+                        "whether the workspace runs cannot be read ({})",
+                        said(&error)
+                    )));
+                }
+            };
+            if !running {
+                let n = u32::try_from(sent.unwrap_or(0)).unwrap_or(u32::MAX);
+                self.owe(run, entry.clone(), &Step::EndTurn(n))?;
+                relay.with(session, |owner, _| owner.set_halted(true));
+                return Ok(());
+            }
+        }
         match relay.with(session, |owner, ctx| (owner.kill(ctx), owner.sent())) {
             None if self.unrecorded(session) => Ok(()),
             None => Err(WorkerError::Unreachable(
