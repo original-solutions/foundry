@@ -1982,6 +1982,15 @@ mod factory_file {
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }
 
+    fn worktree_of(pair: &Pair) -> PathBuf {
+        std::fs::read_dir(pair.on_b.data.path().join("worktrees"))
+            .unwrap()
+            .flat_map(|project| std::fs::read_dir(project.unwrap().path()).unwrap())
+            .map(|branch| branch.unwrap().path())
+            .find(|path| path.join(".git").exists())
+            .unwrap()
+    }
+
     async fn made(pair: &Pair, name: &str) -> WorkspaceId {
         let (status, text) = pair
             .call(
@@ -2001,7 +2010,7 @@ mod factory_file {
             || async {
                 let pair = Pair::start().await;
                 let workspace = made(&pair, "gate-1").await;
-                let worktree = pair.on_b.worktree();
+                let worktree = worktree_of(&pair);
                 std::fs::create_dir_all(worktree.join("src")).unwrap();
                 std::fs::create_dir_all(worktree.join("tests")).unwrap();
                 std::fs::write(
