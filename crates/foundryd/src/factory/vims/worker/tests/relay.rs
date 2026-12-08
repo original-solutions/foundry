@@ -1507,7 +1507,7 @@ mod hand_back {
 }
 
 mod hand_back_detach {
-    use super::hold::{idle, keyboard, view};
+    use super::hold::{idle, keyboard, note, view};
     use super::*;
     use foundry_proto::factory::Keyboard;
 
@@ -1590,6 +1590,23 @@ mod hand_back_detach {
             view(&relayed, &relayed.relay),
             (SessionState::Idle, 1, false)
         );
+    }
+
+    #[test]
+    fn a_hand_back_whose_turn_was_already_read_keeps_handing_back_until_the_detach_exits_zero() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        note(&relayed, "turn-read 1");
+        handed_back_while_detaching(&relayed);
+
+        settle(&relayed);
+
+        assert_eq!(keyboard(&relayed), Keyboard::HandingBack { target: 1 });
+
+        detach_exits(&relayed, 0);
+        settle(&relayed);
+
+        assert_eq!(keyboard(&relayed), Keyboard::Factory);
     }
 }
 
