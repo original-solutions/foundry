@@ -13073,9 +13073,9 @@ mod a_gate_failure_owed_to_the_session {
         let report = rig.pass();
         let said = format!("{report:?}");
         assert!(said.contains("queued and not typed yet"), "{said}");
-        let lines = lines(rig, &run);
-        assert!(lines.iter().any(|l| l == "gate-sending 1 1"), "{lines:?}");
-        assert!(!lines.iter().any(|l| l == "gate_sent_back"), "{lines:?}");
+        let sent = lines(rig, &run);
+        assert!(sent.iter().any(|l| l == "gate-sending 1 1"), "{sent:?}");
+        assert!(!sent.iter().any(|l| l == "gate_sent_back"), "{sent:?}");
         show(rig, SessionState::Working, 1, 4, None);
         rig.pass();
         assert!(!lines(rig, &run).iter().any(|l| l == "turn-read 2"));
@@ -13084,11 +13084,13 @@ mod a_gate_failure_owed_to_the_session {
 
     fn done_at_turn_two(rig: &mut Rig, state: SessionState) {
         show(rig, state, 2, 5, None);
-        rig.worker.inner.on_turn(Ok(TurnText {
-            message: format!("Fixed.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
-            question: None,
-            api_error: None,
-        }));
+        for _ in 0..2 {
+            rig.worker.inner.on_turn(Ok(TurnText {
+                message: format!("Fixed.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
+                question: None,
+                api_error: None,
+            }));
+        }
         rig.worker
             .inner
             .on_send(Err(SendRefused::CountRose { now: 2 }));
