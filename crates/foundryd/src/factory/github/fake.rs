@@ -8,7 +8,7 @@
 //! and a label write it answers well is counted for its repo, as the `gh` seam counts it.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{RunId, TurnMode};
