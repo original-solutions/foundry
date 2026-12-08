@@ -13,13 +13,13 @@ GitHub's `closedByPullRequestsReferences` links a closing pull request only when
 ## Decision
 
 - `retry_stuck` passes no App bot to `text_check`. Only the instructors' approval keeps the text unchanged for a Retry. This is stricter than a run's text checks. Being stricter can only refuse a retry; it never approves text.
-- `open_pull_requests_closing` reads the open pull requests that close an issue with `CLOSING_PRS_QUERY`, in one call. It finds pull requests onto the default branch only. A pull request onto another base is found only through the ledger: `existing_pull_request` first reads, by number, each pull request an earlier run of the issue recorded (`pr_opened`, then `pr_left`), before it asks this query. A bot author's login is written `app/<login>`, as `gh pr list` writes it.
+- `open_pull_requests_closing` reads the open pull requests that close an issue with `CLOSING_PRS_QUERY`, in one call. It finds pull requests onto the default branch only. A pull request onto another base is found only through the ledger: `existing_pull_request` first reads, by number, the newest pull request each earlier run of the issue recorded with `pr_opened`, then that run's newest `pr_left`, before it asks this query. A bot author's login is written `app/<login>`, as `gh pr list` writes it.
 
 ## Consequences
 
 - An issue the App bot edited after an instructor approved it cannot be retried until an instructor approves it again.
 - Dropping the ledger lookup in `existing_pull_request` as redundant would miss an open pull request onto a base that is not the default.
-- An open pull request onto another base that no earlier run recorded is not found, and the run starts a new branch.
+- An open pull request onto another base that no earlier run recorded as its newest is not found, and the run does not resume it. It continues an earlier attempt's branch when `continuation` names one, else it starts from the base.
 
 ## Code
 
