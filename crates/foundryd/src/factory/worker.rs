@@ -3728,4 +3728,78 @@ mod tests {
             assert!(matches!(answer, Err(WorkerError::Failed(_))), "{answer:?}");
         }
     }
+
+    mod factory_file {
+        use super::*;
+
+        fn read() -> FileRead {
+            FileRead {
+                text: Some("receipt".into()),
+                head: "abc123".into(),
+                status: vec!["a.rs".into()],
+                blobs: ["a.rs".to_owned()].into(),
+                texts: [("a.rs".to_owned(), "fn a() {}".to_owned())].into(),
+            }
+        }
+
+        #[test]
+        fn each_factory_file_names_its_path() {
+            assert_eq!(FactoryFile::AcReceipt.path(), ".factory/ac-receipt.txt");
+            assert_eq!(
+                FactoryFile::ReviewResult.path(),
+                ".factory/review-result.txt"
+            );
+        }
+
+        #[test]
+        fn the_fake_records_a_file_read_and_answers_from_its_script_then_with_nothing() {
+            let fake = FakeWorker::new();
+            let ws = WorkspaceId(id(5));
+            fake.on_factory_file(Ok(read()));
+            fake.on_factory_file(Err(WorkerError::Failed("no".into())));
+
+            let first = fake.factory_file(ws, FactoryFile::AcReceipt, "abc123");
+            let second = fake.factory_file(ws, FactoryFile::ReviewResult, "abc123");
+            let third = fake.factory_file(ws, FactoryFile::ReviewResult, "def456");
+
+            assert_eq!(first, Ok(read()));
+            assert_eq!(second, Err(WorkerError::Failed("no".into())));
+            assert_eq!(third, Ok(FileRead::default()));
+            assert_eq!(
+                fake.calls(),
+                vec![
+                    Call::FactoryFile {
+                        workspace: ws,
+                        file: FactoryFile::AcReceipt,
+                        commit: "abc123".into()
+                    },
+                    Call::FactoryFile {
+                        workspace: ws,
+                        file: FactoryFile::ReviewResult,
+                        commit: "abc123".into()
+                    },
+                    Call::FactoryFile {
+                        workspace: ws,
+                        file: FactoryFile::ReviewResult,
+                        commit: "def456".into()
+                    },
+                ]
+            );
+        }
+
+        #[test]
+        fn routed_asks_the_fleet_for_a_workspace_no_host_owns() {
+            let fleet = FakeWorker::new();
+            fleet.on_factory_file(Ok(read()));
+            let routed = Routed {
+                fleet: &fleet,
+                host: None,
+            };
+
+            let answer = routed.factory_file(WorkspaceId(id(5)), FactoryFile::AcReceipt, "abc");
+
+            assert_eq!(answer, Ok(read()));
+            assert_eq!(fleet.calls().len(), 1);
+        }
+    }
 }

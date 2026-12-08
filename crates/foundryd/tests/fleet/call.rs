@@ -175,12 +175,14 @@ impl Served {
                 gateway_url: Some("http://127.0.0.1:9/gateway".into()),
             },
         );
-        let sessions = Arc::new(match factory {
-            Some(factory) => sessions.with_secrets(factory.secrets),
-            None => sessions.with_secrets(Held::with_key()),
-        });
+        let secrets = match factory {
+            Some(factory) => factory.secrets,
+            None => Held::with_key(),
+        };
+        let sessions = Arc::new(sessions.with_secrets(secrets.clone()));
         let hook_router = sessions.router();
-        let api = Api::new(store, peers, terminals, workspaces, sessions, Vec::new());
+        let mut api = Api::new(store, peers, terminals, workspaces, sessions, Vec::new());
+        api.secrets = Some(secrets);
         let kept = api.clone();
         let placing = api.clone();
         let listener = api::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
@@ -1741,6 +1743,10 @@ fn a_worker_route_without_the_carried_mark_or_with_a_browsers_headers_is_404_on_
                 (path.clone(), Some(start)),
                 (format!("/api/workspaces/{workspace}/factory/end"), None),
                 (
+                    format!("/api/workspaces/{workspace}/factory/file"),
+                    Some(json!({"path": ".factory/review-result.txt", "commit": "abc123"})),
+                ),
+                (
                     format!("/api/sessions/{session}/factory/message"),
                     Some(json!({"message": {"line": "hi", "body": null}, "only_if_prompts": null})),
                 ),
@@ -1959,6 +1965,155 @@ mod gate_session {
                 assert_eq!(status, 200, "{text}");
                 assert_eq!(session_of(&text), session);
                 assert_eq!(pair.sessions_in(workspace), 1);
+            },
+        );
+    }
+}
+
+mod factory_file {
+    use super::*;
+
+    fn head_of(dir: &Path) -> String {
+        let out = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    async fn made(pair: &Pair, name: &str) -> WorkspaceId {
+        let (status, text) = pair
+            .call(
+                "/api/factory/workspaces",
+                Some(pair.create(name, json!({"kind": "none"}))),
+            )
+            .await;
+        assert_eq!(status, 201, "{text}");
+        workspace_of(&text)
+    }
+
+    #[test]
+    fn a_read_called_on_a_is_answered_by_b_with_the_receipt_hidden_and_its_head_status_blobs_and_texts()
+     {
+        isolated(
+            "factory_file::a_read_called_on_a_is_answered_by_b_with_the_receipt_hidden_and_its_head_status_blobs_and_texts",
+            || async {
+                let pair = Pair::start().await;
+                let workspace = made(&pair, "gate-1").await;
+                let worktree = pair.on_b.worktree();
+                std::fs::create_dir_all(worktree.join("src")).unwrap();
+                std::fs::create_dir_all(worktree.join("tests")).unwrap();
+                std::fs::write(
+                    worktree.join("src/a.rs"),
+                    "fn a() {}
+",
+                )
+                .unwrap();
+                std::fs::write(
+                    worktree.join("tests/a.rs"),
+                    "#[test]
+fn a() {}
+",
+                )
+                .unwrap();
+                git(&worktree, &["add", "src/a.rs", "tests/a.rs"]);
+                git(&worktree, &["commit", "-q", "-m", "work"]);
+                let commit = head_of(&worktree);
+                std::fs::create_dir_all(worktree.join(".factory")).unwrap();
+                let receipt = format!(
+                    "criterion: One {TOKEN}.
+test: tests/a.rs
+implementation: src/a.rs
+implementation: gone.rs
+result: pass
+"
+                );
+                std::fs::write(worktree.join(".factory/ac-receipt.txt"), &receipt).unwrap();
+                let path = format!("/api/workspaces/{workspace}/factory/file");
+                let ask = json!({"path": ".factory/ac-receipt.txt", "commit": commit});
+
+                let (status, text) = pair.call(&path, Some(ask)).await;
+
+                assert_eq!(status, 200, "{text}");
+                assert!(!text.contains(TOKEN), "the answer holds the token: {text}");
+                let answer: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(answer["head"], commit.as_str());
+                assert_eq!(answer["status"], json!([".factory/ac-receipt.txt"]));
+                assert_eq!(answer["blobs"], json!(["src/a.rs", "tests/a.rs"]));
+                assert_eq!(
+                    answer["texts"],
+                    json!({"tests/a.rs": "#[test]
+fn a() {}
+"})
+                );
+                let shown = answer["text"].as_str().unwrap();
+                assert!(shown.starts_with("criterion: One "), "{shown}");
+                assert!(shown.contains("test: tests/a.rs"), "{shown}");
+            },
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_not_there_has_no_text() {
+        isolated(
+            "factory_file::a_file_that_is_not_there_has_no_text",
+            || async {
+                let pair = Pair::start().await;
+                let workspace = made(&pair, "gate-1").await;
+                let path = format!("/api/workspaces/{workspace}/factory/file");
+                let ask = json!({"path": ".factory/review-result.txt", "commit": "abc123"});
+
+                let (status, text) = pair.call(&path, Some(ask)).await;
+
+                assert_eq!(status, 200, "{text}");
+                let answer: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(answer["text"], Value::Null);
+                assert_eq!(answer["blobs"], json!([]));
+                assert_eq!(answer["texts"], json!({}));
+            },
+        );
+    }
+
+    #[test]
+    fn a_path_outside_the_two_files_a_bad_commit_or_another_field_is_422() {
+        isolated(
+            "factory_file::a_path_outside_the_two_files_a_bad_commit_or_another_field_is_422",
+            || async {
+                let pair = Pair::start().await;
+                let workspace = made(&pair, "gate-1").await;
+                let path = format!("/api/workspaces/{workspace}/factory/file");
+                for ask in [
+                    json!({"path": ".factory/other.txt", "commit": "abc123"}),
+                    json!({"path": "../.factory/ac-receipt.txt", "commit": "abc123"}),
+                    json!({"path": ".factory/ac-receipt.txt", "commit": "--all"}),
+                    json!({"path": ".factory/ac-receipt.txt", "commit": ""}),
+                    json!({"path": ".factory/ac-receipt.txt", "commit": "abc123", "more": 1}),
+                    json!({"path": ".factory/ac-receipt.txt"}),
+                ] {
+                    let (status, text) = pair.call(&path, Some(ask.clone())).await;
+                    assert_eq!(status, 422, "{ask}: {text}");
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn a_workspace_another_machine_owns_is_404_where_the_call_is_answered() {
+        isolated(
+            "factory_file::a_workspace_another_machine_owns_is_404_where_the_call_is_answered",
+            || async {
+                let pair = Pair::start().await;
+                let workspace = made(&pair, "gate-1").await;
+                let path = format!("/api/workspaces/{workspace}/factory/file");
+                let ask = json!({"path": ".factory/ac-receipt.txt", "commit": "abc123"});
+
+                let (status, text) = pair
+                    .on_a
+                    .post_with(&path, Some(ask), &[(CARRIED, "1".into())])
+                    .await;
+
+                assert_eq!(status, 404, "{text}");
             },
         );
     }

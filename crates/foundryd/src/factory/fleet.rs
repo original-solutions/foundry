@@ -831,4 +831,61 @@ mod tests {
             assert_eq!(keys, ["effort", "message", "model", "project"]);
         }
     }
+
+    mod factory_file {
+        use super::*;
+
+        #[test]
+        fn a_file_read_is_the_file_route_with_the_path_and_the_commit() {
+            let id = uuid::Uuid::from_u128(0x55);
+
+            let request = file_request(WorkspaceId(id), FactoryFile::AcReceipt, "abc123");
+
+            assert_eq!(
+                request,
+                Request {
+                    path: format!("/api/workspaces/{id}/factory/file"),
+                    body: Some(serde_json::json!({
+                        "path": ".factory/ac-receipt.txt",
+                        "commit": "abc123",
+                    })),
+                }
+            );
+        }
+
+        #[test]
+        fn the_answer_is_read_into_a_file_read_and_a_missing_file_has_no_text() {
+            let read = file_read(&answer(
+                200,
+                r#"{"text":null,"head":"abc","status":["a.rs"],"blobs":["a.rs"],"texts":{"a.rs":"x"}}"#,
+            ))
+            .unwrap();
+
+            assert_eq!(
+                read,
+                FileRead {
+                    text: None,
+                    head: "abc".into(),
+                    status: vec!["a.rs".into()],
+                    blobs: ["a.rs".to_owned()].into(),
+                    texts: [("a.rs".to_owned(), "x".to_owned())].into(),
+                }
+            );
+        }
+
+        #[test]
+        fn a_refused_or_unreadable_answer_is_a_failure_naming_the_reason() {
+            let refused = file_read(&answer(404, "no workspace x here"));
+            let unreadable = file_read(&answer(200, "not json"));
+
+            assert_eq!(
+                refused,
+                Err(WorkerError::Failed("no workspace x here".into()))
+            );
+            assert!(
+                matches!(unreadable, Err(WorkerError::Failed(_))),
+                "{unreadable:?}"
+            );
+        }
+    }
 }

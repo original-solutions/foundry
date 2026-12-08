@@ -1954,6 +1954,177 @@ mod tests {
         assert_eq!(last_bytes(&text, 12), text);
         assert_eq!(last_bytes("short", TAIL_LIMIT), "short");
     }
+
+    mod factory_file {
+        use std::path::Path;
+
+        use tempfile::TempDir;
+
+        use super::*;
+
+        fn git(dir: &Path, args: &[&str]) {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        }
+
+        fn write(dir: &Path, path: &str, text: &str) {
+            let file = dir.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+
+        fn repo() -> TempDir {
+            let dir = tempfile::tempdir().unwrap();
+            git(dir.path(), &["init", "-q", "-b", "main"]);
+            write(dir.path(), "src/a.rs", "fn a() {}\n");
+            write(dir.path(), "tests/a.rs", "#[test]\nfn a() {}\n");
+            write(dir.path(), "old.txt", "old\n");
+            git(dir.path(), &["add", "."]);
+            git(dir.path(), &["commit", "-q", "-m", "first"]);
+            dir
+        }
+
+        fn head(dir: &Path) -> String {
+            let out = std::process::Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        }
+
+        #[test]
+        fn a_missing_file_has_no_text_and_the_head_is_read_with_a_clean_status() {
+            let dir = repo();
+
+            let read = file_read(dir.path(), FactoryFile::ReviewResult, &head(dir.path()));
+
+            assert_eq!(read.text, None);
+            assert_eq!(read.head, head(dir.path()));
+            assert_eq!(read.status, Vec::<String>::new());
+            assert!(read.blobs.is_empty() && read.texts.is_empty());
+        }
+
+        #[test]
+        fn a_review_result_is_read_as_text_and_names_no_blobs() {
+            let dir = repo();
+            write(dir.path(), ".factory/review-result.txt", "pass\n");
+            let sha = head(dir.path());
+
+            let read = file_read(dir.path(), FactoryFile::ReviewResult, &sha);
+
+            assert_eq!(read.text.as_deref(), Some("pass\n"));
+            assert_eq!(read.status, vec![".factory/review-result.txt".to_owned()]);
+            assert!(read.blobs.is_empty() && read.texts.is_empty());
+        }
+
+        #[test]
+        fn the_status_names_each_changed_and_untracked_path_and_a_rename_by_its_new_path() {
+            let dir = repo();
+            write(dir.path(), "src/a.rs", "fn changed() {}\n");
+            write(dir.path(), "new/one.txt", "1\n");
+            write(dir.path(), "new/two.txt", "2\n");
+            git(dir.path(), &["mv", "old.txt", "renamed.txt"]);
+            let sha = head(dir.path());
+
+            let read = file_read(dir.path(), FactoryFile::AcReceipt, &sha);
+
+            let mut status = read.status;
+            status.sort();
+            assert_eq!(
+                status,
+                vec!["new/one.txt", "new/two.txt", "renamed.txt", "src/a.rs"]
+            );
+        }
+
+        #[test]
+        fn a_receipt_names_the_blobs_of_the_commit_and_the_text_of_its_tests_only() {
+            let dir = repo();
+            let receipt = "criterion: One.\n\
+                test: tests/a.rs\n\
+                test: verified old.txt\n\
+                implementation: src/a.rs\n\
+                implementation: src\n\
+                implementation: missing.rs\n\
+                implementation: ../outside.rs\n\
+                implementation: /etc/passwd\n\
+                result: pass\n";
+            write(dir.path(), ".factory/ac-receipt.txt", receipt);
+            let sha = head(dir.path());
+
+            let read = file_read(dir.path(), FactoryFile::AcReceipt, &sha);
+
+            assert_eq!(read.text.as_deref(), Some(receipt));
+            let blobs: Vec<&str> = read.blobs.iter().map(String::as_str).collect();
+            assert_eq!(blobs, vec!["old.txt", "src/a.rs", "tests/a.rs"]);
+            assert_eq!(
+                read.texts.into_iter().collect::<Vec<_>>(),
+                vec![("tests/a.rs".to_owned(), "#[test]\nfn a() {}\n".to_owned())]
+            );
+        }
+
+        #[test]
+        fn a_path_is_blob_of_the_named_commit_not_of_the_worktree() {
+            let dir = repo();
+            let first = head(dir.path());
+            write(dir.path(), "later.rs", "fn later() {}\n");
+            git(dir.path(), &["add", "later.rs"]);
+            git(dir.path(), &["commit", "-q", "-m", "second"]);
+            write(
+                dir.path(),
+                ".factory/ac-receipt.txt",
+                "criterion: One.\ntest: later.rs\nimplementation: src/a.rs\nresult: pass\n",
+            );
+
+            let read = file_read(dir.path(), FactoryFile::AcReceipt, &first);
+
+            let blobs: Vec<&str> = read.blobs.iter().map(String::as_str).collect();
+            assert_eq!(blobs, vec!["src/a.rs"]);
+            assert_eq!(read.head, head(dir.path()));
+        }
+
+        #[test]
+        fn only_the_two_factory_files_are_named_and_a_commit_is_hex() {
+            assert_eq!(
+                factory_file_named(".factory/ac-receipt.txt"),
+                Some(FactoryFile::AcReceipt)
+            );
+            assert_eq!(
+                factory_file_named(".factory/review-result.txt"),
+                Some(FactoryFile::ReviewResult)
+            );
+            assert_eq!(factory_file_named(".factory/other.txt"), None);
+            assert_eq!(factory_file_named("../.factory/ac-receipt.txt"), None);
+            assert!(is_commit("0123456789abcdef0123456789abcdef01234567"));
+            assert!(is_commit("abc123"));
+            assert!(!is_commit(""));
+            assert!(!is_commit("--all"));
+            assert!(!is_commit("HEAD"));
+            assert!(!is_commit(&"a".repeat(41)));
+        }
+
+        #[test]
+        fn a_linked_factory_file_that_leaves_the_worktree_is_not_read() {
+            let dir = repo();
+            let outside = tempfile::tempdir().unwrap();
+            write(outside.path(), "secret.txt", "outside\n");
+            std::fs::create_dir_all(dir.path().join(".factory")).unwrap();
+            std::os::unix::fs::symlink(
+                outside.path().join("secret.txt"),
+                dir.path().join(".factory/review-result.txt"),
+            )
+            .unwrap();
+
+            let read = file_read(dir.path(), FactoryFile::ReviewResult, &head(dir.path()));
+
+            assert_eq!(read.text, None);
+        }
+    }
 }
 
 /// The Factory view's routes, served for one or more machines on loopback ports over peers

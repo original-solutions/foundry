@@ -558,6 +558,8 @@ mod tests {
         assert_eq!(session, Some(Worker::Start(w)));
         let end = at(format!("/api/workspaces/{id}/factory/end"));
         assert_eq!(end, Some(Worker::End(w)));
+        let file = at(format!("/api/workspaces/{id}/factory/file"));
+        assert_eq!(file, Some(Worker::File(w)));
         let message = at(format!("/api/sessions/{id}/factory/message"));
         assert_eq!(message, Some(Worker::Message(s)));
         let turn = at(format!("/api/sessions/{id}/factory/turn"));
