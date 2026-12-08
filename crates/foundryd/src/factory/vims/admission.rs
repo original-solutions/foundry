@@ -764,6 +764,10 @@ mod tests {
             build_create_repo(&key(&run, Role::Build, &Step::Start(1), 1)),
             None
         );
+        for tail in ["x", "", "1:2"] {
+            let key = format!("foundry:{run}:build:create:{tail}");
+            assert_eq!(build_create_repo(&key), None, "{key}");
+        }
         for step in [Step::Create, Step::Start(1), Step::Gate(2)] {
             let (first, second) = (
                 key(&run, Role::Build, &step, 1),
