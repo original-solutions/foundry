@@ -4,7 +4,7 @@ use foundry_proto::ids::{MachineId, WorkspaceId};
 
 use super::{
     ARCHIVE_TRIES, Archive, Gate, GateStep, LEFT_GONE, LEFT_REFUSED, LEFT_UNREACHABLE,
-    LEFT_UNSHOWN, Mode, Req, UNSEEN_PASSES, archive_call,
+    LEFT_UNSHOWN, Mode, Req, ReqKind, UNSEEN_PASSES, archive_call,
 };
 use crate::factory::gate;
 use crate::factory::ledger::steps::Step;
@@ -94,7 +94,12 @@ impl Gate<'_, '_> {
         self.stuck(code, stop)
     }
 
-    pub(super) fn archive_gate(&self, req: &Req, mode: Mode) -> Result<Archive, RunError> {
+    pub(super) fn archive_gate(
+        &self,
+        kind: ReqKind,
+        req: &Req,
+        mode: Mode,
+    ) -> Result<Archive, RunError> {
         if req.archived {
             return Ok(Archive::Done);
         }
@@ -102,7 +107,7 @@ impl Gate<'_, '_> {
             return Ok(Archive::Done);
         }
         let ctx = self.ctx;
-        let name = req.workspace_name(self.run);
+        let name = kind.workspace_name(self.run, req.k);
         let live = ctx.view.workspaces_named(ctx.project.id, &name);
         let recorded = req.created.as_deref().map(workspace_id).transpose()?;
         let mut ids: Vec<WorkspaceId> = recorded.into_iter().collect();
@@ -197,11 +202,11 @@ impl Gate<'_, '_> {
 
     pub(super) fn archive_all(&self) -> Result<(), RunError> {
         let (_, log) = self.fresh()?;
-        for req in log
+        for (kind, req) in log
             .all_reqs()
-            .filter(|req| !req.archived && req.left.is_none())
+            .filter(|(_, req)| !req.archived && req.left.is_none())
         {
-            self.archive_gate(req, Mode::Exit)?;
+            self.archive_gate(kind, req, Mode::Exit)?;
         }
         Ok(())
     }

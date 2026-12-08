@@ -6266,7 +6266,7 @@ mod a_gate_that_waits_on_its_host {
             url: seen.last_pr.unwrap().url,
             session: session_id(&seen.thread_id.unwrap()).unwrap(),
         };
-        let req = Log::read(&events).reqs.last().cloned().unwrap();
+        let req = Log::read(&events).gates.reqs.last().cloned().unwrap();
         let mut slots = Slots {
             runs_free: 0,
             gates_free: 0,
@@ -6296,7 +6296,7 @@ mod a_gate_that_waits_on_its_host {
             url: seen.last_pr.unwrap().url,
             session: session_id(&seen.thread_id.unwrap()).unwrap(),
         };
-        let req = Log::read(&events).reqs.last().cloned().unwrap();
+        let req = Log::read(&events).gates.reqs.last().cloned().unwrap();
         let mut slots = Slots {
             runs_free: 0,
             gates_free: 0,
@@ -8936,9 +8936,9 @@ mod typed_step {
 
     fn read(variant: &str, log: &Log) -> bool {
         match variant {
-            "GateRequested" => !log.reqs.is_empty(),
-            "GateCouldNotRun" => !log.cnrs.is_empty(),
-            "GateWaiting" => log.waited == 1,
+            "GateRequested" => !log.gates.reqs.is_empty(),
+            "GateCouldNotRun" => !log.gates.cnrs.is_empty(),
+            "GateWaiting" => log.gates.waited == 1,
             "ChecksWaiting" => log.checks_wait.is_some(),
             "CiWaiting" => !log.ci.is_empty(),
             "GateHeadMoved" => !log.moved.is_empty(),
@@ -9046,14 +9046,18 @@ mod typed_end_step {
 
     fn read(variant: &str, log: &Log) -> bool {
         match variant {
-            "GateCreated" => log.reqs.iter().any(|req| req.created.is_some()),
-            "GateEnded" => log.reqs.iter().any(|req| req.ended.is_some()),
-            "GateUnseen" => log.reqs.iter().any(|req| req.unseen == 1),
-            "GateArchiving" => log.reqs.iter().any(|req| req.archiving),
-            "GateArchived" => log.reqs.iter().any(|req| req.archived),
-            "GateArchiveWaiting" => log.reqs.iter().any(|req| req.archive_waiting.is_some()),
-            "GateArchiveFailed" => log.reqs.iter().any(|req| req.archive_failed == 1),
-            "GateLeft" => log.reqs.iter().any(|req| req.left.is_some()),
+            "GateCreated" => log.gates.reqs.iter().any(|req| req.created.is_some()),
+            "GateEnded" => log.gates.reqs.iter().any(|req| req.ended.is_some()),
+            "GateUnseen" => log.gates.reqs.iter().any(|req| req.unseen == 1),
+            "GateArchiving" => log.gates.reqs.iter().any(|req| req.archiving),
+            "GateArchived" => log.gates.reqs.iter().any(|req| req.archived),
+            "GateArchiveWaiting" => log
+                .gates
+                .reqs
+                .iter()
+                .any(|req| req.archive_waiting.is_some()),
+            "GateArchiveFailed" => log.gates.reqs.iter().any(|req| req.archive_failed == 1),
+            "GateLeft" => log.gates.reqs.iter().any(|req| req.left.is_some()),
             "BuildSessionEnded" => log.session_ended,
             "BuildSessionWaiting" => log.session_waiting.is_some(),
             "BuildSessionLeft" => log.session_left,
@@ -9087,7 +9091,7 @@ mod typed_end_step {
     }
 
     fn req_of(log: &Log, k: u32) -> &super::super::Req {
-        log.reqs.iter().find(|req| req.k == k).unwrap()
+        log.gates.reqs.iter().find(|req| req.k == k).unwrap()
     }
 
     #[test]
@@ -10694,6 +10698,65 @@ mod review_stage {
                 .iter()
                 .any(|comment| comment.contains("review-gate"))
         );
+    }
+
+    mod per_kind_lanes {
+        use super::*;
+
+        #[test]
+        fn a_review_whose_create_went_unanswered_and_shows_after_the_head_moved_is_archived() {
+            let (mut rig, run, hub) = on();
+            rig.config.limits.gate_retries = 0;
+            rig.worker.on_create(Ok(gate_ws(1)));
+            view(&mut rig, &run, 1, &[], &[], true);
+            assert_eq!(go(&rig, &run), GateStep::Running);
+            view(&mut rig, &run, 1, &[exited(1, 0)], &[], true);
+            rig.worker.on_tail(Ok(PASS_TAIL.into()));
+            rig.worker
+                .on_create(Err(WorkerError::Unreachable("no answer".into())));
+            let _ = go(&rig, &run);
+            assert!(!has_step(&rig, &run, "gate-created 2 "));
+            hub.set_head(MOVED);
+            view(&mut rig, &run, 1, &[], &[running(2)], true);
+            let _ = go(&rig, &run);
+            assert!(archived(&rig).contains(&gate_ws(2)));
+            assert!(!has_step(&rig, &run, "gate-unseen 2"));
+        }
+
+        #[test]
+        fn a_review_that_could_not_run_on_an_earlier_attempt_does_not_hold_back_the_next_attempts_review()
+         {
+            let (mut rig, run, hub) = on();
+            rig.config.limits.gate_retries = 1;
+            rig.worker.on_create(Ok(gate_ws(1)));
+            view(&mut rig, &run, 1, &[], &[], true);
+            assert_eq!(go(&rig, &run), GateStep::Running);
+            view(&mut rig, &run, 1, &[exited(1, 0)], &[], true);
+            rig.worker.on_tail(Ok(PASS_TAIL.into()));
+            rig.worker
+                .on_create(Err(WorkerError::Failed("unknown variant `review`".into())));
+            assert_eq!(go(&rig, &run), GateStep::BackingOff { passes_left: 1 });
+            hub.set_head(MOVED);
+            hub.set_file(MOVED, DEFAULT_CONFIG);
+            view(&mut rig, &run, 1, &[], &[], true);
+            rig.worker.on_create(Ok(gate_ws(3)));
+            let mut step = go(&rig, &run);
+            for _ in 0..4 {
+                if step == GateStep::Running {
+                    break;
+                }
+                view(&mut rig, &run, 1, &[], &[], true);
+                step = go(&rig, &run);
+            }
+            assert_eq!(step, GateStep::Running);
+            assert!(has_step(&rig, &run, &format!("gate-requested 2 3 {MOVED}")));
+            view(&mut rig, &run, 1, &[exited(3, 0)], &[], true);
+            rig.worker.on_tail(Ok(PASS_TAIL.into()));
+            rig.worker.on_create(Ok(gate_ws(4)));
+            assert_eq!(go(&rig, &run), GateStep::Running);
+            assert_eq!(review_creates(&rig).len(), 2);
+            assert_eq!(step_count(&rig, &run, "review-waiting "), 0);
+        }
     }
 }
 
