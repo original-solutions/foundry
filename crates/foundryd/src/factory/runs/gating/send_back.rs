@@ -2,7 +2,7 @@ use foundry_proto::state::{SessionState, TerminalState};
 
 use super::{
     CONFIG_DIFFERS, Gate, GateStep, Kind, Log, SESSION_ENDED, attempts, can_take_a_message, gone,
-    interrupted_since_failing, process_ended, resumed,
+    interrupted_since_failing, resumed,
 };
 use crate::factory::config;
 use crate::factory::gate::{self, GateResult};
@@ -343,7 +343,7 @@ impl Gate<'_, '_> {
             return self.stuck("session-ended", Stop::new(SESSION_ENDED));
         }
         let state = self.ctx.view.session_state(self.session);
-        if let Some(state) = state.filter(|state| process_ended(*state)) {
+        if let Some(state) = state.filter(|state| state.is_ended()) {
             if !log.failing.contains_key(&attempt) {
                 self.write(
                     &Step::GateFailing {

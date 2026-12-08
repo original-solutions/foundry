@@ -442,7 +442,7 @@ impl FleetView for StoreView {
             .iter()
             .filter(|r| !r.deleted && r.body.workspace == workspace)
             .max_by_key(|r| {
-                let ended = matches!(r.body.state, SessionState::Finished | SessionState::Failed);
+                let ended = r.body.state.is_ended();
                 (self.turns.contains_key(&r.body.id), !ended, r.version)
             })?;
         Some(self.seen_session(chosen))

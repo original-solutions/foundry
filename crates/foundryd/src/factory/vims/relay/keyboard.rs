@@ -1,6 +1,5 @@
 use foundry_proto::factory::{HostSession, Keyboard, Power, SessionTask};
 use foundry_proto::ids::SessionId;
-use foundry_proto::state::SessionState;
 
 use super::owner::{Ctx, Detach, Owner, Standing};
 use super::schedule::Gate;
@@ -98,10 +97,7 @@ impl Owner {
         if self.gate() != Gate::Building || self.facts().halted {
             return Err(Refusal::Refused(AT_REST.to_owned()));
         }
-        if matches!(
-            self.session.state,
-            SessionState::Finished | SessionState::Failed
-        ) {
+        if self.session.state.is_ended() {
             return Err(Refusal::Refused(ENDED.to_owned()));
         }
         if self.recheck || self.awaiting.is_some() || self.send_ready() {

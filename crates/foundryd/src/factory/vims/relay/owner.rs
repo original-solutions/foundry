@@ -541,12 +541,7 @@ impl Owner {
             self.end();
             return Ok(());
         }
-        if self.over()
-            || matches!(
-                self.session.state,
-                SessionState::Finished | SessionState::Failed
-            )
-        {
+        if self.over() || self.session.state.is_ended() {
             return Err("the session has already ended".to_owned());
         }
         self.change(ctx, |session| session.stop_pending = true)?;
@@ -561,10 +556,7 @@ impl Owner {
         if !matches!(self.plan.task, SessionTask::Manual) {
             return Err("only a manual session is resumed by hand".to_owned());
         }
-        let ended = matches!(
-            self.session.state,
-            SessionState::Finished | SessionState::Failed
-        ) || self.over();
+        let ended = self.session.state.is_ended() || self.over();
         if self.session.stop_pending || !ended {
             return Err("only a finished or failed session is resumed".to_owned());
         }
@@ -853,10 +845,7 @@ impl Owner {
     }
 
     fn end_if_over(&mut self) {
-        if !matches!(
-            self.session.state,
-            SessionState::Failed | SessionState::Finished
-        ) {
+        if !self.session.state.is_ended() {
             return;
         }
         let prompt = match self.stage() {
@@ -1214,8 +1203,7 @@ impl Owner {
             .as_ref()
             .is_some_and(|previous| previous.prompts > 0 || previous.prompt_unconfirmed);
         let prompt = prompted.then_some(FirstPrompt { at: 0, confirmed });
-        let ended =
-            failure.is_some() || matches!(state, SessionState::Failed | SessionState::Finished);
+        let ended = failure.is_some() || state.is_ended();
         let stage = if fence_failure.is_some() {
             Stage::FenceFailed
         } else if failed_by_key {
@@ -2015,10 +2003,7 @@ impl Found {
 }
 
 fn ends_session(previous: &HostSession, failed_state: SessionState) -> bool {
-    matches!(
-        previous.state,
-        SessionState::Failed | SessionState::Finished
-    ) || (previous.state == failed_state && previous.failure.is_some())
+    previous.state.is_ended() || (previous.state == failed_state && previous.failure.is_some())
 }
 
 fn highest_steps(one: SessionSteps, other: SessionSteps) -> SessionSteps {

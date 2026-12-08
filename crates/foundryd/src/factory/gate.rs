@@ -25,6 +25,7 @@ use foundry_proto::state::TerminalState;
 use crate::factory::config::ProjectConfig;
 use crate::factory::github::CheckStatus;
 use crate::factory::messages::Ended;
+use crate::factory::runs::progress::build_name;
 use crate::factory::text::{command_line, short_sha};
 use crate::factory::worker::{CreateWorkspace, WorkerError};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
@@ -46,11 +47,11 @@ const RETRY_PASSES: [u32; 4] = [1, 2, 4, 8];
 
 /// The `k`-th gate workspace's name: `fac/<N>-<attempt>-g<k>`.
 pub fn name(run: &RunId, k: u32) -> String {
-    format!("fac/{}-{}-g{k}", run.issue(), run.attempt())
+    format!("{}-g{k}", build_name(run))
 }
 
 pub fn review_name(run: &RunId, k: u32) -> String {
-    format!("fac/{}-{}-v{k}", run.issue(), run.attempt())
+    format!("{}-v{k}", build_name(run))
 }
 
 pub fn review_line(round: u64, score: &str, comment: &str) -> String {

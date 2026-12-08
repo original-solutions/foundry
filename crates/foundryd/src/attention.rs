@@ -252,7 +252,7 @@ impl Source for crate::sessions::claude::Login {
 
 /// How long a project whose factory is on may go with this machine neither holding its lease
 /// nor hearing from its holder before "factory idle" is raised: the cut-off's 10 minutes (G10).
-pub const IDLE_AFTER: Duration = Duration::from_secs(10 * 60);
+pub const IDLE_AFTER: Duration = crate::factory::cutoff::CUT_OFF_AFTER;
 
 /// What this machine knows as factory work of its own: the mark `sessions` keeps beside a
 /// factory session, and the one `workspaces` keeps beside a factory workspace. Asked only of
@@ -711,7 +711,7 @@ pub fn relay_items(
                 session.keyboard,
                 Keyboard::Person | Keyboard::HandingBack { .. }
             )
-            && !matches!(session.state, SessionState::Finished | SessionState::Failed)
+            && !session.state.is_ended()
         {
             items.push(fleet.item(
                 Kind::KeyboardHeld,

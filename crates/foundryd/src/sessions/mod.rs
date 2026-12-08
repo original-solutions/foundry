@@ -1129,7 +1129,7 @@ impl Inner {
         {
             live.harvesting.turn_ended(job);
         }
-        if is_final(next) {
+        if next.is_ended() {
             // Wakes the stuck timer, which ends.
             live.activity.send_replace(Instant::now());
             if matches!(event, Event::Exited(_)) {
@@ -1610,7 +1610,7 @@ async fn report(inner: &Inner, live: &Arc<Live>, event: Event) {
 async fn watch_for_stuck(inner: Arc<Inner>, live: Arc<Live>) {
     let mut activity = live.activity.subscribe();
     loop {
-        if is_final(live.body.lock().await.state) {
+        if live.body.lock().await.state.is_ended() {
             return;
         }
         let last = *activity.borrow_and_update();
@@ -1781,10 +1781,6 @@ fn wall_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-fn is_final(state: SessionState) -> bool {
-    matches!(state, SessionState::Finished | SessionState::Failed)
 }
 
 /// Runs `work` on the blocking pool, so file and store work never stalls an async worker.

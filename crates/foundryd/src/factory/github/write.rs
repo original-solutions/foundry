@@ -107,7 +107,7 @@ fn move_to<G: Gh + ?Sized>(
     let stale: Vec<&str> = current
         .iter()
         .map(String::as_str)
-        .filter(|name| name.starts_with("factory:") && *name != label)
+        .filter(|name| name.starts_with(State::PREFIX) && *name != label)
         .collect();
     if present && stale.is_empty() {
         return Ok(());
