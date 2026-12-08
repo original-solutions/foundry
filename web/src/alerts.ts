@@ -1,5 +1,6 @@
 import type { SessionState } from "./api";
 import { byUrgency, needsYouIn, rows, tendedByFactory, type MachineView } from "./fleet";
+import { STUCK_AFTER_SECONDS } from "./generated/limits";
 import { needsYou, sessionGlyph, type Glyph } from "./labels";
 import { needing } from "./needing";
 import { glyphColour, shapes } from "./StateGlyph";
@@ -16,7 +17,7 @@ export type Seen = Map<string, { state: SessionState; tended: boolean }>;
 
 const says: Partial<Record<SessionState, string>> = {
   waiting_for_you: "is waiting for you",
-  stuck: "is stuck: no output for 10 minutes",
+  stuck: `is stuck: no output for ${Math.floor(STUCK_AFTER_SECONDS / 60)} minutes`,
   failed: "failed",
 };
 
