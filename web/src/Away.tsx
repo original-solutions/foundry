@@ -5,10 +5,9 @@ import { AWAY_MS, keepLeft, leaving, moved, since, takeLeft, type Left, type Mov
 import type { MachineView } from "./fleet";
 import { addsSteps, plural } from "./labels";
 import { Named, Now } from "./Now";
-import { pollEvery, readAgainOnlyOnChange } from "./poll";
+import { pollEvery, readAgainOnlyOnChange, useRereadTrailsOnChange } from "./poll";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { STEPS_EVERY } from "./StepsPanel";
-import { useRereadOnChange } from "./Timeline";
 import { ago, tally } from "./trail";
 
 export function Away({
@@ -37,7 +36,7 @@ export function Away({
       refetchInterval: pollEvery(STEPS_EVERY, addsSteps.includes(m.row.glyph)),
     })),
   });
-  useRereadOnChange(list.map((m) => `${m.row.session}=${m.row.glyph}`).join("\n"));
+  useRereadTrailsOnChange(list.map((m) => `${m.row.session}=${m.row.glyph}`).join("\n"));
   const shown = left.since ? list.map((m) => m.row.session).join(" ") : "";
   const tell = useRef(onShown);
   useLayoutEffect(() => {

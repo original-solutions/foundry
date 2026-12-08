@@ -1,5 +1,6 @@
-import type { QueryClient, QueryKey } from "@tanstack/react-query";
-import { ApiError } from "./api";
+import { useQueryClient, type Query, type QueryClient, type QueryKey } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
+import { ApiError, trailQuery } from "./api";
 
 export const RETRY_EVERY = 10_000;
 
@@ -20,6 +21,44 @@ export function readAgainOnlyOnChange(client: QueryClient, queryKey: QueryKey) {
     refetchOnReconnect: notGone,
     ...(ended && { gcTime: GONE_KEPT }),
   };
+}
+
+export function keepGone(client: QueryClient, queryKey: readonly unknown[]) {
+  return {
+    enabled: (query: { state: { error: Error | null } }) => !gone(query.state.error),
+    ...(gone(client.getQueryState(queryKey)?.error) && { gcTime: Infinity }),
+    notifyOnChangeProps: ["data", "error"] as ("data" | "error")[],
+  };
+}
+
+export function useRereadOnChange(queryKey: readonly unknown[], signal: string, enabled = true) {
+  const client = useQueryClient();
+  const last = useRef(signal);
+  useEffect(() => {
+    if (last.current === signal) return;
+    last.current = signal;
+    if (!enabled || gone(client.getQueryState(queryKey)?.error)) return;
+    void client.invalidateQueries({ queryKey, exact: true });
+  }, [signal, enabled, client, queryKey]);
+}
+
+const seen = new WeakMap<Query, string>();
+
+export function useRereadTrailsOnChange(states: string) {
+  const client = useQueryClient();
+  const known = useRef(new Set<string>());
+  useEffect(() => {
+    for (const line of states ? states.split("\n") : []) {
+      const [id, state] = line.split("=", 2) as [string, string];
+      const query = client.getQueryCache().find({ queryKey: trailQuery(id).queryKey, exact: true });
+      if (!query?.isActive()) continue;
+      const before = seen.get(query);
+      const moved = before !== undefined && before !== state;
+      if (moved && (known.current.has(id) || gone(query.state.error))) void client.invalidateQueries({ queryKey: query.queryKey, exact: true });
+      seen.set(query, state);
+      known.current.add(id);
+    }
+  }, [states, client]);
 }
 
 export function pollEvery(every: number, live: boolean) {

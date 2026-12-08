@@ -292,7 +292,7 @@ describe("StepsPanel on a trail whose owner is gone", () => {
         <button type="button" onClick={() => setOpen(!open)}>
           toggle
         </button>
-        <button type="button" onClick={() => setOf({ ...working, glyph: "ready", label: "Ready" })}>
+        <button type="button" onClick={() => setOf({ kind: "session", id: "s1", name: "opus", glyph: "ready", label: "Ready" })}>
           change state
         </button>
         {open && <StepsPanel of={of} onClose={() => {}} />}
