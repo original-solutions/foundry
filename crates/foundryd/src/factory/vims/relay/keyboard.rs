@@ -71,9 +71,13 @@ impl Owner {
         None
     }
 
-    fn write_keyboard_or_restore(&mut self, ctx: &Ctx, keyboard: Keyboard) -> Result<(), Refusal> {
+    fn write_or_restore(
+        &mut self,
+        ctx: &Ctx,
+        change: impl FnOnce(&mut HostSession),
+    ) -> Result<(), Refusal> {
         let kept: HostSession = self.session.clone();
-        if self.write(ctx, |session| session.keyboard = keyboard) {
+        if self.write(ctx, change) {
             return Ok(());
         }
         self.session = kept;
@@ -103,7 +107,7 @@ impl Owner {
         if self.recheck || self.awaiting.is_some() || self.send_ready() {
             return Ok(TakeOver::Waiting);
         }
-        self.write_keyboard_or_restore(ctx, Keyboard::Person)?;
+        self.write_or_restore(ctx, |session| session.keyboard = Keyboard::Person)?;
         Ok(TakeOver::Taken)
     }
 
@@ -121,7 +125,13 @@ impl Owner {
             return Err(not_detached(&reason));
         }
         let target = self.session.sent.unwrap_or(0);
-        self.write_keyboard_or_restore(ctx, Keyboard::HandingBack { target })?;
+        let (name, attempt) = self.detach_entry(ctx);
+        self.write_or_restore(ctx, |session| {
+            session.keyboard = Keyboard::HandingBack { target };
+            if running {
+                session.attempts.insert(name, attempt);
+            }
+        })?;
         if !running {
             return Ok(());
         }
@@ -132,11 +142,12 @@ impl Owner {
                 Ok(())
             }
             Detach::Exited(code) => {
-                self.give_back(ctx);
-                Err(not_detached(&format!("the detach exited {code}")))
+                let reason = format!("the detach exited {code}");
+                self.give_back(ctx, &reason);
+                Err(not_detached(&reason))
             }
-            Detach::Failed(reason) | Detach::Refused(reason) => {
-                self.give_back(ctx);
+            Detach::Failed(reason) => {
+                self.give_back(ctx, &reason);
                 Err(not_detached(&reason))
             }
         }
@@ -150,16 +161,16 @@ impl Owner {
                 return;
             }
             Some(Detach::Exited(code)) => format!("the detach exited {code}"),
-            Some(Detach::Failed(reason) | Detach::Refused(reason)) => reason,
+            Some(Detach::Failed(reason)) => reason,
         };
+        self.give_back(ctx, &reason);
+    }
+
+    fn give_back(&mut self, ctx: &Ctx, reason: &str) {
         tracing::warn!(
             "relay: the terminals of session {} could not be detached, so the keyboard is the person's again: {reason}",
             self.plan.session
         );
-        self.give_back(ctx);
-    }
-
-    fn give_back(&mut self, ctx: &Ctx) {
         self.write(ctx, |session| session.keyboard = Keyboard::Person);
     }
 }

@@ -40,6 +40,8 @@ const CLAUDE_SESSION_PREFIX: &str = "claude-session-";
 const SCREEN: &str = "screen.txt";
 const KEPT: &str = "plan.json";
 const AT_WORK: [&str; 2] = ["running", "pending"];
+const NO_DETACH: &str = "no detach ran for its hand back";
+const NO_EXIT: &str = "its detach ended with no exit code";
 const NO_ASKER: &str = "no acting coordinator can be asked for room on Vims";
 
 pub trait Holder: Send + Sync {
@@ -180,7 +182,12 @@ pub(super) enum Detach {
     Running,
     Exited(i32),
     Failed(String),
-    Refused(String),
+}
+
+enum Looked {
+    Found(Operation),
+    Unread,
+    Missing,
 }
 
 pub struct Owner {
@@ -889,30 +896,24 @@ impl Owner {
             .map(|(_, reason)| reason.clone())
     }
 
+    pub(super) fn detach_entry(&self, ctx: &Ctx) -> (String, u32) {
+        let step = self.detach_step(ctx);
+        (step.to_string(), self.attempt(&step))
+    }
+
     pub(super) fn detach(&mut self, ctx: &Ctx) -> Detach {
         let step = self.detach_step(ctx);
-        let attempt = self.attempt(&step);
-        self.attempts.insert(step.to_string(), attempt + 1);
-        let key = keys::session_key(self.plan.session, &step, attempt);
+        let key = keys::session_key(self.plan.session, &step, self.attempt(&step));
         self.exec_detach(ctx, key)
     }
 
     pub(super) fn read_detach(&mut self, ctx: &Ctx) -> Option<Detach> {
         let key = self.detaching.clone()?;
-        let operation = match self.inflight.get(&key).cloned() {
-            Some(Some(id)) => match ctx.vims.operation(&id) {
-                Ok(operation) => operation,
-                Err(_) => return Some(Detach::Running),
-            },
-            _ => match ctx.vims.operations_by_key(&key) {
-                Ok(found) => match found.into_iter().last() {
-                    Some(operation) => operation,
-                    None => return Some(self.exec_detach(ctx, key)),
-                },
-                Err(_) => return Some(Detach::Running),
-            },
-        };
-        Some(self.detach_ended(ctx, key, operation))
+        Some(match self.look_up(ctx, &key) {
+            Looked::Found(operation) => self.detach_ended(ctx, key, operation),
+            Looked::Unread => Detach::Running,
+            Looked::Missing => self.exec_detach(ctx, key),
+        })
     }
 
     fn exec_detach(&mut self, ctx: &Ctx, key: String) -> Detach {
@@ -924,14 +925,19 @@ impl Owner {
                 self.inflight.insert(key, None);
                 return Detach::Running;
             }
-            Err(VimsError::Refused { refusal, .. }) => refusal.to_string(),
+            Err(VimsError::Refused { refusal, .. }) => {
+                let step = self.detach_step(ctx);
+                self.next_attempt(&step);
+                self.keep_attempt(&step);
+                refusal.to_string()
+            }
             Err(error @ VimsError::NotRun { .. }) => error.to_string(),
         };
         self.inflight.remove(&key);
         self.detaching = None;
         let reason = failure_text(ctx, &reason);
         self.detach_refused = Some((ctx.now + REFUSED_WAIT, reason.clone()));
-        Detach::Refused(reason)
+        Detach::Failed(reason)
     }
 
     fn detach_ended(&mut self, ctx: &Ctx, key: String, operation: Operation) -> Detach {
@@ -941,6 +947,7 @@ impl Owner {
         }
         self.inflight.remove(&key);
         self.detaching = None;
+        self.next_attempt(&self.detach_step(ctx));
         match (&operation.state, operation.exit_code) {
             (OpState::Finished, Some(code)) => Detach::Exited(code),
             _ => Detach::Failed(failure_text(ctx, &ended_reason(&operation))),
@@ -999,6 +1006,28 @@ impl Owner {
         }
     }
 
+    fn not_detached(
+        &self,
+        ctx: &Ctx,
+        previous: &HostSession,
+        detach: &SessionStep,
+        detached: &Found,
+    ) -> Option<String> {
+        let handed_back = matches!(previous.keyboard, Keyboard::HandingBack { .. })
+            && previous.generation == self.plan.generation
+            && previous.owner == ctx.me
+            && previous.attempts.contains_key(&detach.to_string());
+        if !handed_back {
+            return None;
+        }
+        match detached.newest {
+            None => Some(NO_DETACH.to_owned()),
+            Some(Some(0 | EXIT_NOT_OWNER)) => None,
+            Some(Some(code)) => Some(format!("the detach exited {code}")),
+            Some(None) => Some(NO_EXIT.to_owned()),
+        }
+    }
+
     fn pending(&self) -> bool {
         self.launch_owed() || (self.prompt_owed() && self.stage() == Some(&Stage::Started))
     }
@@ -1048,9 +1077,9 @@ impl Owner {
         let fence_failure = found
             .failure(&[0, EXIT_NOT_OWNER])
             .map(|operation| (fence.clone(), operation));
-        if look(&detach).is_none() {
+        let Some(detached) = look(&detach) else {
             return false;
-        }
+        };
 
         let Some(found) = look(&SessionStep::Prompt) else {
             return false;
@@ -1190,6 +1219,13 @@ impl Owner {
             self.session.prompts = previous.prompts;
             self.session.acted = previous.acted;
             self.session.keyboard = previous.keyboard;
+            if let Some(reason) = self.not_detached(ctx, &previous, &detach, &detached) {
+                tracing::warn!(
+                    "relay: the terminals of session {} could not be detached, so the keyboard is the person's again: {reason}",
+                    self.plan.session
+                );
+                self.session.keyboard = Keyboard::Person;
+            }
             self.session.open = previous.open;
             self.session.pane = previous.pane;
             self.session.stop_pending = previous.stop_pending;
@@ -1784,24 +1820,28 @@ impl Owner {
             return Ran::Waiting;
         }
         let key = keys::session_key(self.plan.session, step, self.attempt(step));
-        let operation = match self.inflight.get(&key).cloned() {
-            Some(Some(id)) => match ctx.vims.operation(&id) {
-                Ok(operation) => operation,
-                Err(_) => return Ran::Waiting,
+        match self.look_up(ctx, &key) {
+            Looked::Found(operation) => self.ended(ctx, step, key, operation),
+            Looked::Unread => Ran::Waiting,
+            Looked::Missing => {
+                self.inflight.remove(&key);
+                self.exec_keyed(ctx, step, exec, key)
+            }
+        }
+    }
+
+    fn look_up(&self, ctx: &Ctx, key: &str) -> Looked {
+        match self.inflight.get(key) {
+            Some(Some(id)) => ctx.vims.operation(id).map_or(Looked::Unread, Looked::Found),
+            Some(None) => match ctx.vims.operations_by_key(key) {
+                Ok(found) => found
+                    .into_iter()
+                    .last()
+                    .map_or(Looked::Missing, Looked::Found),
+                Err(_) => Looked::Unread,
             },
-            Some(None) => match ctx.vims.operations_by_key(&key) {
-                Ok(found) => match found.into_iter().last() {
-                    Some(operation) => operation,
-                    None => {
-                        self.inflight.remove(&key);
-                        return self.exec_keyed(ctx, step, exec, key);
-                    }
-                },
-                Err(_) => return Ran::Waiting,
-            },
-            None => return self.exec_keyed(ctx, step, exec, key),
-        };
-        self.ended(ctx, step, key, operation)
+            None => Looked::Missing,
+        }
     }
 
     fn exec_keyed(&mut self, ctx: &Ctx, step: &SessionStep, exec: &Exec, key: String) -> Ran {
@@ -1888,9 +1928,12 @@ impl Owner {
     pub(super) fn write(&mut self, ctx: &Ctx, change: impl FnOnce(&mut HostSession)) -> bool {
         let mut next = self.session.clone();
         change(&mut next);
-        let fence = self.fence_step(ctx).to_string();
+        let own = [
+            self.fence_step(ctx).to_string(),
+            self.detach_step(ctx).to_string(),
+        ];
         next.attempts
-            .retain(|name, _| looked_up(name, &next.steps, next.sent, &fence));
+            .retain(|name, _| looked_up(name, &next.steps, next.sent, &own));
         let stored = {
             let mut store = lock(&ctx.store);
             store.own_next_factory_version().and_then(|version| {
@@ -1917,12 +1960,12 @@ impl Owner {
     }
 }
 
-fn looked_up(name: &str, steps: &SessionSteps, sent: Option<u64>, fence: &str) -> bool {
+fn looked_up(name: &str, steps: &SessionSteps, sent: Option<u64>, own: &[String]) -> bool {
     let Some((kind, n)) = name.split_once(':') else {
         return true;
     };
-    if kind == "fence" {
-        return name == fence;
+    if kind == "fence" || kind == "detach" {
+        return own.iter().any(|step| step == name);
     }
     let Ok(n) = n.parse::<u64>() else {
         return true;
@@ -1941,6 +1984,7 @@ struct Found {
     any: bool,
     next: u32,
     finished: Vec<(String, Option<i32>)>,
+    newest: Option<Option<i32>>,
 }
 
 impl Found {
@@ -2015,6 +2059,7 @@ fn probe(
         any: false,
         next: from,
         finished: Vec::new(),
+        newest: None,
     };
     for attempt in from..from.saturating_add(PROBES) {
         let key = keys::session_key(session, step, attempt);
@@ -2037,6 +2082,11 @@ fn probe(
         }
         found.any = true;
         found.next = attempt + 1;
+        found.newest = operations.last().map(|operation| {
+            operation
+                .exit_code
+                .filter(|_| operation.state == OpState::Finished)
+        });
         found.finished.extend(
             operations
                 .iter()
