@@ -836,15 +836,40 @@ fn tree_blobs(listed: &str) -> Vec<(String, String, u64)> {
 }
 
 fn file_text(worktree: &std::path::Path, file: FactoryFile) -> Option<String> {
-    let path = worktree.join(file.path());
-    if !std::fs::symlink_metadata(&path).ok()?.is_file() {
+    use nix::fcntl::{OFlag, open, openat};
+    use nix::sys::stat::{Mode, SFlag, fstat};
+    use std::io::Read;
+
+    let (dir, name) = file.path().split_once('/')?;
+    let root = open(
+        worktree,
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let factory = openat(
+        &root,
+        dir,
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let handle = openat(
+        &factory,
+        name,
+        OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    if fstat(&handle).ok()?.st_mode & SFlag::S_IFMT.bits() != SFlag::S_IFREG.bits() {
         return None;
     }
-    let real = path.canonicalize().ok()?;
-    if !real.starts_with(worktree.canonicalize().ok()?) {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&std::fs::read(real).ok()?).into_owned())
+    let mut bytes = Vec::new();
+    std::fs::File::from(handle)
+        .take(RECEIPT_CAP as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn plain_path(path: &str) -> bool {
