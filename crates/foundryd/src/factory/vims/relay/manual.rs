@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
-use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,7 +14,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::keys::{self, WorkspaceStep};
-use super::owner::Plan;
+use super::owner::{self, Plan};
 use super::schedule::READ_EVERY;
 use super::scripts::{self, Kind, Launch};
 use super::{POLL, Relay, UNSIZED_VCPU, hook, lock};
@@ -162,8 +161,7 @@ enum Stage {
 }
 
 enum Heard {
-    Op(Operation),
-    Made(String),
+    Read(Creation),
     Refused(Refusal),
     Unknown(String),
     Waiting,
@@ -201,6 +199,37 @@ enum Cut {
     Removed,
     Named(String),
     SetupFailed,
+}
+
+#[derive(Debug, PartialEq)]
+enum Creation {
+    Unsent,
+    Named(String),
+    Refused {
+        operation: Operation,
+        made: Option<String>,
+    },
+    Ended {
+        operation: Operation,
+        made: Option<String>,
+    },
+    Running {
+        operation: Operation,
+        made: Option<String>,
+    },
+    Unnamed(Operation),
+}
+
+impl Creation {
+    fn made(self) -> Option<String> {
+        match self {
+            Creation::Named(made) => Some(made),
+            Creation::Refused { made, .. }
+            | Creation::Ended { made, .. }
+            | Creation::Running { made, .. } => made,
+            Creation::Unsent | Creation::Unnamed(_) => None,
+        }
+    }
 }
 
 enum Walked {
@@ -486,26 +515,22 @@ impl Relay {
                     return Walked::Unknown;
                 }
             };
-            if let Some(made) =
-                made_in(&found).or_else(|| found.iter().find_map(|entry| entry.workspace.clone()))
-            {
-                return Walked::Settle(Cut::Named(made));
-            }
-            let open: Vec<Operation> = taken(found)
-                .into_iter()
-                .filter(|operation| {
-                    !refusal_state(operation)
-                        && !matches!(operation.state, OpState::Failed | OpState::Cancelled)
-                })
-                .collect();
-            if open
-                .iter()
-                .any(|operation| !matches!(operation.state, OpState::Finished))
-            {
-                return Walked::Pending;
-            }
-            if !open.is_empty() {
-                return Walked::Unnamed;
+            match creation(found) {
+                Creation::Unsent
+                | Creation::Refused { made: None, .. }
+                | Creation::Ended { made: None, .. } => {}
+                Creation::Running { made: None, .. } => return Walked::Pending,
+                Creation::Unnamed(_) => return Walked::Unnamed,
+                Creation::Named(made)
+                | Creation::Refused {
+                    made: Some(made), ..
+                }
+                | Creation::Ended {
+                    made: Some(made), ..
+                }
+                | Creation::Running {
+                    made: Some(made), ..
+                } => return Walked::Settle(Cut::Named(made)),
             }
         }
         Walked::Settle(Cut::Removed)
@@ -516,7 +541,7 @@ impl Relay {
     }
 
     fn keep_sent(&self, workspace: WorkspaceId, attempt: u32) -> std::io::Result<()> {
-        keep_text(
+        owner::store_text(
             &self.creates(),
             &workspace.to_string(),
             &attempt.to_string(),
@@ -657,17 +682,6 @@ impl Relay {
     }
 }
 
-fn keep_text(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let partial = dir.join(format!(".{name}.partial"));
-    let mut file = std::fs::File::create(&partial)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&partial, dir.join(name))?;
-    std::fs::File::open(dir)?.sync_all()
-}
-
 fn absent(error: &std::io::Error) -> bool {
     matches!(
         error.kind(),
@@ -717,6 +731,36 @@ fn made_in(found: &[Operation]) -> Option<String> {
         .iter()
         .find(|entry| entry.id.starts_with("wsp_"))
         .map(|entry| entry.id.clone())
+}
+
+fn creation(found: Vec<Operation>) -> Creation {
+    let made = made_in(&found).or_else(|| found.iter().find_map(|entry| entry.workspace.clone()));
+    let mut taken = taken(found);
+    let open = |operation: &Operation| match &operation.state {
+        OpState::Running => true,
+        OpState::Other(_) => !refusal_state(operation),
+        OpState::Finished | OpState::Failed | OpState::Cancelled => false,
+    };
+    if let Some(at) = taken.iter().position(open) {
+        return Creation::Running {
+            operation: taken.swap_remove(at),
+            made,
+        };
+    }
+    if let Some(at) = taken
+        .iter()
+        .position(|operation| operation.state == OpState::Finished)
+    {
+        return match made {
+            Some(made) => Creation::Named(made),
+            None => Creation::Unnamed(taken.swap_remove(at)),
+        };
+    }
+    match taken.pop() {
+        None => made.map_or(Creation::Unsent, Creation::Named),
+        Some(operation) if refusal_state(&operation) => Creation::Refused { operation, made },
+        Some(operation) => Creation::Ended { operation, made },
+    }
 }
 
 pub(crate) fn refusal_state(operation: &Operation) -> bool {
@@ -950,18 +994,24 @@ impl Manual {
     fn waits_on(&mut self, operation: &Operation) -> bool {
         match &operation.state {
             OpState::Running => true,
-            OpState::Other(state) if !refusal_state(operation) => {
-                if self.warned.insert(operation.id.clone()) {
-                    tracing::warn!(
-                        "relay: Vims reports operation {} of manual workspace {} as {state:?}, \
-                         a state this build does not know; it waits for it",
-                        operation.id,
-                        self.record.workspace
-                    );
-                }
+            OpState::Other(_) if !refusal_state(operation) => {
+                self.note_unknown_state(operation);
                 true
             }
             _ => false,
+        }
+    }
+
+    fn note_unknown_state(&mut self, operation: &Operation) {
+        if let OpState::Other(state) = &operation.state
+            && self.warned.insert(operation.id.clone())
+        {
+            tracing::warn!(
+                "relay: Vims reports operation {} of manual workspace {} as {state:?}, \
+                 a state this build does not know; it waits for it",
+                operation.id,
+                self.record.workspace
+            );
         }
     }
 
@@ -991,21 +1041,18 @@ impl Manual {
         match self.inflight.get(key).cloned() {
             Some(Some(id)) => {
                 return match vims.operation(&id) {
-                    Ok(operation) => Heard::Op(operation),
+                    Ok(operation) => Heard::Read(creation(vec![operation])),
                     Err(error) => Heard::Unknown(error.to_string()),
                 };
             }
             Some(None) => match vims.operations_by_key(key) {
                 Err(error) => return Heard::Unknown(error.to_string()),
-                Ok(found) => {
-                    if let Some(operation) = taken(found.clone()).pop() {
-                        return Heard::Op(operation);
+                Ok(found) => match creation(found) {
+                    Creation::Unsent => {
+                        self.inflight.remove(key);
                     }
-                    if let Some(made) = made_in(&found) {
-                        return Heard::Made(made);
-                    }
-                    self.inflight.remove(key);
-                }
+                    read => return Heard::Read(read),
+                },
             },
             None => {}
         }
@@ -1026,7 +1073,7 @@ impl Manual {
         }
         let source = self.record.source.clone();
         match vims.new_workspace(&source, Egress::Open, key) {
-            Ok(operation) => Heard::Op(operation),
+            Ok(operation) => Heard::Read(creation(vec![operation])),
             Err(VimsError::Refused { refusal, .. }) => Heard::Refused(refusal),
             Err(VimsError::Timeout { .. } | VimsError::Unknown { .. }) => {
                 self.inflight.insert(key.to_owned(), None);
@@ -1104,14 +1151,8 @@ impl Manual {
 
     fn create(&mut self, vims: &dyn Vims) {
         let key = self.key(&WorkspaceStep::Create);
-        let operation = match self.create_answer(vims, &key) {
-            Heard::Op(operation) => operation,
-            Heard::Made(id) => {
-                self.name_workspace(id);
-                self.inflight.remove(&key);
-                self.created();
-                return;
-            }
+        let read = match self.create_answer(vims, &key) {
+            Heard::Read(read) => read,
             Heard::Refused(refusal) => {
                 self.create_refused(&refusal);
                 return;
@@ -1122,47 +1163,70 @@ impl Manual {
             }
             Heard::Waiting => return,
         };
-        if refusal_state(&operation) {
-            self.inflight.remove(&key);
-            self.create_refused(&Refusal::new(
-                operation.error.clone().unwrap_or_default(),
-                operation.error_message.clone().unwrap_or_default(),
-            ));
-            return;
-        }
-        if let Some(made) = operation.workspace.clone() {
-            self.name_workspace(made);
-        }
-        if self.waits_on(&operation) {
-            self.inflight.insert(key, Some(operation.id));
-            return;
-        }
-        if self.record.vims_id.is_none() {
-            match vims.operations_by_key(&key) {
-                Ok(found) => {
-                    if let Some(made) = made_in(&found) {
-                        self.name_workspace(made);
-                    }
-                }
-                Err(error) => {
-                    self.inflight.insert(key, Some(operation.id));
-                    self.unknown_create(&error.to_string());
-                    return;
-                }
+        match read {
+            Creation::Unsent => {
+                self.inflight.remove(&key);
             }
-        }
-        match (&operation.state, self.record.vims_id.is_some()) {
-            (OpState::Finished, true) => {
+            Creation::Named(made) => {
+                self.name_workspace(made);
                 self.inflight.remove(&key);
                 self.created();
             }
-            (OpState::Finished, false) => {
-                self.inflight.insert(key, Some(operation.id));
-                self.unknown_create("Vims ended the create without naming a workspace");
+            Creation::Refused { operation, .. } => {
+                self.inflight.remove(&key);
+                self.create_refused(&Refusal::new(
+                    operation.error.clone().unwrap_or_default(),
+                    operation.error_message.clone().unwrap_or_default(),
+                ));
             }
-            _ => {
+            Creation::Running { operation, made } => {
+                if let Some(made) = made {
+                    self.name_workspace(made);
+                }
+                self.note_unknown_state(&operation);
+                self.inflight.insert(key, Some(operation.id));
+            }
+            Creation::Unnamed(operation) => {
+                if !self.named_by_key(vims, &key, &operation) {
+                    return;
+                }
+                if self.record.vims_id.is_some() {
+                    self.inflight.remove(&key);
+                    self.created();
+                } else {
+                    self.inflight.insert(key, Some(operation.id));
+                    self.unknown_create("Vims ended the create without naming a workspace");
+                }
+            }
+            Creation::Ended { operation, made } => {
+                if let Some(made) = made {
+                    self.name_workspace(made);
+                }
+                if !self.named_by_key(vims, &key, &operation) {
+                    return;
+                }
                 self.inflight.remove(&key);
                 self.abandon_create(&Self::ended_text(&operation));
+            }
+        }
+    }
+
+    fn named_by_key(&mut self, vims: &dyn Vims, key: &str, operation: &Operation) -> bool {
+        if self.record.vims_id.is_some() {
+            return true;
+        }
+        match vims.operations_by_key(key) {
+            Ok(found) => {
+                if let Some(made) = creation(found).made() {
+                    self.name_workspace(made);
+                }
+                true
+            }
+            Err(error) => {
+                self.inflight
+                    .insert(key.to_owned(), Some(operation.id.clone()));
+                self.unknown_create(&error.to_string());
+                false
             }
         }
     }
