@@ -106,6 +106,16 @@ impl VimsView {
                         sent,
                         turn,
                     ),
+                    None if relay.standing(session).is_none()
+                        && !relay.recorded(
+                            session,
+                            &SessionTask::Factory {
+                                run: host.run.clone(),
+                            },
+                        ) =>
+                    {
+                        continue;
+                    }
                     None => (
                         Reading {
                             state: SessionState::Unreachable,

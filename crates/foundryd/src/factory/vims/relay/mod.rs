@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::{FactorySettings, Power};
+use foundry_proto::factory::{FactorySettings, Power, SessionTask};
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 
 use crate::clock::Clock;
@@ -176,6 +176,13 @@ impl Relay {
     pub fn owns(&self, session: SessionId) -> bool {
         self.standing(session)
             .is_some_and(|standing| matches!(standing, Standing::Settling | Standing::Owned))
+    }
+
+    pub fn recorded(&self, session: SessionId, task: &SessionTask) -> bool {
+        matches!(
+            lock(&self.store).newest_host_session(session),
+            Ok(Some(record)) if &record.task == task
+        )
     }
 
     pub fn standing(&self, session: SessionId) -> Option<Standing> {
