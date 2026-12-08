@@ -8,7 +8,7 @@ A changes read runs git several times, and a fleet has dozens of workspaces. A s
 
 ## Decision
 
-`BOARD_BUSY_EVERY` polls a workspace's changes only while an agent in it works. Otherwise the board reads on show and on a terminal state change. `addsSteps` reads steps on a timer only for starting and working sessions. `useRereadOnChange` re-reads a trail when its glyph changes, not its label, which can change with the run's stage without new steps.
+`BOARD_BUSY_EVERY` polls a workspace's changes only while an agent in it works. Otherwise the board reads on show and on a terminal state change. `addsSteps` reads steps on a timer only for starting and working sessions. `useRereadTrailsOnChange` in `web/src/poll.ts` re-reads a trail when its glyph changes, not its label, which can change with the run's stage without new steps. Every view of a trail (the Timeline, the catch-up card, the Steps panel and the preview) spreads `readAgainOnlyOnChange` and calls `useRereadTrailsOnChange`, so a trail whose owner answered 404 or 400 is read again only when its session's state changes. A view that switches its trail read on later, as the preview's `LastTurn` does once it rests, keeps a gone read switched on, because switching a query on reads it again.
 
 A shipping read stays fresh for `SHIPPING_STALE`, 30 s. A board card's `useCardPr` marks its workspace's shipping entry out of date when one of its terminals changes state, and `ShipLine` reads the same entry, so one change is read once.
 
@@ -19,7 +19,9 @@ A shipping read stays fresh for `SHIPPING_STALE`, 30 s. A board card's `useCardP
 - `web/src/poll.ts`: `BOARD_BUSY_EVERY`
 - `web/src/labels.ts`: `addsSteps`
 - `web/src/StepsPanel.tsx`: `StepsPanel`
-- `web/src/Timeline.tsx`: `useRereadOnChange`
+- `web/src/poll.ts`: `useRereadTrailsOnChange`
+- `web/src/poll.ts`: `readAgainOnlyOnChange`
+- `web/src/Peek.tsx`: `LastTurn`
 - `web/src/shippingRead.ts`: `SHIPPING_STALE`
 - `web/src/cardChanges.ts`: `useCardPr`
 - `web/src/TerminalHeader.tsx`: `ChangesButton`

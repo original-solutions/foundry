@@ -1,10 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useLeaving } from "./Archive";
 import { changesQuery } from "./changesRead";
 import type { PullRequest } from "./api";
 import type { Card } from "./lanes";
-import { BOARD_BUSY_EVERY, gone, pollEvery } from "./poll";
+import { BOARD_BUSY_EVERY, gone, keepGone, pollEvery, useRereadOnChange } from "./poll";
 import { SHIPPING_STALE, shippingQuery } from "./shippingRead";
 import { useTerminalActions } from "./TerminalMenu";
 
@@ -37,17 +37,8 @@ export function useCardChanges(card: Card, onScreen: boolean) {
 }
 
 function useStaleOnChange(card: Card, leaving: boolean, query: (workspace: string) => { queryKey: readonly unknown[] }) {
-  const workspace = card.workspace.id;
-  const client = useQueryClient();
   const states = card.rows.map((r) => `${r.terminal}:${r.glyph}`).join(" ");
-  const last = useRef(states);
-  useEffect(() => {
-    if (last.current === states) return;
-    last.current = states;
-    if (leaving) return;
-    const { queryKey } = query(workspace);
-    if (!gone(client.getQueryState(queryKey)?.error)) void client.invalidateQueries({ queryKey, exact: true });
-  }, [states, client, workspace, leaving, query]);
+  useRereadOnChange(query(card.workspace.id).queryKey, states, !leaving);
 }
 
 export function useCardPr(card: Card, onScreen: boolean): PullRequest | undefined {
@@ -57,12 +48,10 @@ export function useCardPr(card: Card, onScreen: boolean): PullRequest | undefine
   const actions = useTerminalActions();
   const known = !actions || actions.here !== undefined;
   const client = useQueryClient();
-  const { queryKey } = shippingQuery(workspace);
   const { data } = useQuery({
     ...shippingQuery(workspace),
+    ...keepGone(client, shippingQuery(workspace).queryKey),
     enabled: (query) => onScreen && known && !leaving && !told && !gone(query.state.error),
-    ...(gone(client.getQueryState(queryKey)?.error) && { gcTime: Infinity }),
-    notifyOnChangeProps: ["data", "error"],
     staleTime: SHIPPING_STALE,
     retry: false,
     refetchOnWindowFocus: false,
