@@ -736,34 +736,28 @@ impl VimsWorker<'_> {
         if turns_ending(entry) {
             return Ok(());
         }
-        if let (Some(sent), Some(vims_id)) = (
-            relay.with(session, |owner, _| owner.sent()),
-            entry.vims_id.as_deref(),
-        ) {
-            let running = match self.client()?.show(vims_id) {
-                Ok(shown) => match shown.state {
-                    WorkspaceState::Running => true,
-                    WorkspaceState::Other(state) => {
+        let halted = entry.vims_id.as_deref().and_then(|vims_id| {
+            relay.with(session, |owner, _| {
+                let running = match self.client()?.show(vims_id) {
+                    Ok(shown) => shown.state == WorkspaceState::Running,
+                    Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => false,
+                    Err(error) => {
                         return Err(WorkerError::Unreachable(format!(
-                            "the workspace is {state}, so whether it runs is not known yet"
+                            "whether the workspace runs cannot be read ({})",
+                            said(&error)
                         )));
                     }
-                    _ => false,
-                },
-                Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => false,
-                Err(error) => {
-                    return Err(WorkerError::Unreachable(format!(
-                        "whether the workspace runs cannot be read ({})",
-                        said(&error)
-                    )));
+                };
+                if running {
+                    return Ok(None);
                 }
-            };
-            if !running {
-                let n = u32::try_from(sent.unwrap_or(0)).unwrap_or(u32::MAX);
-                self.owe(run, entry.clone(), &Step::EndTurn(n))?;
-                relay.with(session, |owner, _| owner.set_halted(true));
-                return Ok(());
-            }
+                owner.set_halted(true);
+                Ok(Some(owner.sent()))
+            })
+        });
+        if let Some(sent) = halted.transpose()?.flatten() {
+            let n = u32::try_from(sent.unwrap_or(0)).unwrap_or(u32::MAX);
+            return self.owe(run, entry.clone(), &Step::EndTurn(n)).map(|_| ());
         }
         match relay.with(session, |owner, ctx| (owner.kill(ctx), owner.sent())) {
             None if self.unrecorded(session) => Ok(()),
