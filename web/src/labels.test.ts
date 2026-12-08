@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { SessionState } from "./api";
-import { addsSteps, busy, couldNot, needsYou, plural, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, words, type Glyph } from "./labels";
+import { addsSteps, busy, couldNot, needsYou, plural, sessionEnded, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, words, type Glyph } from "./labels";
 
 describe("labels", () => {
+  it("calls a session ended when it finished or failed, and no other state", () => {
+    const states: SessionState[] = ["starting", "working", "waiting_for_you", "idle", "finished", "failed", "stuck", "unreachable"];
+    expect(states.filter(sessionEnded)).toEqual(["finished", "failed"]);
+  });
+
   it("names every session state in the words the board's lanes and the first-run page use", () => {
     const states: SessionState[] = ["starting", "working", "waiting_for_you", "idle", "finished", "failed", "stuck", "unreachable"];
     expect(states.map((s) => sessionLabel[s])).toEqual(["Starting", "Working", "Needs you", "Ready", "Ended", "Failed", "Stuck", "Unreachable"]);

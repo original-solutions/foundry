@@ -1,4 +1,5 @@
 import type { AnyRecord, FactoryStatus, LiveRun, SessionState } from "./api";
+import { sessionEnded } from "./labels";
 
 export interface SlotRow {
   project: string;
@@ -18,7 +19,7 @@ export function slotRows(projects: { name: string; status: FactoryStatus | undef
         const record = session === undefined ? undefined : records.find((r) => r.kind === "session" && r.body.id === session && !r.deleted);
         const state = record?.kind === "session" ? record.body.state : undefined;
         const relaunching = run.relaunching === true;
-        const gone = state === undefined ? synced && !onHost && !run.host : state === "failed" || state === "finished";
+        const gone = state === undefined ? synced && !onHost && !run.host : sessionEnded(state);
         return { project: name, run, session, state, relaunching, dead: run.holds_slot === true && session !== undefined && !relaunching && gone };
       }),
   );

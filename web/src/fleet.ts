@@ -1,7 +1,7 @@
 import type { AnyRecord, Capabilities, FactoryStatus, HeldUp, HostSession, MachineStatus, ManualWorkspace, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
 import { STUCK_AFTER_SECONDS } from "./generated/limits";
 import { issueUrl, runParts } from "./factory";
-import { busy, needsYou, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, type Glyph } from "./labels";
+import { busy, needsYou, sessionEnded, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, type Glyph } from "./labels";
 
 export interface FleetState {
   records: AnyRecord[];
@@ -72,7 +72,7 @@ export function terminalRunning(state: FleetState, id: string): boolean | undefi
     return state.records.some((r) => r.kind === "terminal" && r.body.id === id && !r.deleted && r.body.state === "running");
   }
   const relay = newestHostSession(state.hostSessions, id);
-  if (relay) return relay.state !== "finished" && relay.state !== "failed";
+  if (relay) return !sessionEnded(relay.state);
   return false;
 }
 

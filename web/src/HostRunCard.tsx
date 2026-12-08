@@ -7,7 +7,7 @@ import { parseRun } from "./factory";
 import { newestHostSessions, type FactoryRun } from "./fleet";
 import { integrationOf } from "./integrations";
 import { archiveOf, BlockerLines, LOSING } from "./Archive";
-import { couldNot, plural, sessionGlyph, sessionLabel } from "./labels";
+import { couldNot, plural, sessionEnded, sessionGlyph, sessionLabel } from "./labels";
 import type { HostRunItem, Lane } from "./lanes";
 import { button, dangerButton } from "./Modal";
 import { pollEvery } from "./poll";
@@ -236,7 +236,7 @@ export const Keyboards = createContext<{ sessions?: HostSession[]; factory?: Rec
 export const buildingNow = (run: { step?: string; gating?: boolean } | undefined) => run?.step === "building" && !run.gating;
 
 export function keyboardOffer(session: HostSession | undefined, building: boolean): "take" | "hand" | undefined {
-  if (!session || session.task.kind !== "factory" || session.state === "finished" || session.state === "failed") return undefined;
+  if (!session || session.task.kind !== "factory" || sessionEnded(session.state)) return undefined;
   if (session.keyboard.holder === "person") return "hand";
   return session.keyboard.holder === "factory" && building ? "take" : undefined;
 }
@@ -274,7 +274,7 @@ export function HostRunCard({ run, machine, list = false }: { run: HostRunItem; 
   const power = run.host.power ?? "unknown";
   const waits = waitsOn(run.host, label);
   const ofRun = newestHostSessions(useContext(Keyboards).sessions).filter((s) => s.task.kind === "factory" && s.task.run === run.run);
-  const session = ofRun.find((s) => s.state !== "finished" && s.state !== "failed") ?? ofRun[0];
+  const session = ofRun.find((s) => !sessionEnded(s.state)) ?? ofRun[0];
   const building = buildingNow(run.mark);
   return (
     <RunCard mark={run.mark} title={run.title} project={run.project} minutes={run.minutes} machine={machine} list={list} accent={accent[run.lane] ?? "bg-sky-500/70"}>
@@ -324,7 +324,7 @@ export function RelayCard({
   const archive = useMutation(archiveOf(workspace.workspace));
   const state = unreachable ? "unreachable" : session.state;
   const glyph = sessionGlyph[state];
-  const ended = session.state === "failed" || session.state === "finished";
+  const ended = sessionEnded(session.state);
   const gone = workspace.removed === true;
   const leaving = workspace.removal_asked === true && !gone;
   const open = !gone && !leaving;
