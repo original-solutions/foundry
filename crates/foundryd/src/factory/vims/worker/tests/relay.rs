@@ -3180,4 +3180,93 @@ mod end_not_running {
         assert!(relayed.rig.calls_of("start").is_empty());
         assert!(end_turns(&relayed).is_empty());
     }
+
+    fn refused_with_nothing_recorded(relayed: &Relayed, worker: &VimsWorker<'_>) {
+        let execs = relayed.rig.calls_of("exec").len();
+        let ended = worker.end_sessions(build_id());
+        let Err(WorkerError::Unreachable(_)) = ended else {
+            panic!("an owner this machine may not hold the session for waits: {ended:?}");
+        };
+        assert!(end_turns(relayed).is_empty());
+        assert_eq!(relayed.rig.calls_of("exec").len(), execs);
+        assert_eq!(relayed.relay_execs("kill"), 0);
+        assert!(relayed.rig.calls_of("start").is_empty());
+    }
+
+    fn fence_exits_not_owner(relayed: &Relayed) {
+        relayed.rig.fake.when(
+            "exec",
+            "foundry-relay-fence",
+            Reply::ok(r#"{"id":"op_fence","status":"succeeded","exitCode":3}"#.to_owned()),
+        );
+        relayed
+            .rig
+            .fake
+            .when("operation logs", "op_fence", Reply::ok(""));
+    }
+
+    fn held_by_peer(relayed: &Relayed) {
+        use foundry_proto::factory::{FactoryBody, FactoryRecord};
+        let mut store = relayed.rig.store.lock().unwrap();
+        let mut held = store.newest_host_session(session()).unwrap().unwrap();
+        held.generation = 4;
+        held.owner = peer();
+        held.failure = None;
+        let record = FactoryRecord {
+            owner: peer(),
+            version: 1,
+            body: FactoryBody::HostSession(held),
+        };
+        store.apply_factory(&record, peer()).unwrap();
+        let newest = store.newest_host_session(session()).unwrap().unwrap();
+        assert_eq!((newest.generation, newest.owner), (4, peer()));
+    }
+
+    #[test]
+    fn an_adopted_owner_outranked_by_another_machine_records_no_end_and_sends_nothing() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        held_by_peer(&relayed);
+        let (_second, worker) = adopted(&relayed);
+        refused_with_nothing_recorded(&relayed, &worker);
+    }
+
+    #[test]
+    fn an_adopted_owner_whose_fence_found_another_owner_records_no_end_once_the_build_stops() {
+        let relayed = Relayed::new();
+        let id = idle(&relayed);
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &second);
+        worker.tidy();
+        fence_exits_not_owner(&relayed);
+        relayed.tick(&second, 3);
+        assert_eq!(
+            second.standing(id),
+            Some(crate::factory::vims::relay::owner::Standing::Elsewhere)
+        );
+        relayed.rig.fake.sleep(WS);
+        shown(&relayed, "stopped");
+        refused_with_nothing_recorded(&relayed, &worker);
+    }
+
+    #[test]
+    fn an_owner_adopted_after_its_fence_found_another_owner_records_no_end_and_sends_nothing() {
+        let relayed = Relayed::new();
+        let id = idle(&relayed);
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        relayed.worker_at(4, &second).tidy();
+        fence_exits_not_owner(&relayed);
+        relayed.tick(&second, 3);
+        assert_eq!(
+            second.standing(id),
+            Some(crate::factory::vims::relay::owner::Standing::Elsewhere)
+        );
+        relayed.rig.fake.sleep(WS);
+        let fences = relayed.relay_execs("fence");
+        let (_third, worker) = adopted(&relayed);
+        assert_eq!(relayed.relay_execs("fence"), fences);
+        refused_with_nothing_recorded(&relayed, &worker);
+    }
 }
