@@ -1316,6 +1316,12 @@ describe("SettingsProjects: the projects table", () => {
     expect(chevron("demo").getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("does not toggle a row on its priority select", async () => {
+    await showRuns();
+    fireEvent.click(screen.getByLabelText("Priority for demo"));
+    expect(chevron("demo").getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("shows a live run's title, issue, place, step, minutes, pull request and workspace", async () => {
     await showRuns();
     fireEvent.click(chevron("demo"));
@@ -1349,6 +1355,23 @@ describe("SettingsProjects: the projects table", () => {
     expect(within(held).getByText("workspace not here")).toBeDefined();
     expect(within(asked).getByText("needs info").className).toContain("text-amber-300");
     expect(within(asked).getByText("—")).toBeDefined();
+  });
+
+  it("shows a project's held-up runs when it has no live run", async () => {
+    await show({ factory: both, machines: fleetMachines, statuses: { p1: status("p1", { held_up: [stuck] }) } });
+    fireEvent.click(chevron("demo"));
+    const rows = children("demo");
+    expect(rows).toHaveLength(1);
+    expect(within(rows[0]).getByRole("link", { name: "#7" })).toBeDefined();
+    expect(rows[0].textContent).not.toContain("No runs right now.");
+  });
+
+  it("names a held run on Vims by its integration's label, not its machine id", async () => {
+    const onVims = heldUp({ run: "o__demo__9__1", kind: "stuck", reason: "the Vims workspace stopped", machine: "vims" });
+    await show({ factory: both, machines: fleetMachines, statuses: { p1: status("p1", { held_up: [onVims] }) } });
+    fireEvent.click(chevron("demo"));
+    const [row] = children("demo");
+    expect(row.querySelectorAll("td")[2].textContent).toBe("Vims");
   });
 
   it("says No runs right now. for a status with none, and No status yet. for a project with no status", async () => {
@@ -1426,6 +1449,12 @@ describe("SettingsProjects: the projects table", () => {
     it("keeps the amber line, not held on 0/0 machines, when it knows no machine", async () => {
       await show({ factory, machines: [], held: {} });
       expect(within(block("demo")).getByTestId("coverage").textContent).toBe("No online machine reports holding this login.");
+    });
+
+    it("does not toggle the row on a machine link in the full line", async () => {
+      await show({ factory, machines, held: { m1: held(["os-factory"]), m2: held([]) } });
+      fireEvent.click(within(within(block("demo")).getByTestId("coverage")).getByRole("link", { name: "personal-mac" }));
+      expect(chevron("demo").getAttribute("aria-expanded")).toBe("false");
     });
 
     it("keeps the full line when a machine does not hold it", async () => {
