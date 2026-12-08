@@ -1936,7 +1936,7 @@ mod gate_session {
     #[test]
     fn a_start_with_no_login_starts_one_session_on_the_owner_and_the_same_start_again_answers_it() {
         isolated(
-            "a_start_with_no_login_starts_one_session_on_the_owner_and_the_same_start_again_answers_it",
+            "gate_session::a_start_with_no_login_starts_one_session_on_the_owner_and_the_same_start_again_answers_it",
             || async {
                 let pair = Pair::start().await;
                 let (status, text) = pair

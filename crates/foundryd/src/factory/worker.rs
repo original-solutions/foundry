@@ -20,7 +20,7 @@ use foundry_proto::state::{SessionState, TerminalState};
 use serde::{Deserialize, Serialize};
 
 use crate::factory::messages::Message;
-use crate::sessions::factory::{FactoryStart, SendRefused};
+use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::store::{Store, StoreError};
 use crate::sync::as_seen;
@@ -146,6 +146,17 @@ pub trait Worker: Send + Sync {
         start: FactoryStart,
         first: Message,
     ) -> Result<SessionId, WorkerError>;
+
+    fn start_gate_session(
+        &self,
+        _workspace: WorkspaceId,
+        _start: GateStart,
+        _first: Message,
+    ) -> Result<SessionId, WorkerError> {
+        Err(WorkerError::Failed(
+            "this worker does not start a gate session".into(),
+        ))
+    }
 
     /// Sends `message` to `session`, only if it has had no more than `only_if_prompts` prompts
     /// when one is given. Answers the count of prompts before the send. A call that could not
@@ -665,6 +676,16 @@ impl Worker for Routed<'_> {
             .start_session(workspace, start, first)
     }
 
+    fn start_gate_session(
+        &self,
+        workspace: WorkspaceId,
+        start: GateStart,
+        first: Message,
+    ) -> Result<SessionId, WorkerError> {
+        self.of_workspace(workspace)
+            .start_gate_session(workspace, start, first)
+    }
+
     fn send(
         &self,
         session: SessionId,
@@ -866,6 +887,13 @@ pub enum Call {
         workspace: WorkspaceId,
         project: ProjectId,
         login: String,
+        model: String,
+        effort: String,
+        first: Message,
+    },
+    StartGateSession {
+        workspace: WorkspaceId,
+        project: ProjectId,
         model: String,
         effort: String,
         first: Message,
@@ -1176,6 +1204,31 @@ impl Worker for FakeWorker {
             workspace,
             project: start.project,
             login: start.login,
+            model: start.model,
+            effort: start.effort,
+            first,
+        });
+        let answer = state
+            .start_session
+            .pop_front()
+            .unwrap_or_else(|| Ok(SessionId::random()));
+        if let Ok(session) = &answer {
+            state.delivered.insert(*session, 1);
+            state.homes.insert(*session, workspace);
+        }
+        answer
+    }
+
+    fn start_gate_session(
+        &self,
+        workspace: WorkspaceId,
+        start: GateStart,
+        first: Message,
+    ) -> Result<SessionId, WorkerError> {
+        let mut state = self.lock();
+        state.calls.push(Call::StartGateSession {
+            workspace,
+            project: start.project,
             model: start.model,
             effort: start.effort,
             first,
@@ -3621,7 +3674,11 @@ mod tests {
         fn a_worker_that_does_not_start_a_gate_session_fails() {
             struct Plain;
             impl Worker for Plain {
-                fn create(&self, _: Target, _: CreateWorkspace) -> Result<WorkspaceId, WorkerError> {
+                fn create(
+                    &self,
+                    _: Target,
+                    _: CreateWorkspace,
+                ) -> Result<WorkspaceId, WorkerError> {
                     unreachable!()
                 }
                 fn start_session(
@@ -3632,7 +3689,12 @@ mod tests {
                 ) -> Result<SessionId, WorkerError> {
                     unreachable!()
                 }
-                fn send(&self, _: SessionId, _: Message, _: Option<u64>) -> Result<u64, SendRefused> {
+                fn send(
+                    &self,
+                    _: SessionId,
+                    _: Message,
+                    _: Option<u64>,
+                ) -> Result<u64, SendRefused> {
                     unreachable!()
                 }
                 fn turn(&self, _: SessionId, _: u64) -> Result<TurnText, WorkerError> {

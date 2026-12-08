@@ -26,7 +26,7 @@ use super::worker::{CreateWorkspace, Target, Worker, WorkerError, fleet_machine}
 use crate::api::factory::{NotSent, NotSentReason};
 use crate::api::{self, Api};
 use crate::secrets::redact;
-use crate::sessions::factory::{FactoryStart, SendRefused};
+use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::sync::call::{Answer, CallError};
 
@@ -216,6 +216,18 @@ fn start_request(workspace: WorkspaceId, start: &FactoryStart, first: &Message) 
     }
 }
 
+fn gate_start_request(workspace: WorkspaceId, start: &GateStart, first: &Message) -> Request {
+    Request {
+        path: format!("/api/workspaces/{workspace}/factory/session"),
+        body: Some(serde_json::json!({
+            "project": start.project,
+            "model": start.model,
+            "effort": start.effort,
+            "message": message_json(first),
+        })),
+    }
+}
+
 fn send_request(session: SessionId, message: &Message, only_if_prompts: Option<u64>) -> Request {
     Request {
         path: format!("/api/sessions/{session}/factory/message"),
@@ -304,6 +316,16 @@ impl Worker for FleetWorker {
         first: Message,
     ) -> Result<SessionId, WorkerError> {
         let answer = self.answered(start_request(workspace, &start, &first))?;
+        created_id(&answer).map(SessionId)
+    }
+
+    fn start_gate_session(
+        &self,
+        workspace: WorkspaceId,
+        start: GateStart,
+        first: Message,
+    ) -> Result<SessionId, WorkerError> {
+        let answer = self.answered(gate_start_request(workspace, &start, &first))?;
         created_id(&answer).map(SessionId)
     }
 
@@ -799,7 +821,10 @@ mod tests {
                 },
                 &message,
             );
-            assert_eq!(request.path, format!("/api/workspaces/{id}/factory/session"));
+            assert_eq!(
+                request.path,
+                format!("/api/workspaces/{id}/factory/session")
+            );
             let body = request.body.unwrap();
             let mut keys: Vec<&String> = body.as_object().unwrap().keys().collect();
             keys.sort();

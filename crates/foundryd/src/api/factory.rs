@@ -175,7 +175,7 @@ use crate::factory::{ActingCoordinator, Leased, Leases, github_repo, status};
 use crate::git_auth::NoToken;
 use crate::secrets::{self, Secrets, redact};
 use crate::sessions::SessionError;
-use crate::sessions::factory::{FactoryStart, SendRefused, runs_in, runs_on};
+use crate::sessions::factory::{FactoryStart, GateStart, SendRefused, runs_in, runs_on};
 use crate::sessions::turns::TurnText;
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
@@ -472,7 +472,8 @@ fn one_word(what: &str, text: &str) -> Result<(), ApiError> {
 #[serde(deny_unknown_fields)]
 struct Start {
     project: ProjectId,
-    login: String,
+    #[serde(default)]
+    login: Option<String>,
     model: String,
     effort: String,
     message: Sent,
@@ -483,11 +484,19 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
     one_word("a model", &start.model)?;
     one_word("an effort", &start.effort)?;
     let first = start.message.checked()?;
-    let factory = FactoryStart {
-        project: start.project,
-        login: start.login,
-        model: start.model,
-        effort: start.effort,
+    let project = start.project;
+    let factory = match start.login {
+        Some(login) => Begin::Login(FactoryStart {
+            project,
+            login,
+            model: start.model,
+            effort: start.effort,
+        }),
+        None => Begin::Gate(GateStart {
+            project,
+            model: start.model,
+            effort: start.effort,
+        }),
     };
     let (sessions, store, me) = (api.sessions.clone(), api.store.clone(), api.peers.me());
     // The workspace's lifecycle lock is held from the look to the start, so two starts of one
@@ -497,7 +506,7 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
         .start_in(id, move |worktree| async move {
             // Only the project's factory sessions that run here are read, each by its id, and
             // the one with the lowest version answers.
-            let running = sessions.factory_sessions(factory.project);
+            let running = sessions.factory_sessions(project);
             let found = on_store(&store, move |store| {
                 let mut found: Option<(u64, SessionId)> = None;
                 for session in running {
@@ -516,11 +525,18 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
             if let Some(session) = found {
                 return Ok(Started::Running(session));
             }
-            sessions
-                .start_factory(id, &worktree, factory, first)
-                .await
-                .map(Started::New)
-                .map_err(start_refused)
+            match factory {
+                Begin::Login(factory) => {
+                    sessions.start_factory(id, &worktree, factory, first).await
+                }
+                Begin::Gate(gate) => {
+                    sessions
+                        .start_gate_session(id, &worktree, gate, first)
+                        .await
+                }
+            }
+            .map(Started::New)
+            .map_err(start_refused)
         })
         .await?;
     Ok(match started {
@@ -529,6 +545,11 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
             Json(serde_json::json!({ "id": session.to_string() })).into_response()
         }
     })
+}
+
+enum Begin {
+    Login(FactoryStart),
+    Gate(GateStart),
 }
 
 /// What a factory start did.

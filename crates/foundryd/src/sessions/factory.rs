@@ -68,6 +68,13 @@ pub struct FactoryStart {
     pub effort: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct GateStart {
+    pub project: ProjectId,
+    pub model: String,
+    pub effort: String,
+}
+
 /// The factory sessions, live or ended, and the project each is for, and how many times each
 /// workspace's factory sessions were ended.
 #[derive(Default)]
@@ -749,6 +756,46 @@ impl Sessions {
                 project: start.project,
                 effort: start.effort,
                 env,
+                generation,
+                first_body,
+            };
+            inner
+                .start(
+                    workspace,
+                    &worktree,
+                    &start.model,
+                    prompt.as_deref(),
+                    Some(&launch),
+                )
+                .await
+        })
+        .await?
+    }
+
+    pub async fn start_gate_session(
+        &self,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        start: GateStart,
+        first: Message,
+    ) -> Result<SessionId, SessionError> {
+        check_body(&first)?;
+        let generation = lock(&self.inner.factory)
+            .ended
+            .get(&workspace)
+            .copied()
+            .unwrap_or(0);
+        let inner = self.inner.clone();
+        let worktree = worktree.to_path_buf();
+        let prompt = super::first_prompt(&first.line);
+        let first_body = first.body;
+        tokio::spawn(async move {
+            let (home, checked) = (inner.git_home(), worktree.clone());
+            blocking(move || owner_setup_refusal(home.as_deref(), &checked)).await??;
+            let launch = FactoryLaunch {
+                project: start.project,
+                effort: start.effort,
+                env: git_auth::helpers_off_env(),
                 generation,
                 first_body,
             };
