@@ -101,3 +101,4 @@
 - [99. The factory waits on a spent pool and never on an unread one](0099-the-factory-waits-on-a-spent-pool-and-never-on-an-unread-one.md)
 - [100. A record without a failure outranks a failed one in its generation](0100-a-record-without-a-failure-outranks-a-failed-one-in-its-generation.md)
 - [101. One factory identity decides who is the factory](0101-one-factory-identity-decides-who-is-the-factory.md)
+- [102. A Retry trusts instructors only, and closing pull requests are read onto the default branch](0102-a-retry-trusts-instructors-only-and-closing-pulls-are-read-onto-the-default.md)
