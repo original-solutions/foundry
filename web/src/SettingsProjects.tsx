@@ -389,11 +389,6 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
     removal.setConfirming(null);
   };
 
-  const closeMenu = (projectId: string) => {
-    setMenu(null);
-    if (removal.confirming === projectId) removal.setConfirming(null);
-  };
-
   return (
     <>
       {projects.length > 0 && (
@@ -560,7 +555,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                         </td>
                       )}
                       <td className="relative px-2 py-2.5 text-right align-top">
-                        <button type="button" aria-label={`More for ${p.name}`} aria-expanded={menu === p.id} onClick={() => (menu === p.id ? closeMenu(p.id) : openMenu(p.id))} className={button}>
+                        <button type="button" aria-label={`More for ${p.name}`} aria-expanded={menu === p.id} onClick={() => (menu === p.id ? setMenu(null) : openMenu(p.id))} className={button}>
                           …
                         </button>
                         {menu === p.id && (
