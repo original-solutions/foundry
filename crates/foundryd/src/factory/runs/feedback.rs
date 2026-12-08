@@ -2363,7 +2363,11 @@ mod tests {
             assert_eq!(world.go(), FeedbackStep::None);
             // Two reads, and a note that they were made: no write on GitHub, no call to a worker.
             assert_eq!(world.reads(), first_reads(&world));
-            assert_eq!(world.counted(), calls_before + 2);
+            let made: Vec<Op> = world.rig.fake.calls()[calls_before..]
+                .iter()
+                .map(|(op, _)| *op)
+                .collect();
+            assert_eq!(made, [Op::PrFeedback, Op::ActivitySince]);
             assert!(world.writes().is_empty());
             assert!(world.rig.worker.calls().is_empty());
             assert_eq!(world.count(), before + 1);
