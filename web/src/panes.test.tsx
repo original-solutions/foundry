@@ -21,6 +21,7 @@ function Probe() {
   const [live, setLive] = useState(IDS);
   const [records, setRecords] = useState<AnyRecord[]>([]);
   const [started, setStarted] = useState(false);
+  const [exited, setExited] = useState<string[]>([]);
   const [paths, setPaths] = useState<string[]>([]);
   if (paths[paths.length - 1] !== pathname) setPaths([...paths, pathname]);
   const machines = useMemo<MachineView[]>(
@@ -40,12 +41,12 @@ function Probe() {
             project: "p",
             projectId: "p",
             sessions: started ? [{ id: "s9", model: "sonnet", name: "new", state: "idle", terminal: "t9" }] : [],
-            shells: live.map((id) => ({ id, name: id, state: "running", exitCode: null })),
+            shells: live.map((id) => ({ id, name: id, state: exited.includes(id) ? "exited" : "running", exitCode: null })),
           },
         ],
       },
     ],
-    [live, started],
+    [live, started, exited],
   );
   const located = terminalId ? locate(machines, terminalId) : undefined;
   const panes = usePanes({ terminalId, machines, records, located });
@@ -65,8 +66,25 @@ function Probe() {
             delete {id}
           </button>
           <button onClick={() => panes.closePane(id)}>close {id}</button>
+          <button onClick={() => setExited((ids) => [...ids, id])}>exit {id}</button>
         </span>
       ))}
+      <button
+        onClick={() => {
+          setLive([]);
+          setRecords((all) => [...all, ...IDS.map(terminalRecord)]);
+        }}
+      >
+        delete all
+      </button>
+      <button
+        onClick={() => {
+          setLive((ids) => ids.filter((t) => t !== "t3" && t !== "t4"));
+          setRecords((all) => [...all, terminalRecord("t3"), terminalRecord("t4")]);
+        }}
+      >
+        delete t3 t4
+      </button>
       <button onClick={() => panes.land("s9")}>land</button>
       <button onClick={() => setStarted(true)}>appear</button>
       <button onClick={() => panes.closeSplit()}>unsplit</button>
@@ -163,5 +181,59 @@ describe("usePanes", () => {
     click("go t2");
     await waitFor(() => expect(read().pathname).toBe("/terminals/t2"));
     expect(JSON.parse(screen.getByLabelText("paths").textContent!)).toEqual(["/terminals/t1", "/terminals/t9", "/terminals/t2"]);
+  });
+
+  it("closing the focused side of a split moves to the other side, and closing the other side stays", async () => {
+    await renderApp(<Probe />, "/terminals/t1");
+    click("beside t2");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t2"));
+    expect(read().split).toEqual({ left: "t1", right: "t2" });
+    click("close t2");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t1"));
+    expect(read().split).toBeNull();
+
+    click("beside t2");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t2"));
+    expect(read().split).not.toBeNull();
+    click("close t1");
+    await waitFor(() => expect(read().split).toBeNull());
+    expect(read().pathname).toBe("/terminals/t2");
+  });
+
+  it("unsplit clears the split", async () => {
+    await renderApp(<Probe />, "/terminals/t1");
+    click("beside t2");
+    await waitFor(() => expect(read().split).not.toBeNull());
+    click("unsplit");
+    await waitFor(() => expect(read().split).toBeNull());
+  });
+
+  it("leaves to / when every terminal goes at once, never visiting another gone terminal", async () => {
+    await renderApp(<Probe />, "/terminals/t3");
+    await waitFor(() => expect(read().attached).toEqual(["t3"]));
+    click("delete all");
+    await waitFor(() => expect(read().pathname).toBe("/"));
+    const paths = JSON.parse(screen.getByLabelText("paths").textContent!) as string[];
+    expect(paths.slice(paths.indexOf("/terminals/t3") + 1)).toEqual(["/"]);
+  });
+
+  it("leaves to the first surviving neighbour when several terminals go at once", async () => {
+    await renderApp(<Probe />, "/terminals/t3");
+    await waitFor(() => expect(read().attached).toEqual(["t3"]));
+    click("delete t3 t4");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t5"));
+    expect(JSON.parse(screen.getByLabelText("paths").textContent!)).toEqual(["/terminals/t3", "/terminals/t5"]);
+  });
+
+  it("marks a terminal whose label changed since it was open, and not the open one", async () => {
+    await renderApp(<Probe />, "/terminals/t1");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t1"));
+    click("go t2");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t2"));
+    expect(read().changed).toEqual([]);
+    click("exit t1");
+    await waitFor(() => expect(read().changed).toEqual(["t1"]));
+    click("exit t2");
+    await waitFor(() => expect(read().changed).toEqual(["t1"]));
   });
 });
