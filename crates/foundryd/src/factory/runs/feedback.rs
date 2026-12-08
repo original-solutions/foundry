@@ -5247,20 +5247,7 @@ mod tests {
     fn building_view(state: SessionState, turn: Option<(u64, u64)>) -> StoreView {
         let mut builder = fleet()
             .workspace(workspace_record(m1(), old(), "fac/8-1").with(|w| w.branch = BRANCH.into()))
-            .session(Record {
-                owner: m1(),
-                version: 1,
-                deleted: false,
-                body: foundry_proto::record::Session {
-                    id: the_session(),
-                    workspace: old(),
-                    terminal: TerminalId(uuid::Uuid::from_u128(0x5e6)),
-                    model: "opus".into(),
-                    state,
-                    name: None,
-                    since: None,
-                },
-            });
+            .session(session_record(m1(), the_session(), old(), state));
         if let Some((turn, prompts)) = turn {
             builder = builder.turn(foundry_proto::factory::SessionTurn {
                 session: the_session(),
@@ -6503,20 +6490,12 @@ mod tests {
                 .workspace(
                     workspace_record(m1(), old(), "fac/8-1").with(|w| w.branch = BRANCH.into()),
                 )
-                .session(Record {
-                    owner: m1(),
-                    version: 1,
-                    deleted: false,
-                    body: foundry_proto::record::Session {
-                        id: the_session(),
-                        workspace: old(),
-                        terminal: TerminalId(uuid::Uuid::from_u128(0x5e6)),
-                        model: "opus".into(),
-                        state: SessionState::Idle,
-                        name: None,
-                        since: None,
-                    },
-                })
+                .session(session_record(
+                    m1(),
+                    the_session(),
+                    old(),
+                    SessionState::Idle,
+                ))
                 .turn(foundry_proto::factory::SessionTurn {
                     session: the_session(),
                     workspace: old(),

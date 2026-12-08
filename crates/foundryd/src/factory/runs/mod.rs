@@ -2551,7 +2551,7 @@ mod shared_fixtures {
         assert_eq!(guard.check().unwrap(), 3);
         assert!(!lost.load(Ordering::SeqCst));
         let gone = guard.check().unwrap_err();
-        assert!(gone.to_string().contains("lease"), "{gone}");
+        assert!(gone.to_string().contains("ran out of checks"), "{gone}");
         assert!(lost.load(Ordering::SeqCst));
     }
 

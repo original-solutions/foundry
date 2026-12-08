@@ -20,7 +20,7 @@ use crate::factory::ledger::events::{Cause, CauseStep, Event};
 use crate::factory::ledger::testing::open_store;
 use crate::factory::messages::Message;
 use crate::factory::runs::RunProject;
-use crate::factory::runs::testing::{HeldFor, Revise, sample, session_record};
+use crate::factory::runs::testing::{HeldFor, Revise, sample, session_record, workspace_record};
 use crate::factory::worker::{
     AlwaysHeld, Call, CreateWorkspace, FakeWorker, Guard, HostCall, LeaseLost, Lost, StoreView,
     Target, Worker, WorkerError,
@@ -652,19 +652,11 @@ mod the_lease {
                         ..Default::default()
                     },
                 )
-                .workspace(Record {
-                    owner: builder_machine(),
-                    version: 1,
-                    deleted: false,
-                    body: Workspace {
-                        id: WorkspaceId(uuid::Uuid::from_u128(0x44)),
-                        project: project_id(),
-                        name: "fac/4-1".into(),
-                        branch: "fac/4-1".into(),
-                        base: "main".into(),
-                        setup: None,
-                    },
-                })
+                .workspace(workspace_record(
+                    builder_machine(),
+                    WorkspaceId(uuid::Uuid::from_u128(0x44)),
+                    "fac/4-1",
+                ))
                 .build();
         };
         let mut whole = Rig::new();
@@ -1019,19 +1011,14 @@ mod claims_that_have_no_run_in_the_ledger {
         rig.view = StoreView::builder()
             .online(me())
             .online(builder_machine())
-            .workspace(Record {
-                owner: builder_machine(),
-                version: 1,
-                deleted: false,
-                body: Workspace {
-                    id: WorkspaceId(uuid::Uuid::from_u128(0x77)),
-                    project: project_id(),
-                    name: "fac/5-1".into(),
-                    branch: "fac/5-1".into(),
-                    base: "main".into(),
-                    setup: Some(TerminalId(uuid::Uuid::from_u128(0x78))),
-                },
-            })
+            .workspace(
+                workspace_record(
+                    builder_machine(),
+                    WorkspaceId(uuid::Uuid::from_u128(0x77)),
+                    "fac/5-1",
+                )
+                .with(|w| w.setup = Some(TerminalId(uuid::Uuid::from_u128(0x78)))),
+            )
             .build();
         rig.pass();
         assert!(!rig.ledger.read(&run).unwrap().is_empty());
@@ -1881,33 +1868,10 @@ mod following_a_building_run {
                     ..Default::default()
                 },
             )
-            .workspace(Record {
-                owner: builder_machine(),
-                version: 1,
-                deleted: false,
-                body: Workspace {
-                    id: workspace,
-                    project: project_id(),
-                    name: "fac/5-1".into(),
-                    branch: "fac/5-1".into(),
-                    base: "main".into(),
-                    setup: None,
-                },
-            })
-            .session(Record {
-                owner: builder_machine(),
-                version: 2,
-                deleted: false,
-                body: Session {
-                    id: session,
-                    workspace,
-                    terminal: TerminalId(uuid::Uuid::from_u128(0x57)),
-                    model: "opus".into(),
-                    state: SessionState::Idle,
-                    name: None,
-                    since: None,
-                },
-            })
+            .workspace(workspace_record(builder_machine(), workspace, "fac/5-1"))
+            .session(
+                session_record(builder_machine(), session, workspace, SessionState::Idle).at(2),
+            )
             .turn(SessionTurn {
                 session,
                 workspace,
@@ -2457,37 +2421,23 @@ mod a_reported_pull_request_cut_off_at_work {
     fn away(rig: &mut Rig, span: Duration, prompts: u64) {
         let workspace = WorkspaceId(uuid::Uuid::from_u128(0x55));
         let session = SessionId(uuid::Uuid::from_u128(0x56));
-        let record = |id, name: &str| Record {
-            owner: builder_machine(),
-            version: 1,
-            deleted: false,
-            body: Workspace {
-                id,
-                project: project_id(),
-                name: name.into(),
-                branch: name.into(),
-                base: "main".into(),
-                setup: None,
-            },
-        };
         rig.view = StoreView::builder()
             .online(me())
-            .workspace(record(workspace, "fac/5-1"))
-            .workspace(record(gate_workspace(), "fac/5-1-g1"))
-            .session(Record {
-                owner: builder_machine(),
-                version: 3,
-                deleted: false,
-                body: Session {
-                    id: session,
+            .workspace(workspace_record(builder_machine(), workspace, "fac/5-1"))
+            .workspace(workspace_record(
+                builder_machine(),
+                gate_workspace(),
+                "fac/5-1-g1",
+            ))
+            .session(
+                session_record(
+                    builder_machine(),
+                    session,
                     workspace,
-                    terminal: TerminalId(uuid::Uuid::from_u128(0x57)),
-                    model: "opus".into(),
-                    state: SessionState::Unreachable,
-                    name: None,
-                    since: None,
-                },
-            })
+                    SessionState::Unreachable,
+                )
+                .at(3),
+            )
             .turn(SessionTurn {
                 session,
                 workspace,
@@ -2749,20 +2699,8 @@ mod orphans {
             if online {
                 view = view.online(builder_machine());
             }
-            view.workspace(Record {
-                owner: builder_machine(),
-                version: 1,
-                deleted: false,
-                body: Workspace {
-                    id: orphan,
-                    project: project_id(),
-                    name: "fac/5-1".into(),
-                    branch: "fac/5-1".into(),
-                    base: "main".into(),
-                    setup: None,
-                },
-            })
-            .build()
+            view.workspace(workspace_record(builder_machine(), orphan, "fac/5-1"))
+                .build()
         };
         rig.view = with(false);
         rig.pass();
@@ -2969,19 +2907,11 @@ mod claims_that_have_no_run_in_the_ledger_more {
         let run = RunId::new(REPO, 5, 1).unwrap();
         rig.view = StoreView::builder()
             .online(me())
-            .workspace(Record {
-                owner: builder_machine(),
-                version: 1,
-                deleted: false,
-                body: Workspace {
-                    id: WorkspaceId(uuid::Uuid::from_u128(0x77)),
-                    project: project_id(),
-                    name: "fac/5-1".into(),
-                    branch: "fac/5-1".into(),
-                    base: "main".into(),
-                    setup: None,
-                },
-            })
+            .workspace(workspace_record(
+                builder_machine(),
+                WorkspaceId(uuid::Uuid::from_u128(0x77)),
+                "fac/5-1",
+            ))
             .build();
         let report = rig.pass();
         assert!(
@@ -5422,19 +5352,7 @@ mod the_book {
         rig.view = StoreView::builder()
             .online(me())
             .online(builder_machine())
-            .workspace(Record {
-                owner: builder_machine(),
-                version: 1,
-                deleted: false,
-                body: Workspace {
-                    id: orphan,
-                    project: project_id(),
-                    name: "fac/4-1".into(),
-                    branch: "fac/4-1".into(),
-                    base: "main".into(),
-                    setup: None,
-                },
-            })
+            .workspace(workspace_record(builder_machine(), orphan, "fac/4-1"))
             .build();
         for _ in 0..2 {
             rig.worker
@@ -6513,19 +6431,11 @@ mod sharing_the_fleet {
             .online(me())
             .online(builder_machine())
             .sample(sample(builder_machine(), 0))
-            .workspace(Record {
-                owner: builder_machine(),
-                version: 1,
-                deleted: false,
-                body: Workspace {
-                    id: WorkspaceId(uuid::Uuid::from_u128(0x44)),
-                    project: project_id(),
-                    name: "fac/4-1".into(),
-                    branch: "fac/4-1".into(),
-                    base: "main".into(),
-                    setup: None,
-                },
-            })
+            .workspace(workspace_record(
+                builder_machine(),
+                WorkspaceId(uuid::Uuid::from_u128(0x44)),
+                "fac/4-1",
+            ))
             .build();
         x.guard = Box::new(LostOnceWaiting {
             book: x.book.clone(),
@@ -9208,20 +9118,15 @@ mod feedback_and_the_fleets_slots {
         pass_finding(&mut rig, &book, Vec::new());
         other.view = builder_running_one(
             6,
-            Some(Record {
-                owner: builder_machine(),
-                version: 4,
-                deleted: false,
-                body: Session {
-                    id: session,
+            Some(
+                session_record(
+                    builder_machine(),
+                    session,
                     workspace,
-                    terminal: TerminalId(uuid::Uuid::from_u128(0x3f3)),
-                    model: "opus".into(),
-                    state: SessionState::Finished,
-                    name: None,
-                    since: None,
-                },
-            }),
+                    SessionState::Finished,
+                )
+                .at(4),
+            ),
         );
         let theirs = other.pass();
         assert_eq!(other.claimed_issues(), vec![7], "{theirs:?}");
@@ -9649,19 +9554,14 @@ mod a_failed_claim_keeps_what_the_pass_reserved {
                     ..Default::default()
                 },
             )
-            .workspace(Record {
-                owner: builder_machine(),
-                version: 1,
-                deleted: false,
-                body: Workspace {
-                    id: WorkspaceId(uuid::Uuid::from_u128(0x77)),
-                    project: project_id(),
-                    name: "fac/5-1".into(),
-                    branch: "fac/5-1".into(),
-                    base: "main".into(),
-                    setup: Some(terminal),
-                },
-            })
+            .workspace(
+                workspace_record(
+                    builder_machine(),
+                    WorkspaceId(uuid::Uuid::from_u128(0x77)),
+                    "fac/5-1",
+                )
+                .with(|w| w.setup = Some(terminal)),
+            )
             .terminal(Record {
                 owner: builder_machine(),
                 version: 1,
@@ -9912,19 +9812,11 @@ mod the_sweep_when_the_store_fails {
     pub(super) fn fleet_with(issues: &[u64]) -> StoreView {
         let mut view = StoreView::builder().online(me()).online(builder_machine());
         for issue in issues {
-            view = view.workspace(Record {
-                owner: builder_machine(),
-                version: 1,
-                deleted: false,
-                body: Workspace {
-                    id: workspace_of(*issue),
-                    project: project_id(),
-                    name: format!("fac/{issue}-1"),
-                    branch: format!("fac/{issue}-1"),
-                    base: "main".into(),
-                    setup: None,
-                },
-            });
+            view = view.workspace(workspace_record(
+                builder_machine(),
+                workspace_of(*issue),
+                &format!("fac/{issue}-1"),
+            ));
         }
         view.build()
     }
@@ -10216,19 +10108,10 @@ mod one_machine_s_session_limit_across_projects {
             let workspace = WorkspaceId(uuid::Uuid::from_u128(0x77));
             let terminal = TerminalId(uuid::Uuid::from_u128(0x78));
             view = view
-                .workspace(Record {
-                    owner: builder_machine(),
-                    version: 1,
-                    deleted: false,
-                    body: Workspace {
-                        id: workspace,
-                        project: project_id(),
-                        name: "fac/5-1".into(),
-                        branch: "fac/5-1".into(),
-                        base: "main".into(),
-                        setup: Some(terminal),
-                    },
-                })
+                .workspace(
+                    workspace_record(builder_machine(), workspace, "fac/5-1")
+                        .with(|w| w.setup = Some(terminal)),
+                )
                 .terminal(Record {
                     owner: builder_machine(),
                     version: 1,
@@ -10250,20 +10133,15 @@ mod one_machine_s_session_limit_across_projects {
 
     pub(super) fn builder_showing(version: u64, sessions: u32, session_at: u64) -> StoreView {
         builder_of(version, sessions, false)
-            .session(Record {
-                owner: builder_machine(),
-                version: session_at,
-                deleted: false,
-                body: Session {
-                    id: session_5(),
-                    workspace: WorkspaceId(uuid::Uuid::from_u128(0x77)),
-                    terminal: TerminalId(uuid::Uuid::from_u128(0x7a)),
-                    model: "opus".into(),
-                    state: SessionState::Working,
-                    name: None,
-                    since: None,
-                },
-            })
+            .session(
+                session_record(
+                    builder_machine(),
+                    session_5(),
+                    WorkspaceId(uuid::Uuid::from_u128(0x77)),
+                    SessionState::Working,
+                )
+                .at(session_at),
+            )
             .build()
     }
 
@@ -11746,33 +11624,18 @@ cat "$d/answer""#,
         for n in building {
             let (workspace, session) = ids_of(*n);
             view = view
-                .workspace(Record {
-                    owner: builder_machine(),
-                    version: 1,
-                    deleted: false,
-                    body: Workspace {
-                        id: workspace,
-                        project: rig.project.id,
-                        name: format!("fac/{n}-1"),
-                        branch: format!("fac/{n}-1"),
-                        base: "main".into(),
-                        setup: None,
-                    },
-                })
-                .session(Record {
-                    owner: builder_machine(),
-                    version: 2,
-                    deleted: false,
-                    body: Session {
-                        id: session,
-                        workspace,
-                        terminal: TerminalId(uuid::Uuid::from_u128(0x5_0000 + u128::from(*n))),
-                        model: "opus".into(),
-                        state: SessionState::Idle,
-                        name: None,
-                        since: None,
-                    },
-                })
+                .workspace(
+                    workspace_record(builder_machine(), workspace, &format!("fac/{n}-1"))
+                        .with(|w| w.project = rig.project.id),
+                )
+                .session(
+                    session_record(builder_machine(), session, workspace, SessionState::Idle)
+                        .at(2)
+                        .with(|s| {
+                            s.terminal =
+                                TerminalId(uuid::Uuid::from_u128(0x5_0000 + u128::from(*n)))
+                        }),
+                )
                 .turn(SessionTurn {
                     session,
                     workspace,
@@ -12258,33 +12121,20 @@ mod a_session_that_failed_at_launch {
                     ..Default::default()
                 },
             )
-            .workspace(Record {
-                owner: builder_machine(),
-                version: 4,
-                deleted: true,
-                body: Workspace {
-                    id: workspace(),
-                    project: project_id(),
-                    name: "fac/5-1".into(),
-                    branch: "fac/5-1".into(),
-                    base: "main".into(),
-                    setup: None,
-                },
-            })
-            .session(Record {
-                owner: builder_machine(),
-                version: 3,
-                deleted: false,
-                body: Session {
-                    id: session(),
-                    workspace: workspace(),
-                    terminal: TerminalId(uuid::Uuid::from_u128(0x6141)),
-                    model: "opus".into(),
-                    state: SessionState::Failed,
-                    name: None,
-                    since: None,
-                },
-            })
+            .workspace(
+                workspace_record(builder_machine(), workspace(), "fac/5-1")
+                    .at(4)
+                    .gone(),
+            )
+            .session(
+                session_record(
+                    builder_machine(),
+                    session(),
+                    workspace(),
+                    SessionState::Failed,
+                )
+                .at(3),
+            )
             .build();
         rig.hub.issue(5, &["factory:building"]);
         rig.hub
@@ -12481,40 +12331,23 @@ mod which_step_acts {
     fn cut_off(rig: &mut Rig, span: Duration) {
         let workspace = WorkspaceId(uuid::Uuid::from_u128(0x55));
         let session = SessionId(uuid::Uuid::from_u128(0x56));
-        let record = |id, name: &str| Record {
-            owner: builder_machine(),
-            version: 1,
-            deleted: false,
-            body: Workspace {
-                id,
-                project: project_id(),
-                name: name.into(),
-                branch: name.into(),
-                base: "main".into(),
-                setup: None,
-            },
-        };
         rig.view = StoreView::builder()
             .online(me())
-            .workspace(record(workspace, "fac/5-1"))
-            .workspace(record(
+            .workspace(workspace_record(builder_machine(), workspace, "fac/5-1"))
+            .workspace(workspace_record(
+                builder_machine(),
                 WorkspaceId(uuid::Uuid::from_u128(0x6a7)),
                 "fac/5-1-g1",
             ))
-            .session(Record {
-                owner: builder_machine(),
-                version: 3,
-                deleted: false,
-                body: Session {
-                    id: session,
+            .session(
+                session_record(
+                    builder_machine(),
+                    session,
                     workspace,
-                    terminal: TerminalId(uuid::Uuid::from_u128(0x57)),
-                    model: "opus".into(),
-                    state: SessionState::Unreachable,
-                    name: None,
-                    since: None,
-                },
-            })
+                    SessionState::Unreachable,
+                )
+                .at(3),
+            )
             .turn(SessionTurn {
                 session,
                 workspace,

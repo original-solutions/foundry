@@ -1402,9 +1402,8 @@ mod tests {
     use foundry_proto::factory::{FactoryBody, FactoryRecord};
 
     use super::*;
-    use crate::factory::runs::testing::{Revise, session_record, workspace_record};
+    use crate::factory::runs::testing::{Revise, sample, session_record, workspace_record};
     use crate::test_log::Logged;
-    use foundry_proto::units::Bytes;
 
     fn id(n: u128) -> uuid::Uuid {
         uuid::Uuid::from_u128(n)
@@ -1934,19 +1933,7 @@ mod tests {
             StoreView::read(&store, machine(0), BTreeSet::from([m]), BTreeMap::new()).unwrap();
         assert!(view.workspace_named(project(1), "run").is_none());
 
-        let record = Record {
-            owner: m,
-            version: 1,
-            deleted: false,
-            body: Workspace {
-                id: made,
-                project: project(1),
-                name: "run".into(),
-                branch: "run".into(),
-                base: "main".into(),
-                setup: None,
-            },
-        };
+        let record = workspace_record(m, made, "run").with(|w| w.project = project(1));
         store.apply(&AnyRecord::Workspace(record), m).unwrap();
         let view =
             StoreView::read(&store, machine(0), BTreeSet::from([m]), BTreeMap::new()).unwrap();
@@ -1962,19 +1949,13 @@ mod tests {
         let (a, b) = (machine(1), machine(2));
         store
             .apply(
-                &AnyRecord::Workspace(
-                    workspace_record(a, WorkspaceId(id(10)), "run")
-                        .with(|w| w.project = project(1)),
-                ),
+                &AnyRecord::Workspace(workspace_record(a, WorkspaceId(id(10)), "run")),
                 a,
             )
             .unwrap();
         store
             .apply(
-                &AnyRecord::Workspace(
-                    workspace_record(b, WorkspaceId(id(11)), "other")
-                        .with(|w| w.project = project(1)),
-                ),
+                &AnyRecord::Workspace(workspace_record(b, WorkspaceId(id(11)), "other")),
                 b,
             )
             .unwrap();
@@ -2132,10 +2113,7 @@ mod tests {
         let (a, b) = (machine(1), machine(2));
         store
             .apply(
-                &AnyRecord::Workspace(
-                    workspace_record(a, WorkspaceId(id(10)), "run")
-                        .with(|w| w.project = project(1)),
-                ),
+                &AnyRecord::Workspace(workspace_record(a, WorkspaceId(id(10)), "run")),
                 a,
             )
             .unwrap();
@@ -2390,10 +2368,7 @@ mod tests {
         let gone = machine(2);
         store
             .apply(
-                &AnyRecord::Workspace(
-                    workspace_record(m, WorkspaceId(id(10)), "run")
-                        .with(|w| w.project = project(1)),
-                ),
+                &AnyRecord::Workspace(workspace_record(m, WorkspaceId(id(10)), "run")),
                 m,
             )
             .unwrap();
@@ -2424,23 +2399,7 @@ mod tests {
             )
             .unwrap();
         store
-            .apply(
-                &AnyRecord::MachineSample(Record {
-                    owner: m,
-                    version: 4,
-                    deleted: false,
-                    body: MachineSample {
-                        load_per_core: 0.5,
-                        free_memory: Bytes(1),
-                        free_data_volume: Bytes(2),
-                        sessions: 1,
-                        update_refused: None,
-                        version: None,
-                        update_ready: None,
-                    },
-                }),
-                m,
-            )
+            .apply(&AnyRecord::MachineSample(sample(m, 1).at(4)), m)
             .unwrap();
         // A session and a terminal of a machine that is not online.
         store
@@ -2805,16 +2764,8 @@ mod tests {
     fn archived_is_a_held_record_of_the_workspace_that_is_deleted() {
         let a = machine(1);
         let view = StoreView::builder()
-            .workspace(
-                workspace_record(a, WorkspaceId(id(10)), "run")
-                    .with(|w| w.project = project(1))
-                    .gone(),
-            )
-            .workspace(
-                workspace_record(a, WorkspaceId(id(11)), "run")
-                    .with(|w| w.project = project(1))
-                    .at(2),
-            )
+            .workspace(workspace_record(a, WorkspaceId(id(10)), "run").gone())
+            .workspace(workspace_record(a, WorkspaceId(id(11)), "run").at(2))
             .build();
         assert!(view.archived(WorkspaceId(id(10))));
         assert!(!view.archived(WorkspaceId(id(11))), "live");
@@ -3584,11 +3535,7 @@ mod tests {
     fn a_hosted_view_keeps_sessions_archives_and_samples_to_the_fleet() {
         let fleet = StoreView::builder()
             .online(machine(1))
-            .workspace(
-                workspace_record(machine(1), WorkspaceId(id(5)), "fac/7-1")
-                    .with(|w| w.project = project(1))
-                    .gone(),
-            )
+            .workspace(workspace_record(machine(1), WorkspaceId(id(5)), "fac/7-1").gone())
             .session(session_record(
                 machine(1),
                 SessionId(id(40)),
