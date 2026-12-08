@@ -3,6 +3,7 @@ use std::fmt;
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 
 use crate::factory::vims::ids::{NAMESPACE, v5};
+use crate::factory::vims::keys::{ROOT, SEPARATOR};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SessionStep {
@@ -60,9 +61,6 @@ impl fmt::Display for WorkspaceStep {
     }
 }
 
-const ROOT: &str = "foundry";
-const SEPARATOR: char = '/';
-
 pub fn session_key(session: SessionId, step: &SessionStep, attempt: u32) -> String {
     format!("{ROOT}{SEPARATOR}{session}{SEPARATOR}{step}{SEPARATOR}{attempt}")
 }
@@ -72,16 +70,11 @@ pub fn workspace_key(workspace: WorkspaceId, step: &WorkspaceStep, attempt: u32)
 }
 
 pub(crate) fn create_key_of(key: &str) -> Option<(WorkspaceId, u32)> {
-    let mut parts = key.split(SEPARATOR);
-    let (Some(ROOT), Some(id), Some(step), Some(attempt), None) = (
-        parts.next(),
-        parts.next(),
-        parts.next(),
-        parts.next(),
-        parts.next(),
-    ) else {
-        return None;
-    };
+    let (id, rest) = key
+        .strip_prefix(ROOT)?
+        .strip_prefix(SEPARATOR)?
+        .split_once(SEPARATOR)?;
+    let (step, attempt) = rest.rsplit_once(SEPARATOR)?;
     if step != WorkspaceStep::Create.to_string() {
         return None;
     }

@@ -13,6 +13,7 @@ use foundry_proto::ids::{SessionId, TerminalId, WorkspaceId};
 use ring::digest;
 use uuid::Uuid;
 
+use super::keys::SEPARATOR;
 use super::{Role, Step, key};
 
 /// The namespace of every id here. Fixed: changing it would change every workspace's id.
@@ -34,7 +35,9 @@ pub fn v5(namespace: &Uuid, name: &str) -> Uuid {
 /// [`key`] so the two cannot drift apart.
 pub fn create_key_base(run: &RunId, role: Role) -> String {
     let full = key(run, role, &Step::Create, 1);
-    let (base, _attempt) = full.rsplit_once('/').expect("a key ends with /<attempt>");
+    let (base, _attempt) = full
+        .rsplit_once(SEPARATOR)
+        .expect("a key ends with its attempt");
     base.to_owned()
 }
 

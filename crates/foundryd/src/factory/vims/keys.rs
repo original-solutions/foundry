@@ -2,15 +2,16 @@
 //!
 //! A key is made only from the run, which names the repo, the workspace's role and round, the
 //! step and the attempt, so a new lease holder can work out every key the one before it could
-//! have sent. It reads `foundry/<run>/<role>/<step>/<attempt>`, for example
-//! `foundry/trilogy-care__tc-supplier-portal-v2__1680__2/build/provision:3/1`. The attempt is
+//! have sent. It reads `foundry:<run>:<role>:<step>:<attempt>`, for example
+//! `foundry:trilogy-care__tc-supplier-portal-v2__1680__2:build:provision:3:1`. The attempt is
 //! last and is a number, so no two calls share a key even when a step carries an operation id.
-//! Vims has said nothing of a limit on a key's characters or length; these keep to letters,
-//! digits and `_ - : /`.
+//! Vims takes only a key that matches `^[A-Za-z0-9:._-]{8,128}$`, so a key that would be longer
+//! names its run as `h` and the first 32 hex digits of the SHA-256 of the run id.
 
 use std::fmt;
 
 use foundry_proto::factory::RunId;
+use ring::digest;
 
 /// A workspace's role in its run, and its round: the one type a `host_run` record stores, so the
 /// role a new lease holder reads back names the key the old holder built.
@@ -116,7 +117,34 @@ impl Step {
 /// The idempotency key of `step` on the workspace of `role` in `run`, at `attempt` (the first
 /// is 1). The run names the repo, the issue and the run's own attempt.
 pub fn key(run: &RunId, role: Role, step: &Step, attempt: u32) -> String {
-    format!("foundry/{run}/{role}/{step}/{attempt}")
+    let joined = |run: &dyn fmt::Display| {
+        format!("{ROOT}{SEPARATOR}{run}{SEPARATOR}{role}{SEPARATOR}{step}{SEPARATOR}{attempt}")
+    };
+    let key = joined(run);
+    if key.len() <= LONGEST {
+        return key;
+    }
+    joined(&hashed(run))
+}
+
+pub const ROOT: &str = "foundry";
+pub const SEPARATOR: char = ':';
+const LONGEST: usize = 128;
+
+pub fn accepted(key: &str) -> bool {
+    (8..=LONGEST).contains(&key.len())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-'))
+}
+
+fn hashed(run: &RunId) -> String {
+    let sum = digest::digest(&digest::SHA256, run.to_string().as_bytes());
+    let mut name = String::from("h");
+    for byte in &sum.as_ref()[..16] {
+        name.push_str(&format!("{byte:02x}"));
+    }
+    name
 }
 
 #[cfg(test)]

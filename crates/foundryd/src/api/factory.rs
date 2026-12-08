@@ -4500,7 +4500,7 @@ mod view_tests {
         use crate::factory::vims::admission::{AskKind, ROOM_PATH, RoomAsk};
 
         fn ask() -> Value {
-            json!({ "key": "foundry/rawphp__softfac__8__1/build/start:1/1", "kind": "wake", "vcpu": 4 })
+            json!({ "key": "foundry:rawphp__softfac__8__1:build:start:1:1", "kind": "wake", "vcpu": 4 })
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -4573,7 +4573,7 @@ mod view_tests {
                 .grant_room(&[], None, 8, Duration::from_secs(100));
             assert_eq!(
                 given.iter().map(|g| g.key.as_str()).collect::<Vec<_>>(),
-                ["foundry/rawphp__softfac__8__1/build/start:1/1"]
+                ["foundry:rawphp__softfac__8__1:build:start:1:1"]
             );
             for machine in [second, first] {
                 let answer = super::super::ask_room(&machine.peers, &*machine.coordinator, &body)

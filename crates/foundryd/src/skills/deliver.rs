@@ -857,9 +857,9 @@ mod vims {
     use super::{SCRIPT, deliver_now, tar_folder, vims_exec};
     use crate::factory::vims::LIMIT;
 
-    const KEY: &str = "foundry/acme__widgets__7__1/build/skills/1";
-    const TAG: &str = "foundry-acme__widgets__7__1-build-skills-1";
-    const OTHER_KEY: &str = "foundry/acme__widgets__7__1/build/skills/2";
+    const KEY: &str = "foundry:acme__widgets__7__1:build:skills:1";
+    const TAG: &str = KEY;
+    const OTHER_KEY: &str = "foundry:acme__widgets__7__1:build:skills:2";
 
     const TAR: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$TAR_LOG"

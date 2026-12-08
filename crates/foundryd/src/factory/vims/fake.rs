@@ -21,6 +21,7 @@ use foundry_proto::ids::SessionId;
 use serde_json::{Value, json};
 
 use super::cli::{Outcome, TOKEN_VAR, finish};
+use super::keys::accepted;
 use super::{Call, Exec, KEY_FLAG, Tty, Vims, VimsError};
 
 mod workspace;
@@ -269,6 +270,9 @@ impl State {
 
     /// The answer to `call`, or `None` when nothing answers it.
     fn answer(&mut self, call: &Call) -> Option<Outcome> {
+        if Self::sent_key(call).is_some_and(|key| !accepted(&key)) {
+            return Some(Self::invalid_key());
+        }
         if let Some(key) = call.key() {
             if let Some((first, outcome)) = self.taken.get(key) {
                 if first.same_request(call) {
@@ -308,13 +312,35 @@ impl State {
         (call.command() == "operation list").then(|| self.operations(call))
     }
 
-    fn operations(&self, call: &Call) -> Outcome {
+    fn sent_key(call: &Call) -> Option<String> {
+        if let Some(key) = call.key() {
+            return Some(key.to_owned());
+        }
+        if call.command() != "operation list" {
+            return None;
+        }
         let argv = call.argv();
-        let key = argv
-            .iter()
+        argv.iter()
             .position(|arg| arg == KEY_FLAG)
-            .and_then(|at| argv.get(at + 1));
+            .and_then(|at| argv.get(at + 1))
+            .cloned()
+    }
+
+    fn invalid_key() -> Outcome {
+        let refusal = json!({
+            "error": {
+                "code": "INVALID_ARGUMENT",
+                "message": "idempotencyKey is invalid",
+                "retryable": false,
+            },
+        });
+        Reply::exit(1, "", refusal.to_string()).outcome
+    }
+
+    fn operations(&self, call: &Call) -> Outcome {
+        let key = Self::sent_key(call);
         let found: Vec<Value> = key
+            .as_ref()
             .and_then(|key| self.taken.get(key).map(|taken| (key, taken)))
             .and_then(
                 |(key, (first, outcome))| match finish(first, outcome.clone()) {
@@ -875,7 +901,7 @@ mod tests {
             let invalid = [
                 "k1".to_owned(),
                 "new".to_owned(),
-                "foundry/acme__widgets__7__1/build/create/1".to_owned(),
+                ["foundry", "acme__widgets__7__1", "build", "create", "1"].join("/"),
                 "foundry:acme widgets:create:1".to_owned(),
                 format!("foundry:{}", "a".repeat(121)),
             ];

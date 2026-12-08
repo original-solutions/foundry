@@ -515,7 +515,7 @@ mod tests {
 
         fn key(&self) -> String {
             self.keys.set(self.keys.get() + 1);
-            format!("key-{}", self.keys.get())
+            format!("foundry:test:key-{}", self.keys.get())
         }
 
         fn run(&self, exec: &Exec) -> (i32, String) {
@@ -977,7 +977,7 @@ mod tests {
                 "show" => Call::new(command).arg(WS),
                 _ => Call::new(command)
                     .arg(WS)
-                    .keyed(&format!("foundry:test:{command}")),
+                    .keyed(format!("foundry:test:{command}")),
             };
             serde_json::from_str(&fake.call(&call).unwrap()).unwrap()
         }

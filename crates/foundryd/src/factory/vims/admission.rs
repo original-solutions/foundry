@@ -7,6 +7,7 @@ use foundry_proto::factory::{HostRun, HostRunBody, Power, RunId};
 use serde::{Deserialize, Serialize};
 
 use super::ids::workspace_id;
+use super::keys::{ROOT, SEPARATOR};
 use super::room::room_left;
 use super::{Listed, OpState, Role, Step, Vims, VimsError, WorkspaceState, key};
 use crate::secrets::redact;
@@ -257,13 +258,18 @@ fn claim_repo(key: &str) -> Option<&str> {
 }
 
 fn attempt_of(key: &str) -> Option<(&str, u32)> {
-    let (step, attempt) = key.rsplit_once('/')?;
+    key.strip_prefix(ROOT)?.strip_prefix(SEPARATOR)?;
+    let (step, attempt) = key.rsplit_once(SEPARATOR)?;
     attempt.parse().ok().map(|attempt| (step, attempt))
 }
 
 fn build_create_repo(key: &str) -> Option<String> {
-    let (run, rest) = key.strip_prefix("foundry/")?.split_once('/')?;
-    rest.strip_prefix("build/create/")?.parse::<u32>().ok()?;
+    let (run, rest) = key
+        .strip_prefix(ROOT)?
+        .strip_prefix(SEPARATOR)?
+        .split_once(SEPARATOR)?;
+    let build_create = format!("{}{SEPARATOR}{}{SEPARATOR}", Role::Build, Step::Create);
+    rest.strip_prefix(&build_create)?.parse::<u32>().ok()?;
     run.parse::<RunId>().ok().map(|run| run.repo().to_owned())
 }
 
@@ -1034,9 +1040,15 @@ mod tests {
     fn a_settled_call_does_not_hide_another_unsettled_call_for_its_workspace() {
         let asks = [ask("k/next", AskKind::Claim, 5)];
         let asleep = [placed("w1", 4, Power::Asleep)];
-        let calls = [settled("k/create/1", "w1", 4), sent("k/create/2", "w1", 4)];
+        let calls = [
+            settled("foundry:acme__widgets__7__1:build:create:1", "w1", 4),
+            sent("foundry:acme__widgets__7__1:build:create:2", "w1", 4),
+        ];
         assert!(admit(&asks, &[], &calls, &asleep, 8, NOW).is_empty());
-        let calls = [sent("k/create/2", "w1", 4), settled("k/create/1", "w1", 4)];
+        let calls = [
+            sent("foundry:acme__widgets__7__1:build:create:2", "w1", 4),
+            settled("foundry:acme__widgets__7__1:build:create:1", "w1", 4),
+        ];
         assert!(admit(&asks, &[], &calls, &asleep, 8, NOW).is_empty());
     }
 
@@ -1063,7 +1075,10 @@ mod tests {
 
     #[test]
     fn two_unsettled_calls_for_one_workspace_count_it_once() {
-        let calls = [sent("k/create/1", "w1", 4), sent("k/create/2", "w1", 4)];
+        let calls = [
+            sent("foundry:acme__widgets__7__1:build:create:1", "w1", 4),
+            sent("foundry:acme__widgets__7__1:build:create:2", "w1", 4),
+        ];
         let asks = [ask("k/next", AskKind::Claim, 4)];
         assert_eq!(keys(&admit(&asks, &[], &calls, &[], 8, NOW)), ["k/next"]);
     }

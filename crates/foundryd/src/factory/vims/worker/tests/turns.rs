@@ -198,7 +198,7 @@ fn start_session_writes_the_body_by_stdin_then_launches_turn_1_with_the_model_ef
     let id = launched(&rig);
     assert_eq!(id, session());
     let body = &execs(&rig, "foundry:body")[0];
-    assert_eq!(body.key(), Some(&format!("{KEY}/body:1/1")[..]));
+    assert_eq!(body.key(), Some(&format!("{KEY}:body:1:1")[..]));
     assert_eq!(script_args(body), [dir(), "1".to_owned()]);
     let text = String::from_utf8(body.stdin().to_vec()).unwrap();
     // The body keeps the sentence that skips the skill's account step, and says whose token it is.
@@ -220,7 +220,7 @@ fn start_session_writes_the_body_by_stdin_then_launches_turn_1_with_the_model_ef
     assert!(dir().starts_with("/workspace/.foundry/"));
     assert!(!dir().starts_with("/workspace/widgets"));
     let turn = &execs(&rig, "foundry:turn")[0];
-    assert_eq!(turn.key(), Some(&format!("{KEY}/turn:1/1")[..]));
+    assert_eq!(turn.key(), Some(&format!("{KEY}:turn:1:1")[..]));
     assert_eq!(
         script_args(turn),
         [
@@ -245,8 +245,8 @@ fn start_session_writes_the_body_by_stdin_then_launches_turn_1_with_the_model_ef
     );
     // The body went first, and the record held both steps before either was sent.
     let keys = rig.exec_keys();
-    let body_at = keys.iter().position(|k| k.ends_with("body:1/1")).unwrap();
-    let turn_at = keys.iter().position(|k| k.ends_with("turn:1/1")).unwrap();
+    let body_at = keys.iter().position(|k| k.ends_with("body:1:1")).unwrap();
+    let turn_at = keys.iter().position(|k| k.ends_with("turn:1:1")).unwrap();
     assert!(body_at < turn_at);
     let entry = rig.entry();
     assert_eq!(entry.attempts.get("body:1"), Some(&1));
@@ -259,7 +259,7 @@ fn start_session_writes_the_body_by_stdin_then_launches_turn_1_with_the_model_ef
     let held = rig.spy.seen.lock().unwrap();
     let (_, before) = held
         .iter()
-        .find(|(call, _)| call.key().is_some_and(|k| k.ends_with("turn:1/1")))
+        .find(|(call, _)| call.key().is_some_and(|k| k.ends_with("turn:1:1")))
         .unwrap();
     assert_eq!(before.as_ref().unwrap().attempts.get("turn:1"), Some(&1));
 }
@@ -312,7 +312,7 @@ fn a_turn_2_after_a_failed_gate_carries_the_model_effort_and_resume_with_turn_1_
         .unwrap();
     assert_eq!(count, 1);
     let turn = &execs(&rig, "foundry:turn")[1];
-    assert_eq!(turn.key(), Some(&format!("{KEY}/turn:2/1")[..]));
+    assert_eq!(turn.key(), Some(&format!("{KEY}:turn:2:1")[..]));
     assert_eq!(
         script_args(turn),
         [
@@ -336,7 +336,7 @@ fn a_turn_2_after_a_failed_gate_carries_the_model_effort_and_resume_with_turn_1_
     assert!(turn.argv().iter().all(|arg| !arg.contains("gate failed")));
     let body = &execs(&rig, "foundry:body")[1];
     assert_eq!(body.stdin(), b"make failed");
-    assert_eq!(body.key(), Some(&format!("{KEY}/body:2/1")[..]));
+    assert_eq!(body.key(), Some(&format!("{KEY}:body:2:1")[..]));
     // Turn 1's launch has no resume.
     assert!(!script_args(&execs(&rig, "foundry:turn")[0]).contains(&"--resume".to_owned()));
 }
@@ -533,13 +533,13 @@ mod skills {
             self.rig
                 .calls_of("operation list")
                 .iter()
-                .filter(|call| call.argv().iter().any(|arg| arg.contains("/skills/")))
+                .filter(|call| call.argv().iter().any(|arg| arg.contains(":skills:")))
                 .count()
         }
     }
 
     fn key(attempt: u32) -> String {
-        format!("{KEY}/skills/{attempt}")
+        format!("{KEY}:skills:{attempt}")
     }
 
     fn entries(tar: &[u8]) -> Vec<String> {
@@ -671,8 +671,8 @@ mod skills {
         );
         let keys = rig.exec_keys();
         let at = |end: &str| keys.iter().position(|k| k.ends_with(end)).unwrap();
-        assert!(at("body:1/1") < at("skills/1"));
-        assert!(at("skills/1") < at("turn:1/1"));
+        assert!(at("body:1:1") < at("skills:1"));
+        assert!(at("skills:1") < at("turn:1:1"));
         let held = rig.spy.seen.lock().unwrap();
         let (_, before) = held
             .iter()
@@ -768,7 +768,7 @@ mod skills {
             .rig
             .on("start", r#"{"id":"op_s1","status":"running"}"#);
         skilled.tidy();
-        assert_eq!(keys_of(&skilled.rig, "start"), [format!("{KEY}/start:1/1")]);
+        assert_eq!(keys_of(&skilled.rig, "start"), [format!("{KEY}:start:1:1")]);
         assert!(skilled.sent().is_empty());
         assert!(!skilled.tmp().exists());
         assert!(skilled.has_step());
@@ -783,7 +783,7 @@ mod skills {
         let rig = &skilled.rig;
         for _ in 0..3 {
             rig.fake
-                .when("operation list", "/skills/", Reply::timeout());
+                .when("operation list", ":skills:", Reply::timeout());
         }
         turn_1(rig);
         let logged = Logged::default();
@@ -1526,7 +1526,7 @@ fn what_one_read_found_is_acted_on_by_one_tidy_and_never_again_without_a_fresh_r
     show_op(&rig, "op_s1", r#"{"id":"op_s1","status":"succeeded"}"#, 2);
     rig.worker().tidy();
     rig.worker().tidy();
-    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
+    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}:start:1:1")]);
     assert_eq!(rig.entry().sleep_starts, [1].into());
 }
 
@@ -1588,7 +1588,7 @@ fn a_workspace_vims_put_to_sleep_with_a_turn_unfinished_is_started_by_the_next_h
     rig.fake
         .on("start", Reply::ok(r#"{"id":"op_s1","status":"running"}"#));
     rig.worker_with(fresh.clone()).tidy();
-    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
+    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}:start:1:1")]);
     let entry = rig.entry();
     assert_eq!(entry.sleep_starts, [1].into());
     assert_eq!(entry.attempts.get("start:1"), Some(&1));
@@ -1919,7 +1919,7 @@ fn ending_the_sessions_lists_the_supervisor_s_descendants_before_the_workspace_i
     rig.worker().end_sessions(build_id()).unwrap();
     let end = execs(&rig, "foundry:end-turn");
     assert_eq!(end.len(), 1);
-    assert_eq!(end[0].key(), Some(&format!("{KEY}/end-turn:1/1")[..]));
+    assert_eq!(end[0].key(), Some(&format!("{KEY}:end-turn:1:1")[..]));
     assert_eq!(script_args(&end[0]), [dir(), "1".to_owned()]);
     assert_eq!(rig.entry().attempts.get("end-turn:1"), Some(&1));
     // No more turns once the end is asked.
@@ -1948,7 +1948,7 @@ fn ending_the_sessions_lists_the_supervisor_s_descendants_before_the_workspace_i
     );
     rig.on("remove", r#"{"id":"op_rm","status":"running"}"#);
     rig.worker().tidy();
-    assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+    assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}:remove:1")]);
     // A replacement is held back until the earlier workspace is removed.
     rig.hub.tip("fac/7-1", BRANCH);
     let Err(WorkerError::Unreachable(said)) = rig
@@ -1988,7 +1988,7 @@ fn an_end_that_exits_with_a_failure_owes_the_stop_at_once_and_the_removal_goes_o
     rig.on("stop", r#"{"id":"op_stop","status":"running"}"#);
     rig.worker().tidy();
     assert_eq!(rig.entry().attempts.get("end-turn:1"), Some(&1));
-    assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}/stop/1")]);
+    assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}:stop:1")]);
     assert!(rig.calls_of("remove").is_empty());
     let waits = to_remove(&rig)[0].waits_on.clone().expect("pending");
     assert!(waits.contains("failed"), "{waits}");
@@ -2004,7 +2004,7 @@ fn an_end_that_exits_with_a_failure_owes_the_stop_at_once_and_the_removal_goes_o
     rig.on("remove", r#"{"id":"op_rm","status":"running"}"#);
     rig.worker().tidy();
     assert_eq!(execs(&rig, "foundry:end-turn").len(), 1);
-    assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+    assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}:remove:1")]);
 }
 
 #[test]
@@ -2027,7 +2027,7 @@ fn an_end_vims_refuses_owes_the_stop_at_once_and_is_not_sent_again() {
     rig.worker().tidy();
     assert_eq!(rig.entry().attempts.get("end-turn:1"), Some(&1));
     assert_eq!(execs(&rig, "foundry:end-turn").len(), 1);
-    assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}/stop/1")]);
+    assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}:stop:1")]);
 }
 
 #[test]
@@ -2044,7 +2044,7 @@ fn a_turn_whose_launch_vims_no_longer_knows_is_ended_by_the_workspace_s_stop() {
     // Whether anything of the turn runs cannot be read, so the workspace is stopped.
     assert!(execs(&rig, "foundry:end-turn").is_empty());
     assert_eq!(rig.entry().attempts.get("stop"), Some(&1));
-    assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}/stop/1")]);
+    assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}:stop:1")]);
     let waits = to_remove(&rig)[0].waits_on.clone().expect("pending");
     assert!(waits.contains("no longer knows"), "{waits}");
 }
@@ -2061,7 +2061,7 @@ fn stop_with_no_supervisor_id_written_ends_in_vims_stop_and_stays_pending_until_
     rig.worker().end_sessions(build_id()).unwrap();
     // The turn cannot be found, so the workspace is stopped, and it is the workspace's one stop.
     assert!(execs(&rig, "foundry:end-turn").is_empty());
-    assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}/stop/1")]);
+    assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}:stop:1")]);
     assert!(to_remove(&rig)[0].waits_on.is_some());
     // A stuck run's `keep` sends no second stop.
     rig.worker().keep(build_id()).unwrap();
@@ -2347,7 +2347,7 @@ fn a_workspace_that_sleeps_is_started_and_not_sent_a_launch() {
         .unwrap();
     assert!(execs(&rig, "foundry:body").is_empty());
     assert!(execs(&rig, "foundry:turn").is_empty());
-    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
+    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}:start:1:1")]);
     assert_eq!(rig.entry().sleep_starts, [1].into());
     // Once it runs the launch goes on.
     rig.on("show", RUNNING);
@@ -2381,7 +2381,7 @@ fn a_launch_vims_refuses_for_a_precondition_is_sent_again_under_the_next_attempt
         .start_session(build_id(), start(), first())
         .unwrap();
     assert_eq!(rig.entry().attempts.get("body:1"), Some(&2));
-    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
+    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}:start:1:1")]);
     rig.fake.on("github", Reply::ok(tom()));
     let view = view_with(&rig, &rig.state);
     assert_eq!(HostSource::session_refused(&view, session()), None);
@@ -2403,7 +2403,7 @@ fn a_launch_vims_refuses_for_a_precondition_is_sent_again_under_the_next_attempt
         .collect();
     assert_eq!(
         bodies,
-        [format!("{KEY}/body:1/1"), format!("{KEY}/body:1/2")]
+        [format!("{KEY}:body:1:1"), format!("{KEY}:body:1:2")]
     );
     assert_eq!(execs(&rig, "foundry:turn").len(), 1);
 
@@ -2434,7 +2434,7 @@ fn a_launch_vims_refuses_for_a_precondition_is_sent_again_under_the_next_attempt
         .collect();
     assert_eq!(
         turns,
-        [format!("{KEY}/turn:1/1"), format!("{KEY}/turn:1/2")]
+        [format!("{KEY}:turn:1:1"), format!("{KEY}:turn:1:2")]
     );
 }
 
@@ -2557,9 +2557,9 @@ fn a_launch_refused_three_times_for_a_precondition_is_a_refused_launch_with_no_f
     assert_eq!(
         keys,
         [
-            format!("{KEY}/body:1/1"),
-            format!("{KEY}/body:1/2"),
-            format!("{KEY}/body:1/3")
+            format!("{KEY}:body:1:1"),
+            format!("{KEY}:body:1:2"),
+            format!("{KEY}:body:1:3")
         ]
     );
     rig.fake.on("github", Reply::ok(tom()));
@@ -2756,7 +2756,7 @@ fn a_workspace_that_woke_and_sleeps_again_is_sent_a_new_start_not_the_old_one_ag
     asleep_with_a_turn(&rig);
     rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
     rig.worker().tidy();
-    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
+    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}:start:1:1")]);
     // It runs again, and the turn carries on.
     let view = read(
         &rig,
@@ -2774,7 +2774,7 @@ fn a_workspace_that_woke_and_sleeps_again_is_sent_a_new_start_not_the_old_one_ag
     rig.worker().tidy();
     assert_eq!(
         keys_of(&rig, "start"),
-        [format!("{KEY}/start:1/1"), format!("{KEY}/start:2/1")]
+        [format!("{KEY}:start:1:1"), format!("{KEY}:start:2:1")]
     );
     assert_eq!(rig.entry().sleep_starts, [1, 2].into());
 }
@@ -2798,7 +2798,7 @@ fn a_takeover_whose_old_sleep_start_vims_no_longer_knows_sends_a_new_start_and_i
     rig.worker_with(fresh.clone()).tidy();
     assert_eq!(
         keys_of(&rig, "start"),
-        [format!("{KEY}/start:1/1"), format!("{KEY}/start:2/1")]
+        [format!("{KEY}:start:1:1"), format!("{KEY}:start:2:1")]
     );
     let view = read(&rig, &fresh, TURN1_DONE, ASLEEP, None);
     assert_eq!(HostSource::session_refused(&view, session()), None);
@@ -2822,7 +2822,7 @@ fn a_takeover_whose_old_sleep_start_vims_no_longer_knows_sends_a_new_start_and_i
     rig.worker_with(fresh.clone()).tidy();
     assert_eq!(
         keys_of(&rig, "start"),
-        [format!("{KEY}/start:1/1"), format!("{KEY}/start:2/1")]
+        [format!("{KEY}:start:1:1"), format!("{KEY}:start:2:1")]
     );
     let view = read(&rig, &fresh, TURN1_DONE, ASLEEP, None);
     assert_eq!(HostSource::session_refused(&view, session()), None);
@@ -2844,7 +2844,7 @@ fn a_takeover_whose_old_sleep_start_vims_no_longer_knows_sends_a_new_start_and_i
     rig.worker_with(fresh.clone()).tidy();
     assert_eq!(
         keys_of(&rig, "start"),
-        [format!("{KEY}/start:1/1"), format!("{KEY}/start:2/1")]
+        [format!("{KEY}:start:1:1"), format!("{KEY}:start:2:1")]
     );
 }
 
@@ -2920,7 +2920,7 @@ fn a_start_of_a_sleeping_workspace_that_ran_and_failed_is_a_refused_turn_with_vi
     asleep_with_a_turn(&rig);
     rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
     rig.worker().tidy();
-    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
+    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}:start:1:1")]);
     // Vims took the start, and its operation failed with no limit to wait on.
     // Read once to see whether it settled, and once as the start is carried on.
     show_op(
@@ -2948,7 +2948,7 @@ fn a_start_of_a_sleeping_workspace_that_ran_and_failed_is_a_refused_turn_with_vi
     assert_eq!(rig.entry().sleep_starts, [1].into());
     let fresh: Arc<VimsState> = Arc::default();
     rig.fake
-        .when("operation list", "start:1/1", Reply::ok("[]"));
+        .when("operation list", "start:1:1", Reply::ok("[]"));
     read(&rig, &fresh, TURN1_DONE, ASLEEP, None);
     rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
     rig.worker_with(fresh.clone()).tidy();
@@ -2967,7 +2967,7 @@ fn a_start_of_a_sleeping_workspace_that_ran_and_failed_is_a_refused_turn_with_vi
     assert!(
         keys_of(&rig, "start")
             .iter()
-            .all(|key| key.ends_with("start:1/1"))
+            .all(|key| key.ends_with("start:1:1"))
     );
 
     // It failed, and the workspace runs after all: the start is done and nothing more is sent.
@@ -3012,7 +3012,7 @@ fn a_start_refused_for_a_limit_goes_under_the_next_attempt_and_one_refused_other
     rig.worker().tidy();
     assert_eq!(
         keys_of(&rig, "start"),
-        [format!("{KEY}/start:1/1"), format!("{KEY}/start:1/2")]
+        [format!("{KEY}:start:1:1"), format!("{KEY}:start:1:2")]
     );
 
     // Refused for good: the workspace is not running, so the turn is a refused launch, and the
@@ -3062,7 +3062,7 @@ fn a_sleep_start_vims_refuses_for_credit_waits_with_its_reason_and_is_sent_again
     rig.fake
         .on("start", Reply::refused("CREDIT_EXHAUSTED", "out of credit"));
     rig.paced(100, 100).tidy();
-    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
+    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}:start:1:1")]);
     let place = rig.place(&rig.paced(100, 130));
     assert!(
         place
@@ -3087,7 +3087,7 @@ fn a_sleep_start_vims_refuses_for_credit_waits_with_its_reason_and_is_sent_again
     rig.paced(100, 160).tidy();
     assert_eq!(
         keys_of(&rig, "start"),
-        [format!("{KEY}/start:1/1"), format!("{KEY}/start:1/2")]
+        [format!("{KEY}:start:1:1"), format!("{KEY}:start:1:2")]
     );
     assert_eq!(rig.place(&rig.paced(100, 200)).waits_on, None);
 }
@@ -3117,7 +3117,7 @@ fn a_sleep_start_leaves_its_own_workspace_out_of_the_room_it_counts() {
     rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
     // 4 in use by run 8 under 8: the start's 4 fits once its own workspace is left out.
     rig.paced(8, 100).tidy();
-    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
+    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}:start:1:1")]);
     assert_eq!(rig.place(&rig.paced(8, 100)).waits_on, None);
 }
 
@@ -3204,7 +3204,7 @@ fn a_turn_refused_for_a_precondition_that_an_earlier_holder_got_taken_under_the_
         stdin: Vec::new(),
     };
     rig.fake
-        .exec("wsp_1", &old, &format!("{KEY}/turn:1/2"))
+        .exec("wsp_1", &old, &format!("{KEY}:turn:1:2"))
         .unwrap();
     let launches = execs(&rig, "foundry:turn").len();
     rig.on("show", RUNNING).on("show", RUNNING);
@@ -3246,7 +3246,7 @@ fn a_turn_an_earlier_holder_launched_at_a_later_attempt_than_the_record_holds_is
         stdin: Vec::new(),
     };
     rig.fake
-        .exec("wsp_1", &old, &format!("{KEY}/turn:1/2"))
+        .exec("wsp_1", &old, &format!("{KEY}:turn:1:2"))
         .unwrap();
     say(&rig, "operation show", "op_turn1", TURN1_DONE);
     rig.on("show", RUNNING);
@@ -3854,7 +3854,7 @@ mod lessons {
         pass(&rig, &queue);
 
         assert_eq!(harvests(&rig).len(), 1);
-        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}:remove:1")]);
         assert!(queue.drain().is_empty());
     }
 
@@ -3877,7 +3877,7 @@ mod lessons {
 
         assert_eq!(harvests(&rig).len(), 1);
         assert_eq!(queue.drain().len(), 2);
-        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}:remove:1")]);
     }
 
     #[test]
@@ -3900,7 +3900,7 @@ mod lessons {
             assert!(harvests(&rig).is_empty(), "{state}");
             assert_eq!(
                 keys_of(&rig, "remove"),
-                [format!("{KEY}/remove/1")],
+                [format!("{KEY}:remove:1")],
                 "{state}"
             );
             assert!(queue.drain().is_empty());
@@ -3940,7 +3940,7 @@ mod lessons {
             .archive(build_id())
             .unwrap();
 
-        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}:remove:1")]);
         assert!(queue.drain().is_empty());
     }
 
@@ -3973,7 +3973,7 @@ mod lessons {
         pass(&rig, &queue);
 
         assert_eq!(harvests(&rig).len(), 2);
-        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}:remove:1")]);
         assert!(queue.drain().is_empty());
     }
 
@@ -3998,7 +3998,7 @@ mod lessons {
 
         assert_eq!(harvests(&rig).len(), 2);
         assert_eq!(queue.drain().len(), 2);
-        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}:remove:1")]);
     }
 
     #[test]
@@ -4009,7 +4009,7 @@ mod lessons {
         rig.worker().archive(build_id()).unwrap();
 
         assert!(harvests(&rig).is_empty());
-        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}:remove:1")]);
     }
 
     #[test]
@@ -4026,7 +4026,7 @@ mod lessons {
             .unwrap();
 
         assert!(harvests(&rig).is_empty());
-        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}:remove:1")]);
         let waits = to_remove(&rig)[0].waits_on.clone().unwrap_or_default();
         assert!(!waits.contains("lessons"), "{waits}");
     }
@@ -4115,7 +4115,7 @@ mod lessons {
 
         assert_eq!(harvests(&rig).len(), 1);
         assert_eq!(queue.drain().len(), 2);
-        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}:remove:1")]);
     }
 
     #[test]
@@ -4559,7 +4559,7 @@ mod lessons {
         pass(&rig, &queue);
 
         assert_eq!(queue.drain().len(), 2);
-        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}:remove:1")]);
     }
 
     #[test]
@@ -4580,7 +4580,7 @@ mod lessons {
         pass(&rig, &queue);
 
         assert_eq!(queue.drain().len(), 2);
-        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}:remove:1")]);
     }
 
     #[test]
@@ -4646,7 +4646,7 @@ mod lessons {
 
         assert_eq!(harvests(&rig).len(), 1);
         assert_eq!(queue.drain().len(), 2);
-        assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}/stop/1")]);
+        assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}:stop:1")]);
     }
 
     fn unsettled_end_turn(rig: &Rig) {
@@ -4690,7 +4690,7 @@ mod lessons {
             pass(&rig, &queue);
 
             assert!(harvests(&rig).is_empty(), "{last:?}");
-            assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}/stop/1")], "{last:?}");
+            assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}:stop:1")], "{last:?}");
         }
     }
 
@@ -4768,7 +4768,7 @@ mod lessons {
         pass(&rig, &queue);
 
         assert_eq!(queue.drain().len(), 2);
-        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}:remove:1")]);
     }
 
     #[test]
@@ -4788,7 +4788,7 @@ mod lessons {
             .unwrap();
 
         assert_eq!(harvests(&rig).len(), 1);
-        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}:remove:1")]);
         assert!(queue.drain().is_empty());
     }
 
@@ -4810,7 +4810,7 @@ mod lessons {
             .unwrap();
 
         assert_eq!(harvests(&rig).len(), 1);
-        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}:remove:1")]);
         assert!(queue.drain().is_empty());
     }
 
@@ -4838,7 +4838,7 @@ mod lessons {
 
             assert_eq!(harvests(&rig).len(), 2);
             assert_eq!(queue.drain().len(), 2);
-            assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+            assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}:remove:1")]);
         }
     }
 
@@ -4869,7 +4869,7 @@ mod lessons {
 
         assert_eq!(harvests(&rig).len(), 2);
         assert_eq!(queue.drain().len(), 2);
-        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}:remove:1")]);
     }
 
     #[test]
@@ -4898,7 +4898,7 @@ mod lessons {
         pass(&rig, &queue);
 
         assert_eq!(harvests(&rig).len(), 2);
-        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}:remove:1")]);
         assert!(queue.drain().is_empty());
     }
 
@@ -4931,7 +4931,7 @@ mod lessons {
             pass(&rig, &queue);
 
             assert_eq!(harvests(&rig).len(), 2);
-            assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+            assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}:remove:1")]);
             assert!(queue.drain().is_empty());
         }
     }

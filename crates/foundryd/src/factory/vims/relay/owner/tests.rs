@@ -387,7 +387,7 @@ mod ownership {
         let attached = rig.vims.exec(
             WS,
             &attach_exec(&caller(session, 1, a()), Access::ReadWrite),
-            "test/attach",
+            "test:attach",
         );
         assert!(
             attached.is_err(),
@@ -458,7 +458,7 @@ mod ownership {
         );
         let refused = rig
             .vims
-            .exec(WS, &kill_exec(&caller(session, 1, a())), "test/kill")
+            .exec(WS, &kill_exec(&caller(session, 1, a())), "test:kill")
             .unwrap();
         assert_eq!(refused.exit_code, Some(scripts::EXIT_NOT_OWNER));
         assert!(rig.kept(session).running);
@@ -797,7 +797,7 @@ mod journal {
         let session = SessionId::random();
         let mut owner = working(&rig, session);
         rig.vims
-            .exec(WS, &kill_exec(&caller(session, 1, a())), "test/gone")
+            .exec(WS, &kill_exec(&caller(session, 1, a())), "test:gone")
             .unwrap();
 
         rig.ticks(&mut owner, a(), 3);
@@ -814,7 +814,7 @@ mod journal {
         let mut owner = working(&rig, session);
         rig.append(session, END);
         rig.vims
-            .exec(WS, &kill_exec(&caller(session, 1, a())), "test/ended")
+            .exec(WS, &kill_exec(&caller(session, 1, a())), "test:ended")
             .unwrap();
 
         rig.ticks(&mut owner, a(), 3);
@@ -1206,7 +1206,7 @@ mod review_one {
         }
         rig.append(session, END);
         rig.vims
-            .exec(WS, &kill_exec(&caller(session, 1, a())), "test/ended")
+            .exec(WS, &kill_exec(&caller(session, 1, a())), "test:ended")
             .unwrap();
 
         rig.ticks(&mut owner, a(), 6);
@@ -2854,7 +2854,7 @@ mod review_three {
         assert_eq!(rig.record(session).unwrap().state, SessionState::Stuck);
         old.retire();
         rig.vims
-            .exec(WS, &kill_exec(&caller(session, 1, a())), "test/gone")
+            .exec(WS, &kill_exec(&caller(session, 1, a())), "test:gone")
             .unwrap();
 
         let mut new = restarted(factory(2));
@@ -2874,13 +2874,13 @@ mod review_three {
     fn made(rig: &Rig, session: SessionId) {
         let me = caller(session, 1, a());
         rig.vims
-            .exec(WS, &scripts::fence_exec(&me), "test/fence")
+            .exec(WS, &scripts::fence_exec(&me), "test:fence")
             .unwrap();
         rig.vims
             .exec(
                 WS,
                 &scripts::launch_exec(&me, &launch(Kind::Manual)),
-                "test/launch",
+                "test:launch",
             )
             .unwrap();
     }
@@ -2947,7 +2947,7 @@ mod review_three {
             .exec(
                 WS,
                 &scripts::prompt_exec(&caller(session, 1, a()), "fix the flaky test"),
-                "test/prompt",
+                "test:prompt",
             )
             .unwrap();
         assert_eq!(typed.exit_code, Some(0), "typed before the owner sends it");
@@ -3492,7 +3492,7 @@ mod lifecycle {
         rig.ticks(&mut owner, a(), 3);
         assert_eq!(rig.record(session).unwrap().state, SessionState::Stuck);
         rig.vims
-            .exec(WS, &kill_exec(&caller(session, 1, a())), "test/gone")
+            .exec(WS, &kill_exec(&caller(session, 1, a())), "test:gone")
             .unwrap();
         owner.set_power(Power::Unknown, &rig.ctx(a()));
         rig.tick(&mut owner, a());
@@ -3710,7 +3710,7 @@ mod lifecycle {
         rig.ticks(&mut again, a(), 3);
         assert_eq!(rig.record(session).unwrap().state, SessionState::Stuck);
         rig.vims
-            .exec(WS, &kill_exec(&caller(session, 1, a())), "test/gone")
+            .exec(WS, &kill_exec(&caller(session, 1, a())), "test:gone")
             .unwrap();
 
         let mut new = Owner::new(Plan {
@@ -3756,7 +3756,7 @@ mod lifecycle {
         rig.ticks(&mut owner, a(), 2);
         assert!(!rig.execs("prompt").is_empty());
         rig.vims
-            .exec(WS, &kill_exec(&caller(session, 1, a())), "test/gone")
+            .exec(WS, &kill_exec(&caller(session, 1, a())), "test:gone")
             .unwrap();
         rig.ticks(&mut owner, a(), 4);
         assert_eq!(rig.record(session).unwrap().state, SessionState::Failed);
@@ -4802,7 +4802,7 @@ mod refused_attempts {
         );
         let launch_keys: Vec<String> = listed(&rig)
             .into_iter()
-            .filter(|key| key.contains("/launch:1/"))
+            .filter(|key| key.contains(":launch:1:"))
             .collect();
         assert_eq!(
             launch_keys,
@@ -5235,7 +5235,7 @@ mod refused_attempts {
         let read: Vec<String> = listed(&rig)
             .into_iter()
             .skip(before)
-            .filter(|key| key.contains("/prompt/"))
+            .filter(|key| key.contains(":prompt:"))
             .collect();
         assert_eq!(read, prompt_keys(session, &[2, 3, 4]));
     }
@@ -5269,7 +5269,7 @@ mod refused_attempts {
         assert!(rig.execs("send").is_empty());
         let read: Vec<String> = listed(&rig)
             .into_iter()
-            .filter(|key| key.contains("/send:1/"))
+            .filter(|key| key.contains(":send:1:"))
             .collect();
         assert_eq!(
             read,
@@ -5688,7 +5688,7 @@ mod ending {
         let session = SessionId::random();
         let mut owner = working(&rig, session);
         rig.vims
-            .exec(WS, &kill_exec(&caller(session, 1, a())), "test/gone")
+            .exec(WS, &kill_exec(&caller(session, 1, a())), "test:gone")
             .unwrap();
         rig.ticks(&mut owner, a(), 3);
         assert_eq!(rig.record(session).unwrap().state, SessionState::Failed);

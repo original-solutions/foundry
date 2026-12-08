@@ -10424,7 +10424,7 @@ mod grants {
     const AT: Duration = Duration::from_secs(1_000);
 
     fn wake_key() -> String {
-        format!("foundry/{RUN}/build/start:1/1")
+        format!("foundry:{RUN}:build:start:1:1")
     }
 
     fn wake() -> RoomAsk {
@@ -10755,7 +10755,7 @@ mod grants {
         let mut unmade = record(json!({ "create": 1 }));
         let foundry_proto::factory::HostRunBody::Vims(body) = &mut unmade.body;
         body.workspaces[0].vims_id = None;
-        let create = format!("foundry/{RUN}/build/create/1");
+        let create = format!("foundry:{RUN}:build:create:1");
         for _ in 0..10 {
             fake.on("operation list", Reply::ok("[]"));
             fake.on("ls", Reply::ok(real::list(&[])));
@@ -10797,7 +10797,7 @@ mod grants {
             made
         };
         coordinator.room(RoomAsk {
-            key: format!("foundry/{RUN}/build/create/1"),
+            key: format!("foundry:{RUN}:build:create:1"),
             kind: AskKind::Claim,
             vcpu: 4,
         });
@@ -10805,7 +10805,7 @@ mod grants {
         assert!(
             coordinator
                 .room(RoomAsk {
-                    key: format!("foundry/{RUN}/build/create/1"),
+                    key: format!("foundry:{RUN}:build:create:1"),
                     kind: AskKind::Claim,
                     vcpu: 4,
                 })
@@ -11047,7 +11047,7 @@ mod grants {
             on_workspace(second, "wsp_b", json!({ "create": 1, "start:1": 1 })),
         ];
         let wake = |run: &str| RoomAsk {
-            key: format!("foundry/{run}/build/start:1/1"),
+            key: format!("foundry:{run}:build:start:1:1"),
             kind: AskKind::Wake,
             vcpu: 4,
         };
@@ -11099,7 +11099,7 @@ mod grants {
             on_workspace(second, "wsp_b", json!({ "create": 1 })),
         ];
         let wake = |run: &str| RoomAsk {
-            key: format!("foundry/{run}/build/start:1/1"),
+            key: format!("foundry:{run}:build:start:1:1"),
             kind: AskKind::Wake,
             vcpu: 4,
         };
@@ -11123,7 +11123,7 @@ mod grants {
      {
         let (_dir, coordinator) = alone();
         let create = || RoomAsk {
-            key: format!("foundry/{RUN}/build/create/1"),
+            key: format!("foundry:{RUN}:build:create:1"),
             kind: AskKind::ManualCreate,
             vcpu: 4,
         };
@@ -11272,7 +11272,7 @@ mod grants {
     #[test]
     fn the_settled_keys_kept_are_only_those_the_records_still_hold() {
         let (_dir, coordinator) = alone();
-        let create = format!("foundry/{RUN}/build/create/1");
+        let create = format!("foundry:{RUN}:build:create:1");
         coordinator.room(claim());
         coordinator.grant_room(&[record(json!({ "create": 1 }))], None, 8, AT);
         assert!(
@@ -11732,7 +11732,7 @@ mod manual_workspaces_count {
             .iter()
             .filter(|call| call.command() == "operation list")
             .flat_map(|call| call.argv())
-            .filter(|arg| arg.starts_with("foundry/"))
+            .filter(|arg| arg.starts_with("foundry:"))
             .collect()
     }
 
