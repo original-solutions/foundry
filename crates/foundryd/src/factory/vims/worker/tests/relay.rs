@@ -2900,6 +2900,14 @@ mod end_not_running {
             .collect()
     }
 
+    fn shown(relayed: &Relayed, status: &str) {
+        relayed.rig.fake.when(
+            "show",
+            WS,
+            Reply::ok(format!(r#"{{"id":"{WS}","status":"{status}"}}"#)),
+        );
+    }
+
     fn ended_at_once_and_woken_by_nothing(relayed: &Relayed) {
         let calls = relayed.rig.fake.calls().len();
         let execs = relayed.rig.calls_of("exec").len();
@@ -2946,6 +2954,54 @@ mod end_not_running {
             .fake
             .when("show", WS, Reply::refused("NOT_FOUND", "no such workspace"));
         ended_at_once_and_woken_by_nothing(&relayed);
+    }
+
+    #[test]
+    fn a_build_asleep_with_a_send_queued_is_not_woken_for_it_once_ended() {
+        let relayed = Relayed::new();
+        let id = idle(&relayed);
+        relayed.rig.fake.on(
+            "list",
+            Reply::ok(real::list(&[(WS, "build", "asleep", "idle")])),
+        );
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        relayed
+            .relay
+            .with(id, |owner, _| {
+                owner.send(2, "[foundry message 2] go on".to_owned(), None)
+            })
+            .unwrap();
+        relayed.rig.on("start", "{}");
+        relayed.worker().end_sessions(build_id()).unwrap();
+        relayed.worker().tidy();
+        relayed.ticks(8);
+        assert!(relayed.rig.calls_of("start").is_empty());
+        assert_eq!(relayed.relay_execs("send"), 1);
+        assert_eq!(relayed.relay_execs("kill"), 0);
+    }
+
+    #[test]
+    fn a_build_vims_shows_stopped_is_ended_at_once_with_no_kill_and_nothing_woken() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        shown(&relayed, "stopped");
+        ended_at_once_and_woken_by_nothing(&relayed);
+    }
+
+    #[test]
+    fn a_build_vims_shows_starting_is_unreachable_naming_the_state_and_nothing_sent() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        let execs = relayed.rig.calls_of("exec").len();
+        shown(&relayed, "starting");
+        let Err(WorkerError::Unreachable(why)) = relayed.worker().end_sessions(build_id()) else {
+            panic!("a workspace Vims is still starting leaves the end unreachable");
+        };
+        assert!(why.contains("starting"), "{why}");
+        assert_eq!(relayed.rig.calls_of("exec").len(), execs);
+        assert!(relayed.rig.calls_of("start").is_empty());
+        assert!(end_turns(&relayed).is_empty());
     }
 
     #[test]
