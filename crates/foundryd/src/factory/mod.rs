@@ -6283,6 +6283,32 @@ mod tests {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_daemons_tracker_names_the_projects_login_to_post_a_review() {
+            let dir = tempfile::tempdir().unwrap();
+            let host = daemon(dir.path());
+            host.secrets
+                .set("github:softfac-bot", "ghp_loginTokenValue0123456789")
+                .unwrap();
+            let watched = Watched {
+                project: project(1),
+                repo: "rawphp/softfac".into(),
+                login: "softfac-bot".into(),
+                logins: vec!["softfac-bot".into()],
+                host: None,
+            };
+            tokio::task::spawn_blocking(move || {
+                let (tracker, _) = host
+                    .tracker(&watched)
+                    .expect("a tracker for the held login");
+                let poster = tracker.review_poster().unwrap();
+                assert_eq!(poster.login, "softfac-bot");
+                assert_eq!(poster.token, "ghp_loginTokenValue0123456789");
+            })
+            .await
+            .unwrap();
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn the_daemon_asks_its_acting_coordinator_for_room_and_grants_and_drops_it_there() {
             use vims::admission::{Admitted, AskKind, RoomAsk};
             let dir = tempfile::tempdir().unwrap();

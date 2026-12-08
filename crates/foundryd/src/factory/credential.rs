@@ -344,18 +344,34 @@ impl Trackers {
                 })
             }
             Ok(None) | Err(MintError::NoApp { .. } | MintError::NoInstallation { .. }) => {
-                match self.login_credential(logins) {
-                    Some(Credential::Login { login, token }) => Ok(github::Poster { login, token }),
-                    _ => Err(github::NoPoster::Never(format!(
-                        "no GitHub App or login can post on {repo}"
-                    ))),
-                }
+                self.login_poster(repo, logins)
             }
             Err(error) => {
                 self.mint_failed(owner, &error, now);
                 Err(github::NoPoster::from(error))
             }
         }
+    }
+
+    fn login_poster(
+        &self,
+        repo: &str,
+        logins: &[String],
+    ) -> Result<github::Poster, github::NoPoster> {
+        let unreadable = |error: crate::secrets::SecretsError| {
+            github::NoPoster::Later(github::TrackerError::Other {
+                kind: github::OtherKind::NoAnswer,
+                message: format!("the tokens of the project's logins could not be read: {error}"),
+            })
+        };
+        let none = || github::NoPoster::Never(format!("no GitHub App or login can post on {repo}"));
+        let login = first_login_with_token(&*self.secrets, logins)
+            .map_err(unreadable)?
+            .ok_or_else(none)?;
+        let token = usable_token(&*self.secrets, &login)
+            .map_err(unreadable)?
+            .ok_or_else(none)?;
+        Ok(github::Poster { login, token })
     }
 
     pub fn app_tokens(&self) -> &Arc<github::app::AppTokens> {

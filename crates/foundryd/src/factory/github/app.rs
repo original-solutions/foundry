@@ -1016,6 +1016,50 @@ mod tests {
         assert_eq!(poster.login, "original-solutions-foundry[bot]");
     }
 
+    struct LoginsUnreadable(MemorySecrets);
+
+    impl Secrets for LoginsUnreadable {
+        fn get(&self, name: &str) -> Result<Option<String>, crate::secrets::SecretsError> {
+            if name.starts_with("github:") {
+                return Err(crate::secrets::SecretsError::Unreadable {
+                    path: "/secrets.json".into(),
+                });
+            }
+            self.0.get(name)
+        }
+        fn set(&self, name: &str, value: &str) -> Result<(), crate::secrets::SecretsError> {
+            self.0.set(name, value)
+        }
+        fn update(
+            &self,
+            name: &str,
+            edit: crate::secrets::Edit<'_>,
+        ) -> Result<(), crate::secrets::SecretsError> {
+            self.0.update(name, edit)
+        }
+    }
+
+    #[test]
+    fn a_login_poster_whose_token_cannot_be_read_now_is_asked_again() {
+        let wall = Wall::at(NOW);
+        let secrets: Arc<dyn Secrets> = Arc::new(LoginsUnreadable(MemorySecrets::default()));
+        let trackers = crate::factory::credential::Trackers::with_app_tokens(
+            secrets.clone(),
+            Arc::new(crate::clock::FakeClock::new()),
+            Arc::new(AppTokens::new(
+                secrets,
+                Arc::new(github(&wall)),
+                wall.clock(),
+            )),
+        );
+        let Err(crate::factory::github::NoPoster::Later(error)) =
+            trackers.review_poster("acme/thing", &["softfac-bot".into()])
+        else {
+            panic!("the review waits for the store");
+        };
+        assert!(error.to_string().contains("could not be read"), "{error}");
+    }
+
     #[test]
     fn a_review_mint_github_does_not_answer_is_asked_again_and_one_it_refuses_is_not() {
         use crate::factory::github::{NoPoster, OtherKind, TrackerError};
