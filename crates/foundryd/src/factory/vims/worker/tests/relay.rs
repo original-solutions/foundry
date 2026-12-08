@@ -2525,7 +2525,7 @@ mod never_recorded {
     }
 
     #[test]
-    fn a_session_with_no_owner_and_no_record_is_not_listed_so_its_start_launches_it() {
+    fn a_session_with_no_owner_and_no_record_is_not_listed() {
         let relayed = Relayed::new();
         let view = relayed.view(&relayed.relay);
         assert_eq!(view.session_of(build_id()), None);
@@ -2548,6 +2548,48 @@ mod never_recorded {
         record(&relayed, SessionTask::Factory { run: run() });
         let view = relayed.view(&relayed.relay);
         assert!(view.session_of(build_id()).is_some());
+        assert_eq!(
+            view.session_state(session()),
+            Some(SessionState::Unreachable)
+        );
+        assert_eq!(view.session_turn(session()).unwrap().turn, 0);
+    }
+
+    #[test]
+    fn an_owned_session_with_no_record_reads_as_today_while_vims_is_signed_out() {
+        let relayed = Relayed::new();
+        let signed_in = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let spy = relayed.rig.spy.clone();
+        let on = signed_in.clone();
+        let relay = Arc::new(Relay::new(
+            me(),
+            relayed.rig.store.clone(),
+            relayed.rig._dir.path().join("relay"),
+            relayed.clock.clone(),
+            Box::new(move || {
+                on.load(std::sync::atomic::Ordering::SeqCst)
+                    .then(|| spy.clone() as Arc<dyn Vims>)
+            }),
+            None,
+            Arc::new(|text: &str| text.to_owned()),
+        ));
+        relayed
+            .rig
+            .worker()
+            .with_relay(relay.clone())
+            .start_session(build_id(), start(), first())
+            .unwrap();
+        signed_in.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(relay.standing(session()).is_some());
+        let stored = relayed
+            .rig
+            .store
+            .lock()
+            .unwrap()
+            .newest_host_session(session())
+            .unwrap();
+        assert_eq!(stored, None);
+        let view = relayed.view(&relay);
         assert_eq!(
             view.session_state(session()),
             Some(SessionState::Unreachable)
