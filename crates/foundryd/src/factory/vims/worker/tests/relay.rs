@@ -2875,3 +2875,92 @@ mod unowned_rule {
         assert!(!listed(&relayed));
     }
 }
+
+mod end_not_running {
+    use super::hold::idle;
+    use super::*;
+
+    fn rested(relayed: &Relayed) {
+        for _ in 0..12 {
+            if relayed.worker().rest(build_id()).is_ok() {
+                return;
+            }
+            relayed.ticks(1);
+        }
+        panic!("the build was never put at rest");
+    }
+
+    fn end_turns(relayed: &Relayed) -> Vec<(String, u32)> {
+        relayed
+            .rig
+            .entry()
+            .attempts
+            .into_iter()
+            .filter(|(key, _)| key.starts_with("end-turn"))
+            .collect()
+    }
+
+    fn ended_at_once_and_woken_by_nothing(relayed: &Relayed) {
+        let calls = relayed.rig.fake.calls().len();
+        let execs = relayed.rig.calls_of("exec").len();
+        let ended = relayed.worker().end_sessions(build_id());
+        assert!(ended.is_ok(), "{ended:?}");
+        assert_eq!(relayed.rig.calls_of("exec").len(), execs);
+        assert_eq!(relayed.relay_execs("kill"), 0);
+        assert!(relayed.rig.calls_of("start").is_empty());
+        assert_eq!(end_turns(relayed), vec![("end-turn:1".to_owned(), 1)]);
+        let after = relayed.rig.fake.calls().len();
+        relayed.worker().end_sessions(build_id()).unwrap();
+        assert_eq!(relayed.rig.fake.calls().len(), after);
+        assert!(after > calls, "the workspace is read before it is ended");
+        relayed.ticks(8);
+        assert_eq!(relayed.rig.calls_of("exec").len(), execs);
+        assert!(relayed.rig.calls_of("start").is_empty());
+        assert_eq!(relayed.relay_execs("kill"), 0);
+    }
+
+    #[test]
+    fn a_build_at_rest_for_its_gate_is_ended_at_once_with_no_kill_and_nothing_woken() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        rested(&relayed);
+        ended_at_once_and_woken_by_nothing(&relayed);
+    }
+
+    #[test]
+    fn a_build_asleep_is_ended_at_once_with_no_kill_and_nothing_woken() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        ended_at_once_and_woken_by_nothing(&relayed);
+    }
+
+    #[test]
+    fn a_build_vims_no_longer_has_is_ended_at_once_with_no_kill_and_nothing_woken() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed
+            .rig
+            .fake
+            .when("show", WS, Reply::refused("NOT_FOUND", "no such workspace"));
+        ended_at_once_and_woken_by_nothing(&relayed);
+    }
+
+    #[test]
+    fn a_build_whose_show_cannot_be_read_is_unreachable_with_the_reason_and_nothing_sent() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        let execs = relayed.rig.calls_of("exec").len();
+        relayed.rig.fake.when("show", WS, Reply::timeout());
+        let Err(WorkerError::Unreachable(why)) = relayed.worker().end_sessions(build_id()) else {
+            panic!("a show that cannot be read leaves the end unreachable");
+        };
+        assert!(why.contains("Vims gave no answer"), "{why}");
+        assert_eq!(relayed.rig.calls_of("exec").len(), execs);
+        assert!(relayed.rig.calls_of("start").is_empty());
+        assert!(end_turns(&relayed).is_empty());
+    }
+}
