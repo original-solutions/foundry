@@ -151,17 +151,17 @@ function UnendedRuns({ runs }: { runs: Unended[] }) {
 function CoverageLine({ login, state, machines }: { login: string; state: PageProps["state"]; machines: MachineView[] }) {
   const found = coverage(login, state.held, machines);
   if (!found) return null;
+  if (machines.length > 0 && found.holding.length === machines.length) {
+    return (
+      <p data-testid="coverage" title={login.trim()} className="mt-1 text-xs text-neutral-400">
+        held on {machines.length}/{machines.length} machines
+      </p>
+    );
+  }
   if (found.none) {
     return (
       <p data-testid="coverage" className="mt-1 text-xs text-amber-300">
         No online machine reports holding this login.
-      </p>
-    );
-  }
-  if (machines.length > 0 && found.holding.length === machines.length) {
-    return (
-      <p data-testid="coverage" className="mt-1 text-xs text-neutral-400">
-        {login.trim()} · held on {machines.length}/{machines.length} machines
       </p>
     );
   }

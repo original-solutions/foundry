@@ -113,7 +113,7 @@ Each project whose factory is on and has a login gets a coverage line under the 
 
 > os-factory · held on personal-mac, studio-mini · not on build-box
 
-When every known machine holds the login, the line is the compact "os-factory · held on 3/3 machines" instead. The line comes from `held` on the events state (see "What reaches the browser"). It uses the saved login, matched with the same case as placement, until a changed login is saved. A machine with no held record shows as "unknown", not "not on". Each machine name links to that machine's page. When no online machine reports holding the login, the line is amber and reads "No online machine reports holding this login.", and this wins over the compact line when every machine holds the login but none is online. A project with no login has no line.
+When every known machine holds the login, the line is the compact "held on 3/3 machines" instead, with the login as its title. The line comes from `held` on the events state (see "What reaches the browser"). It uses the saved login, matched with the same case as placement, until a changed login is saved. A machine with no held record shows as "unknown", not "not on". Each machine name links to that machine's page. When no online machine reports holding the login, the line is amber and reads "No online machine reports holding this login.", unless every known machine holds it, when the compact line shows. A project with no login has no line.
 
 Machines: the priority order with up and down buttons, Add machine, and the update checklist, all as today. The checklist still installs on the machine serving the page last, and keeps its waiting and restart feedback.
 
