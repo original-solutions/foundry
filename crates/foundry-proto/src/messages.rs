@@ -492,7 +492,7 @@ mod tests {
 
         #[test]
         fn the_gate_session_comes_with_the_protocol_after_the_review_setup_and_this_build_speaks_it()
-        {
+         {
             assert_eq!(GATE_SESSION_SINCE, REVIEW_SETUP_SINCE + 1);
             assert_eq!(PROTOCOL, GATE_SESSION_SINCE);
         }
