@@ -124,6 +124,7 @@ impl Gate<'_, '_> {
         attempt: u32,
     ) -> Result<(CommandFailure, String), RunError> {
         let req = log
+            .gates
             .reqs
             .iter()
             .rev()
@@ -213,6 +214,7 @@ impl Gate<'_, '_> {
     ) -> Result<bool, RunError> {
         let sha = match kind {
             Kind::Command => log
+                .gates
                 .reqs
                 .iter()
                 .rev()

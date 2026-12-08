@@ -1,4 +1,4 @@
-use super::{Archive, Gate, GateStep, Kind, Log, Mode, Req};
+use super::{Archive, Gate, GateStep, Kind, Log, Mode, Req, ReqKind};
 use foundry_proto::state::TerminalState;
 
 use crate::factory::gate;
@@ -68,15 +68,16 @@ impl Gate<'_, '_> {
         let attempt = pass.attempt;
         if let Some(req) = log
             .reviews
+            .reqs
             .last()
             .filter(|req| req.attempt == attempt && !req.cnr)
         {
             if req.ended.is_none() {
-                return self.read_gate(req.clone(), slots, false);
+                return self.read_placed(ReqKind::Review, req.clone(), slots, false);
             }
             return self.settle_review(req.clone(), turn);
         }
-        if let Some(step) = self.wait_out_could_not_run(true, &log, attempt)? {
+        if let Some(step) = self.wait_out_could_not_run(ReqKind::Review, &log, attempt)? {
             return Ok(step);
         }
         let (_, now) = self.fresh()?;
@@ -89,7 +90,7 @@ impl Gate<'_, '_> {
                 Ok(target) => target,
                 Err(reasons) => {
                     let reason = format!("no machine can review now: {}", reasons.join("; "));
-                    return self.could_not_run_as(true, &now, attempt, k, &reason, None);
+                    return self.could_not_run_as(ReqKind::Review, &now, attempt, k, &reason, None);
                 }
             };
         slots.gates_free -= 1;
@@ -108,10 +109,9 @@ impl Gate<'_, '_> {
             k,
             sha: pass.sha.clone(),
             machine: target.to_string(),
-            review: true,
             ..Req::default()
         };
-        self.read_gate(req, slots, true)
+        self.read_placed(ReqKind::Review, req, slots, true)
     }
 
     pub(super) fn drop_reviews(
@@ -122,6 +122,7 @@ impl Gate<'_, '_> {
     ) -> Result<Option<GateStep>, RunError> {
         for req in log
             .reviews
+            .reqs
             .iter()
             .filter(|req| req.attempt == pass.attempt && !req.archived && req.left.is_none())
         {
@@ -140,7 +141,7 @@ impl Gate<'_, '_> {
                     self.save_round(log, req, &saved)?;
                 }
             }
-            if self.archive_gate(req, Mode::Place)? == Archive::Waiting {
+            if self.archive_gate(ReqKind::Review, req, Mode::Place)? == Archive::Waiting {
                 return Ok(Some(GateStep::NotReady));
             }
         }
@@ -269,7 +270,7 @@ impl Gate<'_, '_> {
         let Some((code, tail)) = req.ended.clone() else {
             return Err(RunError::Invalid("the review has no verdict".into()));
         };
-        if self.archive_gate(&req, Mode::Place)? == Archive::Waiting {
+        if self.archive_gate(ReqKind::Review, &req, Mode::Place)? == Archive::Waiting {
             return Ok(GateStep::NotReady);
         }
         let text = self.review_text(&tail)?;
@@ -341,11 +342,11 @@ impl Gate<'_, '_> {
                     self.save_round(&log, &req, &saved)?;
                 }
                 let reason = format!("the review round exited {code}");
-                self.could_not_run_as(true, &log, req.attempt, req.k, &reason, None)
+                self.could_not_run_as(ReqKind::Review, &log, req.attempt, req.k, &reason, None)
             }
             Some(Outcome::HeadMoved { .. }) | None => {
                 let reason = format!("the review round exited {code}");
-                self.could_not_run_as(true, &log, req.attempt, req.k, &reason, None)
+                self.could_not_run_as(ReqKind::Review, &log, req.attempt, req.k, &reason, None)
             }
             Some(outcome) => {
                 let stuck = outcome.stuck().unwrap_or(Stuck::CouldNotRun);
@@ -436,6 +437,7 @@ impl Gate<'_, '_> {
         };
         let findings = log
             .reviews
+            .reqs
             .iter()
             .rev()
             .find(|req| req.k == round.k)
@@ -471,6 +473,7 @@ impl Gate<'_, '_> {
         let not_on_record = || RunError::Invalid("the review's findings are not on record".into());
         let (_, tail) = log
             .reviews
+            .reqs
             .iter()
             .rev()
             .find(|req| req.attempt == attempt && req.ended.is_some())

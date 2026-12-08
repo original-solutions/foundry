@@ -58,6 +58,35 @@ pub(super) fn reading(record: &HostSession) -> Reading {
     }
 }
 
+pub(super) enum Unowned {
+    Run {
+        vims: String,
+        record: Box<HostSession>,
+    },
+    Unknown(StoreError),
+    NotRun,
+}
+
+pub(super) fn unowned(
+    run: &RunId,
+    entry: &VimsWorkspace,
+    record: Result<Option<HostSession>, StoreError>,
+) -> Unowned {
+    let Some(vims) = entry.vims_id.clone().filter(|_| !turns_ending(entry)) else {
+        return Unowned::NotRun;
+    };
+    match record {
+        Err(error) => Unowned::Unknown(error),
+        Ok(Some(record)) if record.task == (SessionTask::Factory { run: run.clone() }) => {
+            Unowned::Run {
+                vims,
+                record: Box::new(record),
+            }
+        }
+        Ok(_) => Unowned::NotRun,
+    }
+}
+
 impl VimsView {
     pub fn with_relay(
         mut self,
@@ -107,25 +136,26 @@ impl VimsView {
                         sent,
                         turn,
                     ),
-                    None if relay.standing(session).is_none()
-                        && relay.holds_no_record_of(
-                            session,
-                            &SessionTask::Factory {
-                                run: host.run.clone(),
+                    None => {
+                        if relay.standing(session).is_none() {
+                            match unowned(&host.run, w, relay.record_of(session)) {
+                                Unowned::NotRun => continue,
+                                Unowned::Unknown(error) => tracing::warn!(
+                                    "relay: the record of session {session} could not be read: {error}"
+                                ),
+                                Unowned::Run { .. } => {}
+                            }
+                        }
+                        (
+                            Reading {
+                                state: SessionState::Unreachable,
+                                question: false,
+                                refused: None,
                             },
-                        ) =>
-                    {
-                        continue;
+                            0,
+                            0,
+                        )
                     }
-                    None => (
-                        Reading {
-                            state: SessionState::Unreachable,
-                            question: false,
-                            refused: None,
-                        },
-                        0,
-                        0,
-                    ),
                 };
                 self.session_by_workspace.insert(workspace, session);
                 self.sessions.insert(
@@ -190,7 +220,7 @@ impl VimsWorker<'_> {
                 let HostRunBody::Vims(vims) = &host.body;
                 vims.workspaces
                     .iter()
-                    .filter(|w| !is_gate(w.role) && !ending(w) && !turns_ending(w))
+                    .filter(|w| !is_gate(w.role) && !ending(w))
                     .map(|w| (host.run.clone(), w.clone()))
                     .collect::<Vec<_>>()
             })
@@ -198,24 +228,20 @@ impl VimsWorker<'_> {
         for (run, entry) in held {
             let session = session_id(&run, entry.role);
             if relay.owns(session) {
-                self.relay_gate(relay, session, &entry);
-                self.relay_hold(relay, &run, &entry);
+                if !turns_ending(&entry) {
+                    self.relay_gate(relay, session, &entry);
+                    self.relay_hold(relay, &run, &entry);
+                }
                 continue;
             }
-            let Some(vims) = entry.vims_id.clone() else {
-                continue;
-            };
             let record = self
                 .store
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .newest_host_session(session);
-            let Ok(Some(record)) = record else {
+            let Unowned::Run { vims, record } = unowned(&run, &entry, record) else {
                 continue;
             };
-            if record.task != (SessionTask::Factory { run: run.clone() }) {
-                continue;
-            }
             relay.own(Plan {
                 session,
                 workspace: workspace_id(&run, entry.role),
