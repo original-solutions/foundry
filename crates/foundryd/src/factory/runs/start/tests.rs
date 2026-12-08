@@ -1334,7 +1334,7 @@ fn a_lease_lost_between_the_steps_of_a_claim_stops_it_there() {
 
 mod the_launch {
     use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
-    use foundry_proto::record::{Record, Session, Terminal, Workspace};
+    use foundry_proto::record::{Record, Terminal};
     use foundry_proto::state::{SessionState, TerminalState};
 
     use super::super::super::testing::*;
@@ -1364,26 +1364,6 @@ mod the_launch {
         MachineId(uuid::Uuid::from_u128(0x77))
     }
 
-    fn workspace_record(
-        owner: MachineId,
-        name: &str,
-        setup: Option<TerminalId>,
-    ) -> Record<Workspace> {
-        Record {
-            owner,
-            version: 1,
-            deleted: false,
-            body: Workspace {
-                id: ws_id(),
-                project: project_id(),
-                name: name.into(),
-                branch: name.into(),
-                base: "main".into(),
-                setup,
-            },
-        }
-    }
-
     fn terminal_record(
         owner: MachineId,
         state: TerminalState,
@@ -1402,38 +1382,20 @@ mod the_launch {
         }
     }
 
-    fn session_record(owner: MachineId, state: SessionState) -> Record<Session> {
-        Record {
-            owner,
-            version: 1,
-            deleted: false,
-            body: Session {
-                id: session(),
-                workspace: ws_id(),
-                terminal: TerminalId(uuid::Uuid::from_u128(0x5e6)),
-                model: "opus".into(),
-                state,
-                name: None,
-                since: None,
-            },
-        }
-    }
-
     fn show_workspace(rig: &mut Rig) {
         rig.view = StoreView::builder()
             .online(rig.machine)
-            .workspace(workspace_record(rig.machine, "fac/8-1", None))
+            .workspace(workspace_record(rig.machine, ws_id(), "fac/8-1"))
             .build();
     }
 
     fn show_setup(rig: &mut Rig, state: TerminalState, code: Option<i32>) {
         rig.view = StoreView::builder()
             .online(rig.machine)
-            .workspace(workspace_record(
-                rig.machine,
-                "fac/8-1",
-                Some(setup_terminal()),
-            ))
+            .workspace(
+                workspace_record(rig.machine, ws_id(), "fac/8-1")
+                    .with(|w| w.setup = Some(setup_terminal())),
+            )
             .terminal(terminal_record(rig.machine, state, code))
             .build();
     }
@@ -2594,11 +2556,10 @@ mod the_launch {
             let mut rig = rig;
             rig.view = StoreView::builder()
                 .online(view_owner)
-                .workspace(workspace_record(
-                    view_owner,
-                    "fac/8-1",
-                    Some(setup_terminal()),
-                ))
+                .workspace(
+                    workspace_record(view_owner, ws_id(), "fac/8-1")
+                        .with(|w| w.setup = Some(setup_terminal())),
+                )
                 .terminal(terminal_record(view_owner, TerminalState::Exited, None))
                 .build();
             rig.worker.on_tail(Ok(
@@ -3179,8 +3140,13 @@ mod the_launch {
             rig.step(&run, "launch-sending");
             rig.view = StoreView::builder()
                 .online(rig.machine)
-                .workspace(workspace_record(rig.machine, "fac/8-1", None))
-                .session(session_record(rig.machine, SessionState::Working))
+                .workspace(workspace_record(rig.machine, ws_id(), "fac/8-1"))
+                .session(session_record(
+                    rig.machine,
+                    session(),
+                    ws_id(),
+                    SessionState::Working,
+                ))
                 .turn(foundry_proto::factory::SessionTurn {
                     session: session(),
                     workspace: ws_id(),
@@ -3225,8 +3191,8 @@ mod the_launch {
         pub(super) fn show_session(rig: &mut Rig, state: SessionState, turn: Option<(u64, u64)>) {
             let mut view = StoreView::builder()
                 .online(rig.machine)
-                .workspace(workspace_record(rig.machine, "fac/8-1", None))
-                .session(session_record(rig.machine, state));
+                .workspace(workspace_record(rig.machine, ws_id(), "fac/8-1"))
+                .session(session_record(rig.machine, session(), ws_id(), state));
             if let Some((turn, prompts)) = turn {
                 view = view.turn(foundry_proto::factory::SessionTurn {
                     session: session(),
@@ -3416,7 +3382,7 @@ mod the_launch {
         pub(super) fn show_second(rig: &mut Rig, name: &str) {
             rig.view = StoreView::builder()
                 .online(rig.machine)
-                .workspace(workspace_record(rig.machine, name, None))
+                .workspace(workspace_record(rig.machine, ws_id(), name))
                 .build();
         }
 
@@ -3451,7 +3417,7 @@ mod the_launch {
             assert!(pr < resuming && resuming < requested);
             rig.view = StoreView::builder()
                 .online(rig.machine)
-                .workspace(workspace_record(rig.machine, "fac/8-2", None))
+                .workspace(workspace_record(rig.machine, ws_id(), "fac/8-2"))
                 .build();
             assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
             match &start_sessions(&rig)[..] {
@@ -4099,7 +4065,7 @@ mod the_launch {
             assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
             rig.view = StoreView::builder()
                 .online(elsewhere())
-                .workspace(workspace_record(elsewhere(), "fac/8-1", None))
+                .workspace(workspace_record(elsewhere(), ws_id(), "fac/8-1"))
                 .build();
             assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
             match &start_sessions(&rig)[..] {
@@ -6072,8 +6038,13 @@ mod the_launch {
             rig.step(&run, "launch-sending");
             rig.view = StoreView::builder()
                 .online(rig.machine)
-                .workspace(workspace_record(rig.machine, "fac/8-1", None))
-                .session(session_record(rig.machine, SessionState::Working))
+                .workspace(workspace_record(rig.machine, ws_id(), "fac/8-1"))
+                .session(session_record(
+                    rig.machine,
+                    session(),
+                    ws_id(),
+                    SessionState::Working,
+                ))
                 .turn(foundry_proto::factory::SessionTurn {
                     session: session(),
                     workspace: ws_id(),
@@ -6094,8 +6065,13 @@ mod the_launch {
             rig.step(&run, "launch-sending");
             rig.view = StoreView::builder()
                 .online(rig.machine)
-                .workspace(workspace_record(rig.machine, "fac/8-1", None))
-                .session(session_record(rig.machine, SessionState::Working))
+                .workspace(workspace_record(rig.machine, ws_id(), "fac/8-1"))
+                .session(session_record(
+                    rig.machine,
+                    session(),
+                    ws_id(),
+                    SessionState::Working,
+                ))
                 .build();
             assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
             assert_eq!(start_sessions(&rig).len(), 1);

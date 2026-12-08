@@ -2514,7 +2514,10 @@ mod shared_fixtures {
         assert_eq!(record.body.id, id);
         assert_eq!(record.body.workspace, workspace);
         assert_eq!(record.body.state, SessionState::Idle);
-        assert_eq!(record.body.terminal, TerminalId(uuid::Uuid::from_u128(0x5e6)));
+        assert_eq!(
+            record.body.terminal,
+            TerminalId(uuid::Uuid::from_u128(0x5e6))
+        );
         assert_eq!(record.body.name, None);
         assert_eq!(record.body.since, None);
     }

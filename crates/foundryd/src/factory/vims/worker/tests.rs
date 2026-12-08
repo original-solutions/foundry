@@ -15,13 +15,13 @@ use foundry_proto::state::TerminalState;
 use super::*;
 use crate::factory::github::{Gh, OtherKind, Tracker, TrackerError};
 use crate::factory::runs::progress::{build_name, feedback_name, resume_name};
+use crate::factory::runs::testing::HeldFor;
 use crate::factory::vims::fake::real;
 use crate::factory::vims::ids::{session_id, setup_terminal, workspace_id};
 use crate::factory::vims::room::{Ask, NotReady, Sizes};
 use crate::factory::vims::{Call, FakeVims, Reply, Role, Vims, VimsError};
 use crate::factory::worker::{
-    AlwaysHeld, CreateWorkspace, Guard, HostPlace, HostState, LeaseLost, Lost, Target, Worker,
-    WorkerError,
+    AlwaysHeld, CreateWorkspace, HostPlace, HostState, Lost, Target, Worker, WorkerError,
 };
 use crate::store::Store;
 use crate::workspaces::{Checkout, FactoryTag, Setup};
@@ -6178,19 +6178,6 @@ fn a_create_found_whose_later_reads_fail_stays_in_the_record_and_is_completed_by
     assert_eq!(rig.calls_of("new").len(), 1);
 }
 
-struct HeldFor(AtomicU64);
-
-impl Guard for HeldFor {
-    fn check(&self) -> Result<u64, LeaseLost> {
-        self.0
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-            .map(|_| 3)
-            .map_err(|_| LeaseLost {
-                reason: "the test's lease lapsed".into(),
-            })
-    }
-}
-
 fn lapsing<'a>(rig: &'a Rig, state: Arc<VimsState>, guard: &'a HeldFor) -> VimsWorker<'a> {
     VimsWorker::read(
         Some(rig.spy.clone()),
@@ -6211,7 +6198,7 @@ fn a_lease_lost_while_a_found_create_is_completed_is_no_failure_of_the_create_an
     rig.on("templates show", &template());
     rig.on("show", OLD_SHOWN);
     let state: Arc<VimsState> = Arc::default();
-    let guard = HeldFor(AtomicU64::new(1));
+    let guard = HeldFor::new(1).at(3);
     let Err(WorkerError::Failed(why)) =
         lapsing(&rig, state.clone(), &guard).create(VIMS, new_branch("fac/7-1", "main"))
     else {
@@ -6244,7 +6231,7 @@ fn a_lease_lost_while_a_found_create_s_key_is_filled_is_no_failure_of_the_create
         .unwrap();
     rig.on("operation show", NEW_DONE);
     rig.on("show", OLD_SHOWN);
-    let guard = HeldFor(AtomicU64::new(1));
+    let guard = HeldFor::new(1).at(3);
     let Err(WorkerError::Failed(why)) = lapsing(&rig, state.clone(), &guard).advance(build_id())
     else {
         panic!("a lost lease is the lease's, not the create's");

@@ -418,23 +418,6 @@ fn exited(k: u32, code: i32) -> G {
     }
 }
 
-fn session_record(state: SessionState) -> Record<Session> {
-    Record {
-        owner: builder(),
-        version: 1,
-        deleted: false,
-        body: Session {
-            id: session(),
-            workspace: workspace(),
-            terminal: TerminalId(uuid::Uuid::from_u128(0x5e6)),
-            model: "opus".into(),
-            state,
-            name: None,
-            since: None,
-        },
-    }
-}
-
 fn gate_records(run: &RunId, gates: &[G]) -> Vec<(Record<Workspace>, Record<Terminal>)> {
     gates
         .iter()
@@ -509,7 +492,12 @@ fn show_prompts(
     question: bool,
     gates: &[G],
 ) {
-    let mut view = gate_machine(StoreView::builder()).session(session_record(state));
+    let mut view = gate_machine(StoreView::builder()).session(session_record(
+        builder(),
+        session(),
+        workspace(),
+        state,
+    ));
     if turn > 0 {
         view = view.turn(SessionTurn {
             session: session(),
@@ -540,7 +528,7 @@ fn show_gone_with(
 ) {
     let mut view = StoreView::builder()
         .online(builder())
-        .session(session_record(state))
+        .session(session_record(builder(), session(), workspace(), state))
         .turn(SessionTurn {
             session: session(),
             workspace: workspace(),
@@ -1099,7 +1087,12 @@ mod gate_the_sessions_pr_becomes_ready_or_it_does_not {
         let (mut rig, run, _hub) = built();
         place(&mut rig, &run, 1, 1);
         let mut view = gate_machine(StoreView::builder())
-            .session(session_record(SessionState::Idle))
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
             .turn(SessionTurn {
                 session: session(),
                 workspace: workspace(),
@@ -3461,7 +3454,12 @@ mod foundrys_own {
         let (mut rig, run, _hub) = built();
         rig.view = StoreView::builder()
             .online(builder())
-            .session(session_record(SessionState::Idle))
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
             .turn(SessionTurn {
                 session: session(),
                 workspace: workspace(),
@@ -3831,7 +3829,12 @@ mod foundrys_own {
             },
         );
         let view = gate_machine(StoreView::builder())
-            .session(session_record(SessionState::Idle))
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
             .turn(SessionTurn {
                 session: session(),
                 workspace: workspace(),
@@ -6353,7 +6356,12 @@ mod leftovers_of_cycle_7 {
     fn a_build_workspace_whose_machine_is_gone_does_not_hold_pr_open() {
         let (mut rig, run, _hub) = at_pr_open();
         rig.view = StoreView::builder()
-            .session(session_record(SessionState::Idle))
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
             .unreachable(builder(), crate::factory::runs::progress::UNREACHABLE_FOR)
             .build();
         assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
@@ -6372,7 +6380,12 @@ mod leftovers_of_cycle_7 {
     fn a_build_workspace_whose_machine_is_unreachable_for_less_than_15_minutes_is_asked() {
         let (mut rig, run, _hub) = at_pr_open();
         rig.view = StoreView::builder()
-            .session(session_record(SessionState::Idle))
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
             .unreachable(
                 builder(),
                 crate::factory::runs::progress::UNREACHABLE_FOR - Duration::from_secs(1),
@@ -6560,7 +6573,12 @@ mod round1_of_the_hand_finish {
     fn build_machine_away(rig: &mut Rig, run: &RunId, k: u32, code: i32, span: Duration) {
         let mut view = StoreView::builder()
             .online(machine())
-            .session(session_record(SessionState::Idle))
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
             .turn(SessionTurn {
                 session: session(),
                 workspace: workspace(),
@@ -8018,7 +8036,12 @@ mod a_failure_owed_to_a_session_that_has_ended {
 
     fn show_resumed(rig: &mut Rig, run: &RunId, resumed: Option<SessionState>) {
         let mut view = gate_machine(StoreView::builder())
-            .session(session_record(SessionState::Failed))
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Failed,
+            ))
             .workspace(Record {
                 owner: machine(),
                 version: 1,
@@ -9222,7 +9245,7 @@ mod review_stage {
                     ..Default::default()
                 },
             )
-            .session(session_record(state))
+            .session(session_record(builder(), session(), workspace(), state))
             .turn(SessionTurn {
                 session: session(),
                 workspace: workspace(),
@@ -9799,7 +9822,12 @@ mod review_stage {
     fn review_gone(rig: &mut Rig, run: &RunId, k: u32, span: Duration) {
         let mut view = StoreView::builder()
             .online(builder())
-            .session(session_record(SessionState::Idle))
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
             .turn(SessionTurn {
                 session: session(),
                 workspace: workspace(),

@@ -20,6 +20,7 @@ use crate::factory::ledger::events::{Cause, CauseStep, Event};
 use crate::factory::ledger::testing::open_store;
 use crate::factory::messages::Message;
 use crate::factory::runs::RunProject;
+use crate::factory::runs::testing::{HeldFor, Revise, sample, session_record};
 use crate::factory::worker::{
     AlwaysHeld, Call, CreateWorkspace, FakeWorker, Guard, HostCall, LeaseLost, Lost, StoreView,
     Target, Worker, WorkerError,
@@ -48,30 +49,6 @@ fn project_id() -> ProjectId {
 
 fn other_project() -> ProjectId {
     ProjectId(uuid::Uuid::from_u128(0x7002))
-}
-
-struct HeldFor {
-    left: AtomicUsize,
-    lost: Arc<AtomicBool>,
-}
-
-impl Guard for HeldFor {
-    fn check(&self) -> Result<u64, LeaseLost> {
-        let taken = self
-            .left
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-                left.checked_sub(1)
-            });
-        match taken {
-            Ok(_) => Ok(1),
-            Err(_) => {
-                self.lost.store(true, Ordering::SeqCst);
-                Err(LeaseLost {
-                    reason: "the test's guard ran out of checks".into(),
-                })
-            }
-        }
-    }
 }
 
 type ArchiveHook = Box<dyn Fn(WorkspaceId) + Send + Sync>;
@@ -266,23 +243,6 @@ fn limits(max_sessions: u32) -> Limits {
     }
 }
 
-fn sample(owner: MachineId, sessions: u32) -> Record<MachineSample> {
-    Record {
-        owner,
-        version: 3,
-        deleted: false,
-        body: MachineSample {
-            load_per_core: 0.1,
-            free_memory: Bytes(8_000_000_000),
-            free_data_volume: Bytes(100_000_000_000),
-            sessions,
-            update_refused: None,
-            version: None,
-            update_ready: None,
-        },
-    }
-}
-
 fn fleet() -> StoreView {
     StoreView::builder()
         .online(me())
@@ -385,10 +345,7 @@ impl Rig {
     }
 
     fn guard_for(&mut self, checks: usize) {
-        self.guard = Box::new(HeldFor {
-            left: AtomicUsize::new(checks),
-            lost: self.hub.lost.clone(),
-        });
+        self.guard = Box::new(HeldFor::new(checks).telling(self.hub.lost.clone()));
     }
 
     fn pass(&mut self) -> PassReport {
@@ -10635,28 +10592,6 @@ mod one_machine_s_session_limit_across_projects {
         );
     }
 
-    fn session_record(
-        id: SessionId,
-        owner: MachineId,
-        version: u64,
-        state: SessionState,
-    ) -> Record<Session> {
-        Record {
-            owner,
-            version,
-            deleted: false,
-            body: Session {
-                id,
-                workspace: WorkspaceId(uuid::Uuid::from_u128(0x77)),
-                terminal: TerminalId(uuid::Uuid::from_u128(0x7a)),
-                model: "opus".into(),
-                state,
-                name: None,
-                since: None,
-            },
-        }
-    }
-
     fn builder_with_an_earlier_session(
         version: u64,
         sessions: u32,
@@ -10664,12 +10599,15 @@ mod one_machine_s_session_limit_across_projects {
     ) -> StoreView {
         let earlier = SessionId(uuid::Uuid::from_u128(0x7b));
         builder_of(version, sessions, false)
-            .session(session_record(
-                earlier,
-                builder_machine(),
-                2,
-                SessionState::Finished,
-            ))
+            .session(
+                session_record(
+                    builder_machine(),
+                    earlier,
+                    WorkspaceId(uuid::Uuid::from_u128(0x77)),
+                    SessionState::Finished,
+                )
+                .at(2),
+            )
             .turn(SessionTurn {
                 session: earlier,
                 workspace: WorkspaceId(uuid::Uuid::from_u128(0x77)),
@@ -10678,7 +10616,15 @@ mod one_machine_s_session_limit_across_projects {
                 prompts: 1,
                 question: false,
             })
-            .session(session_record(session_5(), builder_machine(), 5, state))
+            .session(
+                session_record(
+                    builder_machine(),
+                    session_5(),
+                    WorkspaceId(uuid::Uuid::from_u128(0x77)),
+                    state,
+                )
+                .at(5),
+            )
             .build()
     }
 
@@ -10721,7 +10667,15 @@ mod one_machine_s_session_limit_across_projects {
         x.hub.ready(5);
         x.pass();
         y.view = builder_of(3, 0, false)
-            .session(session_record(session_5(), me(), 9, SessionState::Working))
+            .session(
+                session_record(
+                    me(),
+                    session_5(),
+                    WorkspaceId(uuid::Uuid::from_u128(0x77)),
+                    SessionState::Working,
+                )
+                .at(9),
+            )
             .build();
         y.hub.ready(7);
         let theirs = y.pass();

@@ -3428,7 +3428,7 @@ fn a_holder_that_lost_its_lease_renews_no_hold_on_a_running_turn() {
     );
     assert_eq!(seen(&view).0, Some(SessionState::Working));
     rig.fake.on("hold", Reply::ok(""));
-    let guard = HeldFor(AtomicU64::new(1));
+    let guard = HeldFor::new(1).at(3);
     lapsing(&rig, rig.state.clone(), &guard).tidy();
     assert!(rig.calls_of("hold").is_empty());
     read(
@@ -4389,7 +4389,7 @@ mod lessons {
 
         rig.on("show", RUNNING);
         rig.on("pause", r#"{"id":"op_p1","status":"running"}"#);
-        let guard = HeldFor(AtomicU64::new(0));
+        let guard = HeldFor::new(0).at(3);
         let lapsed = lapsing(&rig, rig.state.clone(), &guard)
             .with_wall(rig.wall())
             .with_lessons(queue.sender())

@@ -1724,7 +1724,7 @@ mod tests {
 
     use foundry_proto::factory::{MachineHeld, RunEvent};
     use foundry_proto::ids::{MachineId, TerminalId, WorkspaceId};
-    use foundry_proto::record::{MachineSample, Record, Terminal, Workspace};
+    use foundry_proto::record::{Record, Terminal};
     use foundry_proto::settings::{Limits, Machine};
     use foundry_proto::state::{SessionState, TerminalState};
     use serde_json::{Value, json};
@@ -1935,23 +1935,6 @@ mod tests {
 
     // ----- the fleet -----
 
-    fn sample(owner: MachineId, sessions: u32) -> Record<MachineSample> {
-        Record {
-            owner,
-            version: 3,
-            deleted: false,
-            body: MachineSample {
-                load_per_core: 0.1,
-                free_memory: Bytes(8_000_000_000),
-                free_data_volume: Bytes(100_000_000_000),
-                sessions,
-                update_refused: None,
-                version: None,
-                update_ready: None,
-            },
-        }
-    }
-
     /// The machine online, with a sample, a token for the project's login and the skill.
     fn fleet_with(sessions: u32) -> FleetViewBuilder {
         StoreView::builder()
@@ -1997,26 +1980,6 @@ mod tests {
         shared_with(4)
     }
 
-    fn workspace_record(
-        id: WorkspaceId,
-        name: &str,
-        setup: Option<TerminalId>,
-    ) -> Record<Workspace> {
-        Record {
-            owner: m1(),
-            version: 1,
-            deleted: false,
-            body: Workspace {
-                id,
-                project: project_id(),
-                name: name.into(),
-                branch: BRANCH.into(),
-                base: "main".into(),
-                setup,
-            },
-        }
-    }
-
     fn terminal_record(state: TerminalState, exit_code: Option<i32>) -> Record<Terminal> {
         Record {
             owner: m1(),
@@ -2034,11 +1997,10 @@ mod tests {
     /// The fleet once the round's workspace shows, its setup done.
     fn round_view() -> StoreView {
         fleet()
-            .workspace(workspace_record(
-                fresh(),
-                "fac/8-1-f1",
-                Some(setup_terminal()),
-            ))
+            .workspace(workspace_record(m1(), fresh(), "fac/8-1-f1").with(|w| {
+                w.branch = BRANCH.into();
+                w.setup = Some(setup_terminal());
+            }))
             .terminal(terminal_record(TerminalState::Exited, Some(0)))
             .build()
     }
@@ -3064,7 +3026,9 @@ mod tests {
          {
             let mut world = World::reviewed();
             world.rig.view = fleet()
-                .workspace(workspace_record(old(), "fac/8-1", None))
+                .workspace(
+                    workspace_record(m1(), old(), "fac/8-1").with(|w| w.branch = BRANCH.into()),
+                )
                 .build();
             assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
             // The archive of the earlier workspace is recorded, then asked for; the new
@@ -3101,7 +3065,9 @@ mod tests {
         fn a_pass_cut_between_the_archive_and_its_record_asks_for_the_same_archive_again() {
             let showing = || {
                 fleet()
-                    .workspace(workspace_record(old(), "fac/8-1", None))
+                    .workspace(
+                        workspace_record(m1(), old(), "fac/8-1").with(|w| w.branch = BRANCH.into()),
+                    )
                     .build()
             };
             let mut found = false;
@@ -3155,7 +3121,8 @@ mod tests {
         fn a_workspace_on_a_machine_unreachable_for_15_minutes_is_not_waited_for() {
             let mut world = World::reviewed();
             let gone = MachineId(uuid::Uuid::from_u128(0x3));
-            let mut record = workspace_record(old(), "fac/8-1", None);
+            let mut record =
+                workspace_record(m1(), old(), "fac/8-1").with(|w| w.branch = BRANCH.into());
             record.owner = gone;
             world.rig.view = fleet()
                 .workspace(record.clone())
@@ -3172,7 +3139,8 @@ mod tests {
                 .unreachable(gone, Duration::from_secs(14 * 60))
                 .build();
             assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Archive));
-            let mut record = workspace_record(old(), "fac/8-1", None);
+            let mut record =
+                workspace_record(m1(), old(), "fac/8-1").with(|w| w.branch = BRANCH.into());
             record.owner = gone;
             world.rig.view = fleet()
                 .workspace(record)
@@ -4027,34 +3995,16 @@ mod tests {
 
     // ----- carrying a round on -----
 
-    fn session_record(state: SessionState) -> Record<foundry_proto::record::Session> {
-        Record {
-            owner: m1(),
-            version: 1,
-            deleted: false,
-            body: foundry_proto::record::Session {
-                id: round_session(),
-                workspace: fresh(),
-                terminal: TerminalId(uuid::Uuid::from_u128(0x5e6)),
-                model: "opus".into(),
-                state,
-                name: None,
-                since: None,
-            },
-        }
-    }
-
     /// The round's workspace and its session in `state`, with a turn record when `turn` gives
     /// the turn and the count of prompts.
     fn session_view(state: SessionState, turn: Option<(u64, u64)>) -> StoreView {
         let mut builder = fleet()
-            .workspace(workspace_record(
-                fresh(),
-                "fac/8-1-f1",
-                Some(setup_terminal()),
-            ))
+            .workspace(workspace_record(m1(), fresh(), "fac/8-1-f1").with(|w| {
+                w.branch = BRANCH.into();
+                w.setup = Some(setup_terminal());
+            }))
             .terminal(terminal_record(TerminalState::Exited, Some(0)))
-            .session(session_record(state));
+            .session(session_record(m1(), round_session(), fresh(), state));
         if let Some((turn, prompts)) = turn {
             builder = builder.turn(foundry_proto::factory::SessionTurn {
                 session: round_session(),
@@ -4483,7 +4433,10 @@ mod tests {
                 ]
             );
             // Its record shows on m2 with the setup done: the session starts there, once.
-            let mut record = workspace_record(ours, "fac/8-1-f1", Some(setup_terminal()));
+            let mut record = workspace_record(m1(), ours, "fac/8-1-f1").with(|w| {
+                w.branch = BRANCH.into();
+                w.setup = Some(setup_terminal());
+            });
             record.owner = m2;
             let mut terminal = terminal_record(TerminalState::Exited, Some(0));
             terminal.owner = m2;
@@ -4777,11 +4730,10 @@ mod tests {
             assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
             let with_setup = |state, code| {
                 fleet()
-                    .workspace(workspace_record(
-                        fresh(),
-                        "fac/8-1-f1",
-                        Some(setup_terminal()),
-                    ))
+                    .workspace(workspace_record(m1(), fresh(), "fac/8-1-f1").with(|w| {
+                        w.branch = BRANCH.into();
+                        w.setup = Some(setup_terminal());
+                    }))
                     .terminal(terminal_record(state, code))
                     .build()
             };
@@ -4809,11 +4761,10 @@ mod tests {
             assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
             let with_setup = |state, code| {
                 fleet()
-                    .workspace(workspace_record(
-                        fresh(),
-                        "fac/8-1-f1",
-                        Some(setup_terminal()),
-                    ))
+                    .workspace(workspace_record(m1(), fresh(), "fac/8-1-f1").with(|w| {
+                        w.branch = BRANCH.into();
+                        w.setup = Some(setup_terminal());
+                    }))
                     .terminal(terminal_record(state, code))
                     .build()
             };
@@ -5295,7 +5246,7 @@ mod tests {
     /// The build session idle in the build workspace, its newest turn (turn 1, one prompt) read.
     fn building_view(state: SessionState, turn: Option<(u64, u64)>) -> StoreView {
         let mut builder = fleet()
-            .workspace(workspace_record(old(), "fac/8-1", None))
+            .workspace(workspace_record(m1(), old(), "fac/8-1").with(|w| w.branch = BRANCH.into()))
             .session(Record {
                 owner: m1(),
                 version: 1,
@@ -6549,7 +6500,9 @@ mod tests {
         fn a_session_with_a_question_waiting_is_waited_for_and_nothing_is_written() {
             let mut world = forwarding();
             world.rig.view = fleet()
-                .workspace(workspace_record(old(), "fac/8-1", None))
+                .workspace(
+                    workspace_record(m1(), old(), "fac/8-1").with(|w| w.branch = BRANCH.into()),
+                )
                 .session(Record {
                     owner: m1(),
                     version: 1,
