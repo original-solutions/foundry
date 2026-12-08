@@ -8,9 +8,9 @@ Settings → Schedules marks a schedule whose project is gone: `project removed`
 
 ## Decision
 
-A project missing from that list reads as removed. This holds because Settings mounts only once `state.synced` is set (`App.tsx`), so the list is never an empty one still loading. Before the daemon's first state it is the fleet this browser remembers, shown greyed as stale, and a project made elsewhere since then reads as removed until the state arrives.
+A project missing from that list reads as removed. This holds because Settings mounts only once `state.synced` is set (`pages.tsx`), so the list is never an empty one still loading. Before the daemon's first state it is the fleet this browser remembers, shown greyed as stale, and a project made elsewhere since then reads as removed until the state arrives.
 
 ## Code
 
 - `web/src/SettingsSchedules.tsx`: `orphan`
-- `web/src/App.tsx`: `synced`
+- `web/src/pages.tsx`: `synced`
