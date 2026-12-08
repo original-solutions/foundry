@@ -128,9 +128,7 @@ impl Owner {
         let (name, attempt) = self.detach_entry(ctx);
         self.write_or_restore(ctx, |session| {
             session.keyboard = Keyboard::HandingBack { target };
-            if running {
-                session.attempts.insert(name, attempt);
-            }
+            session.attempts.insert(name, attempt);
         })?;
         if !running {
             return Ok(());
@@ -153,15 +151,10 @@ impl Owner {
     }
 
     fn detach_failure(&mut self, detach: Detach) -> Option<String> {
-        match detach {
-            Detach::Running | Detach::Exited(0) => None,
-            Detach::Exited(EXIT_NOT_OWNER) => {
-                self.overtaken();
-                None
-            }
-            Detach::Exited(code) => Some(format!("the detach exited {code}")),
-            Detach::Failed(reason) => Some(reason),
+        if matches!(detach, Detach::Exited(EXIT_NOT_OWNER)) {
+            self.overtaken();
         }
+        detach.failure()
     }
 
     fn give_back(&mut self, ctx: &Ctx, reason: &str) {

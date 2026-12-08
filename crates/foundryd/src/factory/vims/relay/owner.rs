@@ -40,7 +40,6 @@ const CLAUDE_SESSION_PREFIX: &str = "claude-session-";
 const SCREEN: &str = "screen.txt";
 const KEPT: &str = "plan.json";
 const AT_WORK: [&str; 2] = ["running", "pending"];
-const NO_DETACH: &str = "no detach ran for its hand back";
 const NO_EXIT: &str = "its detach ended with no exit code";
 const NO_ASKER: &str = "no acting coordinator can be asked for room on Vims";
 
@@ -182,6 +181,16 @@ pub(super) enum Detach {
     Running,
     Exited(i32),
     Failed(String),
+}
+
+impl Detach {
+    pub(super) fn failure(self) -> Option<String> {
+        match self {
+            Detach::Running | Detach::Exited(0 | EXIT_NOT_OWNER) => None,
+            Detach::Exited(code) => Some(format!("the detach exited {code}")),
+            Detach::Failed(reason) => Some(reason),
+        }
+    }
 }
 
 enum Looked {
@@ -1020,22 +1029,21 @@ impl Owner {
         }
     }
 
-    fn undetached_hand_back(
-        previous: &HostSession,
-        detach: &SessionStep,
-        detached: &Found,
-    ) -> Option<String> {
+    fn finish_hand_back(&mut self, previous: &HostSession, detach: &SessionStep, detached: &Found) {
         let handed_back = matches!(previous.keyboard, Keyboard::HandingBack { .. })
             && previous.power == Power::Running
             && previous.attempts.contains_key(&detach.to_string());
         if !handed_back {
-            return None;
+            return;
         }
-        match detached.newest {
-            None => Some(NO_DETACH.to_owned()),
-            Some(Some(0 | EXIT_NOT_OWNER)) => None,
-            Some(Some(code)) => Some(format!("the detach exited {code}")),
-            Some(None) => Some(NO_EXIT.to_owned()),
+        let Some(newest) = detached.newest else {
+            self.detaching = Some(keys::session_key(self.plan.session, detach, detached.next));
+            return;
+        };
+        let ended = newest.map_or_else(|| Detach::Failed(NO_EXIT.to_owned()), Detach::Exited);
+        if let Some(reason) = ended.failure() {
+            self.given_back(&reason);
+            self.session.keyboard = Keyboard::Person;
         }
     }
 
@@ -1230,10 +1238,7 @@ impl Owner {
             self.session.prompts = previous.prompts;
             self.session.acted = previous.acted;
             self.session.keyboard = previous.keyboard;
-            if let Some(reason) = Self::undetached_hand_back(&previous, &detach, &detached) {
-                self.given_back(&reason);
-                self.session.keyboard = Keyboard::Person;
-            }
+            self.finish_hand_back(&previous, &detach, &detached);
             self.session.open = previous.open;
             self.session.pane = previous.pane;
             self.session.stop_pending = previous.stop_pending;

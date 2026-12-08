@@ -1112,7 +1112,7 @@ mod detach {
     }
 
     #[test]
-    fn a_restarted_owner_gives_the_keyboard_back_when_no_detach_ran_for_the_hand_back() {
+    fn a_restarted_owner_runs_the_detach_no_one_ran_for_the_hand_back() {
         let rig = Rig::new();
         let session = taken(&rig);
         let step = SessionStep::Detach {
@@ -1130,7 +1130,93 @@ mod detach {
 
         restarted(&rig, session);
 
+        let keys = detach_keys(&rig);
+        assert_eq!(keys.len(), 1, "{keys:?}");
+        assert!(
+            keys[0].ends_with(&format!("/detach:1:{}/1", a())),
+            "{keys:?}"
+        );
+        assert_eq!(rig.clients(session), 0);
+        assert_eq!(rig.keyboard(session), Keyboard::HandingBack { target: 1 });
+        assert_eq!(held(&rig, session), Keyboard::HandingBack { target: 1 });
+    }
+
+    #[test]
+    fn a_restarted_owner_runs_a_new_detach_for_a_hand_back_made_asleep_then_woken_after_an_earlier_detach_failed()
+     {
+        let rig = Rig::new();
+        let session = taken(&rig);
+        detach_answers(
+            &rig,
+            Reply::ok(json!({"id": "op_detach", "status": "succeeded", "exitCode": 1}).to_string()),
+        );
+        refused(rig.relay.hand_back(session));
+        rig.relay
+            .with(session, |owner, _| owner.session.power = Power::Asleep)
+            .unwrap();
+        rig.relay.hand_back(session).unwrap();
+        rig.relay
+            .with(session, |owner, ctx| {
+                owner.write(ctx, |record| record.power = Power::Running)
+            })
+            .unwrap();
+        first_detach_listed(
+            &rig,
+            json!([{"id": "op_detach", "status": "succeeded", "exitCode": 1}]),
+        );
+
+        restarted(&rig, session);
+
+        let keys = detach_keys(&rig);
+        assert_eq!(keys.len(), 2, "{keys:?}");
+        assert!(keys[1].ends_with("/2"), "{keys:?}");
+        assert_eq!(rig.keyboard(session), Keyboard::HandingBack { target: 1 });
+        assert_eq!(held(&rig, session), Keyboard::HandingBack { target: 1 });
+    }
+
+    fn restarted_while_the_detach_runs(rig: &Rig) -> SessionId {
+        let session = taken(rig);
+        detach_runs(rig);
+        rig.relay.hand_back(session).unwrap();
+
+        restarted(rig, session);
+
+        assert_eq!(detach_keys(rig).len(), 1);
+        assert_eq!(rig.keyboard(session), Keyboard::HandingBack { target: 1 });
+        session
+    }
+
+    #[test]
+    fn a_restarted_owner_waits_for_a_running_detach_and_gives_the_keyboard_back_when_it_exits_non_zero()
+     {
+        let rig = Rig::new();
+        let session = restarted_while_the_detach_runs(&rig);
+
+        first_detach_listed(
+            &rig,
+            json!([{"id": "op_detach", "status": "succeeded", "exitCode": 1}]),
+        );
+        rig.ticks(2);
+
+        assert_eq!(detach_keys(&rig).len(), 1);
         assert_eq!(rig.keyboard(session), Keyboard::Person);
+        assert_eq!(held(&rig, session), Keyboard::Person);
+    }
+
+    #[test]
+    fn a_restarted_owner_waits_for_a_running_detach_and_keeps_handing_back_when_it_exits_zero() {
+        let rig = Rig::new();
+        let session = restarted_while_the_detach_runs(&rig);
+
+        first_detach_listed(
+            &rig,
+            json!([{"id": "op_detach", "status": "succeeded", "exitCode": 0}]),
+        );
+        rig.ticks(2);
+
+        assert_eq!(detach_keys(&rig).len(), 1);
+        assert_eq!(rig.keyboard(session), Keyboard::HandingBack { target: 1 });
+        assert_eq!(held(&rig, session), Keyboard::HandingBack { target: 1 });
     }
 
     #[test]
