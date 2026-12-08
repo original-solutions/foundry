@@ -774,6 +774,14 @@ mod detach {
             .count()
     }
 
+    fn first_detach_listed(rig: &Rig, operations: serde_json::Value) {
+        rig.vims.when(
+            "operation list",
+            &format!("/detach:1:{}/1", a()),
+            Reply::ok(operations.to_string()),
+        );
+    }
+
     fn refused_and_kept(rig: &Rig, session: SessionId, reply: Reply, said: &str) {
         let before = fenced(rig, session);
         detach_answers(rig, reply);
@@ -893,6 +901,24 @@ mod detach {
     }
 
     #[test]
+    fn a_hand_back_of_an_asleep_session_while_a_refused_detach_is_held_needs_no_detach() {
+        let rig = Rig::new();
+        let session = taken(&rig);
+        detach_answers(&rig, Reply::refused("INVALID_ARGUMENT", "no such command"));
+        refused(rig.relay.hand_back(session));
+        rig.relay
+            .with(session, |owner, _| owner.session.power = Power::Asleep)
+            .unwrap();
+        let fences = rig.execs("fence").len();
+
+        rig.relay.hand_back(session).unwrap();
+
+        assert_eq!(rig.keyboard(session), Keyboard::HandingBack { target: 1 });
+        assert_eq!(held(&rig, session), Keyboard::HandingBack { target: 1 });
+        assert_eq!(rig.execs("fence").len(), fences);
+    }
+
+    #[test]
     fn a_running_detach_is_read_each_tick_until_it_exits_and_one_that_fails_gives_the_keyboard_back()
      {
         let rig = Rig::new();
@@ -907,15 +933,7 @@ mod detach {
 
         assert_eq!(rig.keyboard(session), Keyboard::Person);
         assert_eq!(held(&rig, session), Keyboard::Person);
-        let shows = rig
-            .vims
-            .calls()
-            .into_iter()
-            .filter(|call| {
-                call.command() == "operation show" && call.argv().contains(&"op_detach".to_owned())
-            })
-            .count();
-        assert_eq!(shows, 3);
+        assert_eq!(shows(&rig), 3);
     }
 
     #[test]
@@ -929,15 +947,7 @@ mod detach {
         rig.ticks(3);
 
         assert_eq!(rig.keyboard(session), Keyboard::HandingBack { target: 1 });
-        let shows = rig
-            .vims
-            .calls()
-            .into_iter()
-            .filter(|call| {
-                call.command() == "operation show" && call.argv().contains(&"op_detach".to_owned())
-            })
-            .count();
-        assert_eq!(shows, 1);
+        assert_eq!(shows(&rig), 1);
     }
 
     #[test]
@@ -1033,26 +1043,15 @@ mod detach {
         let session = taken(&rig);
         detach_runs(&rig);
         rig.relay.hand_back(session).unwrap();
-        rig.vims.when(
-            "operation list",
-            &format!("/detach:1:{}/1", a()),
-            Reply::ok(
-                json!([{"id": "op_detach", "status": "succeeded", "exitCode": 1}]).to_string(),
-            ),
+        first_detach_listed(
+            &rig,
+            json!([{"id": "op_detach", "status": "succeeded", "exitCode": 1}]),
         );
 
         restarted(&rig, session);
 
         assert_eq!(rig.keyboard(session), Keyboard::Person);
         assert_eq!(held(&rig, session), Keyboard::Person);
-    }
-
-    fn first_detach_listed(rig: &Rig, operations: serde_json::Value) {
-        rig.vims.when(
-            "operation list",
-            &format!("/detach:1:{}/1", a()),
-            Reply::ok(operations.to_string()),
-        );
     }
 
     #[test]
