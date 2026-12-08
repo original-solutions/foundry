@@ -1013,6 +1013,8 @@ mod tests {
     use foundry_proto::ids::WorkspaceId;
 
     use super::*;
+    use crate::factory::github::FakePull;
+    use crate::factory::github::fake::Op;
     use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome};
     use crate::factory::lifecycle::State;
     use crate::factory::messages::STOPPED_BY_HAND;
@@ -1050,7 +1052,6 @@ mod tests {
         built_at(rig, run, &machine);
     }
 
-    /// [`built`], with the claim at `claimed`: a machine's id, or a host's kind.
     fn built_at(rig: &mut Rig, run: &RunId, claimed: &str) {
         rig.step(run, &format!("approved {LABELED_AT}"));
         rig.write(
@@ -1078,8 +1079,8 @@ mod tests {
             },
         );
         rig.moved(run, State::Triage, State::Building);
-        rig.sim.set_labels(&["factory:building"]);
-        rig.sim.set_assignees(&[LOGIN]);
+        rig.fake.set_labels(REPO, ISSUE, &["factory:building"]);
+        rig.fake.set_assignees(REPO, ISSUE, &[LOGIN]);
         rig.view = fleet(rig);
     }
 
@@ -1087,9 +1088,23 @@ mod tests {
         rig.worker.calls()
     }
 
+    #[derive(Clone, Copy)]
+    enum PullState {
+        Open,
+        Merged,
+        Closed,
+    }
+
+    fn pull(state: PullState) -> crate::factory::github::PullRequest {
+        let mut pull = FakePull::new(12, BRANCH, SHA).pull;
+        pull.open = matches!(state, PullState::Open);
+        pull.merged = matches!(state, PullState::Merged);
+        pull
+    }
+
     fn stuck_comments(rig: &Rig) -> usize {
-        rig.sim
-            .comments()
+        rig.fake
+            .comments(REPO, ISSUE)
             .iter()
             .filter(|body| body.contains("could not finish this issue"))
             .count()
@@ -1154,7 +1169,7 @@ mod tests {
 
         #[test]
         fn records_a_stop_for_a_building_run_once() {
-            let rig = Rig::new();
+            let rig = Rig::on_fake();
             let run = run_id(1);
             seed(&rig, &run, &building());
             assert_eq!(ask(&rig, &run).outcome, StopOutcome::Recorded);
@@ -1172,7 +1187,7 @@ mod tests {
 
         #[test]
         fn writes_nothing_to_a_run_that_finished() {
-            let rig = Rig::new();
+            let rig = Rig::on_fake();
             let run = run_id(1);
             seed(&rig, &run, &building());
             finish(&rig, &run);
@@ -1184,7 +1199,7 @@ mod tests {
         #[test]
         fn writes_nothing_to_a_run_in_triage_needs_info_or_pr_open() {
             for state in [State::Triage, State::NeedsInfo, State::PrOpen] {
-                let rig = Rig::new();
+                let rig = Rig::on_fake();
                 let run = run_id(1);
                 seed(&rig, &run, &[claimed(), moved(State::Ready, state)]);
                 let before = event_count(&rig, &run);
@@ -1195,7 +1210,7 @@ mod tests {
 
         #[test]
         fn writes_nothing_to_a_run_with_no_state_yet() {
-            let rig = Rig::new();
+            let rig = Rig::on_fake();
             let run = run_id(1);
             seed(&rig, &run, &[claimed()]);
             assert_eq!(ask(&rig, &run).outcome, StopOutcome::NotBuilding);
@@ -1204,14 +1219,14 @@ mod tests {
 
         #[test]
         fn fails_for_a_run_with_no_ledger() {
-            let rig = Rig::new();
+            let rig = Rig::on_fake();
             let error = request(&rig.ledger, rig.guard.as_ref(), &run_id(1)).unwrap_err();
             assert!(matches!(error, RunError::Invalid(_)), "{error}");
         }
 
         #[test]
         fn returns_the_progress_it_read_so_a_refusal_needs_no_second_read() {
-            let rig = Rig::new();
+            let rig = Rig::on_fake();
             let run = run_id(1);
             let mut events = building();
             events.push(moved(State::Building, State::PrOpen));
@@ -1222,11 +1237,9 @@ mod tests {
             assert!(not_building_message("id", &asked.seen).contains("its state is pr-open"));
         }
 
-        // The runner's `leaveStopRequest` and `control.ts`'s `stopRun` check the state before
-        // a stop already on record, so a stale line never reads as "already".
         #[test]
         fn refuses_a_pr_open_run_with_a_stale_stop_line_as_not_building() {
-            let rig = Rig::new();
+            let rig = Rig::on_fake();
             let run = run_id(1);
             let mut events = building();
             events.push(stop_line());
@@ -1241,7 +1254,7 @@ mod tests {
 
         #[test]
         fn is_not_written_when_the_lease_is_lost() {
-            let mut rig = Rig::new();
+            let mut rig = Rig::on_fake();
             let run = run_id(1);
             seed(&rig, &run, &building());
             rig.guard = Box::new(Lost);
@@ -1249,8 +1262,7 @@ mod tests {
             let error = request(&rig.ledger, rig.guard.as_ref(), &run).unwrap_err();
             assert!(matches!(error, RunError::LeaseLost(_)), "{error}");
             assert_eq!(event_count(&rig, &run), before);
-            // A refusal needs no lease: nothing is written for it.
-            let refused = Rig::new();
+            let refused = Rig::on_fake();
             seed(&refused, &run, &[claimed()]);
             assert_eq!(
                 request(&refused.ledger, &Lost, &run).unwrap().outcome,
@@ -1265,7 +1277,7 @@ mod tests {
         use super::*;
 
         fn message_for(events: &[Event]) -> String {
-            let rig = Rig::new();
+            let rig = Rig::on_fake();
             let run = run_id(1);
             seed(&rig, &run, events);
             not_building_message("ID", &rig.ctx().seen(&run).unwrap())
@@ -1277,7 +1289,7 @@ mod tests {
 
         #[test]
         fn says_a_finished_run_is_finished_with_no_way_out() {
-            let rig = Rig::new();
+            let rig = Rig::on_fake();
             let run = run_id(1);
             seed(&rig, &run, &building());
             finish(&rig, &run);
@@ -1327,7 +1339,7 @@ mod tests {
 
         #[test]
         fn leaves_a_stop_for_a_building_run_once_and_says_so() {
-            let rig = Rig::new();
+            let rig = Rig::on_fake();
             let run = run_id(1);
             seed(&rig, &run, &building());
             assert_eq!(
@@ -1359,7 +1371,7 @@ mod tests {
 
         #[test]
         fn refuses_a_run_waiting_on_its_pull_request_and_says_how_it_ends() {
-            let rig = Rig::new();
+            let rig = Rig::on_fake();
             let run = run_id(1);
             let mut events = building();
             events.push(moved(State::Building, State::PrOpen));
@@ -1376,7 +1388,7 @@ mod tests {
 
         #[test]
         fn refuses_a_finished_run_and_a_run_in_triage_with_the_way_to_end_it() {
-            let rig = Rig::new();
+            let rig = Rig::on_fake();
             let run = run_id(1);
             seed(&rig, &run, &building());
             finish(&rig, &run);
@@ -1386,7 +1398,7 @@ mod tests {
                     message: "run ID is not building: it is finished. Only a building run is stopped this way.".into(),
                 }
             );
-            let triage = Rig::new();
+            let triage = Rig::on_fake();
             seed(
                 &triage,
                 &run,
@@ -1409,7 +1421,7 @@ mod tests {
         }
 
         fn requested() -> (Rig, RunId) {
-            let mut rig = Rig::new();
+            let mut rig = Rig::on_fake();
             let run = run_id(1);
             built(&mut rig, &run);
             rig.write(&run, stop_line());
@@ -1425,12 +1437,12 @@ mod tests {
                     reason: STOPPED_BY_HAND.into()
                 }
             );
-            assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
-            assert_eq!(rig.sim.assignees(), Vec::<String>::new());
+            assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:stuck"]);
+            assert_eq!(rig.fake.assignees(REPO, ISSUE), Vec::<String>::new());
             assert_eq!(stuck_comments(&rig), 1);
             assert!(
-                rig.sim
-                    .comments()
+                rig.fake
+                    .comments(REPO, ISSUE)
                     .iter()
                     .any(|c| c.contains(STOPPED_BY_HAND))
             );
@@ -1454,11 +1466,8 @@ mod tests {
             WorkspaceId(uuid::Uuid::from_u128(0xf11))
         }
 
-        /// A run the gate passed and a feedback round took back to `building`: decided and not
-        /// launched, the build's workspace archived and a stop asked for. `steps` are what the
-        /// round recorded of its set-up.
         fn round_being_set_up(steps: &[String]) -> (Rig, RunId) {
-            let (mut rig, run) = (Rig::new(), run_id(1));
+            let (mut rig, run) = (Rig::on_fake(), run_id(1));
             built(&mut rig, &run);
             rig.write(
                 &run,
@@ -1481,9 +1490,8 @@ mod tests {
                 rig.step(&run, step);
             }
             rig.write(&run, stop_line());
-            rig.sim.set_labels(&["factory:building"]);
-            rig.sim.set_assignees(&[LOGIN]);
-            // The build's workspace is archived; the round's shows once it was made.
+            rig.fake.set_labels(REPO, ISSUE, &["factory:building"]);
+            rig.fake.set_assignees(REPO, ISSUE, &[LOGIN]);
             let mut view = StoreView::builder().online(rig.machine);
             if steps
                 .iter()
@@ -1515,7 +1523,7 @@ mod tests {
                 }]
             );
             assert!(rig.finished(&run));
-            assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+            assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:stuck"]);
         }
 
         #[test]
@@ -1529,7 +1537,7 @@ mod tests {
             );
             assert!(calls(&rig).is_empty(), "{:?}", calls(&rig));
             assert!(rig.finished(&run));
-            assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+            assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:stuck"]);
         }
 
         const RESUME_WS: &str = "00000000-0000-0000-0000-000000000b11";
@@ -1709,8 +1717,8 @@ mod tests {
             use super::*;
 
             fn stuck_comment(rig: &Rig) -> String {
-                rig.sim
-                    .comments()
+                rig.fake
+                    .comments(REPO, ISSUE)
                     .into_iter()
                     .find(|body| body.contains("could not finish this issue"))
                     .expect("a stuck comment")
@@ -1749,24 +1757,29 @@ mod tests {
             let (rig, run) = requested();
             pass(&rig, &run);
             let events = rig.events(&run).len();
-            let writes = rig.sim.writes().len();
+            let writes = rig.fake.writes().len();
             assert_eq!(pass(&rig, &run), StopStep::Skipped { why: "finished" });
             assert_eq!(rig.events(&run).len(), events);
-            assert_eq!(rig.sim.writes().len(), writes);
+            assert_eq!(rig.fake.writes().len(), writes);
             assert_eq!(calls(&rig).len(), 1);
         }
 
         #[test]
         fn cut_short_is_finished_once_from_the_ledger() {
             let (rig, run) = requested();
-            // The stuck comment fails: the decision is recorded, nothing finished.
-            rig.sim.fail("could not finish this issue", 1);
+            rig.fake.fail(Op::CreateIssueComment, 1);
             assert!(advance(&rig.ctx(), &run).is_err());
             assert!(
                 rig.steps(&run)
                     .iter()
                     .any(|step| step.starts_with("stuck-stop"))
             );
+            assert!(
+                rig.steps(&run)
+                    .iter()
+                    .any(|step| step.starts_with("stuck-commenting"))
+            );
+            assert_eq!(stuck_comments(&rig), 0);
             assert!(!rig.finished(&run));
             assert_eq!(
                 pass(&rig, &run),
@@ -1776,8 +1789,7 @@ mod tests {
             );
             assert!(rig.finished(&run));
             assert_eq!(stuck_comments(&rig), 1);
-            assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
-            // And a third pass has nothing left.
+            assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:stuck"]);
             assert_eq!(pass(&rig, &run), StopStep::Skipped { why: "finished" });
             assert_eq!(stuck_comments(&rig), 1);
         }
@@ -1822,7 +1834,7 @@ mod tests {
                     .rfind(|e| e.event == "stuck")
                     .unwrap();
                 assert_eq!(stuck.data["reason"], "the private words");
-                let comments = rig.sim.comments();
+                let comments = rig.fake.comments(REPO, ISSUE);
                 assert!(
                     comments.iter().any(|c| c.contains("Reason: said so")),
                     "{comments:?}"
@@ -1868,13 +1880,11 @@ mod tests {
                         .all(|e| e.event != "stuck")
                 );
                 assert_eq!(stuck_comments(&rig), 0);
-                assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
-                assert!(rig.sim.assignees().is_empty());
+                assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:stuck"]);
+                assert!(rig.fake.assignees(REPO, ISSUE).is_empty());
             }
         }
 
-        /// The stop's own read finds the issue open, so the stuck path is reached with a stuck
-        /// decision already begun; its live read finds the issue closed by a person.
         #[test]
         fn a_stuck_decision_begun_on_an_issue_a_person_closed_abandons_the_run() {
             let (mut rig, run) = requested();
@@ -1882,11 +1892,11 @@ mod tests {
                 &run,
                 "stuck-stop {\"code\":\"session-stuck\",\"stop\":{\"reason\":\"said so\"}}",
             );
-            rig.sim.set_closed(true);
+            rig.fake.set_closed(REPO, ISSUE, true);
             rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
             assert_eq!(pass(&rig, &run), StopStep::Abandoned);
             assert!(rig.finished(&run));
-            assert!(rig.sim.writes().is_empty());
+            assert!(rig.fake.writes().is_empty());
         }
 
         #[test]
@@ -1900,7 +1910,7 @@ mod tests {
             assert_eq!(pass(&rig, &run), StopStep::GateHolds);
             assert_eq!(rig.events(&run).len(), events);
             assert!(calls(&rig).is_empty());
-            assert!(rig.sim.writes().is_empty());
+            assert!(rig.fake.writes().is_empty());
         }
 
         #[test]
@@ -1933,12 +1943,12 @@ mod tests {
             );
             assert_eq!(rig.events(&run).len(), events);
             assert!(calls(&rig).is_empty());
-            assert!(rig.sim.writes().is_empty());
+            assert!(rig.fake.writes().is_empty());
         }
 
         #[test]
         fn skips_a_run_nobody_asked_to_stop() {
-            let mut rig = Rig::new();
+            let mut rig = Rig::on_fake();
             let run = run_id(1);
             built(&mut rig, &run);
             assert_eq!(
@@ -1976,37 +1986,34 @@ mod tests {
         #[test]
         fn a_person_closing_the_issue_abandons_the_run_before_the_stop() {
             let (rig, run) = requested();
-            rig.sim.set_closed(true);
+            rig.fake.set_closed(REPO, ISSUE, true);
             assert_eq!(pass(&rig, &run), StopStep::Abandoned);
             assert!(rig.finished(&run));
-            assert!(rig.sim.writes().is_empty());
+            assert!(rig.fake.writes().is_empty());
             assert_eq!(calls(&rig), vec![Call::EndSessions { workspace: ws() }]);
         }
 
-        /// The snapshot still holds the issue a person closed: the stop reads the issue live
-        /// before it is carried out, and abandons the run rather than sticking a closed issue.
         #[test]
         fn a_person_closing_the_issue_the_snapshot_still_holds_abandons_the_run_before_the_stop() {
             let (mut rig, run) = requested();
-            rig.sim.set_closed(true);
+            rig.fake.set_closed(REPO, ISSUE, true);
             rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
             assert_eq!(pass(&rig, &run), StopStep::Abandoned);
             assert!(rig.finished(&run));
-            assert!(rig.sim.writes().is_empty());
-            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+            assert!(rig.fake.writes().is_empty());
+            assert_eq!(counted(&rig.fake, Op::Issue, ISSUE), 1);
         }
 
         #[test]
         fn a_person_closing_the_issue_abandons_a_run_whose_workspace_is_archived_in_one_pass() {
             let (mut rig, run) = requested();
-            rig.sim.set_closed(true);
+            rig.fake.set_closed(REPO, ISSUE, true);
             let mut archived = workspace_record(rig.machine, ws(), BRANCH);
             archived.deleted = true;
             rig.view = StoreView::builder()
                 .online(rig.machine)
                 .workspace(archived)
                 .build();
-            // The owner no longer knows the workspace: an end asked of it is refused.
             rig.worker
                 .on_end_sessions(Err(crate::factory::worker::WorkerError::Failed(
                     "no workspace here".into(),
@@ -2026,20 +2033,13 @@ mod tests {
                     url: "https://github.com/rawphp/softfac/pull/12".into(),
                 },
             );
-            rig.sim.set_closed(true);
-            rig.sim.set_pull(
-                12,
-                SimPull {
-                    state: "MERGED",
-                    draft: false,
-                    head: BRANCH.into(),
-                    base: "main".into(),
-                    cross: false,
-                },
-            );
+            rig.fake.set_closed(REPO, ISSUE, true);
+            let mut merged = pull(PullState::Merged);
+            merged.is_draft = false;
+            rig.fake.set_pull(REPO, merged);
             assert_eq!(pass(&rig, &run), StopStep::Ended);
             assert!(rig.finished(&run));
-            assert!(rig.sim.writes().is_empty());
+            assert!(rig.fake.writes().is_empty());
         }
 
         #[test]
@@ -2067,8 +2067,7 @@ mod tests {
             let events = rig.events(&run).len();
             assert!(advance(&rig.ctx(), &run).is_err());
             assert_eq!(rig.events(&run).len(), events);
-            assert!(rig.sim.writes().is_empty());
-            // The next pass asks again and finishes.
+            assert!(rig.fake.writes().is_empty());
             assert!(matches!(pass(&rig, &run), StopStep::Stuck { .. }));
             assert_eq!(calls(&rig).len(), 2);
         }
@@ -2089,10 +2088,10 @@ mod tests {
 
     mod reconcile_a_run {
         use super::*;
+        use crate::factory::github::read::ApprovalIssue;
         use crate::factory::messages::{
             CANNOT_CONFIRM, CANNOT_VERIFY_DURING_BUILD, CHANGED_DURING_BUILD,
         };
-        use crate::factory::runs::testing::approval_answer;
 
         const URL12: &str = "https://github.com/rawphp/softfac/pull/12";
         const FEEDBACK_WS: &str = "00000000-0000-0000-0000-000000000f11";
@@ -2102,7 +2101,7 @@ mod tests {
         }
 
         fn building_run() -> (Rig, RunId) {
-            let mut rig = Rig::new();
+            let mut rig = Rig::on_fake();
             let run = run_id(1);
             built(&mut rig, &run);
             (rig, run)
@@ -2115,40 +2114,28 @@ mod tests {
             }
         }
 
-        fn pull(state: &'static str) -> SimPull {
-            SimPull {
-                state,
-                draft: true,
-                head: BRANCH.into(),
-                base: "main".into(),
-                cross: false,
-            }
-        }
-
         fn fws() -> WorkspaceId {
             WorkspaceId(uuid::Uuid::from_u128(0xf11))
         }
 
-        /// A run the gate passed: `pr-open`, its pull request open, its build workspace archived.
         fn pr_open_run() -> (Rig, RunId) {
             let (mut rig, run) = building_run();
             rig.write(&run, pr_opened());
             rig.moved(&run, State::Building, State::PrOpen);
-            rig.sim.set_labels(&["factory:pr-open"]);
-            rig.sim.set_assignees(&[]);
-            rig.sim.set_pull(12, pull("OPEN"));
+            rig.fake.set_labels(REPO, ISSUE, &["factory:pr-open"]);
+            rig.fake.set_assignees(REPO, ISSUE, &[]);
+            rig.fake.set_pull(REPO, pull(PullState::Open));
             rig.view = StoreView::builder().online(rig.machine).build();
             (rig, run)
         }
 
-        /// A `pr-open` run whose pull request GitHub does not have.
         fn pr_open_run_without_its_pull_request() -> (Rig, RunId) {
-            let (mut rig, run) = (Rig::new(), run_id(1));
+            let (mut rig, run) = (Rig::on_fake(), run_id(1));
             built(&mut rig, &run);
             rig.write(&run, pr_opened());
             rig.moved(&run, State::Building, State::PrOpen);
-            rig.sim.set_labels(&["factory:pr-open"]);
-            rig.sim.set_assignees(&[]);
+            rig.fake.set_labels(REPO, ISSUE, &["factory:pr-open"]);
+            rig.fake.set_assignees(REPO, ISSUE, &[]);
             rig.view = StoreView::builder().online(rig.machine).build();
             (rig, run)
         }
@@ -2193,15 +2180,13 @@ mod tests {
             }
         }
 
-        /// A run whose feedback round moved it back to `building` (the decision written again
-        /// after the move) and whose session is not launched yet.
         fn round_moved() -> (Rig, RunId) {
             let (mut rig, run) = pr_open_run();
             rig.write(&run, round_decision());
             rig.moved(&run, State::PrOpen, State::Building);
             rig.write(&run, round_decision());
-            rig.sim.set_labels(&["factory:building"]);
-            rig.sim.set_assignees(&[LOGIN]);
+            rig.fake.set_labels(REPO, ISSUE, &["factory:building"]);
+            rig.fake.set_assignees(REPO, ISSUE, &[LOGIN]);
             with_feedback_workspace(&mut rig, None);
             (rig, run)
         }
@@ -2213,31 +2198,18 @@ mod tests {
             (rig, run)
         }
 
-        fn stranger_edited() -> String {
-            approval_answer(
+        fn stranger_edited() -> ApprovalIssue {
+            approval_history(
                 "2026-10-04T12:00:00Z",
                 "tom",
                 &[("2026-10-04T10:30:00Z", "mallory")],
             )
         }
 
-        fn history_that_cannot_be_judged() -> String {
-            let times: Vec<String> = (0..100)
-                .map(|i| format!("2026-10-04T10:{:02}:{:02}Z", 1 + i / 60, i % 60))
-                .collect();
-            let edits: Vec<(&str, &str)> = times.iter().map(|t| (t.as_str(), "tom")).collect();
-            approval_answer(LABELED_AT, "tom", &edits)
-        }
-
-        fn text_reads(rig: &Rig) -> usize {
-            rig.sim
-                .calls()
-                .iter()
-                .filter(|call| {
-                    call.first().is_some_and(|a| a == "api")
-                        && call.get(1).is_some_and(|a| a == "graphql")
-                })
-                .count()
+        fn history_that_cannot_be_judged() -> ApprovalIssue {
+            let mut history = approval_history(LABELED_AT, "tom", &[]);
+            history.timeline_items.total_count = 2;
+            history
         }
 
         fn steps_starting(rig: &Rig, run: &RunId, prefix: &str) -> Vec<String> {
@@ -2249,7 +2221,7 @@ mod tests {
 
         fn nothing_asked(rig: &Rig) {
             assert!(calls(rig).is_empty(), "{:?}", calls(rig));
-            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            assert!(rig.fake.writes().is_empty(), "{:?}", rig.fake.writes());
         }
 
         // ----- the runner's `watch` -----
@@ -2262,30 +2234,29 @@ mod tests {
                 let (rig, run) = building_run();
                 let events = rig.events(&run).len();
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
-                assert_eq!(text_reads(&rig), 1);
+                assert_eq!(approval_reads(&rig.fake, ISSUE), 1);
                 nothing_asked(&rig);
                 assert_eq!(rig.events(&run).len(), events);
                 // And again: the same read each pass, never a step that says it passed.
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
-                assert_eq!(text_reads(&rig), 2);
+                assert_eq!(approval_reads(&rig.fake, ISSUE), 2);
                 assert_eq!(rig.events(&run).len(), events);
             }
 
             #[test]
             fn checks_since_the_approval_the_ledger_records() {
-                // An edit by a stranger at 13:00 is after an approval at 12:34 and before none.
                 let (rig, run) = building_run_approved_at("2026-10-04T12:34:56Z");
-                rig.sim.set_approval(approval_answer(
-                    LABELED_AT,
-                    "tom",
-                    &[("2026-10-04T10:30:00Z", "mallory")],
-                ));
+                rig.fake.set_history(
+                    REPO,
+                    ISSUE,
+                    approval_history(LABELED_AT, "tom", &[("2026-10-04T10:30:00Z", "mallory")]),
+                );
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
-                rig.sim.set_approval(approval_answer(
-                    LABELED_AT,
-                    "tom",
-                    &[("2026-10-04T13:00:00Z", "mallory")],
-                ));
+                rig.fake.set_history(
+                    REPO,
+                    ISSUE,
+                    approval_history(LABELED_AT, "tom", &[("2026-10-04T13:00:00Z", "mallory")]),
+                );
                 assert_eq!(
                     pass(&rig, &run),
                     ReconcileStep::Stopped {
@@ -2295,7 +2266,7 @@ mod tests {
             }
 
             fn building_run_approved_at(at: &str) -> (Rig, RunId) {
-                let (mut rig, run) = (Rig::new(), run_id(1));
+                let (mut rig, run) = (Rig::on_fake(), run_id(1));
                 rig.step(&run, &format!("approved {at}"));
                 rig.write(
                     &run,
@@ -2309,8 +2280,8 @@ mod tests {
                 rig.step(&run, "approval-rechecked");
                 rig.write(&run, launched());
                 rig.moved(&run, State::Triage, State::Building);
-                rig.sim.set_labels(&["factory:building"]);
-                rig.sim.set_assignees(&[LOGIN]);
+                rig.fake.set_labels(REPO, ISSUE, &["factory:building"]);
+                rig.fake.set_assignees(REPO, ISSUE, &[LOGIN]);
                 rig.view = fleet(&rig);
                 (rig, run)
             }
@@ -2336,11 +2307,15 @@ mod tests {
                         reason: reason.into()
                     }
                 );
-                assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
-                assert_eq!(rig.sim.assignees(), Vec::<String>::new());
+                assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:stuck"]);
+                assert_eq!(rig.fake.assignees(REPO, ISSUE), Vec::<String>::new());
                 assert_eq!(stuck_comments(rig), 1);
-                assert!(rig.sim.comments().iter().any(|c| c.contains(reason)));
-                // The session is ended and the workspace kept.
+                assert!(
+                    rig.fake
+                        .comments(REPO, ISSUE)
+                        .iter()
+                        .any(|c| c.contains(reason))
+                );
                 assert_eq!(calls(rig), vec![Call::EndSessions { workspace: ws() }]);
                 assert!(rig.finished(run));
                 let causes: Vec<_> = rig
@@ -2359,7 +2334,7 @@ mod tests {
             #[test]
             fn stops_a_run_whose_text_someone_else_changed() {
                 let (rig, run) = building_run();
-                rig.sim.set_approval(stranger_edited());
+                rig.fake.set_history(REPO, ISSUE, stranger_edited());
                 assert_stopped_for(
                     &rig,
                     &run,
@@ -2371,22 +2346,26 @@ mod tests {
             #[test]
             fn stops_a_run_whose_history_cannot_be_judged_without_blaming_anyone() {
                 let (rig, run) = building_run();
-                rig.sim.set_approval(history_that_cannot_be_judged());
+                rig.fake
+                    .set_history(REPO, ISSUE, history_that_cannot_be_judged());
                 assert_stopped_for(&rig, &run, "edits-unverifiable", CANNOT_VERIFY_DURING_BUILD);
-                assert!(!rig.sim.comments().iter().any(|c| c.contains("mallory")));
+                assert!(
+                    !rig.fake
+                        .comments(REPO, ISSUE)
+                        .iter()
+                        .any(|c| c.contains("mallory"))
+                );
             }
 
             #[test]
             fn finishes_a_stopped_run_and_nothing_polls_it_again() {
                 let (rig, run) = building_run();
-                rig.sim.set_approval(stranger_edited());
+                rig.fake.set_history(REPO, ISSUE, stranger_edited());
                 pass(&rig, &run);
-                let reads = text_reads(&rig);
+                let reads = approval_reads(&rig.fake, ISSUE);
                 let asked = calls(&rig).len();
-                // The workspace is kept while the issue is `factory:stuck`: the issue is read, the
-                // text is not, and nothing is asked of the worker.
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
-                assert_eq!(text_reads(&rig), reads);
+                assert_eq!(approval_reads(&rig.fake, ISSUE), reads);
                 assert_eq!(calls(&rig).len(), asked);
                 assert_eq!(
                     advance(&rig.ctx(), &run).unwrap(),
@@ -2398,16 +2377,10 @@ mod tests {
             fn leaves_the_draft_pull_request_open_and_does_not_mark_it_ready() {
                 let (rig, run) = building_run();
                 rig.write(&run, pr_opened());
-                rig.sim.set_pull(12, pull("OPEN"));
-                rig.sim.set_approval(stranger_edited());
+                rig.fake.set_pull(REPO, pull(PullState::Open));
+                rig.fake.set_history(REPO, ISSUE, stranger_edited());
                 assert!(matches!(pass(&rig, &run), ReconcileStep::Stopped { .. }));
-                assert!(
-                    !rig.sim
-                        .calls()
-                        .iter()
-                        .any(|call| call.first().is_some_and(|a| a == "pr")
-                            && call.get(1).is_some_and(|a| a == "ready"))
-                );
+                assert_eq!(counted(&rig.fake, Op::MarkPrReady, 12), 0);
             }
 
             #[test]
@@ -2429,7 +2402,7 @@ mod tests {
                     ("half needs-info", "not-building"),
                 ];
                 for (name, why) in cases {
-                    let rig = Rig::new();
+                    let rig = Rig::on_fake();
                     let run = run_id(1);
                     let claim = Event::Claimed {
                         machine: rig.machine.to_string(),
@@ -2458,10 +2431,10 @@ mod tests {
                             }
                         }
                     }
-                    rig.sim.set_approval(stranger_edited());
+                    rig.fake.set_history(REPO, ISSUE, stranger_edited());
                     let events = rig.events(&run).len();
                     assert_eq!(pass(&rig, &run), ReconcileStep::Skipped { why }, "{name}");
-                    assert!(rig.sim.calls().is_empty(), "{name}");
+                    assert!(rig.fake.calls().is_empty(), "{name}");
                     assert!(calls(&rig).is_empty(), "{name}");
                     assert_eq!(rig.events(&run).len(), events, "{name}");
                 }
@@ -2470,33 +2443,32 @@ mod tests {
             #[test]
             fn does_nothing_for_a_run_that_is_finished_and_holds_no_workspace() {
                 let (mut rig, run) = building_run();
-                rig.sim.set_approval(stranger_edited());
+                rig.fake.set_history(REPO, ISSUE, stranger_edited());
                 finish(&rig, &run);
                 rig.view = StoreView::builder().online(rig.machine).build();
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
-                assert!(rig.sim.calls().is_empty());
+                assert!(rig.fake.calls().is_empty());
                 assert!(calls(&rig).is_empty());
             }
 
             #[test]
             fn is_an_error_never_a_stop_or_a_pass_when_the_text_cannot_be_read() {
                 let (rig, run) = building_run();
-                rig.sim.set_approval(stranger_edited());
-                rig.sim.fail("graphql", 1);
+                rig.fake.set_history(REPO, ISSUE, stranger_edited());
+                rig.fake.fail(Op::TextCheck, 1);
                 let events = rig.events(&run).len();
                 let error = reconcile(&rig.ctx(), &run).unwrap_err();
                 assert!(matches!(error, RunError::Tracker(_)), "{error}");
                 assert!(calls(&rig).is_empty(), "nothing ended");
                 assert_eq!(rig.events(&run).len(), events, "nothing written");
-                assert_eq!(rig.sim.labels(), vec!["factory:building"]);
-                // The next pass reads again and, the text being changed, stops the run.
+                assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:building"]);
                 assert!(matches!(pass(&rig, &run), ReconcileStep::Stopped { .. }));
             }
 
             #[test]
             fn is_an_error_with_nothing_written_when_the_archive_fails_and_the_next_pass_retries() {
                 let (rig, run) = building_run();
-                rig.sim.set_approval(stranger_edited());
+                rig.fake.set_history(REPO, ISSUE, stranger_edited());
                 for _ in 0..2 {
                     rig.worker
                         .on_end_sessions(Err(crate::factory::worker::WorkerError::Failed(
@@ -2508,8 +2480,8 @@ mod tests {
                     let error = reconcile(&rig.ctx(), &run).unwrap_err();
                     assert!(matches!(error, RunError::Worker(_)), "{error}");
                     assert_eq!(rig.events(&run).len(), events, "pass {pass_number}");
-                    assert_eq!(rig.sim.labels(), vec!["factory:building"]);
-                    assert!(rig.sim.writes().is_empty());
+                    assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:building"]);
+                    assert!(rig.fake.writes().is_empty());
                 }
                 assert!(matches!(pass(&rig, &run), ReconcileStep::Stopped { .. }));
                 assert_eq!(stuck_comments(&rig), 1);
@@ -2517,7 +2489,7 @@ mod tests {
 
             #[test]
             fn fails_closed_for_a_run_with_no_approval_step() {
-                let (mut rig, run) = (Rig::new(), run_id(1));
+                let (mut rig, run) = (Rig::on_fake(), run_id(1));
                 rig.write(
                     &run,
                     Event::Claimed {
@@ -2529,18 +2501,17 @@ mod tests {
                 rig.step(&run, &format!("workspace-created {WS}"));
                 rig.write(&run, launched());
                 rig.moved(&run, State::Triage, State::Building);
-                rig.sim.set_labels(&["factory:building"]);
-                rig.sim.set_assignees(&[LOGIN]);
+                rig.fake.set_labels(REPO, ISSUE, &["factory:building"]);
+                rig.fake.set_assignees(REPO, ISSUE, &[LOGIN]);
                 rig.view = fleet(&rig);
                 assert_stopped_for(&rig, &run, "approval-unconfirmed", CANNOT_CONFIRM);
-                // No read: there is no moment to read since.
-                assert_eq!(text_reads(&rig), 0);
+                assert_eq!(approval_reads(&rig.fake, ISSUE), 0);
             }
 
             #[test]
             fn is_an_error_with_nothing_written_for_a_run_with_no_approval_step_and_a_failing_archive()
              {
-                let (mut rig, run) = (Rig::new(), run_id(1));
+                let (mut rig, run) = (Rig::on_fake(), run_id(1));
                 rig.write(
                     &run,
                     Event::Claimed {
@@ -2559,21 +2530,21 @@ mod tests {
                 let events = rig.events(&run).len();
                 assert!(reconcile(&rig.ctx(), &run).is_err());
                 assert_eq!(rig.events(&run).len(), events);
-                assert!(rig.sim.calls().is_empty());
+                assert!(rig.fake.calls().is_empty());
             }
 
             #[test]
             fn leaves_a_stopped_run_to_advance() {
                 let (rig, run) = building_run();
                 rig.write(&run, stop_line());
-                rig.sim.set_approval(stranger_edited());
+                rig.fake.set_history(REPO, ISSUE, stranger_edited());
                 assert_eq!(
                     pass(&rig, &run),
                     ReconcileStep::Skipped {
                         why: "not-building"
                     }
                 );
-                assert!(rig.sim.calls().is_empty());
+                assert!(rig.fake.calls().is_empty());
                 assert!(calls(&rig).is_empty());
             }
 
@@ -2581,9 +2552,9 @@ mod tests {
             fn skips_a_run_whose_own_merged_pull_request_closed_the_issue() {
                 let (rig, run) = building_run();
                 rig.write(&run, pr_opened());
-                rig.sim.set_approval(stranger_edited());
-                rig.sim.set_closed(true);
-                rig.sim.set_pull(12, pull("MERGED"));
+                rig.fake.set_history(REPO, ISSUE, stranger_edited());
+                rig.fake.set_closed(REPO, ISSUE, true);
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 let events = rig.events(&run).len();
                 assert_eq!(
                     pass(&rig, &run),
@@ -2591,19 +2562,16 @@ mod tests {
                 );
                 assert_eq!(rig.events(&run).len(), events);
                 assert!(calls(&rig).is_empty());
-                assert!(rig.sim.writes().is_empty());
+                assert!(rig.fake.writes().is_empty());
             }
 
-            /// The snapshot still holds the issue the run's own merge closed (its search can trail
-            /// the close): the own-merge check before a text stop reads the issue live, and the
-            /// run is left to `advance` to end, not stopped.
             #[test]
             fn skips_a_run_whose_own_merge_closed_the_issue_the_snapshot_still_holds() {
                 let (mut rig, run) = building_run();
                 rig.write(&run, pr_opened());
-                rig.sim.set_approval(stranger_edited());
-                rig.sim.set_closed(true);
-                rig.sim.set_pull(12, pull("MERGED"));
+                rig.fake.set_history(REPO, ISSUE, stranger_edited());
+                rig.fake.set_closed(REPO, ISSUE, true);
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
                 let events = rig.events(&run).len();
                 assert_eq!(
@@ -2612,37 +2580,34 @@ mod tests {
                 );
                 assert_eq!(rig.events(&run).len(), events);
                 assert!(calls(&rig).is_empty());
-                assert!(rig.sim.writes().is_empty());
-                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+                assert!(rig.fake.writes().is_empty());
+                assert_eq!(counted(&rig.fake, Op::Issue, ISSUE), 1);
             }
 
             #[test]
             fn goes_on_to_stop_a_run_whose_issue_a_person_closed() {
                 let (rig, run) = building_run();
                 rig.write(&run, pr_opened());
-                rig.sim.set_approval(stranger_edited());
-                rig.sim.set_closed(true);
-                rig.sim.set_pull(12, pull("CLOSED"));
+                rig.fake.set_history(REPO, ISSUE, stranger_edited());
+                rig.fake.set_closed(REPO, ISSUE, true);
+                rig.fake.set_pull(REPO, pull(PullState::Closed));
                 assert!(matches!(pass(&rig, &run), ReconcileStep::Stopped { .. }));
-                assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+                assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:stuck"]);
             }
 
-            /// The snapshot holds the issue open and the stuck path's live read finds a person
-            /// closed it: the step is the run's abandonment, not a stop.
             #[test]
             fn abandons_a_run_whose_issue_a_person_closed_the_snapshot_still_holds() {
                 let (mut rig, run) = building_run();
                 rig.write(&run, pr_opened());
-                rig.sim.set_approval(stranger_edited());
-                rig.sim.set_closed(true);
-                rig.sim.set_pull(12, pull("CLOSED"));
+                rig.fake.set_history(REPO, ISSUE, stranger_edited());
+                rig.fake.set_closed(REPO, ISSUE, true);
+                rig.fake.set_pull(REPO, pull(PullState::Closed));
                 rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
                 assert!(rig.finished(&run));
-                assert!(rig.sim.writes().is_empty());
+                assert!(rig.fake.writes().is_empty());
             }
 
-            /// The same for a stuck decision of this step's own that the ledger holds.
             #[test]
             fn abandons_a_run_with_a_stuck_decision_begun_whose_issue_a_person_closed() {
                 let (mut rig, run) = building_run();
@@ -2650,20 +2615,20 @@ mod tests {
                     &run,
                     "stuck-stop {\"code\":\"text-changed-during-build\",\"stop\":{\"reason\":\"said so\"}}",
                 );
-                rig.sim.set_closed(true);
+                rig.fake.set_closed(REPO, ISSUE, true);
                 rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
                 assert!(rig.finished(&run));
-                assert!(rig.sim.writes().is_empty());
+                assert!(rig.fake.writes().is_empty());
             }
 
             #[test]
             fn asks_about_the_issue_only_for_a_run_that_reported_a_pull_request() {
                 let (rig, run) = building_run();
-                rig.sim.set_approval(stranger_edited());
-                rig.sim.set_closed(true);
+                rig.fake.set_history(REPO, ISSUE, stranger_edited());
+                rig.fake.set_closed(REPO, ISSUE, true);
                 assert!(matches!(pass(&rig, &run), ReconcileStep::Stopped { .. }));
-                assert_eq!(issue_reads(&rig.sim.calls()), 0);
+                assert_eq!(counted(&rig.fake, Op::Issue, ISSUE), 0);
             }
         }
 
@@ -2697,12 +2662,11 @@ mod tests {
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
                 assert_eq!(rig.events(&run).len(), events);
                 assert!(calls(&rig).is_empty());
-                // Not the text, the label or the assignee: only a building run is judged for them.
-                rig.sim.set_labels(&[]);
-                rig.sim.set_assignees(&["mallory"]);
-                rig.sim.set_approval(stranger_edited());
+                rig.fake.set_labels(REPO, ISSUE, &[]);
+                rig.fake.set_assignees(REPO, ISSUE, &["mallory"]);
+                rig.fake.set_history(REPO, ISSUE, stranger_edited());
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
-                assert_eq!(text_reads(&rig), 0);
+                assert_eq!(approval_reads(&rig.fake, ISSUE), 0);
             }
 
             #[test]
@@ -2710,15 +2674,13 @@ mod tests {
              {
                 let (mut rig, run) = pr_open_run();
                 rig.write(&run, round_decision());
-                // The build's workspace still shows, as its archive may not have gone through.
                 rig.view = StoreView::builder()
                     .online(rig.machine)
                     .workspace(workspace_record(rig.machine, ws(), BRANCH))
                     .build();
-                rig.sim.set_pull(12, pull("MERGED"));
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
                 assert!(rig.finished(&run));
-                // The build's session ended at the gate; the round has none yet.
                 assert!(
                     !calls(&rig)
                         .iter()
@@ -2732,7 +2694,7 @@ mod tests {
             fn a_merged_pull_request_ends_a_pr_open_run_and_archives_a_feedback_workspace() {
                 let (mut rig, run) = pr_open_run();
                 with_feedback_workspace(&mut rig, None);
-                rig.sim.set_pull(12, pull("MERGED"));
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
                 assert_eq!(archive_calls(&rig), vec![fws()]);
                 assert!(rig.finished(&run));
@@ -2740,7 +2702,6 @@ mod tests {
                 assert_eq!(finished["outcome"], "pr-open");
                 assert_eq!(finished["pr_end"], "merged");
                 assert_eq!(finished["pr_url"], URL12);
-                // Recorded before it was asked, once.
                 assert_eq!(
                     steps_starting(&rig, &run, "reconcile-"),
                     vec![
@@ -2749,9 +2710,7 @@ mod tests {
                         format!("reconcile-archived {FEEDBACK_WS}"),
                     ]
                 );
-                // Nothing is posted: the pull request's merge is the end.
-                assert!(rig.sim.writes().is_empty());
-                // The fleet no longer shows it: nothing more is asked.
+                assert!(rig.fake.writes().is_empty());
                 rig.view = StoreView::builder().online(rig.machine).build();
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
                 assert_eq!(archive_calls(&rig), vec![fws()]);
@@ -2761,7 +2720,7 @@ mod tests {
             fn a_closed_pull_request_ends_a_pr_open_run_as_closed() {
                 let (mut rig, run) = pr_open_run();
                 with_feedback_workspace(&mut rig, None);
-                rig.sim.set_pull(12, pull("CLOSED"));
+                rig.fake.set_pull(REPO, pull(PullState::Closed));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
                 assert_eq!(outcome(&rig, &run)["pr_end"], "closed");
                 assert_eq!(archive_calls(&rig), vec![fws()]);
@@ -2778,11 +2737,11 @@ mod tests {
             fn a_closed_issue_ends_a_pr_open_run_that_nobody_merged() {
                 let (mut rig, run) = pr_open_run();
                 with_feedback_workspace(&mut rig, None);
-                rig.sim.set_closed(true);
+                rig.fake.set_closed(REPO, ISSUE, true);
                 assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
                 assert_eq!(archive_calls(&rig), vec![fws()]);
                 assert!(rig.finished(&run));
-                assert!(rig.sim.writes().is_empty());
+                assert!(rig.fake.writes().is_empty());
             }
 
             #[test]
@@ -2800,8 +2759,7 @@ mod tests {
                     .workspace(workspace_record(rig.machine, gate, "fac/8-1-g1"))
                     .workspace(workspace_record(rig.machine, resume, "fac/8-1-r1"))
                     .build();
-                rig.sim.set_closed(true);
-                // The gate holds the run while it runs: the gate's step decides.
+                rig.fake.set_closed(REPO, ISSUE, true);
                 assert_eq!(
                     pass(&rig, &run),
                     ReconcileStep::Skipped {
@@ -2816,8 +2774,7 @@ mod tests {
                 expected.sort_by_key(|id| id.0);
                 assert_eq!(archived, expected);
                 assert!(rig.finished(&run));
-                assert!(rig.sim.writes().is_empty());
-                // The session was ended once, before the archives.
+                assert!(rig.fake.writes().is_empty());
                 assert_eq!(
                     calls(&rig).first(),
                     Some(&Call::EndSessions { workspace: ws() })
@@ -2837,7 +2794,7 @@ mod tests {
                     .workspace(workspace_record(rig.machine, ws(), BRANCH))
                     .workspace(workspace_record(rig.machine, gate, "fac/8-1-g3"))
                     .build();
-                rig.sim.set_closed(true);
+                rig.fake.set_closed(REPO, ISSUE, true);
                 rig.step(&run, "gate-archived 2");
                 assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
                 assert!(archive_calls(&rig).contains(&gate));
@@ -2847,8 +2804,8 @@ mod tests {
             fn the_runs_own_merged_pull_request_that_closed_its_issue_ends_a_building_run() {
                 let (rig, run) = building_run();
                 rig.write(&run, pr_opened());
-                rig.sim.set_closed(true);
-                rig.sim.set_pull(12, pull("MERGED"));
+                rig.fake.set_closed(REPO, ISSUE, true);
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
                 assert_eq!(outcome(&rig, &run)["pr_end"], "merged");
                 assert_eq!(archive_calls(&rig), vec![ws()]);
@@ -2858,8 +2815,7 @@ mod tests {
             fn a_workspace_already_archived_is_not_asked_for_again() {
                 let (mut rig, run) = pr_open_run();
                 with_feedback_workspace(&mut rig, None);
-                rig.sim.set_pull(12, pull("MERGED"));
-                // The archive was asked and answered, and the pass was cut short before the end.
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 rig.step(&run, &format!("reconcile-archiving {FEEDBACK_WS}"));
                 rig.step(&run, &format!("reconcile-archived {FEEDBACK_WS}"));
                 rig.step(&run, "reconcile-session-ended");
@@ -2871,7 +2827,7 @@ mod tests {
             fn an_archive_the_worker_calls_not_live_counts_as_done() {
                 let (mut rig, run) = pr_open_run();
                 with_feedback_workspace(&mut rig, None);
-                rig.sim.set_pull(12, pull("MERGED"));
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 rig.worker
                     .on_archive(Err(crate::factory::worker::WorkerError::Failed(
                         "workspace is not a live workspace of this machine".into(),
@@ -2887,7 +2843,7 @@ mod tests {
                     &mut rig,
                     Some(crate::factory::runs::progress::UNREACHABLE_FOR),
                 );
-                rig.sim.set_pull(12, pull("MERGED"));
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
                 assert!(calls(&rig).is_empty());
                 assert_eq!(
@@ -2896,15 +2852,13 @@ mod tests {
                 );
             }
 
-            /// With a snapshot, a pull request found merged is not kept as read: a wind-up that
-            /// waits for a machine reads it again at the next pass and goes on.
             #[test]
             fn a_wind_up_that_waits_reads_the_pull_request_again_at_the_next_pass_with_a_snapshot()
             {
                 let (mut rig, run) = pr_open_run();
                 with_feedback_workspace(&mut rig, Some(Duration::from_secs(60)));
                 rig.snapshot = Some(snapshot_holding(&["factory:pr-open"], &[], UPDATED));
-                rig.sim.set_pull(12, pull("MERGED"));
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 rig.worker
                     .on_archive(Err(crate::factory::worker::WorkerError::Unreachable(
                         "timed out".into(),
@@ -2917,32 +2871,29 @@ mod tests {
                 );
                 rig.clock.advance(Duration::from_secs(30));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
-                assert_eq!(pull_views(&rig.sim.calls()), 2);
+                assert_eq!(counted(&rig.fake, Op::PullRequest, 12), 2);
                 assert_eq!(archive_calls(&rig), vec![fws(), fws()]);
             }
 
-            /// With a snapshot, between reads of an open pull request, a person closes the issue:
-            /// it leaves the snapshot, the live read says closed, the pull request is read at
-            /// once and is still open, and the run is abandoned.
             #[test]
             fn a_closed_issue_between_pull_request_reads_abandons_a_pr_open_run() {
                 let (mut rig, run) = pr_open_run();
                 rig.snapshot = Some(snapshot_holding(&["factory:pr-open"], &[], UPDATED));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
-                rig.sim.set_closed(true);
+                rig.fake.set_closed(REPO, ISSUE, true);
                 rig.snapshot = Some(snapshot_without_the_issue());
                 rig.clock.advance(Duration::from_secs(30));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
                 assert!(rig.finished(&run));
-                assert_eq!(pull_views(&rig.sim.calls()), 2);
-                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+                assert_eq!(counted(&rig.fake, Op::PullRequest, 12), 2);
+                assert_eq!(counted(&rig.fake, Op::Issue, ISSUE), 1);
             }
 
             #[test]
             fn a_machine_that_does_not_answer_yet_is_waited_for_and_asked_again() {
                 let (mut rig, run) = pr_open_run();
                 with_feedback_workspace(&mut rig, Some(Duration::from_secs(60)));
-                rig.sim.set_pull(12, pull("MERGED"));
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 rig.worker
                     .on_archive(Err(crate::factory::worker::WorkerError::Unreachable(
                         "timed out".into(),
@@ -2954,7 +2905,6 @@ mod tests {
                     }
                 );
                 assert!(!rig.finished(&run));
-                // It is asked again, and the recorded intent is not written twice.
                 assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
                 assert_eq!(archive_calls(&rig), vec![fws(), fws()]);
                 assert_eq!(steps_starting(&rig, &run, "reconcile-archiving").len(), 1);
@@ -2964,7 +2914,7 @@ mod tests {
             fn a_lost_lease_ends_nothing_and_archives_nothing() {
                 let (mut rig, run) = pr_open_run();
                 with_feedback_workspace(&mut rig, None);
-                rig.sim.set_pull(12, pull("MERGED"));
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 rig.guard = Box::new(Lost);
                 let error = reconcile(&rig.ctx(), &run).unwrap_err();
                 assert!(matches!(error, RunError::LeaseLost(_)), "{error}");
@@ -2976,8 +2926,8 @@ mod tests {
             fn a_tracker_failure_leaves_nothing_half_done_and_the_next_pass_ends_the_run_once() {
                 let (mut rig, run) = pr_open_run();
                 with_feedback_workspace(&mut rig, None);
-                rig.sim.set_pull(12, pull("MERGED"));
-                rig.sim.fail("pr view 12", 1);
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
+                rig.fake.fail(Op::PullRequest, 1);
                 let events = rig.events(&run).len();
                 let error = reconcile(&rig.ctx(), &run).unwrap_err();
                 assert!(matches!(error, RunError::Tracker(_)), "{error}");
@@ -3002,8 +2952,7 @@ mod tests {
                     .workspace(workspace_record(rig.machine, resume, "fac/8-1-r1"))
                     .workspace(workspace_record(rig.machine, fws(), "fac/8-1-f1"))
                     .build();
-                rig.sim.set_pull(12, pull("MERGED"));
-                // The first archive answers, the second is refused.
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 rig.worker.on_archive(Ok(()));
                 rig.worker
                     .on_archive(Err(crate::factory::worker::WorkerError::Failed(
@@ -3014,7 +2963,6 @@ mod tests {
                 assert!(!rig.finished(&run));
                 assert_eq!(steps_starting(&rig, &run, "reconcile-archived").len(), 1);
                 assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
-                // The one answered is not asked again; the one refused is, once more.
                 assert_eq!(archive_calls(&rig), vec![resume, fws(), fws()]);
                 assert_eq!(steps_starting(&rig, &run, "reconcile-archived").len(), 2);
                 assert_eq!(steps_starting(&rig, &run, "reconcile-archiving").len(), 2);
@@ -3033,36 +2981,40 @@ mod tests {
                         reason: reason.into()
                     }
                 );
-                assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+                assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:stuck"]);
                 assert!(rig.finished(run));
-                // The session is ended and the workspace kept.
                 assert_eq!(calls(rig), vec![Call::EndSessions { workspace: ws() }]);
                 assert_eq!(stuck_comments(rig), 1);
-                assert!(rig.sim.comments().iter().any(|c| c.contains(reason)));
+                assert!(
+                    rig.fake
+                        .comments(REPO, ISSUE)
+                        .iter()
+                        .any(|c| c.contains(reason))
+                );
             }
 
             #[test]
             fn a_removed_label_stops_a_building_run() {
                 let (rig, run) = building_run();
-                rig.sim.set_labels(&[]);
+                rig.fake.set_labels(REPO, ISSUE, &[]);
                 stopped(&rig, &run, LABEL_REMOVED);
-                // The watch's read and the stuck path's own: no read more with no snapshot.
-                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 2);
+                assert_eq!(counted(&rig.fake, Op::Issue, ISSUE), 1);
             }
 
             #[test]
             fn an_assignee_other_than_the_login_stops_a_building_run() {
                 let (rig, run) = building_run();
-                rig.sim.set_assignees(&[LOGIN, "mallory"]);
+                rig.fake.set_assignees(REPO, ISSUE, &[LOGIN, "mallory"]);
                 stopped(&rig, &run, ASSIGNEE_CHANGED);
-                assert!(!rig.sim.comments().iter().any(|c| c.contains("mallory")));
-                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 2);
+                assert!(
+                    !rig.fake
+                        .comments(REPO, ISSUE)
+                        .iter()
+                        .any(|c| c.contains("mallory"))
+                );
+                assert_eq!(counted(&rig.fake, Op::Issue, ISSUE), 1);
             }
 
-            /// The acting login moved on (the first login lost its token) while a run stands
-            /// assigned to an earlier login of the project's list: the assignee is still the
-            /// factory, not a person's move, so the run is not sent stuck. Anyone outside the
-            /// list still is.
             #[test]
             fn an_assignee_that_is_another_login_of_the_project_stops_nothing() {
                 let (mut rig, run) = building_run();
@@ -3073,69 +3025,67 @@ mod tests {
                 assert!(rig.project.identity().is_own_login("SECOND"));
                 assert!(rig.project.identity().is_own_login(LOGIN));
                 assert!(!rig.project.identity().is_own_login("mallory"));
-                rig.sim.set_assignees(&[LOGIN, "mallory"]);
+                rig.fake.set_assignees(REPO, ISSUE, &[LOGIN, "mallory"]);
                 stopped(&rig, &run, ASSIGNEE_CHANGED);
             }
 
-            /// A run claimed as the first login while the second acts: a release takes every login
-            /// of the project off the issue, or the earlier one stays assigned and the issue is
-            /// never claimed again.
             #[test]
             fn a_release_takes_every_login_of_the_project_off_the_issue() {
                 let (mut rig, run) = building_run();
                 rig.project.login = "second".into();
                 rig.project.logins = vec![LOGIN.into(), "second".into()];
-                rig.sim.set_assignees(&[LOGIN]);
-                rig.sim.set_labels(&[]);
+                rig.fake.set_assignees(REPO, ISSUE, &[LOGIN]);
+                rig.fake.set_labels(REPO, ISSUE, &[]);
                 stopped(&rig, &run, LABEL_REMOVED);
-                assert!(
-                    rig.sim
-                        .writes()
+                assert_eq!(
+                    rig.fake
+                        .calls()
                         .iter()
-                        .any(|write| write.contains(&format!("--remove-assignee {LOGIN}"))),
+                        .filter(|call| **call == (Op::Unassign, format!("{ISSUE} {LOGIN}")))
+                        .count(),
+                    1,
                     "{:?}",
-                    rig.sim.writes()
+                    rig.fake.writes()
                 );
-                assert!(rig.sim.assignees().is_empty(), "{:?}", rig.sim.assignees());
+                assert!(
+                    rig.fake.assignees(REPO, ISSUE).is_empty(),
+                    "{:?}",
+                    rig.fake.assignees(REPO, ISSUE)
+                );
             }
 
-            /// A fallback login of the project that GitHub will not take off the issue (it cannot
-            /// be assigned there, say) and is not on it is never asked to come off it: the release
-            /// takes off only the project's logins that are assignees, and finishes.
             #[test]
             fn a_release_asks_no_login_off_the_issue_that_is_not_on_it() {
                 let (mut rig, run) = building_run();
                 rig.project.logins = vec![LOGIN.into(), "second".into()];
-                rig.sim.set_assignees(&[LOGIN]);
-                rig.sim.refuse("--remove-assignee second");
-                rig.sim.set_labels(&[]);
+                rig.fake.set_assignees(REPO, ISSUE, &[LOGIN]);
+                rig.fake.set_labels(REPO, ISSUE, &[]);
                 stopped(&rig, &run, LABEL_REMOVED);
-                assert!(rig.sim.assignees().is_empty(), "{:?}", rig.sim.assignees());
                 assert!(
-                    !rig.sim
-                        .writes()
-                        .iter()
-                        .any(|write| write.contains("--remove-assignee second")),
+                    rig.fake.assignees(REPO, ISSUE).is_empty(),
                     "{:?}",
-                    rig.sim.writes()
+                    rig.fake.assignees(REPO, ISSUE)
+                );
+                assert!(
+                    !rig.fake
+                        .calls()
+                        .contains(&(Op::Unassign, format!("{ISSUE} second"))),
+                    "{:?}",
+                    rig.fake.writes()
                 );
             }
 
-            /// The snapshot still shows the label the factory moved the issue from (its search can
-            /// trail a write): the stop is judged on a live read, which shows `factory:building`,
-            /// and nothing is stopped.
             #[test]
             fn a_snapshot_whose_labels_trail_the_factorys_own_move_stops_nothing() {
                 let (mut rig, run) = building_run();
                 rig.snapshot = Some(snapshot_holding(&["factory:triage"], &[LOGIN], UPDATED));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
                 assert!(!rig.finished(&run));
-                assert_eq!(rig.sim.labels(), vec!["factory:building"]);
-                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+                assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:building"]);
+                assert_eq!(counted(&rig.fake, Op::Issue, ISSUE), 1);
                 assert!(calls(&rig).is_empty());
             }
 
-            /// The same for an assignee the snapshot shows and GitHub no longer has.
             #[test]
             fn a_snapshot_whose_assignees_trail_github_stops_nothing() {
                 let (mut rig, run) = building_run();
@@ -3146,26 +3096,22 @@ mod tests {
                 ));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
                 assert!(!rig.finished(&run));
-                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+                assert_eq!(counted(&rig.fake, Op::Issue, ISSUE), 1);
             }
 
-            /// A removed label the snapshot and the live read agree on stops the run as before.
             #[test]
             fn a_label_removed_in_the_snapshot_and_on_github_stops_the_run() {
                 let (mut rig, run) = building_run();
-                rig.sim.set_labels(&[]);
+                rig.fake.set_labels(REPO, ISSUE, &[]);
                 rig.snapshot = Some(snapshot_holding(&["bug"], &[LOGIN], UPDATED));
                 stopped(&rig, &run, LABEL_REMOVED);
-                // The live read that judged it, the one the stuck path makes before it writes
-                // (a snapshot is in the context), and the stuck path's own labels read.
-                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 3);
+                assert_eq!(counted(&rig.fake, Op::Issue, ISSUE), 2);
             }
 
-            /// An assignee the snapshot and the live read agree on stops the run as before.
             #[test]
             fn an_assignee_in_the_snapshot_and_on_github_stops_the_run() {
                 let (mut rig, run) = building_run();
-                rig.sim.set_assignees(&[LOGIN, "mallory"]);
+                rig.fake.set_assignees(REPO, ISSUE, &[LOGIN, "mallory"]);
                 rig.snapshot = Some(snapshot_holding(
                     &["factory:building"],
                     &[LOGIN, "mallory"],
@@ -3174,38 +3120,32 @@ mod tests {
                 stopped(&rig, &run, ASSIGNEE_CHANGED);
             }
 
-            /// The live read made to judge a stop finds the issue closed: a person's close
-            /// abandons the run, as a live read of a closed issue does.
             #[test]
             fn a_live_read_made_to_judge_a_stop_that_finds_the_issue_closed_abandons_the_run() {
                 let (mut rig, run) = building_run();
-                rig.sim.set_labels(&[]);
-                rig.sim.set_closed(true);
+                rig.fake.set_labels(REPO, ISSUE, &[]);
+                rig.fake.set_closed(REPO, ISSUE, true);
                 rig.snapshot = Some(snapshot_holding(&["factory:triage"], &[LOGIN], UPDATED));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
                 assert!(rig.finished(&run));
                 assert_eq!(stuck_comments(&rig), 0);
-                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+                assert_eq!(counted(&rig.fake, Op::Issue, ISSUE), 1);
             }
 
-            /// The same live read finds the issue closed by the run's own merged pull request:
-            /// the run ends as its own merge, not as a person's close.
             #[test]
             fn a_live_read_made_to_judge_a_stop_that_finds_the_runs_own_merge_ends_the_run() {
                 let (mut rig, run) = building_run();
                 rig.write(&run, pr_opened());
-                rig.sim.set_pull(12, pull("MERGED"));
-                rig.sim.set_labels(&[]);
-                rig.sim.set_closed(true);
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
+                rig.fake.set_labels(REPO, ISSUE, &[]);
+                rig.fake.set_closed(REPO, ISSUE, true);
                 rig.snapshot = Some(snapshot_holding(&["factory:triage"], &[LOGIN], UPDATED));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
                 assert!(rig.finished(&run));
                 assert_eq!(stuck_comments(&rig), 0);
-                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+                assert_eq!(counted(&rig.fake, Op::Issue, ISSUE), 1);
             }
 
-            /// What a stop of the round's session says: ended in the round's workspace, which is
-            /// kept, and not in the build's.
             fn stopped_in_the_round(rig: &Rig, run: &RunId, reason: &str) {
                 assert_eq!(
                     pass(rig, run),
@@ -3213,7 +3153,7 @@ mod tests {
                         reason: reason.into()
                     }
                 );
-                assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+                assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:stuck"]);
                 assert!(rig.finished(run));
                 assert_eq!(calls(rig), vec![Call::EndSessions { workspace: fws() }]);
                 assert_eq!(stuck_comments(rig), 1);
@@ -3223,14 +3163,14 @@ mod tests {
             fn a_removed_label_stops_a_run_whose_feedback_round_has_launched() {
                 let (rig, run) = round_launched();
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
-                rig.sim.set_labels(&[]);
+                rig.fake.set_labels(REPO, ISSUE, &[]);
                 stopped_in_the_round(&rig, &run, LABEL_REMOVED);
             }
 
             #[test]
             fn an_assignee_other_than_the_login_stops_a_run_whose_feedback_round_has_launched() {
                 let (rig, run) = round_launched();
-                rig.sim.set_assignees(&[LOGIN, "mallory"]);
+                rig.fake.set_assignees(REPO, ISSUE, &[LOGIN, "mallory"]);
                 stopped_in_the_round(&rig, &run, ASSIGNEE_CHANGED);
             }
 
@@ -3248,13 +3188,11 @@ mod tests {
                 );
                 assert_eq!(rig.events(&run).len(), events);
                 assert!(calls(&rig).is_empty());
-                assert!(rig.sim.writes().is_empty());
+                assert!(rig.fake.writes().is_empty());
             }
 
             const TEXT_STOP: &str = "stuck-stop {\"code\":\"text-changed-during-build\",\"stop\":{\"reason\":\"said so\"}}";
 
-            /// What finishing a begun text stop does: the move to stuck, the session ended in
-            /// `workspace` and kept, one stuck comment, with the words the stop recorded.
             fn text_stop_finished(rig: &Rig, run: &RunId, workspace: WorkspaceId) {
                 assert_eq!(
                     pass(rig, run),
@@ -3262,7 +3200,7 @@ mod tests {
                         reason: "said so".into()
                     }
                 );
-                assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+                assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:stuck"]);
                 assert!(rig.finished(run));
                 assert_eq!(calls(rig), vec![Call::EndSessions { workspace }]);
                 assert_eq!(stuck_comments(rig), 1);
@@ -3316,19 +3254,18 @@ mod tests {
                     );
                     assert_eq!(rig.events(&run).len(), events, "{code}");
                     assert!(calls(&rig).is_empty(), "{code}");
-                    assert!(rig.sim.writes().is_empty(), "{code}");
+                    assert!(rig.fake.writes().is_empty(), "{code}");
                 }
             }
 
             #[test]
             fn the_projects_own_login_assigned_is_what_a_claim_leaves() {
                 let (rig, run) = building_run();
-                rig.sim.set_assignees(&["Softfac-Bot"]);
+                rig.fake.set_assignees(REPO, ISSUE, &["Softfac-Bot"]);
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
-                // Nobody assigned is not a person's assigning.
-                rig.sim.set_assignees(&[]);
+                rig.fake.set_assignees(REPO, ISSUE, &[]);
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
-                assert!(rig.sim.writes().is_empty());
+                assert!(rig.fake.writes().is_empty());
             }
 
             #[test]
@@ -3411,9 +3348,8 @@ mod tests {
                 for (name, arrange) in cases {
                     let (rig, run) = building_run();
                     arrange(&rig, &run);
-                    // The label moves as the transition does, and someone else is assigned.
-                    rig.sim.set_labels(&["factory:pr-open"]);
-                    rig.sim.set_assignees(&["mallory"]);
+                    rig.fake.set_labels(REPO, ISSUE, &["factory:pr-open"]);
+                    rig.fake.set_assignees(REPO, ISSUE, &["mallory"]);
                     let events = rig.events(&run).len();
                     let step = pass(&rig, &run);
                     assert!(
@@ -3426,13 +3362,13 @@ mod tests {
                     assert!(!rig.finished(&run), "{name}");
                     assert_eq!(rig.events(&run).len(), events, "{name}");
                     assert!(calls(&rig).is_empty(), "{name}");
-                    assert!(rig.sim.writes().is_empty(), "{name}");
+                    assert!(rig.fake.writes().is_empty(), "{name}");
                 }
             }
 
             #[test]
             fn a_run_in_triage_is_not_judged_for_its_label_or_assignee() {
-                let rig = Rig::new();
+                let rig = Rig::on_fake();
                 let run = run_id(1);
                 rig.step(&run, &format!("approved {LABELED_AT}"));
                 rig.write(
@@ -3443,32 +3379,38 @@ mod tests {
                     },
                 );
                 rig.moved(&run, State::Ready, State::Triage);
-                rig.sim.set_labels(&["factory:triage"]);
-                rig.sim.set_assignees(&["mallory"]);
+                rig.fake.set_labels(REPO, ISSUE, &["factory:triage"]);
+                rig.fake.set_assignees(REPO, ISSUE, &["mallory"]);
                 assert_eq!(
                     pass(&rig, &run),
                     ReconcileStep::Skipped {
                         why: "not-building"
                     }
                 );
-                assert!(rig.sim.calls().is_empty());
+                assert!(rig.fake.calls().is_empty());
             }
 
             #[test]
             fn a_closed_issue_is_a_closing_and_not_a_removed_label() {
                 let (rig, run) = building_run();
-                rig.sim.set_labels(&[]);
-                rig.sim.set_closed(true);
+                rig.fake.set_labels(REPO, ISSUE, &[]);
+                rig.fake.set_closed(REPO, ISSUE, true);
                 assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
-                assert!(rig.sim.writes().is_empty());
+                assert!(rig.fake.writes().is_empty());
             }
 
             #[test]
             fn a_stop_cut_short_is_finished_once_from_the_ledger() {
                 let (rig, run) = building_run();
-                rig.sim.set_labels(&[]);
-                rig.sim.fail("could not finish this issue", 1);
+                rig.fake.set_labels(REPO, ISSUE, &[]);
+                rig.fake.fail(Op::CreateIssueComment, 1);
                 assert!(reconcile(&rig.ctx(), &run).is_err());
+                assert!(
+                    rig.steps(&run)
+                        .iter()
+                        .any(|step| step.starts_with("stuck-commenting"))
+                );
+                assert_eq!(stuck_comments(&rig), 0);
                 assert!(!rig.finished(&run));
                 assert_eq!(
                     pass(&rig, &run),
@@ -3477,7 +3419,7 @@ mod tests {
                     }
                 );
                 assert_eq!(stuck_comments(&rig), 1);
-                assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+                assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:stuck"]);
                 assert_eq!(
                     rig.events(&run)
                         .iter()
@@ -3490,19 +3432,19 @@ mod tests {
             #[test]
             fn a_failed_read_of_the_issue_is_an_error_with_nothing_written() {
                 let (rig, run) = building_run();
-                rig.sim.set_labels(&["bug"]);
-                rig.sim.fail("title", 1);
+                rig.fake.set_labels(REPO, ISSUE, &["bug"]);
+                rig.fake.fail(Op::Issue, 1);
                 let events = rig.events(&run).len();
                 assert!(reconcile(&rig.ctx(), &run).is_err());
                 assert_eq!(rig.events(&run).len(), events);
                 assert!(calls(&rig).is_empty());
-                assert!(rig.sim.writes().is_empty());
+                assert!(rig.fake.writes().is_empty());
             }
 
             #[test]
             fn a_lost_lease_stops_nothing() {
                 let (mut rig, run) = building_run();
-                rig.sim.set_labels(&["bug"]);
+                rig.fake.set_labels(REPO, ISSUE, &["bug"]);
                 rig.guard = Box::new(Lost);
                 let error = reconcile(&rig.ctx(), &run).unwrap_err();
                 assert!(matches!(error, RunError::LeaseLost(_)), "{error}");
@@ -3534,7 +3476,7 @@ mod tests {
             #[test]
             fn is_kept_while_the_issue_is_labelled_stuck() {
                 let (rig, run) = stuck_run();
-                assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+                assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:stuck"]);
                 for _ in 0..3 {
                     assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
                 }
@@ -3545,7 +3487,7 @@ mod tests {
             fn is_archived_by_force_once_the_label_leaves() {
                 let (mut rig, run) = stuck_run();
                 let events = rig.events(&run).len();
-                rig.sim.set_labels(&["factory:ready"]);
+                rig.fake.set_labels(REPO, ISSUE, &["factory:ready"]);
                 assert_eq!(
                     pass(&rig, &run),
                     ReconcileStep::Archived {
@@ -3553,20 +3495,18 @@ mod tests {
                     }
                 );
                 assert_eq!(archives(&rig), 1);
-                // The ledger of a finished run takes no line.
                 assert_eq!(rig.events(&run).len(), events);
-                // The fleet no longer shows it: nothing is asked and the issue is not read.
                 rig.view = StoreView::builder().online(rig.machine).build();
-                let reads = issue_reads(&rig.sim.calls());
+                let reads = counted(&rig.fake, Op::Issue, ISSUE);
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
                 assert_eq!(archives(&rig), 1);
-                assert_eq!(issue_reads(&rig.sim.calls()), reads);
+                assert_eq!(counted(&rig.fake, Op::Issue, ISSUE), reads);
             }
 
             #[test]
             fn is_archived_once_the_issue_is_closed() {
                 let (rig, run) = stuck_run();
-                rig.sim.set_closed(true);
+                rig.fake.set_closed(REPO, ISSUE, true);
                 assert_eq!(
                     pass(&rig, &run),
                     ReconcileStep::Archived {
@@ -3601,7 +3541,7 @@ mod tests {
             #[test]
             fn a_refused_read_of_the_issue_is_an_error_and_keeps_it() {
                 let (rig, run) = stuck_run();
-                rig.sim.refuse("issue view");
+                rig.fake.fail(Op::Issue, 1);
                 assert!(reconcile(&rig.ctx(), &run).is_err());
                 assert_eq!(archives(&rig), 0);
             }
@@ -3609,8 +3549,8 @@ mod tests {
             #[test]
             fn a_failed_read_of_the_issue_keeps_it() {
                 let (rig, run) = stuck_run();
-                rig.sim.set_labels(&["factory:ready"]);
-                rig.sim.fail("title", 1);
+                rig.fake.set_labels(REPO, ISSUE, &["factory:ready"]);
+                rig.fake.fail(Op::Issue, 1);
                 assert!(reconcile(&rig.ctx(), &run).is_err());
                 assert_eq!(archives(&rig), 0);
                 assert!(matches!(pass(&rig, &run), ReconcileStep::Archived { .. }));
@@ -3619,7 +3559,7 @@ mod tests {
             #[test]
             fn is_not_asked_of_a_machine_given_up_on_and_waits_for_one_that_does_not_answer() {
                 let (mut rig, run) = stuck_run();
-                rig.sim.set_labels(&["factory:ready"]);
+                rig.fake.set_labels(REPO, ISSUE, &["factory:ready"]);
                 rig.view = cut_off(&rig, crate::factory::runs::progress::UNREACHABLE_FOR);
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
                 assert_eq!(archives(&rig), 0);
@@ -3636,9 +3576,8 @@ mod tests {
                 );
             }
 
-            /// A run claimed at Vims, gone stuck with its workspace kept.
             fn stuck_vims_run() -> (Rig, RunId) {
-                let mut rig = Rig::new();
+                let mut rig = Rig::on_fake();
                 rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
                 let run = run_id(1);
                 built_at(&mut rig, &run, "vims");
@@ -3676,7 +3615,7 @@ mod tests {
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
                 assert_eq!(archives(&rig), 0);
                 now.store(stopped + DAYS_14, AtomicOrdering::SeqCst);
-                assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+                assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:stuck"]);
                 assert_eq!(
                     pass(&rig, &run),
                     ReconcileStep::Archived {
@@ -3690,7 +3629,7 @@ mod tests {
             fn on_a_host_is_removed_before_14_days_once_the_issue_leaves_stuck() {
                 let (mut rig, run) = stuck_vims_run();
                 on_host_at(&mut rig, &run);
-                rig.sim.set_labels(&["factory:ready"]);
+                rig.fake.set_labels(REPO, ISSUE, &["factory:ready"]);
                 assert!(matches!(pass(&rig, &run), ReconcileStep::Archived { .. }));
             }
 
@@ -3708,9 +3647,8 @@ mod tests {
             #[test]
             fn a_run_ended_by_closing_its_issue_is_not_a_kept_stuck_run() {
                 let (rig, run) = building_run();
-                rig.sim.set_closed(true);
+                rig.fake.set_closed(REPO, ISSUE, true);
                 assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
-                // The workspace is archived with the run, and nothing is left to sweep.
                 assert_eq!(archives(&rig), 1);
             }
 
@@ -3725,7 +3663,7 @@ mod tests {
                         workspaces: vec![fws()]
                     }
                 );
-                assert_eq!(rig.sim.calls().len(), 0, "no read of GitHub for it");
+                assert_eq!(rig.fake.calls().len(), 0, "no read of GitHub for it");
             }
         }
     }
@@ -3737,12 +3675,12 @@ mod tests {
 
         #[test]
         fn is_skipped_before_anything_is_read_or_touched() {
-            let mut rig = Rig::new();
+            let mut rig = Rig::on_fake();
             let own = run_id(1);
             built(&mut rig, &own);
             rig.write(&own, stop_line());
             let other = RunId::new("rawphp/other", 8, 1).unwrap();
-            let reads = rig.sim.calls().len();
+            let reads = rig.fake.calls().len();
             assert_eq!(
                 advance(&rig.ctx(), &other).unwrap(),
                 StopStep::Skipped { why: "other-repo" }
@@ -3751,14 +3689,14 @@ mod tests {
                 reconcile(&rig.ctx(), &other).unwrap(),
                 ReconcileStep::Skipped { why: "other-repo" }
             );
-            assert_eq!(rig.sim.calls().len(), reads);
+            assert_eq!(rig.fake.calls().len(), reads);
             assert!(calls(&rig).is_empty());
             assert!(rig.events(&other).is_empty());
         }
 
         #[test]
         fn is_judged_by_its_repo_whatever_the_case_of_the_name() {
-            let mut rig = Rig::new();
+            let mut rig = Rig::on_fake();
             let run = RunId::new("RawPHP/SoftFac", 8, 1).unwrap();
             built(&mut rig, &run);
             rig.write(&run, stop_line());
