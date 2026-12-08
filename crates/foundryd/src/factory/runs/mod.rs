@@ -2350,6 +2350,18 @@ pub(crate) mod testing {
             .count()
     }
 
+    pub fn approval_reads(fake: &FakeGitHub, target: u64) -> usize {
+        [
+            Op::Approval,
+            Op::ClaimedApproval,
+            Op::TextCheck,
+            Op::TextEditedSince,
+        ]
+        .into_iter()
+        .map(|op| counted(fake, op, target))
+        .sum()
+    }
+
     pub fn project_id() -> ProjectId {
         ProjectId(uuid::Uuid::from_u128(0x7001))
     }

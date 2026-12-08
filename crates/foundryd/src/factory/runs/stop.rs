@@ -2212,18 +2212,6 @@ mod tests {
             history
         }
 
-        fn text_reads(rig: &Rig) -> usize {
-            [
-                Op::Approval,
-                Op::ClaimedApproval,
-                Op::TextCheck,
-                Op::TextEditedSince,
-            ]
-            .into_iter()
-            .map(|op| counted(&rig.fake, op, ISSUE))
-            .sum()
-        }
-
         fn steps_starting(rig: &Rig, run: &RunId, prefix: &str) -> Vec<String> {
             rig.steps(run)
                 .into_iter()
@@ -2246,12 +2234,12 @@ mod tests {
                 let (rig, run) = building_run();
                 let events = rig.events(&run).len();
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
-                assert_eq!(text_reads(&rig), 1);
+                assert_eq!(approval_reads(&rig.fake, ISSUE), 1);
                 nothing_asked(&rig);
                 assert_eq!(rig.events(&run).len(), events);
                 // And again: the same read each pass, never a step that says it passed.
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
-                assert_eq!(text_reads(&rig), 2);
+                assert_eq!(approval_reads(&rig.fake, ISSUE), 2);
                 assert_eq!(rig.events(&run).len(), events);
             }
 
@@ -2374,10 +2362,10 @@ mod tests {
                 let (rig, run) = building_run();
                 rig.fake.set_history(REPO, ISSUE, stranger_edited());
                 pass(&rig, &run);
-                let reads = text_reads(&rig);
+                let reads = approval_reads(&rig.fake, ISSUE);
                 let asked = calls(&rig).len();
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
-                assert_eq!(text_reads(&rig), reads);
+                assert_eq!(approval_reads(&rig.fake, ISSUE), reads);
                 assert_eq!(calls(&rig).len(), asked);
                 assert_eq!(
                     advance(&rig.ctx(), &run).unwrap(),
@@ -2517,7 +2505,7 @@ mod tests {
                 rig.fake.set_assignees(REPO, ISSUE, &[LOGIN]);
                 rig.view = fleet(&rig);
                 assert_stopped_for(&rig, &run, "approval-unconfirmed", CANNOT_CONFIRM);
-                assert_eq!(text_reads(&rig), 0);
+                assert_eq!(approval_reads(&rig.fake, ISSUE), 0);
             }
 
             #[test]
@@ -2678,7 +2666,7 @@ mod tests {
                 rig.fake.set_assignees(REPO, ISSUE, &["mallory"]);
                 rig.fake.set_history(REPO, ISSUE, stranger_edited());
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
-                assert_eq!(text_reads(&rig), 0);
+                assert_eq!(approval_reads(&rig.fake, ISSUE), 0);
             }
 
             #[test]
