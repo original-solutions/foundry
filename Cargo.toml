@@ -45,16 +45,18 @@ ureq = { version = "3.5.2", default-features = false, features = ["rustls", "jso
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
 
 # codegen-units stays at its default of 16. With 1, foundryd compiled on one thread: a release
-# build took four times as long, for a binary 14% smaller.
+# build took four times as long, for a binary 14% smaller. LTO is off: thin LTO added about 30s to
+# each release build for a binary about 12% smaller, which no machine needs, since daemons download
+# releases in the background. Put lto = "thin" back if foundryd's CPU use or latency regresses.
 [profile.release]
 opt-level = "s"
-lto = "thin"
+lto = "off"
 strip = true
 
 # A release build's cfg without its optimisation: CI runs the foundryd library tests in this
 # profile to prove what a release build ignores (FOUNDRY_SECRETS, FOUNDRY_TAILSCALE,
 # FOUNDRY_CLOCK_AHEAD). Those tests turn on debug_assertions alone, and the release profile's
-# optimisation and thin LTO take minutes to compile.
+# optimisation takes minutes to compile.
 [profile.release-cfg]
 inherits = "dev"
 debug-assertions = false
