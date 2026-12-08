@@ -37,12 +37,12 @@ Behaviour-level inventory of Foundry's web UI and `foundryd` commands. Agents re
 
 ### Settings
 
-- [settings-projects](settings-projects.md): add, edit and remove projects.
+- [settings-projects](settings-projects.md): add, edit and remove projects, and expand a project to see its runs.
 - [settings-factory](settings-factory.md): set how the factory claims, which model and effort it uses, how many runs and gates at once, and how often it looks.
 - [settings-schedules](settings-schedules.md): list, pause, resume, run now and remove scheduled tasks.
 - [settings-skills](settings-skills.md): the fleet's skill library: copy a skill's command, remove it, and review lessons.
 - [settings-machines](settings-machines.md): add a machine, set the coordinator order, rename, limit and pause a machine, and keep its GitHub logins and keys.
-- [settings-integrations](settings-integrations.md): the hosts runs can build on besides the fleet, and Vims's owners, login, vCPU limit and relay.
+- [settings-integrations](settings-integrations.md): the hosts runs can build on besides the fleet, and Vims's login, vCPU limit and relay.
 - [settings-browser](settings-browser.md): this browser's notification switches, theme and keyboard list.
 
 ### Commands

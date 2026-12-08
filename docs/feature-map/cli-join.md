@@ -35,6 +35,7 @@ Preconditions:
 
 ## Gotchas
 
+- The dialog step is unreachable here: on this stack Tailscale resolves no names, so `Add machine` is always refused and the dialog never shows a `foundryd join <address> <code>` command. The command is driven directly instead.
 - The successful join is unreachable: it needs a second machine on the tailnet running a daemon that shows a live code in its Add machine dialog. The code works once, within 10 minutes, and only from the machine named when it was made. It takes up to 90 seconds when the fleet is slow.
 - With no code made in the Add machine dialog, `Wrong code` is the refusal the isolated daemon gives for any made-up code. Making a real one needs a machine added by name in the dialog, which this stack cannot make join.
 - The code is trimmed and upper-cased before it is compared, so `abcdefghjk` is the same wrong code.
