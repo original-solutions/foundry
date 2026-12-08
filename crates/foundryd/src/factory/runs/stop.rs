@@ -1010,8 +1010,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
     use std::time::Duration;
 
-    use foundry_proto::ids::{MachineId, WorkspaceId};
-    use foundry_proto::record::{Record, Workspace};
+    use foundry_proto::ids::WorkspaceId;
 
     use super::*;
     use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome};
@@ -1027,22 +1026,6 @@ mod tests {
 
     fn ws() -> WorkspaceId {
         WorkspaceId(uuid::Uuid::from_u128(0xa11))
-    }
-
-    fn workspace_record(owner: MachineId, id: WorkspaceId, name: &str) -> Record<Workspace> {
-        Record {
-            owner,
-            version: 1,
-            deleted: false,
-            body: Workspace {
-                id,
-                project: project_id(),
-                name: name.into(),
-                branch: name.into(),
-                base: "main".into(),
-                setup: None,
-            },
-        }
     }
 
     /// The fleet with the build machine online and the build workspace on it.

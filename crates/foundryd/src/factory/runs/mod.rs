@@ -1619,7 +1619,10 @@ pub(crate) mod testing {
     use std::sync::{Arc, Mutex, PoisonError};
 
     use foundry_proto::factory::{FactorySettings, ProjectFactory, RunEvent, RunId};
-    use foundry_proto::ids::{MachineId, ProjectId};
+    use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
+    use foundry_proto::record::{MachineSample, Record, Session, Workspace};
+    use foundry_proto::state::SessionState;
+    use foundry_proto::units::Bytes;
     use serde_json::{Value, json};
 
     use super::*;
@@ -2102,34 +2105,130 @@ pub(crate) mod testing {
         }
     }
 
-    /// A guard that holds the lease for `n` checks and then loses it, to cut a step short between
-    /// two of its calls.
-    pub struct HeldFor(pub std::sync::atomic::AtomicUsize);
+    pub struct HeldFor {
+        left: std::sync::atomic::AtomicUsize,
+        generation: u64,
+        lost: Option<Arc<std::sync::atomic::AtomicBool>>,
+    }
 
     impl HeldFor {
         pub fn new(checks: usize) -> Self {
-            Self(std::sync::atomic::AtomicUsize::new(checks))
+            Self {
+                left: std::sync::atomic::AtomicUsize::new(checks),
+                generation: 1,
+                lost: None,
+            }
+        }
+
+        pub fn at(self, generation: u64) -> Self {
+            Self { generation, ..self }
+        }
+
+        pub fn telling(self, lost: Arc<std::sync::atomic::AtomicBool>) -> Self {
+            Self {
+                lost: Some(lost),
+                ..self
+            }
         }
     }
 
     impl Guard for HeldFor {
         fn check(&self) -> Result<u64, crate::factory::worker::LeaseLost> {
             use std::sync::atomic::Ordering;
-            loop {
-                let left = self.0.load(Ordering::SeqCst);
-                if left == 0 {
-                    return Err(crate::factory::worker::LeaseLost {
+            match self
+                .left
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                }) {
+                Ok(_) => Ok(self.generation),
+                Err(_) => {
+                    if let Some(lost) = &self.lost {
+                        lost.store(true, Ordering::SeqCst);
+                    }
+                    Err(crate::factory::worker::LeaseLost {
                         reason: "the test's guard ran out of checks".into(),
-                    });
-                }
-                if self
-                    .0
-                    .compare_exchange(left, left - 1, Ordering::SeqCst, Ordering::SeqCst)
-                    .is_ok()
-                {
-                    return Ok(1);
+                    })
                 }
             }
+        }
+    }
+
+    pub fn workspace_record(owner: MachineId, id: WorkspaceId, name: &str) -> Record<Workspace> {
+        Record {
+            owner,
+            version: 1,
+            deleted: false,
+            body: Workspace {
+                id,
+                project: project_id(),
+                name: name.into(),
+                branch: name.into(),
+                base: "main".into(),
+                setup: None,
+            },
+        }
+    }
+
+    pub fn session_record(
+        owner: MachineId,
+        id: SessionId,
+        workspace: WorkspaceId,
+        state: SessionState,
+    ) -> Record<Session> {
+        Record {
+            owner,
+            version: 1,
+            deleted: false,
+            body: Session {
+                id,
+                workspace,
+                terminal: TerminalId(uuid::Uuid::from_u128(0x5e6)),
+                model: "opus".into(),
+                state,
+                name: None,
+                since: None,
+            },
+        }
+    }
+
+    pub fn sample(owner: MachineId, sessions: u32) -> Record<MachineSample> {
+        Record {
+            owner,
+            version: 3,
+            deleted: false,
+            body: MachineSample {
+                load_per_core: 0.1,
+                free_memory: Bytes(8_000_000_000),
+                free_data_volume: Bytes(100_000_000_000),
+                sessions,
+                update_refused: None,
+                version: None,
+                update_ready: None,
+            },
+        }
+    }
+
+    pub trait Revise<T>: Sized {
+        fn at(self, version: u64) -> Self;
+        fn gone(self) -> Self;
+        fn with(self, change: impl FnOnce(&mut T)) -> Self;
+    }
+
+    impl<T> Revise<T> for Record<T> {
+        fn at(self, version: u64) -> Self {
+            Record { version, ..self }
+        }
+
+        fn gone(self) -> Self {
+            Record {
+                deleted: true,
+                ..self
+            }
+        }
+
+        fn with(mut self, change: impl FnOnce(&mut T)) -> Self {
+            change(&mut self.body);
+            self
         }
     }
 
@@ -2373,6 +2472,94 @@ pub(crate) mod testing {
                 &crate::factory::github::claim_comment(run, &Target::Machine(machine)),
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod shared_fixtures {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
+    use foundry_proto::state::SessionState;
+
+    use super::testing::*;
+    use crate::factory::worker::Guard;
+
+    fn owner() -> MachineId {
+        MachineId(uuid::Uuid::from_u128(0x9))
+    }
+
+    #[test]
+    fn a_workspace_record_is_the_project_s_first_version_on_a_branch_of_its_name() {
+        let id = WorkspaceId(uuid::Uuid::from_u128(0xa11));
+        let record = workspace_record(owner(), id, "fac/8-1");
+        assert_eq!(record.owner, owner());
+        assert_eq!((record.version, record.deleted), (1, false));
+        assert_eq!(record.body.id, id);
+        assert_eq!(record.body.project, project_id());
+        assert_eq!(record.body.name, "fac/8-1");
+        assert_eq!(record.body.branch, "fac/8-1");
+        assert_eq!(record.body.base, "main");
+        assert_eq!(record.body.setup, None);
+    }
+
+    #[test]
+    fn a_session_record_is_the_first_version_of_the_session_in_its_workspace() {
+        let id = SessionId(uuid::Uuid::from_u128(0x5e5));
+        let workspace = WorkspaceId(uuid::Uuid::from_u128(0xa11));
+        let record = session_record(owner(), id, workspace, SessionState::Idle);
+        assert_eq!(record.owner, owner());
+        assert_eq!((record.version, record.deleted), (1, false));
+        assert_eq!(record.body.id, id);
+        assert_eq!(record.body.workspace, workspace);
+        assert_eq!(record.body.state, SessionState::Idle);
+        assert_eq!(
+            record.body.terminal,
+            TerminalId(uuid::Uuid::from_u128(0x5e6))
+        );
+        assert_eq!(record.body.name, None);
+        assert_eq!(record.body.since, None);
+    }
+
+    #[test]
+    fn a_sample_counts_the_machine_s_sessions_with_room_to_spare() {
+        let record = sample(owner(), 2);
+        assert_eq!(record.owner, owner());
+        assert_eq!(record.version, 3);
+        assert_eq!(record.body.sessions, 2);
+        assert!(record.body.load_per_core < 1.0);
+    }
+
+    #[test]
+    fn a_revised_record_keeps_its_body_and_takes_the_version_the_deletion_and_the_change() {
+        let id = WorkspaceId(uuid::Uuid::from_u128(0xa11));
+        let record = workspace_record(owner(), id, "fac/8-1")
+            .at(4)
+            .gone()
+            .with(|workspace| workspace.branch = "feat/pr-12".into());
+        assert_eq!((record.version, record.deleted), (4, true));
+        assert_eq!(record.body.name, "fac/8-1");
+        assert_eq!(record.body.branch, "feat/pr-12");
+    }
+
+    #[test]
+    fn held_for_holds_the_lease_for_its_checks_at_its_generation_and_then_tells_of_the_loss() {
+        let lost = Arc::new(AtomicBool::new(false));
+        let guard = HeldFor::new(2).at(3).telling(lost.clone());
+        assert_eq!(guard.check().unwrap(), 3);
+        assert_eq!(guard.check().unwrap(), 3);
+        assert!(!lost.load(Ordering::SeqCst));
+        let gone = guard.check().unwrap_err();
+        assert!(gone.to_string().contains("ran out of checks"), "{gone}");
+        assert!(lost.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn held_for_holds_at_generation_one_by_default() {
+        let guard = HeldFor::new(1);
+        assert_eq!(guard.check().unwrap(), 1);
+        assert!(guard.check().is_err());
     }
 }
 

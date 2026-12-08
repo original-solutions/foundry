@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{RunEvent, SessionTurn};
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::record::{Record, Session, Terminal, Workspace};
+use foundry_proto::record::{Record, Terminal};
 use foundry_proto::state::{SessionState, TerminalState};
 use serde_json::Value;
 
@@ -96,44 +96,6 @@ fn building(rig: &Rig, run: &RunId) {
     building_with(rig, run, launch(Some(BRANCH), Some("main")));
 }
 
-fn workspace_record(
-    owner: MachineId,
-    id: WorkspaceId,
-    name: &str,
-    setup: Option<TerminalId>,
-) -> Record<Workspace> {
-    Record {
-        owner,
-        version: 1,
-        deleted: false,
-        body: Workspace {
-            id,
-            project: project_id(),
-            name: name.into(),
-            branch: name.into(),
-            base: "main".into(),
-            setup,
-        },
-    }
-}
-
-fn session_record(id: SessionId, workspace: WorkspaceId, state: SessionState) -> Record<Session> {
-    Record {
-        owner: m1(),
-        version: 1,
-        deleted: false,
-        body: Session {
-            id,
-            workspace,
-            terminal: TerminalId(uuid::Uuid::from_u128(0x5e6)),
-            model: "opus".into(),
-            state,
-            name: None,
-            since: None,
-        },
-    }
-}
-
 fn turn_of(session: SessionId, workspace: WorkspaceId, turn: u64, prompts: u64) -> SessionTurn {
     SessionTurn {
         session,
@@ -149,9 +111,9 @@ fn fleet(state: Option<SessionState>) -> FleetViewBuilder {
     let builder = StoreView::builder()
         .online(m1())
         .online(m2())
-        .workspace(workspace_record(m1(), old(), BRANCH, None));
+        .workspace(workspace_record(m1(), old(), BRANCH));
     match state {
-        Some(state) => builder.session(session_record(session(), old(), state)),
+        Some(state) => builder.session(session_record(m1(), session(), old(), state)),
         None => builder,
     }
 }
@@ -169,8 +131,13 @@ fn gone() -> StoreView {
 fn cut_off(span: Duration) -> StoreView {
     StoreView::builder()
         .online(m2())
-        .workspace(workspace_record(m1(), old(), BRANCH, None))
-        .session(session_record(session(), old(), SessionState::Working))
+        .workspace(workspace_record(m1(), old(), BRANCH))
+        .session(session_record(
+            m1(),
+            session(),
+            old(),
+            SessionState::Working,
+        ))
         .unreachable(m1(), span)
         .build()
 }
@@ -183,7 +150,7 @@ fn with_resume_workspace(name: &str, setup: Option<TerminalId>) -> FleetViewBuil
     StoreView::builder()
         .online(m1())
         .online(m2())
-        .workspace(workspace_record(m2(), fresh(), name, setup))
+        .workspace(workspace_record(m2(), fresh(), name).with(|w| w.setup = setup))
 }
 
 fn terminal_record(state: TerminalState, exit_code: Option<i32>) -> Record<Terminal> {
@@ -491,6 +458,7 @@ mod interrupted_a_resume {
         ));
         rig.view = with_resume_workspace("fac/8-1-r1", None)
             .session(session_record(
+                m1(),
                 resumed_session(),
                 fresh(),
                 SessionState::Working,
@@ -510,8 +478,13 @@ mod interrupted_the_cap {
         rig.view = StoreView::builder()
             .online(m1())
             .online(m2())
-            .workspace(workspace_record(m2(), workspace, "w", None))
-            .session(session_record(thread, workspace, SessionState::Failed))
+            .workspace(workspace_record(m2(), workspace, "w"))
+            .session(session_record(
+                m1(),
+                thread,
+                workspace,
+                SessionState::Failed,
+            ))
             .turn(turn_of(thread, workspace, 0, 1))
             .build();
         never_written(rig);
@@ -543,7 +516,7 @@ mod interrupted_the_cap {
         rig.view = StoreView::builder()
             .online(m1())
             .online(m2())
-            .workspace(workspace_record(m2(), made, &name, None))
+            .workspace(workspace_record(m2(), made, &name))
             .build();
         rig.worker.on_start_session(Ok(next));
         assert!(matches!(pass(rig, run), ResumeStep::Started { .. }));
@@ -807,6 +780,7 @@ mod interrupted_a_send_cut_short {
         rig.step(&run, "resume-sending 1");
         rig.view = with_resume_workspace("fac/8-1-r1", None)
             .session(session_record(
+                m1(),
                 resumed_session(),
                 fresh(),
                 SessionState::Working,
@@ -1006,6 +980,7 @@ mod one_carry_on {
         launched(&mut rig, &run);
         rig.view = with_resume_workspace("fac/8-1-r1", None)
             .session(session_record(
+                m1(),
                 resumed_session(),
                 fresh(),
                 SessionState::Idle,
@@ -1174,6 +1149,7 @@ mod interrupted_a_thread_that_is_gone {
         resume_to_the_end(&mut rig, &run);
         rig.view = with_resume_workspace("fac/8-1-r1", None)
             .session(session_record(
+                m1(),
                 resumed_session(),
                 fresh(),
                 SessionState::Idle,
@@ -1869,6 +1845,7 @@ mod foundry {
         assert!(!status.contains("Session: none"), "{status}");
         rig.view = with_resume_workspace("fac/8-1-r1", None)
             .session(session_record(
+                m1(),
                 resumed_session(),
                 fresh(),
                 SessionState::Working,
@@ -1919,6 +1896,7 @@ mod foundry {
         resumed(&mut rig, &run);
         rig.view = with_resume_workspace("fac/8-1-r1", None)
             .session(session_record(
+                m1(),
                 resumed_session(),
                 fresh(),
                 SessionState::Idle,
@@ -1929,6 +1907,7 @@ mod foundry {
         assert!(sends(&rig).is_empty());
         rig.view = with_resume_workspace("fac/8-1-r1", None)
             .session(session_record(
+                m1(),
                 resumed_session(),
                 fresh(),
                 SessionState::Idle,
@@ -2018,7 +1997,7 @@ mod foundry {
         rig.view = StoreView::builder()
             .online(m2())
             .unreachable(m1(), secs(15 * 60))
-            .workspace(workspace_record(m2(), fresh(), "fac/8-1", None))
+            .workspace(workspace_record(m2(), fresh(), "fac/8-1"))
             .build();
         rig.worker.on_start_session(Ok(resumed_session()));
         let step = crate::factory::runs::start::advance(&rig.ctx(), &run).unwrap();
@@ -2043,7 +2022,7 @@ mod foundry {
         rig.view = StoreView::builder()
             .online(m2())
             .unreachable(m1(), secs(15 * 60))
-            .workspace(workspace_record(m1(), fresh(), "fac/8-1", None))
+            .workspace(workspace_record(m1(), fresh(), "fac/8-1"))
             .build();
         assert!(is_skipped(&pass(&rig, &run)));
         rig.view = StoreView::builder()
@@ -2238,7 +2217,7 @@ mod foundry {
         fn lists_the_earlier_workspace_of_a_machine_that_is_heard_from_again() {
             let (rig, run) = resumed_run();
             let view = with_resume_workspace("fac/8-1-r1", None)
-                .workspace(workspace_record(m1(), old(), BRANCH, None))
+                .workspace(workspace_record(m1(), old(), BRANCH))
                 .build();
             assert_eq!(orphan_list(&rig, &run, &view), vec![old()]);
         }
@@ -2256,8 +2235,8 @@ mod foundry {
             let view = StoreView::builder()
                 .online(m2())
                 .unreachable(m1(), secs(60 * 60))
-                .workspace(workspace_record(m2(), fresh(), "fac/8-1-r1", None))
-                .workspace(workspace_record(m1(), old(), BRANCH, None))
+                .workspace(workspace_record(m2(), fresh(), "fac/8-1-r1"))
+                .workspace(workspace_record(m1(), old(), BRANCH))
                 .build();
             assert_eq!(orphan_list(&rig, &run, &view), vec![]);
         }
@@ -2265,13 +2244,13 @@ mod foundry {
         #[test]
         fn does_not_list_an_archived_workspace_or_another_runs() {
             let (rig, run) = resumed_run();
-            let mut archived_record = workspace_record(m1(), old(), BRANCH, None);
+            let mut archived_record = workspace_record(m1(), old(), BRANCH);
             archived_record.deleted = true;
             let other = WorkspaceId(uuid::Uuid::from_u128(0xe01));
             let view = with_resume_workspace("fac/8-1-r1", None)
                 .workspace(archived_record)
-                .workspace(workspace_record(m1(), other, "fac/9-1", None))
-                .workspace(workspace_record(m1(), other, "fac/8-2", None))
+                .workspace(workspace_record(m1(), other, "fac/9-1"))
+                .workspace(workspace_record(m1(), other, "fac/8-2"))
                 .build();
             assert_eq!(orphan_list(&rig, &run, &view), vec![]);
         }
@@ -2281,7 +2260,7 @@ mod foundry {
             let (rig, run) = resumed_run();
             let gate = WorkspaceId(uuid::Uuid::from_u128(0xe02));
             let view = with_resume_workspace("fac/8-1-r1", None)
-                .workspace(workspace_record(m1(), gate, "fac/8-1-g1", None))
+                .workspace(workspace_record(m1(), gate, "fac/8-1-g1"))
                 .build();
             assert_eq!(orphan_list(&rig, &run, &view), vec![]);
         }
@@ -2303,7 +2282,7 @@ mod foundry {
                 )
                 .unwrap();
             let view = with_resume_workspace("fac/8-1-r1", None)
-                .workspace(workspace_record(m1(), old(), BRANCH, None))
+                .workspace(workspace_record(m1(), old(), BRANCH))
                 .build();
             let mut listed = orphan_list(&rig, &run, &view);
             listed.sort();
@@ -2350,7 +2329,7 @@ mod foundry {
             rig.step(&run, &format!("resume-machine 1 {}", m2()));
             rig.step(&run, "resume-requested 1 fac/8-1-r1");
             let view = with_resume_workspace("fac/8-1-r1", None)
-                .workspace(workspace_record(m1(), old(), BRANCH, None))
+                .workspace(workspace_record(m1(), old(), BRANCH))
                 .build();
             assert_eq!(orphan_list(&rig, &run, &view), vec![]);
         }
@@ -2374,8 +2353,8 @@ mod foundry {
             let view = StoreView::builder()
                 .online(m1())
                 .online(m2())
-                .workspace(workspace_record(m2(), fresh(), BRANCH, None))
-                .workspace(workspace_record(m1(), old(), BRANCH, None))
+                .workspace(workspace_record(m2(), fresh(), BRANCH))
+                .workspace(workspace_record(m1(), old(), BRANCH))
                 .build();
             assert_eq!(orphan_list(&rig, &run, &view), vec![old()]);
         }
@@ -2397,8 +2376,8 @@ mod foundry {
                 );
             }
             let view = with_resume_workspace("fac/8-1-r1", None)
-                .workspace(workspace_record(m1(), f1, "fac/8-1-f1", None))
-                .workspace(workspace_record(m1(), f2, "fac/8-1-f2", None))
+                .workspace(workspace_record(m1(), f1, "fac/8-1-f1"))
+                .workspace(workspace_record(m1(), f2, "fac/8-1-f2"))
                 .build();
             assert_eq!(orphan_list(&rig, &run, &view), vec![f1]);
         }
@@ -2531,18 +2510,6 @@ mod review_cycle_1 {
         let (mut rig, run) = archived_and_waiting_for_a_machine();
         resume_workspace_made(&mut rig, &run);
         (rig, run)
-    }
-
-    fn session_owned_by(
-        owner: MachineId,
-        id: SessionId,
-        workspace: WorkspaceId,
-        state: SessionState,
-    ) -> Record<Session> {
-        Record {
-            owner,
-            ..session_record(id, workspace, state)
-        }
     }
 
     fn approval_edited_by_a_stranger() -> String {
@@ -2728,8 +2695,8 @@ mod review_cycle_1 {
             .online(m1())
             .online(m2())
             .online(m3())
-            .workspace(workspace_record(m2(), fresh(), "fac/8-1-r1", None))
-            .workspace(workspace_record(m3(), fresh3(), "fac/8-1-r1", None))
+            .workspace(workspace_record(m2(), fresh(), "fac/8-1-r1"))
+            .workspace(workspace_record(m3(), fresh3(), "fac/8-1-r1"))
             .build();
         assert_eq!(
             orphans(&view, project_id(), &run, &rig.events(&run)),
@@ -2822,8 +2789,8 @@ mod review_cycle_1 {
         let view = StoreView::builder()
             .online(m2())
             .online(m3())
-            .workspace(workspace_record(m2(), fresh(), "fac/8-1", None))
-            .workspace(workspace_record(m3(), fresh3(), "fac/8-1", None))
+            .workspace(workspace_record(m2(), fresh(), "fac/8-1"))
+            .workspace(workspace_record(m3(), fresh3(), "fac/8-1"))
             .build();
         assert_eq!(
             orphans(&view, project_id(), &run, &rig.events(&run)),
@@ -2953,13 +2920,13 @@ mod review_cycle_1 {
         rig.view = StoreView::builder()
             .online(m1())
             .unreachable(m2(), secs(15 * 60 - 1))
-            .workspace(workspace_record(m2(), fresh(), "fac/8-1-r1", None))
+            .workspace(workspace_record(m2(), fresh(), "fac/8-1-r1"))
             .build();
         assert!(is_skipped(&pass(&rig, &run)));
         rig.view = StoreView::builder()
             .online(m1())
             .unreachable(m2(), secs(15 * 60))
-            .workspace(workspace_record(m2(), fresh(), "fac/8-1-r1", None))
+            .workspace(workspace_record(m2(), fresh(), "fac/8-1-r1"))
             .build();
         assert!(matches!(
             pass(&rig, &run),
@@ -2974,8 +2941,8 @@ mod review_cycle_1 {
         rig.view = StoreView::builder()
             .online(m1())
             .unreachable(m2(), secs(15 * 60))
-            .workspace(workspace_record(m2(), fresh(), "fac/8-1-r1", None))
-            .session(session_owned_by(
+            .workspace(workspace_record(m2(), fresh(), "fac/8-1-r1"))
+            .session(session_record(
                 m2(),
                 resumed_session(),
                 fresh(),
@@ -3113,7 +3080,7 @@ mod review_cycle_1 {
     fn orphans_keep_a_resume_workspace_during_its_setup() {
         let (rig, run) = at_the_start();
         let view = with_resume_workspace("fac/8-1-r1", Some(setup_terminal()))
-            .workspace(workspace_record(m1(), old(), BRANCH, None))
+            .workspace(workspace_record(m1(), old(), BRANCH))
             .build();
         assert_eq!(
             orphans(&view, project_id(), &run, &rig.events(&run)),
@@ -3128,7 +3095,7 @@ mod review_cycle_1 {
         claimed_not_built(&rig, &run);
         let view = StoreView::builder()
             .online(m1())
-            .workspace(workspace_record(m1(), fresh(), BRANCH, None))
+            .workspace(workspace_record(m1(), fresh(), BRANCH))
             .build();
         assert_eq!(
             orphans(&view, project_id(), &run, &rig.events(&run)),
@@ -3168,8 +3135,8 @@ mod review_cycle_1 {
         );
         let view = StoreView::builder()
             .online(m2())
-            .workspace(workspace_record(m2(), fresh(), "fac/8-1-r66", None))
-            .workspace(workspace_record(m2(), old(), "fac/8-1-r65", None))
+            .workspace(workspace_record(m2(), fresh(), "fac/8-1-r66"))
+            .workspace(workspace_record(m2(), old(), "fac/8-1-r65"))
             .build();
         assert_eq!(
             orphans(&view, project_id(), &run, &rig.events(&run)),
@@ -3209,8 +3176,8 @@ mod review_cycle_1 {
         );
         let view = StoreView::builder()
             .online(m2())
-            .workspace(workspace_record(m2(), fresh(), "fac/8-1-r1", None))
-            .workspace(workspace_record(m2(), old(), "fac/8-1-r2", None))
+            .workspace(workspace_record(m2(), fresh(), "fac/8-1-r1"))
+            .workspace(workspace_record(m2(), old(), "fac/8-1-r2"))
             .build();
         assert_eq!(
             orphans(&view, project_id(), &run, &rig.events(&run)),
@@ -3226,12 +3193,10 @@ mod review_cycle_1 {
         rig.view = StoreView::builder()
             .online(m1())
             .online(m2())
-            .workspace(workspace_record(
-                m1(),
-                fresh3(),
-                "fac/8-1-r1",
-                Some(setup_terminal()),
-            ))
+            .workspace(
+                workspace_record(m1(), fresh3(), "fac/8-1-r1")
+                    .with(|w| w.setup = Some(setup_terminal())),
+            )
             .build();
         rig.worker.on_create(Ok(fresh()));
         assert_eq!(pass(&rig, &run), ResumeStep::Waiting(Wait::Workspace));
@@ -3244,6 +3209,7 @@ mod review_cycle_1 {
         let (mut rig, run) = at_the_start();
         rig.view = with_resume_workspace("fac/8-1-r1", None)
             .session(session_record(
+                m1(),
                 resumed_session(),
                 fresh(),
                 SessionState::Working,
@@ -3718,6 +3684,7 @@ mod review_cycle_2 {
         ));
         rig.view = with_resume_workspace("fac/8-1-r1", None)
             .session(session_record(
+                m1(),
                 resumed_session(),
                 fresh(),
                 SessionState::Failed,
@@ -3851,7 +3818,7 @@ mod review_cycle_2 {
         rig.view = StoreView::builder()
             .online(m3())
             .unreachable(m1(), secs(30))
-            .workspace(workspace_record(m1(), fresh3(), "fac/8-1", None))
+            .workspace(workspace_record(m1(), fresh3(), "fac/8-1"))
             .build();
         let before = event_count(&rig, &run);
         assert!(is_skipped(&pass(&rig, &run)));
@@ -3949,12 +3916,10 @@ mod review_cycle_2 {
         rig.view = StoreView::builder()
             .online(m1())
             .unreachable(m2(), secs(15 * 60))
-            .workspace(workspace_record(
-                m2(),
-                fresh(),
-                "fac/8-1-r1",
-                Some(setup_terminal()),
-            ))
+            .workspace(
+                workspace_record(m2(), fresh(), "fac/8-1-r1")
+                    .with(|w| w.setup = Some(setup_terminal())),
+            )
             .terminal(terminal_record(TerminalState::Exited, Some(1)))
             .build();
         rig.worker
@@ -3986,7 +3951,7 @@ mod review_cycle_2 {
             .online(m3())
             .unreachable(m1(), secs(15 * 60))
             .unreachable(m2(), secs(15 * 60))
-            .workspace(workspace_record(m2(), fresh(), "fac/8-1", None))
+            .workspace(workspace_record(m2(), fresh(), "fac/8-1"))
             .build();
         assert!(matches!(
             pass(&rig, &run),
@@ -4028,8 +3993,9 @@ mod review_cycle_2 {
         rig.view = StoreView::builder()
             .online(m1())
             .online(m2())
-            .workspace(workspace_record(m2(), fresh(), "fac/8-1-r65", None))
+            .workspace(workspace_record(m2(), fresh(), "fac/8-1-r65"))
             .session(session_record(
+                m1(),
                 resumed_session(),
                 fresh(),
                 SessionState::Failed,
@@ -4072,11 +4038,13 @@ mod review_cycle_2 {
         rig.view = StoreView::builder()
             .unreachable(m2(), secs(60))
             .unreachable(m1(), secs(60 * 60))
-            .workspace(workspace_record(m2(), fresh(), "fac/8-1-r1", None))
-            .session(Record {
-                owner: m2(),
-                ..session_record(resumed_session(), fresh(), SessionState::Working)
-            })
+            .workspace(workspace_record(m2(), fresh(), "fac/8-1-r1"))
+            .session(session_record(
+                m2(),
+                resumed_session(),
+                fresh(),
+                SessionState::Working,
+            ))
             .build();
         let before = interruptions(&rig, &run).len();
         assert!(is_skipped(&pass(&rig, &run)));
@@ -4144,7 +4112,7 @@ mod review_round_1 {
         let (mut rig, run) = a_start_answer_lost();
         rig.view = StoreView::builder()
             .online(m1())
-            .workspace(workspace_record(m2(), fresh(), "fac/8-1-r1", None))
+            .workspace(workspace_record(m2(), fresh(), "fac/8-1-r1"))
             .unreachable(m2(), secs(15 * 60))
             .build();
         rig.sim.set_closed(true);
@@ -4299,6 +4267,7 @@ mod review_round_1 {
             resumed(&mut rig, &run);
             rig.view = with_resume_workspace("fac/8-1-r1", None)
                 .session(session_record(
+                    m1(),
                     resumed_session(),
                     fresh(),
                     SessionState::Idle,
@@ -5187,8 +5156,13 @@ mod a_reported_pull_request_cut_off_at_work {
     fn away(span: Duration, prompts: u64) -> StoreView {
         StoreView::builder()
             .online(m2())
-            .workspace(workspace_record(m1(), old(), BRANCH, None))
-            .session(session_record(session(), old(), SessionState::Unreachable))
+            .workspace(workspace_record(m1(), old(), BRANCH))
+            .session(session_record(
+                m1(),
+                session(),
+                old(),
+                SessionState::Unreachable,
+            ))
             .turn(turn_of(session(), old(), 1, prompts))
             .unreachable(m1(), span)
             .build()
@@ -5404,6 +5378,7 @@ mod a_reported_pull_request_cut_off_at_work {
 
     fn resumed_in(state: SessionState) -> StoreView {
         let view = with_resume_workspace("fac/8-1-r1", None).session(session_record(
+            m1(),
             resumed_session(),
             fresh(),
             state,
@@ -5444,6 +5419,7 @@ mod a_reported_pull_request_cut_off_at_work {
         let (mut rig, run) = resumed_after_cut_off();
         rig.view = with_resume_workspace("fac/8-1-r1", None)
             .session(session_record(
+                m1(),
                 resumed_session(),
                 fresh(),
                 SessionState::Failed,
@@ -5532,8 +5508,13 @@ mod a_reported_pull_request_cut_off_at_work {
         let mut rig = rig;
         rig.view = StoreView::builder()
             .online(m2())
-            .workspace(workspace_record(m1(), old(), BRANCH, None))
-            .session(session_record(session(), old(), SessionState::Unreachable))
+            .workspace(workspace_record(m1(), old(), BRANCH))
+            .session(session_record(
+                m1(),
+                session(),
+                old(),
+                SessionState::Unreachable,
+            ))
             .turn(turn_of(session(), old(), 2, 3))
             .unreachable(m1(), UNREACHABLE_FOR)
             .build();
@@ -5602,9 +5583,14 @@ mod a_reported_pull_request_cut_off_at_work {
         assert!(gate_running(&rig.events(&run)));
         rig.view = StoreView::builder()
             .online(m2())
-            .workspace(workspace_record(m1(), old(), BRANCH, None))
-            .workspace(workspace_record(m2(), gate_workspace(), "fac/8-1-g2", None))
-            .session(session_record(session(), old(), SessionState::Unreachable))
+            .workspace(workspace_record(m1(), old(), BRANCH))
+            .workspace(workspace_record(m2(), gate_workspace(), "fac/8-1-g2"))
+            .session(session_record(
+                m1(),
+                session(),
+                old(),
+                SessionState::Unreachable,
+            ))
             .turn(turn_of(session(), old(), 1, 2))
             .unreachable(m1(), UNREACHABLE_FOR)
             .build();

@@ -1041,8 +1041,8 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use foundry_proto::factory::SessionTurn;
-    use foundry_proto::ids::{SessionId, TerminalId, WorkspaceId};
-    use foundry_proto::record::{Record, Session};
+    use foundry_proto::ids::{SessionId, WorkspaceId};
+
     use foundry_proto::state::SessionState;
 
     use super::super::progress::excused_in;
@@ -1178,29 +1178,12 @@ mod tests {
         (rig, run)
     }
 
-    fn session_record(state: SessionState) -> Record<Session> {
-        Record {
-            owner: machine(),
-            version: 1,
-            deleted: false,
-            body: Session {
-                id: session(),
-                workspace: workspace(),
-                terminal: TerminalId(uuid::Uuid::from_u128(0x5e6)),
-                model: "opus".into(),
-                state,
-                name: None,
-                since: None,
-            },
-        }
-    }
-
     /// The fleet shows the session in `state`, with the newest turn `turn` after `prompts`
     /// prompts (and a question waiting when `question`). `turn` 0 shows no turn record.
     fn show_with(rig: &mut Rig, state: SessionState, turn: u64, prompts: u64, question: bool) {
         let mut view = StoreView::builder()
             .online(rig.machine)
-            .session(session_record(state));
+            .session(session_record(machine(), session(), workspace(), state));
         if turn > 0 {
             view = view.turn(SessionTurn {
                 session: session(),

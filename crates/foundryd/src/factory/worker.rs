@@ -1402,8 +1402,8 @@ mod tests {
     use foundry_proto::factory::{FactoryBody, FactoryRecord};
 
     use super::*;
+    use crate::factory::runs::testing::{Revise, sample, session_record, workspace_record};
     use crate::test_log::Logged;
-    use foundry_proto::units::Bytes;
 
     fn id(n: u128) -> uuid::Uuid {
         uuid::Uuid::from_u128(n)
@@ -1447,53 +1447,6 @@ mod tests {
             login: "bot".into(),
             model: "m".into(),
             effort: "high".into(),
-        }
-    }
-
-    fn workspace_record(
-        owner: MachineId,
-        version: u64,
-        deleted: bool,
-        wid: u128,
-        proj: u128,
-        name: &str,
-    ) -> Record<Workspace> {
-        Record {
-            owner,
-            version,
-            deleted,
-            body: Workspace {
-                id: WorkspaceId(id(wid)),
-                project: project(proj),
-                name: name.into(),
-                branch: name.into(),
-                base: "main".into(),
-                setup: None,
-            },
-        }
-    }
-
-    fn session_record(
-        owner: MachineId,
-        version: u64,
-        deleted: bool,
-        sid: u128,
-        wid: u128,
-        state: SessionState,
-    ) -> Record<Session> {
-        Record {
-            owner,
-            version,
-            deleted,
-            body: Session {
-                id: SessionId(id(sid)),
-                workspace: WorkspaceId(id(wid)),
-                terminal: TerminalId(id(sid + 1000)),
-                model: "m".into(),
-                state,
-                name: None,
-                since: None,
-            },
         }
     }
 
@@ -1910,8 +1863,16 @@ mod tests {
     fn the_view_answers_workspace_named_as_a_dyn_fleet_view() {
         let m = machine(1);
         let view = StoreView::builder()
-            .workspace(workspace_record(m, 1, true, 10, 1, "run"))
-            .workspace(workspace_record(m, 2, false, 11, 1, "run"))
+            .workspace(
+                workspace_record(m, WorkspaceId(id(10)), "run")
+                    .with(|w| w.project = project(1))
+                    .gone(),
+            )
+            .workspace(
+                workspace_record(m, WorkspaceId(id(11)), "run")
+                    .with(|w| w.project = project(1))
+                    .at(2),
+            )
             .build();
         let dynamic: &dyn FleetView = &view;
         assert_eq!(
@@ -1926,9 +1887,21 @@ mod tests {
     fn workspace_named_ignores_an_archived_workspace() {
         let m = machine(1);
         let view = StoreView::builder()
-            .workspace(workspace_record(m, 1, true, 10, 1, "run"))
-            .workspace(workspace_record(m, 2, false, 11, 1, "run"))
-            .workspace(workspace_record(m, 3, false, 12, 2, "run"))
+            .workspace(
+                workspace_record(m, WorkspaceId(id(10)), "run")
+                    .with(|w| w.project = project(1))
+                    .gone(),
+            )
+            .workspace(
+                workspace_record(m, WorkspaceId(id(11)), "run")
+                    .with(|w| w.project = project(1))
+                    .at(2),
+            )
+            .workspace(
+                workspace_record(m, WorkspaceId(id(12)), "run")
+                    .with(|w| w.project = project(2))
+                    .at(3),
+            )
             .build();
         let found = view.workspace_named(project(1), "run").unwrap();
         assert_eq!(found.body.id, WorkspaceId(id(11)));
@@ -1939,7 +1912,11 @@ mod tests {
         assert!(view.workspace_named(project(3), "run").is_none());
 
         let only_archived = StoreView::builder()
-            .workspace(workspace_record(m, 1, true, 10, 1, "run"))
+            .workspace(
+                workspace_record(m, WorkspaceId(id(10)), "run")
+                    .with(|w| w.project = project(1))
+                    .gone(),
+            )
             .build();
         assert!(only_archived.workspace_named(project(1), "run").is_none());
     }
@@ -1956,19 +1933,7 @@ mod tests {
             StoreView::read(&store, machine(0), BTreeSet::from([m]), BTreeMap::new()).unwrap();
         assert!(view.workspace_named(project(1), "run").is_none());
 
-        let record = Record {
-            owner: m,
-            version: 1,
-            deleted: false,
-            body: Workspace {
-                id: made,
-                project: project(1),
-                name: "run".into(),
-                branch: "run".into(),
-                base: "main".into(),
-                setup: None,
-            },
-        };
+        let record = workspace_record(m, made, "run").with(|w| w.project = project(1));
         store.apply(&AnyRecord::Workspace(record), m).unwrap();
         let view =
             StoreView::read(&store, machine(0), BTreeSet::from([m]), BTreeMap::new()).unwrap();
@@ -1984,13 +1949,13 @@ mod tests {
         let (a, b) = (machine(1), machine(2));
         store
             .apply(
-                &AnyRecord::Workspace(workspace_record(a, 1, false, 10, 1, "run")),
+                &AnyRecord::Workspace(workspace_record(a, WorkspaceId(id(10)), "run")),
                 a,
             )
             .unwrap();
         store
             .apply(
-                &AnyRecord::Workspace(workspace_record(b, 1, false, 11, 1, "other")),
+                &AnyRecord::Workspace(workspace_record(b, WorkspaceId(id(11)), "other")),
                 b,
             )
             .unwrap();
@@ -2035,7 +2000,10 @@ mod tests {
         let a = machine(1);
         store
             .apply(
-                &AnyRecord::Workspace(workspace_record(a, 1, false, 10, 1, "run")),
+                &AnyRecord::Workspace(
+                    workspace_record(a, WorkspaceId(id(10)), "run")
+                        .with(|w| w.project = project(1)),
+                ),
                 a,
             )
             .unwrap();
@@ -2073,13 +2041,21 @@ mod tests {
         let (a, b) = (machine(1), machine(2));
         store
             .apply(
-                &AnyRecord::Workspace(workspace_record(a, 1, false, 10, 1, "run")),
+                &AnyRecord::Workspace(
+                    workspace_record(a, WorkspaceId(id(10)), "run")
+                        .with(|w| w.project = project(1)),
+                ),
                 a,
             )
             .unwrap();
         store
             .apply(
-                &AnyRecord::Session(session_record(b, 1, false, 20, 10, SessionState::Idle)),
+                &AnyRecord::Session(session_record(
+                    b,
+                    SessionId(id(20)),
+                    WorkspaceId(id(10)),
+                    SessionState::Idle,
+                )),
                 b,
             )
             .unwrap();
@@ -2137,7 +2113,7 @@ mod tests {
         let (a, b) = (machine(1), machine(2));
         store
             .apply(
-                &AnyRecord::Workspace(workspace_record(a, 1, false, 10, 1, "run")),
+                &AnyRecord::Workspace(workspace_record(a, WorkspaceId(id(10)), "run")),
                 a,
             )
             .unwrap();
@@ -2197,7 +2173,12 @@ mod tests {
         let a = machine(1);
         store
             .apply(
-                &AnyRecord::Session(session_record(a, 1, false, 20, 10, SessionState::Idle)),
+                &AnyRecord::Session(session_record(
+                    a,
+                    SessionId(id(20)),
+                    WorkspaceId(id(10)),
+                    SessionState::Idle,
+                )),
                 a,
             )
             .unwrap();
@@ -2233,7 +2214,15 @@ mod tests {
         let a = machine(1);
         store
             .apply(
-                &AnyRecord::Session(session_record(a, 1, true, 20, 10, SessionState::Idle)),
+                &AnyRecord::Session(
+                    session_record(
+                        a,
+                        SessionId(id(20)),
+                        WorkspaceId(id(10)),
+                        SessionState::Idle,
+                    )
+                    .gone(),
+                ),
                 a,
             )
             .unwrap();
@@ -2263,7 +2252,12 @@ mod tests {
         let a = machine(0xab);
         store
             .apply(
-                &AnyRecord::Session(session_record(a, 1, false, 20, 10, SessionState::Idle)),
+                &AnyRecord::Session(session_record(
+                    a,
+                    SessionId(id(20)),
+                    WorkspaceId(id(10)),
+                    SessionState::Idle,
+                )),
                 a,
             )
             .unwrap();
@@ -2320,7 +2314,12 @@ mod tests {
             let sid = 100 + n;
             store
                 .apply(
-                    &AnyRecord::Session(session_record(m, 1, false, sid, 10, SessionState::Idle)),
+                    &AnyRecord::Session(session_record(
+                        m,
+                        SessionId(id(sid)),
+                        WorkspaceId(id(10)),
+                        SessionState::Idle,
+                    )),
                     m,
                 )
                 .unwrap();
@@ -2369,13 +2368,22 @@ mod tests {
         let gone = machine(2);
         store
             .apply(
-                &AnyRecord::Workspace(workspace_record(m, 1, false, 10, 1, "run")),
+                &AnyRecord::Workspace(workspace_record(m, WorkspaceId(id(10)), "run")),
                 m,
             )
             .unwrap();
         store
             .apply(
-                &AnyRecord::Session(session_record(m, 2, false, 20, 10, SessionState::Idle)),
+                &AnyRecord::Session(
+                    session_record(
+                        m,
+                        SessionId(id(20)),
+                        WorkspaceId(id(10)),
+                        SessionState::Idle,
+                    )
+                    .at(2)
+                    .with(|s| s.terminal = TerminalId(id(1020))),
+                ),
                 m,
             )
             .unwrap();
@@ -2392,33 +2400,15 @@ mod tests {
             )
             .unwrap();
         store
-            .apply(
-                &AnyRecord::MachineSample(Record {
-                    owner: m,
-                    version: 4,
-                    deleted: false,
-                    body: MachineSample {
-                        load_per_core: 0.5,
-                        free_memory: Bytes(1),
-                        free_data_volume: Bytes(2),
-                        sessions: 1,
-                        update_refused: None,
-                        version: None,
-                        update_ready: None,
-                    },
-                }),
-                m,
-            )
+            .apply(&AnyRecord::MachineSample(sample(m, 1).at(4)), m)
             .unwrap();
         // A session and a terminal of a machine that is not online.
         store
             .apply(
                 &AnyRecord::Session(session_record(
                     gone,
-                    1,
-                    false,
-                    21,
-                    11,
+                    SessionId(id(21)),
+                    WorkspaceId(id(11)),
                     SessionState::Working,
                 )),
                 gone,
@@ -2507,9 +2497,34 @@ mod tests {
         let m = machine(1);
         let view = StoreView::builder()
             .online(m)
-            .session(session_record(m, 5, false, 20, 10, SessionState::Idle))
-            .session(session_record(m, 3, false, 21, 10, SessionState::Idle))
-            .session(session_record(m, 9, true, 22, 10, SessionState::Idle))
+            .session(
+                session_record(
+                    m,
+                    SessionId(id(20)),
+                    WorkspaceId(id(10)),
+                    SessionState::Idle,
+                )
+                .at(5),
+            )
+            .session(
+                session_record(
+                    m,
+                    SessionId(id(21)),
+                    WorkspaceId(id(10)),
+                    SessionState::Idle,
+                )
+                .at(3),
+            )
+            .session(
+                session_record(
+                    m,
+                    SessionId(id(22)),
+                    WorkspaceId(id(10)),
+                    SessionState::Idle,
+                )
+                .at(9)
+                .gone(),
+            )
             .turn(turn_of(21, 10))
             .build();
         let found = view.session_of(WorkspaceId(id(10))).unwrap();
@@ -2517,9 +2532,34 @@ mod tests {
         assert_eq!(view.session_state(SessionId(id(22))), None);
 
         let plain = StoreView::builder()
-            .session(session_record(m, 6, false, 23, 10, SessionState::Idle))
-            .session(session_record(m, 5, false, 20, 10, SessionState::Idle))
-            .session(session_record(m, 9, true, 22, 10, SessionState::Idle))
+            .session(
+                session_record(
+                    m,
+                    SessionId(id(23)),
+                    WorkspaceId(id(10)),
+                    SessionState::Idle,
+                )
+                .at(6),
+            )
+            .session(
+                session_record(
+                    m,
+                    SessionId(id(20)),
+                    WorkspaceId(id(10)),
+                    SessionState::Idle,
+                )
+                .at(5),
+            )
+            .session(
+                session_record(
+                    m,
+                    SessionId(id(22)),
+                    WorkspaceId(id(10)),
+                    SessionState::Idle,
+                )
+                .at(9)
+                .gone(),
+            )
             .build();
         assert_eq!(
             plain.session_of(WorkspaceId(id(10))).unwrap().body.id,
@@ -2533,8 +2573,24 @@ mod tests {
         let m = machine(1);
         let view = StoreView::builder()
             .online(m)
-            .session(session_record(m, 5, false, 20, 10, SessionState::Finished))
-            .session(session_record(m, 3, false, 21, 10, SessionState::Idle))
+            .session(
+                session_record(
+                    m,
+                    SessionId(id(20)),
+                    WorkspaceId(id(10)),
+                    SessionState::Finished,
+                )
+                .at(5),
+            )
+            .session(
+                session_record(
+                    m,
+                    SessionId(id(21)),
+                    WorkspaceId(id(10)),
+                    SessionState::Idle,
+                )
+                .at(3),
+            )
             .turn(turn_of(20, 10))
             .build();
         assert_eq!(
@@ -2543,7 +2599,15 @@ mod tests {
         );
         let only_ended = StoreView::builder()
             .online(m)
-            .session(session_record(m, 5, false, 20, 10, SessionState::Finished))
+            .session(
+                session_record(
+                    m,
+                    SessionId(id(20)),
+                    WorkspaceId(id(10)),
+                    SessionState::Finished,
+                )
+                .at(5),
+            )
             .build();
         assert_eq!(
             only_ended.session_of(WorkspaceId(id(10))).unwrap().body.id,
@@ -2561,8 +2625,16 @@ mod tests {
                     builder = builder.online(m);
                 }
                 let view = builder
-                    .session(session_record(m, 9, false, 20, 10, ended))
-                    .session(session_record(m, 3, false, 21, 10, SessionState::Working))
+                    .session(session_record(m, SessionId(id(20)), WorkspaceId(id(10)), ended).at(9))
+                    .session(
+                        session_record(
+                            m,
+                            SessionId(id(21)),
+                            WorkspaceId(id(10)),
+                            SessionState::Working,
+                        )
+                        .at(3),
+                    )
                     .turn(turn_of(20, 10))
                     .turn(turn_of(21, 10))
                     .build();
@@ -2579,7 +2651,15 @@ mod tests {
     fn session_of_shows_an_offline_owners_session_as_unreachable() {
         let m = machine(1);
         let view = StoreView::builder()
-            .session(session_record(m, 5, false, 20, 10, SessionState::Working))
+            .session(
+                session_record(
+                    m,
+                    SessionId(id(20)),
+                    WorkspaceId(id(10)),
+                    SessionState::Working,
+                )
+                .at(5),
+            )
             .turn(turn_of(20, 10))
             .build();
         let found = view.session_of(WorkspaceId(id(10))).unwrap();
@@ -2590,7 +2670,15 @@ mod tests {
         );
         let online = StoreView::builder()
             .online(m)
-            .session(session_record(m, 5, false, 20, 10, SessionState::Working))
+            .session(
+                session_record(
+                    m,
+                    SessionId(id(20)),
+                    WorkspaceId(id(10)),
+                    SessionState::Working,
+                )
+                .at(5),
+            )
             .build();
         assert_eq!(
             online.session_of(WorkspaceId(id(10))).unwrap().body.state,
@@ -2605,8 +2693,24 @@ mod tests {
         let m = machine(1);
         let view = StoreView::builder()
             .online(m)
-            .session(session_record(m, 5, false, 20, 10, SessionState::Idle))
-            .session(session_record(m, 6, false, 23, 10, SessionState::Idle))
+            .session(
+                session_record(
+                    m,
+                    SessionId(id(20)),
+                    WorkspaceId(id(10)),
+                    SessionState::Idle,
+                )
+                .at(5),
+            )
+            .session(
+                session_record(
+                    m,
+                    SessionId(id(23)),
+                    WorkspaceId(id(10)),
+                    SessionState::Idle,
+                )
+                .at(6),
+            )
             .build();
         let found = view.session_of(WorkspaceId(id(10))).unwrap();
         assert_eq!(found.body.id, SessionId(id(23)));
@@ -2631,8 +2735,24 @@ mod tests {
     fn session_of_ranks_a_factory_session_first_with_its_owner_offline() {
         let m = machine(1);
         let view = StoreView::builder()
-            .session(session_record(m, 5, false, 20, 10, SessionState::Finished))
-            .session(session_record(m, 3, false, 21, 10, SessionState::Idle))
+            .session(
+                session_record(
+                    m,
+                    SessionId(id(20)),
+                    WorkspaceId(id(10)),
+                    SessionState::Finished,
+                )
+                .at(5),
+            )
+            .session(
+                session_record(
+                    m,
+                    SessionId(id(21)),
+                    WorkspaceId(id(10)),
+                    SessionState::Idle,
+                )
+                .at(3),
+            )
             .turn(turn_of(20, 10))
             .build();
         assert_eq!(
@@ -2645,8 +2765,8 @@ mod tests {
     fn archived_is_a_held_record_of_the_workspace_that_is_deleted() {
         let a = machine(1);
         let view = StoreView::builder()
-            .workspace(workspace_record(a, 1, true, 10, 1, "run"))
-            .workspace(workspace_record(a, 2, false, 11, 1, "run"))
+            .workspace(workspace_record(a, WorkspaceId(id(10)), "run").gone())
+            .workspace(workspace_record(a, WorkspaceId(id(11)), "run").at(2))
             .build();
         assert!(view.archived(WorkspaceId(id(10))));
         assert!(!view.archived(WorkspaceId(id(11))), "live");
@@ -2657,11 +2777,28 @@ mod tests {
     fn workspaces_named_gives_every_live_workspace_of_the_name() {
         let (a, b) = (machine(1), machine(2));
         let view = StoreView::builder()
-            .workspace(workspace_record(a, 1, false, 10, 1, "run"))
-            .workspace(workspace_record(b, 1, false, 11, 1, "run"))
-            .workspace(workspace_record(b, 2, true, 12, 1, "run"))
-            .workspace(workspace_record(b, 3, false, 13, 1, "other"))
-            .workspace(workspace_record(b, 4, false, 14, 2, "run"))
+            .workspace(
+                workspace_record(a, WorkspaceId(id(10)), "run").with(|w| w.project = project(1)),
+            )
+            .workspace(
+                workspace_record(b, WorkspaceId(id(11)), "run").with(|w| w.project = project(1)),
+            )
+            .workspace(
+                workspace_record(b, WorkspaceId(id(12)), "run")
+                    .with(|w| w.project = project(1))
+                    .at(2)
+                    .gone(),
+            )
+            .workspace(
+                workspace_record(b, WorkspaceId(id(13)), "other")
+                    .with(|w| w.project = project(1))
+                    .at(3),
+            )
+            .workspace(
+                workspace_record(b, WorkspaceId(id(14)), "run")
+                    .with(|w| w.project = project(2))
+                    .at(4),
+            )
             .build();
         let ids: Vec<WorkspaceId> = view
             .workspaces_named(project(1), "run")
@@ -2716,7 +2853,16 @@ mod tests {
         let m = machine(1);
         store
             .apply(
-                &AnyRecord::Session(session_record(m, 2, true, 20, 10, SessionState::Idle)),
+                &AnyRecord::Session(
+                    session_record(
+                        m,
+                        SessionId(id(20)),
+                        WorkspaceId(id(10)),
+                        SessionState::Idle,
+                    )
+                    .at(2)
+                    .gone(),
+                ),
                 m,
             )
             .unwrap();
@@ -2739,9 +2885,19 @@ mod tests {
     fn online_added_after_the_records_still_applies() {
         let (a, b) = (machine(1), machine(2));
         let view = StoreView::builder()
-            .session(session_record(a, 1, false, 20, 10, SessionState::Idle))
+            .session(session_record(
+                a,
+                SessionId(id(20)),
+                WorkspaceId(id(10)),
+                SessionState::Idle,
+            ))
             .terminal(terminal_record(a, false, 30, TerminalState::Running, None))
-            .session(session_record(b, 1, false, 21, 10, SessionState::Idle))
+            .session(session_record(
+                b,
+                SessionId(id(21)),
+                WorkspaceId(id(10)),
+                SessionState::Idle,
+            ))
             .online(a)
             .build();
         assert_eq!(
@@ -3168,7 +3324,10 @@ mod tests {
             } else {
                 Duration::from_secs(77)
             },
-            workspaces: vec![workspace_record(machine(9), 1, false, 6, 1, "fac/7-1")],
+            workspaces: vec![
+                workspace_record(machine(9), WorkspaceId(id(6)), "fac/7-1")
+                    .with(|w| w.project = project(1)),
+            ],
             terminal: TerminalId(id(60)),
         }
     }
@@ -3178,7 +3337,10 @@ mod tests {
     #[test]
     fn a_hosted_view_gives_the_fleets_workspaces_then_the_hosts() {
         let fleet = StoreView::builder()
-            .workspace(workspace_record(machine(1), 1, false, 5, 1, "fac/7-1"))
+            .workspace(
+                workspace_record(machine(1), WorkspaceId(id(5)), "fac/7-1")
+                    .with(|w| w.project = project(1)),
+            )
             .build();
         let host = the_source(true);
         let hosted = HostedView {
@@ -3303,8 +3465,15 @@ mod tests {
             (session == self.session).then_some(&self.turn)
         }
         fn session_of(&self, workspace: WorkspaceId) -> Option<Record<Session>> {
-            (workspace == WorkspaceId(id(5)))
-                .then(|| session_record(machine(9), 4, false, 77, 5, SessionState::WaitingForYou))
+            (workspace == WorkspaceId(id(5))).then(|| {
+                session_record(
+                    machine(9),
+                    SessionId(id(77)),
+                    WorkspaceId(id(5)),
+                    SessionState::WaitingForYou,
+                )
+                .at(4)
+            })
         }
         fn session_refused(&self, session: SessionId) -> Option<String> {
             (session == self.session).then(|| "the script said no".to_owned())
@@ -3317,10 +3486,8 @@ mod tests {
             .online(machine(1))
             .session(session_record(
                 machine(1),
-                1,
-                false,
-                40,
-                6,
+                SessionId(id(40)),
+                WorkspaceId(id(6)),
                 SessionState::Working,
             ))
             .build();
@@ -3369,13 +3536,11 @@ mod tests {
     fn a_hosted_view_keeps_sessions_archives_and_samples_to_the_fleet() {
         let fleet = StoreView::builder()
             .online(machine(1))
-            .workspace(workspace_record(machine(1), 1, true, 5, 1, "fac/7-1"))
+            .workspace(workspace_record(machine(1), WorkspaceId(id(5)), "fac/7-1").gone())
             .session(session_record(
                 machine(1),
-                1,
-                false,
-                40,
-                5,
+                SessionId(id(40)),
+                WorkspaceId(id(5)),
                 SessionState::Working,
             ))
             .build();

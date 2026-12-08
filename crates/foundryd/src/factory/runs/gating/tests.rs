@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{MachineHeld, SessionTurn};
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::record::{MachineSample, Record, Session, Terminal, Workspace};
+use foundry_proto::record::{Record, Terminal, Workspace};
 use foundry_proto::settings::{Limits as MachineLimits, Machine};
 use foundry_proto::state::{SessionState, TerminalState};
 use serde_json::{Value, json};
@@ -418,41 +418,16 @@ fn exited(k: u32, code: i32) -> G {
     }
 }
 
-fn session_record(state: SessionState) -> Record<Session> {
-    Record {
-        owner: builder(),
-        version: 1,
-        deleted: false,
-        body: Session {
-            id: session(),
-            workspace: workspace(),
-            terminal: TerminalId(uuid::Uuid::from_u128(0x5e6)),
-            model: "opus".into(),
-            state,
-            name: None,
-            since: None,
-        },
-    }
-}
-
 fn gate_records(run: &RunId, gates: &[G]) -> Vec<(Record<Workspace>, Record<Terminal>)> {
     gates
         .iter()
         .map(|g| {
             let setup = gate_term(g.k);
-            let workspace = Record {
-                owner: machine(),
-                version: 1,
-                deleted: false,
-                body: Workspace {
-                    id: gate_ws(g.k),
-                    project: project_id(),
-                    name: gate::name(run, g.k),
-                    branch: String::new(),
-                    base: "main".into(),
-                    setup: Some(setup),
-                },
-            };
+            let workspace =
+                workspace_record(machine(), gate_ws(g.k), &gate::name(run, g.k)).with(|w| {
+                    w.branch = String::new();
+                    w.setup = Some(setup);
+                });
             let terminal = Record {
                 owner: machine(),
                 version: 1,
@@ -472,20 +447,7 @@ fn gate_records(run: &RunId, gates: &[G]) -> Vec<(Record<Workspace>, Record<Term
 fn gate_machine(view: FleetViewBuilder) -> FleetViewBuilder {
     view.online(machine())
         .online(builder())
-        .sample(Record {
-            owner: machine(),
-            version: 3,
-            deleted: false,
-            body: MachineSample {
-                load_per_core: 0.1,
-                free_memory: Bytes(8_000_000_000),
-                free_data_volume: Bytes(100_000_000_000),
-                sessions: 0,
-                update_refused: None,
-                version: None,
-                update_ready: None,
-            },
-        })
+        .sample(sample(machine(), 0))
         .held(
             machine(),
             MachineHeld {
@@ -509,7 +471,12 @@ fn show_prompts(
     question: bool,
     gates: &[G],
 ) {
-    let mut view = gate_machine(StoreView::builder()).session(session_record(state));
+    let mut view = gate_machine(StoreView::builder()).session(session_record(
+        builder(),
+        session(),
+        workspace(),
+        state,
+    ));
     if turn > 0 {
         view = view.turn(SessionTurn {
             session: session(),
@@ -540,7 +507,7 @@ fn show_gone_with(
 ) {
     let mut view = StoreView::builder()
         .online(builder())
-        .session(session_record(state))
+        .session(session_record(builder(), session(), workspace(), state))
         .turn(SessionTurn {
             session: session(),
             workspace: workspace(),
@@ -1099,7 +1066,12 @@ mod gate_the_sessions_pr_becomes_ready_or_it_does_not {
         let (mut rig, run, _hub) = built();
         place(&mut rig, &run, 1, 1);
         let mut view = gate_machine(StoreView::builder())
-            .session(session_record(SessionState::Idle))
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
             .turn(SessionTurn {
                 session: session(),
                 workspace: workspace(),
@@ -1108,19 +1080,11 @@ mod gate_the_sessions_pr_becomes_ready_or_it_does_not {
                 prompts: 1,
                 question: false,
             })
-            .workspace(Record {
-                owner: builder(),
-                version: 2,
-                deleted: true,
-                body: Workspace {
-                    id: workspace(),
-                    project: project_id(),
-                    name: "fac/8-1".into(),
-                    branch: "fac/8-1".into(),
-                    base: "main".into(),
-                    setup: None,
-                },
-            });
+            .workspace(
+                workspace_record(builder(), workspace(), "fac/8-1")
+                    .at(2)
+                    .gone(),
+            );
         for (workspace, terminal) in gate_records(&run, &[exited(1, 0)]) {
             view = view.workspace(workspace).terminal(terminal);
         }
@@ -3461,7 +3425,12 @@ mod foundrys_own {
         let (mut rig, run, _hub) = built();
         rig.view = StoreView::builder()
             .online(builder())
-            .session(session_record(SessionState::Idle))
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
             .turn(SessionTurn {
                 session: session(),
                 workspace: workspace(),
@@ -3831,7 +3800,12 @@ mod foundrys_own {
             },
         );
         let view = gate_machine(StoreView::builder())
-            .session(session_record(SessionState::Idle))
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
             .turn(SessionTurn {
                 session: session(),
                 workspace: workspace(),
@@ -3840,20 +3814,12 @@ mod foundrys_own {
                 prompts: 1,
                 question: false,
             })
-            .session(Record {
-                owner: builder(),
-                version: 1,
-                deleted: false,
-                body: Session {
-                    id: session2,
-                    workspace: workspace2,
-                    terminal: TerminalId(uuid::Uuid::from_u128(0x6e6)),
-                    model: "opus".into(),
-                    state: SessionState::Idle,
-                    name: None,
-                    since: None,
-                },
-            })
+            .session(session_record(
+                builder(),
+                session2,
+                workspace2,
+                SessionState::Idle,
+            ))
             .turn(SessionTurn {
                 session: session2,
                 workspace: workspace2,
@@ -6353,7 +6319,12 @@ mod leftovers_of_cycle_7 {
     fn a_build_workspace_whose_machine_is_gone_does_not_hold_pr_open() {
         let (mut rig, run, _hub) = at_pr_open();
         rig.view = StoreView::builder()
-            .session(session_record(SessionState::Idle))
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
             .unreachable(builder(), crate::factory::runs::progress::UNREACHABLE_FOR)
             .build();
         assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
@@ -6372,7 +6343,12 @@ mod leftovers_of_cycle_7 {
     fn a_build_workspace_whose_machine_is_unreachable_for_less_than_15_minutes_is_asked() {
         let (mut rig, run, _hub) = at_pr_open();
         rig.view = StoreView::builder()
-            .session(session_record(SessionState::Idle))
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
             .unreachable(
                 builder(),
                 crate::factory::runs::progress::UNREACHABLE_FOR - Duration::from_secs(1),
@@ -6560,7 +6536,12 @@ mod round1_of_the_hand_finish {
     fn build_machine_away(rig: &mut Rig, run: &RunId, k: u32, code: i32, span: Duration) {
         let mut view = StoreView::builder()
             .online(machine())
-            .session(session_record(SessionState::Idle))
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
             .turn(SessionTurn {
                 session: session(),
                 workspace: workspace(),
@@ -8018,35 +7999,23 @@ mod a_failure_owed_to_a_session_that_has_ended {
 
     fn show_resumed(rig: &mut Rig, run: &RunId, resumed: Option<SessionState>) {
         let mut view = gate_machine(StoreView::builder())
-            .session(session_record(SessionState::Failed))
-            .workspace(Record {
-                owner: machine(),
-                version: 1,
-                deleted: false,
-                body: Workspace {
-                    id: resume_workspace(),
-                    project: project_id(),
-                    name: resume_name(run, 1),
-                    branch: BRANCH.into(),
-                    base: "main".into(),
-                    setup: None,
-                },
-            });
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Failed,
+            ))
+            .workspace(
+                workspace_record(machine(), resume_workspace(), &resume_name(run, 1))
+                    .with(|w| w.branch = BRANCH.into()),
+            );
         if let Some(state) = resumed {
-            view = view.session(Record {
-                owner: machine(),
-                version: 1,
-                deleted: false,
-                body: Session {
-                    id: resumed_session(),
-                    workspace: resume_workspace(),
-                    terminal: TerminalId(uuid::Uuid::from_u128(0x5e8)),
-                    model: "opus".into(),
-                    state,
-                    name: None,
-                    since: None,
-                },
-            });
+            view = view.session(session_record(
+                machine(),
+                resumed_session(),
+                resume_workspace(),
+                state,
+            ));
         }
         rig.view = view.build();
     }
@@ -8416,20 +8385,12 @@ mod a_failure_owed_to_a_session_that_has_ended {
 
     fn show_the_resumed(rig: &mut Rig, run: &RunId, state: SessionState, gates: &[G]) {
         let mut view = gate_machine(StoreView::builder())
-            .session(Record {
-                owner: machine(),
-                version: 1,
-                deleted: false,
-                body: Session {
-                    id: resumed_session(),
-                    workspace: resume_workspace(),
-                    terminal: TerminalId(uuid::Uuid::from_u128(0x5e8)),
-                    model: "opus".into(),
-                    state,
-                    name: None,
-                    since: None,
-                },
-            })
+            .session(session_record(
+                machine(),
+                resumed_session(),
+                resume_workspace(),
+                state,
+            ))
             .turn(SessionTurn {
                 session: resumed_session(),
                 workspace: resume_workspace(),
@@ -9226,7 +9187,7 @@ mod review_stage {
                     ..Default::default()
                 },
             )
-            .session(session_record(state))
+            .session(session_record(builder(), session(), workspace(), state))
             .turn(SessionTurn {
                 session: session(),
                 workspace: workspace(),
@@ -9803,7 +9764,12 @@ mod review_stage {
     fn review_gone(rig: &mut Rig, run: &RunId, k: u32, span: Duration) {
         let mut view = StoreView::builder()
             .online(builder())
-            .session(session_record(SessionState::Idle))
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
             .turn(SessionTurn {
                 session: session(),
                 workspace: workspace(),
