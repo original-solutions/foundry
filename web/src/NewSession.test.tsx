@@ -154,7 +154,7 @@ describe("attached files", () => {
   });
 
   it("starts no session when a file cannot be sent, keeps the prompt and files, and sends every file again on the next Start", async () => {
-    const calls = mockFetch(sent("a.txt"), json(413, { error: "file is over the 4 MB carry limit" }));
+    const calls = mockFetch(sent("a.txt"), json(413, { error: "file is over the 4 MB carry limit." }));
     await renderApp(<NewSession workspace="w1" name="fix login" />);
     const dialog = await open();
     pick(dialog, named("a.txt"), named("b.txt"));
