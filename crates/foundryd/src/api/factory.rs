@@ -2570,6 +2570,139 @@ mod tests {
                 );
             }
         }
+
+        fn tests_receipt(tests: &[&str]) -> String {
+            let lines: String = tests.iter().map(|t| format!("test: {t}\n")).collect();
+            format!("criterion: One.\n{lines}implementation: src/a.rs\nresult: pass\n")
+        }
+
+        fn commit_all(dir: &Path) -> String {
+            git(dir, &["add", "."]);
+            git(dir, &["commit", "-q", "-m", "more"]);
+            head(dir)
+        }
+
+        #[tokio::test]
+        async fn a_receipt_over_256_kib_is_answered_with_no_text_and_named_too_large() {
+            let dir = repo();
+            let sha = head(dir.path());
+            let big = format!("{}\n", "x".repeat(256 * 1024));
+            write(dir.path(), ".factory/ac-receipt.txt", &big);
+
+            let read = file_read(&Git::new(), dir.path(), FactoryFile::AcReceipt, &sha)
+                .await
+                .unwrap();
+
+            assert_eq!(read.text, None);
+            assert!(read.blobs.is_empty() && read.texts.is_empty());
+            assert_eq!(
+                read.too_large
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                vec![".factory/ac-receipt.txt"]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_receipt_of_exactly_256_kib_is_read() {
+            let dir = repo();
+            let sha = head(dir.path());
+            let edge = "x".repeat(256 * 1024);
+            write(dir.path(), ".factory/ac-receipt.txt", &edge);
+
+            let read = file_read(&Git::new(), dir.path(), FactoryFile::AcReceipt, &sha)
+                .await
+                .unwrap();
+
+            assert_eq!(read.text.as_deref(), Some(edge.as_str()));
+            assert!(read.too_large.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_test_text_over_1_mib_is_left_out_and_named_but_its_blob_is_still_named() {
+            let dir = repo();
+            write(dir.path(), "tests/big.rs", &"a".repeat(1024 * 1024 + 1));
+            write(dir.path(), "tests/edge.rs", &"b".repeat(1024 * 1024));
+            let sha = commit_all(dir.path());
+            write(
+                dir.path(),
+                ".factory/ac-receipt.txt",
+                &tests_receipt(&["tests/big.rs", "tests/edge.rs"]),
+            );
+
+            let read = file_read(&Git::new(), dir.path(), FactoryFile::AcReceipt, &sha)
+                .await
+                .unwrap();
+
+            assert!(read.blobs.contains("tests/big.rs") && read.blobs.contains("tests/edge.rs"));
+            assert_eq!(read.texts.keys().collect::<Vec<_>>(), vec!["tests/edge.rs"]);
+            assert_eq!(
+                read.too_large
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                vec!["tests/big.rs"]
+            );
+        }
+
+        #[tokio::test]
+        async fn test_texts_past_3_mib_in_total_are_left_out_in_path_order_and_the_answer_fits() {
+            let dir = repo();
+            let names = ["tests/t1.rs", "tests/t2.rs", "tests/t3.rs", "tests/t4.rs"];
+            for name in names {
+                write(dir.path(), name, &"c".repeat(900 * 1024));
+            }
+            let sha = commit_all(dir.path());
+            write(
+                dir.path(),
+                ".factory/ac-receipt.txt",
+                &tests_receipt(&names),
+            );
+
+            let read = file_read(&Git::new(), dir.path(), FactoryFile::AcReceipt, &sha)
+                .await
+                .unwrap();
+
+            assert_eq!(
+                read.texts.keys().map(String::as_str).collect::<Vec<_>>(),
+                vec!["tests/t1.rs", "tests/t2.rs", "tests/t3.rs"]
+            );
+            assert_eq!(
+                read.too_large
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                vec!["tests/t4.rs"]
+            );
+            let answer = serde_json::to_vec(&read).unwrap();
+            assert!(
+                answer.len() < crate::api::carry::CARRIED_FILE,
+                "{}",
+                answer.len()
+            );
+        }
+
+        #[tokio::test]
+        async fn at_most_500_named_paths_are_looked_up_and_the_rest_are_named_too_large() {
+            let dir = repo();
+            let mut lines = String::from("criterion: One.\ntest: tests/a.rs\n");
+            for n in 0..600 {
+                write(dir.path(), &format!("many/f{n:03}.txt"), "x\n");
+                lines.push_str(&format!("implementation: many/f{n:03}.txt\n"));
+            }
+            lines.push_str("result: pass\n");
+            let sha = commit_all(dir.path());
+            write(dir.path(), ".factory/ac-receipt.txt", &lines);
+
+            let read = file_read(&Git::new(), dir.path(), FactoryFile::AcReceipt, &sha)
+                .await
+                .unwrap();
+
+            assert_eq!(read.blobs.len(), 500);
+            assert_eq!(read.too_large.len(), 601 - 500);
+            assert!(read.blobs.iter().all(|path| !read.too_large.contains(path)));
+        }
     }
 }
 
