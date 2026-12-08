@@ -5966,4 +5966,55 @@ exec "$agent" "$@""#;
             assert_eq!(recorder.texts(), ["- hook *** key *** token *** end"]);
         }
     }
+
+    mod gate_session {
+        use super::*;
+
+        const GATE_SCRIPT: &str = r"
+- print_env: GH_TOKEN
+- print_env: GITHUB_TOKEN
+- print_env: FOUNDRY_GIT_TOKEN
+- print_env: ANTHROPIC_AUTH_TOKEN
+- print_env: ANTHROPIC_BASE_URL
+- wait_input
+";
+
+        fn gate(project: ProjectId) -> GateStart {
+            GateStart {
+                project,
+                model: MODEL.into(),
+                effort: EFFORT.into(),
+            }
+        }
+
+        #[tokio::test]
+        async fn a_gate_start_has_blank_github_tokens_and_still_has_the_model_access() {
+            let f = Fx::new(GATE_SCRIPT).await;
+            let project = ProjectId::random();
+
+            let id = f
+                .sessions
+                .start_gate_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    gate(project),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+
+            let seen = f
+                .shown(id, |t| value(t, "ANTHROPIC_BASE_URL=").is_some())
+                .await;
+            assert_eq!(value(&seen, "GH_TOKEN=").as_deref(), Some(""), "{seen}");
+            assert_eq!(value(&seen, "GITHUB_TOKEN=").as_deref(), Some(""), "{seen}");
+            assert!(!seen.contains(TOKEN), "{seen}");
+            assert!(
+                seen.contains(&format!("ANTHROPIC_AUTH_TOKEN={}", f.key)),
+                "{seen}"
+            );
+            assert!(seen.contains("ANTHROPIC_BASE_URL=http"), "{seen}");
+            assert_eq!(f.sessions.is_factory(id), Some(project));
+        }
+    }
 }

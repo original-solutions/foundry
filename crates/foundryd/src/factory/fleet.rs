@@ -778,4 +778,32 @@ mod tests {
             }
         );
     }
+
+    mod gate_session {
+        use super::*;
+        use crate::sessions::factory::GateStart;
+
+        #[test]
+        fn a_gate_start_is_the_session_route_with_no_login() {
+            let id = uuid::Uuid::from_u128(0x55);
+            let message = Message {
+                line: "/gate".into(),
+                body: None,
+            };
+            let request = gate_start_request(
+                WorkspaceId(id),
+                &GateStart {
+                    project: foundry_proto::ids::ProjectId(id),
+                    model: "opus".into(),
+                    effort: "high".into(),
+                },
+                &message,
+            );
+            assert_eq!(request.path, format!("/api/workspaces/{id}/factory/session"));
+            let body = request.body.unwrap();
+            let mut keys: Vec<&String> = body.as_object().unwrap().keys().collect();
+            keys.sort();
+            assert_eq!(keys, ["effort", "message", "model", "project"]);
+        }
+    }
 }

@@ -3582,4 +3582,88 @@ mod tests {
             assert!(reached.owns_workspace(WorkspaceId(id(10))));
         }
     }
+
+    mod gate_session {
+        use super::*;
+        use crate::sessions::factory::GateStart;
+
+        fn gate() -> GateStart {
+            GateStart {
+                project: project(1),
+                model: "m".into(),
+                effort: "high".into(),
+            }
+        }
+
+        #[test]
+        fn the_fake_records_a_gate_start_and_answers_like_a_start() {
+            let fake = FakeWorker::new();
+            let ws = WorkspaceId(id(5));
+            fake.on_start_session(Ok(SessionId(id(77))));
+
+            let session = fake.start_gate_session(ws, gate(), msg("go")).unwrap();
+
+            assert_eq!(session, SessionId(id(77)));
+            assert_eq!(
+                fake.calls(),
+                vec![Call::StartGateSession {
+                    workspace: ws,
+                    project: project(1),
+                    model: "m".into(),
+                    effort: "high".into(),
+                    first: msg("go"),
+                }]
+            );
+            assert_eq!(fake.send(session, msg("hi"), None), Ok(1));
+        }
+
+        #[test]
+        fn a_worker_that_does_not_start_a_gate_session_fails() {
+            struct Plain;
+            impl Worker for Plain {
+                fn create(&self, _: Target, _: CreateWorkspace) -> Result<WorkspaceId, WorkerError> {
+                    unreachable!()
+                }
+                fn start_session(
+                    &self,
+                    _: WorkspaceId,
+                    _: FactoryStart,
+                    _: Message,
+                ) -> Result<SessionId, WorkerError> {
+                    unreachable!()
+                }
+                fn send(&self, _: SessionId, _: Message, _: Option<u64>) -> Result<u64, SendRefused> {
+                    unreachable!()
+                }
+                fn turn(&self, _: SessionId, _: u64) -> Result<TurnText, WorkerError> {
+                    unreachable!()
+                }
+                fn tail(&self, _: TerminalId) -> Result<String, WorkerError> {
+                    unreachable!()
+                }
+                fn end_sessions(&self, _: WorkspaceId) -> Result<(), WorkerError> {
+                    unreachable!()
+                }
+                fn archive(&self, _: WorkspaceId) -> Result<(), WorkerError> {
+                    unreachable!()
+                }
+                fn advance(&self, _: WorkspaceId) -> Result<(), WorkerError> {
+                    unreachable!()
+                }
+                fn rest(&self, _: WorkspaceId) -> Result<(), WorkerError> {
+                    unreachable!()
+                }
+                fn wake(&self, _: WorkspaceId) -> Result<(), WorkerError> {
+                    unreachable!()
+                }
+                fn keep(&self, _: WorkspaceId) -> Result<(), WorkerError> {
+                    unreachable!()
+                }
+            }
+
+            let answer = Plain.start_gate_session(WorkspaceId(id(5)), gate(), msg("go"));
+
+            assert!(matches!(answer, Err(WorkerError::Failed(_))), "{answer:?}");
+        }
+    }
 }

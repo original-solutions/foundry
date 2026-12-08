@@ -1930,6 +1930,40 @@ fn a_start_on_a_machine_that_refuses_sessions_is_503_and_starts_nothing() {
     );
 }
 
+mod gate_session {
+    use super::*;
+
+    #[test]
+    fn a_start_with_no_login_starts_one_session_on_the_owner_and_the_same_start_again_answers_it() {
+        isolated(
+            "a_start_with_no_login_starts_one_session_on_the_owner_and_the_same_start_again_answers_it",
+            || async {
+                let pair = Pair::start().await;
+                let (status, text) = pair
+                    .call(
+                        "/api/factory/workspaces",
+                        Some(pair.create("fac/12-1", json!({"kind": "none"}))),
+                    )
+                    .await;
+                assert_eq!(status, 201, "{text}");
+                let workspace = workspace_of(&text);
+                let mut start = pair.start_body(LOGIN, "test-model", "high", "/gate demo#12");
+                start.as_object_mut().unwrap().remove("login");
+                let path = format!("/api/workspaces/{workspace}/factory/session");
+
+                let (status, text) = pair.call(&path, Some(start.clone())).await;
+                assert_eq!(status, 201, "{text}");
+                let session = session_of(&text);
+                let (status, text) = pair.call(&path, Some(start)).await;
+
+                assert_eq!(status, 200, "{text}");
+                assert_eq!(session_of(&text), session);
+                assert_eq!(pair.sessions_in(workspace), 1);
+            },
+        );
+    }
+}
+
 #[test]
 fn a_run_call_naming_what_no_record_here_names_is_refused_and_answered_by_no_machine() {
     isolated(
