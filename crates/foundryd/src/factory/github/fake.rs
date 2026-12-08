@@ -2514,6 +2514,8 @@ mod fake_github_typed_calls {
         hub.close_after(REPO, 6, Op::Issue, 1);
         hub.issue(REPO, 7).unwrap();
         assert!(!hub.issue(REPO, 6).unwrap().closed);
+        hub.issue(REPO, 7).unwrap();
+        assert!(!hub.known_issue(REPO, 6).closed);
         assert!(hub.issue(REPO, 6).unwrap().closed);
         hub.set_closed(REPO, 6, false);
         assert!(!hub.issue(REPO, 6).unwrap().closed);
@@ -2589,8 +2591,7 @@ mod fake_github_typed_calls {
     }
 
     #[test]
-    fn text_edited_since_sees_a_strangers_edit_only_after_the_label_and_a_cut_off_timeline_as_edited()
-     {
+    fn text_edited_since_sees_an_edit_only_after_the_label_and_a_cut_off_timeline_as_edited() {
         let hub = hub();
         hub.put_issue(REPO, 6, ready(history("alice", &[])));
         hub.put_issue(REPO, 7, ready(edited_by_mallory()));
