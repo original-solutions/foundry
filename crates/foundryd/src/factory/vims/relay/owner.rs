@@ -885,7 +885,7 @@ impl Owner {
         }
     }
 
-    pub fn detaching(&self) -> bool {
+    fn detaching(&self) -> bool {
         self.detaching.is_some()
     }
 
