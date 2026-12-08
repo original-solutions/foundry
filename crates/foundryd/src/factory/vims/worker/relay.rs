@@ -107,7 +107,7 @@ impl VimsView {
                         turn,
                     ),
                     None if relay.standing(session).is_none()
-                        && !relay.recorded(
+                        && relay.unrecorded(
                             session,
                             &SessionTask::Factory {
                                 run: host.run.clone(),

@@ -2556,6 +2556,36 @@ mod never_recorded {
     }
 
     #[test]
+    fn a_session_with_no_owner_whose_record_cannot_be_read_reads_as_unreachable_at_turn_zero() {
+        let relayed = Relayed::new();
+        record(&relayed, SessionTask::Factory { run: run() });
+        let changed = rusqlite::Connection::open(relayed.rig._dir.path().join("foundry.db"))
+            .unwrap()
+            .execute(
+                "UPDATE factory_records SET record = 'not json' WHERE kind = 'host_session'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+        assert!(
+            relayed
+                .rig
+                .store
+                .lock()
+                .unwrap()
+                .newest_host_session(session())
+                .is_err()
+        );
+        let view = relayed.view(&relayed.relay);
+        assert!(view.session_of(build_id()).is_some());
+        assert_eq!(
+            view.session_state(session()),
+            Some(SessionState::Unreachable)
+        );
+        assert_eq!(view.session_turn(session()).unwrap().turn, 0);
+    }
+
+    #[test]
     fn an_owned_session_with_no_record_reads_as_today_while_vims_is_signed_out() {
         let relayed = Relayed::new();
         let signed_in = Arc::new(std::sync::atomic::AtomicBool::new(true));
