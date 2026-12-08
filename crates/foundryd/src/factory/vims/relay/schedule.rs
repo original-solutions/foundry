@@ -212,7 +212,7 @@ impl Schedule {
         self.quiet
             .tick(!self.unreadable && state == SessionState::Working, now);
         self.unreadable_for.tick(self.unreadable && reading, now);
-        if matches!(state, SessionState::Finished | SessionState::Failed) {
+        if state.is_ended() {
             self.failure_pending = false;
         } else if self.failure_pending {
             return Action::Failed;

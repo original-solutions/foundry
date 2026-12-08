@@ -29,7 +29,7 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::record::{Record, Session};
 use foundry_proto::state::SessionState;
 
-use super::{Inner, SessionError, Sessions, blocking, claude, is_final, lock, turns};
+use super::{Inner, SessionError, Sessions, blocking, claude, lock, turns};
 use crate::factory::messages::Message;
 use crate::git_auth::{self, GitAuth};
 use crate::terminals::TerminalError;
@@ -1230,7 +1230,7 @@ impl Warned {
 /// Whether session `record` still runs on machine `me`: the record is `me`'s and not deleted, and
 /// the session has neither finished nor failed. [`runs_in`] adds the workspace.
 pub fn runs_on(record: &Record<Session>, me: MachineId) -> bool {
-    record.owner == me && !record.deleted && !is_final(record.body.state)
+    record.owner == me && !record.deleted && !record.body.state.is_ended()
 }
 
 /// Whether session `record` still runs on machine `me` in `workspace` ([`runs_on`]). The factory

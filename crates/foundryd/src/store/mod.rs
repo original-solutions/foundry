@@ -12,7 +12,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session, Terminal, Workspace};
 use foundry_proto::settings::SharedSettings;
-use foundry_proto::state::SessionState;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -454,7 +453,7 @@ impl Store {
         for json in rows {
             if let AnyRecord::Session(r) = serde_json::from_str(&json?)?
                 && !r.deleted
-                && !matches!(r.body.state, SessionState::Finished | SessionState::Failed)
+                && !r.body.state.is_ended()
             {
                 live += 1;
             }
