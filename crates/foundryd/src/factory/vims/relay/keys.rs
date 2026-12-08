@@ -7,6 +7,7 @@ use crate::factory::vims::ids::{NAMESPACE, v5};
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SessionStep {
     Fence { generation: u64, machine: MachineId },
+    Detach { generation: u64, machine: MachineId },
     Launch(u32),
     Prompt,
     Send(u32),
@@ -22,6 +23,10 @@ impl fmt::Display for SessionStep {
                 generation,
                 machine,
             } => write!(f, "fence:{generation}:{machine}"),
+            SessionStep::Detach {
+                generation,
+                machine,
+            } => write!(f, "detach:{generation}:{machine}"),
             SessionStep::Launch(k) => write!(f, "launch:{k}"),
             SessionStep::Prompt => f.write_str("prompt"),
             SessionStep::Send(n) => write!(f, "send:{n}"),

@@ -176,6 +176,13 @@ enum Stage {
     },
 }
 
+pub(super) enum Detach {
+    Running,
+    Exited(i32),
+    Failed(String),
+    Refused(String),
+}
+
 pub struct Owner {
     pub(super) plan: Plan,
     standing: Standing,
@@ -202,6 +209,8 @@ pub struct Owner {
     pub(super) queued: Option<Queued>,
     pub(super) recheck: bool,
     pub(super) awaiting: Option<u64>,
+    detaching: Option<String>,
+    detach_refused: Option<(Duration, String)>,
 }
 
 impl Owner {
@@ -255,6 +264,8 @@ impl Owner {
             queued: None,
             recheck: false,
             awaiting: None,
+            detaching: None,
+            detach_refused: None,
         }
     }
 
@@ -437,6 +448,10 @@ impl Owner {
         if self.unwritten && !self.write(ctx, |_| {}) {
             return;
         }
+        self.follow_detach(ctx);
+        if self.stopped() {
+            return;
+        }
         if self.stage() == Some(&Stage::FenceFailed) {
             self.record_failure(ctx);
             return;
@@ -459,7 +474,7 @@ impl Owner {
             if self.stopped() {
                 return;
             }
-            if self.reading.is_none() && self.standing == Standing::Owned {
+            if self.reading.is_none() && self.standing == Standing::Owned && !self.detaching() {
                 self.sending(ctx);
                 if self.stopped() {
                     return;
@@ -856,6 +871,95 @@ impl Owner {
         }
     }
 
+    fn detach_step(&self, ctx: &Ctx) -> SessionStep {
+        SessionStep::Detach {
+            generation: self.plan.generation,
+            machine: ctx.me,
+        }
+    }
+
+    pub fn detaching(&self) -> bool {
+        self.detaching.is_some()
+    }
+
+    pub(super) fn detach_refused(&self, now: Duration) -> Option<String> {
+        self.detach_refused
+            .as_ref()
+            .filter(|(until, _)| now < *until)
+            .map(|(_, reason)| reason.clone())
+    }
+
+    pub(super) fn detach(&mut self, ctx: &Ctx) -> Detach {
+        let step = self.detach_step(ctx);
+        let attempt = self.attempt(&step);
+        self.attempts.insert(step.to_string(), attempt + 1);
+        let key = keys::session_key(self.plan.session, &step, attempt);
+        self.exec_detach(ctx, key)
+    }
+
+    pub(super) fn read_detach(&mut self, ctx: &Ctx) -> Option<Detach> {
+        let key = self.detaching.clone()?;
+        let operation = match self.inflight.get(&key).cloned() {
+            Some(Some(id)) => match ctx.vims.operation(&id) {
+                Ok(operation) => operation,
+                Err(_) => return Some(Detach::Running),
+            },
+            _ => match ctx.vims.operations_by_key(&key) {
+                Ok(found) => match found.into_iter().last() {
+                    Some(operation) => operation,
+                    None => return Some(self.exec_detach(ctx, key)),
+                },
+                Err(_) => return Some(Detach::Running),
+            },
+        };
+        Some(self.detach_ended(ctx, key, operation))
+    }
+
+    fn exec_detach(&mut self, ctx: &Ctx, key: String) -> Detach {
+        self.detaching = Some(key.clone());
+        let exec = scripts::fence_exec(&self.caller(ctx));
+        let reason = match ctx.vims.exec(&self.plan.vims, &exec, &key) {
+            Ok(operation) => return self.detach_ended(ctx, key, operation),
+            Err(VimsError::Timeout { .. } | VimsError::Unknown { .. }) => {
+                self.inflight.insert(key, None);
+                return Detach::Running;
+            }
+            Err(VimsError::Refused { refusal, .. }) => refusal.to_string(),
+            Err(error @ VimsError::NotRun { .. }) => error.to_string(),
+        };
+        self.inflight.remove(&key);
+        self.detaching = None;
+        let reason = failure_text(ctx, &reason);
+        self.detach_refused = Some((ctx.now + REFUSED_WAIT, reason.clone()));
+        Detach::Refused(reason)
+    }
+
+    fn detach_ended(&mut self, ctx: &Ctx, key: String, operation: Operation) -> Detach {
+        if operation.state == OpState::Running {
+            self.inflight.insert(key, Some(operation.id));
+            return Detach::Running;
+        }
+        self.inflight.remove(&key);
+        self.detaching = None;
+        match (&operation.state, operation.exit_code) {
+            (OpState::Finished, Some(code)) => Detach::Exited(code),
+            _ => Detach::Failed(failure_text(ctx, &ended_reason(&operation))),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn keyed(
+        &self,
+        step: &SessionStep,
+    ) -> (u32, Option<Duration>, Option<Option<String>>) {
+        let key = keys::session_key(self.plan.session, step, self.attempt(step));
+        (
+            self.attempt(step),
+            self.held.get(&step.to_string()).copied(),
+            self.inflight.get(&key).cloned(),
+        )
+    }
+
     fn keep(&mut self, ctx: &Ctx) {
         let dir = ctx.session_dir(self.plan.session);
         let generation = self.plan.generation;
@@ -928,6 +1032,7 @@ impl Owner {
         let mut prompted = false;
         let session = self.plan.session;
         let fence = self.fence_step(ctx);
+        let detach = self.detach_step(ctx);
         let listed = &mut self.listed;
         let mut look = |step: &SessionStep| {
             let from = first_attempt(&recorded_attempts, step);
@@ -943,6 +1048,9 @@ impl Owner {
         let fence_failure = found
             .failure(&[0, EXIT_NOT_OWNER])
             .map(|operation| (fence.clone(), operation));
+        if look(&detach).is_none() {
+            return false;
+        }
 
         let Some(found) = look(&SessionStep::Prompt) else {
             return false;
@@ -1732,16 +1840,7 @@ impl Owner {
         }
         let (OpState::Finished, Some(code)) = (&operation.state, operation.exit_code) else {
             self.inflight.remove(&key);
-            let reason = [operation.error, operation.error_message]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(": ");
-            let reason = if reason.is_empty() {
-                format!("Vims ended the operation as {:?}", operation.state)
-            } else {
-                reason
-            };
+            let reason = ended_reason(&operation);
             self.next_attempt(step);
             self.wait_out(ctx, step, &reason);
             return Ran::Waiting;
@@ -1884,6 +1983,20 @@ fn highest_attempts(into: &mut BTreeMap<String, u32>, from: &BTreeMap<String, u3
     for (key, attempt) in from {
         let highest = into.entry(key.clone()).or_insert(*attempt);
         *highest = (*highest).max(*attempt);
+    }
+}
+
+fn ended_reason(operation: &Operation) -> String {
+    let reason = [&operation.error, &operation.error_message]
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(": ");
+    if reason.is_empty() {
+        format!("Vims ended the operation as {:?}", operation.state)
+    } else {
+        reason
     }
 }
 

@@ -2,10 +2,9 @@ use foundry_proto::factory::{HostSession, Keyboard, Power, SessionTask};
 use foundry_proto::ids::SessionId;
 use foundry_proto::state::SessionState;
 
-use super::keys::SessionStep;
-use super::owner::{Ctx, Owner, Ran, Standing};
+use super::owner::{Ctx, Detach, Owner, Standing};
 use super::schedule::Gate;
-use super::scripts::{self, EXIT_NOT_OWNER};
+use super::scripts::EXIT_NOT_OWNER;
 use super::{Relay, lock};
 
 #[cfg(test)]
@@ -117,31 +116,54 @@ impl Owner {
             Keyboard::HandingBack { .. } => return Ok(()),
             Keyboard::Person => {}
         }
+        let running = self.session.power == Power::Running;
+        if let Some(reason) = self.detach_refused(ctx.now).filter(|_| running) {
+            return Err(not_detached(&reason));
+        }
         let target = self.session.sent.unwrap_or(0);
         self.write_keyboard_or_restore(ctx, Keyboard::HandingBack { target })?;
-        if self.session.power == Power::Running && !self.detach_clients(ctx) {
-            self.write_keyboard_or_restore(ctx, Keyboard::Person)?;
-            return Err(Refusal::Refused(NOT_DETACHED.to_owned()));
+        if !running {
+            return Ok(());
         }
-        Ok(())
+        match self.detach(ctx) {
+            Detach::Running | Detach::Exited(0) => Ok(()),
+            Detach::Exited(EXIT_NOT_OWNER) => {
+                self.overtaken();
+                Ok(())
+            }
+            Detach::Exited(code) => {
+                self.give_back(ctx);
+                Err(not_detached(&format!("the detach exited {code}")))
+            }
+            Detach::Failed(reason) | Detach::Refused(reason) => {
+                self.give_back(ctx);
+                Err(not_detached(&reason))
+            }
+        }
     }
 
-    fn detach_clients(&mut self, ctx: &Ctx) -> bool {
-        let step = SessionStep::Fence {
-            generation: self.plan.generation,
-            machine: ctx.me,
-        };
-        self.next_attempt(&step);
-        match self.run_keyed(ctx, &step, &scripts::fence_exec(&self.caller(ctx))) {
-            Ran::Exited {
-                code: EXIT_NOT_OWNER,
-                ..
-            } => {
+    pub(super) fn follow_detach(&mut self, ctx: &Ctx) {
+        let reason = match self.read_detach(ctx) {
+            None | Some(Detach::Running | Detach::Exited(0)) => return,
+            Some(Detach::Exited(EXIT_NOT_OWNER)) => {
                 self.overtaken();
-                true
+                return;
             }
-            Ran::Exited { code, .. } => code == 0,
-            Ran::Waiting => true,
-        }
+            Some(Detach::Exited(code)) => format!("the detach exited {code}"),
+            Some(Detach::Failed(reason) | Detach::Refused(reason)) => reason,
+        };
+        tracing::warn!(
+            "relay: the terminals of session {} could not be detached, so the keyboard is the person's again: {reason}",
+            self.plan.session
+        );
+        self.give_back(ctx);
     }
+
+    fn give_back(&mut self, ctx: &Ctx) {
+        self.write(ctx, |session| session.keyboard = Keyboard::Person);
+    }
+}
+
+fn not_detached(reason: &str) -> Refusal {
+    Refusal::Refused(format!("{NOT_DETACHED} ({reason})"))
 }
