@@ -648,7 +648,7 @@ async fn file(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiE
     })?;
     let secrets = api.secrets.clone();
     let hidden = blocking(move || {
-        hide_strings(&mut value, &|text| match &secrets {
+        hide_answer(&mut value, &|text| match &secrets {
             Some(secrets) => secrets::hide_known(text, &**secrets),
             None => redact(text),
         })
@@ -664,6 +664,24 @@ async fn file(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiE
         )
     })?;
     Ok(Json(value).into_response())
+}
+
+fn hide_answer(value: &mut Value, hide: &dyn Fn(&str) -> String) -> Result<(), Unreadable> {
+    let keys: Vec<String> = value
+        .get("texts")
+        .and_then(Value::as_object)
+        .map(|texts| texts.keys().cloned().collect())
+        .unwrap_or_default();
+    let mut shown = Value::Array(keys.iter().cloned().map(Value::String).collect());
+    hide_strings(&mut shown, hide)?;
+    if let Some(texts) = value.get_mut("texts").and_then(Value::as_object_mut) {
+        for (key, hidden) in keys.iter().zip(shown.as_array().into_iter().flatten()) {
+            if hidden.as_str() != Some(key.as_str()) {
+                texts.remove(key);
+            }
+        }
+    }
+    hide_strings(value, hide)
 }
 
 const RECEIPT_CAP: usize = 256 * 1024;
