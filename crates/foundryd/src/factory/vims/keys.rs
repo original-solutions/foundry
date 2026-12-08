@@ -166,19 +166,19 @@ mod tests {
 
     #[test]
     fn create() {
-        assert_eq!(build(Step::Create), format!("foundry/{RUN}/build/create/1"));
+        assert_eq!(build(Step::Create), format!("foundry:{RUN}:build:create:1"));
     }
 
     #[test]
     fn fetch() {
-        assert_eq!(build(Step::Fetch), format!("foundry/{RUN}/build/fetch/1"));
+        assert_eq!(build(Step::Fetch), format!("foundry:{RUN}:build:fetch:1"));
     }
 
     #[test]
     fn checkout() {
         assert_eq!(
             build(Step::Checkout),
-            format!("foundry/{RUN}/build/checkout/1")
+            format!("foundry:{RUN}:build:checkout:1")
         );
     }
 
@@ -186,7 +186,7 @@ mod tests {
     fn provision_carries_the_command_s_number() {
         assert_eq!(
             build(Step::Provision(3)),
-            format!("foundry/{RUN}/build/provision:3/1")
+            format!("foundry:{RUN}:build:provision:3:1")
         );
     }
 
@@ -194,7 +194,7 @@ mod tests {
     fn gate_carries_the_command_s_number() {
         assert_eq!(
             key(&run(), Role::Gate(1), &Step::Gate(2), 1),
-            format!("foundry/{RUN}/g1/gate:2/1")
+            format!("foundry:{RUN}:g1:gate:2:1")
         );
     }
 
@@ -202,7 +202,7 @@ mod tests {
     fn body_carries_the_turn() {
         assert_eq!(
             build(Step::Body(2)),
-            format!("foundry/{RUN}/build/body:2/1")
+            format!("foundry:{RUN}:build:body:2:1")
         );
     }
 
@@ -210,7 +210,7 @@ mod tests {
     fn turn_carries_its_number() {
         assert_eq!(
             build(Step::Turn(1)),
-            format!("foundry/{RUN}/build/turn:1/1")
+            format!("foundry:{RUN}:build:turn:1:1")
         );
     }
 
@@ -218,7 +218,7 @@ mod tests {
     fn grant() {
         assert_eq!(
             key(&run(), Role::Gate(2), &Step::Grant, 1),
-            format!("foundry/{RUN}/g2/grant/1")
+            format!("foundry:{RUN}:g2:grant:1")
         );
     }
 
@@ -226,7 +226,7 @@ mod tests {
     fn ungrant() {
         assert_eq!(
             key(&run(), Role::Gate(2), &Step::Ungrant, 1),
-            format!("foundry/{RUN}/g2/ungrant/1")
+            format!("foundry:{RUN}:g2:ungrant:1")
         );
     }
 
@@ -234,7 +234,7 @@ mod tests {
     fn pause_carries_its_count() {
         assert_eq!(
             build(Step::Pause(2)),
-            format!("foundry/{RUN}/build/pause:2/1")
+            format!("foundry:{RUN}:build:pause:2:1")
         );
     }
 
@@ -242,7 +242,7 @@ mod tests {
     fn start_carries_its_count() {
         assert_eq!(
             build(Step::Start(1)),
-            format!("foundry/{RUN}/build/start:1/1")
+            format!("foundry:{RUN}:build:start:1:1")
         );
     }
 
@@ -250,7 +250,7 @@ mod tests {
     fn cancel_carries_the_operation() {
         assert_eq!(
             build(Step::Cancel("op_8f2k".into())),
-            format!("foundry/{RUN}/build/cancel:op_8f2k/1")
+            format!("foundry:{RUN}:build:cancel:op_8f2k:1")
         );
     }
 
@@ -258,23 +258,23 @@ mod tests {
     fn end_turn_carries_the_turn() {
         assert_eq!(
             build(Step::EndTurn(3)),
-            format!("foundry/{RUN}/build/end-turn:3/1")
+            format!("foundry:{RUN}:build:end-turn:3:1")
         );
     }
 
     #[test]
     fn stop() {
-        assert_eq!(build(Step::Stop), format!("foundry/{RUN}/build/stop/1"));
+        assert_eq!(build(Step::Stop), format!("foundry:{RUN}:build:stop:1"));
     }
 
     #[test]
     fn remove() {
-        assert_eq!(build(Step::Remove), format!("foundry/{RUN}/build/remove/1"));
+        assert_eq!(build(Step::Remove), format!("foundry:{RUN}:build:remove:1"));
     }
 
     #[test]
     fn skills() {
-        assert_eq!(build(Step::Skills), format!("foundry/{RUN}/build/skills/1"));
+        assert_eq!(build(Step::Skills), format!("foundry:{RUN}:build:skills:1"));
     }
 
     #[test]
@@ -292,11 +292,11 @@ mod tests {
         assert_eq!(
             keys,
             [
-                format!("foundry/{RUN}/build/create/1"),
-                format!("foundry/{RUN}/g1/create/1"),
-                format!("foundry/{RUN}/g2/create/1"),
-                format!("foundry/{RUN}/r1/create/1"),
-                format!("foundry/{RUN}/f1/create/1"),
+                format!("foundry:{RUN}:build:create:1"),
+                format!("foundry:{RUN}:g1:create:1"),
+                format!("foundry:{RUN}:g2:create:1"),
+                format!("foundry:{RUN}:r1:create:1"),
+                format!("foundry:{RUN}:f1:create:1"),
             ]
         );
     }
@@ -305,7 +305,7 @@ mod tests {
     fn the_attempt_is_last() {
         assert_eq!(
             key(&run(), Role::Build, &Step::Create, 3),
-            format!("foundry/{RUN}/build/create/3")
+            format!("foundry:{RUN}:build:create:3")
         );
     }
 
@@ -317,6 +317,109 @@ mod tests {
         let mine = key(&run(), Role::Build, &Step::Create, 1);
         for other in [other_issue, other_attempt, other_repo] {
             assert_ne!(key(&other, Role::Build, &Step::Create, 1), mine);
+        }
+    }
+
+    mod vims_rule {
+        use foundry_proto::factory::RunId;
+
+        use super::super::*;
+
+        fn vims_accepts(key: &str) -> bool {
+            (8..=128).contains(&key.len())
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-'))
+        }
+
+        fn longest_run() -> RunId {
+            let repo = format!("{}/{}", "o".repeat(39), "r".repeat(100));
+            RunId::new(&repo, u64::MAX, u32::MAX).unwrap()
+        }
+
+        fn every_step_at_its_longest() -> Vec<Step> {
+            let steps = vec![
+                Step::Create,
+                Step::Fetch,
+                Step::Checkout,
+                Step::Provision(usize::MAX),
+                Step::Gate(usize::MAX),
+                Step::Body(u32::MAX),
+                Step::Turn(u32::MAX),
+                Step::Grant,
+                Step::Ungrant,
+                Step::Pause(u32::MAX),
+                Step::Start(u32::MAX),
+                Step::Cancel("op_01M8WM7A34HVNK2R3VWJFTFB53".into()),
+                Step::EndTurn(u32::MAX),
+                Step::Stop,
+                Step::Remove,
+                Step::Skills,
+            ];
+            for step in &steps {
+                match step {
+                    Step::Create
+                    | Step::Fetch
+                    | Step::Checkout
+                    | Step::Provision(_)
+                    | Step::Gate(_)
+                    | Step::Body(_)
+                    | Step::Turn(_)
+                    | Step::Grant
+                    | Step::Ungrant
+                    | Step::Pause(_)
+                    | Step::Start(_)
+                    | Step::Cancel(_)
+                    | Step::EndTurn(_)
+                    | Step::Stop
+                    | Step::Remove
+                    | Step::Skills => {}
+                }
+            }
+            steps
+        }
+
+        fn every_role_at_its_longest() -> Vec<Role> {
+            let roles = vec![
+                Role::Build,
+                Role::Gate(u32::MAX),
+                Role::Resume(u32::MAX),
+                Role::Feedback(u32::MAX),
+            ];
+            for role in &roles {
+                match role {
+                    Role::Build | Role::Gate(_) | Role::Resume(_) | Role::Feedback(_) => {}
+                }
+            }
+            roles
+        }
+
+        #[test]
+        fn the_longest_key_of_every_step_and_role_is_one_vims_accepts() {
+            for role in every_role_at_its_longest() {
+                for step in every_step_at_its_longest() {
+                    let key = key(&longest_run(), role, &step, u32::MAX);
+                    assert!(vims_accepts(&key), "{key} ({} chars)", key.len());
+                }
+            }
+        }
+
+        #[test]
+        fn a_key_too_long_for_vims_names_its_run_by_the_hash_of_the_run_id() {
+            let run = RunId::new(&format!("{}/{}", "o".repeat(39), "r".repeat(100)), 7, 1).unwrap();
+            assert_eq!(
+                key(&run, Role::Build, &Step::Create, 1),
+                "foundry:h8cb18f4bd20c3796587ff9ee3276beb5:build:create:1"
+            );
+        }
+
+        #[test]
+        fn a_key_that_fits_keeps_its_run_id() {
+            let run = RunId::new("acme/widgets", 7, 1).unwrap();
+            assert_eq!(
+                key(&run, Role::Gate(2), &Step::Provision(3), 4),
+                "foundry:acme__widgets__7__1:g2:provision:3:4"
+            );
         }
     }
 }

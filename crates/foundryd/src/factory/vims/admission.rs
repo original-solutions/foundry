@@ -1262,11 +1262,11 @@ mod granted {
     fn the_asker_sends_the_steps_ask_keyed_by_its_key_and_reads_a_grant() {
         let carried = Carried::answering(200, json!({ "granted": true }));
         let asker = Asker::new(carried.clone());
-        let answer = asker.ask(ask("foundry/r/build/start:2/1", AskKind::Wake, 4));
+        let answer = asker.ask(ask("foundry:r:build:start:2:1", AskKind::Wake, 4));
         assert_eq!(answer, Admitted::Granted);
         assert_eq!(
             *carried.sent.lock().unwrap(),
-            [json!({ "key": "foundry/r/build/start:2/1", "kind": "wake", "vcpu": 4 })]
+            [json!({ "key": "foundry:r:build:start:2:1", "kind": "wake", "vcpu": 4 })]
         );
     }
 
@@ -1419,12 +1419,12 @@ mod granted {
         let mut left = Book::default();
         let mut right = Book::default();
         left.ask(ask(
-            &format!("foundry/{RUN}/build/create/1"),
+            &format!("foundry:{RUN}:build:create:1"),
             AskKind::Claim,
             4,
         ));
         right.ask(ask(
-            &format!("foundry/{OTHER}/build/create/1"),
+            &format!("foundry:{OTHER}:build:create:1"),
             AskKind::Claim,
             4,
         ));
@@ -1448,8 +1448,8 @@ mod granted {
             ]),
         );
         let settled: HashSet<String> = [
-            format!("foundry/{RUN}/build/create/1"),
-            format!("foundry/{OTHER}/build/create/1"),
+            format!("foundry:{RUN}:build:create:1"),
+            format!("foundry:{OTHER}:build:create:1"),
         ]
         .into();
         for book in [&mut left, &mut right] {
@@ -1492,7 +1492,7 @@ mod granted {
     #[test]
     fn a_granted_call_once_sent_counts_by_its_call_until_settled_then_by_power() {
         let mut book = Book::default();
-        let key = format!("foundry/{RUN}/build/start:1/1");
+        let key = format!("foundry:{RUN}:build:start:1:1");
         book.ask(ask(&key, AskKind::Wake, 4));
         assert_eq!(
             book.pass(&Count::default(), &HashSet::new(), 4, AT).len(),
@@ -1507,13 +1507,13 @@ mod granted {
         assert!(asleep.calls.contains_key(&key));
         let later = AT + GRANT_LAPSE + Duration::from_secs(1);
         book.ask(ask("claim", AskKind::Claim, 4));
-        let created: HashSet<String> = [format!("foundry/{RUN}/build/create/1")].into();
+        let created: HashSet<String> = [format!("foundry:{RUN}:build:create:1")].into();
         assert!(
             book.pass(&asleep, &created, 4, later).is_empty(),
             "an unsettled start counts whatever the listing says"
         );
         book.ask(ask("claim", AskKind::Claim, 4));
-        let created = format!("foundry/{RUN}/build/create/1");
+        let created = format!("foundry:{RUN}:build:create:1");
         assert!(
             book.pass(&asleep, &[key.clone(), created].into(), 4, later)
                 .iter()
@@ -1544,9 +1544,9 @@ mod granted {
         assert_eq!(placed[0].1, Power::Running);
         let sent: HashSet<String> = count.calls.keys().cloned().collect();
         for key in [
-            format!("foundry/{RUN}/build/create/1"),
-            format!("foundry/{RUN}/build/start:2/3"),
-            format!("foundry/{OTHER}/build/create/2"),
+            format!("foundry:{RUN}:build:create:1"),
+            format!("foundry:{RUN}:build:start:2:3"),
+            format!("foundry:{OTHER}:build:create:2"),
         ] {
             assert!(sent.contains(&key), "{key} in {sent:?}");
         }
@@ -1606,7 +1606,7 @@ mod granted {
         );
         book.ask(ask("wake", AskKind::Wake, 4));
         let unread = Count::read(&records, None);
-        let settled: HashSet<String> = [format!("foundry/{RUN}/build/create/1")].into();
+        let settled: HashSet<String> = [format!("foundry:{RUN}:build:create:1")].into();
         assert_eq!(
             keys(&book.pass(&unread, &settled, 4, AT + Duration::from_secs(10))),
             ["wake"]
@@ -1621,7 +1621,7 @@ mod granted {
             json!({ "create": 1, "start:1": 1 }),
         )];
         let asleep = Count::read(&records, Some(&[listed("wsp_1", Power::Asleep)]));
-        let created: HashSet<String> = [format!("foundry/{RUN}/build/create/1")].into();
+        let created: HashSet<String> = [format!("foundry:{RUN}:build:create:1")].into();
         let mut book = Book::default();
         book.ask(ask("claim", AskKind::Claim, 4));
         assert!(
@@ -1629,8 +1629,8 @@ mod granted {
             "the start under way counts though the listing shows the workspace asleep"
         );
         let both: HashSet<String> = [
-            format!("foundry/{RUN}/build/create/1"),
-            format!("foundry/{RUN}/build/start:1/1"),
+            format!("foundry:{RUN}:build:create:1"),
+            format!("foundry:{RUN}:build:start:1:1"),
         ]
         .into();
         book.ask(ask("claim", AskKind::Claim, 4));
@@ -1643,7 +1643,7 @@ mod granted {
     #[test]
     fn a_claims_grant_passes_to_the_create_of_its_projects_build_and_counts_once() {
         let claim = claim_key("acme/widgets", 1);
-        let create = format!("foundry/{OTHER_REPO_RUN}/build/create/1");
+        let create = format!("foundry:{OTHER_REPO_RUN}:build:create:1");
         let mut book = Book::default();
         book.ask(ask(&claim, AskKind::Claim, 4));
         assert_eq!(
@@ -1651,7 +1651,7 @@ mod granted {
             [claim.as_str()]
         );
         assert!(granted(&book.ask(ask(&claim, AskKind::Claim, 4))));
-        let elsewhere = format!("foundry/{RUN}/build/create/1");
+        let elsewhere = format!("foundry:{RUN}:build:create:1");
         assert!(
             !granted(&book.ask(ask(&elsewhere, AskKind::Claim, 4))),
             "another project's create takes no claim of this one"
@@ -1682,13 +1682,13 @@ mod granted {
         let mut book = Book::default();
         book.ask(ask(&claim, AskKind::Claim, 4));
         book.pass(&Count::default(), &HashSet::new(), 4, AT);
-        let create = format!("foundry/{OTHER_REPO_RUN}/build/create/1");
+        let create = format!("foundry:{OTHER_REPO_RUN}:build:create:1");
         assert!(granted(&book.ask(ask(&create, AskKind::Claim, 4))));
     }
 
     #[test]
     fn a_grant_whose_call_is_the_records_own_attempt_is_kept() {
-        let key = format!("foundry/{RUN}/build/start:1/1");
+        let key = format!("foundry:{RUN}:build:start:1:1");
         let mut book = Book::default();
         book.ask(ask(&key, AskKind::Wake, 4));
         book.pass(&Count::default(), &HashSet::new(), 4, AT);
@@ -1739,7 +1739,7 @@ mod granted {
             &[host_run(RUN, Some("wsp_1"), json!({ "create": 1 }))],
             Some(&[listed("wsp_1", Power::Running)]),
         );
-        let settled: HashSet<String> = [format!("foundry/{RUN}/build/create/1")].into();
+        let settled: HashSet<String> = [format!("foundry:{RUN}:build:create:1")].into();
         book.pass(&full, &settled, 4, AT + GRANT_LAPSE);
         assert!(!granted(&book.ask(ask("gone", AskKind::Gate, 4))));
     }
@@ -1768,7 +1768,7 @@ mod granted {
 
     #[test]
     fn a_retry_under_its_next_attempt_takes_its_steps_grant_before_the_next_pass() {
-        let create = |attempt: u32| format!("foundry/{RUN}/build/create/{attempt}");
+        let create = |attempt: u32| format!("foundry:{RUN}:build:create:{attempt}");
         let mut book = Book::default();
         book.ask(ask(&create(1), AskKind::Resume, 4));
         book.ask(ask("claim", AskKind::Claim, 4));
@@ -1804,7 +1804,7 @@ mod granted {
     #[test]
     fn the_power_last_known_is_kept_only_for_the_workspaces_still_counted() {
         let records = [host_run(RUN, Some("wsp_1"), json!({ "create": 1 }))];
-        let settled: HashSet<String> = [format!("foundry/{RUN}/build/create/1")].into();
+        let settled: HashSet<String> = [format!("foundry:{RUN}:build:create:1")].into();
         let mut book = Book::default();
         book.ask(ask("wake", AskKind::Wake, 4));
         let listed_running = [listed("wsp_1", Power::Running)];
@@ -1827,8 +1827,8 @@ mod granted {
 
     #[test]
     fn a_start_is_settled_by_a_later_pause_or_a_stop_or_removal_asked() {
-        let start = format!("foundry/{RUN}/build/start:1/1");
-        let create = format!("foundry/{RUN}/build/create/1");
+        let start = format!("foundry:{RUN}:build:start:1:1");
+        let create = format!("foundry:{RUN}:build:create:1");
         let read = |attempts| Count::read(&[host_run(RUN, Some("wsp_1"), attempts)], None);
         let waking = read(json!({ "create": 1, "pause:1": 1, "start:1": 1 }));
         assert!(!waking.done.contains(&start), "{:?}", waking.done);
@@ -1870,7 +1870,7 @@ mod granted {
         let records = [host_run(RUN, Some("wsp_1"), json!({ "create": 1 }))];
         let mut unread = Count::read(&records, None);
         unread.unlisted = Some("the acting coordinator holds no Vims token".into());
-        let settled: HashSet<String> = [format!("foundry/{RUN}/build/create/1")].into();
+        let settled: HashSet<String> = [format!("foundry:{RUN}:build:create:1")].into();
         let mut book = Book::default();
         book.ask(ask("wake", AskKind::Wake, 4));
         book.pass(&unread, &settled, 4, AT);
@@ -1887,7 +1887,7 @@ mod granted {
         let mut count = Count::read(std::slice::from_ref(&record), None);
         count.size_unsized(|_, _| Some(8), 16);
         assert_eq!(count.workspaces[0].vcpu, 8);
-        assert_eq!(count.calls[&format!("foundry/{RUN}/build/create/1")].1, 8);
+        assert_eq!(count.calls[&format!("foundry:{RUN}:build:create:1")].1, 8);
         let mut count = Count::read(&[record], None);
         count.size_unsized(|_, _| None, 16);
         assert_eq!(
@@ -1898,13 +1898,44 @@ mod granted {
 
     #[test]
     fn with_no_vims_token_settle_keeps_an_unmade_create_open_and_unsure() {
-        let create = format!("foundry/{RUN}/build/create/1");
+        let create = format!("foundry:{RUN}:build:create:1");
         let mut count = Count::read(&[host_run(RUN, None, json!({ "create": 1 }))], None);
         assert!(count.unmade.contains(&create));
         let evident = count.settle(None, &HashSet::new(), &HashSet::new());
         assert!(evident.is_empty(), "{evident:?}");
         assert!(count.calls.contains_key(&create), "{:?}", count.calls);
         assert!(count.unsure.contains(&create), "{:?}", count.unsure);
+    }
+
+    mod vims_key_rule {
+        use super::*;
+
+        #[test]
+        fn a_build_whose_key_names_its_run_by_hash_reads_no_repo_and_still_counts_from_its_record()
+        {
+            let long = format!("acme__{}__7__1", "w".repeat(100));
+            let run: RunId = long.parse().unwrap();
+            let create = key(&run, Role::Build, &Step::Create, 1);
+            assert_eq!(
+                create,
+                "foundry:hff9e0319fa4e054d15bfefb32298c1d6:build:create:1"
+            );
+            assert_eq!(build_create_repo(&create), None);
+            let records = [host_run(&long, Some("wsp_9"), json!({ "create": 1 }))];
+            let count = Count::read(&records, Some(&[listed("wsp_9", Power::Running)]));
+            assert!(count.calls.contains_key(&create), "{:?}", count.calls);
+            assert_eq!(count.workspaces.len(), 1);
+            let mut book = Book::default();
+            book.ask(ask("wake", AskKind::Wake, 4));
+            assert!(
+                book.pass(&count, &HashSet::new(), 4, AT).is_empty(),
+                "the build named by hash holds its room"
+            );
+            assert_eq!(
+                keys(&book.pass(&count, &HashSet::new(), 8, AT + Duration::from_secs(10))),
+                ["wake"]
+            );
+        }
     }
 
     mod idle_book {

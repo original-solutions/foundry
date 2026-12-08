@@ -515,7 +515,7 @@ mod tests {
         assert_eq!(shown.id, "op_9");
         assert_eq!(shown.exit_code, Some(0));
         let made = fake
-            .new_workspace("golden:abc", Egress::Open, "k1")
+            .new_workspace("golden:abc", Egress::Open, "foundry:test:k1")
             .unwrap();
         assert_eq!(made.workspace.as_deref(), Some("wsp_1"));
     }
@@ -551,14 +551,14 @@ mod tests {
             Reply::ok(r#"{"id":"op_2","status":"running","workspaceId":"wsp_2"}"#),
         );
         let first = fake
-            .new_workspace("golden:abc", Egress::Open, "k1")
+            .new_workspace("golden:abc", Egress::Open, "foundry:test:k1")
             .unwrap();
         let again = fake
-            .new_workspace("golden:abc", Egress::Open, "k1")
+            .new_workspace("golden:abc", Egress::Open, "foundry:test:k1")
             .unwrap();
         assert_eq!(again, first);
         let next = fake
-            .new_workspace("golden:abc", Egress::Open, "k2")
+            .new_workspace("golden:abc", Egress::Open, "foundry:test:k2")
             .unwrap();
         assert_eq!(next.id, "op_2");
         assert_eq!(fake.calls().len(), 3);
@@ -568,17 +568,17 @@ mod tests {
     fn a_reused_key_with_a_different_request_is_refused() {
         let fake = FakeVims::new();
         fake.on("new", Reply::ok(NEW_OP));
-        fake.new_workspace("golden:abc", Egress::Open, "k1")
+        fake.new_workspace("golden:abc", Egress::Open, "foundry:test:k1")
             .unwrap();
         let error = fake
-            .new_workspace("golden:abc", Egress::Closed, "k1")
+            .new_workspace("golden:abc", Egress::Closed, "foundry:test:k1")
             .unwrap_err();
         let refusal = error.refusal().expect("a refusal");
         assert_eq!(refusal.code, "IDEMPOTENCY_KEY_REUSED");
         assert_eq!(refusal.limit, None);
         // The first request still holds the key.
         assert_eq!(
-            fake.new_workspace("golden:abc", Egress::Open, "k1")
+            fake.new_workspace("golden:abc", Egress::Open, "foundry:test:k1")
                 .unwrap()
                 .id,
             "op_1"
@@ -589,15 +589,16 @@ mod tests {
     fn standard_input_is_part_of_the_request_a_key_holds() {
         let fake = FakeVims::new();
         fake.on("exec", Reply::ok(r#"{"id":"op_5","status":"running"}"#));
-        fake.exec("wsp_1", &exec(&["cat"], b"one"), "k1").unwrap();
+        fake.exec("wsp_1", &exec(&["cat"], b"one"), "foundry:test:k1")
+            .unwrap();
         assert_eq!(
-            fake.exec("wsp_1", &exec(&["cat"], b"one"), "k1")
+            fake.exec("wsp_1", &exec(&["cat"], b"one"), "foundry:test:k1")
                 .unwrap()
                 .id,
             "op_5"
         );
         let error = fake
-            .exec("wsp_1", &exec(&["cat"], b"two"), "k1")
+            .exec("wsp_1", &exec(&["cat"], b"two"), "foundry:test:k1")
             .unwrap_err();
         assert_eq!(error.code(), Some("IDEMPOTENCY_KEY_REUSED"));
     }
@@ -607,14 +608,15 @@ mod tests {
         let fake = FakeVims::new();
         fake.on("pause", Reply::ok("{}"))
             .on("exec", Reply::ok(r#"{"id":"op_5","status":"running"}"#));
-        fake.pause("wsp_1", "k1").unwrap();
+        fake.pause("wsp_1", "foundry:test:k1").unwrap();
         assert_eq!(
-            fake.start("wsp_1", "k1").unwrap_err().code(),
+            fake.start("wsp_1", "foundry:test:k1").unwrap_err().code(),
             Some("IDEMPOTENCY_KEY_REUSED")
         );
-        fake.exec("wsp_1", &exec(&["true"], b""), "k2").unwrap();
+        fake.exec("wsp_1", &exec(&["true"], b""), "foundry:test:k2")
+            .unwrap();
         assert_eq!(
-            fake.exec("wsp_1", &exec(&["false"], b""), "k2")
+            fake.exec("wsp_1", &exec(&["false"], b""), "foundry:test:k2")
                 .unwrap_err()
                 .code(),
             Some("IDEMPOTENCY_KEY_REUSED")
@@ -636,13 +638,13 @@ mod tests {
             .on("new", Reply::ok(NEW_OP));
         for _ in 0..2 {
             assert!(matches!(
-                fake.new_workspace("golden:abc", Egress::Open, "k1"),
+                fake.new_workspace("golden:abc", Egress::Open, "foundry:test:k1"),
                 Err(VimsError::Unknown { .. })
             ));
-            assert_eq!(fake.operations_by_key("k1").unwrap(), vec![]);
+            assert_eq!(fake.operations_by_key("foundry:test:k1").unwrap(), vec![]);
         }
         assert_eq!(
-            fake.new_workspace("golden:abc", Egress::Open, "k1")
+            fake.new_workspace("golden:abc", Egress::Open, "foundry:test:k1")
                 .unwrap()
                 .id,
             "op_1"
@@ -654,19 +656,19 @@ mod tests {
         let fake = FakeVims::new();
         fake.on("new", Reply::ok(NEW_OP).dropped());
         let error = fake
-            .new_workspace("golden:abc", Egress::Open, "k1")
+            .new_workspace("golden:abc", Egress::Open, "foundry:test:k1")
             .unwrap_err();
         assert!(
             matches!(error, VimsError::Timeout { seconds: 30, .. }),
             "{error:?}"
         );
-        let found = fake.operations_by_key("k1").unwrap();
+        let found = fake.operations_by_key("foundry:test:k1").unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].id, "op_1");
         assert_eq!(found[0].workspace.as_deref(), Some("wsp_1"));
         // Sent again with the same key, the call is answered with what Vims took.
         assert_eq!(
-            fake.new_workspace("golden:abc", Egress::Open, "k1")
+            fake.new_workspace("golden:abc", Egress::Open, "foundry:test:k1")
                 .unwrap()
                 .id,
             "op_1"
@@ -677,9 +679,9 @@ mod tests {
     fn a_key_never_sent_finds_no_operation() {
         let fake = FakeVims::new();
         fake.on("new", Reply::ok(NEW_OP));
-        fake.new_workspace("golden:abc", Egress::Open, "k1")
+        fake.new_workspace("golden:abc", Egress::Open, "foundry:test:k1")
             .unwrap();
-        assert_eq!(fake.operations_by_key("k9").unwrap(), vec![]);
+        assert_eq!(fake.operations_by_key("foundry:test:k9").unwrap(), vec![]);
     }
 
     #[test]
@@ -688,12 +690,12 @@ mod tests {
         fake.on("new", Reply::timeout())
             .on("new", Reply::ok(NEW_OP));
         assert!(matches!(
-            fake.new_workspace("golden:abc", Egress::Open, "k1"),
+            fake.new_workspace("golden:abc", Egress::Open, "foundry:test:k1"),
             Err(VimsError::Timeout { .. })
         ));
-        assert_eq!(fake.operations_by_key("k1").unwrap(), vec![]);
+        assert_eq!(fake.operations_by_key("foundry:test:k1").unwrap(), vec![]);
         assert_eq!(
-            fake.new_workspace("golden:abc", Egress::Open, "k1")
+            fake.new_workspace("golden:abc", Egress::Open, "foundry:test:k1")
                 .unwrap()
                 .id,
             "op_1"
@@ -709,16 +711,16 @@ mod tests {
         )
         .on("new", Reply::ok(NEW_OP));
         let refused = fake
-            .new_workspace("golden:abc", Egress::Open, "k1")
+            .new_workspace("golden:abc", Egress::Open, "foundry:test:k1")
             .unwrap_err();
         assert_eq!(refused.refusal().unwrap().limit, Some(Limit::Quota));
         assert_eq!(
-            fake.new_workspace("golden:abc", Egress::Open, "k1")
+            fake.new_workspace("golden:abc", Egress::Open, "foundry:test:k1")
                 .unwrap_err(),
             refused
         );
         assert_eq!(
-            fake.new_workspace("golden:abc", Egress::Open, "k2")
+            fake.new_workspace("golden:abc", Egress::Open, "foundry:test:k2")
                 .unwrap()
                 .id,
             "op_1"
@@ -730,22 +732,23 @@ mod tests {
         let fake = FakeVims::new();
         fake.on("operation list", Reply::ok("[]"))
             .on("new", Reply::ok(NEW_OP).dropped());
-        let _ = fake.new_workspace("golden:abc", Egress::Open, "k1");
-        assert_eq!(fake.operations_by_key("k1").unwrap(), vec![]);
-        assert_eq!(fake.operations_by_key("k1").unwrap().len(), 1);
+        let _ = fake.new_workspace("golden:abc", Egress::Open, "foundry:test:k1");
+        assert_eq!(fake.operations_by_key("foundry:test:k1").unwrap(), vec![]);
+        assert_eq!(fake.operations_by_key("foundry:test:k1").unwrap().len(), 1);
     }
 
     #[test]
     fn every_call_is_recorded_in_order_with_its_input() {
         let fake = FakeVims::new();
         fake.on("exec", Reply::ok(r#"{"id":"op_5","status":"running"}"#));
-        fake.exec("wsp_1", &exec(&["cat"], b"body"), "k1").unwrap();
+        fake.exec("wsp_1", &exec(&["cat"], b"body"), "foundry:test:k1")
+            .unwrap();
         let _ = fake.show("wsp_1");
         let calls = fake.calls();
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].command(), "exec");
         assert_eq!(calls[0].stdin(), b"body");
-        assert_eq!(calls[0].key(), Some("k1"));
+        assert_eq!(calls[0].key(), Some("foundry:test:k1"));
         assert_eq!(calls[1].command(), "show");
         assert_eq!(calls[1].argv(), ["show", "wsp_1", "--json"]);
     }
@@ -777,21 +780,27 @@ mod tests {
             fake.exec(
                 "wsp_1",
                 &exec(&["bash", "-lc", "# foundry:probe\ntrue"], b""),
-                "k1"
+                "foundry:test:k1"
             )
             .unwrap()
             .id,
             "op_probe"
         );
         assert_eq!(
-            fake.exec("wsp_1", &exec(&["cat"], b"the secret body"), "k2")
-                .unwrap()
-                .id,
+            fake.exec(
+                "wsp_1",
+                &exec(&["cat"], b"the secret body"),
+                "foundry:test:k2"
+            )
+            .unwrap()
+            .id,
             "op_body"
         );
         // A call neither needle matches is answered by the command's own script.
         assert_eq!(
-            fake.exec("wsp_1", &exec(&["true"], b""), "k3").unwrap().id,
+            fake.exec("wsp_1", &exec(&["true"], b""), "foundry:test:k3")
+                .unwrap()
+                .id,
             "op_any"
         );
     }
@@ -803,12 +812,13 @@ mod tests {
             .when("exec", "needle-a", Reply::ok(r#"{"id":"op_a2"}"#))
             .when("exec", "needle-b", Reply::ok(r#"{"id":"op_b1"}"#));
         let id = |what: &str, key: &str| fake.exec("wsp_1", &exec(&[what], b""), key).unwrap().id;
-        assert_eq!(id("needle-b", "k1"), "op_b1");
-        assert_eq!(id("needle-a", "k2"), "op_a1");
-        assert_eq!(id("needle-a", "k3"), "op_a2");
+        assert_eq!(id("needle-b", "foundry:test:k1"), "op_b1");
+        assert_eq!(id("needle-a", "foundry:test:k2"), "op_a1");
+        assert_eq!(id("needle-a", "foundry:test:k3"), "op_a2");
         // Each reply is spent once: the queue for `a` is empty, so nothing answers.
         assert!(
-            fake.exec("wsp_1", &exec(&["needle-a"], b""), "k4").is_err(),
+            fake.exec("wsp_1", &exec(&["needle-a"], b""), "foundry:test:k4")
+                .is_err(),
             "a spent needle answers nothing"
         );
     }
@@ -821,14 +831,15 @@ mod tests {
             "needle-a",
             Reply::ok(r#"{"id":"op_a1","status":"running"}"#),
         );
-        fake.exec("wsp_1", &exec(&["needle-a"], b""), "k1").unwrap();
+        fake.exec("wsp_1", &exec(&["needle-a"], b""), "foundry:test:k1")
+            .unwrap();
         assert_eq!(
-            fake.exec("wsp_1", &exec(&["needle-a"], b""), "k1")
+            fake.exec("wsp_1", &exec(&["needle-a"], b""), "foundry:test:k1")
                 .unwrap()
                 .id,
             "op_a1"
         );
-        assert_eq!(fake.operations_by_key("k1").unwrap().len(), 1);
+        assert_eq!(fake.operations_by_key("foundry:test:k1").unwrap().len(), 1);
     }
 
     #[test]
@@ -845,5 +856,53 @@ mod tests {
         assert_eq!(operation.id, "op_read");
         assert_eq!(fake.calls()[0].key(), None);
         assert_eq!(fake.calls()[0].command(), "exec");
+    }
+
+    mod vims_key_rule {
+        use super::*;
+
+        fn refusal(error: VimsError) -> (String, String) {
+            let VimsError::Refused { refusal, .. } = error else {
+                panic!("{error:?}");
+            };
+            (refusal.code, refusal.message)
+        }
+
+        #[test]
+        fn a_key_vims_would_refuse_is_refused_as_vims_refuses_it_and_holds_nothing() {
+            let fake = FakeVims::new();
+            fake.on("new", Reply::ok(NEW_OP));
+            let invalid = [
+                "k1".to_owned(),
+                "new".to_owned(),
+                "foundry/acme__widgets__7__1/build/create/1".to_owned(),
+                "foundry:acme widgets:create:1".to_owned(),
+                format!("foundry:{}", "a".repeat(121)),
+            ];
+            for key in &invalid {
+                let refused = fake
+                    .new_workspace("golden:abc", Egress::Open, key)
+                    .unwrap_err();
+                assert_eq!(
+                    refusal(refused),
+                    (
+                        "INVALID_ARGUMENT".to_owned(),
+                        "idempotencyKey is invalid".to_owned()
+                    ),
+                    "{key}"
+                );
+                assert_eq!(
+                    refusal(fake.operations_by_key(key).unwrap_err()).0,
+                    "INVALID_ARGUMENT",
+                    "{key}"
+                );
+            }
+            let longest = format!("foundry:{}", "a".repeat(120));
+            let made = fake
+                .new_workspace("golden:abc", Egress::Open, &longest)
+                .unwrap();
+            assert_eq!(made.workspace.as_deref(), Some("wsp_1"));
+            assert_eq!(fake.operations_by_key(&longest).unwrap().len(), 1);
+        }
     }
 }

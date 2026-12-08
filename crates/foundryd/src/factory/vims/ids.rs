@@ -94,8 +94,8 @@ mod tests {
     fn the_create_key_without_its_attempt_is_the_key_up_to_the_attempt() {
         let with = key(&run(), Role::Build, &Step::Create, 3);
         let base = create_key_base(&run(), Role::Build);
-        assert_eq!(base, "foundry/acme__widgets__7__2/build/create");
-        assert_eq!(with, format!("{base}/3"));
+        assert_eq!(base, "foundry:acme__widgets__7__2:build:create");
+        assert_eq!(with, format!("{base}:3"));
     }
 
     #[test]
