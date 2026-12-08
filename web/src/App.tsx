@@ -63,10 +63,6 @@ function Layout() {
   const sessionsPage = narrow && pageAt === pathname;
   const [sessionIn, setSessionIn] = useState<{ id: string; name: string }>();
   const [taskWarning, setTaskWarning] = useState<string>();
-  const started = (session: string, warning: string | null) => {
-    land(session);
-    setTaskWarning(warning ?? undefined);
-  };
   const launch = useCreateWorkspace();
   const navigate = useNavigate();
   const located = terminalId ? locate(machines, terminalId, state.hostSessions, state.hostWorkspaces) : undefined;
@@ -76,6 +72,10 @@ function Layout() {
       ? { kind: "session", id: located.session, name: located.name, title: located.title, glyph: located.glyph, label: located.label, workspace: located.workspace.id }
       : { kind: "shell", name: located.name };
   const { attached, split, pair, changed, closePane, openBeside, closeSplit, land } = usePanes({ terminalId, machines, records: state.records, located });
+  const started = (session: string, warning: string | null) => {
+    land(session);
+    setTaskWarning(warning ?? undefined);
+  };
 
   const show = (id: string) => void navigate({ to: "/terminals/$terminalId", params: { terminalId: id } });
   const { spoken, news, ...notify } = useAlerts(machines, sent.synced, show);
