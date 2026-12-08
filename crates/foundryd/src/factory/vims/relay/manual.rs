@@ -4094,6 +4094,156 @@ mod tests {
         }
     }
 
+    mod create_reading {
+        use super::*;
+
+        fn entry(id: &str, state: OpState, workspace: Option<&str>) -> Operation {
+            Operation {
+                id: id.to_owned(),
+                state,
+                exit_code: None,
+                error: None,
+                error_message: None,
+                workspace: workspace.map(str::to_owned),
+            }
+        }
+
+        fn refused(id: &str) -> Operation {
+            entry(id, OpState::Other("refused".to_owned()), None)
+        }
+
+        #[test]
+        fn a_create_keys_operations_read_as_one_answer() {
+            let running = entry("op_1", OpState::Running, None);
+            let unknown = entry("op_1", OpState::Other("paused".to_owned()), None);
+            let finished = entry("op_1", OpState::Finished, None);
+            let failed = entry("op_1", OpState::Failed, None);
+            let cancelled = entry("op_1", OpState::Cancelled, None);
+            let rejected = entry("op_1", OpState::Other("rejected".to_owned()), None);
+            let rows: Vec<(&str, Vec<Operation>, Creation)> = vec![
+                ("nothing under the key", vec![], Creation::Unsent),
+                (
+                    "a wsp entry names the workspace",
+                    vec![
+                        entry("op_1", OpState::Finished, None),
+                        entry(MADE, OpState::Running, None),
+                    ],
+                    Creation::Named(MADE.to_owned()),
+                ),
+                (
+                    "a wsp entry alone names the workspace",
+                    vec![entry(MADE, OpState::Running, None)],
+                    Creation::Named(MADE.to_owned()),
+                ),
+                (
+                    "a finished operation names the workspace",
+                    vec![entry("op_1", OpState::Finished, Some(MADE))],
+                    Creation::Named(MADE.to_owned()),
+                ),
+                (
+                    "a refusal",
+                    vec![refused("op_1")],
+                    Creation::Refused {
+                        operation: refused("op_1"),
+                        made: None,
+                    },
+                ),
+                (
+                    "a rejection",
+                    vec![rejected.clone()],
+                    Creation::Refused {
+                        operation: rejected,
+                        made: None,
+                    },
+                ),
+                (
+                    "a failure made nothing",
+                    vec![failed.clone()],
+                    Creation::Ended {
+                        operation: failed,
+                        made: None,
+                    },
+                ),
+                (
+                    "a cancel made nothing",
+                    vec![cancelled.clone()],
+                    Creation::Ended {
+                        operation: cancelled,
+                        made: None,
+                    },
+                ),
+                (
+                    "a failure that named a workspace",
+                    vec![entry("op_1", OpState::Failed, Some(MADE))],
+                    Creation::Ended {
+                        operation: entry("op_1", OpState::Failed, Some(MADE)),
+                        made: Some(MADE.to_owned()),
+                    },
+                ),
+                (
+                    "still running",
+                    vec![running.clone()],
+                    Creation::Running {
+                        operation: running,
+                        made: None,
+                    },
+                ),
+                (
+                    "a state this build does not know is still running",
+                    vec![unknown.clone()],
+                    Creation::Running {
+                        operation: unknown,
+                        made: None,
+                    },
+                ),
+                (
+                    "still running and naming its workspace",
+                    vec![entry("op_1", OpState::Running, Some(MADE))],
+                    Creation::Running {
+                        operation: entry("op_1", OpState::Running, Some(MADE)),
+                        made: Some(MADE.to_owned()),
+                    },
+                ),
+                (
+                    "a running operation outranks a finished one",
+                    vec![
+                        entry("op_1", OpState::Running, None),
+                        entry("op_2", OpState::Finished, None),
+                    ],
+                    Creation::Running {
+                        operation: entry("op_1", OpState::Running, None),
+                        made: None,
+                    },
+                ),
+                (
+                    "finished naming no workspace",
+                    vec![finished.clone()],
+                    Creation::Unnamed(finished),
+                ),
+                (
+                    "a finished operation outranks a refusal and a failure",
+                    vec![
+                        entry("op_1", OpState::Finished, None),
+                        refused("op_2"),
+                        entry("op_3", OpState::Failed, None),
+                    ],
+                    Creation::Unnamed(entry("op_1", OpState::Finished, None)),
+                ),
+                (
+                    "the last of a refusal and a failure answers",
+                    vec![refused("op_1"), entry("op_2", OpState::Failed, None)],
+                    Creation::Ended {
+                        operation: entry("op_2", OpState::Failed, None),
+                        made: None,
+                    },
+                ),
+            ];
+            for (row, found, want) in rows {
+                assert_eq!(creation(found), want, "{row}");
+            }
+        }
+    }
+
     mod archive_mark {
         use super::*;
 
