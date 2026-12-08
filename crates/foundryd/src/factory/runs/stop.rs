@@ -1088,6 +1088,20 @@ mod tests {
         rig.worker.calls()
     }
 
+    #[derive(Clone, Copy)]
+    enum PullState {
+        Open,
+        Merged,
+        Closed,
+    }
+
+    fn pull(state: PullState) -> crate::factory::github::PullRequest {
+        let mut pull = FakePull::new(12, BRANCH, SHA).pull;
+        pull.open = matches!(state, PullState::Open);
+        pull.merged = matches!(state, PullState::Merged);
+        pull
+    }
+
     fn stuck_comments(rig: &Rig) -> usize {
         rig.fake
             .comments(REPO, ISSUE)
@@ -1760,6 +1774,12 @@ mod tests {
                     .iter()
                     .any(|step| step.starts_with("stuck-stop"))
             );
+            assert!(
+                rig.steps(&run)
+                    .iter()
+                    .any(|step| step.starts_with("stuck-commenting"))
+            );
+            assert_eq!(stuck_comments(&rig), 0);
             assert!(!rig.finished(&run));
             assert_eq!(
                 pass(&rig, &run),
@@ -2014,11 +2034,9 @@ mod tests {
                 },
             );
             rig.fake.set_closed(REPO, ISSUE, true);
-            let mut pull = FakePull::new(12, BRANCH, SHA).pull;
-            pull.is_draft = false;
-            pull.open = false;
-            pull.merged = true;
-            rig.fake.set_pull(REPO, pull);
+            let mut merged = pull(PullState::Merged);
+            merged.is_draft = false;
+            rig.fake.set_pull(REPO, merged);
             assert_eq!(pass(&rig, &run), StopStep::Ended);
             assert!(rig.finished(&run));
             assert!(rig.fake.writes().is_empty());
@@ -2070,7 +2088,6 @@ mod tests {
 
     mod reconcile_a_run {
         use super::*;
-        use crate::factory::github::PullRequest;
         use crate::factory::github::read::ApprovalIssue;
         use crate::factory::messages::{
             CANNOT_CONFIRM, CANNOT_VERIFY_DURING_BUILD, CHANGED_DURING_BUILD,
@@ -2097,13 +2114,6 @@ mod tests {
             }
         }
 
-        fn pull(state: &'static str) -> PullRequest {
-            let mut pull = FakePull::new(12, BRANCH, SHA).pull;
-            pull.open = state == "OPEN";
-            pull.merged = state == "MERGED";
-            pull
-        }
-
         fn fws() -> WorkspaceId {
             WorkspaceId(uuid::Uuid::from_u128(0xf11))
         }
@@ -2114,7 +2124,7 @@ mod tests {
             rig.moved(&run, State::Building, State::PrOpen);
             rig.fake.set_labels(REPO, ISSUE, &["factory:pr-open"]);
             rig.fake.set_assignees(REPO, ISSUE, &[]);
-            rig.fake.set_pull(REPO, pull("OPEN"));
+            rig.fake.set_pull(REPO, pull(PullState::Open));
             rig.view = StoreView::builder().online(rig.machine).build();
             (rig, run)
         }
@@ -2203,7 +2213,15 @@ mod tests {
         }
 
         fn text_reads(rig: &Rig) -> usize {
-            counted(&rig.fake, Op::TextCheck, ISSUE)
+            [
+                Op::Approval,
+                Op::ClaimedApproval,
+                Op::TextCheck,
+                Op::TextEditedSince,
+            ]
+            .into_iter()
+            .map(|op| counted(&rig.fake, op, ISSUE))
+            .sum()
         }
 
         fn steps_starting(rig: &Rig, run: &RunId, prefix: &str) -> Vec<String> {
@@ -2371,7 +2389,7 @@ mod tests {
             fn leaves_the_draft_pull_request_open_and_does_not_mark_it_ready() {
                 let (rig, run) = building_run();
                 rig.write(&run, pr_opened());
-                rig.fake.set_pull(REPO, pull("OPEN"));
+                rig.fake.set_pull(REPO, pull(PullState::Open));
                 rig.fake.set_history(REPO, ISSUE, stranger_edited());
                 assert!(matches!(pass(&rig, &run), ReconcileStep::Stopped { .. }));
                 assert_eq!(counted(&rig.fake, Op::MarkPrReady, 12), 0);
@@ -2548,7 +2566,7 @@ mod tests {
                 rig.write(&run, pr_opened());
                 rig.fake.set_history(REPO, ISSUE, stranger_edited());
                 rig.fake.set_closed(REPO, ISSUE, true);
-                rig.fake.set_pull(REPO, pull("MERGED"));
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 let events = rig.events(&run).len();
                 assert_eq!(
                     pass(&rig, &run),
@@ -2565,7 +2583,7 @@ mod tests {
                 rig.write(&run, pr_opened());
                 rig.fake.set_history(REPO, ISSUE, stranger_edited());
                 rig.fake.set_closed(REPO, ISSUE, true);
-                rig.fake.set_pull(REPO, pull("MERGED"));
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
                 let events = rig.events(&run).len();
                 assert_eq!(
@@ -2584,7 +2602,7 @@ mod tests {
                 rig.write(&run, pr_opened());
                 rig.fake.set_history(REPO, ISSUE, stranger_edited());
                 rig.fake.set_closed(REPO, ISSUE, true);
-                rig.fake.set_pull(REPO, pull("CLOSED"));
+                rig.fake.set_pull(REPO, pull(PullState::Closed));
                 assert!(matches!(pass(&rig, &run), ReconcileStep::Stopped { .. }));
                 assert_eq!(rig.fake.labels(REPO, ISSUE), vec!["factory:stuck"]);
             }
@@ -2595,7 +2613,7 @@ mod tests {
                 rig.write(&run, pr_opened());
                 rig.fake.set_history(REPO, ISSUE, stranger_edited());
                 rig.fake.set_closed(REPO, ISSUE, true);
-                rig.fake.set_pull(REPO, pull("CLOSED"));
+                rig.fake.set_pull(REPO, pull(PullState::Closed));
                 rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
                 assert!(rig.finished(&run));
@@ -2672,7 +2690,7 @@ mod tests {
                     .online(rig.machine)
                     .workspace(workspace_record(rig.machine, ws(), BRANCH))
                     .build();
-                rig.fake.set_pull(REPO, pull("MERGED"));
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
                 assert!(rig.finished(&run));
                 assert!(
@@ -2688,7 +2706,7 @@ mod tests {
             fn a_merged_pull_request_ends_a_pr_open_run_and_archives_a_feedback_workspace() {
                 let (mut rig, run) = pr_open_run();
                 with_feedback_workspace(&mut rig, None);
-                rig.fake.set_pull(REPO, pull("MERGED"));
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
                 assert_eq!(archive_calls(&rig), vec![fws()]);
                 assert!(rig.finished(&run));
@@ -2714,7 +2732,7 @@ mod tests {
             fn a_closed_pull_request_ends_a_pr_open_run_as_closed() {
                 let (mut rig, run) = pr_open_run();
                 with_feedback_workspace(&mut rig, None);
-                rig.fake.set_pull(REPO, pull("CLOSED"));
+                rig.fake.set_pull(REPO, pull(PullState::Closed));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
                 assert_eq!(outcome(&rig, &run)["pr_end"], "closed");
                 assert_eq!(archive_calls(&rig), vec![fws()]);
@@ -2799,7 +2817,7 @@ mod tests {
                 let (rig, run) = building_run();
                 rig.write(&run, pr_opened());
                 rig.fake.set_closed(REPO, ISSUE, true);
-                rig.fake.set_pull(REPO, pull("MERGED"));
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
                 assert_eq!(outcome(&rig, &run)["pr_end"], "merged");
                 assert_eq!(archive_calls(&rig), vec![ws()]);
@@ -2809,7 +2827,7 @@ mod tests {
             fn a_workspace_already_archived_is_not_asked_for_again() {
                 let (mut rig, run) = pr_open_run();
                 with_feedback_workspace(&mut rig, None);
-                rig.fake.set_pull(REPO, pull("MERGED"));
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 rig.step(&run, &format!("reconcile-archiving {FEEDBACK_WS}"));
                 rig.step(&run, &format!("reconcile-archived {FEEDBACK_WS}"));
                 rig.step(&run, "reconcile-session-ended");
@@ -2821,7 +2839,7 @@ mod tests {
             fn an_archive_the_worker_calls_not_live_counts_as_done() {
                 let (mut rig, run) = pr_open_run();
                 with_feedback_workspace(&mut rig, None);
-                rig.fake.set_pull(REPO, pull("MERGED"));
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 rig.worker
                     .on_archive(Err(crate::factory::worker::WorkerError::Failed(
                         "workspace is not a live workspace of this machine".into(),
@@ -2837,7 +2855,7 @@ mod tests {
                     &mut rig,
                     Some(crate::factory::runs::progress::UNREACHABLE_FOR),
                 );
-                rig.fake.set_pull(REPO, pull("MERGED"));
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
                 assert!(calls(&rig).is_empty());
                 assert_eq!(
@@ -2852,7 +2870,7 @@ mod tests {
                 let (mut rig, run) = pr_open_run();
                 with_feedback_workspace(&mut rig, Some(Duration::from_secs(60)));
                 rig.snapshot = Some(snapshot_holding(&["factory:pr-open"], &[], UPDATED));
-                rig.fake.set_pull(REPO, pull("MERGED"));
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 rig.worker
                     .on_archive(Err(crate::factory::worker::WorkerError::Unreachable(
                         "timed out".into(),
@@ -2887,7 +2905,7 @@ mod tests {
             fn a_machine_that_does_not_answer_yet_is_waited_for_and_asked_again() {
                 let (mut rig, run) = pr_open_run();
                 with_feedback_workspace(&mut rig, Some(Duration::from_secs(60)));
-                rig.fake.set_pull(REPO, pull("MERGED"));
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 rig.worker
                     .on_archive(Err(crate::factory::worker::WorkerError::Unreachable(
                         "timed out".into(),
@@ -2908,7 +2926,7 @@ mod tests {
             fn a_lost_lease_ends_nothing_and_archives_nothing() {
                 let (mut rig, run) = pr_open_run();
                 with_feedback_workspace(&mut rig, None);
-                rig.fake.set_pull(REPO, pull("MERGED"));
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 rig.guard = Box::new(Lost);
                 let error = reconcile(&rig.ctx(), &run).unwrap_err();
                 assert!(matches!(error, RunError::LeaseLost(_)), "{error}");
@@ -2920,7 +2938,7 @@ mod tests {
             fn a_tracker_failure_leaves_nothing_half_done_and_the_next_pass_ends_the_run_once() {
                 let (mut rig, run) = pr_open_run();
                 with_feedback_workspace(&mut rig, None);
-                rig.fake.set_pull(REPO, pull("MERGED"));
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 rig.fake.fail(Op::PullRequest, 1);
                 let events = rig.events(&run).len();
                 let error = reconcile(&rig.ctx(), &run).unwrap_err();
@@ -2946,7 +2964,7 @@ mod tests {
                     .workspace(workspace_record(rig.machine, resume, "fac/8-1-r1"))
                     .workspace(workspace_record(rig.machine, fws(), "fac/8-1-f1"))
                     .build();
-                rig.fake.set_pull(REPO, pull("MERGED"));
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 rig.worker.on_archive(Ok(()));
                 rig.worker
                     .on_archive(Err(crate::factory::worker::WorkerError::Failed(
@@ -3130,7 +3148,7 @@ mod tests {
             fn a_live_read_made_to_judge_a_stop_that_finds_the_runs_own_merge_ends_the_run() {
                 let (mut rig, run) = building_run();
                 rig.write(&run, pr_opened());
-                rig.fake.set_pull(REPO, pull("MERGED"));
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
                 rig.fake.set_labels(REPO, ISSUE, &[]);
                 rig.fake.set_closed(REPO, ISSUE, true);
                 rig.snapshot = Some(snapshot_holding(&["factory:triage"], &[LOGIN], UPDATED));
@@ -3399,6 +3417,12 @@ mod tests {
                 rig.fake.set_labels(REPO, ISSUE, &[]);
                 rig.fake.fail(Op::CreateIssueComment, 1);
                 assert!(reconcile(&rig.ctx(), &run).is_err());
+                assert!(
+                    rig.steps(&run)
+                        .iter()
+                        .any(|step| step.starts_with("stuck-commenting"))
+                );
+                assert_eq!(stuck_comments(&rig), 0);
                 assert!(!rig.finished(&run));
                 assert_eq!(
                     pass(&rig, &run),
