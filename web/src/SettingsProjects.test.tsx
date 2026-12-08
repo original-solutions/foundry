@@ -1398,18 +1398,28 @@ describe("SettingsProjects: the projects table", () => {
 
     it("reads held on N/N machines when every machine it knows holds the login", async () => {
       await show({ factory, machines, held: { m1: held(["os-factory"]), m2: held(["os-factory"]) } });
-      expect(within(block("demo")).getByTestId("coverage").textContent).toBe("os-factory · held on 2/2 machines");
+      const line = within(block("demo")).getByTestId("coverage");
+      expect(line.textContent).toBe("held on 2/2 machines");
+      expect(line.getAttribute("title")).toBe("os-factory");
     });
 
-    it("names each login on its compact line, so two fully held logins read apart", async () => {
+    it("gives each fully held login its own compact line, titled with that login", async () => {
       const two = { p1: { ...factory.p1, logins: ["os-factory", "os-backup"] } };
       await show({ factory: two, machines, held: { m1: held(["os-factory", "os-backup"]), m2: held(["os-factory", "os-backup"]) } });
-      expect(within(block("demo")).getAllByTestId("coverage").map((l) => l.textContent)).toEqual(["os-factory · held on 2/2 machines", "os-backup · held on 2/2 machines"]);
+      const lines = within(block("demo")).getAllByTestId("coverage");
+      expect(lines.map((l) => l.textContent)).toEqual(["held on 2/2 machines", "held on 2/2 machines"]);
+      expect(lines.map((l) => l.getAttribute("title"))).toEqual(["os-factory", "os-backup"]);
     });
 
-    it("keeps the amber line, not the compact one, when every machine holds the login but none is online", async () => {
+    it("reads held on N/N machines when every machine it knows holds the login, even when none is online", async () => {
       const away = [machine("m1", "personal-mac", "offline"), machine("m2", "studio-mini", "offline")];
       await show({ factory, machines: away, held: { m1: held(["os-factory"]), m2: held(["os-factory"]) } });
+      expect(within(block("demo")).getByTestId("coverage").textContent).toBe("held on 2/2 machines");
+    });
+
+    it("keeps the amber line when no online machine reports the login and a machine is missing it", async () => {
+      const away = [machine("m1", "personal-mac", "offline"), machine("m2", "studio-mini", "offline")];
+      await show({ factory, machines: away, held: { m1: held(["os-factory"]), m2: held([]) } });
       expect(within(block("demo")).getByTestId("coverage").textContent).toBe("No online machine reports holding this login.");
     });
 
