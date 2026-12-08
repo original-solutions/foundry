@@ -348,6 +348,7 @@ mod view {
     #[test]
     fn a_session_with_no_owner_reads_as_unreachable_so_the_run_is_not_interrupted() {
         let relayed = Relayed::new();
+        super::never_recorded::record(&relayed, SessionTask::Factory { run: run() });
         let view = read(&relayed);
         assert_eq!(
             view.session_state(session()),
@@ -2483,5 +2484,158 @@ mod typed_send_step {
                 assert_eq!(keyboard_after(text), waiting, "{text:?}");
             }
         }
+    }
+}
+
+mod never_recorded {
+    use super::*;
+    use foundry_proto::factory::{FactoryBody, FactoryRecord, HostSession};
+
+    pub fn record(relayed: &Relayed, task: SessionTask) {
+        let mut store = relayed.rig.store.lock().unwrap();
+        let version = store.own_next_factory_version().unwrap();
+        let record = FactoryRecord {
+            owner: me(),
+            version,
+            body: FactoryBody::HostSession(HostSession {
+                session: session(),
+                generation: 3,
+                owner: me(),
+                workspace: build_id(),
+                project: project(),
+                task,
+                state: SessionState::Working,
+                offset: 0,
+                prompts: 0,
+                steps: Default::default(),
+                sent: None,
+                acted: None,
+                keyboard: Default::default(),
+                open: None,
+                power: Power::Running,
+                pane: None,
+                stop_pending: false,
+                prompt_unconfirmed: false,
+                fresh_resume: false,
+                failure: None,
+                attempts: Default::default(),
+            }),
+        };
+        store.apply_factory(&record, me()).unwrap();
+    }
+
+    #[test]
+    fn a_session_with_no_owner_and_no_record_is_not_listed() {
+        let relayed = Relayed::new();
+        let view = relayed.view(&relayed.relay);
+        assert_eq!(view.session_of(build_id()), None);
+        assert!(view.session_turn(session()).is_none());
+        assert_eq!(view.session_state(session()), None);
+    }
+
+    #[test]
+    fn a_session_with_no_owner_and_a_record_of_another_task_is_not_listed() {
+        let relayed = Relayed::new();
+        record(&relayed, SessionTask::Manual);
+        let view = relayed.view(&relayed.relay);
+        assert_eq!(view.session_of(build_id()), None);
+        assert!(view.session_turn(session()).is_none());
+    }
+
+    #[test]
+    fn a_session_with_no_owner_and_a_record_of_this_run_reads_as_unreachable_at_turn_zero() {
+        let relayed = Relayed::new();
+        record(&relayed, SessionTask::Factory { run: run() });
+        let view = relayed.view(&relayed.relay);
+        assert!(view.session_of(build_id()).is_some());
+        assert_eq!(
+            view.session_state(session()),
+            Some(SessionState::Unreachable)
+        );
+        assert_eq!(view.session_turn(session()).unwrap().turn, 0);
+    }
+
+    #[test]
+    fn a_session_with_no_owner_whose_record_cannot_be_read_reads_as_unreachable_at_turn_zero() {
+        let relayed = Relayed::new();
+        record(&relayed, SessionTask::Factory { run: run() });
+        let changed = rusqlite::Connection::open(relayed.rig._dir.path().join("foundry.db"))
+            .unwrap()
+            .execute(
+                "UPDATE factory_records SET record = 'not json' WHERE kind = 'host_session'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+        assert!(
+            relayed
+                .rig
+                .store
+                .lock()
+                .unwrap()
+                .newest_host_session(session())
+                .is_err()
+        );
+        let view = relayed.view(&relayed.relay);
+        assert!(view.session_of(build_id()).is_some());
+        assert_eq!(
+            view.session_state(session()),
+            Some(SessionState::Unreachable)
+        );
+        assert_eq!(view.session_turn(session()).unwrap().turn, 0);
+    }
+
+    #[test]
+    fn an_owned_session_with_no_record_reads_as_today_while_vims_is_signed_out() {
+        let relayed = Relayed::new();
+        let signed_in = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let spy = relayed.rig.spy.clone();
+        let on = signed_in.clone();
+        let relay = Arc::new(Relay::new(
+            me(),
+            relayed.rig.store.clone(),
+            relayed.rig._dir.path().join("relay"),
+            relayed.clock.clone(),
+            Box::new(move || {
+                on.load(std::sync::atomic::Ordering::SeqCst)
+                    .then(|| spy.clone() as Arc<dyn Vims>)
+            }),
+            None,
+            Arc::new(|text: &str| text.to_owned()),
+        ));
+        relayed
+            .rig
+            .worker()
+            .with_relay(relay.clone())
+            .start_session(build_id(), start(), first())
+            .unwrap();
+        signed_in.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(relay.standing(session()).is_some());
+        let stored = relayed
+            .rig
+            .store
+            .lock()
+            .unwrap()
+            .newest_host_session(session())
+            .unwrap();
+        assert_eq!(stored, None);
+        let view = relayed.view(&relay);
+        assert_eq!(
+            view.session_state(session()),
+            Some(SessionState::Unreachable)
+        );
+        assert_eq!(view.session_turn(session()).unwrap().turn, 0);
+    }
+
+    #[test]
+    fn a_restarted_relay_lists_a_launched_session_before_it_owns_it_again() {
+        let relayed = Relayed::new();
+        relayed.started();
+        let restarted = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let view = relayed.view(&restarted);
+        assert_eq!(
+            view.session_state(session()),
+            Some(SessionState::Unreachable)
+        );
     }
 }
