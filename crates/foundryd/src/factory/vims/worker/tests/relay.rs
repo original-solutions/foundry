@@ -2639,3 +2639,82 @@ mod never_recorded {
         );
     }
 }
+
+mod unowned_rule {
+    use super::never_recorded::record;
+    use super::*;
+
+    fn change(relayed: &Relayed, change: impl FnOnce(&mut VimsWorkspace)) {
+        relayed
+            .worker()
+            .write_entry(&run(), Role::Build, change)
+            .unwrap();
+    }
+
+    fn listed(relayed: &Relayed) -> bool {
+        relayed
+            .view(&relayed.relay)
+            .session_of(build_id())
+            .is_some()
+    }
+
+    fn reowned(relayed: &Relayed) -> bool {
+        relayed.worker().tidy();
+        relayed.relay.owns(session())
+    }
+
+    #[test]
+    fn a_session_of_this_run_whose_workspace_has_no_vims_id_is_not_listed_nor_owned() {
+        let relayed = Relayed::new();
+        record(&relayed, SessionTask::Factory { run: run() });
+        change(&relayed, |entry| entry.vims_id = None);
+        assert!(!listed(&relayed));
+        assert!(!reowned(&relayed));
+        assert!(!listed(&relayed));
+    }
+
+    #[test]
+    fn a_session_of_this_run_whose_turns_are_ending_is_not_listed_as_it_is_not_owned() {
+        let relayed = Relayed::new();
+        record(&relayed, SessionTask::Factory { run: run() });
+        change(&relayed, |entry| {
+            entry.attempts.insert(Step::EndTurn(1).to_string(), 1);
+        });
+        let before = listed(&relayed);
+        let owned = reowned(&relayed);
+        assert!(!owned);
+        assert_eq!(before, owned);
+        assert_eq!(listed(&relayed), owned);
+    }
+
+    #[test]
+    fn a_session_whose_record_cannot_be_read_is_listed_and_owned_once_the_read_succeeds() {
+        let relayed = Relayed::new();
+        record(&relayed, SessionTask::Factory { run: run() });
+        let db = rusqlite::Connection::open(relayed.rig._dir.path().join("foundry.db")).unwrap();
+        let kept: String = db
+            .query_row(
+                "SELECT record FROM factory_records WHERE kind = 'host_session'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let set = |text: &str| {
+            db.execute(
+                "UPDATE factory_records SET record = ?1 WHERE kind = 'host_session'",
+                [text],
+            )
+            .unwrap()
+        };
+        assert_eq!(set("not json"), 1);
+        assert!(listed(&relayed));
+        assert_eq!(
+            relayed.view(&relayed.relay).session_state(session()),
+            Some(SessionState::Unreachable)
+        );
+        assert!(!reowned(&relayed));
+        assert_eq!(set(&kept), 1);
+        assert!(reowned(&relayed));
+        assert!(listed(&relayed));
+    }
+}
