@@ -164,13 +164,14 @@ use super::{
 use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::factory::ledger::Ledger;
 use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
+use crate::factory::receipt;
 use crate::factory::runs::RunError;
 use crate::factory::runs::stop::{self, StopAnswer};
 use crate::factory::vims::admission::{ROOM_PATH, RoomAsk};
 use crate::factory::vims::relay::Relay;
 use crate::factory::vims::relay::keyboard::{self, TakeOver};
 use crate::factory::vims::rules;
-use crate::factory::worker::Guard;
+use crate::factory::worker::{FactoryFile, FileRead, Guard};
 use crate::factory::{ActingCoordinator, Leased, Leases, github_repo, status};
 use crate::git_auth::NoToken;
 use crate::secrets::{self, Secrets, redact};
@@ -215,6 +216,7 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::Create => create(api, &body).await,
         Worker::Start(id) => start(api, id, &body).await,
         Worker::End(id) => end(api, id).await,
+        Worker::File(id) => file(api, id, &body).await,
         Worker::Message(id) => message(api, id, &body).await,
         Worker::Turn(id) => turn(api, id, &body).await,
         Worker::Tail(id) => tail(api, id).await,
@@ -581,6 +583,161 @@ async fn end(api: &Api, id: WorkspaceId) -> Result<Response, ApiError> {
     }
     api.sessions.end_factory(id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileAsk {
+    path: String,
+    commit: String,
+}
+
+fn factory_file_named(path: &str) -> Option<FactoryFile> {
+    [FactoryFile::AcReceipt, FactoryFile::ReviewResult]
+        .into_iter()
+        .find(|file| file.path() == path)
+}
+
+fn is_commit(commit: &str) -> bool {
+    !commit.is_empty() && commit.len() <= 40 && commit.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+async fn file(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
+    let ask: FileAsk = read(body)?;
+    let Some(file) = factory_file_named(&ask.path) else {
+        return Err(ApiError::Rejected(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "path is not a factory file this route reads".to_owned(),
+        ));
+    };
+    if !is_commit(&ask.commit) {
+        return Err(ApiError::Rejected(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "commit is not a commit sha".to_owned(),
+        ));
+    }
+    let me = api.peers.me();
+    let owned = on_store(&api.store, move |store| store.workspace(id))
+        .await?
+        .is_some_and(|record| record.owner == me);
+    if !owned {
+        return Err(ApiError::NotFound(format!("no workspace {id} here")));
+    }
+    let commit = ask.commit;
+    let found = api
+        .workspaces
+        .start_in(id, move |worktree| async move {
+            blocking(move || file_read(&worktree, file, &commit)).await
+        })
+        .await?;
+    let mut value = serde_json::to_value(found).map_err(|e| {
+        ApiError::Rejected(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("the file read could not be answered: {e}"),
+        )
+    })?;
+    let secrets = api.secrets.clone();
+    let hidden = blocking(move || {
+        hide_strings(&mut value, &|text| match &secrets {
+            Some(secrets) => secrets::hide_known(text, &**secrets),
+            None => redact(text),
+        })
+        .map(|()| value)
+    })
+    .await?;
+    let value = hidden.map_err(|Unreadable| {
+        ApiError::Rejected(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the secret store could not be read, so the answer, which must have the known \
+             secrets hidden, is not shown"
+                .to_owned(),
+        )
+    })?;
+    Ok(Json(value).into_response())
+}
+
+fn file_read(worktree: &std::path::Path, file: FactoryFile, commit: &str) -> FileRead {
+    let text = file_text(worktree, file);
+    let mut found = FileRead {
+        head: git_out(worktree, &["rev-parse", "HEAD"])
+            .map(|out| out.trim().to_owned())
+            .unwrap_or_default(),
+        status: git_out(
+            worktree,
+            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        )
+        .map(|out| status_paths(&out))
+        .unwrap_or_default(),
+        ..FileRead::default()
+    };
+    if let (FactoryFile::AcReceipt, Some(text)) = (file, &text) {
+        let named = receipt::named_paths(text);
+        for path in &named.paths {
+            if !plain_path(path) {
+                continue;
+            }
+            let object = format!("{commit}:{path}");
+            let is_blob = git_out(worktree, &["cat-file", "-t", &object])
+                .is_some_and(|kind| kind.trim() == "blob");
+            if !is_blob {
+                continue;
+            }
+            found.blobs.insert(path.clone());
+            if named.tests.contains(path)
+                && let Some(shown) = git_out(worktree, &["show", &object])
+            {
+                found.texts.insert(path.clone(), shown);
+            }
+        }
+    }
+    found.text = text;
+    found
+}
+
+fn file_text(worktree: &std::path::Path, file: FactoryFile) -> Option<String> {
+    let path = worktree.join(file.path());
+    if !std::fs::symlink_metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let real = path.canonicalize().ok()?;
+    if !real.starts_with(worktree.canonicalize().ok()?) {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&std::fs::read(real).ok()?).into_owned())
+}
+
+fn plain_path(path: &str) -> bool {
+    !path.is_empty()
+        && std::path::Path::new(path)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+}
+
+fn git_out(worktree: &std::path::Path, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(worktree)
+        .envs(crate::git_auth::helpers_off_env())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn status_paths(porcelain: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut entries = porcelain.split('\0');
+    while let Some(entry) = entries.next() {
+        let (Some(code), Some(path)) = (entry.get(..2), entry.get(3..)) else {
+            continue;
+        };
+        if code.contains(['R', 'C']) {
+            entries.next();
+        }
+        paths.push(path.to_owned());
+    }
+    paths
 }
 
 // --- sessions ---

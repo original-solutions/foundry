@@ -150,6 +150,8 @@ pub(super) enum Worker {
     Start(WorkspaceId),
     /// The end of a workspace's factory sessions.
     End(WorkspaceId),
+    /// A read of a factory file of a workspace's worktree.
+    File(WorkspaceId),
     /// A message to a factory session.
     Message(SessionId),
     /// A read of a factory session's turn.
@@ -160,10 +162,11 @@ pub(super) enum Worker {
 
 /// The worker routes' paths, as the router mounts them. [`target`] reads each of them as its
 /// own [`Worker`].
-pub(super) const WORKER_ROUTES: [&str; 6] = [
+pub(super) const WORKER_ROUTES: [&str; 7] = [
     "/api/factory/workspaces",
     "/api/workspaces/{id}/factory/session",
     "/api/workspaces/{id}/factory/end",
+    "/api/workspaces/{id}/factory/file",
     "/api/sessions/{id}/factory/message",
     "/api/sessions/{id}/factory/turn",
     "/api/terminals/{id}/tail",
@@ -221,6 +224,9 @@ fn target(path: &str) -> Option<Target> {
         }
         ["workspaces", id, "factory", "end"] => {
             Some(Target::Worker(Worker::End(WorkspaceId(id.parse().ok()?))))
+        }
+        ["workspaces", id, "factory", "file"] => {
+            Some(Target::Worker(Worker::File(WorkspaceId(id.parse().ok()?))))
         }
         ["sessions", id, "factory", "message"] => {
             Some(Target::Worker(Worker::Message(SessionId(id.parse().ok()?))))
@@ -356,7 +362,7 @@ pub(super) async fn worker_owner(
     let me = api.peers.me();
     let found = match worker {
         Worker::Create => return Ok(named(body, me).map_or(Owner::Here, Owner::There)),
-        Worker::Start(id) | Worker::End(id) => {
+        Worker::Start(id) | Worker::End(id) | Worker::File(id) => {
             on_store(&api.store, move |store| store.workspace(id))
                 .await?
                 .map(|record| (record.owner, record.deleted))

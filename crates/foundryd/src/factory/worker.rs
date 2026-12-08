@@ -70,6 +70,31 @@ impl WorkerError {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FactoryFile {
+    AcReceipt,
+    ReviewResult,
+}
+
+impl FactoryFile {
+    pub fn path(self) -> &'static str {
+        match self {
+            Self::AcReceipt => ".factory/ac-receipt.txt",
+            Self::ReviewResult => ".factory/review-result.txt",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileRead {
+    pub text: Option<String>,
+    pub head: String,
+    pub status: Vec<String>,
+    pub blobs: BTreeSet<String>,
+    pub texts: BTreeMap<String, String>,
+}
+
 pub use foundry_proto::factory::Target;
 
 /// The machine of the fleet a call is for. A worker that runs only on the fleet refuses a host
@@ -155,6 +180,17 @@ pub trait Worker: Send + Sync {
     ) -> Result<SessionId, WorkerError> {
         Err(WorkerError::Failed(
             "this worker does not start a gate session".into(),
+        ))
+    }
+
+    fn factory_file(
+        &self,
+        _workspace: WorkspaceId,
+        _file: FactoryFile,
+        _commit: &str,
+    ) -> Result<FileRead, WorkerError> {
+        Err(WorkerError::Failed(
+            "this worker does not read a factory file".into(),
         ))
     }
 
@@ -686,6 +722,16 @@ impl Worker for Routed<'_> {
             .start_gate_session(workspace, start, first)
     }
 
+    fn factory_file(
+        &self,
+        workspace: WorkspaceId,
+        file: FactoryFile,
+        commit: &str,
+    ) -> Result<FileRead, WorkerError> {
+        self.of_workspace(workspace)
+            .factory_file(workspace, file, commit)
+    }
+
     fn send(
         &self,
         session: SessionId,
@@ -898,6 +944,11 @@ pub enum Call {
         effort: String,
         first: Message,
     },
+    FactoryFile {
+        workspace: WorkspaceId,
+        file: FactoryFile,
+        commit: String,
+    },
     /// [`Worker::send`].
     Send {
         session: SessionId,
@@ -946,6 +997,7 @@ struct FakeState {
     host_calls: Vec<(usize, HostCall)>,
     create: VecDeque<Result<WorkspaceId, WorkerError>>,
     start_session: VecDeque<Result<SessionId, WorkerError>>,
+    factory_file: VecDeque<Result<FileRead, WorkerError>>,
     send: VecDeque<Result<u64, SendRefused>>,
     turn: VecDeque<Result<TurnText, WorkerError>>,
     tail: VecDeque<Result<String, WorkerError>>,
@@ -1029,6 +1081,11 @@ impl FakeWorker {
     /// Queues an answer for [`Worker::start_session`].
     pub fn on_start_session(&self, answer: Result<SessionId, WorkerError>) -> &Self {
         self.lock().start_session.push_back(answer);
+        self
+    }
+
+    pub fn on_factory_file(&self, answer: Result<FileRead, WorkerError>) -> &Self {
+        self.lock().factory_file.push_back(answer);
         self
     }
 
@@ -1242,6 +1299,24 @@ impl Worker for FakeWorker {
             state.homes.insert(*session, workspace);
         }
         answer
+    }
+
+    fn factory_file(
+        &self,
+        workspace: WorkspaceId,
+        file: FactoryFile,
+        commit: &str,
+    ) -> Result<FileRead, WorkerError> {
+        let mut state = self.lock();
+        state.calls.push(Call::FactoryFile {
+            workspace,
+            file,
+            commit: commit.to_owned(),
+        });
+        state
+            .factory_file
+            .pop_front()
+            .unwrap_or_else(|| Ok(FileRead::default()))
     }
 
     fn send(

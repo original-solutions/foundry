@@ -246,6 +246,39 @@ fn verified_path(test: &str) -> Option<&str> {
     (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NamedPaths {
+    pub paths: BTreeSet<String>,
+    pub tests: BTreeSet<String>,
+}
+
+pub fn named_paths(receipt: &str) -> NamedPaths {
+    let mut named = NamedPaths::default();
+    for block in blocks(receipt) {
+        for test in &block.tests {
+            match verified_path(test) {
+                Some(path) => {
+                    if !path.is_empty() {
+                        named.paths.insert(path.to_owned());
+                    }
+                }
+                None => {
+                    if !test.is_empty() {
+                        named.paths.insert(test.clone());
+                        named.tests.insert(test.clone());
+                    }
+                }
+            }
+        }
+        for implementation in &block.implementations {
+            if !implementation.is_empty() {
+                named.paths.insert(implementation.clone());
+            }
+        }
+    }
+    named
+}
+
 fn blob_reason(path: &str, attempt: &Attempt) -> Option<Reason> {
     if path.is_empty() {
         Some(Reason::Malformed("a path is empty".to_string()))

@@ -22,7 +22,9 @@ use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use serde_json::Value;
 
 use super::messages::Message;
-use super::worker::{CreateWorkspace, Target, Worker, WorkerError, fleet_machine};
+use super::worker::{
+    CreateWorkspace, FactoryFile, FileRead, Target, Worker, WorkerError, fleet_machine,
+};
 use crate::api::factory::{NotSent, NotSentReason};
 use crate::api::{self, Api};
 use crate::secrets::redact;
@@ -252,6 +254,24 @@ fn tail_request(terminal: TerminalId) -> Request {
     }
 }
 
+fn file_request(workspace: WorkspaceId, file: FactoryFile, commit: &str) -> Request {
+    Request {
+        path: format!("/api/workspaces/{workspace}/factory/file"),
+        body: Some(serde_json::json!({
+            "path": file.path(),
+            "commit": commit,
+        })),
+    }
+}
+
+fn file_read(answer: &Answer) -> Result<FileRead, WorkerError> {
+    if !success(answer) {
+        return Err(WorkerError::Failed(reason(answer)));
+    }
+    serde_json::from_slice(&answer.body)
+        .map_err(|e| WorkerError::Failed(format!("the machine's answer is not a file read: {e}")))
+}
+
 fn end_request(workspace: WorkspaceId) -> Request {
     Request {
         path: format!("/api/workspaces/{workspace}/factory/end"),
@@ -317,6 +337,16 @@ impl Worker for FleetWorker {
     ) -> Result<SessionId, WorkerError> {
         let answer = self.answered(start_request(workspace, &start, &first))?;
         created_id(&answer).map(SessionId)
+    }
+
+    fn factory_file(
+        &self,
+        workspace: WorkspaceId,
+        file: FactoryFile,
+        commit: &str,
+    ) -> Result<FileRead, WorkerError> {
+        let answer = self.answered(file_request(workspace, file, commit))?;
+        file_read(&answer)
     }
 
     fn start_gate_session(
