@@ -99,6 +99,8 @@ When you press **Start**, Foundry makes the workspace, sends each file to the ma
 
 Files are not kept in the box's draft. Closing the dialog drops them.
 
+The New session dialog, which adds a session to a workspace that already exists, takes files the same way by the paperclip and by paste. Drop is New task's only. Each file is sent to the workspace's machine before the session starts, and Claude Code starts on your first prompt with the files' paths after it. With no first prompt written, it starts on the paths alone. The same limits hold. If a file cannot be sent, no session starts: the dialog keeps your prompt and files and says which file failed and why, and the next **Start** sends every file again.
+
 ## Repeat a task on a schedule
 
 The **Repeat** menu in the New task dialog, beside the model, turns a task into a schedule. It reads **Don't repeat**, **Every day**, **Weekdays** or **Every week**. **Every week** adds a day menu, and each repeat adds a **Time** field. The time is in your browser's time zone, which the line names beside it. Where the dialog named a machine it now says "Runs on any machine with room", and **Start** becomes **Schedule**.
