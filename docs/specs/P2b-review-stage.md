@@ -141,11 +141,13 @@ Each stop makes the run stuck. When a saved round exists, the stuck comment name
 
 - **Rounds spent.** The `review_rounds`-th round of this run round ends `open`: `review-rounds-spent`.
 - **No progress.** A saved round that does not improve on the last round of the same run round that went back to the build session: `review-no-progress`. A round saved for a head that moved never reached the session, so it is no baseline. A round improves when it has fewer open blockers, or the same open blockers and fewer open actions. A blocker where there was none is never progress.
-- **Unchanged head** with open findings: `review-no-change`. A round on a head already reviewed can mark open findings fixed that nobody fixed (`review.py` warns of it), so none runs. Known gap (#1148): a round review-gate posted whose result the run never read (its machine went away before the tail was read, or `review-round` could not write its result) is retried on the same head, finds that round, and stops here too, though its findings never reached the session. A person readies the run again.
+- **Unchanged head** with open findings: `review-no-change`. A round on a head already reviewed can mark open findings fixed that nobody fixed (`review.py` warns of it), so none runs.
 - **`.review.md` changed**: `review-file-changed`, before any round. Its reviewers would read the session's own instructions to them. A person reviews it.
 - **Review state changed under the run**: `review-state-changed`.
 - **The session disputes a finding, or needs more information.** It ends `FACTORY-STOP: stuck`, which already makes the run stuck with its message in the comment.
 - **Handed off, or could not run**: above.
+
+Known gap (#1148): review-gate can post a round whose result the run never reads, because its machine went away before the tail was read or `review-round` could not write its result. The retry on the same head finds that round and stops, though its findings never reached the session. With no earlier saved round in the run it stops as `review-no-change`. With one, it stops as `review-state-changed`, because the posted round is newer than the last round the run saved. Either way a person recovers as after any stop (below): settle or fix the open findings, then ready the issue. Readying alone stops the same way again.
 
 ### After a stop
 
