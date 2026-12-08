@@ -80,7 +80,7 @@ gh run watch "$id" -R original-solutions/foundry --exit-status
 gh release view vX.Y.Z -R original-solutions/foundry --json assets --jq '[.assets[].name]'
 ```
 
-Done when the run is green and the release lists 8 assets: an archive and its `.sig` for each of `aarch64-macos`, `x86_64-macos`, `aarch64-linux`, `x86_64-linux`. Before it publishes, the run has verified every signature against `RELEASE_KEY`, that every archive holds exactly `foundryd` and `foundry-holder`, and that the x86_64-linux `foundryd --version` prints `X.Y.Z`: the reasons a daemon refuses a tag.
+Done when the run is green and the release lists 8 assets: an archive and its `.sig` for each of `aarch64-macos`, `x86_64-macos`, `aarch64-linux`, `x86_64-linux`. Before it publishes, the run has verified every signature against `RELEASE_KEY`, that every archive holds exactly `foundryd` and `foundry-holder`, and that every target's `foundryd --version` prints `X.Y.Z` on its own runner: the reasons a daemon refuses a tag.
 
 A red run: show the failing step's log (`gh run view "$id" -R original-solutions/foundry --log-failed`) and tell the user which case it is. Rerun only on their yes.
 
