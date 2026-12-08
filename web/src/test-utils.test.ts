@@ -63,6 +63,30 @@ describe("fakeDaemon", () => {
     expect(await body(await fetch("/api/machine"))).toEqual({ id: "m1" });
   });
 
+  it("prefers a METHOD key over a bare one, and a literal segment over a :name one", async () => {
+    fakeDaemon({
+      "/api/factory": () => json(200, { from: "any" }),
+      "GET /api/factory": () => json(200, { from: "get" }),
+      "/api/workspaces/:id/pr": () => json(200, { from: "param" }),
+      "/api/workspaces/w1/pr": () => json(200, { from: "literal" }),
+    });
+    expect(await body(await fetch("/api/factory"))).toEqual({ from: "get" });
+    expect(await body(await fetch("/api/workspaces/w1/pr"))).toEqual({ from: "literal" });
+    expect(await body(await fetch("/api/workspaces/w2/pr"))).toEqual({ from: "param" });
+  });
+
+  it("matches no empty segment to a :name one", async () => {
+    fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, { routed: true }) }, json(200, { queued: true }));
+    expect(await body(await fetch("/api/workspaces//changes"))).toEqual({ queued: true });
+  });
+
+  it("answers a route whose request body is not JSON, and records the body as sent", async () => {
+    const file = new Blob(["bytes"]);
+    const { reads } = fakeDaemon({ "POST /api/workspaces/:id/files": () => json(201, { saved: true }) });
+    expect(await body(await fetch("/api/workspaces/w1/files", { method: "POST", body: file }))).toEqual({ saved: true });
+    expect(reads).toEqual([{ url: "/api/workspaces/w1/files", method: "POST", body: file }]);
+  });
+
   it("throws unexpected request for a request with no route, no default and an empty queue", async () => {
     fakeDaemon({});
     await expect(fetch("/api/nowhere")).rejects.toThrow("unexpected request");
