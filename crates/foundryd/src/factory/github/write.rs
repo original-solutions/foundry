@@ -1056,6 +1056,33 @@ mod tests {
     }
 
     #[test]
+    fn a_hiding_tracker_retries_through_the_tracker_it_wraps() {
+        let checked = Arc::new(TextChecked::new(
+            FakeTracker::answering([Answer::ok(labels_reply(&["factory:stuck"])), Answer::ok("")]),
+            Some(CONFIG),
+            TextCheck::Unchanged,
+        ));
+        let hiding = Hiding::new(checked.clone(), hider());
+        assert_eq!(
+            hiding.retry_stuck(REPO, 6, APPROVED).unwrap(),
+            Retried::Ready
+        );
+        assert_eq!(checked.checked().len(), 1);
+        assert_eq!(
+            checked.fake.calls(),
+            vec![
+                view_labels_call(),
+                edit_call(&[
+                    "--add-label",
+                    "factory:ready",
+                    "--remove-label",
+                    "factory:stuck"
+                ]),
+            ]
+        );
+    }
+
+    #[test]
     fn retry_stuck_writes_nothing_when_the_issue_is_no_longer_stuck() {
         for names in [&["factory:ready"][..], &["phase:1"][..], &[][..]] {
             let gh = TextChecked::new(

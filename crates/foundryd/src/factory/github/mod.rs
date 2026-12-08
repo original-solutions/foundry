@@ -136,6 +136,15 @@ impl std::fmt::Debug for Hiding {
 
 impl Tracker for Hiding {
     forward_tracker!(target => ALL);
+
+    fn retry_stuck(
+        &self,
+        repo: &str,
+        issue: u64,
+        approved_at: &str,
+    ) -> Result<Retried, TrackerError> {
+        self.tracker.retry_stuck(repo, issue, approved_at)
+    }
 }
 
 impl Commenting for Hiding {
@@ -155,7 +164,7 @@ impl Commenting for Hiding {
 
 macro_rules! forward_tracker {
     ($to:ident => ALL) => {
-        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft);
+        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft);
     };
     ($to:ident => $($method:ident),+ $(,)?) => {
         $($crate::factory::github::forward_tracker!(@ $to $method);)+
@@ -282,7 +291,7 @@ macro_rules! forward_tracker {
     };
     (@ $to:ident retry_stuck) => {
         fn retry_stuck(&self, repo: &str, issue: u64, approved_at: &str) -> ::std::result::Result<$crate::factory::github::Retried, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::retry_stuck(self.$to(), repo, issue, approved_at)
+            $crate::factory::github::write::retry_stuck(self.$to(), self, repo, issue, approved_at)
         }
     };
     (@ $to:ident assign) => {
@@ -327,7 +336,7 @@ macro_rules! forward_tracker {
     };
     (@ $to:ident ensure_labels) => {
         fn ensure_labels(&self, repo: &str) -> ::std::result::Result<Vec<$crate::factory::lifecycle::State>, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::ensure_labels(self.$to(), repo)
+            $crate::factory::github::write::ensure_labels(self, repo)
         }
     };
     (@ $to:ident mark_pr_ready) => {

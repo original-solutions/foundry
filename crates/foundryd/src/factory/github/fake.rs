@@ -180,7 +180,7 @@ impl TextChecked {
 }
 
 impl Tracker for TextChecked {
-    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, set_state, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft);
+    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft);
 
     fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
         Ok("main".into())
@@ -209,15 +209,6 @@ impl Tracker for TextChecked {
             .unwrap_or_else(PoisonError::into_inner)
             .push((since.to_owned(), instructors.to_vec()));
         self.check.clone()
-    }
-
-    fn retry_stuck(
-        &self,
-        repo: &str,
-        issue: u64,
-        approved_at: &str,
-    ) -> Result<Retried, TrackerError> {
-        super::write::retry_stuck(&self.fake, self, repo, issue, approved_at)
     }
 }
 
@@ -477,17 +468,12 @@ impl std::fmt::Debug for FakeGitHub {
 }
 
 impl FakeGitHub {
-    pub fn new(login: &str) -> Self {
+    pub fn new(login: &str, hider: Hider) -> Self {
         Self {
             login: login.to_owned(),
-            hider: Arc::new(|text: &str| text.to_owned()),
+            hider,
             hub: Mutex::default(),
         }
-    }
-
-    pub fn with_hider(mut self, hider: Hider) -> Self {
-        self.hider = hider;
-        self
     }
 
     pub fn add_repo(&self, repo: &str, default_branch: &str) {
@@ -851,7 +837,11 @@ impl Tracker for FakeGitHub {
         issue: u64,
     ) -> Result<Vec<OpenPullRequest>, TrackerError> {
         self.read(Op::OpenPullRequestsClosing, repo, |at| {
-            Ok(at.open_pulls(|fake| fake.closes.contains(&issue), repo, &self.login))
+            Ok(at.open_pulls(
+                |fake| fake.closes.contains(&issue) && fake.pull.base_ref == at.default_branch,
+                repo,
+                &self.login,
+            ))
         })
     }
 
@@ -1222,7 +1212,8 @@ mod fake_tracker_as_gh {
     use std::sync::Arc;
 
     use super::FakeTracker;
-    use crate::factory::github::{Answer, Gh, Hiding, Tracker};
+    use crate::factory::github::{Answer, Gh, Hiding, Tracker, TrackerError};
+    use crate::factory::lifecycle::State;
 
     fn args(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|part| part.to_string()).collect()
@@ -1258,6 +1249,32 @@ mod fake_tracker_as_gh {
         assert_eq!(hiding.default_branch("o/r").unwrap(), "trunk");
         assert_eq!(fake.calls(), vec![args(&["api", "repos/o/r"])]);
     }
+
+    struct Labelled(FakeTracker);
+
+    impl Labelled {
+        fn fake(&self) -> &FakeTracker {
+            &self.0
+        }
+    }
+
+    impl Tracker for Labelled {
+        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft);
+
+        fn label_names(&self, _: &str) -> Result<Vec<String>, TrackerError> {
+            Ok(State::ALL
+                .iter()
+                .map(|state| state.label().to_string())
+                .collect())
+        }
+    }
+
+    #[test]
+    fn a_forwarded_ensure_labels_reads_the_labels_the_wrapper_answers() {
+        let labelled = Labelled(FakeTracker::new());
+        assert!(labelled.ensure_labels("o/r").unwrap().is_empty());
+        assert!(labelled.0.calls().is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -1291,7 +1308,7 @@ mod fake_github {
     }
 
     fn hub() -> FakeGitHub {
-        let hub = FakeGitHub::new(LOGIN);
+        let hub = FakeGitHub::new(LOGIN, Arc::new(|text: &str| text.to_owned()));
         hub.add_repo(REPO, "main");
         hub
     }
@@ -1594,8 +1611,10 @@ mod fake_github {
 
     #[test]
     fn a_posted_comment_is_hidden_marked_and_listed_as_the_logins_own() {
-        let hub = FakeGitHub::new(LOGIN)
-            .with_hider(Arc::new(|text: &str| text.replace("secret", "[hidden]")));
+        let hub = FakeGitHub::new(
+            LOGIN,
+            Arc::new(|text: &str| text.replace("secret", "[hidden]")),
+        );
         hub.add_repo(REPO, "main");
         hub.put_issue(REPO, 6, labelled("t", &[]));
         hub.add_comment(REPO, 6, Some("alice"), "a question");
@@ -1699,6 +1718,43 @@ mod fake_github {
         let files = hub.pull_request_files(REPO, 7).unwrap();
         assert!(files.complete);
         assert_eq!(files.files[0].filename, "src/a.rs");
+    }
+
+    #[test]
+    fn a_pull_request_onto_another_base_is_not_read_as_closing_the_issue() {
+        let hub = hub();
+        let mut release = FakePull::new(7, "fac/6-1", HEAD);
+        release.pull.base_ref = "release".into();
+        release.closes = vec![6];
+        hub.put_pull(REPO, release);
+        hub.put_pull(
+            REPO,
+            FakePull {
+                closes: vec![6],
+                ..FakePull::new(8, "fac/6-2", HEAD)
+            },
+        );
+        let closing = hub.open_pull_requests_closing(REPO, 6).unwrap();
+        assert_eq!(closing.iter().map(|p| p.number).collect::<Vec<_>>(), [8]);
+        assert_eq!(closing[0].base_ref, "main");
+    }
+
+    #[test]
+    fn a_pull_requests_title_and_body_are_read_by_number() {
+        let hub = hub();
+        hub.put_pull(
+            REPO,
+            FakePull {
+                title: "Split the tracker".into(),
+                body: "Closes #6".into(),
+                ..FakePull::new(7, "fac/6-1", HEAD)
+            },
+        );
+        assert_eq!(
+            hub.pull_request_text(REPO, 7).unwrap(),
+            ("Split the tracker".to_string(), "Closes #6".to_string())
+        );
+        assert!(is_not_found(&hub.pull_request_text(REPO, 99).unwrap_err()));
     }
 
     #[test]
