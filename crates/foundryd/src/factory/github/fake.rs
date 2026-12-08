@@ -2420,6 +2420,68 @@ mod fake_github_typed_calls {
     }
 
     #[test]
+    fn every_op_that_changes_github_is_a_write_and_no_other_is() {
+        let changes = [
+            Op::SetState,
+            Op::RetryStuck,
+            Op::Assign,
+            Op::Unassign,
+            Op::CreateIssueComment,
+            Op::CreatePrComment,
+            Op::EditIssueComment,
+            Op::CreateLabel,
+            Op::EnsureLabels,
+            Op::MarkPrReady,
+            Op::MarkPrDraft,
+            Op::PostComment,
+            Op::CommentOnPr,
+            Op::UpsertStatusComment,
+            Op::PostClaim,
+        ];
+        let looks = [
+            Op::Snapshot,
+            Op::ListIssues,
+            Op::Issue,
+            Op::IssueLabels,
+            Op::Approval,
+            Op::ClaimedApproval,
+            Op::TextCheck,
+            Op::TextEditedSince,
+            Op::OpenBlockers,
+            Op::TextBlockers,
+            Op::ActivitySince,
+            Op::PrFeedback,
+            Op::PullRequest,
+            Op::PullRequestText,
+            Op::OpenPullRequestsOnHead,
+            Op::OpenPullRequestsClosing,
+            Op::Checks,
+            Op::PullRequestFiles,
+            Op::ActionsChecks,
+            Op::DefaultBranch,
+            Op::BranchTip,
+            Op::FileAt,
+            Op::IssueComments,
+            Op::LabelNames,
+            Op::NewestOwn,
+        ];
+        assert_eq!(
+            changes
+                .into_iter()
+                .filter(|op| !op.writes())
+                .collect::<Vec<_>>(),
+            Vec::<Op>::new()
+        );
+        assert_eq!(
+            looks
+                .into_iter()
+                .filter(|op| op.writes())
+                .collect::<Vec<_>>(),
+            Vec::<Op>::new()
+        );
+    }
+
+    #[test]
     fn the_reads_are_the_feedback_and_activity_reads_with_their_window() {
         let hub = hub();
         hub.put_issue(REPO, 6, ready(history("alice", &[])));
