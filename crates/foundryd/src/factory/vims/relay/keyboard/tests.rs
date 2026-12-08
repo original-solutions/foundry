@@ -669,3 +669,251 @@ mod hand_back {
         assert_eq!(rig.clients(session), 0);
     }
 }
+
+mod detach {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::factory::vims::Reply;
+    use crate::factory::vims::relay::owner::{REFUSED_WAIT, Standing};
+
+    type Keyed = (u32, Option<Duration>, Option<Option<String>>);
+
+    fn fence() -> SessionStep {
+        SessionStep::Fence {
+            generation: 1,
+            machine: a(),
+        }
+    }
+
+    fn fenced(rig: &Rig, session: SessionId) -> (Keyed, Power) {
+        rig.relay
+            .with(session, |owner, _| (owner.keyed(&fence()), owner.power()))
+            .unwrap()
+    }
+
+    fn taken(rig: &Rig) -> SessionId {
+        let session = idle(rig);
+        sent_and_settled(rig, session, 1);
+        rig.relay.take_over(session).unwrap();
+        rig.attach(session);
+        session
+    }
+
+    fn detach_answers(rig: &Rig, reply: Reply) {
+        rig.vims.when("exec", "foundry-relay-fence", reply);
+    }
+
+    fn detach_runs(rig: &Rig) {
+        detach_answers(
+            rig,
+            Reply::ok(json!({"id": "op_detach", "status": "running"}).to_string()),
+        );
+    }
+
+    fn detach_exits(rig: &Rig, code: i32) {
+        rig.vims.when(
+            "operation show",
+            "op_detach",
+            Reply::ok(
+                json!({"id": "op_detach", "status": "succeeded", "exitCode": code}).to_string(),
+            ),
+        );
+    }
+
+    fn refused_and_kept(rig: &Rig, session: SessionId, reply: Reply, said: &str) {
+        let before = fenced(rig, session);
+        detach_answers(rig, reply);
+
+        let reason = refused(rig.relay.hand_back(session));
+
+        assert!(reason.contains("could not be detached"), "{reason}");
+        assert!(reason.contains(said), "{reason}");
+        assert_eq!(rig.keyboard(session), Keyboard::Person);
+        assert_eq!(held(rig, session), Keyboard::Person);
+        assert_eq!(rig.clients(session), 1);
+        assert_eq!(fenced(rig, session), before);
+    }
+
+    #[test]
+    fn a_detach_is_keyed_as_its_own_step_and_not_as_the_fence() {
+        let rig = Rig::new();
+        let session = taken(&rig);
+        let before = rig.execs("fence").len();
+
+        rig.relay.hand_back(session).unwrap();
+
+        let calls = rig.execs("fence");
+        let detach = calls[before..]
+            .iter()
+            .map(|call| call.key().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(detach.len(), 1, "{detach:?}");
+        assert!(
+            detach[0].contains(&format!("/detach:1:{}/", a())),
+            "{detach:?}"
+        );
+        assert!(
+            calls[..before]
+                .iter()
+                .all(|call| !call.key().unwrap().contains("/detach:"))
+        );
+    }
+
+    #[test]
+    fn a_detach_refused_on_a_precondition_is_answered_with_the_reason_and_leaves_the_fence_and_power_alone()
+     {
+        let rig = Rig::new();
+        let session = taken(&rig);
+        refused_and_kept(
+            &rig,
+            session,
+            Reply::refused("PRECONDITION_FAILED", "the workspace is not running"),
+            "the workspace is not running",
+        );
+        assert_eq!(fenced(&rig, session).1, Power::Running);
+    }
+
+    #[test]
+    fn a_detach_refused_otherwise_is_answered_with_the_reason_and_leaves_the_fence_alone() {
+        let rig = Rig::new();
+        let session = taken(&rig);
+        refused_and_kept(
+            &rig,
+            session,
+            Reply::refused("INVALID_ARGUMENT", "no such command"),
+            "no such command",
+        );
+    }
+
+    #[test]
+    fn a_detach_vims_could_not_run_is_answered_with_the_reason() {
+        let rig = Rig::new();
+        let session = taken(&rig);
+        refused_and_kept(
+            &rig,
+            session,
+            Reply::not_run("vims went away"),
+            "vims went away",
+        );
+    }
+
+    #[test]
+    fn a_detach_that_times_out_is_running_and_leaves_the_fence_and_power_alone() {
+        let rig = Rig::new();
+        let session = taken(&rig);
+        let before = fenced(&rig, session);
+        detach_answers(&rig, Reply::timeout());
+
+        rig.relay.hand_back(session).unwrap();
+
+        assert_eq!(rig.keyboard(session), Keyboard::HandingBack { target: 1 });
+        assert_eq!(fenced(&rig, session), before);
+        rig.ticks(3);
+        assert_eq!(fenced(&rig, session), before);
+        assert_eq!(rig.keyboard(session), Keyboard::HandingBack { target: 1 });
+    }
+
+    #[test]
+    fn a_hand_back_while_a_refused_detach_is_held_is_answered_at_once_and_runs_nothing() {
+        let rig = Rig::new();
+        let session = taken(&rig);
+        detach_answers(&rig, Reply::refused("INVALID_ARGUMENT", "no such command"));
+        refused(rig.relay.hand_back(session));
+        let fences = rig.execs("fence").len();
+
+        let reason = refused(rig.relay.hand_back(session));
+
+        assert!(reason.contains("could not be detached"), "{reason}");
+        assert_eq!(rig.execs("fence").len(), fences);
+        assert_eq!(rig.keyboard(session), Keyboard::Person);
+
+        rig.clock.advance(REFUSED_WAIT);
+        rig.relay.hand_back(session).unwrap();
+        assert_eq!(rig.keyboard(session), Keyboard::HandingBack { target: 1 });
+        assert_eq!(rig.clients(session), 0);
+    }
+
+    #[test]
+    fn a_running_detach_is_read_each_tick_until_it_exits_and_one_that_fails_gives_the_keyboard_back()
+     {
+        let rig = Rig::new();
+        let session = taken(&rig);
+        detach_runs(&rig);
+        rig.relay.hand_back(session).unwrap();
+        rig.ticks(2);
+        assert_eq!(rig.keyboard(session), Keyboard::HandingBack { target: 1 });
+
+        detach_exits(&rig, 1);
+        rig.ticks(2);
+
+        assert_eq!(rig.keyboard(session), Keyboard::Person);
+        assert_eq!(held(&rig, session), Keyboard::Person);
+        let shows = rig
+            .vims
+            .calls()
+            .into_iter()
+            .filter(|call| {
+                call.command() == "operation show" && call.argv().contains(&"op_detach".to_owned())
+            })
+            .count();
+        assert_eq!(shows, 3);
+    }
+
+    #[test]
+    fn a_running_detach_that_exits_zero_leaves_the_keyboard_handing_back() {
+        let rig = Rig::new();
+        let session = taken(&rig);
+        detach_runs(&rig);
+        rig.relay.hand_back(session).unwrap();
+
+        detach_exits(&rig, 0);
+        rig.ticks(3);
+
+        assert_eq!(rig.keyboard(session), Keyboard::HandingBack { target: 1 });
+        let shows = rig
+            .vims
+            .calls()
+            .into_iter()
+            .filter(|call| {
+                call.command() == "operation show" && call.argv().contains(&"op_detach".to_owned())
+            })
+            .count();
+        assert_eq!(shows, 1);
+    }
+
+    #[test]
+    fn a_running_detach_that_answers_not_owner_overtakes_the_owner() {
+        let rig = Rig::new();
+        let session = taken(&rig);
+        detach_runs(&rig);
+        rig.relay.hand_back(session).unwrap();
+
+        detach_exits(&rig, scripts::EXIT_NOT_OWNER);
+        rig.ticks(1);
+
+        let standing = rig
+            .relay
+            .with(session, |owner, _| owner.standing())
+            .unwrap();
+        assert_eq!(standing, Standing::Overtaken);
+    }
+
+    #[test]
+    fn a_failed_detach_whose_write_back_the_store_refuses_is_written_on_a_later_tick() {
+        let rig = Rig::new();
+        let session = taken(&rig);
+        detach_runs(&rig);
+        rig.relay.hand_back(session).unwrap();
+        detach_exits(&rig, 1);
+        rig.store.lock().unwrap().refuse_writes(true);
+
+        rig.ticks(1);
+
+        assert_eq!(held(&rig, session), Keyboard::Person);
+        assert_eq!(rig.keyboard(session), Keyboard::HandingBack { target: 1 });
+        rig.store.lock().unwrap().refuse_writes(false);
+        rig.ticks(2);
+        assert_eq!(rig.keyboard(session), Keyboard::Person);
+    }
+}
