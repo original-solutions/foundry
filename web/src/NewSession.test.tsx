@@ -218,11 +218,32 @@ describe("attached files", () => {
     answer(json(201, { path: "/kept/a.txt" }));
   });
 
+  it("starts no session when cancelled while a file is being sent", async () => {
+    let answer: (response: Response) => void = () => {};
+    const fetched = vi.fn((url: string) => (url.endsWith("/sessions") ? Promise.resolve(json(201, { id: "s2" })) : new Promise<Response>((resolve) => (answer = resolve))));
+    vi.stubGlobal("fetch", fetched);
+    const started = vi.fn();
+    await renderApp(<NewSession workspace="w1" name="fix login" onStarted={started} />);
+    const dialog = await open();
+    pick(dialog, named("a.txt"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(fetched).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    answer(json(201, { path: "/kept/a.txt" }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(fetched.mock.calls.map(([url]) => url)).toEqual(["/api/workspaces/w1/files?name=a.txt"]);
+    expect(started).not.toHaveBeenCalled();
+  });
+
   it("drops the files when closed and reopened", async () => {
     mockFetch();
     await renderApp(<NewSession workspace="w1" name="fix login" />);
     const dialog = await open();
-    pick(dialog, named("a.txt"));
+    pick(dialog, named("a.txt"), sized("video.mov", 25 * MB + 1));
+    expect(within(dialog).getByRole("alert")).toBeDefined();
     fireEvent.change(within(dialog).getByLabelText("First prompt"), { target: { value: "Look" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -230,5 +251,6 @@ describe("attached files", () => {
     const again = await open();
     expect(within(again).queryByRole("list", { name: "Attached files" })).toBeNull();
     expect((within(again).getByLabelText("First prompt") as HTMLTextAreaElement).value).toBe("");
+    expect(within(again).queryByRole("alert")).toBeNull();
   });
 });
