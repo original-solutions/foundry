@@ -19,7 +19,7 @@ GitHub's `closedByPullRequestsReferences` links a closing pull request only when
 
 - An issue the App bot edited after an instructor approved it cannot be retried until an instructor approves it again.
 - Dropping the ledger lookup in `existing_pull_request` as redundant would miss an open pull request onto a base that is not the default.
-- An open pull request onto another base that no earlier run recorded as its newest is not found, and the run does not resume it. It continues an earlier attempt's branch when `continuation` names one, else it starts from the base.
+- An open pull request onto another base that no earlier run recorded as its newest is not found, and the run does not resume it. It may continue the previous attempt's branch (`resume_from`), else it starts from the base.
 
 ## Code
 
