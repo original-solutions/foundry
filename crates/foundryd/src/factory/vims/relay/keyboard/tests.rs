@@ -1047,6 +1047,71 @@ mod detach {
         assert_eq!(held(&rig, session), Keyboard::Person);
     }
 
+    fn first_detach_listed(rig: &Rig, operations: serde_json::Value) {
+        rig.vims.when(
+            "operation list",
+            &format!("/detach:1:{}/1", a()),
+            Reply::ok(operations.to_string()),
+        );
+    }
+
+    #[test]
+    fn a_restarted_owner_gives_the_keyboard_back_when_the_detach_it_finds_ended_with_no_exit_code()
+    {
+        let rig = Rig::new();
+        let session = taken(&rig);
+        detach_runs(&rig);
+        rig.relay.hand_back(session).unwrap();
+        first_detach_listed(
+            &rig,
+            json!([{"id": "op_detach", "status": "failed", "error": "timed out"}]),
+        );
+
+        restarted(&rig, session);
+
+        assert_eq!(rig.keyboard(session), Keyboard::Person);
+        assert_eq!(held(&rig, session), Keyboard::Person);
+    }
+
+    #[test]
+    fn a_restarted_owner_keeps_handing_back_when_the_detach_it_finds_answered_not_owner() {
+        let rig = Rig::new();
+        let session = taken(&rig);
+        detach_runs(&rig);
+        rig.relay.hand_back(session).unwrap();
+        first_detach_listed(
+            &rig,
+            json!([{"id": "op_detach", "status": "succeeded", "exitCode": scripts::EXIT_NOT_OWNER}]),
+        );
+
+        restarted(&rig, session);
+
+        assert_eq!(rig.keyboard(session), Keyboard::HandingBack { target: 1 });
+    }
+
+    #[test]
+    fn a_restarted_owner_keeps_a_hand_back_made_while_not_running_after_an_earlier_detach_failed() {
+        let rig = Rig::new();
+        let session = taken(&rig);
+        detach_answers(
+            &rig,
+            Reply::ok(json!({"id": "op_detach", "status": "succeeded", "exitCode": 1}).to_string()),
+        );
+        refused(rig.relay.hand_back(session));
+        rig.relay
+            .with(session, |owner, _| owner.session.power = Power::Asleep)
+            .unwrap();
+        rig.relay.hand_back(session).unwrap();
+        first_detach_listed(
+            &rig,
+            json!([{"id": "op_detach", "status": "succeeded", "exitCode": 1}]),
+        );
+
+        restarted(&rig, session);
+
+        assert_eq!(rig.keyboard(session), Keyboard::HandingBack { target: 1 });
+    }
+
     #[test]
     fn a_restarted_owner_gives_the_keyboard_back_when_no_detach_ran_for_the_hand_back() {
         let rig = Rig::new();
