@@ -2416,6 +2416,82 @@ mod tests {
         }
     }
 
+    mod advance_while_a_gate_failure_is_owed_to_the_session {
+        use super::*;
+
+        fn sent_back_unrecorded() -> (Rig, RunId) {
+            let (mut rig, run) = built();
+            end_turn(&mut rig, 1, DONE_MESSAGE);
+            pass(&rig, &run);
+            rig.step(&run, "gate-failing 1 command");
+            rig.step(&run, "gate-sending 1 1");
+            (rig, run)
+        }
+
+        fn ready() -> BuildStep {
+            BuildStep::ReadyForGate {
+                pr: 12,
+                url: URL12.into(),
+            }
+        }
+
+        #[test]
+        fn an_idle_sessions_newer_turn_is_left_unread_for_the_gate() {
+            let (mut rig, run) = sent_back_unrecorded();
+            end_turn(&mut rig, 2, DONE_MESSAGE);
+            let before = rig.events(&run).len();
+            let reads = turn_reads(&rig);
+            assert_eq!(pass(&rig, &run), ready());
+            assert_eq!(rig.events(&run).len(), before);
+            assert_eq!(turn_reads(&rig), reads);
+            no_writes(&rig);
+        }
+
+        #[test]
+        fn an_ended_sessions_newer_turn_is_left_unread_for_the_gate() {
+            for state in [SessionState::Finished, SessionState::Failed] {
+                let (mut rig, run) = sent_back_unrecorded();
+                show(&mut rig, state, 2, 2);
+                say(&rig, DONE_MESSAGE);
+                let before = rig.events(&run).len();
+                let reads = turn_reads(&rig);
+                assert_eq!(pass(&rig, &run), ready(), "{state:?}");
+                assert_eq!(rig.events(&run).len(), before, "{state:?}");
+                assert_eq!(turn_reads(&rig), reads, "{state:?}");
+            }
+        }
+
+        #[test]
+        fn the_turn_is_read_once_the_send_back_is_recorded() {
+            let (mut rig, run) = sent_back_unrecorded();
+            end_turn(&mut rig, 2, DONE_MESSAGE);
+            pass(&rig, &run);
+            rig.write(
+                &run,
+                Event::GateSentBack {
+                    attempt: 1,
+                    run_ordinal: 1,
+                },
+            );
+            let before = rig.events(&run).len();
+            assert_eq!(pass(&rig, &run), ready());
+            assert_eq!(
+                names_after(&rig, &run, before),
+                ["pr_opened", "step_changed"]
+            );
+            assert_eq!(steps_after(&rig, &run, before), ["turn-read 2"]);
+        }
+
+        #[test]
+        fn a_session_at_work_is_still_running() {
+            let (mut rig, run) = sent_back_unrecorded();
+            show(&mut rig, SessionState::Working, 2, 2);
+            let before = rig.events(&run).len();
+            assert_eq!(pass(&rig, &run), BuildStep::Running);
+            assert_eq!(rig.events(&run).len(), before);
+        }
+    }
+
     // ----- the runner's `advance: a resumed run's pull request` -----
 
     mod advance_a_resumed_runs_pull_request {
