@@ -4,7 +4,7 @@ import { listMachines, type Placing } from "./api";
 import { makeWorkspace, whereOf } from "./launch";
 import { button, dangerButton, inlineField } from "./Modal";
 import { firstLine, listSchedules, pauseSchedule, removeSchedule, slotText, whenText, type ListedSchedule } from "./scheduleApi";
-import { Page, type PageProps } from "./SettingsPage";
+import { Page, type PageProps } from "./SettingsRow";
 
 const schedulesKey = ["schedules"];
 

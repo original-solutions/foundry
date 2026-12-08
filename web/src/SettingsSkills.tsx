@@ -7,7 +7,7 @@ import { plural } from "./labels";
 import { canWrite, messageOf, useLessonWrites, writeText, type Written } from "./lessonWrite";
 import { listLessons, removeLesson } from "./lessonsApi";
 import { button, dangerButton, primaryButton } from "./Modal";
-import { Page, type PageProps } from "./SettingsPage";
+import { Page, type PageProps } from "./SettingsRow";
 import { heldBySkill, type HeldBy } from "./settingsNav";
 import { removeSkill, uploadSkill } from "./skillApi";
 import * as handles from "./skillHandles";
