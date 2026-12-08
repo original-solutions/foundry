@@ -15,11 +15,11 @@ use foundry_proto::factory::{RunId, TurnMode};
 
 use super::gh::{Answer, command_text, finish, label_write_of};
 use super::read::{
-    Activity, ApprovalIssue, Blocker, ChangedFile, ChangedFiles, CheckState, CheckStatus,
-    EditHistory, FactoryIdentity, Feedback, IssueDetail, IssueLabels, IssueSnapshot, IssueSummary,
-    Listing, Mergeable, OpenPullRequest, PullRequest, SnapshotIssue, Timeline, edited_since,
-    factory_state, is_instructor, judge_approval, judge_claimed_approval, text_changes_since,
-    timeline_reaches,
+    Activity, Actor, ApprovalIssue, Blocker, ChangedFile, ChangedFiles, CheckState, CheckStatus,
+    EditEntry, EditHistory, FactoryIdentity, Feedback, IssueDetail, IssueLabels, IssueSnapshot,
+    IssueSummary, LabelChange, LabelName, Listing, Mergeable, OpenPullRequest, PullRequest,
+    SnapshotIssue, Timeline, TimelineNode, edited_since, factory_state, is_instructor,
+    judge_approval, judge_claimed_approval, text_changes_since, timeline_reaches,
 };
 use super::write::{IssueComment, OwnComment, Retried};
 use super::{
@@ -268,24 +268,48 @@ pub enum Op {
 
 impl Op {
     fn writes(self) -> bool {
-        matches!(
-            self,
+        match self {
             Op::SetState
-                | Op::RetryStuck
-                | Op::Assign
-                | Op::Unassign
-                | Op::CreateIssueComment
-                | Op::CreatePrComment
-                | Op::EditIssueComment
-                | Op::CreateLabel
-                | Op::EnsureLabels
-                | Op::MarkPrReady
-                | Op::MarkPrDraft
-                | Op::PostComment
-                | Op::CommentOnPr
-                | Op::UpsertStatusComment
-                | Op::PostClaim
-        )
+            | Op::RetryStuck
+            | Op::Assign
+            | Op::Unassign
+            | Op::CreateIssueComment
+            | Op::CreatePrComment
+            | Op::EditIssueComment
+            | Op::CreateLabel
+            | Op::EnsureLabels
+            | Op::MarkPrReady
+            | Op::MarkPrDraft
+            | Op::PostComment
+            | Op::CommentOnPr
+            | Op::UpsertStatusComment
+            | Op::PostClaim => true,
+            Op::Snapshot
+            | Op::ListIssues
+            | Op::Issue
+            | Op::IssueLabels
+            | Op::Approval
+            | Op::ClaimedApproval
+            | Op::TextCheck
+            | Op::TextEditedSince
+            | Op::OpenBlockers
+            | Op::TextBlockers
+            | Op::ActivitySince
+            | Op::PrFeedback
+            | Op::PullRequest
+            | Op::PullRequestText
+            | Op::OpenPullRequestsOnHead
+            | Op::OpenPullRequestsClosing
+            | Op::Checks
+            | Op::PullRequestFiles
+            | Op::ActionsChecks
+            | Op::DefaultBranch
+            | Op::BranchTip
+            | Op::FileAt
+            | Op::IssueComments
+            | Op::LabelNames
+            | Op::NewestOwn => false,
+        }
     }
 }
 
@@ -300,6 +324,45 @@ pub struct FakeIssue {
     pub history: ApprovalIssue,
     pub blocked_by: Vec<Blocker>,
     pub activity: Activity,
+}
+
+pub fn approval_history(
+    labeled_at: &str,
+    labeled_by: &str,
+    edits_by: &[(&str, &str)],
+) -> ApprovalIssue {
+    let user = |login: &str| {
+        Some(Actor {
+            typename: Some("User".into()),
+            login: login.into(),
+        })
+    };
+    let last = edits_by.last();
+    ApprovalIssue {
+        timeline_items: Timeline {
+            total_count: 1,
+            nodes: vec![TimelineNode::LabeledEvent(LabelChange {
+                created_at: labeled_at.into(),
+                actor: user(labeled_by),
+                label: LabelName {
+                    name: State::Ready.label().into(),
+                },
+            })],
+        },
+        last_edited_at: last.map(|(at, _)| (*at).to_owned()),
+        editor: last.and_then(|(_, by)| user(by)),
+        user_content_edits: EditHistory {
+            total_count: edits_by.len() as u64,
+            nodes: edits_by
+                .iter()
+                .rev()
+                .map(|(at, by)| EditEntry {
+                    edited_at: (*at).into(),
+                    editor: user(by),
+                })
+                .collect(),
+        },
+    }
 }
 
 impl Default for FakeIssue {
@@ -479,13 +542,24 @@ impl Hub {
         }
         if let Some((repo, issue, watched, times)) = &self.close_after
             && *watched == op
-            && self.calls.iter().filter(|(known, _)| *known == op).count() >= *times
-            && let Some(known) = self
+            && line.split(' ').next() == Some(issue.to_string().as_str())
+            && self
+                .calls
+                .iter()
+                .filter(|(known, at)| {
+                    *known == op && at.split(' ').next() == Some(issue.to_string().as_str())
+                })
+                .count()
+                >= *times
+        {
+            if let Some(known) = self
                 .repos
                 .get_mut(&key(repo))
                 .and_then(|at| at.issues.get_mut(issue))
-        {
-            known.closed = true;
+            {
+                known.closed = true;
+            }
+            self.close_after = None;
         }
         self.calls.push((op, line));
         let index = self.calls.len() - 1;
@@ -1602,11 +1676,8 @@ mod fake_github {
     use foundry_proto::factory::{RunId, TurnMode};
     use foundry_proto::ids::MachineId;
 
-    use super::{FakeGitHub, FakeIssue, FakePull, Op};
-    use crate::factory::github::read::{
-        Actor, ApprovalIssue, EditEntry, EditHistory, LabelChange, LabelName, Timeline,
-        TimelineNode,
-    };
+    use super::{FakeGitHub, FakeIssue, FakePull, Op, approval_history};
+    use crate::factory::github::read::ApprovalIssue;
     use crate::factory::github::{
         Activity, Blocker, ChangedFile, CheckState, CheckStatus, Claim, Commenting,
         FactoryIdentity, Feedback, FeedbackKind, Hiding, MARKER, OtherKind, Retried, STATUS_MARKER,
@@ -1651,33 +1722,11 @@ mod fake_github {
     }
 
     fn edited_by_a_stranger() -> ApprovalIssue {
-        let user = |login: &str| {
-            Some(Actor {
-                typename: Some("User".into()),
-                login: login.into(),
-            })
-        };
-        ApprovalIssue {
-            timeline_items: Timeline {
-                total_count: 1,
-                nodes: vec![TimelineNode::LabeledEvent(LabelChange {
-                    created_at: "2026-01-01T00:00:00Z".into(),
-                    actor: user("alice"),
-                    label: LabelName {
-                        name: "factory:ready".into(),
-                    },
-                })],
-            },
-            last_edited_at: Some("2026-01-01T00:05:00Z".into()),
-            editor: user("mallory"),
-            user_content_edits: EditHistory {
-                total_count: 1,
-                nodes: vec![EditEntry {
-                    edited_at: "2026-01-01T00:05:00Z".into(),
-                    editor: user("mallory"),
-                }],
-            },
-        }
+        approval_history(
+            "2026-01-01T00:00:00Z",
+            "alice",
+            &[("2026-01-01T00:05:00Z", "mallory")],
+        )
     }
 
     #[test]
@@ -2270,10 +2319,9 @@ mod fake_github {
 mod fake_github_typed_calls {
     use std::sync::Arc;
 
-    use super::{FakeGitHub, FakeIssue, FakePull, Op};
+    use super::{FakeGitHub, FakeIssue, FakePull, Op, approval_history};
     use crate::factory::github::read::{
-        Activity, Actor, ApprovalIssue, Comment, EditEntry, EditHistory, FactoryIdentity, Feedback,
-        FeedbackKind, LabelChange, LabelName, Timeline, TimelineNode,
+        Activity, ApprovalIssue, Comment, FactoryIdentity, Feedback, FeedbackKind,
     };
     use crate::factory::github::{Commenting, MARKER, Tracker, TrackerError};
     use crate::factory::lifecycle::State;
@@ -2289,40 +2337,8 @@ mod fake_github_typed_calls {
         hub
     }
 
-    fn user(login: &str) -> Option<Actor> {
-        Some(Actor {
-            typename: Some("User".into()),
-            login: login.into(),
-        })
-    }
-
     fn history(labeled_by: &str, edits_by: &[(&str, &str)]) -> ApprovalIssue {
-        let last = edits_by.last();
-        ApprovalIssue {
-            timeline_items: Timeline {
-                total_count: 1,
-                nodes: vec![TimelineNode::LabeledEvent(LabelChange {
-                    created_at: LABELED_AT.into(),
-                    actor: user(labeled_by),
-                    label: LabelName {
-                        name: State::Ready.label().into(),
-                    },
-                })],
-            },
-            last_edited_at: last.map(|(at, _)| (*at).to_owned()),
-            editor: last.and_then(|(_, by)| user(by)),
-            user_content_edits: EditHistory {
-                total_count: edits_by.len() as u64,
-                nodes: edits_by
-                    .iter()
-                    .rev()
-                    .map(|(at, by)| EditEntry {
-                        edited_at: (*at).into(),
-                        editor: user(by),
-                    })
-                    .collect(),
-            },
-        }
+        approval_history(LABELED_AT, labeled_by, edits_by)
     }
 
     fn ready(history: ApprovalIssue) -> FakeIssue {
@@ -2503,61 +2519,89 @@ mod fake_github_typed_calls {
         assert!(!hub.issue(REPO, 6).unwrap().closed);
     }
 
-    #[test]
-    fn an_instructors_label_with_no_edit_since_approves() {
-        let hub = hub();
-        hub.put_issue(REPO, 6, ready(history("alice", &[])));
-        let approved = Approval::Approved {
+    fn edited_by_mallory() -> ApprovalIssue {
+        history("alice", &[("2026-10-04T10:05:00Z", "mallory")])
+    }
+
+    fn cut_off(mut history: ApprovalIssue) -> ApprovalIssue {
+        history.timeline_items.total_count = 2;
+        history
+    }
+
+    fn edited_after_the_label() -> Approval {
+        Approval::Refused(Refusal::EditedAfterLabel {
+            labeled_at: LABELED_AT.into(),
+        })
+    }
+
+    fn approved_by_alice() -> Approval {
+        Approval::Approved {
             labeled_at: LABELED_AT.into(),
             labeled_by: "alice".into(),
-        };
-        assert_eq!(
-            hub.approval(REPO, 6, &instructors(), None).unwrap(),
-            approved
-        );
-        assert_eq!(
-            hub.claimed_approval(REPO, 6, &identity(), &instructors())
-                .unwrap(),
-            approved
-        );
-        assert_eq!(
-            hub.text_check(REPO, 6, LABELED_AT, &instructors(), None)
-                .unwrap(),
-            TextCheck::Unchanged
-        );
-        assert!(!hub.text_edited_since(REPO, 6, LABELED_AT).unwrap());
+        }
     }
 
     #[test]
-    fn a_strangers_edit_after_the_label_refuses_the_approval() {
+    fn approval_approves_an_instructors_label_and_refuses_a_strangers_later_edit() {
         let hub = hub();
-        hub.put_issue(
-            REPO,
-            6,
-            ready(history("alice", &[("2026-10-04T10:05:00Z", "mallory")])),
-        );
-        let refused = Approval::Refused(Refusal::EditedAfterLabel {
-            labeled_at: LABELED_AT.into(),
-        });
+        hub.put_issue(REPO, 6, ready(history("alice", &[])));
+        hub.put_issue(REPO, 7, ready(edited_by_mallory()));
         assert_eq!(
             hub.approval(REPO, 6, &instructors(), None).unwrap(),
-            refused
+            approved_by_alice()
         );
+        assert_eq!(
+            hub.approval(REPO, 7, &instructors(), None).unwrap(),
+            edited_after_the_label()
+        );
+    }
+
+    #[test]
+    fn claimed_approval_approves_an_instructors_label_and_refuses_a_strangers_later_edit() {
+        let hub = hub();
+        hub.put_issue(REPO, 6, ready(history("alice", &[])));
+        hub.put_issue(REPO, 7, ready(edited_by_mallory()));
         assert_eq!(
             hub.claimed_approval(REPO, 6, &identity(), &instructors())
                 .unwrap(),
-            refused
+            approved_by_alice()
         );
         assert_eq!(
-            hub.text_check(REPO, 6, LABELED_AT, &instructors(), None)
+            hub.claimed_approval(REPO, 7, &identity(), &instructors())
                 .unwrap(),
-            TextCheck::Changed
+            edited_after_the_label()
         );
-        assert!(hub.text_edited_since(REPO, 6, LABELED_AT).unwrap());
+    }
+
+    #[test]
+    fn text_check_passes_an_unedited_issue_and_refuses_a_strangers_edit_or_a_cut_off_timeline() {
+        let hub = hub();
+        hub.put_issue(REPO, 6, ready(history("alice", &[])));
+        hub.put_issue(REPO, 7, ready(edited_by_mallory()));
+        hub.put_issue(REPO, 8, ready(cut_off(history("alice", &[]))));
+        let check = |issue| {
+            hub.text_check(REPO, issue, LABELED_AT, &instructors(), None)
+                .unwrap()
+        };
+        assert_eq!(check(6), TextCheck::Unchanged);
+        assert_eq!(check(7), TextCheck::Changed);
+        assert_eq!(check(8), TextCheck::Unjudged);
+    }
+
+    #[test]
+    fn text_edited_since_sees_a_strangers_edit_only_after_the_label_and_a_cut_off_timeline_as_edited()
+     {
+        let hub = hub();
+        hub.put_issue(REPO, 6, ready(history("alice", &[])));
+        hub.put_issue(REPO, 7, ready(edited_by_mallory()));
+        hub.put_issue(REPO, 8, ready(cut_off(history("alice", &[]))));
+        assert!(!hub.text_edited_since(REPO, 6, LABELED_AT).unwrap());
+        assert!(hub.text_edited_since(REPO, 7, LABELED_AT).unwrap());
         assert!(
-            !hub.text_edited_since(REPO, 6, "2026-10-04T10:06:00Z")
+            !hub.text_edited_since(REPO, 7, "2026-10-04T10:06:00Z")
                 .unwrap()
         );
+        assert!(hub.text_edited_since(REPO, 8, LABELED_AT).unwrap());
     }
 
     #[test]
