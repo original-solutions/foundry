@@ -40,8 +40,8 @@ pub use read::{
     SnapshotIssue,
 };
 pub use write::{
-    Claim, CommentBody, IssueComment, MARKER, OwnComment, Retried, STATUS_MARKER, claim_comment,
-    claim_comment_in, claim_marker, newest_claim,
+    Claim, CommentBody, IssueComment, MARKER, OwnComment, Retried, STATUS_MARKER, as_posted_body,
+    claim_comment, claim_comment_in, claim_marker, newest_claim,
 };
 
 /// Hides the secrets it knows in text that is about to leave the machine. The factory's is to

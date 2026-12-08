@@ -276,6 +276,10 @@ pub fn issue_comments<G: Gh + ?Sized>(
         .collect())
 }
 
+pub fn as_posted_body(body: &str) -> String {
+    body.replace("\r\n", "\n").trim_end().to_owned()
+}
+
 pub fn newest_own<G: Tracker + ?Sized>(
     tracker: &G,
     repo: &str,
@@ -288,7 +292,7 @@ pub fn newest_own<G: Tracker + ?Sized>(
         .filter(|comment| identity.is_own_comment(comment.author.as_deref()))
         .map(|comment| OwnComment {
             id: comment.id,
-            body: comment.body.replace("\r\n", "\n").trim_end().to_owned(),
+            body: as_posted_body(&comment.body),
             created_at: comment.created_at,
         })
         .filter(|comment| comment.body.ends_with(MARKER))

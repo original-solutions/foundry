@@ -54,7 +54,7 @@ use super::config::ProjectConfig;
 use super::github::read::factory_state;
 use super::github::{
     Commenting, FactoryIdentity, IssueDetail, IssueSnapshot, MARKER, OwnComment, PullRequest,
-    SnapshotIssue, TrackerError,
+    SnapshotIssue, TrackerError, as_posted_body,
 };
 use super::ledger::events::{Cause, CauseStep, Event, Outcome, PrEnd};
 use super::ledger::{Ledger, LedgerError};
@@ -1065,14 +1065,9 @@ pub(crate) fn newest_own(ctx: &RunContext<'_>, issue: u64) -> Result<Option<OwnC
         .newest_own(ctx.repo(), issue, &ctx.project.identity())?)
 }
 
-/// A comment's body with its lines ended `\n` and its end trimmed.
-fn normal(body: &str) -> String {
-    body.replace("\r\n", "\n").trim_end().to_owned()
-}
-
 /// `said` as the factory's comment holds it once posted, in the form [`newest_own`] gives.
 pub(crate) fn as_posted(ctx: &RunContext<'_>, said: &str) -> String {
-    normal(&format!(
+    as_posted_body(&format!(
         "{}\n\n{MARKER}",
         text::for_comment(&ctx.hide(said))
     ))
