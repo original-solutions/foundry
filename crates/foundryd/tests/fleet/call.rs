@@ -2064,6 +2064,40 @@ fn a() {}
     }
 
     #[test]
+    fn a_test_named_by_a_secret_is_left_out_and_the_secret_is_in_no_part_of_the_answer() {
+        isolated(
+            "factory_file::a_test_named_by_a_secret_is_left_out_and_the_secret_is_in_no_part_of_the_answer",
+            || async {
+                let pair = Pair::start().await;
+                let workspace = made(&pair, "gate-1").await;
+                let worktree = worktree_of(&pair);
+                std::fs::create_dir_all(worktree.join("tests")).unwrap();
+                let secret_test = format!("tests/{TOKEN}.rs");
+                std::fs::write(worktree.join(&secret_test), "#[test]\nfn a() {}\n").unwrap();
+                std::fs::write(worktree.join("tests/b.rs"), "#[test]\nfn b() {}\n").unwrap();
+                git(&worktree, &["add", "tests"]);
+                git(&worktree, &["commit", "-q", "-m", "work"]);
+                let commit = head_of(&worktree);
+                std::fs::create_dir_all(worktree.join(".factory")).unwrap();
+                let receipt = format!(
+                    "criterion: One.\ntest: {secret_test}\ntest: tests/b.rs\nimplementation: src/a.rs\nresult: pass\n"
+                );
+                std::fs::write(worktree.join(".factory/ac-receipt.txt"), &receipt).unwrap();
+                let path = format!("/api/workspaces/{workspace}/factory/file");
+                let ask = json!({"path": ".factory/ac-receipt.txt", "commit": commit});
+
+                let (status, text) = pair.call(&path, Some(ask)).await;
+
+                assert_eq!(status, 200, "{text}");
+                assert!(!text.contains(TOKEN), "the answer holds the token: {text}");
+                let answer: Value = serde_json::from_str(&text).unwrap();
+                let texts = answer["texts"].as_object().unwrap();
+                assert_eq!(texts.keys().collect::<Vec<_>>(), vec!["tests/b.rs"]);
+            },
+        );
+    }
+
+    #[test]
     fn a_file_that_is_not_there_has_no_text() {
         isolated(
             "factory_file::a_file_that_is_not_there_has_no_text",

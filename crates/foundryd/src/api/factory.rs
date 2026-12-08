@@ -2258,6 +2258,56 @@ mod tests {
         hide_strings(&mut value, &unreadable).unwrap();
     }
 
+    mod hidden_answer {
+        use super::*;
+
+        const SECRET: &str = "ghp_0123456789abcdefghij";
+
+        fn hide(text: &str) -> String {
+            text.replace(SECRET, "***")
+        }
+
+        #[test]
+        fn a_test_text_key_that_hiding_changes_is_dropped_with_its_text() {
+            let mut value = serde_json::json!({
+                "text": format!("receipt {SECRET}"),
+                "head": SECRET,
+                "status": [format!("a/{SECRET}.rs")],
+                "blobs": [format!("tests/{SECRET}.rs"), "tests/ok.rs"],
+                "too_large": [format!("tests/{SECRET}.big")],
+                "texts": {
+                    format!("tests/{SECRET}.rs"): "body",
+                    "tests/ok.rs": format!("fn ok() {{ \"{SECRET}\" }}"),
+                },
+            });
+
+            hide_answer(&mut value, &hide).unwrap();
+
+            let shown = value.to_string();
+            assert!(!shown.contains(SECRET), "{shown}");
+            assert_eq!(
+                value["texts"],
+                serde_json::json!({"tests/ok.rs": "fn ok() { \"***\" }"})
+            );
+            assert_eq!(value["head"], "***");
+            assert_eq!(value["status"], serde_json::json!(["a/***.rs"]));
+            assert_eq!(
+                value["blobs"],
+                serde_json::json!(["tests/***.rs", "tests/ok.rs"])
+            );
+            assert_eq!(value["too_large"], serde_json::json!(["tests/***.big"]));
+        }
+
+        #[test]
+        fn an_unreadable_store_hides_nothing_and_is_an_error() {
+            let unreadable = |_: &str| crate::secrets::HIDDEN_UNREADABLE.to_owned();
+            let mut value = serde_json::json!({"texts": {"a": "b"}});
+
+            assert!(hide_answer(&mut value, &unreadable).is_err());
+            assert_eq!(value, serde_json::json!({"texts": {"a": "b"}}));
+        }
+    }
+
     #[test]
     fn a_tail_is_cut_to_its_last_bytes_on_a_character_boundary() {
         let text = format!("é{}", "x".repeat(10));
