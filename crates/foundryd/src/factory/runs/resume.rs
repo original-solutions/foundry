@@ -1708,6 +1708,7 @@ fn launch_message(
             BODY_PATH,
         ),
     };
+    let launch = messages::reviewed(launch, ctx.config.review_gate);
     let room = messages::gate_failure_room(&launch);
     Ok(match gating::owed_failure(ctx, run, events, room)? {
         Some(failure) => messages::with_gate_failure(launch, failure),

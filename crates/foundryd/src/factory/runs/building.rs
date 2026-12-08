@@ -1002,6 +1002,9 @@ fn time_limit_at(
     if seen.questions_commenting.is_some() && advance_can_finish_questions(ctx, &seen) {
         return skipped("has a questions comment begun, which advance finishes");
     }
+    if gating::review_running(&events) {
+        return skipped("has a review round running, which the gate step finishes");
+    }
     // The launch was sent and no session recorded: `resume` names its session.
     if seen.thread_id.is_none() && seen.launch_sent {
         return skipped("has a launch that was sent and no session recorded");
@@ -5484,6 +5487,10 @@ mod tests {
                 target: crate::factory::worker::Target,
             ) -> Option<&foundry_proto::factory::MachineHeld> {
                 self.inner.held(target)
+            }
+
+            fn protocol(&self, target: crate::factory::worker::Target) -> Option<u16> {
+                self.inner.protocol(target)
             }
             fn session_refused(&self, _: SessionId) -> Option<String> {
                 Some(self.reason.to_owned())

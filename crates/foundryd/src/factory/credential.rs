@@ -307,6 +307,77 @@ impl Trackers {
         served.or_else(|| self.login_credential(logins)).map(given)
     }
 
+    pub(crate) fn review_poster(
+        &self,
+        repo: &str,
+        logins: &[String],
+    ) -> Result<github::Poster, github::NoPoster> {
+        use github::app::MintError;
+        let (owner, name) = repo.split_once('/').unwrap_or((repo, repo));
+        let now = self.clock.now();
+        let reach = if self.mint_backs_off(owner, now) {
+            let kept = lock(&self.reached)
+                .get(&repo.to_ascii_lowercase())
+                .map(|(reached, _)| *reached);
+            if kept != Some(false) {
+                return Err(github::NoPoster::Later(github::TrackerError::Other {
+                    kind: github::OtherKind::NoAnswer,
+                    message: format!(
+                        "the GitHub App of {owner} could not mint a token a moment ago, so the \
+                         review waits for it"
+                    ),
+                }));
+            }
+            Ok(false)
+        } else {
+            self.reaches(repo, now)
+        };
+        let minted = reach.and_then(|reached| {
+            if reached {
+                self.app_tokens.review(owner, name).map(Some)
+            } else {
+                Ok(None)
+            }
+        });
+        match minted {
+            Ok(Some(held)) => {
+                self.mint_went_well(owner);
+                Ok(github::Poster {
+                    login: held.bot,
+                    token: held.token,
+                })
+            }
+            Ok(None) | Err(MintError::NoApp { .. } | MintError::NoInstallation { .. }) => {
+                self.login_poster(repo, logins)
+            }
+            Err(error) => {
+                self.mint_failed(owner, &error, now);
+                Err(github::NoPoster::from(error))
+            }
+        }
+    }
+
+    fn login_poster(
+        &self,
+        repo: &str,
+        logins: &[String],
+    ) -> Result<github::Poster, github::NoPoster> {
+        let unreadable = |error: crate::secrets::SecretsError| {
+            github::NoPoster::Later(github::TrackerError::Other {
+                kind: github::OtherKind::NoAnswer,
+                message: format!("the tokens of the project's logins could not be read: {error}"),
+            })
+        };
+        let none = || github::NoPoster::Never(format!("no GitHub App or login can post on {repo}"));
+        let login = first_login_with_token(&*self.secrets, logins)
+            .map_err(unreadable)?
+            .ok_or_else(none)?;
+        let token = usable_token(&*self.secrets, &login)
+            .map_err(unreadable)?
+            .ok_or_else(none)?;
+        Ok(github::Poster { login, token })
+    }
+
     pub fn app_tokens(&self) -> &Arc<github::app::AppTokens> {
         &self.app_tokens
     }

@@ -4,10 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { trailQuery, type AnyRecord, type Mark, type SessionState } from "./api";
 import { fleet, withFactory } from "./fleet";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
-import { GONE_KEPT, RETRY_EVERY } from "./poll";
+import { GONE_KEPT, RETRY_EVERY, useRereadTrailsOnChange } from "./poll";
 import { STEPS_EVERY } from "./StepsPanel";
 import { json } from "./test-utils";
-import { Timeline, useRereadOnChange } from "./Timeline";
+import { Timeline } from "./Timeline";
 
 const MIN = 60_000;
 let now = 0;
@@ -345,7 +345,7 @@ describe("Timeline of the whole fleet", () => {
     );
     function Unread({ state }: { state: string }) {
       useQuery({ ...trailQuery("s4"), enabled: false });
-      useRereadOnChange(`s4=${state}`);
+      useRereadTrailsOnChange(`s4=${state}`);
       return null;
     }
     const first = render(at("working"));

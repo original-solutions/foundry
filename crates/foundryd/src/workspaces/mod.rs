@@ -303,6 +303,8 @@ pub enum WorkspaceError {
     Store(#[from] StoreError),
     #[error("workspaces: a step run apart from its caller did not finish: {0}")]
     Interrupted(#[from] tokio::task::JoinError),
+    #[error("this machine cannot run a review round: {0}")]
+    ReviewNotReady(String),
 }
 
 /// Work an archive would take out of the worktree or leave only on this machine, and the
@@ -397,6 +399,38 @@ pub enum Setup {
     },
     /// No setup, and no terminal.
     None,
+    Review(ReviewSetup),
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReviewSetup {
+    pub repo: String,
+    pub pr: u64,
+    pub issue: u64,
+    pub attempt: u32,
+    pub k: u32,
+    pub base: String,
+    pub head: String,
+    pub title: String,
+    pub body: String,
+    pub poster: String,
+    pub token: String,
+}
+
+impl fmt::Debug for ReviewSetup {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReviewSetup")
+            .field("repo", &self.repo)
+            .field("pr", &self.pr)
+            .field("issue", &self.issue)
+            .field("attempt", &self.attempt)
+            .field("k", &self.k)
+            .field("base", &self.base)
+            .field("head", &self.head)
+            .field("poster", &self.poster)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What marks a workspace as the factory's. A second create with the same tag and name answers
@@ -596,6 +630,9 @@ struct Inner {
     /// The project of each workspace a factory marker of this machine names: read from the
     /// markers on disk at the start, then kept by [`Inner::mark`] and [`Inner::drop_marker`].
     factory: Mutex<HashMap<WorkspaceId, ProjectId>>,
+    gateway_url: Option<String>,
+    review_link: Option<PathBuf>,
+    review_program: PathBuf,
 }
 
 impl Workspaces {
@@ -639,8 +676,33 @@ impl Workspaces {
                 lifecycle: Mutex::default(),
                 removing: Mutex::default(),
                 factory,
+                gateway_url: None,
+                review_link: None,
+                review_program: std::env::current_exe().unwrap_or_else(|_| "foundryd".into()),
             }),
         }
+    }
+
+    pub fn with_gateway_url(mut self, url: Option<String>) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("set before the workspaces are shared")
+            .gateway_url = url;
+        self
+    }
+
+    pub fn with_review_link(mut self, link: Option<PathBuf>) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("set before the workspaces are shared")
+            .review_link = link;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn review_wiring(&self) -> (Option<&Path>, Option<&str>) {
+        (
+            self.inner.review_link.as_deref(),
+            self.inner.gateway_url.as_deref(),
+        )
     }
 
     /// The project workspace `id` was made for with a [`FactoryTag`], as its marker says, or
@@ -1210,6 +1272,19 @@ impl Inner {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn review_checkout(link: &Path) -> Option<PathBuf> {
+    let folder = std::fs::canonicalize(link).ok()?;
+    if !folder.is_dir() {
+        return None;
+    }
+    let checkout = folder.parent()?.parent()?;
+    checkout
+        .join("review_gate")
+        .join("__main__.py")
+        .is_file()
+        .then(|| checkout.to_path_buf())
 }
 
 /// [`Workspaces::factory_project`]: what it answers, from memory, for workspaces made with a

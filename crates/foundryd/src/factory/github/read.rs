@@ -1015,6 +1015,31 @@ pub fn pull_request<G: Gh + ?Sized>(
     }))
 }
 
+#[derive(serde::Deserialize)]
+struct RawPullText {
+    title: String,
+    #[serde(default)]
+    body: Option<String>,
+}
+
+pub fn pull_request_text<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    number: u64,
+) -> Result<(String, String), TrackerError> {
+    let args = vec![
+        "pr".to_string(),
+        "view".into(),
+        number.to_string(),
+        "--repo".into(),
+        repo.into(),
+        "--json".into(),
+        "title,body".into(),
+    ];
+    let raw: RawPullText = gh_json(gh, &args, "an object with a pull request's title and body")?;
+    Ok((raw.title, raw.body.unwrap_or_default()))
+}
+
 /// The open pull requests from a branch named `head`, forks included.
 pub fn open_pull_requests_on_head<G: Gh + ?Sized>(
     gh: &G,

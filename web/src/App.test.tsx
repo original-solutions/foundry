@@ -3574,7 +3574,7 @@ describe("App with a manual Vims workspace", () => {
   const vimsSettings = () =>
     settings({
       projects: [{ id: "p1", name: "demo", repo: "https://github.com/o/demo" }],
-      host: { vims: { kind: "vims", owners: ["o"], login: "", vcpu_limit: 8 } },
+      host: { vims: { kind: "vims", login: "", vcpu_limit: 8 } },
       project_host: { p1: { kind: "vims", on: false, paused: false, login: "", template: "tpl", gate_template: "" } },
     });
   async function mountVims() {

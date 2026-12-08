@@ -8,7 +8,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = REFUSED_RUNS_SINCE;
+pub const PROTOCOL: u16 = REVIEW_SETUP_SINCE;
 
 pub const EDITS_SINCE: u16 = 2;
 
@@ -43,6 +43,8 @@ pub const RELAY_TURNS_SINCE: u16 = 15;
 pub const POOL_SINCE: u16 = 16;
 
 pub const REFUSED_RUNS_SINCE: u16 = 17;
+
+pub const REVIEW_SETUP_SINCE: u16 = 18;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -474,7 +476,13 @@ mod tests {
     #[test]
     fn refused_runs_are_carried_from_the_protocol_after_the_pool_and_this_build_speaks_it() {
         assert_eq!(REFUSED_RUNS_SINCE, POOL_SINCE + 1);
-        assert_eq!(PROTOCOL, REFUSED_RUNS_SINCE);
+        const { assert!(PROTOCOL >= REFUSED_RUNS_SINCE) };
+    }
+
+    #[test]
+    fn the_review_setup_comes_with_the_protocol_after_refused_runs_and_this_build_speaks_it() {
+        assert_eq!(REVIEW_SETUP_SINCE, REFUSED_RUNS_SINCE + 1);
+        assert_eq!(PROTOCOL, REVIEW_SETUP_SINCE);
     }
 
     #[test]

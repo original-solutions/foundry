@@ -1,6 +1,6 @@
-//! What only Vims decides when a project is turned onto it: whose repos may be built there, the
-//! login its runs act as, whether the templates exist, check out the project's repo and give a
-//! vCPU, and whether the profile holds the factory-build skill.
+//! The coordinator checks that a repo is on GitHub. What only Vims decides when a project is
+//! turned onto it: the login its runs act as, whether the templates exist, check out the
+//! project's repo and give a vCPU, and whether the profile holds the factory-build skill.
 //!
 //! The acting coordinator checks the cheap rules from the settings it holds, then asks Vims once
 //! ([`ask_vims`]) when all of them pass, for a turn-on and for a change of the templates of a
@@ -20,8 +20,6 @@ use crate::factory::github_repo;
 /// The keys of the fields a refusal names, as the settings' JSON names them: the web places a
 /// refusal beside the field by its key, never by its sentence.
 pub mod field {
-    /// `host:vims.owners`.
-    pub const OWNERS: &str = "owners";
     /// `host:vims.login`, or a project's `login`, which the coordinator writes from it.
     pub const LOGIN: &str = "login";
     /// `host:vims.vcpu_limit`.
@@ -64,9 +62,7 @@ impl Refusal {
     }
 }
 
-/// The reason for a host setting of a repo whose owner is not among `host:vims.owners`.
-pub const OWNER_NOT_LISTED: &str =
-    "cannot set a host setting for a repo whose owner is not in host:vims.owners";
+pub const NOT_ON_GITHUB: &str = "cannot run a repo that is not on GitHub on vims";
 
 /// The reason for an edit of a Vims project's login that is not the stored one.
 pub const LOGIN_EDITED: &str = "cannot edit a Vims project's login directly: turning Vims on \
@@ -78,11 +74,6 @@ pub const NO_FLEET_LOGIN: &str = "cannot turn vims on while host:vims.login is b
 /// The reason for a turn-on on a machine that holds no token for `host:vims.login`.
 pub const NO_TOKEN: &str =
     "cannot turn vims on: this machine holds no github:<login> token for host:vims.login";
-
-/// The reason for a change to `host:vims.owners` that takes out an owner a project with Vims on
-/// still has.
-pub const OWNER_IN_USE: &str =
-    "cannot take an owner out of host:vims.owners while a project of that owner has vims on";
 
 /// The reason for an ask on a coordinator that has no Vims client, for `ask`.
 pub fn no_client(ask: &VimsAsk) -> Refusal {
@@ -160,11 +151,6 @@ pub fn vcpu_limit(held: &SharedSettings) -> u32 {
     settings(held).vcpu_limit
 }
 
-/// The repo owners whose projects may be built on Vims: `host:vims.owners`.
-pub fn owners(held: &SharedSettings) -> Vec<String> {
-    settings(held).owners
-}
-
 /// The login Vims runs act as: `host:vims.login`.
 pub fn fleet_login(held: &SharedSettings) -> String {
     settings(held).login
@@ -180,18 +166,8 @@ pub fn owner_of(url: &str) -> Option<String> {
     repo.split_once('/').map(|(owner, _)| owner.to_owned())
 }
 
-/// Whether `owner` is among `owners`, compared trimmed and without case: the one match of an
-/// owner against `host:vims.owners`.
-pub fn owner_listed(owners: &[String], owner: &str) -> bool {
-    owners
-        .iter()
-        .any(|listed| listed.trim().eq_ignore_ascii_case(owner))
-}
-
-/// Whether the owner of the repo at `url` is among `host:vims.owners`. A repo that is not on
-/// GitHub has no owner, so is never allowed.
-pub fn allowed(held: &SharedSettings, url: &str) -> bool {
-    owner_of(url).is_some_and(|owner| owner_listed(&owners(held), &owner))
+pub fn on_github(url: &str) -> bool {
+    owner_of(url).is_some()
 }
 
 /// The reason for an ask whose Vims calls did not all end by the deadline, for `ask`.
@@ -900,7 +876,6 @@ mod tests {
 
     #[test]
     fn the_field_keys_are_the_names_the_settings_json_gives_the_fields() {
-        assert_eq!(field::OWNERS, "owners");
         assert_eq!(field::LOGIN, "login");
         assert_eq!(field::VCPU_LIMIT, "vcpu_limit");
         assert_eq!(field::ON, "on");
@@ -911,15 +886,6 @@ mod tests {
         assert_eq!(field::KIND, "kind");
         let plain = Refusal::of("no", None);
         assert_eq!((plain.why.as_str(), plain.field), ("no", None));
-    }
-
-    #[test]
-    fn a_name_is_listed_without_case_and_untrimmed() {
-        let listed = ["Acme".to_owned(), " Other ".to_owned()];
-        assert!(owner_listed(&listed, "acme"));
-        assert!(owner_listed(&listed, "OTHER"));
-        assert!(!owner_listed(&listed, "third"));
-        assert!(!owner_listed(&[], "acme"));
     }
 
     #[tokio::test]
@@ -938,12 +904,11 @@ mod tests {
         assert_eq!(field, Some("on"));
     }
 
-    fn held_with(owners: &[&str], login: &str) -> SharedSettings {
+    fn held_with(login: &str) -> SharedSettings {
         let mut held = SharedSettings::default();
         held.host.insert(
             HostKind::Vims,
             HostSettings::Vims(VimsSettings {
-                owners: owners.iter().map(|o| (*o).to_owned()).collect(),
                 login: login.into(),
                 vcpu_limit: 8,
                 relay: false,
@@ -953,25 +918,30 @@ mod tests {
     }
 
     #[test]
-    fn the_owners_and_login_are_the_held_settings_or_the_defaults() {
+    fn the_login_is_the_held_setting_or_the_default() {
         let none = SharedSettings::default();
-        assert!(owners(&none).is_empty());
         assert_eq!(fleet_login(&none), "");
-        let held = held_with(&["Acme", "Other"], "robot");
-        assert_eq!(owners(&held), ["Acme", "Other"]);
+        let held = held_with("robot");
         assert_eq!(fleet_login(&held), "robot");
     }
 
     #[tokio::test]
-    async fn a_repo_is_allowed_when_its_owner_is_listed_in_any_case() {
-        let held = held_with(&["acme"], "robot");
-        assert!(allowed(&held, "https://github.com/ACME/portal.git"));
-        assert!(!allowed(&held, "https://github.com/rawphp/portal"));
-        assert!(!allowed(&held, "https://example.invalid/acme/portal.git"));
+    async fn the_owner_of_a_github_repo_is_read_from_its_url() {
         assert_eq!(
             owner_of("git@github.com:Acme/portal.git").as_deref(),
             Some("Acme")
         );
         assert_eq!(owner_of("https://example.invalid/acme/portal"), None);
+    }
+
+    #[test]
+    fn a_repo_is_on_github_whatever_its_owner_and_a_repo_elsewhere_is_not() {
+        assert!(on_github("https://github.com/ACME/portal.git"));
+        assert!(on_github("https://github.com/rawphp/portal"));
+        assert!(!on_github("https://example.invalid/acme/portal.git"));
+        assert_eq!(
+            NOT_ON_GITHUB,
+            "cannot run a repo that is not on GitHub on vims"
+        );
     }
 }

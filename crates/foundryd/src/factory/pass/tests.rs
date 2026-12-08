@@ -252,6 +252,10 @@ impl FleetView for HostOnline<'_> {
     fn held(&self, target: Target) -> Option<&MachineHeld> {
         self.0.held(target)
     }
+
+    fn protocol(&self, target: Target) -> Option<u16> {
+        self.0.protocol(target)
+    }
 }
 
 fn limits(max_sessions: u32) -> Limits {
@@ -2141,6 +2145,38 @@ mod what_a_live_run_holds {
             "{}",
             runs[0].minutes_used
         );
+    }
+
+    #[test]
+    fn a_review_send_back_spends_no_gate_retry_in_the_live_run() {
+        for (kind, used) in [("review", 0), ("command", 1)] {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:building"]);
+            let run = building_with_report(&mut rig);
+            let cause = Cause::new(CauseStep::Start, "test");
+            for event in [
+                Event::StepChanged {
+                    step: format!("gate-failing 1 {kind}"),
+                },
+                Event::GateSentBack {
+                    attempt: 1,
+                    run_ordinal: 1,
+                },
+            ] {
+                rig.ledger.write(&run, &event, &cause).unwrap();
+            }
+            rig.worker.inner.on_turn(Ok(TurnText {
+                message: "Still at it.".into(),
+                question: None,
+                api_error: None,
+            }));
+            rig.worker.inner.on_send(Ok(2));
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let runs = rig.status().runs;
+            let live = runs.iter().find(|r| r.run == run).expect("the run is live");
+            assert_eq!(live.gate_retries_used, used, "{kind}");
+        }
     }
 
     #[test]
@@ -5079,7 +5115,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
     }
 
     impl crate::factory::github::Tracker for Reviewed {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels);
 
         fn mark_pr_ready(
             &self,
@@ -8958,7 +8994,7 @@ mod feedback_and_the_fleets_slots {
     }
 
     impl crate::factory::github::Tracker for Watching {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels);
 
         fn mark_pr_ready(&self, _: &str, _: u64) -> Result<(), TrackerError> {
             Ok(())
@@ -11568,7 +11604,6 @@ mod relay_claims {
             HostKind::Vims,
             HostSettings::Vims(VimsSettings {
                 relay,
-                owners: vec!["Trilogy-Care".into()],
                 login: "tomkaczocha".into(),
                 ..VimsSettings::default()
             }),

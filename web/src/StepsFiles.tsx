@@ -1,26 +1,17 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useQuery } from "@tanstack/react-query";
 import type { FileChange, Mark } from "./api";
 import { splitPath } from "./changes";
 import { fileStatus } from "./ChangesPanel";
 import { changesQuery, GLANCE_EVERY } from "./changesRead";
 import { plural, type Glyph } from "./labels";
-import { gone, pollEvery } from "./poll";
+import { pollEvery, useRereadOnChange } from "./poll";
 import { touched, type FileTouch, type Ran, type Touch } from "./touched";
 
 export type Lens = "turns" | "files";
 
 export function StepsFiles({ trail, workspace, glyph, onFile }: { trail: Mark[]; workspace?: string; glyph: Glyph; onFile?: (path: string) => void }) {
-  const client = useQueryClient();
   const { data } = useQuery({ ...changesQuery(workspace ?? ""), enabled: workspace !== undefined, refetchInterval: pollEvery(GLANCE_EVERY, true), retry: false });
-  const last = useRef(glyph);
-  useEffect(() => {
-    if (last.current === glyph || workspace === undefined) return;
-    last.current = glyph;
-    const { queryKey } = changesQuery(workspace);
-    if (gone(client.getQueryState(queryKey)?.error)) return;
-    void client.invalidateQueries({ queryKey, exact: true });
-  }, [glyph, workspace, client]);
+  useRereadOnChange(changesQuery(workspace ?? "").queryKey, glyph, workspace !== undefined);
   const { files, commands, others, turns } = touched(trail);
   const changed = new Map((data?.files ?? []).map((f) => [f.path, f]));
   if (files.length + commands.length + others.length === 0) {

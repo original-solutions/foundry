@@ -180,7 +180,7 @@ impl TextChecked {
 }
 
 impl Tracker for TextChecked {
-    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, set_state, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft);
+    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, set_state, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft);
 
     fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
         Ok("main".into())
@@ -244,6 +244,7 @@ pub enum Op {
     ActivitySince,
     PrFeedback,
     PullRequest,
+    PullRequestText,
     OpenPullRequestsOnHead,
     OpenPullRequestsClosing,
     Checks,
@@ -312,6 +313,8 @@ impl Default for FakeIssue {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FakePull {
     pub pull: PullRequest,
+    pub title: String,
+    pub body: String,
     pub closes: Vec<u64>,
     pub files: Vec<ChangedFile>,
     pub feedback: Vec<Feedback>,
@@ -332,6 +335,8 @@ impl FakePull {
                 mergeable: Mergeable::Mergeable,
                 created_at: "2026-01-01T00:00:00Z".into(),
             },
+            title: String::new(),
+            body: String::new(),
             closes: Vec::new(),
             files: Vec::new(),
             feedback: Vec::new(),
@@ -820,6 +825,13 @@ impl Tracker for FakeGitHub {
     fn pull_request(&self, repo: &str, number: u64) -> Result<Option<PullRequest>, TrackerError> {
         self.read(Op::PullRequest, repo, |at| {
             Ok(at.pulls.get(&number).map(|fake| fake.pull.clone()))
+        })
+    }
+
+    fn pull_request_text(&self, repo: &str, number: u64) -> Result<(String, String), TrackerError> {
+        self.read(Op::PullRequestText, repo, |at| {
+            let fake = at.pulls.get(&number).ok_or_else(not_found)?;
+            Ok((fake.title.clone(), fake.body.clone()))
         })
     }
 

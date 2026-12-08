@@ -248,7 +248,6 @@ impl HostSettings {
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(default)]
 pub struct VimsSettings {
-    pub owners: Vec<String>,
     pub login: String,
     pub vcpu_limit: u32,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -259,7 +258,6 @@ pub struct VimsSettings {
 impl Default for VimsSettings {
     fn default() -> Self {
         Self {
-            owners: Vec::new(),
             login: String::new(),
             vcpu_limit: 8,
             relay: false,
@@ -3179,14 +3177,35 @@ pub(crate) mod tests {
         #[test]
         fn relay_is_off_when_left_out_and_not_written_while_off() {
             let read: VimsSettings =
-                serde_json::from_str(r#"{"owners":["a"],"login":"l","vcpu_limit":4}"#).unwrap();
+                serde_json::from_str(r#"{"login":"l","vcpu_limit":4}"#).unwrap();
             assert!(!read.relay);
             let json = serde_json::to_value(&read).unwrap();
-            assert_eq!(
-                json,
-                serde_json::json!({"owners": ["a"], "login": "l", "vcpu_limit": 4})
-            );
+            assert_eq!(json, serde_json::json!({"login": "l", "vcpu_limit": 4}));
             assert!(!VimsSettings::default().relay);
+        }
+
+        #[test]
+        fn a_copy_that_still_holds_owners_parses_and_keeps_its_other_fields() {
+            let read: VimsSettings = serde_json::from_str(
+                r#"{"owners":["Trilogy-Care"],"login":"tomkaczocha","vcpu_limit":8}"#,
+            )
+            .unwrap();
+            assert_eq!(read.login, "tomkaczocha");
+            assert_eq!(read.vcpu_limit, 8);
+            assert!(!read.relay);
+            let relayed: VimsSettings =
+                serde_json::from_str(r#"{"owners":["a"],"login":"l","vcpu_limit":4,"relay":true}"#)
+                    .unwrap();
+            assert!(relayed.relay);
+            assert_eq!(relayed.vcpu_limit, 4);
+            assert_eq!(relayed.login, "l");
+            assert!(
+                !serde_json::to_value(&relayed)
+                    .unwrap()
+                    .as_object()
+                    .unwrap()
+                    .contains_key("owners")
+            );
         }
 
         #[test]

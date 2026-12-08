@@ -153,6 +153,7 @@ use crate::workspaces::Workspaces;
 
 mod actions;
 pub mod assets;
+pub mod attention;
 mod briefs;
 mod carry;
 pub use carry::carries;

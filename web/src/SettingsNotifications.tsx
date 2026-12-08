@@ -1,6 +1,6 @@
 import type { FC } from "react";
 import { blockedHint, Choice, type DesktopStatus } from "./AlertsBell";
-import { Page, type PageProps } from "./SettingsPage";
+import { Page, type PageProps } from "./SettingsRow";
 
 const permission: Record<DesktopStatus, string> = { unsupported: "not supported", blocked: "blocked", ask: "not asked yet", allowed: "allowed" };
 

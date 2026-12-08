@@ -1062,6 +1062,22 @@ mod older_runs_of_the_issue {
     }
 
     #[test]
+    fn an_older_run_whose_review_is_running_stops_the_start_before_anything_is_written() {
+        let rig = Rig::new();
+        unfinished_in(&rig, &run_id(1), State::Building);
+        rig.step(
+            &run_id(1),
+            &format!("review-requested 1 2 {SHA} {}", rig.machine),
+        );
+        let result = claim_it(&rig);
+        assert!(
+            matches!(result, Err(RunError::GateRunning { .. })),
+            "{result:?}"
+        );
+        assert_eq!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().len(), 1);
+    }
+
+    #[test]
     fn an_older_run_whose_gate_is_running_stops_the_start_before_anything_is_written() {
         let rig = Rig::new();
         unfinished_in(&rig, &run_id(1), State::Building);
@@ -1518,6 +1534,20 @@ mod the_launch {
         let last = rig.events(&run).into_iter().last().unwrap();
         assert_eq!(last.data["to"], "building");
         assert!(!rig.finished(&run));
+    }
+
+    #[test]
+    fn with_review_gate_on_the_launch_says_the_factory_reviews_the_pull_request() {
+        let (mut rig, run) = workspace_shown();
+        rig.config.review_gate = true;
+        assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
+        match &start_sessions(&rig)[..] {
+            [Call::StartSession { first, .. }] => {
+                assert_eq!(first, &messages::reviewed(launch_message(), true));
+                assert_ne!(first, &launch_message());
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     fn launch_message() -> Message {

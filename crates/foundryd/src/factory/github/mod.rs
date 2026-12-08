@@ -54,12 +54,73 @@ pub type Hider = Arc<dyn Fn(&str) -> String + Send + Sync>;
 pub struct Hiding {
     tracker: Arc<dyn Tracker>,
     hider: Hider,
+    poster: Option<Posting>,
 }
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Poster {
+    pub login: String,
+    pub token: String,
+}
+
+impl std::fmt::Debug for Poster {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Poster")
+            .field("login", &self.login)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
+pub enum NoPoster {
+    Never(String),
+    Later(TrackerError),
+}
+
+impl From<app::MintError> for NoPoster {
+    fn from(error: app::MintError) -> Self {
+        use app::MintError;
+        let message = error.to_string();
+        match error {
+            MintError::RateLimited { .. } => Self::Later(TrackerError::RateLimited {
+                command: "mint the review token".into(),
+                stderr: message,
+            }),
+            MintError::Network { .. } | MintError::Answer { .. } | MintError::Store { .. } => {
+                Self::Later(TrackerError::Other {
+                    kind: OtherKind::NoAnswer,
+                    message,
+                })
+            }
+            MintError::Refused { status, .. } if status >= 500 => {
+                Self::Later(TrackerError::Other {
+                    kind: OtherKind::NoAnswer,
+                    message,
+                })
+            }
+            MintError::NoApp { .. }
+            | MintError::KeyRefused { .. }
+            | MintError::NoInstallation { .. }
+            | MintError::Refused { .. } => Self::Never(message),
+        }
+    }
+}
+
+pub type Posting = Arc<dyn Fn() -> Result<Poster, NoPoster> + Send + Sync>;
 
 impl Hiding {
     /// `tracker` with every comment body it posts also through `hider`.
     pub fn new(tracker: Arc<dyn Tracker>, hider: Hider) -> Self {
-        Self { tracker, hider }
+        Self {
+            tracker,
+            hider,
+            poster: None,
+        }
+    }
+
+    pub fn with_poster(mut self, poster: Posting) -> Self {
+        self.poster = Some(poster);
+        self
     }
 
     fn target(&self) -> &dyn Tracker {
@@ -81,11 +142,20 @@ impl Commenting for Hiding {
     fn hide(&self, text: &str) -> String {
         (self.hider)(text)
     }
+
+    fn review_poster(&self) -> Result<Poster, NoPoster> {
+        match &self.poster {
+            Some(poster) => poster(),
+            None => Err(NoPoster::Never(
+                "this tracker names no one to post a review".into(),
+            )),
+        }
+    }
 }
 
 macro_rules! forward_tracker {
     ($to:ident => ALL) => {
-        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft);
+        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft);
     };
     ($to:ident => $($method:ident),+ $(,)?) => {
         $($crate::factory::github::forward_tracker!(@ $to $method);)+
@@ -158,6 +228,11 @@ macro_rules! forward_tracker {
     (@ $to:ident pull_request) => {
         fn pull_request(&self, repo: &str, number: u64) -> ::std::result::Result<Option<$crate::factory::github::PullRequest>, $crate::factory::github::TrackerError> {
             $crate::factory::github::Tracker::pull_request(self.$to(), repo, number)
+        }
+    };
+    (@ $to:ident pull_request_text) => {
+        fn pull_request_text(&self, repo: &str, number: u64) -> ::std::result::Result<(String, String), $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::pull_request_text(self.$to(), repo, number)
         }
     };
     (@ $to:ident open_pull_requests_on_head) => {
@@ -431,6 +506,8 @@ pub trait Tracker: Send + Sync {
     /// The pull request with its head and state; `None` for a number the repo does not have.
     fn pull_request(&self, repo: &str, number: u64) -> Result<Option<PullRequest>, TrackerError>;
 
+    fn pull_request_text(&self, repo: &str, number: u64) -> Result<(String, String), TrackerError>;
+
     /// The open pull requests from the branch `head`, forks included.
     fn open_pull_requests_on_head(
         &self,
@@ -639,6 +716,10 @@ impl<T: Gh> Tracker for T {
         read::pull_request(self, repo, number)
     }
 
+    fn pull_request_text(&self, repo: &str, number: u64) -> Result<(String, String), TrackerError> {
+        read::pull_request_text(self, repo, number)
+    }
+
     fn open_pull_requests_on_head(
         &self,
         repo: &str,
@@ -797,6 +878,12 @@ impl<T: Gh> Tracker for T {
 pub trait Commenting: Tracker {
     /// `text` with the secrets this tracker's hider knows hidden, before it goes into a comment.
     fn hide(&self, text: &str) -> String;
+
+    fn review_poster(&self) -> Result<Poster, NoPoster> {
+        Err(NoPoster::Never(
+            "this tracker names no one to post a review".into(),
+        ))
+    }
 
     /// Posts a comment on the issue, hidden, ending with [`MARKER`].
     fn post_comment(&self, repo: &str, issue: u64, body: &str) -> Result<(), TrackerError> {

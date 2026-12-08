@@ -24,6 +24,7 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/dashboard.rs` | `foundryd dashboard`: opens the local web UI in a browser. |
 | `crates/foundryd/src/factory/mod.rs` | The factory: builds watched issues into pull requests, run by the acting coordinator. Its runs are in `crates/foundryd/src/factory/runs/`, its record of events in `crates/foundryd/src/factory/ledger/`, and its GitHub calls in `crates/foundryd/src/factory/github/`. |
 | `crates/foundryd/src/factory/pressure.rs` | Whether a ready issue waits for the model pool. |
+| `crates/foundryd/src/factory/review.rs` | What one review-gate round's result means for a run: pass, findings, a stop, or a review that could not run. |
 | `crates/foundryd/src/factory/stuck_rounds.rs` | Whether a ready issue is held for its stuck endings in the window. |
 | `crates/foundryd/src/factory/vims/mod.rs` | A project's Vims host: the `vims` command line behind a trait, the worker that makes a run's workspace there, and the relay (`crates/foundryd/src/factory/vims/relay/`) that owns each of its sessions. `crates/foundryd/src/factory/vims/relay/manual.rs` starts a manual task there. |
 | `crates/foundryd/src/gateway.rs` | Gateway health and account cooldown, and whether the pool is spent. |

@@ -9,11 +9,11 @@ import { Issue, RunPlace } from "./FactoryRun";
 import { FACTORY_OFF, factoryKey, keepAnswer, prNumber, runParts, stillKept, useProjectFactory, type KeptAnswer } from "./factory";
 import { machineName, type MachineView } from "./fleet";
 import { button, dangerButton, field, primaryButton } from "./Modal";
-import { integrationOf, vimsSettings, repoOwner } from "./integrations";
+import { integrationOf, onGithub } from "./integrations";
 import { addProject, factoryRefusalField, hostRefusalField, newId, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type HostField, type Removal } from "./projectApi";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard } from "./ReviewBar";
-import { Page, Row, type PageProps } from "./SettingsPage";
+import { Page, Row, type PageProps } from "./SettingsRow";
 
 type Values = Record<string, boolean | string>;
 type Edits = Partial<Values>;
@@ -184,8 +184,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
   const [answeredHost, setAnsweredHost] = useState<Record<string, { value: HostView; seq: number }>>({});
   const removal = useRemoval();
   const nameOf = machineName(machines, state.settings);
-  const owners = vimsSettings(state.settings.host).owners.map((o) => o.toLowerCase());
-  const vimsIds = new Set(projects.filter((p) => owners.includes(repoOwner(p.repo)?.toLowerCase() ?? "\0")).map((p) => p.id));
+  const vimsIds = new Set(projects.filter((p) => onGithub(p.repo)).map((p) => p.id));
   const hostOf = (projectId: string): HostView | undefined => {
     if (!vimsIds.has(projectId)) return undefined;
     const kept = answeredHost[projectId];

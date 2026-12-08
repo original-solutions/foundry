@@ -3,7 +3,7 @@ import { useState } from "react";
 import { changesQuery } from "./changesRead";
 import type { Located } from "./fleet";
 import { nextSteps, type NextStep } from "./next";
-import { gone, pollEvery } from "./poll";
+import { keepGone, pollEvery } from "./poll";
 import { CHECKS_EVERY, shippingQuery } from "./shippingRead";
 
 export function offersNext(located: Located | undefined, here: string | undefined): boolean {
@@ -27,15 +27,10 @@ const looks = {
 
 export function NextSteps({ workspace, name, send, look }: { workspace: string; name: string; send: (prompt: string) => Promise<void> | void; look: keyof typeof looks }) {
   const client = useQueryClient();
-  const kept = (queryKey: readonly unknown[]) => ({
-    enabled: (query: { state: { error: Error | null } }) => !gone(query.state.error),
-    ...(gone(client.getQueryState(queryKey)?.error) && { gcTime: Infinity }),
-    notifyOnChangeProps: ["data", "error"] as ("data" | "error")[],
-  });
-  const { data: changes } = useQuery({ ...changesQuery(workspace), ...kept(changesQuery(workspace).queryKey), staleTime: 0, retry: false });
+  const { data: changes } = useQuery({ ...changesQuery(workspace), ...keepGone(client, changesQuery(workspace).queryKey), staleTime: 0, retry: false });
   const { data: shipping } = useQuery({
     ...shippingQuery(workspace),
-    ...kept(shippingQuery(workspace).queryKey),
+    ...keepGone(client, shippingQuery(workspace).queryKey),
     staleTime: 0,
     retry: false,
     refetchInterval: (query) => pollEvery(CHECKS_EVERY, query.state.data?.pr?.state === "open" && query.state.data.pr.checks === "pending")(query),

@@ -7,6 +7,7 @@ use super::{
 use crate::factory::github::{CheckState, CheckStatus, Mergeable, PullRequest, TrackerError};
 use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::Step;
+use crate::factory::placing::Slots;
 use crate::factory::runs::progress::{CiWaiting, Seen};
 use crate::factory::runs::{RunError, Stop};
 
@@ -16,6 +17,7 @@ impl Gate<'_, '_> {
         attempt: u32,
         pull: PullRequest,
         turn: Option<u64>,
+        slots: &mut Slots,
     ) -> Result<GateStep, RunError> {
         let head = pull.head_sha.to_lowercase();
         let generation = self.ctx.held()?;
@@ -36,7 +38,7 @@ impl Gate<'_, '_> {
             .ci_wait()
             .cloned()
             .ok_or_else(|| RunError::Invalid("the CI wait is not on record".into()))?;
-        self.wait_ci(&seen, &log, &wait, Some(pull), turn)
+        self.wait_ci(&seen, &log, &wait, Some(pull), turn, slots)
     }
 
     pub(super) fn wait_ci(
@@ -46,6 +48,7 @@ impl Gate<'_, '_> {
         wait: &CiWaiting,
         pull: Option<PullRequest>,
         turn: Option<u64>,
+        slots: &mut Slots,
     ) -> Result<GateStep, RunError> {
         let attempt = wait.attempt;
         let pull = match pull {
@@ -138,7 +141,7 @@ impl Gate<'_, '_> {
                     .pass
                     .clone()
                     .ok_or_else(|| RunError::Invalid("the pass is not on record".into()))?;
-                self.after_pass(&seen, &log, &pass, state, turn)
+                self.after_pass(&seen, &log, &pass, state, turn, slots)
             }
             ChecksSay::Waiting => self.checks_pending(log, attempt, &checks, read),
         }

@@ -5,20 +5,17 @@ import { integrationOf, integrations, vimsSettings, type IntegrationId } from ".
 import { field } from "./Modal";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
-import { Page, Row, type PageProps } from "./SettingsPage";
-
-export const parseOwners = (text: string): string[] => text.split(",").map((o) => o.trim()).filter((o) => o !== "");
+import { Page, Row, type PageProps } from "./SettingsRow";
 
 function texts(v: VimsHost) {
-  return { owners: v.owners.join(", "), login: v.login, vcpu_limit: String(v.vcpu_limit), relay: v.relay === true };
+  return { login: v.login, vcpu_limit: String(v.vcpu_limit), relay: v.relay === true };
 }
 type Texts = ReturnType<typeof texts>;
 type TextKey = Exclude<keyof Texts, "relay">;
 
-const normal = (t: Texts): Texts => ({ owners: parseOwners(t.owners).join(", "), login: t.login.trim(), vcpu_limit: t.vcpu_limit.trim(), relay: t.relay });
+const normal = (t: Texts): Texts => ({ login: t.login.trim(), vcpu_limit: t.vcpu_limit.trim(), relay: t.relay });
 
 const defs: (Field<Texts> & { name: string; help: string; kind?: "switch" })[] = [
-  { key: "owners", label: "Vims owners", name: "Owners", help: "The GitHub owners whose repos may run on Vims, separated by commas. Matched in any case." },
   { key: "login", label: "Vims login", name: "Login", help: "The one GitHub login Vims runs act as." },
   { key: "vcpu_limit", label: "Vims vCPU limit", name: "vCPU limit", help: "Vims's account quota: the vCPU every Vims project's running workspaces are counted against.", numeric: true },
   {
@@ -32,7 +29,7 @@ const defs: (Field<Texts> & { name: string; help: string; kind?: "switch" })[] =
 ];
 
 export function refusalKey(field: string | undefined): keyof Texts | undefined {
-  return field === "owners" || field === "login" || field === "vcpu_limit" || field === "relay" ? field : undefined;
+  return field === "login" || field === "vcpu_limit" || field === "relay" ? field : undefined;
 }
 
 export const SettingsIntegrations: FC<PageProps & { integration?: string }> = ({ state, integration }) => {
@@ -103,7 +100,7 @@ function VimsForm({ state }: { state: PageProps["state"] }) {
     const sent = Object.keys(draft.edits) as (keyof Texts)[];
     const settle = draft.send(sent);
     try {
-      const answer = await saveVimsHost({ owners: parseOwners(values.owners), login: values.login.trim(), vcpu_limit: limit, relay: values.relay });
+      const answer = await saveVimsHost({ login: values.login.trim(), vcpu_limit: limit, relay: values.relay });
       setAnswered({ value: answer, seq: state.settings.seq });
       const landed = texts(answer);
       settle(Object.fromEntries(sent.map((key) => [key, landed[key]])) as Partial<Texts>);

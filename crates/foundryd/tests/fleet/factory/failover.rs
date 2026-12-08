@@ -763,7 +763,7 @@ async fn rig_machine(
             leases,
             relay: None,
         }))
-        .merge(attention.clone().router());
+        .merge(api::attention::router(attention.clone(), peers.clone()));
     let placing = api.clone();
     let servers = vec![
         tokio::spawn(placing.place_waiting()),

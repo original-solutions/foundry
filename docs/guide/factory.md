@@ -49,6 +49,8 @@ The project's repo must be a `https://github.com/<owner>/<repo>` URL. If it is n
 
 The repo also needs a `.dw/config.yml` on its default branch. [Turn a project's factory on](../install.md#turn-a-projects-factory-on) lists what it must hold. If the file does not load, the project stays idle, and its section on the Factory view says so with the reason (see [What each project shows](#what-each-project-shows)).
 
+With `review_gate: true` in that file, a gate that passes does not mark the pull request ready yet. The factory first runs one review-gate round on the gated commit, in its own workspace on a machine that has review-gate installed. A round that saves 5/5 marks the pull request ready, and the results comment links review-gate's comment. A round with open findings goes back to the build session, as a failed gate does. After `limits.review_rounds` rounds (5 by default) with findings still open, or a round that is no better than the one before, the run is stuck.
+
 ## Which GitHub credential a project uses
 
 The factory calls GitHub with one credential for each project, and picks it again on each pass, in this order:
@@ -106,7 +108,7 @@ Issue numbers link to the issue on GitHub.
 
 ## Runs on Vims
 
-A project can build on Vims instead of on a machine of the fleet. Turn it on from the project's **Vims** block in [Settings → Projects](settings.md#projects), which shows only for a repo whose owner is in the Vims integration's owners list. The fleet's **Factory** switch must be off. Foundry refuses to turn both on, and refuses to turn Vims off, or give the project other templates, while its runs on Vims have not ended or a workspace is left there. If both switches read on, the project is idle until you turn one off. The integration's own settings are in [Settings → Integrations](settings.md#integrations).
+A project can build on Vims instead of on a machine of the fleet. Turn it on from the project's **Vims** block in [Settings → Projects](settings.md#projects), which shows for every repo on GitHub. A project's factory runs build on Vims once it has a template and Vims is turned on for it; a task you start by hand needs only the template. The fleet's **Factory** switch must be off. Foundry refuses to turn both on, and refuses to turn Vims off, or give the project other templates, while its runs on Vims have not ended or a workspace is left there. If both switches read on, the project is idle until you turn one off. The integration's own settings are in [Settings → Integrations](settings.md#integrations).
 
 A project on Vims counts as on in the Factory view, and its runs show in the Slots section and the stations like any other. A Vims run names `Vims` where a fleet run names its machine. Its workspace is the Vims workspace's name with `vims shell <name>`, the command that opens it, and the run says `waits on …` with what it waits for, such as the quota, and `Vims cannot be reached` when it cannot read the workspace. A run on Vims is never marked dead for a missing session record.
 

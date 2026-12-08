@@ -1191,14 +1191,17 @@ fn read_and_decide(
     slots.runs_free = slots.runs_free.saturating_sub(1);
     let n = seen.feedback_relaunches + 1;
     let converted: Vec<messages::Feedback> = items.iter().map(to_message).collect();
-    let first = messages::feedback(
-        ctx.repo(),
-        issue,
-        &ctx.project.login,
-        &pull.head_ref,
-        &last.url,
-        &converted,
-        BODY_PATH,
+    let first = messages::reviewed(
+        messages::feedback(
+            ctx.repo(),
+            issue,
+            &ctx.project.login,
+            &pull.head_ref,
+            &last.url,
+            &converted,
+            BODY_PATH,
+        ),
+        ctx.config.review_gate,
     );
     let round = Round {
         n,
@@ -1886,7 +1889,7 @@ mod tests {
     }
 
     impl Tracker for Hub {
-        crate::factory::github::forward_tracker!(counter => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft);
+        crate::factory::github::forward_tracker!(counter => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft);
 
         fn pr_feedback(
             &self,
@@ -2778,6 +2781,32 @@ mod tests {
             assert_eq!(world.go(), FeedbackStep::None);
             assert!(world.decisions().is_empty());
             assert!(world.rig.worker.calls().is_empty());
+        }
+
+        #[test]
+        fn a_feedback_round_carries_the_review_line_only_with_review_gate_on() {
+            for on in [true, false] {
+                let mut world = World::reviewed();
+                world.rig.config.review_gate = on;
+                world.rig.settings.machines = vec![named_machine(m1(), "foundry-w1")];
+                assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+                world.rig.worker.on_create(Ok(fresh()));
+                assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
+                world.rig.view = round_view();
+                world.rig.worker.on_start_session(Ok(round_session()));
+                assert!(matches!(world.go(), FeedbackStep::Started { .. }));
+                let Call::StartSession { first: sent, .. } = world.starts().remove(0) else {
+                    unreachable!()
+                };
+                let base = block(&[review(11, "2026-10-04T11:00:00Z")]);
+                assert_eq!(sent, messages::reviewed(base, on));
+                let body = sent.body.unwrap_or_default();
+                assert_eq!(
+                    body.contains("The factory reviews this pull request with review-gate"),
+                    on,
+                    "{body}"
+                );
+            }
         }
 
         #[test]

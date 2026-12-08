@@ -103,6 +103,36 @@ pub enum Step {
         workspace: String,
         why: String,
     },
+    ReviewRequested {
+        attempt: u32,
+        k: u32,
+        head: String,
+        target: String,
+    },
+    ReviewCouldNotRun {
+        attempt: u32,
+        k: u32,
+        failures: u32,
+        wait: String,
+        reason: String,
+    },
+    ReviewWaiting {
+        failures: String,
+    },
+    ReviewSaved {
+        k: u32,
+        status: String,
+        round: u64,
+        score: String,
+        head: String,
+        blockers: u64,
+        actions: u64,
+        settled: u64,
+        comment: String,
+    },
+    ReviewPassed {
+        k: u32,
+    },
     BuildSessionEnded,
     BuildSessionWaiting {
         generation: u64,
@@ -631,6 +661,68 @@ fn parse_gate(text: &str) -> Option<Step> {
                 why: part.next().unwrap_or_default().to_owned(),
             })
         }
+        ("review-requested", Some(rest)) => {
+            let part: Vec<&str> = rest.split(' ').collect();
+            let [attempt, k, head, target] = part[..] else {
+                return None;
+            };
+            if !is_commit_id(head) || target.is_empty() {
+                return None;
+            }
+            Some(Step::ReviewRequested {
+                attempt: canonical(attempt)?,
+                k: canonical(k)?,
+                head: head.to_owned(),
+                target: target.to_owned(),
+            })
+        }
+        ("review-could-not-run", Some(rest)) => {
+            let mut part = rest.splitn(5, ' ');
+            Some(Step::ReviewCouldNotRun {
+                attempt: canonical(part.next()?)?,
+                k: canonical(part.next()?)?,
+                failures: canonical(part.next()?)?,
+                wait: part.next()?.to_owned(),
+                reason: part.next()?.to_owned(),
+            })
+        }
+        ("review-waiting", Some(rest)) => Some(Step::ReviewWaiting {
+            failures: rest.to_owned(),
+        }),
+        ("review-saved", Some(rest)) => {
+            let part: Vec<&str> = rest.split(' ').collect();
+            let [
+                k,
+                status,
+                round,
+                score,
+                head,
+                blockers,
+                actions,
+                settled,
+                comment,
+            ] = part[..]
+            else {
+                return None;
+            };
+            if status.is_empty() || score.is_empty() || !is_commit_id(head) || comment.is_empty() {
+                return None;
+            }
+            Some(Step::ReviewSaved {
+                k: canonical(k)?,
+                status: status.to_owned(),
+                round: canonical(round)?,
+                score: score.to_owned(),
+                head: head.to_owned(),
+                blockers: canonical(blockers)?,
+                actions: canonical(actions)?,
+                settled: canonical(settled)?,
+                comment: comment.to_owned(),
+            })
+        }
+        ("review-passed", Some(rest)) => Some(Step::ReviewPassed {
+            k: canonical(rest)?,
+        }),
         ("build-session-waiting", Some(rest)) => {
             let (generation, ms) = rest.split_once(' ')?;
             Some(Step::BuildSessionWaiting {
@@ -814,6 +906,38 @@ impl fmt::Display for Step {
             }
             Step::GateArchiveFailed { k } => write!(f, "gate-archive-failed {k}"),
             Step::GateLeft { k, workspace, why } => write!(f, "gate-left {k} {workspace} {why}"),
+            Step::ReviewRequested {
+                attempt,
+                k,
+                head,
+                target,
+            } => write!(f, "review-requested {attempt} {k} {head} {target}"),
+            Step::ReviewCouldNotRun {
+                attempt,
+                k,
+                failures,
+                wait,
+                reason,
+            } => write!(
+                f,
+                "review-could-not-run {attempt} {k} {failures} {wait} {reason}"
+            ),
+            Step::ReviewWaiting { failures } => write!(f, "review-waiting {failures}"),
+            Step::ReviewSaved {
+                k,
+                status,
+                round,
+                score,
+                head,
+                blockers,
+                actions,
+                settled,
+                comment,
+            } => write!(
+                f,
+                "review-saved {k} {status} {round} {score} {head} {blockers} {actions} {settled} {comment}"
+            ),
+            Step::ReviewPassed { k } => write!(f, "review-passed {k}"),
             Step::BuildSessionEnded => f.write_str("build-session-ended"),
             Step::BuildSessionWaiting { generation, ms } => {
                 write!(f, "build-session-waiting {generation} {ms}")
@@ -1063,6 +1187,11 @@ mod tests {
                 Step::GateArchiveWaiting { .. } => "GateArchiveWaiting",
                 Step::GateArchiveFailed { .. } => "GateArchiveFailed",
                 Step::GateLeft { .. } => "GateLeft",
+                Step::ReviewRequested { .. } => "ReviewRequested",
+                Step::ReviewCouldNotRun { .. } => "ReviewCouldNotRun",
+                Step::ReviewWaiting { .. } => "ReviewWaiting",
+                Step::ReviewSaved { .. } => "ReviewSaved",
+                Step::ReviewPassed { .. } => "ReviewPassed",
                 Step::BuildSessionEnded => "BuildSessionEnded",
                 Step::BuildSessionWaiting { .. } => "BuildSessionWaiting",
                 Step::BuildSessionLeft { .. } => "BuildSessionLeft",
@@ -1140,7 +1269,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 87);
+            assert_eq!(distinct.len(), 92);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -1444,7 +1573,7 @@ mod tests {
                 },
                 Step::CiWaiting {
                     attempt: 1,
-                    head,
+                    head: head.clone(),
                     generation: 1,
                     ms: 0,
                     base: "main".into(),
@@ -1475,6 +1604,34 @@ mod tests {
                     workspace: "00000000-0000-0000-0000-000000000b02".into(),
                     why: "its machine is gone".into(),
                 },
+                Step::ReviewRequested {
+                    attempt: 1,
+                    k: 3,
+                    head,
+                    target: "00000000-0000-0000-0000-000000000002".into(),
+                },
+                Step::ReviewCouldNotRun {
+                    attempt: 1,
+                    k: 3,
+                    failures: 1,
+                    wait: "1".into(),
+                    reason: "no machine can review now: vps: no review-gate".into(),
+                },
+                Step::ReviewWaiting {
+                    failures: "1".into(),
+                },
+                Step::ReviewSaved {
+                    k: 3,
+                    status: "open".into(),
+                    round: 2,
+                    score: "4".into(),
+                    head: "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567".into(),
+                    blockers: 1,
+                    actions: 2,
+                    settled: 3,
+                    comment: "https://github.com/o/r/pull/7#issuecomment-99".into(),
+                },
+                Step::ReviewPassed { k: 4 },
                 Step::BuildSessionEnded,
                 Step::BuildSessionWaiting {
                     generation: 1,
@@ -1571,7 +1728,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 87);
+            assert_eq!(named.len(), 92);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -1787,6 +1944,28 @@ pub(crate) mod gate_forms {
             "gate-results-commenting 7340045757",
         ),
         ("GateResultsPosted", "gate-results-posted"),
+        (
+            "ReviewRequested",
+            "review-requested 1 3 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 00000000-0000-0000-0000-000000000002",
+        ),
+        (
+            "ReviewCouldNotRun",
+            "review-could-not-run 1 3 2 2 no machine can review now: vps: no review-gate",
+        ),
+        (
+            "ReviewCouldNotRun",
+            "review-could-not-run 1 3 5 - the review's workspace is not in the fleet",
+        ),
+        ("ReviewWaiting", "review-waiting 1"),
+        (
+            "ReviewSaved",
+            "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 3 https://github.com/o/r/pull/7#issuecomment-99",
+        ),
+        (
+            "ReviewSaved",
+            "review-saved 4 done 3 5 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0 0 0 https://github.com/o/r/pull/7#issuecomment-100",
+        ),
+        ("ReviewPassed", "review-passed 4"),
     ];
 
     pub(crate) const LENIENT: &[(&str, &str)] = &[
@@ -1822,6 +2001,36 @@ pub(crate) mod gate_forms {
     ];
 
     pub(crate) const REJECTED: &[(&str, &str)] = &[
+        (
+            "ReviewRequested",
+            "review-requested 1 3 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        (
+            "ReviewRequested",
+            "review-requested 1 3 nothex 00000000-0000-0000-0000-000000000002",
+        ),
+        (
+            "ReviewRequested",
+            "review-requested 01 3 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 vps",
+        ),
+        ("ReviewCouldNotRun", "review-could-not-run 1 3 1 1"),
+        ("ReviewCouldNotRun", "review-could-not-run x 3 1 1 why"),
+        ("ReviewWaiting", "review-waiting"),
+        (
+            "ReviewSaved",
+            "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2",
+        ),
+        (
+            "ReviewSaved",
+            "review-saved 3 open two 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 0 https://x",
+        ),
+        (
+            "ReviewSaved",
+            "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 0 https://x more",
+        ),
+        ("ReviewPassed", "review-passed"),
+        ("ReviewPassed", "review-passed 04"),
+        ("ReviewPassed", "review-passed 4 5"),
         (
             "GateRequested",
             "gate-requested 1 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

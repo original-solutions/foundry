@@ -1040,6 +1040,25 @@ mod interrupted_a_thread_that_is_gone {
     }
 
     #[test]
+    fn a_resume_carries_the_review_line_only_with_review_gate_on() {
+        for on in [true, false] {
+            let (mut rig, run) = interrupted();
+            rig.config.review_gate = on;
+            rig.view = gone();
+            rig.sim.add_branch(BRANCH);
+            resume_to_the_end(&mut rig, &run);
+            let sent = first_message(&rig);
+            assert_eq!(sent, messages::reviewed(resumed_message(&run, BRANCH), on));
+            let body = sent.body.unwrap_or_default();
+            assert_eq!(
+                body.contains("The factory reviews this pull request with review-gate"),
+                on,
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
     fn after_a_t3_outage_is_relaunched_from_its_branch_and_not_stuck() {
         let (mut rig, run) = interrupted();
         rig.view = gone();
