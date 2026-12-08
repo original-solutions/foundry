@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{RunEvent, SessionTurn};
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::record::{Record, Session, Terminal};
+use foundry_proto::record::{Record, Terminal};
 use foundry_proto::state::{SessionState, TerminalState};
 use serde_json::Value;
 
@@ -2512,18 +2512,6 @@ mod review_cycle_1 {
         (rig, run)
     }
 
-    fn session_owned_by(
-        owner: MachineId,
-        id: SessionId,
-        workspace: WorkspaceId,
-        state: SessionState,
-    ) -> Record<Session> {
-        Record {
-            owner,
-            ..session_record(m1(), id, workspace, state)
-        }
-    }
-
     fn approval_edited_by_a_stranger() -> String {
         approval_answer(
             "2026-10-04T12:00:00Z",
@@ -2954,7 +2942,7 @@ mod review_cycle_1 {
             .online(m1())
             .unreachable(m2(), secs(15 * 60))
             .workspace(workspace_record(m2(), fresh(), "fac/8-1-r1"))
-            .session(session_owned_by(
+            .session(session_record(
                 m2(),
                 resumed_session(),
                 fresh(),
@@ -4051,10 +4039,12 @@ mod review_cycle_2 {
             .unreachable(m2(), secs(60))
             .unreachable(m1(), secs(60 * 60))
             .workspace(workspace_record(m2(), fresh(), "fac/8-1-r1"))
-            .session(Record {
-                owner: m2(),
-                ..session_record(m1(), resumed_session(), fresh(), SessionState::Working)
-            })
+            .session(session_record(
+                m2(),
+                resumed_session(),
+                fresh(),
+                SessionState::Working,
+            ))
             .build();
         let before = interruptions(&rig, &run).len();
         assert!(is_skipped(&pass(&rig, &run)));

@@ -2381,7 +2381,8 @@ mod tests {
                         WorkspaceId(id(10)),
                         SessionState::Idle,
                     )
-                    .at(2),
+                    .at(2)
+                    .with(|s| s.terminal = TerminalId(id(1020))),
                 ),
                 m,
             )

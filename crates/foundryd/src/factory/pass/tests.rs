@@ -9038,10 +9038,7 @@ mod feedback_and_the_fleets_slots {
         let mut view = StoreView::builder()
             .online(me())
             .online(builder_machine())
-            .sample(Record {
-                version,
-                ..sample(builder_machine(), 1)
-            })
+            .sample(sample(builder_machine(), 1).at(version))
             .held(
                 builder_machine(),
                 MachineHeld {
@@ -10092,10 +10089,7 @@ mod one_machine_s_session_limit_across_projects {
         let mut view = StoreView::builder()
             .online(me())
             .online(builder_machine())
-            .sample(Record {
-                version,
-                ..sample(builder_machine(), sessions)
-            })
+            .sample(sample(builder_machine(), sessions).at(version))
             .held(
                 builder_machine(),
                 MachineHeld {
