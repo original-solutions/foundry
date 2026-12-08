@@ -4181,6 +4181,39 @@ mod tests {
             assert_eq!(now(&rig, record.workspace), record);
             assert_eq!(list_calls(&rig), 0);
         }
+
+        fn settled_from(entries: serde_json::Value) -> ManualWorkspace {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            lists(&rig, record.workspace, 1, found(entries));
+            rig.relay.settle_cut_off();
+            now(&rig, record.workspace)
+        }
+
+        #[test]
+        fn a_cut_off_create_whose_key_lists_a_refusal_beside_a_workspace_keeps_the_workspace() {
+            let settled = settled_from(json!([
+                {"id": "op_1", "status": "refused"},
+                {"id": "wsp_kept", "status": "ready"}
+            ]));
+            assert_eq!(settled.vims_id.as_deref(), Some("wsp_kept"), "{settled:?}");
+            assert!(settled.setup_failed, "{settled:?}");
+            assert!(!settled.removed, "{settled:?}");
+        }
+
+        #[test]
+        fn a_cut_off_create_whose_key_lists_a_failure_naming_a_workspace_beside_a_finished_one_keeps_the_workspace()
+         {
+            let settled = settled_from(json!([
+                {"id": "op_1", "status": "failed", "workspaceId": "wsp_kept"},
+                {"id": "op_2", "status": "succeeded"}
+            ]));
+            assert_eq!(settled.vims_id.as_deref(), Some("wsp_kept"), "{settled:?}");
+            assert!(settled.setup_failed, "{settled:?}");
+            assert!(!settled.removed, "{settled:?}");
+        }
     }
 
     mod create_reading {
@@ -5012,6 +5045,34 @@ mod tests {
             }
 
             #[test]
+            fn a_create_named_while_running_then_rejected_for_a_limit_keeps_the_workspace_and_sends_no_second_create()
+             {
+                let rig = Rig::new();
+                rig.vims.lose("golden:abc");
+                listed(
+                    &rig,
+                    1,
+                    json!([{"id": "op_1", "status": "running", "workspaceId": MADE}]),
+                );
+                shows(
+                    &rig,
+                    "op_1",
+                    json!({"id": "op_1", "status": "rejected",
+                           "error": {"code": "CREDIT_EXHAUSTED", "message": "no credit"}}),
+                );
+                rig.script("", 0);
+                let (_, mut manual) = rig.begin(start()).unwrap();
+                rig.finish(&mut manual);
+                let record = rig.records().remove(0);
+                assert!(!record.removed);
+                assert!(record.setup_failed);
+                assert_eq!(record.vims_id.as_deref(), Some(MADE));
+                assert_eq!(rig.calls("new").len(), 1);
+                assert_eq!(rig.calls("operation list").len(), 1);
+                assert!(rig.execs("manual-fetch").is_empty());
+            }
+
+            #[test]
             fn a_lost_create_whose_followed_operation_is_rejected_is_sent_again_without_reading_its_key_again()
              {
                 let rig = Rig::new();
@@ -5092,79 +5153,6 @@ mod tests {
                 assert_eq!(record.vims_id.as_deref(), Some(MADE));
                 assert_eq!(rig.calls("new").len(), 1);
                 assert!(rig.execs("manual-fetch").is_empty());
-            }
-        }
-
-        mod settle {
-            use super::*;
-
-            fn settled(found: serde_json::Value) -> ManualWorkspace {
-                let rig = Rig::new();
-                let record = ManualWorkspace {
-                    workspace: keys::new_workspace(),
-                    owner: me(),
-                    vims_id: None,
-                    name: "fix the flaky test".into(),
-                    project: project(),
-                    branch: "fix-the-flaky-test".into(),
-                    source: "golden:abc".into(),
-                    vcpu: Some(4),
-                    power: Power::Unknown,
-                    created: None,
-                    setup_failed: false,
-                    removal_asked: false,
-                    removed: false,
-                };
-                {
-                    let mut store = rig.store.lock().unwrap();
-                    let version = store.own_next_factory_version().unwrap();
-                    store
-                        .apply_factory(
-                            &FactoryRecord {
-                                owner: me(),
-                                version,
-                                body: FactoryBody::ManualWorkspace(record.clone()),
-                            },
-                            me(),
-                        )
-                        .unwrap();
-                }
-                rig.relay.keep_sent(record.workspace, 1).unwrap();
-                rig.vims.when(
-                    "operation list",
-                    &keys::workspace_key(record.workspace, &WorkspaceStep::Create, 1),
-                    Reply::ok(found.to_string()),
-                );
-                rig.relay.settle_cut_off();
-                rig.store
-                    .lock()
-                    .unwrap()
-                    .manual_workspace(record.workspace)
-                    .unwrap()
-                    .unwrap()
-            }
-
-            #[test]
-            fn a_cut_off_create_whose_key_lists_a_refusal_beside_a_workspace_keeps_the_workspace() {
-                let settled = settled(json!([
-                    {"id": "op_1", "status": "refused"},
-                    {"id": "wsp_kept", "status": "ready"}
-                ]));
-                assert_eq!(settled.vims_id.as_deref(), Some("wsp_kept"), "{settled:?}");
-                assert!(settled.setup_failed, "{settled:?}");
-                assert!(!settled.removed, "{settled:?}");
-            }
-
-            #[test]
-            fn a_cut_off_create_whose_key_lists_a_failure_naming_a_workspace_beside_a_finished_one_keeps_the_workspace()
-             {
-                let settled = settled(json!([
-                    {"id": "op_1", "status": "failed", "workspaceId": "wsp_kept"},
-                    {"id": "op_2", "status": "succeeded"}
-                ]));
-                assert_eq!(settled.vims_id.as_deref(), Some("wsp_kept"), "{settled:?}");
-                assert!(settled.setup_failed, "{settled:?}");
-                assert!(!settled.removed, "{settled:?}");
             }
         }
     }
