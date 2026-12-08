@@ -16,9 +16,8 @@
 #            (MACOS_MODULES), the daemon, cli, service and update test binaries, and the holder's
 #            tests; the rest are platform-neutral and run in the test job. A module that gains
 #            macOS-only code joins MACOS_MODULES. One job, not a matrix: the free plan runs at
-#            most five macOS jobs at once across every pull request. It is not named macos:
-#            release.yml has a job of that name, and required check names must be unique across
-#            workflows
+#            most five macOS jobs at once across every pull request. Its name matches no
+#            release.yml job: required check names must be unique across workflows
 #
 # Three things are CI only and not in factory.gate:
 #
