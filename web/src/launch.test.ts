@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { json } from "./test-utils";
-import { makeWorkspace, SessionNotStarted, vimsOffered, whereOf, withPaths } from "./launch";
+import { FileNotSent, makeWorkspace, sendThenStart, SessionNotStarted, vimsOffered, whereOf, withPaths } from "./launch";
 import { settings } from "./test-fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -144,6 +144,36 @@ describe("makeWorkspace with files", () => {
     );
     await makeWorkspace(input, new QueryClient());
     expect(bodies).toEqual([{ model: "opus", prompt: "Look at this" }]);
+  });
+});
+
+describe("sendThenStart", () => {
+  it("says which file could not be sent and why, without the reason's closing full stop", async () => {
+    stub(json(201, { path: "/data/w9/a.png" }), json(413, { error: "file is over the 4 MB carry limit." }));
+    const error = await sendThenStart("w9", "opus", "Look", [new File(["a"], "a.png"), new File(["b"], "b.png")]).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(FileNotSent);
+    expect((error as Error).message).toBe("b.png could not be sent: file is over the 4 MB carry limit");
+  });
+
+  it("stops the send in progress when cancelled, and rethrows the cancel rather than a failed send", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (url: string, init: RequestInit = {}) =>
+          new Promise<Response>((_, reject) => {
+            calls.push(url);
+            init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+          }),
+      ),
+    );
+    const cancel = new AbortController();
+    const sending = sendThenStart("w9", "opus", "Look", [new File(["a"], "a.png"), new File(["b"], "b.png")], cancel.signal).catch((e: unknown) => e);
+    cancel.abort();
+    const error = await sending;
+    expect(error).not.toBeInstanceOf(FileNotSent);
+    expect((error as Error).name).toBe("AbortError");
+    expect(calls).toEqual(["/api/workspaces/w9/files?name=a.png"]);
   });
 });
 

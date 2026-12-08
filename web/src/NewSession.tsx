@@ -1,14 +1,11 @@
 import { useMutation } from "@tanstack/react-query";
 import { useRef, useState, type ReactElement } from "react";
 import { Dialog } from "radix-ui";
-import { sendWorkspaceFile, startSession } from "./api";
 import { AttachButton, addFiles, FileChips } from "./Attachments";
 import { couldNot } from "./labels";
-import { withPaths } from "./launch";
+import { FileNotSent, sendThenStart } from "./launch";
 import { FirstPrompt, promptOf } from "./FirstPrompt";
 import { button, field, Modal, primaryButton } from "./Modal";
-
-class FileNotSent extends Error {}
 
 export function NewSession({
   workspace,
@@ -29,20 +26,7 @@ export function NewSession({
   const [refusals, setRefusals] = useState<string[]>([]);
   const sending = useRef<AbortController>(null);
   const start = useMutation({
-    mutationFn: async (input: { model: string; prompt?: string; files: File[]; signal: AbortSignal }) => {
-      const paths: string[] = [];
-      for (const file of input.files) {
-        input.signal.throwIfAborted();
-        try {
-          paths.push(await sendWorkspaceFile(workspace, file));
-        } catch (error) {
-          const why = (error instanceof Error ? error.message : String(error)).trim().replace(/\.$/, "");
-          throw new FileNotSent(`${file.name} could not be sent: ${why}. The session did not start.`);
-        }
-      }
-      input.signal.throwIfAborted();
-      return startSession(workspace, input.model, paths.length > 0 ? withPaths(input.prompt ?? "", paths) : input.prompt);
-    },
+    mutationFn: (input: { model: string; prompt?: string; files: File[]; signal: AbortSignal }) => sendThenStart(workspace, input.model, input.prompt, input.files, input.signal),
   });
   const change = (next: boolean) => {
     sending.current?.abort();
@@ -100,7 +84,7 @@ export function NewSession({
         </div>
         {start.isError && (
           <p role="alert" className="text-red-400">
-            {start.error instanceof FileNotSent ? start.error.message : couldNot(`start a session in ${name}`, start.error)}
+            {start.error instanceof FileNotSent ? `${start.error.message}. The session did not start.` : couldNot(`start a session in ${name}`, start.error)}
           </p>
         )}
         <div className="flex justify-end gap-2">

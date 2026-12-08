@@ -395,8 +395,8 @@ export async function sendFile(id: string, file: File): Promise<string> {
   return String(json.path);
 }
 
-export async function sendWorkspaceFile(id: string, file: File): Promise<string> {
-  const response = await fetch(`/api/workspaces/${id}/files?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file });
+export async function sendWorkspaceFile(id: string, file: File, signal?: AbortSignal): Promise<string> {
+  const response = await fetch(`/api/workspaces/${id}/files?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file, signal });
   const { status, json } = await answered(response);
   if (status !== 201) throw refused(status, json);
   return String(json.path);

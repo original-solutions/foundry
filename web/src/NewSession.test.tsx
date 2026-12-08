@@ -173,6 +173,20 @@ describe("attached files", () => {
     expect(again[2].body).toEqual({ model: "opus", prompt: "Look\n\n/kept/a.txt /kept/b.txt" });
   });
 
+  it("keeps the prompt and files and says the daemon's words when the session is refused after the files were sent", async () => {
+    mockFetch(sent("a.txt"), json(500, { error: "set FOUNDRY_GATEWAY_URL" }));
+    await renderApp(<NewSession workspace="w1" name="fix login" />);
+    const dialog = await open();
+    pick(dialog, named("a.txt"));
+    fireEvent.change(within(dialog).getByLabelText("First prompt"), { target: { value: "Look" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
+
+    expect((await within(dialog).findByRole("alert")).textContent).toBe("Could not start a session in fix login: set FOUNDRY_GATEWAY_URL.");
+    expect((within(dialog).getByLabelText("First prompt") as HTMLTextAreaElement).value).toBe("Look");
+    expect(chips(dialog)).toHaveLength(1);
+    expect(chips(dialog)[0]).toContain("a.txt");
+  });
+
   it("sends only the files whose chips are left", async () => {
     const calls = mockFetch(sent("b.txt"), json(201, { id: "s2" }));
     await renderApp(<NewSession workspace="w1" name="fix login" />);
@@ -220,7 +234,7 @@ describe("attached files", () => {
 
   it("starts no session when cancelled while a file is being sent", async () => {
     let answer: (response: Response) => void = () => {};
-    const fetched = vi.fn((url: string) => (url.endsWith("/sessions") ? Promise.resolve(json(201, { id: "s2" })) : new Promise<Response>((resolve) => (answer = resolve))));
+    const fetched = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>((url) => (url.endsWith("/sessions") ? Promise.resolve(json(201, { id: "s2" })) : new Promise<Response>((resolve) => (answer = resolve))));
     vi.stubGlobal("fetch", fetched);
     const started = vi.fn();
     await renderApp(<NewSession workspace="w1" name="fix login" onStarted={started} />);
@@ -228,9 +242,11 @@ describe("attached files", () => {
     pick(dialog, named("a.txt"), named("b.txt"));
     fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
     await waitFor(() => expect(fetched).toHaveBeenCalledTimes(1));
+    expect(fetched.mock.calls[0][1]?.signal?.aborted).toBe(false);
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(fetched.mock.calls[0][1]?.signal?.aborted).toBe(true);
     answer(json(201, { path: "/kept/a.txt" }));
     await new Promise((resolve) => setTimeout(resolve, 20));
 
