@@ -3,7 +3,7 @@ import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/rea
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { machineQuery, type FactoryOverview } from "./api";
+import { machineQuery, type FactoryOverview, type UiMessage } from "./api";
 import { emptyState, fleet } from "./fleet";
 import { routeTree } from "./App";
 import { FactoryRoute, MachinesRoute, SettingsRoute, Shell, useShell, type ShellValue } from "./pages";
@@ -94,42 +94,75 @@ describe("SettingsRoute", () => {
   });
 });
 
+function stubFleetFetch(posts: string[] = []) {
+  FakeSocket.install();
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((url: string, init: RequestInit = {}) => {
+      if (url === "/api/attention") return Promise.resolve(json(200, { items: [] }));
+      if (url === "/api/placements") return Promise.resolve(json(200, { requests: [] }));
+      if (url === "/api/briefs") return Promise.resolve(json(200, {}));
+      if (init.method === "POST") posts.push(url);
+      return new Promise<Response>(() => {});
+    }),
+  );
+}
+
+async function openApp(path: string, records: UiMessage & { type: "state" }) {
+  const app = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: [path] }) });
+  await app.load();
+  const client = new QueryClient();
+  client.setQueryData(machineQuery.queryKey, ME);
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={app} />
+    </QueryClientProvider>,
+  );
+  const events = FakeSocket.all.filter((s) => s.url.endsWith("/api/events")).at(-1)!;
+  act(() => events.open());
+  act(() => events.deliver(JSON.stringify(records)));
+  return { app, events };
+}
+
+const withWork: UiMessage & { type: "state" } = { type: "state", protocol: 1, records: [sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1", "running")], settings: settings() };
+const firstRun: UiMessage & { type: "state" } = { type: "state", protocol: 1, records: [sample(ME, 1)], settings: settings() };
+
 describe("a path the app does not route", () => {
-  it("shows the board in the outlet, as it did before routes rendered pages", async () => {
-    mockFetch();
-    const NotFound = routeTree.options.notFoundComponent ?? (() => null);
-    await renderApp(withFleet(inShell(<NotFound isNotFound routeId="__root__" />, shell()), { machines, here: ME, state: { ...emptyState, synced: true, settings: shared } }), "/");
-    expect(screen.getByRole("textbox", { name: "New task" })).toBeDefined();
+  it.each(["/foo", "/settings/a/b"])("shows the board at %s on a fleet with work", async (path) => {
+    stubFleetFetch();
+    await openApp(path, withWork);
+    expect(await screen.findByRole("textbox", { name: "New task" })).toBeDefined();
+    expect(screen.queryByText(/not found/i)).toBeNull();
+  });
+
+  it("shows the board, not the Launchpad, on a first-run fleet, since the Launchpad shows only on a lens route", async () => {
+    stubFleetFetch();
+    await openApp("/foo", firstRun);
+    expect(await screen.findByRole("textbox", { name: "New task" })).toBeDefined();
+    expect(screen.queryByLabelText("What should Claude work on?")).toBeNull();
+    expect(screen.queryByText(/not found/i)).toBeNull();
+  });
+});
+
+describe("the settings route", () => {
+  it("keeps one Settings page while moving between categories", async () => {
+    stubFleetFetch();
+    const { app } = await openApp("/settings", withWork);
+    const nav = await screen.findByRole("navigation", { name: "Settings" });
+    for (const category of ["projects", "schedules"]) {
+      await act(() => app.navigate({ to: "/settings/$category", params: { category } }));
+      await waitFor(() => expect(app.state.location.pathname).toBe(`/settings/${category}`));
+      expect(screen.getByRole("navigation", { name: "Settings" })).toBe(nav);
+    }
   });
 });
 
 describe("the first-run page", () => {
   it("keeps the next that needs you over the Launchpad while its task is still starting", async () => {
-    FakeSocket.install();
-    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
     const posts: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((url: string, init: RequestInit = {}) => {
-        if (url === "/api/attention") return Promise.resolve(json(200, { items: [] }));
-        if (url === "/api/placements") return Promise.resolve(json(200, { requests: [] }));
-        if (url === "/api/briefs") return Promise.resolve(json(200, {}));
-        if (init.method === "POST") posts.push(url);
-        return new Promise<Response>(() => {});
-      }),
-    );
-    const app = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ["/"] }) });
-    await app.load();
-    const client = new QueryClient();
-    client.setQueryData(machineQuery.queryKey, ME);
-    render(
-      <QueryClientProvider client={client}>
-        <RouterProvider router={app} />
-      </QueryClientProvider>,
-    );
-    const events = FakeSocket.all.filter((s) => s.url.endsWith("/api/events")).at(-1)!;
-    act(() => events.open());
-    act(() => events.deliver(JSON.stringify({ type: "state", protocol: 1, records: [sample(ME, 1)], settings: settings() })));
+    stubFleetFetch(posts);
+    const { events } = await openApp("/", firstRun);
 
     fireEvent.change(await screen.findByLabelText("What should Claude work on?"), { target: { value: "Add search." } });
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
