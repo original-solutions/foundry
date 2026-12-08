@@ -10782,3 +10782,57 @@ mod the_gate_log_reads_a_checkout {
         assert!(log.finished.is_empty());
     }
 }
+
+mod gate_session {
+    use super::*;
+
+    const AC: &str = "## Acceptance criteria\n\n- [ ] It works.\n";
+
+    fn on(body: &str) -> (Rig, RunId, Arc<Hub>) {
+        let (mut rig, run, hub) = built();
+        rig.config.review_gate = true;
+        rig.sim.set_body(body);
+        (rig, run, hub)
+    }
+
+    #[test]
+    fn with_no_acceptance_criteria_the_run_asks_for_them_and_places_no_gate() {
+        let (rig, run, hub) = on("Do the thing.");
+        assert_eq!(go(&rig, &run), GateStep::NeedsInfo);
+        assert!(
+            rig.sim
+                .comments()
+                .iter()
+                .any(|comment| comment.starts_with("The issue has no acceptance criteria.")),
+            "{:?}",
+            rig.sim.comments()
+        );
+        assert!(
+            !rig.sim
+                .comments()
+                .iter()
+                .any(|comment| comment.contains("The factory needs answers"))
+        );
+        assert_eq!(rig.sim.labels(), ["factory:needs-info"]);
+        assert_eq!(creates(&rig), 0);
+        assert!(!has_step(&rig, &run, "gate-requested"));
+        assert!(hub.lock().pulls[&12].draft);
+        assert_eq!(rig.events(&run).last().unwrap().event, "finished");
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+    }
+
+    #[test]
+    fn with_acceptance_criteria_the_gate_goes_on_to_place() {
+        let (rig, run, _hub) = on(AC);
+        rig.worker.on_create(Ok(gate_ws(1)));
+        assert_ne!(go(&rig, &run), GateStep::NeedsInfo);
+    }
+
+    #[test]
+    fn with_the_key_off_an_issue_with_no_criteria_is_gated_as_before() {
+        let (rig, run, _hub) = built();
+        rig.sim.set_body("Do the thing.");
+        rig.worker.on_create(Ok(gate_ws(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+    }
+}

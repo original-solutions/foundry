@@ -405,6 +405,8 @@ pub enum GateStep {
     /// work. Also the answer of a pass that found the head moved (the next pass gates the new
     /// head) and of a failed check read while the session works.
     NotReady,
+    /// The issue has no acceptance criteria: the run ended as `needs-info`.
+    NeedsInfo,
     /// The pull request was merged or closed (or its own merge closed the issue): the run ended.
     Ended,
     /// A person closed the issue: the run ended, nothing written on GitHub.
@@ -551,6 +553,7 @@ fn stuck_path_end(step: GateStep) -> Result<Interrupted, RunError> {
         | GateStep::SentBack { .. }
         | GateStep::Resuming { .. }
         | GateStep::NotReady
+        | GateStep::NeedsInfo
         | GateStep::Running
         | GateStep::ChecksPending
         | GateStep::Queued
