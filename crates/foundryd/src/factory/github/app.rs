@@ -966,6 +966,57 @@ mod tests {
     }
 
     #[test]
+    fn while_the_apps_mints_back_off_a_review_waits_and_never_posts_as_the_login() {
+        let wall = Wall::at(NOW);
+        let wall_now = wall.clone();
+        let failing = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let fails = failing.clone();
+        let minted = AtomicU64::new(0);
+        let github = Arc::new(FakeGitHub::new(move |call, _| match call {
+            "GET /app" => ok(200, SLUG),
+            PAGE_ONE => ok(200, INSTALLATIONS),
+            MINT_11 if fails.load(Ordering::SeqCst) => ok(502, "{}"),
+            MINT_11 => {
+                let n = minted.fetch_add(1, Ordering::SeqCst) + 1;
+                let expires = format_ts(wall_now.now() + HOUR);
+                ok(
+                    201,
+                    &format!(r#"{{"token":"ghs_11_{n}","expires_at":"{expires}"}}"#),
+                )
+            }
+            other => panic!("unexpected call {other}"),
+        }));
+        let secrets = holding(&["original-solutions"]);
+        secrets
+            .set("github:softfac-bot", "ghp_loginTokenValue0123456789")
+            .unwrap();
+        let clock = Arc::new(crate::clock::FakeClock::new());
+        let trackers = crate::factory::credential::Trackers::with_app_tokens(
+            secrets.clone(),
+            clock.clone(),
+            Arc::new(minter(secrets, github, &wall)),
+        );
+        let repo = "original-solutions/foundry";
+        let logins = ["softfac-bot".to_owned()];
+        let Some(crate::factory::credential::Credential::Login { .. }) =
+            trackers.credential(repo, &logins)
+        else {
+            panic!("a failed mint falls back to the login for the factory's own calls");
+        };
+        for _ in 0..2 {
+            let Err(crate::factory::github::NoPoster::Later(_)) =
+                trackers.review_poster(repo, &logins)
+            else {
+                panic!("the review waits for the App");
+            };
+        }
+        failing.store(false, Ordering::SeqCst);
+        clock.advance(crate::factory::credential::MINT_BACKOFF);
+        let poster = trackers.review_poster(repo, &logins).unwrap();
+        assert_eq!(poster.login, "original-solutions-foundry[bot]");
+    }
+
+    #[test]
     fn a_review_mint_github_does_not_answer_is_asked_again_and_one_it_refuses_is_not() {
         use crate::factory::github::{NoPoster, OtherKind, TrackerError};
         let owner = || "acme".to_owned();

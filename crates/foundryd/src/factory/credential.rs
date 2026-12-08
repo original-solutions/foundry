@@ -308,19 +308,53 @@ impl Trackers {
         repo: &str,
         logins: &[String],
     ) -> Result<github::Poster, github::NoPoster> {
-        match self.credential(repo, logins) {
-            Some(Credential::App { owner, .. }) => self
-                .app_tokens
-                .review(&owner, repo.split_once('/').map_or(repo, |(_, name)| name))
-                .map(|held| github::Poster {
+        use github::app::MintError;
+        let (owner, name) = repo.split_once('/').unwrap_or((repo, repo));
+        let now = self.clock.now();
+        let reach = if self.mint_backs_off(owner, now) {
+            let kept = lock(&self.reached)
+                .get(&repo.to_ascii_lowercase())
+                .map(|(reached, _)| *reached);
+            if kept != Some(false) {
+                return Err(github::NoPoster::Later(github::TrackerError::Other {
+                    kind: github::OtherKind::NoAnswer,
+                    message: format!(
+                        "the GitHub App of {owner} could not mint a token a moment ago, so the \
+                         review waits for it"
+                    ),
+                }));
+            }
+            Ok(false)
+        } else {
+            self.reaches(repo, now)
+        };
+        let minted = reach.and_then(|reached| {
+            if reached {
+                self.app_tokens.review(owner, name).map(Some)
+            } else {
+                Ok(None)
+            }
+        });
+        match minted {
+            Ok(Some(held)) => {
+                self.mint_went_well(owner);
+                Ok(github::Poster {
                     login: held.bot,
                     token: held.token,
                 })
-                .map_err(github::NoPoster::from),
-            Some(Credential::Login { login, token }) => Ok(github::Poster { login, token }),
-            None => Err(github::NoPoster::Never(format!(
-                "no GitHub App or login can post on {repo}"
-            ))),
+            }
+            Ok(None) | Err(MintError::NoApp { .. } | MintError::NoInstallation { .. }) => {
+                match self.login_credential(logins) {
+                    Some(Credential::Login { login, token }) => Ok(github::Poster { login, token }),
+                    _ => Err(github::NoPoster::Never(format!(
+                        "no GitHub App or login can post on {repo}"
+                    ))),
+                }
+            }
+            Err(error) => {
+                self.mint_failed(owner, &error, now);
+                Err(github::NoPoster::from(error))
+            }
         }
     }
 
