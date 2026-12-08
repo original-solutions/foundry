@@ -892,7 +892,10 @@ impl FakeGitHub {
 
 impl Tracker for FakeGitHub {
     fn label_writes(&self, repo: &str) -> u64 {
-        self.lock().repos.get(&key(repo)).map_or(0, |at| at.label_writes)
+        self.lock()
+            .repos
+            .get(&key(repo))
+            .map_or(0, |at| at.label_writes)
     }
 
     fn snapshot(&self, repo: &str, read_at: Duration) -> Result<IssueSnapshot, TrackerError> {

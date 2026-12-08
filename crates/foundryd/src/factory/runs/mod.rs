@@ -1628,7 +1628,10 @@ pub(crate) mod testing {
     use super::*;
     use crate::clock::FakeClock;
     use crate::factory::config::Limits;
-    use crate::factory::github::{Hiding, IssueSnapshot, OtherKind, SnapshotIssue};
+    use crate::factory::github::read::ApprovalIssue;
+    use crate::factory::github::{
+        FakeGitHub, FakeIssue, Hider, Hiding, IssueSnapshot, OtherKind, SnapshotIssue,
+    };
     use crate::factory::ledger::testing::{T0, open_store, ticking};
     use crate::factory::worker::{AlwaysHeld, FakeWorker, Guard, StoreView, Target};
     use foundry_proto::hex::Hex;
@@ -1741,6 +1744,16 @@ pub(crate) mod testing {
             "userContentEdits": {"totalCount": nodes.len(), "nodes": nodes},
         }}}})
         .to_string()
+    }
+
+    pub fn approval_history(
+        labeled_at: &str,
+        by: &str,
+        edits_by: &[(&str, &str)],
+    ) -> ApprovalIssue {
+        let answer: Value =
+            serde_json::from_str(&approval_answer(labeled_at, by, edits_by)).unwrap();
+        serde_json::from_value(answer["data"]["repository"]["issue"].clone()).unwrap()
     }
 
     impl Sim {
@@ -2232,11 +2245,16 @@ pub(crate) mod testing {
         }
     }
 
+    fn identity_hider() -> Hider {
+        Arc::new(|text: &str| text.to_string())
+    }
+
     /// Everything a step of a run needs, built from fakes.
     pub struct Rig {
         pub _dir: tempfile::TempDir,
         pub ledger: Ledger,
         pub sim: Arc<Sim>,
+        pub fake: Arc<FakeGitHub>,
         pub tracker: Hiding,
         pub worker: FakeWorker,
         pub view: StoreView,
@@ -2329,18 +2347,6 @@ pub(crate) mod testing {
             .count()
     }
 
-    /// The `gh api graphql` calls made: in a building run's watch, the approval timeline read
-    /// of `text_stop`.
-    pub fn graphql_reads(calls: &[Vec<String>]) -> usize {
-        calls
-            .iter()
-            .filter(|args| {
-                args.first().is_some_and(|w| w == "api")
-                    && args.get(1).is_some_and(|w| w == "graphql")
-            })
-            .count()
-    }
-
     pub fn project_id() -> ProjectId {
         ProjectId(uuid::Uuid::from_u128(0x7001))
     }
@@ -2377,11 +2383,12 @@ pub(crate) mod testing {
             let me = MachineId(uuid::Uuid::from_u128(0x1));
             let ledger = crate::factory::ledger::testing::ledger(&store, me, 1, ticking(T0, 1000));
             let sim = Sim::new();
-            let tracker = Hiding::new(sim.clone(), Arc::new(|text: &str| text.to_string()));
+            let tracker = Hiding::new(sim.clone(), identity_hider());
             Self {
                 _dir: dir,
                 ledger,
                 sim,
+                fake: Arc::new(FakeGitHub::new(LOGIN, identity_hider())),
                 tracker,
                 worker: FakeWorker::new(),
                 view: StoreView::default(),
@@ -2410,6 +2417,28 @@ pub(crate) mod testing {
                 machine: MachineId(uuid::Uuid::from_u128(0x2)),
                 snapshot: None,
                 reads: Arc::default(),
+            }
+        }
+
+        pub fn on_fake() -> Self {
+            let fake = Arc::new(FakeGitHub::new(LOGIN, identity_hider()));
+            fake.add_repo(REPO, "main");
+            fake.put_issue(
+                REPO,
+                ISSUE,
+                FakeIssue {
+                    title: "Make it faster".into(),
+                    body: "Do the thing.".into(),
+                    author: Some("tom".into()),
+                    labels: vec!["factory:ready".into()],
+                    history: approval_history(LABELED_AT, "tom", &[]),
+                    ..FakeIssue::default()
+                },
+            );
+            Self {
+                tracker: Hiding::new(fake.clone(), identity_hider()),
+                fake,
+                ..Self::new()
             }
         }
 
