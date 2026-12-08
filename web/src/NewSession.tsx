@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { useState, type ReactElement } from "react";
+import { useRef, useState, type ReactElement } from "react";
 import { Dialog } from "radix-ui";
 import { sendWorkspaceFile, startSession } from "./api";
 import { AttachButton, addFiles, FileChips } from "./Attachments";
@@ -27,10 +27,12 @@ export function NewSession({
   const [prompt, setPrompt] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [refusals, setRefusals] = useState<string[]>([]);
+  const sending = useRef<AbortController>(null);
   const start = useMutation({
-    mutationFn: async (input: { model: string; prompt?: string; files: File[] }) => {
+    mutationFn: async (input: { model: string; prompt?: string; files: File[]; signal: AbortSignal }) => {
       const paths: string[] = [];
       for (const file of input.files) {
+        input.signal.throwIfAborted();
         try {
           paths.push(await sendWorkspaceFile(workspace, file));
         } catch (error) {
@@ -38,10 +40,12 @@ export function NewSession({
           throw new FileNotSent(`${file.name} could not be sent: ${why}. The session did not start.`);
         }
       }
+      input.signal.throwIfAborted();
       return startSession(workspace, input.model, paths.length > 0 ? withPaths(input.prompt ?? "", paths) : input.prompt);
     },
   });
   const change = (next: boolean) => {
+    sending.current?.abort();
     setOpen(next);
     if (next) {
       setPrompt("");
@@ -64,7 +68,8 @@ export function NewSession({
         onSubmit={(event) => {
           event.preventDefault();
           const model = String(new FormData(event.currentTarget).get("model"));
-          start.mutate({ model, prompt: promptOf(prompt), files }, {
+          sending.current = new AbortController();
+          start.mutate({ model, prompt: promptOf(prompt), files, signal: sending.current.signal }, {
               onSuccess: (session) => {
                 onStarted?.(session);
                 change(false);
