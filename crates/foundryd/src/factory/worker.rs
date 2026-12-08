@@ -3565,4 +3565,79 @@ mod tests {
         let read: CreateWorkspace = serde_json::from_value(json).unwrap();
         assert_eq!(read.turn_mode, TurnMode::Relay);
     }
+
+    mod host_hooks {
+        use super::*;
+
+        struct Bare;
+
+        fn bare() -> WorkerError {
+            WorkerError::Failed("bare".into())
+        }
+
+        impl Worker for Bare {
+            fn create(&self, _: Target, _: CreateWorkspace) -> Result<WorkspaceId, WorkerError> {
+                Err(bare())
+            }
+            fn start_session(
+                &self,
+                _: WorkspaceId,
+                _: FactoryStart,
+                _: Message,
+            ) -> Result<SessionId, WorkerError> {
+                Err(bare())
+            }
+            fn send(&self, _: SessionId, _: Message, _: Option<u64>) -> Result<u64, SendRefused> {
+                Err(SendRefused::NoSuchSession)
+            }
+            fn turn(&self, _: SessionId, _: u64) -> Result<TurnText, WorkerError> {
+                Err(bare())
+            }
+            fn tail(&self, _: TerminalId) -> Result<String, WorkerError> {
+                Err(bare())
+            }
+            fn end_sessions(&self, _: WorkspaceId) -> Result<(), WorkerError> {
+                Err(bare())
+            }
+            fn archive(&self, _: WorkspaceId) -> Result<(), WorkerError> {
+                Err(bare())
+            }
+            fn advance(&self, _: WorkspaceId) -> Result<(), WorkerError> {
+                Err(bare())
+            }
+            fn rest(&self, _: WorkspaceId) -> Result<(), WorkerError> {
+                Err(bare())
+            }
+            fn wake(&self, _: WorkspaceId) -> Result<(), WorkerError> {
+                Err(bare())
+            }
+            fn keep(&self, _: WorkspaceId) -> Result<(), WorkerError> {
+                Err(bare())
+            }
+        }
+
+        #[test]
+        fn a_fleet_worker_has_no_host_and_a_routed_one_reaches_its_hosts_hooks() {
+            let fleet = Bare;
+            assert!(fleet.host().is_none());
+            let none = Routed {
+                fleet: &fleet,
+                host: None,
+            };
+            assert!(none.host().is_none());
+            let host = the_host();
+            host.worker.on_room(Err("no room".into()));
+            let routed = Routed {
+                fleet: &fleet,
+                host: Some(&host),
+            };
+            let reached = routed.host().expect("the host's worker");
+            assert_eq!(reached.kind(), HostKind::Vims);
+            assert_eq!(reached.room(false), Err("no room".to_owned()));
+            assert_eq!(host.worker.rooms(), [false]);
+            reached.ended(&a_run());
+            assert_eq!(host.worker.ended_runs(), [a_run()]);
+            assert!(reached.owns_workspace(WorkspaceId(id(10))));
+        }
+    }
 }
