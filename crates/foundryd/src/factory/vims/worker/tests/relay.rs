@@ -2913,6 +2913,7 @@ mod end_not_running {
         relayed.worker().end_sessions(build_id()).unwrap();
         assert_eq!(relayed.rig.fake.calls().len(), after);
         assert!(after > calls, "the workspace is read before it is ended");
+        relayed.worker().tidy();
         relayed.ticks(8);
         assert_eq!(relayed.rig.calls_of("exec").len(), execs);
         assert!(relayed.rig.calls_of("start").is_empty());
