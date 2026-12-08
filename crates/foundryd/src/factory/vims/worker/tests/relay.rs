@@ -2990,15 +2990,28 @@ mod end_not_running {
     }
 
     #[test]
-    fn a_build_vims_shows_starting_is_unreachable_naming_the_state_and_nothing_sent() {
+    fn a_build_vims_shows_starting_is_ended_at_once_with_no_kill_and_nothing_woken() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        shown(&relayed, "starting");
+        ended_at_once_and_woken_by_nothing(&relayed);
+    }
+
+    #[test]
+    fn a_build_whose_show_vims_refuses_for_another_reason_is_unreachable_with_it_and_nothing_sent()
+    {
         let relayed = Relayed::new();
         idle(&relayed);
         let execs = relayed.rig.calls_of("exec").len();
-        shown(&relayed, "starting");
+        relayed.rig.fake.when(
+            "show",
+            WS,
+            Reply::refused("PERMISSION_DENIED", "this token may not read it"),
+        );
         let Err(WorkerError::Unreachable(why)) = relayed.worker().end_sessions(build_id()) else {
-            panic!("a workspace Vims is still starting leaves the end unreachable");
+            panic!("a show Vims refuses leaves the end unreachable");
         };
-        assert!(why.contains("starting"), "{why}");
+        assert!(why.contains("this token may not read it"), "{why}");
         assert_eq!(relayed.rig.calls_of("exec").len(), execs);
         assert!(relayed.rig.calls_of("start").is_empty());
         assert!(end_turns(&relayed).is_empty());
