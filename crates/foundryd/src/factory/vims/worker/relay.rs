@@ -742,9 +742,6 @@ impl VimsWorker<'_> {
         };
         let halted = entry.vims_id.as_deref().and_then(|vims_id| {
             relay.with(session, |owner, _| {
-                if owner.standing() != Standing::Owned {
-                    return Ok(None);
-                }
                 let running = match self.client()?.show(vims_id) {
                     Ok(shown) => shown.state == WorkspaceState::Running,
                     Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => false,
@@ -757,6 +754,11 @@ impl VimsWorker<'_> {
                 };
                 if running {
                     return Ok(None);
+                }
+                if owner.standing() != Standing::Owned {
+                    return Err(WorkerError::Unreachable(
+                        "the session's owner is not ready to end it".into(),
+                    ));
                 }
                 owner.set_halted(true);
                 Ok(Some(owner.sent()))

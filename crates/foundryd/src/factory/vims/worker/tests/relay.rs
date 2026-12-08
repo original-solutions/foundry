@@ -3020,6 +3020,43 @@ mod end_not_running {
     }
 
     #[test]
+    fn an_end_whose_owner_is_still_fencing_kills_nothing_and_records_no_end() {
+        let relayed = Relayed::new();
+        let id = idle(&relayed);
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &second);
+        worker.tidy();
+        relayed.rig.fake.when(
+            "exec",
+            "foundry-relay-fence",
+            Reply::ok(json!({"id": "op_fence", "status": "running"}).to_string()),
+        );
+        relayed.tick(&second, 1);
+        assert_eq!(
+            second.standing(id),
+            Some(crate::factory::vims::relay::owner::Standing::Settling)
+        );
+        relayed.rig.fake.when(
+            "operation show",
+            "op_fence",
+            Reply::ok(json!({"id": "op_fence", "status": "succeeded", "exitCode": 0}).to_string()),
+        );
+        relayed
+            .rig
+            .fake
+            .when("operation logs", "op_fence", Reply::ok(""));
+        shown(&relayed, "stopped");
+        let ended = worker.end_sessions(build_id());
+        let Err(WorkerError::Unreachable(why)) = ended else {
+            panic!("an end whose owner is still fencing waits: {ended:?}");
+        };
+        assert!(why.contains("not ready to end it"), "{why}");
+        assert_eq!(relayed.relay_execs("kill"), 0);
+        assert!(relayed.rig.calls_of("start").is_empty());
+        assert!(end_turns(&relayed).is_empty());
+    }
+
+    #[test]
     fn a_build_whose_show_vims_refuses_for_another_reason_is_unreachable_with_it_and_nothing_sent()
     {
         let relayed = Relayed::new();
