@@ -236,4 +236,22 @@ describe("usePanes", () => {
     click("exit t2");
     await waitFor(() => expect(read().changed).toEqual(["t1"]));
   });
+
+  it("drops a gone terminal from the attached panes when it is not the open one", async () => {
+    await renderApp(<Probe />, "/terminals/t1");
+    click("go t2");
+    await waitFor(() => expect(read().attached).toEqual(["t2", "t1"]));
+    click("delete t1");
+    await waitFor(() => expect(read().attached).toEqual(["t2"]));
+    expect(read().pathname).toBe("/terminals/t2");
+  });
+
+  it("does not open the open terminal beside itself", async () => {
+    await renderApp(<Probe />, "/terminals/t1");
+    await waitFor(() => expect(read().attached).toEqual(["t1"]));
+    click("beside t1");
+    expect(read().split).toBeNull();
+    expect(read().pair).toBeNull();
+    expect(read().pathname).toBe("/terminals/t1");
+  });
 });
