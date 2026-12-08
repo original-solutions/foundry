@@ -67,6 +67,7 @@ export function NewSession({
         className="mt-3 space-y-3"
         onSubmit={(event) => {
           event.preventDefault();
+          if (start.isPending) return;
           const model = String(new FormData(event.currentTarget).get("model"));
           sending.current = new AbortController();
           start.mutate({ model, prompt: promptOf(prompt), files, signal: sending.current.signal }, {
