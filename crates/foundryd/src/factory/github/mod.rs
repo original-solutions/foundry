@@ -776,7 +776,7 @@ impl<T: Gh> Tracker for T {
 /// that must not double a comment reads [`Tracker::issue_comments`] before it posts again: for a
 /// claim, [`newest_claim`] says whether its marker is already there.
 ///
-/// In the daemon only [`Hiding`] implements it, so a tracker built without a hider cannot post:
+/// Outside the test fakes only [`Hiding`] implements it, so a tracker with no hider cannot post:
 ///
 /// ```compile_fail
 /// use foundryd::factory::github::{Commenting, FakeTracker};
