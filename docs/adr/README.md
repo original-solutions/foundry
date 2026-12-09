@@ -104,3 +104,4 @@
 - [102. A Retry trusts instructors only, and closing pull requests are read onto the default branch](0102-a-retry-trusts-instructors-only-and-closing-pulls-are-read-onto-the-default.md)
 - [103. The owner redraws a terminal for its viewer](0103-the-owner-redraws-a-terminal-for-its-viewer.md)
 - [104. A holder ends its terminal when its socket is gone](0104-a-holder-ends-its-terminal-when-its-socket-is-gone.md)
+- [105. The background fetch stages apart from the clone](0105-the-background-fetch-stages-apart-from-the-clone.md)

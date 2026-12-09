@@ -7,8 +7,8 @@ use foundry_proto::record::Workspace;
 
 use super::{
     Branched, Checkout, FactoryTag, Inner, Marker, Plan, ReviewSetup, SETUP_LIMITED, Setup,
-    WorkspaceError, branch_refused, fold, is_commit_id, legacy_able, lock, marker_of, safe_branch,
-    setup, sh, worktrees_in,
+    WorkspaceError, branch_refused, factory_logins, fold, is_commit_id, legacy_able, lock,
+    marker_of, safe_branch, setup, sh, worktrees_in,
 };
 
 impl Inner {
@@ -39,11 +39,7 @@ impl Inner {
         let (repo, logins) = self
             .with_store(move |store| {
                 let settings = store.settings()?;
-                let logins = settings
-                    .project_factory
-                    .get(&project)
-                    .filter(|f| f.on)
-                    .map(|f| f.logins.clone());
+                let logins = factory_logins(&settings, project);
                 Ok(settings
                     .projects
                     .into_iter()
@@ -66,11 +62,41 @@ impl Inner {
             None => None,
         };
         let clone = self.clone_for(project, &repo).await?;
-        self.fetch(project, &repo, &clone, auth.as_ref()).await?;
+        let recent = factory
+            .is_none()
+            .then(|| self.fetched_recently(project, &repo))
+            .flatten();
+        let mut checkout = checkout;
+        if let (Some(recent), Checkout::NewBranch { base, .. }) = (&recent, &mut checkout)
+            && base.trim().is_empty()
+        {
+            *base = match self.fresh_default(recent) {
+                Some(default) => default,
+                None => {
+                    self.asked_default(project, &repo, &clone, auth.as_ref())
+                        .await?
+                }
+            };
+        }
+        let fetched = match (&recent, needed_ref(&checkout)) {
+            (Some(recent), Some(reference)) => match recent.landed.get(&reference) {
+                Some(landed) => {
+                    self.rev(&clone, &reference).await?.as_deref() == Some(landed.as_str())
+                }
+                None => false,
+            },
+            _ => false,
+        };
+        if !fetched {
+            let started = self.clock.now();
+            self.fetch(project, &repo, &clone, auth.as_ref()).await?;
+            let landed = self.tracked(&clone).await?;
+            self.record_fetch(project, &repo, started, None, landed);
+        }
         let checkout = match checkout {
             Checkout::NewBranch { base, branch } if base.trim().is_empty() => {
                 let base = self
-                    .default_branch(project, &repo, &clone, auth.as_ref())
+                    .asked_default(project, &repo, &clone, auth.as_ref())
                     .await?;
                 Checkout::NewBranch { base, branch }
             }
@@ -669,4 +695,12 @@ fn write_request(
         .open(&path)?
         .write_all(&json)?;
     Ok(())
+}
+
+fn needed_ref(checkout: &Checkout) -> Option<String> {
+    match checkout {
+        Checkout::NewBranch { base, .. } if base.trim().is_empty() => None,
+        Checkout::NewBranch { base, .. } => Some(format!("refs/remotes/origin/{base}")),
+        Checkout::Branch { .. } | Checkout::Commit { .. } => None,
+    }
 }

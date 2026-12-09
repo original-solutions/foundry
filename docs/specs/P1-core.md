@@ -166,7 +166,7 @@ This is a rule for every piece, not only P1: nothing runs without the UI showing
 ### Creating a workspace
 
 1. Tom picks a project, a base branch, a name, and a machine or "let Foundry choose".
-2. The worker fetches, then makes a worktree on a new branch from the base.
+2. The worker makes a worktree on a new branch from the base. A manual create uses refs this machine fetched less than 2 minutes ago, when the base is among them, and fetches first otherwise. A factory create always fetches first. Each machine fetches every project clone in the background once a minute, holding the create lock only while it updates the clone's refs, so a manual create seldom waits on GitHub.
 3. It runs the setup commands in a terminal inside the workspace. A failed setup stays visible there and raises an attention item. The workspace is still usable, so the failure can be fixed by hand.
 4. The workspace opens with one agent session. Shells and more sessions can be added.
 
