@@ -8134,6 +8134,26 @@ mod fetch_ahead {
     }
 
     #[tokio::test]
+    async fn a_clone_still_on_the_repo_it_was_moved_from_is_not_fetched_in_the_background() {
+        let t = Ahead::new();
+        t.setup.create(&t.remote, "main", "first").await;
+        let moved = t.setup.project(&[("MOVED.md", "moved\n")]);
+        move_repo(&t.setup, t.remote.project, &moved.bare.to_string_lossy());
+
+        let mark = t.mark();
+        t.round().await;
+
+        let staged: Vec<_> = t
+            .setup
+            .git_calls()
+            .into_iter()
+            .skip(mark)
+            .filter(|(_, dir, ..)| dir.to_string_lossy().contains("/fetches/"))
+            .collect();
+        assert!(staged.is_empty(), "{staged:#?}");
+    }
+
+    #[tokio::test]
     async fn a_clone_of_a_project_no_longer_in_settings_is_not_fetched() {
         let t = Ahead::new();
         t.setup.create(&t.remote, "main", "first").await;
@@ -8318,7 +8338,7 @@ mod fetch_ahead {
     }
 
     #[tokio::test]
-    async fn a_background_fetch_counts_from_when_it_started() {
+    async fn a_background_fetch_counts_from_when_it_finished() {
         let t = Ahead::new();
         t.setup.create(&t.remote, "main", "first").await;
         t.clock.advance(LONG_AGO);
@@ -8330,15 +8350,15 @@ mod fetch_ahead {
         for task in tasks {
             task.await.unwrap();
         }
+        let fetched = t.origin("main");
         t.remote.push("main", &[("A.md", "a\n")]);
-        let latest = t.setup.remote_at(&t.remote, "main");
         t.clock.advance(Duration::from_secs(30));
 
         let mark = t.mark();
         let id = t.setup.create(&t.remote, "main", "second").await;
 
-        assert!(!t.calls_since(mark, "fetch").is_empty());
-        assert_eq!(t.head(id).await, latest);
+        assert_eq!(t.calls_since(mark, "fetch"), Vec::new());
+        assert_eq!(t.head(id).await, fetched);
     }
 
     #[tokio::test]
@@ -8375,6 +8395,7 @@ mod fetch_ahead {
         let id = t.setup.create(&t.remote, "", "empty").await;
 
         assert!(!t.calls_since(mark, "ls-remote").is_empty());
+        assert_eq!(t.calls_since(mark, "fetch"), Vec::new());
         assert_eq!(t.setup.body(id).base, "trunk");
     }
 
