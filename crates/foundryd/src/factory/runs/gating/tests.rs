@@ -11451,7 +11451,7 @@ mod gate_session_in_ci {
 
     #[test]
     fn an_unreachable_machine_at_the_gate_session_start_waits_and_does_not_spend_a_try() {
-        let (mut rig, run, _hub) = on();
+        let (rig, run, _hub) = on();
         rig.worker.on_create(Ok(gate_ws(1)));
         rig.worker
             .on_start_session(Err(WorkerError::Unreachable("no route".into())));
