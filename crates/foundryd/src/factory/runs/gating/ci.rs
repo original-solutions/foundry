@@ -5,11 +5,13 @@ use std::collections::BTreeSet;
 use foundry_proto::state::SessionState;
 
 use super::{
-    Archive, CHECKS_TIMED_OUT, CI_UNREAD_CHECKS, CI_UNREAD_PULL, ChecksSay, Gate, GateStep, Kind,
-    Log, Mode, Req, ReqKind, check_command, checks_read, checks_say, checks_timed_out, end_live_in,
-    end_session_in, failed_names, gone,
+    Archive, CHECKS_TIMED_OUT, CI_UNREAD_CHECKS, CI_UNREAD_PULL, ChecksSay, GATE_SESSION_WAITED,
+    GATE_SESSION_WROTE, Gate, GateStep, HEAD_KEPT_MOVING, Kind, Log, Mode, Req, ReqKind,
+    check_command, checks_read, checks_say, checks_timed_out, end_live_in, end_session_in,
+    failed_names, gone,
 };
 use crate::factory::gate;
+use crate::factory::gate_spend;
 use crate::factory::github::{CheckState, CheckStatus, Mergeable, PullRequest, TrackerError};
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::Event;
@@ -178,7 +180,70 @@ impl Gate<'_, '_> {
         {
             return Ok(Some(step));
         }
+        if self.ctx.config.review_gate {
+            return self.ci_head_moved(seen, log, wait, pull).map(Some);
+        }
         Ok(Some(self.head_moved(wait.attempt, pull, log)?))
+    }
+
+    fn ci_head_moved(
+        &self,
+        seen: &Seen,
+        log: &Log,
+        wait: &CiWaiting,
+        pull: &PullRequest,
+    ) -> Result<GateStep, RunError> {
+        let attempt = wait.attempt;
+        let decided = seen.passed_attempts.contains(&attempt)
+            || seen
+                .checks_failed
+                .as_ref()
+                .is_some_and(|failed| failed.attempt == Some(attempt));
+        if decided || log.moved.contains(&attempt) && !log.free_moves.contains(&attempt) {
+            return self.head_moved(attempt, pull, log);
+        }
+        let required = &self.ctx.config.required_checks;
+        let checks = match self
+            .ctx
+            .tracker()?
+            .actions_checks(self.ctx.repo(), &wait.sha, required)
+        {
+            Ok(checks) => checks,
+            Err(error) => return self.ci_unread(log, attempt, CI_UNREAD_CHECKS, error),
+        };
+        let red = checks
+            .iter()
+            .any(|check| check.state == CheckState::Failed && check.conclusion != "cancelled");
+        let green = checks.iter().all(|check| check.state == CheckState::Passed);
+        if red || green {
+            return self.head_moved(attempt, pull, log);
+        }
+        if !pull.is_draft
+            && let Some(step) = self.back_to_draft(pull)?
+        {
+            return Ok(step);
+        }
+        if let Some(step) = self.drop_session(attempt, log)? {
+            return Ok(step);
+        }
+        if !log.moved.contains(&attempt) {
+            self.write(
+                &Step::GateMovedWhilePending {
+                    attempt,
+                    head: pull.head_sha.to_lowercase(),
+                },
+                "gate-moved-while-pending",
+                Some(attempt),
+            )?;
+        }
+        let spend = log.tally(attempt).spend(
+            gate_spend::Event::MovedWhileChecksPending,
+            &self.ctx.config.limits,
+        );
+        if spend.stuck.is_some() {
+            return self.stuck("head-kept-moving", Stop::new(HEAD_KEPT_MOVING));
+        }
+        Ok(GateStep::NotReady)
     }
 
     pub(super) fn head_moved(
@@ -461,6 +526,7 @@ impl Gate<'_, '_> {
         };
         if req.session_id.is_none()
             && let Some(found) = ctx.view.session_of(workspace)
+            && !req.retired.contains(&found.body.id.0.to_string())
             && ctx.view.session_turn(found.body.id).is_some()
         {
             self.write(
@@ -538,9 +604,10 @@ impl Gate<'_, '_> {
         };
         match ctx.view.session_state(session_id(started)?) {
             None => self.unseen(req, machine, None).map(Some),
-            Some(SessionState::Failed) => {
-                self.session_lost(req, "the gate session failed").map(Some)
-            }
+            Some(SessionState::WaitingForYou) => self
+                .stuck("gate-session-waited", Stop::new(GATE_SESSION_WAITED))
+                .map(Some),
+            Some(SessionState::Failed) => self.retry_turn(req, "the gate session failed").map(Some),
             Some(SessionState::Finished) => self.check_receipt(req, wait, pull, turn),
             Some(SessionState::Idle)
                 if ctx
@@ -578,13 +645,27 @@ impl Gate<'_, '_> {
                     .map(Some);
             }
         };
+        let committed = !read.head.eq_ignore_ascii_case(&req.sha);
+        let status: Vec<receipt::StatusPath> = read
+            .status
+            .iter()
+            .map(|path| receipt::StatusPath {
+                path: path.clone(),
+                gitignored: false,
+            })
+            .collect();
+        if receipt::gate_session_wrote(committed, &status) {
+            return self
+                .stuck("gate-session-wrote", Stop::new(GATE_SESSION_WROTE))
+                .map(Some);
+        }
         if !read.too_large.is_empty() {
             let text = messages::receipt_failure_text(&[], &read.too_large);
             return self.reject(req, pull, turn, &text).map(Some);
         }
         let Some(text) = read.text.as_deref() else {
             return self
-                .session_lost(req, "the gate session wrote no receipt")
+                .retry_turn(req, "the gate session wrote no receipt")
                 .map(Some);
         };
         let body = if req.criteria.is_empty() {
@@ -646,6 +727,36 @@ impl Gate<'_, '_> {
             Some(req.attempt),
         )?;
         self.fail_attempt(req.attempt, Kind::Receipt, Some(pull.clone()), turn)
+    }
+
+    fn retry_turn(&self, req: &Req, reason: &str) -> Result<GateStep, RunError> {
+        let (_, log) = self.fresh()?;
+        let failures = log
+            .could_not_run_count(ReqKind::Gate, req.attempt)
+            .saturating_add(1);
+        if gate::backoff(failures).is_none() {
+            return self.session_lost(req, reason);
+        }
+        self.write(
+            &Step::GateSessionRetried {
+                attempt: req.attempt,
+                k: req.k,
+                failures,
+                reason: reason.replace('\n', " "),
+            },
+            "gate-session-retried",
+            Some(req.attempt),
+        )?;
+        end_session_in(self.ctx, req)?;
+        let (_, log) = self.fresh()?;
+        let fresh = log
+            .gates
+            .reqs
+            .iter()
+            .find(|held| held.k == req.k)
+            .cloned()
+            .unwrap_or_else(|| req.clone());
+        self.open_session(&fresh)
     }
 
     fn session_lost(&self, req: &Req, reason: &str) -> Result<GateStep, RunError> {

@@ -12338,7 +12338,7 @@ mod gate_session_retries_writes_and_waits {
         assert!(!has_step(&rig, &run, "gate-failing"));
         assert!(!has_step(&rig, &run, "gate-session-retried"));
         let events = rig.events(&run);
-        let spent = Log::read(&events).tally(2);
+        let spent = Log::read(&events).tally(1);
         assert_eq!(spent.review_rounds, 0);
         assert_eq!(spent.gate_retries, 0);
     }

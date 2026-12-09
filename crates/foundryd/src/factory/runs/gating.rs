@@ -561,6 +561,10 @@ pub fn gate_holds_slot(events: &[RunEvent]) -> bool {
     })
 }
 
+pub const GATE_SESSION_WROTE: &str = "the gate session wrote outside .factory/ or made a commit";
+
+pub const GATE_SESSION_WAITED: &str = "the gate session stopped in waiting for you";
+
 pub fn gate_retries_used(events: &[RunEvent], attempt: u32) -> u32 {
     u32::try_from(Log::read(events).tally(attempt).gate_retries).unwrap_or(u32::MAX)
 }
@@ -749,6 +753,7 @@ struct Req {
     unseen: u32,
     session: bool,
     session_id: Option<String>,
+    retired: Vec<String>,
     receipt: Option<bool>,
     criteria: Vec<String>,
 }
@@ -787,6 +792,7 @@ struct Cnr {
 struct Lane {
     reqs: Vec<Req>,
     cnrs: Vec<Cnr>,
+    retried: Vec<u32>,
     waited: u32,
 }
 
@@ -815,6 +821,7 @@ struct Log {
     reviews: Lane,
     /// Attempts whose head moved.
     moved: BTreeSet<u32>,
+    free_moves: BTreeSet<u32>,
     /// What each failed attempt is, as `gate-failing` says.
     failing: BTreeMap<u32, String>,
     /// Attempts whose `gate_finished` is written.
@@ -1076,8 +1083,17 @@ impl Log {
             .count();
         let review_rounds = u64::try_from(review_rounds).unwrap_or(u64::MAX);
         let attempts = u64::from(attempt.saturating_sub(self.base_attempt));
+        let free_moves = self
+            .free_moves
+            .iter()
+            .filter(|moved| **moved < attempt && **moved >= self.base_attempt)
+            .count();
+        let free_moves = u64::try_from(free_moves).unwrap_or(u64::MAX);
         Tally {
-            gate_retries: attempts.saturating_sub(1).saturating_sub(review_rounds),
+            gate_retries: attempts
+                .saturating_sub(1)
+                .saturating_sub(review_rounds)
+                .saturating_sub(free_moves),
             review_rounds,
             last_review: self
                 .saved
@@ -1111,6 +1127,13 @@ impl Log {
         gate.into_iter()
             .chain(review)
             .filter(|(_, req)| !req.archived && req.left.is_none() && !req.cnr)
+    }
+
+    fn could_not_run_count(&self, kind: ReqKind, attempt: u32) -> u32 {
+        let lane = self.lane(kind);
+        let cnrs = lane.cnrs.iter().filter(|c| c.attempt == attempt).count();
+        let retried = lane.retried.iter().filter(|a| **a == attempt).count();
+        u32::try_from(cnrs + retried).unwrap_or(u32::MAX)
     }
 
     fn note(&mut self, attempt: u32, k: u32) {
@@ -1163,6 +1186,20 @@ impl Log {
                 if let Some(req) = self.req(Some(k)) {
                     req.session_id = Some(session);
                 }
+            }
+            Step::GateSessionRetried { attempt, k, .. } => {
+                self.note(attempt, k);
+                if let Some(req) = self.req(Some(k))
+                    && let Some(old) = req.session_id.take()
+                {
+                    req.retired.push(old);
+                }
+                self.gates.retried.push(attempt);
+            }
+            Step::GateMovedWhilePending { attempt, .. } => {
+                self.moved.insert(attempt);
+                self.free_moves.insert(attempt);
+                self.note(attempt, 0);
             }
             Step::GateReceiptPassed { k } => {
                 if let Some(req) = self.req(Some(k)) {
@@ -1833,7 +1870,11 @@ impl Gate<'_, '_> {
     /// The stuck path, with the build session ended first and once.
     fn stuck(&self, code: &str, stop: Stop) -> Result<GateStep, RunError> {
         self.end_session(true)?;
-        self.archive_all()?;
+        if matches!(code, "gate-session-wrote" | "gate-session-waited") {
+            self.archive_all_but_sessions()?;
+        } else {
+            self.archive_all()?;
+        }
         let (seen, _) = self.fresh()?;
         let mut at = self.at(&seen);
         // Ended above, so the stuck path stops nothing. It keeps the build workspace, unless
@@ -1852,6 +1893,21 @@ impl Gate<'_, '_> {
             Ending::Ended { keep },
         )?;
         Ok(stuck_step(end, reason))
+    }
+
+    fn archive_all_but_sessions(&self) -> Result<(), RunError> {
+        let (_, log) = self.fresh()?;
+        for (kind, req) in log
+            .all_reqs()
+            .filter(|(_, req)| !req.archived && req.left.is_none())
+        {
+            if kind == ReqKind::Gate && req.session && req.receipt.is_none() {
+                end_session_in(self.ctx, req)?;
+            } else {
+                self.archive_gate(kind, req, Mode::Exit)?;
+            }
+        }
+        Ok(())
     }
 
     /// A stuck decision an earlier pass began, finished with the words it recorded.
@@ -2365,10 +2421,7 @@ impl Gate<'_, '_> {
         left: Option<&str>,
     ) -> Result<GateStep, RunError> {
         let reason = reason.replace('\n', " ");
-        let cnrs = &log.lane(kind).cnrs;
-        let failures = u32::try_from(cnrs.iter().filter(|c| c.attempt == attempt).count())
-            .unwrap_or(u32::MAX)
-            + 1;
+        let failures = log.could_not_run_count(kind, attempt).saturating_add(1);
         let wait = gate::backoff(failures);
         let shown = wait.map_or("-".to_owned(), |wait| wait.to_string());
         let (step, label) = match kind {

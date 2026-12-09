@@ -63,6 +63,16 @@ pub enum Step {
         attempt: u32,
         head: String,
     },
+    GateMovedWhilePending {
+        attempt: u32,
+        head: String,
+    },
+    GateSessionRetried {
+        attempt: u32,
+        k: u32,
+        failures: u32,
+        reason: String,
+    },
     GateReadyMarked {
         attempt: u32,
     },
@@ -624,6 +634,22 @@ fn parse_gate(text: &str) -> Option<Step> {
                 head: part.next().unwrap_or_default().to_owned(),
             })
         }
+        ("gate-moved-while-pending", Some(rest)) => {
+            let mut part = rest.split(' ');
+            Some(Step::GateMovedWhilePending {
+                attempt: lenient(part.next()?)?,
+                head: part.next().unwrap_or_default().to_owned(),
+            })
+        }
+        ("gate-session-retried", Some(rest)) => {
+            let mut part = rest.splitn(4, ' ');
+            Some(Step::GateSessionRetried {
+                attempt: lenient(part.next()?)?,
+                k: lenient(part.next()?)?,
+                failures: lenient(part.next()?)?,
+                reason: part.next()?.to_owned(),
+            })
+        }
         ("gate-ready-marked", Some(rest)) => Some(Step::GateReadyMarked {
             attempt: lenient(rest)?,
         }),
@@ -933,6 +959,15 @@ impl fmt::Display for Step {
             Step::GateHeadMoved { attempt, head } => {
                 write!(f, "gate-head-moved {attempt} {head}")
             }
+            Step::GateMovedWhilePending { attempt, head } => {
+                write!(f, "gate-moved-while-pending {attempt} {head}")
+            }
+            Step::GateSessionRetried {
+                attempt,
+                k,
+                failures,
+                reason,
+            } => write!(f, "gate-session-retried {attempt} {k} {failures} {reason}"),
             Step::GateReadyMarked { attempt } => write!(f, "gate-ready-marked {attempt}"),
             Step::GateCouldNotRun {
                 attempt,
@@ -1240,6 +1275,8 @@ mod tests {
                 Step::GatePassed { .. } => "GatePassed",
                 Step::GateFailing { .. } => "GateFailing",
                 Step::GateHeadMoved { .. } => "GateHeadMoved",
+                Step::GateMovedWhilePending { .. } => "GateMovedWhilePending",
+                Step::GateSessionRetried { .. } => "GateSessionRetried",
                 Step::GateReadyMarked { .. } => "GateReadyMarked",
                 Step::GateCouldNotRun { .. } => "GateCouldNotRun",
                 Step::GateWaiting { .. } => "GateWaiting",
@@ -1337,7 +1374,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 96);
+            assert_eq!(distinct.len(), 98);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -1628,6 +1665,16 @@ mod tests {
                     attempt: 1,
                     head: head.clone(),
                 },
+                Step::GateMovedWhilePending {
+                    attempt: 1,
+                    head: head.clone(),
+                },
+                Step::GateSessionRetried {
+                    attempt: 1,
+                    k: 2,
+                    failures: 1,
+                    reason: "the gate session failed".into(),
+                },
                 Step::GateReadyMarked { attempt: 1 },
                 Step::GateCouldNotRun {
                     attempt: 1,
@@ -1810,7 +1857,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 96);
+            assert_eq!(named.len(), 98);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -1967,6 +2014,19 @@ pub(crate) mod gate_forms {
             "gate-head-moved 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
         ),
         ("GateHeadMoved", "gate-head-moved 1 "),
+        (
+            "GateMovedWhilePending",
+            "gate-moved-while-pending 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        ("GateMovedWhilePending", "gate-moved-while-pending 2 "),
+        (
+            "GateSessionRetried",
+            "gate-session-retried 1 2 1 the gate session failed",
+        ),
+        (
+            "GateSessionRetried",
+            "gate-session-retried 2 1 4 the gate session wrote no receipt",
+        ),
         ("GateReadyMarked", "gate-ready-marked 1"),
         ("GateReadyMarked", "gate-ready-marked 2"),
         ("GateCouldNotRun", "gate-could-not-run 1 1 5 - disk full"),
@@ -2074,6 +2134,17 @@ pub(crate) mod gate_forms {
             "GateHeadMoved",
             "gate-head-moved +1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
         ),
+        ("GateMovedWhilePending", "gate-moved-while-pending 1"),
+        (
+            "GateMovedWhilePending",
+            "gate-moved-while-pending 01 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        (
+            "GateMovedWhilePending",
+            "gate-moved-while-pending 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 extra",
+        ),
+        ("GateSessionRetried", "gate-session-retried 01 1 1 r"),
+        ("GateSessionRetried", "gate-session-retried 1 +1 1 r"),
         ("GateReadyMarked", "gate-ready-marked +1"),
         ("GateReadyMarked", "gate-ready-marked 01"),
         ("GateCouldNotRun", "gate-could-not-run 01 +1 1 - r"),
@@ -2196,6 +2267,12 @@ pub(crate) mod gate_forms {
         ("GateFailing", "gate-failing x command"),
         ("GateFailing", "gate-failing -1 command"),
         ("GateFailing", "gate-failingx 1 command"),
+        ("GateMovedWhilePending", "gate-moved-while-pending"),
+        ("GateMovedWhilePending", "gate-moved-while-pending "),
+        ("GateMovedWhilePending", "gate-moved-while-pending x abc"),
+        ("GateSessionRetried", "gate-session-retried"),
+        ("GateSessionRetried", "gate-session-retried 1 1 1"),
+        ("GateSessionRetried", "gate-session-retried x 1 1 r"),
         ("GateHeadMoved", "gate-head-moved"),
         ("GateHeadMoved", "gate-head-moved "),
         (
