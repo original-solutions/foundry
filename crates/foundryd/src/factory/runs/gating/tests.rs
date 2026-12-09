@@ -5439,6 +5439,21 @@ mod review2_an_archive_never_wedges_a_run_and_is_never_faked {
     }
 
     #[test]
+    fn a_fifth_could_not_run_whose_archive_waits_does_not_stick_until_the_machine_answers() {
+        let (mut rig, run, _hub) = built();
+        place(&mut rig, &run, 1, 1);
+        rig.step(&run, "gate-could-not-run 1 1 5 - disk full");
+        rig.worker
+            .on_archive(Err(WorkerError::Unreachable("down".into())));
+        assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
+        assert!(has_step(&rig, &run, "gate-archive-waiting"));
+        assert!(!rig.finished(&run));
+        assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+        assert!(has_step(&rig, &run, "gate-archived 1"));
+        assert!(rig.finished(&run));
+    }
+
+    #[test]
     fn a_closed_issue_still_abandons_while_the_gate_workspace_cannot_be_archived() {
         let (mut rig, run, _hub) = built();
         place(&mut rig, &run, 1, 1);
@@ -12587,6 +12602,24 @@ mod gate_session_retries_writes_and_waits {
         assert!(!archived(&rig).contains(&gate_ws(1)));
     }
 
+    #[test]
+    fn a_recorded_wrote_verdict_sticks_after_ci_gating_is_turned_off() {
+        let (mut rig, run, hub) = on();
+        green(&hub);
+        placed(&mut rig, &run, 1);
+        idle(&mut rig, &run, 1);
+        rig.worker
+            .on_keep(Err(WorkerError::Failed("keep refused".into())));
+        rig.worker.on_factory_file(Ok(read_with(MOVED, &[])));
+        assert!(try_go(&rig, &run).is_err());
+        assert!(!rig.finished(&run));
+        rig.config.gate_in_ci = false;
+        assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+        assert_eq!(stuck_code(&rig, &run), "gate-session-wrote");
+        assert!(!archived(&rig).contains(&gate_ws(1)));
+        assert!(!has_step(&rig, &run, "gate-passed"));
+    }
+
     fn free_moves_only(rig: &mut Rig) {
         rig.config.limits.gate_retries = 0;
     }
@@ -12970,5 +13003,59 @@ mod gate_session_stuck_ends_before_finishing {
         idle(&mut rig, &run, 1);
         rig.worker.on_factory_file(Ok(no_receipt()));
         assert_eq!(starts(&rig).len(), 5);
+    }
+
+    #[test]
+    fn a_fifth_failure_whose_stuck_path_fails_once_and_whose_head_then_moves_still_sticks_could_not_run()
+     {
+        let (mut rig, run, hub) = on();
+        placed(&mut rig, &run, 1);
+        for _ in 0..5 {
+            rig.worker.on_start_session(Ok(gsession(1)));
+        }
+        for _ in 0..4 {
+            view(
+                &mut rig,
+                &run,
+                SessionState::Idle,
+                Some((1, SessionState::Failed)),
+                None,
+            );
+            assert_eq!(go(&rig, &run), GateStep::Running);
+        }
+        view(
+            &mut rig,
+            &run,
+            SessionState::Idle,
+            Some((1, SessionState::Failed)),
+            None,
+        );
+        rig.worker
+            .on_keep(Err(WorkerError::Failed("keep refused".into())));
+        assert!(try_go(&rig, &run).is_err());
+        assert!(!rig.finished(&run));
+        hub.set_head(MOVED);
+        assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+        assert_eq!(stuck_code(&rig, &run), "gate-could-not-run");
+        assert!(!archived(&rig).contains(&gate_ws(1)));
+        assert!(!has_step(&rig, &run, "gate-head-moved"));
+        assert!(!has_step(&rig, &run, "gate-moved-while-pending"));
+    }
+
+    #[test]
+    fn an_exhausted_could_not_run_with_no_session_shown_archives_the_workspace_and_asks_again() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        view(&mut rig, &run, SessionState::Idle, None, None);
+        for _ in 0..UNSEEN_PASSES {
+            go(&rig, &run);
+        }
+        assert!(has_step(&rig, &run, "gate-could-not-run 1 1 1"));
+        assert!(!rig.finished(&run));
+        for _ in 0..10 {
+            go(&rig, &run);
+        }
+        assert!(archived(&rig).contains(&gate_ws(1)));
+        assert!(has_step(&rig, &run, "gate-session-requested 1 2"));
     }
 }

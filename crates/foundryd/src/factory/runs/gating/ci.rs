@@ -92,6 +92,9 @@ impl Gate<'_, '_> {
         if let Some(step) = self.resume_session_stuck(log, wait)? {
             return Ok(step);
         }
+        if let Some(step) = self.finish_exhausted_session_could_not_run(log, wait)? {
+            return Ok(step);
+        }
         if let Some(step) = self.ci_moved(seen, log, wait, &pull)? {
             return Ok(step);
         }
@@ -432,11 +435,25 @@ impl Gate<'_, '_> {
         self.read_session(&req, wait, pull, turn)
     }
 
+    fn finish_exhausted_session_could_not_run(
+        &self,
+        log: &Log,
+        wait: &CiWaiting,
+    ) -> Result<Option<GateStep>, RunError> {
+        let exhausted = log.gates.active_cnr().is_some_and(|cnr| {
+            cnr.attempt == wait.attempt && gate::backoff(cnr.failures).is_none()
+        });
+        if !exhausted {
+            return Ok(None);
+        }
+        self.wait_out_could_not_run(ReqKind::Gate, log, wait.attempt)
+    }
+
     fn held_session<'l>(&self, log: &'l Log, attempt: u32) -> Option<&'l Req> {
         log.session_req(attempt).filter(|req| !req.cnr)
     }
 
-    fn resume_session_stuck(
+    pub(super) fn resume_session_stuck(
         &self,
         log: &Log,
         wait: &CiWaiting,
