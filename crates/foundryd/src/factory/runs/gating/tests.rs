@@ -11462,6 +11462,28 @@ mod gate_session_in_ci {
     }
 
     #[test]
+    fn a_machine_unreachable_at_the_gate_session_start_for_five_minutes_could_not_run() {
+        let (mut rig, run, _hub) = on();
+        rig.worker.on_create(Ok(gate_ws(1)));
+        rig.worker
+            .on_start_session(Err(WorkerError::Unreachable("no route".into())));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        view(
+            &mut rig,
+            &run,
+            SessionState::Idle,
+            None,
+            Some(gate::MACHINE_GONE_AFTER),
+        );
+        rig.worker
+            .on_start_session(Err(WorkerError::Unreachable("no route".into())));
+        assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
+        assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 1);
+        assert!(archived(&rig).contains(&gate_ws(1)) || has_step(&rig, &run, "gate-left "));
+        assert_eq!(starts(&rig).len(), 1);
+    }
+
+    #[test]
     fn a_gate_session_idle_before_its_first_prompt_has_not_finished_a_turn() {
         let (mut rig, run, _hub) = on();
         placed(&mut rig, &run, 1);
