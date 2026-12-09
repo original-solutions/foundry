@@ -48,12 +48,12 @@ pub fn run(
     pty: Pty,
     child: Child,
 ) -> io::Result<()> {
-    let bound = FileId::of(socket).ok();
+    let mut bound = FileId::of(socket).ok();
     let locked = FileId::of(lock).ok();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let result = runtime.block_on(serve(listener, socket, bound, pty, child));
+    let result = runtime.block_on(serve(listener, socket, &mut bound, pty, child));
     remove_own(socket, bound);
     remove_own(lock, locked);
     result
@@ -76,7 +76,7 @@ impl FileId {
 
 fn socket_is_gone(socket: &Path, bound: Option<FileId>) -> bool {
     match FileId::of(socket) {
-        Ok(now) => Some(now) != bound,
+        Ok(now) => bound.is_some_and(|bound| bound != now),
         Err(e) => matches!(
             e.kind(),
             io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
@@ -220,7 +220,7 @@ struct Terminal {
 async fn serve(
     listener: StdUnixListener,
     socket: &Path,
-    bound: Option<FileId>,
+    bound: &mut Option<FileId>,
     pty: Pty,
     mut child: Child,
 ) -> io::Result<()> {
@@ -298,9 +298,12 @@ async fn serve(
                 }
             },
             _ = watch.tick() => {
-                if socket_is_gone(socket, bound) {
+                if socket_is_gone(socket, *bound) {
                     term.end(group);
                     return Ok(());
+                }
+                if bound.is_none() {
+                    *bound = FileId::of(socket).ok();
                 }
             }
         }
