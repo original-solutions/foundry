@@ -1230,7 +1230,12 @@ impl Inner {
                 if let Some(branch) = &default {
                     self.point_origin_head(clone, branch).await?;
                 }
-                let landed = self.tracked(clone).await?;
+                let landed = self
+                    .tracked(clone)
+                    .await?
+                    .into_iter()
+                    .filter(|(reference, at)| after.get(reference) == Some(at))
+                    .collect();
                 self.record_fetch(project, repo, started, default, landed);
             }
             drop(held);

@@ -8109,6 +8109,35 @@ mod fetch_ahead {
     }
 
     #[tokio::test]
+    async fn a_base_ref_moved_in_the_clone_while_the_round_downloads_makes_the_create_fetch() {
+        let t = Ahead::new();
+        t.setup.create(&t.remote, "main", "first").await;
+        let before = t.setup.remote_at(&t.remote, "main");
+        t.remote.push("main", &[("A.md", "a\n")]);
+        let latest = t.setup.remote_at(&t.remote, "main");
+        let clone = t.setup.clone_of(t.remote.project);
+        let release = t.hold_downloads(&format!(
+            "(unset GIT_DIR GIT_COMMON_DIR; planted=$(git --git-dir='{0}' commit-tree '{1}^{{tree}}' -p '{1}' -m planted) && \
+             git --git-dir='{0}' update-ref refs/remotes/origin/main \"$planted\")",
+            clone.display(),
+            before
+        ));
+        std::fs::write(&release, "").unwrap();
+        t.clock.advance(LONG_AGO);
+        t.round().await;
+        let planted = git(&clone, &["rev-parse", "refs/remotes/origin/main"]);
+        assert_ne!(planted.trim(), before);
+        assert_ne!(planted.trim(), latest);
+        t.clock.advance(FRESH);
+
+        let mark = t.mark();
+        let id = t.setup.create(&t.remote, "main", "after-plant").await;
+
+        assert!(!t.calls_since(mark, "fetch").is_empty());
+        assert_eq!(t.head(id).await, latest);
+    }
+
+    #[tokio::test]
     async fn a_background_fetch_still_running_is_not_started_again() {
         let t = Ahead::new();
         t.setup.create(&t.remote, "main", "first").await;
