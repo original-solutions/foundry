@@ -823,6 +823,17 @@ fn sent(prompts: u64, message: messages::Message) -> Call {
 }
 
 #[track_caller]
+fn says_reason(rig: &Rig, public: &str) {
+    let comment = rig
+        .sim
+        .comments()
+        .into_iter()
+        .find(|comment| comment.contains("could not finish"))
+        .expect("a stuck comment");
+    assert!(comment.contains(&format!("Reason: {public}")), "{comment}");
+}
+
+#[track_caller]
 fn assert_stuck(rig: &Rig, run: &RunId, step: &GateStep, code: &str, public: &str) {
     assert_stuck_in(rig, run, step, code, public, false);
 }
@@ -839,13 +850,7 @@ fn assert_stuck_in(
     let GateStep::Stuck { reason } = step else {
         panic!("expected a stuck run, got {step:?}");
     };
-    let comment = rig
-        .sim
-        .comments()
-        .into_iter()
-        .find(|comment| comment.contains("could not finish"))
-        .expect("a stuck comment");
-    assert!(comment.contains(&format!("Reason: {public}")), "{comment}");
+    says_reason(rig, public);
     let events = rig.events(run);
     let line = events
         .iter()
@@ -5420,6 +5425,20 @@ mod review2_an_archive_never_wedges_a_run_and_is_never_faked {
     }
 
     #[test]
+    fn a_fifth_could_not_run_is_archived_in_place_mode_before_the_run_sticks() {
+        let (mut rig, run, _hub) = built();
+        place(&mut rig, &run, 1, 1);
+        rig.step(&run, "gate-could-not-run 1 1 5 - disk full");
+        refuse_archives(&rig, 1);
+        assert!(matches!(try_go(&rig, &run), Err(RunError::Worker(_))));
+        assert_eq!(step_count(&rig, &run, "gate-archive-failed"), 1);
+        assert!(!rig.finished(&run));
+        assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+        assert!(has_step(&rig, &run, "gate-archived 1"));
+        assert!(rig.finished(&run));
+    }
+
+    #[test]
     fn a_closed_issue_still_abandons_while_the_gate_workspace_cannot_be_archived() {
         let (mut rig, run, _hub) = built();
         place(&mut rig, &run, 1, 1);
@@ -9312,13 +9331,7 @@ mod review_stage {
         let GateStep::Stuck { .. } = step else {
             panic!("expected a stuck run, got {step:?}");
         };
-        let comment = rig
-            .sim
-            .comments()
-            .into_iter()
-            .find(|comment| comment.contains("could not finish"))
-            .expect("a stuck comment");
-        assert!(comment.contains(&format!("Reason: {public}")), "{comment}");
+        says_reason(rig, public);
         let last = rig.events(run).last().cloned().unwrap();
         assert_eq!(last.event, "finished");
         assert_eq!(last.cause.as_ref().unwrap()["reason"], code);
@@ -12137,16 +12150,7 @@ mod gate_session_retries_writes_and_waits {
         })
     }
 
-    #[track_caller]
-    fn says(rig: &Rig, public: &str) {
-        let comment = rig
-            .sim
-            .comments()
-            .into_iter()
-            .find(|comment| comment.contains("could not finish"))
-            .expect("a stuck comment");
-        assert!(comment.contains(&format!("Reason: {public}")), "{comment}");
-    }
+    use super::says_reason as says;
 
     fn ended_before_the_second_start(rig: &Rig) {
         let all = calls(rig);
@@ -12564,6 +12568,23 @@ mod gate_session_retries_writes_and_waits {
         assert!(!archived(&rig).contains(&gate_ws(1)));
         assert!(!has_step(&rig, &run, "ci-waiting 2"));
         assert!(!has_step(&rig, &run, "gate-head-moved"));
+    }
+
+    #[test]
+    fn a_recorded_wrote_verdict_sticks_after_review_gate_is_turned_off() {
+        let (mut rig, run, hub) = on();
+        green(&hub);
+        placed(&mut rig, &run, 1);
+        idle(&mut rig, &run, 1);
+        rig.worker
+            .on_keep(Err(WorkerError::Failed("keep refused".into())));
+        rig.worker.on_factory_file(Ok(read_with(MOVED, &[])));
+        assert!(try_go(&rig, &run).is_err());
+        assert!(!rig.finished(&run));
+        rig.config.review_gate = false;
+        assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+        assert_eq!(stuck_code(&rig, &run), "gate-session-wrote");
+        assert!(!archived(&rig).contains(&gate_ws(1)));
     }
 
     fn free_moves_only(rig: &mut Rig) {

@@ -2361,24 +2361,27 @@ impl Gate<'_, '_> {
             ReqKind::Gate => lane.active_cnr(),
             ReqKind::Review => lane.active_cnr().filter(|cnr| cnr.attempt == attempt),
         };
-        if kind == ReqKind::Gate
-            && let Some(cnr) = &cnr
-            && gate::backoff(cnr.failures).is_none()
-        {
-            return self
-                .stuck("gate-could-not-run", could_not_run_stop(&cnr.reason))
-                .map(Some);
-        }
+        let exhausted = cnr
+            .as_ref()
+            .is_some_and(|cnr| gate::backoff(cnr.failures).is_none());
         for req in lane.reqs.iter().filter(held) {
+            if exhausted && kind == ReqKind::Gate && req.session {
+                continue;
+            }
             self.archive_gate(kind, req, Mode::Place)?;
         }
         let waited = lane.waited;
         // A gate that could not run waits its passes out.
         if let Some(cnr) = cnr {
             match gate::backoff(cnr.failures) {
-                None => {
+                None if kind == ReqKind::Review => {
                     return self
                         .review_stuck(review::Stuck::CouldNotRun, Some(&cnr.reason), None)
+                        .map(Some);
+                }
+                None => {
+                    return self
+                        .stuck("gate-could-not-run", could_not_run_stop(&cnr.reason))
                         .map(Some);
                 }
                 Some(wait) if waited < wait => {

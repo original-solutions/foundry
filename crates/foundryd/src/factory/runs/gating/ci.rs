@@ -408,7 +408,7 @@ impl Gate<'_, '_> {
             return Ok(None);
         }
         let attempt = wait.attempt;
-        let held = log.session_req(attempt).filter(|req| !req.cnr).cloned();
+        let held = self.held_session(log, attempt).cloned();
         let Some(req) = held else {
             return self.place_session(log, wait, slots).map(Some);
         };
@@ -432,15 +432,16 @@ impl Gate<'_, '_> {
         self.read_session(&req, wait, pull, turn)
     }
 
+    fn held_session<'l>(&self, log: &'l Log, attempt: u32) -> Option<&'l Req> {
+        log.session_req(attempt).filter(|req| !req.cnr)
+    }
+
     fn resume_session_stuck(
         &self,
         log: &Log,
         wait: &CiWaiting,
     ) -> Result<Option<GateStep>, RunError> {
-        if !self.ctx.config.review_gate {
-            return Ok(None);
-        }
-        let Some(req) = log.session_req(wait.attempt).filter(|req| !req.cnr) else {
+        let Some(req) = self.held_session(log, wait.attempt) else {
             return Ok(None);
         };
         match log.session_stuck.get(&req.k) {
