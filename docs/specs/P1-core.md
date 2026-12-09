@@ -111,6 +111,7 @@ Units, each with one job:
 
 - Each terminal is a PTY owned by a `holder` process. `foundryd` starts the holder detached, so the terminal survives the UI closing and the daemon restarting for an update.
 - The holder keeps the last 10,000 lines of scrollback and the current screen.
+- A holder whose socket is gone, or names a different file than the one it bound, ends its terminal as a `Close` does and exits, because nothing can reach it again ([ADR 104](../adr/0104-a-holder-ends-its-terminal-when-its-socket-is-gone.md)).
 - After a restart `foundryd` finds its holders by their sockets in the data directory and reattaches.
 - A UI that opens a terminal first gets the saved screen and scrollback, then live bytes. A terminal pane says its size, and the owning machine sends the screen and scrollback as they stand at that size, not every byte that drew them, so switching to a session on another machine takes under a second. A pane wider than 500 columns or taller than 300 rows gets every kept byte, and so does a reply sent from the board, which says no size.
 - Terminal bytes are not synced between machines. They stream from the owning machine, relayed through the machine the browser is connected to.

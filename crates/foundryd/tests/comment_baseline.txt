@@ -5,7 +5,7 @@ crates/foundry-holder/src/main.rs 47
 crates/foundry-holder/src/protocol.rs 54
 crates/foundry-holder/src/pty.rs 15
 crates/foundry-holder/src/scrollback.rs 42
-crates/foundry-holder/src/server.rs 37
+crates/foundry-holder/src/server.rs 35
 crates/foundry-holder/tests/holder.rs 56
 crates/foundry-proto/src/factory.rs 8
 crates/foundryd/build.rs 2

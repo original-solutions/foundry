@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::AsFd as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::net::UnixListener as StdUnixListener;
 use std::path::Path;
 use std::process::Child;
@@ -38,8 +39,8 @@ const READ_CHUNK: usize = 64 * 1024;
 /// stalled connection costs the holder little.
 const MAX_BACKLOG: usize = 4 * 1024 * 1024;
 
-/// Serves until a client sends `Close`, then removes the socket and, after it, the lock file the
-/// caller still holds, so the socket never outlasts the file that says whether it is served.
+const WATCH_EVERY: Duration = Duration::from_secs(1);
+
 pub fn run(
     listener: StdUnixListener,
     socket: &Path,
@@ -47,13 +48,40 @@ pub fn run(
     pty: Pty,
     child: Child,
 ) -> io::Result<()> {
+    let bound = FileId::of(socket);
+    let locked = FileId::of(lock);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let result = runtime.block_on(serve(listener, pty, child));
-    let _ = std::fs::remove_file(socket);
-    let _ = std::fs::remove_file(lock);
+    let result = runtime.block_on(serve(listener, socket, bound, pty, child));
+    remove_own(socket, bound);
+    remove_own(lock, locked);
     result
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileId {
+    dev: u64,
+    ino: u64,
+}
+
+impl FileId {
+    fn of(path: &Path) -> Option<FileId> {
+        std::fs::symlink_metadata(path).ok().map(|meta| FileId {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
+    }
+}
+
+fn socket_is_gone(socket: &Path, bound: Option<FileId>) -> bool {
+    bound.is_none() || FileId::of(socket) != bound
+}
+
+fn remove_own(path: &Path, own: Option<FileId>) {
+    if own.is_some() && FileId::of(path) == own {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 enum Event {
@@ -183,7 +211,13 @@ struct Terminal {
     exit: Option<i32>,
 }
 
-async fn serve(listener: StdUnixListener, pty: Pty, mut child: Child) -> io::Result<()> {
+async fn serve(
+    listener: StdUnixListener,
+    socket: &Path,
+    bound: Option<FileId>,
+    pty: Pty,
+    mut child: Child,
+) -> io::Result<()> {
     listener.set_nonblocking(true)?;
     let listener = UnixListener::from_std(listener)?;
     let group = Pid::from_raw(i32::try_from(child.id()).map_err(io::Error::other)?);
@@ -203,6 +237,8 @@ async fn serve(listener: StdUnixListener, pty: Pty, mut child: Child) -> io::Res
     let mut next_id = 0u64;
     let mut buf = vec![0u8; READ_CHUNK];
     let mut reading = true;
+    let mut watch = tokio::time::interval(WATCH_EVERY);
+    watch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             ready = master.readable(), if reading => {
@@ -243,9 +279,7 @@ async fn serve(listener: StdUnixListener, pty: Pty, mut child: Child) -> io::Res
                     if !term.clients.contains_key(&id) => {}
                 Event::Request(id, request) => {
                     if term.handle(id, request, master.get_ref()) == Flow::Close {
-                        if term.exit.is_none() {
-                            let _ = killpg(group, Signal::SIGHUP);
-                        }
+                        term.end(group);
                         return Ok(());
                     }
                 }
@@ -257,11 +291,23 @@ async fn serve(listener: StdUnixListener, pty: Pty, mut child: Child) -> io::Res
                     }
                 }
             },
+            _ = watch.tick() => {
+                if socket_is_gone(socket, bound) {
+                    term.end(group);
+                    return Ok(());
+                }
+            }
         }
     }
 }
 
 impl Terminal {
+    fn end(&self, group: Pid) {
+        if self.exit.is_none() {
+            let _ = killpg(group, Signal::SIGHUP);
+        }
+    }
+
     fn connect(&mut self, id: u64, stream: UnixStream, events: mpsc::Sender<Event>) {
         let (mut rd, wr) = stream.into_split();
         let outbox = Arc::new(Outbox::default());
