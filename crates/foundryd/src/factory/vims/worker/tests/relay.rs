@@ -2880,7 +2880,7 @@ mod launched_without_a_record {
     use super::launch_ends::gone;
     use super::never_recorded::record;
     use super::*;
-    use foundry_proto::factory::{FactoryBody, FactoryRecord, RunEvent};
+    use foundry_proto::factory::{FactoryBody, FactoryRecord, HostSession, RunEvent};
 
     fn launched_as(relayed: &Relayed, thread: SessionId) {
         let mut store = relayed.rig.store.lock().unwrap();
@@ -2947,6 +2947,52 @@ mod launched_without_a_record {
 
     fn listed(relayed: &Relayed, relay: &Arc<Relay>) -> bool {
         relayed.view(relay).session_of(build_id()).is_some()
+    }
+
+    fn unreadable_ledger(relayed: &Relayed) {
+        let db = rusqlite::Connection::open(relayed.rig._dir.path().join("foundry.db")).unwrap();
+        let changed = db
+            .execute(
+                "UPDATE factory_records SET record = 'not json session_launched' \
+                 WHERE kind = 'run_event' AND record LIKE '%session_launched%'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+        assert!(
+            relayed
+                .rig
+                .store
+                .lock()
+                .unwrap()
+                .run_events(&run())
+                .is_err()
+        );
+    }
+
+    fn asleep(relayed: &Relayed) {
+        let mut store = relayed.rig.store.lock().unwrap();
+        let kept = store.newest_host_session(session()).unwrap().unwrap();
+        let version = store.own_next_factory_version().unwrap();
+        let record = FactoryRecord {
+            owner: me(),
+            version,
+            body: FactoryBody::HostSession(HostSession {
+                power: Power::Asleep,
+                ..kept
+            }),
+        };
+        store.apply_factory(&record, me()).unwrap();
+    }
+
+    fn sent(worker: &VimsWorker<'_>) -> Result<(), SendRefused> {
+        worker
+            .send(
+                session(),
+                Message::new(format!("Fix the gate. Read {BODY_PATH}"), "details".into()),
+                Some(1),
+            )
+            .map(|_| ())
     }
 
     #[test]
@@ -3168,6 +3214,59 @@ mod launched_without_a_record {
         assert_eq!(set(&kept), 1);
         relayed.worker().tidy();
         assert!(relayed.relay.owns(session()));
+    }
+
+    #[test]
+    fn a_send_to_a_launched_session_whose_ledger_cannot_be_read_is_a_failure_to_retry() {
+        let relayed = Relayed::new();
+        relayed.started();
+        let second = taken_over(&relayed);
+        unreadable_ledger(&relayed);
+        let asked = sent(&relayed.worker_at(4, &second));
+        assert!(
+            matches!(asked, Err(SendRefused::Failed { prompts: None, .. })),
+            "{asked:?}"
+        );
+    }
+
+    #[test]
+    fn an_end_of_a_launched_session_whose_ledger_cannot_be_read_waits_and_kills_nothing() {
+        let relayed = Relayed::new();
+        relayed.started();
+        let second = taken_over(&relayed);
+        unreadable_ledger(&relayed);
+        assert!(matches!(
+            relayed.worker_at(4, &second).end_sessions(build_id()),
+            Err(WorkerError::Unreachable(_))
+        ));
+        assert_eq!(relayed.relay_execs("kill"), 0);
+    }
+
+    #[test]
+    fn a_launched_session_recorded_for_another_task_is_still_retried_by_a_send_and_an_end() {
+        let relayed = Relayed::new();
+        launched(&relayed);
+        record(&relayed, SessionTask::Manual);
+        let asked = sent(&relayed.worker());
+        assert!(
+            matches!(asked, Err(SendRefused::Failed { prompts: None, .. })),
+            "{asked:?}"
+        );
+        assert!(matches!(
+            relayed.worker().end_sessions(build_id()),
+            Err(WorkerError::Unreachable(_))
+        ));
+        assert_eq!(relayed.relay_execs("kill"), 0);
+    }
+
+    #[test]
+    fn a_record_of_the_run_is_owned_with_the_power_it_records() {
+        let relayed = Relayed::new();
+        record(&relayed, SessionTask::Factory { run: run() });
+        asleep(&relayed);
+        relayed.worker().tidy();
+        assert!(relayed.relay.owns(session()));
+        assert_eq!(plan_of(&relayed.relay).power, Power::Asleep);
     }
 }
 
