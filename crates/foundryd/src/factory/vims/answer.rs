@@ -175,6 +175,18 @@ impl Change {
         Self::read_or(stdout, Some(grant))
     }
 
+    /// As [`Change::read`], for `remove`: seen in vims 0.1.0, its `deleted` is the removal made.
+    pub(super) fn read_removed(stdout: &str) -> Option<Self> {
+        let deleted = json(stdout).is_some_and(|value| {
+            value.get("error").is_none_or(Value::is_null)
+                && text(&value, &[&["state"]]).is_some_and(|state| state == "deleted")
+        });
+        if deleted {
+            return Some(Change::Done);
+        }
+        Self::read(stdout)
+    }
+
     /// The change `stdout` answers, or, for a grant, [`Change::Done`] for an answer that is no
     /// error, names neither an operation nor a workspace, and whose state says the grant's
     /// change is made.
@@ -209,13 +221,9 @@ impl Change {
         if named.workspace || named.is_workspace() {
             return Workspace::from_value(&value).map(Change::Workspace);
         }
-        // Seen in vims 0.1.0: `remove` answers the workspace's name with the state `deleted`.
-        // Else the change is made only by an answer that is no error and whose state, if it has
+        // The change is made only by an answer that is no error and whose state, if it has
         // one, says it is done, or is one of the grant's words on its own id. A failed or
         // cancelled state is never made; any other word may not have happened yet.
-        if !failed && state == Some(OpState::Other("deleted".to_owned())) {
-            return Some(Change::Done);
-        }
         let grant = made_by?;
         let made_state = match &state {
             None => grant == Grant::Put,

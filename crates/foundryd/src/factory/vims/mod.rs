@@ -476,7 +476,7 @@ pub trait Vims: Send + Sync {
         read(
             &call,
             self.call(&call)?,
-            Change::read,
+            Change::read_removed,
             "an operation, a workspace or nothing",
         )
     }

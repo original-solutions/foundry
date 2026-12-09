@@ -185,8 +185,8 @@ impl Workspace {
         }
         let operation = format!("op_relay_{}", operations.len() + 1);
         let shown = real::operation_exec(&operation, id, "succeeded", Some(code));
-        let made = real::exec_op(&operation, id, "succeeded", Some(code));
-        operations.insert(operation, (shown, real::logs(&output)));
+        let made = real::exec_ended(&operation, id, code);
+        operations.insert(operation, (shown, real::logs(&output, code)));
         Some(Reply::ok(made))
     }
 }
@@ -836,10 +836,7 @@ mod tests {
     fn a_workspace_the_fake_does_not_keep_is_answered_by_the_script() {
         let fake = FakeVims::new();
         fake.workspace(WS);
-        fake.on(
-            "exec",
-            Reply::ok(real::exec_op("op_9", "wsp_2", "pending", None)),
-        );
+        fake.on("exec", Reply::ok(real::exec_op("op_9", "wsp_2")));
         let me = caller(1, MACHINE);
         let other = fake
             .exec("wsp_2", &fence_exec(&me), "foundry:test:k1")
@@ -853,10 +850,7 @@ mod tests {
     fn a_command_that_is_no_relay_step_on_a_running_kept_workspace_is_answered_by_the_script() {
         let fake = FakeVims::new();
         fake.workspace(WS);
-        fake.on(
-            "exec",
-            Reply::ok(real::exec_op("op_9", WS, "pending", None)),
-        );
+        fake.on("exec", Reply::ok(real::exec_op("op_9", WS)));
         let exec = Exec {
             cwd: None,
             timeout_seconds: None,
