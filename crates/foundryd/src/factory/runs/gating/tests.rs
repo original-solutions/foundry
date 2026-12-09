@@ -5439,21 +5439,6 @@ mod review2_an_archive_never_wedges_a_run_and_is_never_faked {
     }
 
     #[test]
-    fn a_fifth_could_not_run_whose_archive_waits_does_not_stick_until_the_machine_answers() {
-        let (mut rig, run, _hub) = built();
-        place(&mut rig, &run, 1, 1);
-        rig.step(&run, "gate-could-not-run 1 1 5 - disk full");
-        rig.worker
-            .on_archive(Err(WorkerError::Unreachable("down".into())));
-        assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
-        assert!(has_step(&rig, &run, "gate-archive-waiting"));
-        assert!(!rig.finished(&run));
-        assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
-        assert!(has_step(&rig, &run, "gate-archived 1"));
-        assert!(rig.finished(&run));
-    }
-
-    #[test]
     fn a_closed_issue_still_abandons_while_the_gate_workspace_cannot_be_archived() {
         let (mut rig, run, _hub) = built();
         place(&mut rig, &run, 1, 1);
@@ -12586,6 +12571,48 @@ mod gate_session_retries_writes_and_waits {
     }
 
     #[test]
+    fn a_wrote_verdict_whose_stuck_path_failed_survives_the_pull_request_ending_before_the_next_pass()
+     {
+        for state in ["MERGED", "CLOSED"] {
+            let (mut rig, run, hub) = on();
+            green(&hub);
+            placed(&mut rig, &run, 1);
+            idle(&mut rig, &run, 1);
+            rig.worker
+                .on_keep(Err(WorkerError::Failed("keep refused".into())));
+            rig.worker.on_factory_file(Ok(read_with(MOVED, &[])));
+            assert!(try_go(&rig, &run).is_err());
+            assert!(!rig.finished(&run));
+            hub.set_state(state);
+            assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+            assert_eq!(stuck_code(&rig, &run), "gate-session-wrote");
+            assert!(!archived(&rig).contains(&gate_ws(1)));
+            let finished = rig.events(&run).pop().unwrap();
+            assert!(finished.data["pr_end"].is_null());
+        }
+    }
+
+    #[test]
+    fn a_head_move_while_a_session_could_not_run_is_backing_off_is_a_free_move() {
+        let (mut rig, run, hub) = on();
+        placed(&mut rig, &run, 1);
+        view(
+            &mut rig,
+            &run,
+            SessionState::Idle,
+            Some((1, SessionState::Working)),
+            Some(Duration::from_secs(600)),
+        );
+        assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
+        assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 1);
+        let waiting = step_count(&rig, &run, "gate-waiting");
+        hub.set_head(MOVED);
+        go(&rig, &run);
+        assert!(has_step(&rig, &run, "gate-moved-while-pending 1 "));
+        assert_eq!(step_count(&rig, &run, "gate-waiting"), waiting);
+    }
+
+    #[test]
     fn a_recorded_wrote_verdict_sticks_after_review_gate_is_turned_off() {
         let (mut rig, run, hub) = on();
         green(&hub);
@@ -13043,7 +13070,7 @@ mod gate_session_stuck_ends_before_finishing {
     }
 
     #[test]
-    fn an_exhausted_could_not_run_with_no_session_shown_archives_the_workspace_and_asks_again() {
+    fn an_unseen_session_that_could_not_run_is_archived_and_a_new_one_asked_for() {
         let (mut rig, run, _hub) = on();
         placed(&mut rig, &run, 1);
         view(&mut rig, &run, SessionState::Idle, None, None);

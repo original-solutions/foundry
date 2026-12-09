@@ -522,6 +522,10 @@ fn session_shown(ctx: &RunContext<'_>, req: &Req) -> Result<Option<SessionState>
     Ok(id.and_then(|id| ctx.view.session_state(id)))
 }
 
+fn exhausted(failures: u32) -> bool {
+    gate::backoff(failures).is_none()
+}
+
 fn kept_when_stuck(kind: ReqKind, req: &Req) -> bool {
     kind == ReqKind::Gate && req.session
 }
@@ -643,12 +647,12 @@ pub fn interrupted(
     let fifth = log
         .gates
         .active_cnr()
-        .filter(|cnr| gate::backoff(cnr.failures).is_none())
+        .filter(|cnr| exhausted(cnr.failures))
         .cloned();
     let fifth_review = log
         .reviews
         .active_cnr()
-        .filter(|cnr| gate::backoff(cnr.failures).is_none())
+        .filter(|cnr| exhausted(cnr.failures))
         .cloned();
     if fifth.is_none()
         && let Some(cnr) = fifth_review
@@ -2096,18 +2100,13 @@ impl Gate<'_, '_> {
             }
             _ => {}
         }
-        // An attempt gated in CI waits for its checks until it is closed, while the project
-        // still gates in CI: one whose config dropped the key gates the attempt locally.
-        if !self.gates_in_ci()
-            && let Some(wait) = log.ci_wait().filter(|wait| !closed(wait.attempt))
-            && let Some(step) = self.resume_session_stuck(log, wait)?
-        {
-            return Ok(step);
-        }
-        if self.gates_in_ci()
-            && let Some(wait) = log.ci_wait().filter(|wait| !closed(wait.attempt))
-        {
-            return self.wait_ci(seen, log, &wait.clone(), None, turn, slots);
+        if let Some(wait) = log.ci_wait().filter(|wait| !closed(wait.attempt)) {
+            if self.gates_in_ci() {
+                return self.wait_ci(seen, log, &wait.clone(), None, turn, slots);
+            }
+            if let Some(step) = self.resume_session_stuck(log, wait)? {
+                return Ok(step);
+            }
         }
         let latest = log
             .max_attempt
@@ -2372,9 +2371,9 @@ impl Gate<'_, '_> {
             ReqKind::Review => lane.active_cnr().filter(|cnr| cnr.attempt == attempt),
         };
         let backoff = cnr.as_ref().map(|cnr| gate::backoff(cnr.failures));
-        let exhausted = backoff == Some(None);
+        let spent = cnr.as_ref().is_some_and(|cnr| exhausted(cnr.failures));
         for req in lane.reqs.iter().filter(held) {
-            if exhausted && kept_when_stuck(kind, req) {
+            if spent && kept_when_stuck(kind, req) {
                 continue;
             }
             self.archive_gate(kind, req, Mode::Place)?;
@@ -2389,18 +2388,6 @@ impl Gate<'_, '_> {
                         .map(Some);
                 }
                 None => {
-                    let (_, now) = self.fresh()?;
-                    let still_held = now
-                        .lane(kind)
-                        .reqs
-                        .iter()
-                        .filter(held)
-                        .filter(|req| !kept_when_stuck(kind, req))
-                        .map(|req| UNSEEN_PASSES.saturating_sub(req.unseen + 1))
-                        .max();
-                    if let Some(passes_left) = still_held {
-                        return Ok(Some(GateStep::BackingOff { passes_left }));
-                    }
                     return self
                         .stuck("gate-could-not-run", could_not_run_stop(&cnr.reason))
                         .map(Some);

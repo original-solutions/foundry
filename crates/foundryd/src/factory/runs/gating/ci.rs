@@ -7,7 +7,7 @@ use foundry_proto::state::SessionState;
 use super::{
     Archive, CHECKS_TIMED_OUT, CI_UNREAD_CHECKS, CI_UNREAD_PULL, ChecksSay, GATE_SESSION_WAITED,
     GATE_SESSION_WROTE, Gate, GateStep, Kind, Log, Mode, Req, ReqKind, check_command, checks_read,
-    checks_say, checks_timed_out, end_live_in, end_session_in, failed_names, gone,
+    checks_say, checks_timed_out, end_live_in, end_session_in, exhausted, failed_names, gone,
 };
 use crate::factory::gate;
 use crate::factory::gate_spend;
@@ -86,11 +86,11 @@ impl Gate<'_, '_> {
                 None => Err(gone()),
             };
         };
-        if !pull.open {
-            return self.pr_ended(seen, &pull);
-        }
         if let Some(step) = self.resume_session_stuck(log, wait)? {
             return Ok(step);
+        }
+        if !pull.open {
+            return self.pr_ended(seen, &pull);
         }
         if let Some(step) = self.finish_exhausted_session_could_not_run(log, wait)? {
             return Ok(step);
@@ -440,10 +440,11 @@ impl Gate<'_, '_> {
         log: &Log,
         wait: &CiWaiting,
     ) -> Result<Option<GateStep>, RunError> {
-        let exhausted = log.gates.active_cnr().is_some_and(|cnr| {
-            cnr.attempt == wait.attempt && gate::backoff(cnr.failures).is_none()
-        });
-        if !exhausted {
+        let spent = log
+            .gates
+            .active_cnr()
+            .is_some_and(|cnr| cnr.attempt == wait.attempt && exhausted(cnr.failures));
+        if !spent {
             return Ok(None);
         }
         self.wait_out_could_not_run(ReqKind::Gate, log, wait.attempt)
@@ -788,7 +789,7 @@ impl Gate<'_, '_> {
         let failures = log
             .could_not_run_count(ReqKind::Gate, req.attempt)
             .saturating_add(1);
-        if gate::backoff(failures).is_none() {
+        if exhausted(failures) {
             return self.could_not_run(&log, req.attempt, req.k, reason);
         }
         self.write(
