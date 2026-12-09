@@ -5,7 +5,7 @@ crates/foundry-holder/src/main.rs 47
 crates/foundry-holder/src/protocol.rs 54
 crates/foundry-holder/src/pty.rs 15
 crates/foundry-holder/src/scrollback.rs 42
-crates/foundry-holder/src/server.rs 37
+crates/foundry-holder/src/server.rs 35
 crates/foundry-holder/tests/holder.rs 56
 crates/foundry-proto/src/factory.rs 8
 crates/foundryd/build.rs 2
@@ -30,7 +30,7 @@ crates/foundryd/src/api/pr.rs 3
 crates/foundryd/src/api/projects.rs 48
 crates/foundryd/src/api/schedules.rs 50
 crates/foundryd/src/api/terminals.rs 11
-crates/foundryd/src/api/tests.rs 195
+crates/foundryd/src/api/tests.rs 194
 crates/foundryd/src/api/trail.rs 4
 crates/foundryd/src/attention.rs 320
 crates/foundryd/src/base64.rs 12
@@ -39,7 +39,7 @@ crates/foundryd/src/coordinator.rs 612
 crates/foundryd/src/daemon.rs 60
 crates/foundryd/src/dashboard.rs 8
 crates/foundryd/src/factory/config.rs 33
-crates/foundryd/src/factory/cutoff.rs 57
+crates/foundryd/src/factory/cutoff.rs 55
 crates/foundryd/src/factory/fleet.rs 44
 crates/foundryd/src/factory/gate.rs 128
 crates/foundryd/src/factory/github/app.rs 144
@@ -107,7 +107,7 @@ crates/foundryd/src/secrets.rs 426
 crates/foundryd/src/service.rs 38
 crates/foundryd/src/sessions/brief.rs 53
 crates/foundryd/src/sessions/claude.rs 137
-crates/foundryd/src/sessions/factory.rs 367
+crates/foundryd/src/sessions/factory.rs 365
 crates/foundryd/src/sessions/hooks.rs 30
 crates/foundryd/src/sessions/mod.rs 257
 crates/foundryd/src/sessions/state.rs 62
