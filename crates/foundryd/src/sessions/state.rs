@@ -20,7 +20,7 @@ const IDLE_KIND: &str = "idle_prompt";
 /// neither is counted: one could hold the session at work for good.
 const AGENT_KINDS: [&str; 2] = ["subagent", "workflow"];
 
-const SHELL_KINDS: [&str; 2] = ["shell", "monitor"];
+const AMBIENT_KINDS: [&str; 2] = ["dream", "auto-mode scan"];
 
 /// The statuses of a task in `background_tasks` that is at work.
 const AT_WORK: [&str; 2] = ["running", "pending"];
@@ -104,25 +104,36 @@ impl Hook {
     }
 }
 
-pub fn leaves_work_running(payload: &serde_json::Value) -> bool {
-    payload
-        .get("background_tasks")
-        .and_then(|tasks| tasks.as_array())
-        .is_some_and(|tasks| {
-            tasks
-                .iter()
-                .any(|task| is_agent_at_work(task) || is_at_work(task, &SHELL_KINDS))
-        })
+pub fn at_rest_after(hook: Hook, payload: &serde_json::Value) -> Option<bool> {
+    let list = |key: &str| payload.get(key).and_then(|v| v.as_array());
+    match hook {
+        Hook::Stop | Hook::StopAwaitingBackground | Hook::StopFailure => Some(
+            list("background_tasks").is_some_and(|tasks| {
+                !tasks
+                    .iter()
+                    .any(|task| is_at_work(task) && !is_ambient(task))
+            }) && list("session_crons").is_none_or(|crons| crons.is_empty()),
+        ),
+        Hook::UserPromptSubmit | Hook::PreToolUse | Hook::PostToolUse => Some(false),
+        _ => None,
+    }
 }
 
 /// Whether `task`, one entry of a `Stop`'s `background_tasks`, is a background agent at work.
 fn is_agent_at_work(task: &serde_json::Value) -> bool {
-    is_at_work(task, &AGENT_KINDS)
+    AGENT_KINDS.contains(&text_in(task, "type")) && is_at_work(task)
 }
 
-fn is_at_work(task: &serde_json::Value, kinds: &[&str]) -> bool {
-    let field = |key: &str| task.get(key).and_then(|v| v.as_str()).unwrap_or_default();
-    kinds.contains(&field("type")) && AT_WORK.contains(&field("status"))
+fn is_at_work(task: &serde_json::Value) -> bool {
+    AT_WORK.contains(&text_in(task, "status"))
+}
+
+fn is_ambient(task: &serde_json::Value) -> bool {
+    AMBIENT_KINDS.contains(&text_in(task, "type"))
+}
+
+fn text_in<'a>(task: &'a serde_json::Value, key: &str) -> &'a str {
+    task.get(key).and_then(|v| v.as_str()).unwrap_or_default()
 }
 
 /// Something that happened to a session.
@@ -417,31 +428,58 @@ mod tests {
     }
 
     #[test]
-    fn a_shell_monitor_or_agent_at_work_is_left_running_and_nothing_else_is() {
-        let left = |tasks: serde_json::Value| {
-            leaves_work_running(
-                &serde_json::json!({"hook_event_name": "Stop", "background_tasks": tasks}),
-            )
+    fn a_session_is_at_rest_only_after_a_stop_that_lists_nothing_running_or_scheduled() {
+        let after = |hook: &str, fields: serde_json::Value| {
+            let mut payload = fields;
+            payload["hook_event_name"] = hook.into();
+            at_rest_after(Hook::from_payload(&payload).unwrap(), &payload)
         };
-        for (kind, status, running) in [
-            ("shell", "running", true),
-            ("shell", "pending", true),
-            ("monitor", "running", true),
-            ("subagent", "running", true),
-            ("workflow", "running", true),
-            ("shell", "completed", false),
-            ("monitor", "killed", false),
-            ("dream", "running", false),
-            ("auto-mode scan", "running", false),
+        for (kind, status, rest) in [
+            ("shell", "running", false),
+            ("shell", "pending", false),
+            ("monitor", "running", false),
+            ("subagent", "running", false),
+            ("workflow", "running", false),
+            ("teammate", "running", false),
+            ("shell", "completed", true),
+            ("monitor", "killed", true),
+            ("dream", "running", true),
+            ("auto-mode scan", "running", true),
         ] {
-            let task = serde_json::json!({"id": "t1", "type": kind, "status": status});
-            assert_eq!(left(serde_json::json!([task])), running, "{kind} {status}");
+            let tasks = serde_json::json!([{"id": "t1", "type": kind, "status": status}]);
+            assert_eq!(
+                after("Stop", serde_json::json!({"background_tasks": tasks})),
+                Some(rest),
+                "{kind} {status}"
+            );
         }
-        assert!(!left(serde_json::json!([])));
-        assert!(!left(serde_json::json!("x")));
-        assert!(!leaves_work_running(
-            &serde_json::json!({"hook_event_name": "Stop"})
-        ));
+        for (fields, rest) in [
+            (serde_json::json!({"background_tasks": []}), true),
+            (
+                serde_json::json!({"background_tasks": [], "session_crons": []}),
+                true,
+            ),
+            (
+                serde_json::json!({"background_tasks": [], "session_crons": [{"id": "c1"}]}),
+                false,
+            ),
+            (serde_json::json!({}), false),
+            (serde_json::json!({"background_tasks": "x"}), false),
+        ] {
+            for hook in ["Stop", "StopFailure"] {
+                assert_eq!(after(hook, fields.clone()), Some(rest), "{hook} {fields}");
+            }
+        }
+        for (hook, rest) in [
+            ("UserPromptSubmit", Some(false)),
+            ("PreToolUse", Some(false)),
+            ("PostToolUse", Some(false)),
+            ("SessionStart", None),
+            ("Notification", None),
+            ("PermissionRequest", None),
+        ] {
+            assert_eq!(after(hook, serde_json::json!({})), rest, "{hook}");
+        }
     }
 
     #[test]

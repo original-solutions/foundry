@@ -32,7 +32,7 @@ const MADE_AGAIN: [&str; 9] = [
 
 pub trait Running: Send + Sync {
     fn factory_sessions(&self) -> Vec<SessionId>;
-    fn left_running(&self, session: SessionId) -> bool;
+    fn at_rest(&self, session: SessionId) -> bool;
 }
 
 impl Running for Sessions {
@@ -40,8 +40,8 @@ impl Running for Sessions {
         self.all_factory_sessions()
     }
 
-    fn left_running(&self, session: SessionId) -> bool {
-        Sessions::left_running(self, session)
+    fn at_rest(&self, session: SessionId) -> bool {
+        Sessions::at_rest(self, session)
     }
 }
 
@@ -128,13 +128,14 @@ impl Tidy {
             .inner
             .with_store(move |store| {
                 let mut quiet = HashMap::new();
+                let mut terminals = store.terminals_by_workspace(me)?;
                 for workspace in store.live_workspaces()? {
                     let id = workspace.body.id;
                     if workspace.owner != me || factory.contains(&id) {
                         continue;
                     }
                     let mut busy = false;
-                    let terminals = store.terminals_in(me, id)?;
+                    let terminals = terminals.remove(&id).unwrap_or_default();
                     for terminal in &terminals {
                         if terminal.deleted || terminal.body.state != TerminalState::Running {
                             continue;
@@ -144,7 +145,7 @@ impl Tidy {
                                 && !s.deleted
                                 && s.body.state == SessionState::Idle
                                 && !factory_sessions.contains(&s.body.id)
-                                && !running.left_running(s.body.id)
+                                && running.at_rest(s.body.id)
                         });
                         if !idle {
                             busy = true;

@@ -6900,7 +6900,7 @@ mod tidy_workspaces {
     #[derive(Default)]
     struct Sessions {
         factory: Mutex<Vec<SessionId>>,
-        left_running: Mutex<Vec<SessionId>>,
+        at_work: Mutex<Vec<SessionId>>,
     }
 
     impl Running for Sessions {
@@ -6908,8 +6908,8 @@ mod tidy_workspaces {
             self.factory.lock().unwrap().clone()
         }
 
-        fn left_running(&self, session: SessionId) -> bool {
-            self.left_running.lock().unwrap().contains(&session)
+        fn at_rest(&self, session: SessionId) -> bool {
+            !self.at_work.lock().unwrap().contains(&session)
         }
     }
 
@@ -7417,13 +7417,13 @@ mod tidy_workspaces {
     }
 
     #[tokio::test]
-    async fn an_idle_session_with_work_left_running_is_not_quiet() {
+    async fn an_idle_session_not_known_to_be_at_rest_is_not_quiet() {
         let t = Tidying::new();
         let (id, worktree, head) = t.pushed("server").await;
         let terminal = t.setup.sleeper(id, &worktree).await;
         let session = SessionId::random();
         t.write_session(session, id, terminal, SessionState::Idle);
-        t.sessions.left_running.lock().unwrap().push(session);
+        t.sessions.at_work.lock().unwrap().push(session);
         let target = cache(&worktree, "target", Some(CACHE_TAG));
         let mut tidy = t.tidy("MERGED", &head);
 
@@ -7433,7 +7433,7 @@ mod tidy_workspaces {
         assert!(t.live(id), "archived under a running dev server");
         assert!(target.exists(), "a running job lost its cache");
 
-        t.sessions.left_running.lock().unwrap().clear();
+        t.sessions.at_work.lock().unwrap().clear();
         tidy.pass().await;
         t.clock.advance(MERGED_QUIET_FOR);
         tidy.pass().await;
@@ -7467,45 +7467,44 @@ mod tidy_workspaces {
     }
 
     #[tokio::test]
-    async fn a_prompt_sent_while_github_is_asked_keeps_the_workspace() {
-        let t = Tidying::new();
-        let (id, worktree, head) = t.pushed("prompted").await;
-        let terminal = t.setup.sleeper(id, &worktree).await;
-        let session = SessionId::random();
-        t.write_session(session, id, terminal, SessionState::Idle);
-        let mut tidy = t.tidy("MERGED", &head);
-        let gh = t.setup.remotes.path().join("gh");
-        let (asking, answer) = (gh.join("asking"), gh.join("answer"));
-        let script = std::fs::read_to_string(gh.join("gh")).unwrap();
-        std::fs::write(
-            gh.join("gh"),
-            script.replacen(
-                "#!/bin/sh\n",
-                &format!(
-                    "#!/bin/sh\ntouch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\n",
-                    asking.display(),
-                    answer.display()
-                ),
-                1,
-            ),
-        )
-        .unwrap();
+    async fn a_prompt_sent_while_github_is_asked_keeps_the_workspace_and_its_caches() {
+        for (state, quiet_for) in [("MERGED", MERGED_QUIET_FOR), ("OPEN", BUILD_QUIET_FOR)] {
+            let t = Tidying::new();
+            let (id, worktree, head) = t.pushed("prompted").await;
+            let terminal = t.setup.sleeper(id, &worktree).await;
+            let session = SessionId::random();
+            t.write_session(session, id, terminal, SessionState::Idle);
+            let target = cache(&worktree, "target", Some(CACHE_TAG));
+            let mut tidy = t.tidy(state, &head);
+            let gh = t.setup.remotes.path().join("gh");
+            let (asking, answer) = (gh.join("asking"), gh.join("answer"));
+            let script = std::fs::read_to_string(gh.join("gh")).unwrap();
+            let held = format!(
+                "#!/bin/sh\ntouch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\n",
+                asking.display(),
+                answer.display()
+            );
+            std::fs::write(gh.join("gh"), script.replacen("#!/bin/sh\n", &held, 1)).unwrap();
 
-        tidy.pass().await;
-        t.clock.advance(MERGED_QUIET_FOR);
-        let prompted = async {
-            let deadline = Instant::now() + WAIT;
-            while !asking.exists() {
-                assert!(Instant::now() < deadline, "gh was never asked");
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            t.write_session(session, id, terminal, SessionState::Working);
-            std::fs::write(&answer, "").unwrap();
-        };
-        tokio::join!(tidy.pass(), prompted);
+            tidy.pass().await;
+            t.clock.advance(quiet_for);
+            let prompted = async {
+                let deadline = Instant::now() + WAIT;
+                while !asking.exists() {
+                    assert!(Instant::now() < deadline, "gh was never asked");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                t.write_session(session, id, terminal, SessionState::Working);
+                std::fs::write(&answer, "").unwrap();
+            };
+            tokio::join!(tidy.pass(), prompted);
 
-        assert!(t.live(id), "archived under a working session");
-        assert!(worktree.exists());
-        assert!(t.setup.terminals_of(id).iter().all(|r| !r.deleted));
+            assert!(t.live(id), "{state}: archived under a working session");
+            assert!(t.setup.terminals_of(id).iter().all(|r| !r.deleted));
+            assert!(
+                target.join("debug").join("big.bin").exists(),
+                "{state}: a working session lost its cache"
+            );
+        }
     }
 }
