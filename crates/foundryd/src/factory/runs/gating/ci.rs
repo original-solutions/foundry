@@ -239,6 +239,11 @@ impl Gate<'_, '_> {
         kind: Move,
     ) -> Result<GateStep, RunError> {
         let head = pull.head_sha.to_lowercase();
+        let kind = if log.moved.contains(&attempt) {
+            log.move_kind(attempt)
+        } else {
+            kind
+        };
         let free = kind == Move::Free;
         if !pull.is_draft
             && let Some(step) = self.back_to_draft(pull)?

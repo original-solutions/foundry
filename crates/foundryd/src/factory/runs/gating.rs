@@ -188,10 +188,10 @@
 //! (`ci.rs`), which takes a gate slot, holds a red check, and must store an accepted receipt before
 //! `gate-passed`. Each pass while it waits (`wait_ci`) reads the pull request and the Actions-only
 //! checks on the recorded head (`Tracker::actions_checks`) and takes the first that holds: merged
-//! or closed ends the run with no pass; a head or base that moved is `gate-head-moved` and the next
-//! attempt is chosen again (a base off the run's goes through the binding check first), before any
-//! check is read, so the old head's cancelled runs spend no retry; with `review_gate` on, a move
-//! over pending checks is free (`gate-moved-while-pending`); a decision on record stands;
+//! or closed ends the run with no pass; a head or base that moved is `gate-head-moved`, a spent
+//! retry, and the next attempt is chosen again (binding check first for a base off the run's): with
+//! `review_gate` off before any check is read, and on after the old head's are, where pending,
+//! missing or cancelled ones make it a free `gate-moved-while-pending`; a recorded decision stands;
 //! GitHub's conflict fails the attempt with the conflict message; a failed check is sent back as a
 //! check failure; pending or missing waits up to `checks_minutes` from the wait's start, on the
 //! clock the checks wait uses (a takeover restarts it with a `checks-waiting` step), then is stuck
