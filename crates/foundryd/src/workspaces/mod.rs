@@ -105,7 +105,7 @@
 //! the value of an option, so a name as typed never reads as an option and never leaves the
 //! project's folder of worktrees.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fmt;
 use std::future::Future;
@@ -162,6 +162,11 @@ const SWEEP_WITHIN: Duration = Duration::from_secs(60);
 
 const FETCH_AHEAD_EVERY: Duration = Duration::from_secs(60);
 const FETCHED_FRESH_FOR: Duration = Duration::from_secs(120);
+
+struct Kept {
+    repo: String,
+    refs: BTreeMap<String, String>,
+}
 
 #[derive(Clone)]
 struct Fetched {
@@ -669,6 +674,7 @@ struct Inner {
     fetched: Mutex<HashMap<ProjectId, Fetched>>,
     failing: Mutex<HashSet<ProjectId>>,
     ahead: Mutex<HashSet<ProjectId>>,
+    kept: Mutex<HashMap<ProjectId, Kept>>,
 }
 
 impl Workspaces {
@@ -719,6 +725,7 @@ impl Workspaces {
                 fetched: Mutex::default(),
                 failing: Mutex::default(),
                 ahead: Mutex::default(),
+                kept: Mutex::default(),
             }),
         }
     }
@@ -1175,21 +1182,39 @@ impl Inner {
             return Ok(());
         }
         let generation = self.fetch_generation(project);
-        self.in_fetch_repo(&format!("{project}-ahead"), async |staging: &Path| {
-            let before = self.stage_from(staging, clone).await?;
+        let stem = format!("{project}-ahead");
+        let kept = self.data.join("fetches").join(format!("{stem}.objects"));
+        let carried = lock(&self.kept)
+            .remove(&project)
+            .filter(|k| k.repo == repo)
+            .map(|k| k.refs);
+        self.in_fetch_repo(&stem, async |staging: &Path| {
+            match &carried {
+                Some(refs) => self.carry_into(staging, &kept, refs).await?,
+                None => remove_any(&kept).await?,
+            }
+            let before = self.tracked(clone).await?;
             let started = self.clock.now();
             let (after, default) = self.download_ahead(staging, repo, auth.as_ref()).await?;
-            let lock = self.lock(project);
-            let _held = lock.lock().await;
-            if self.fetch_generation(project) != generation || self.origin_url(clone).await? != repo
+            let project_lock = self.lock(project);
+            let held = project_lock.lock().await;
+            if self.fetch_generation(project) == generation && self.origin_url(clone).await? == repo
             {
-                return Ok(());
+                self.land_moved(clone, staging, &before, &after).await?;
+                if let Some(branch) = &default {
+                    self.point_origin_head(clone, branch).await?;
+                }
+                self.record_fetch(project, repo, started, default);
             }
-            self.land_moved(clone, staging, &before, &after).await?;
-            if let Some(branch) = &default {
-                self.point_origin_head(clone, branch).await?;
-            }
-            self.record_fetch(project, repo, started, default);
+            drop(held);
+            self.keep_from(staging, &kept).await?;
+            lock(&self.kept).insert(
+                project,
+                Kept {
+                    repo: repo.to_owned(),
+                    refs: after,
+                },
+            );
             Ok(())
         })
         .await

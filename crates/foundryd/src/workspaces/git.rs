@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -61,30 +62,36 @@ impl Inner {
         .await
     }
 
-    pub(super) async fn stage_from(
+    pub(super) async fn carry_into(
         &self,
         staging: &Path,
-        clone: &Path,
-    ) -> Result<BTreeMap<String, String>, WorkspaceError> {
-        let info = staging.join("objects").join("info");
+        kept: &Path,
+        refs: &BTreeMap<String, String>,
+    ) -> Result<(), WorkspaceError> {
+        match tokio::fs::symlink_metadata(kept).await {
+            Ok(meta) if meta.is_dir() => {}
+            _ => {
+                remove_any(kept).await?;
+                return Ok(());
+            }
+        }
+        let objects = staging.join("objects");
+        remove_any(&objects).await?;
+        tokio::fs::rename(kept, &objects).await?;
+        let info = objects.join("info");
+        remove_any(&info).await?;
         tokio::fs::create_dir_all(&info).await?;
-        let objects = clone.join("objects");
-        tokio::fs::write(info.join("alternates"), format!("{}\n", objects.display())).await?;
-        self.git(
-            staging,
-            "fetch",
-            [
-                OsStr::new("--quiet"),
-                OsStr::new("--no-tags"),
-                OsStr::new("--no-write-fetch-head"),
-                OsStr::new("--"),
-                clone.as_os_str(),
-                OsStr::new("+refs/remotes/origin/*:refs/remotes/origin/*"),
-                OsStr::new("+refs/tags/*:refs/tags/*"),
-            ],
-        )
-        .await?;
-        self.tracked(staging).await
+        let packed: String = refs
+            .iter()
+            .map(|(reference, at)| format!("{at} {reference}\n"))
+            .collect();
+        tokio::fs::write(staging.join("packed-refs"), packed).await?;
+        Ok(())
+    }
+
+    pub(super) async fn keep_from(&self, staging: &Path, kept: &Path) -> io::Result<()> {
+        remove_any(kept).await?;
+        tokio::fs::rename(staging.join("objects"), kept).await
     }
 
     pub(super) async fn download_ahead(
@@ -93,7 +100,24 @@ impl Inner {
         repo: &str,
         auth: Option<&GitAuth>,
     ) -> Result<(BTreeMap<String, String>, Option<String>), WorkspaceError> {
-        self.download(staging, repo, auth).await?;
+        self.git(staging, "config", ["gc.autoDetach", "false"])
+            .await?;
+        self.remote_git(
+            staging,
+            auth,
+            repo,
+            "fetch",
+            [
+                "--quiet",
+                "--prune",
+                "--no-tags",
+                "--",
+                repo,
+                "+refs/heads/*:refs/remotes/origin/*",
+                "+refs/tags/*:refs/tags/*",
+            ],
+        )
+        .await?;
         let listed = self
             .remote_git(
                 staging,
@@ -171,7 +195,10 @@ impl Inner {
         Ok(origin.trim_end_matches('\n').to_owned())
     }
 
-    async fn tracked(&self, repo: &Path) -> Result<BTreeMap<String, String>, WorkspaceError> {
+    pub(super) async fn tracked(
+        &self,
+        repo: &Path,
+    ) -> Result<BTreeMap<String, String>, WorkspaceError> {
         let listed = self
             .git(
                 repo,
