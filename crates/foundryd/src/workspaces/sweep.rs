@@ -239,7 +239,7 @@ impl Inner {
         Ok(())
     }
 
-    async fn ignored(&self, worktree: &Path) -> Result<Vec<String>, WorkspaceError> {
+    pub(super) async fn ignored(&self, worktree: &Path) -> Result<Vec<String>, WorkspaceError> {
         if !tokio::fs::try_exists(worktree).await? {
             return Ok(Vec::new());
         }
@@ -310,8 +310,12 @@ impl Inner {
         let Some((listed, _)) = self.registered(clone, worktree).await? else {
             return self.remove_worktree(clone, worktree, force).await.map(drop);
         };
-        let Some(aside) = self.move_aside(id, worktree).await else {
-            return self.remove_worktree(clone, worktree, force).await.map(drop);
+        let aside = match self.move_aside(id, worktree).await {
+            Ok(aside) => aside,
+            Err(error) => {
+                not_moved(worktree, &error);
+                return self.remove_worktree(clone, worktree, force).await.map(drop);
+            }
         };
         if let Err(refused) = self.remove_worktree(clone, &listed, force).await {
             if let Err(error) = tokio::fs::rename(&aside, worktree).await {
@@ -327,25 +331,12 @@ impl Inner {
         Ok(())
     }
 
-    pub(super) async fn move_aside(&self, id: WorkspaceId, folder: &Path) -> Option<PathBuf> {
+    pub(super) async fn move_aside(&self, id: WorkspaceId, folder: &Path) -> io::Result<PathBuf> {
         let removing = self.data.join(REMOVING);
         let aside = removing.join(id.to_string());
-        let moved = async {
-            tokio::fs::create_dir_all(&removing).await?;
-            tokio::fs::rename(folder, &aside).await
-        }
-        .await;
-        match moved {
-            Ok(()) => Some(aside),
-            Err(error) => {
-                tracing::debug!(
-                    folder = %folder.display(),
-                    %error,
-                    "a worktree could not be moved aside, so it is removed where it is"
-                );
-                None
-            }
-        }
+        tokio::fs::create_dir_all(&removing).await?;
+        tokio::fs::rename(folder, &aside).await?;
+        Ok(aside)
     }
 
     async fn delete_left_reads(&self) {
@@ -423,4 +414,12 @@ impl Inner {
         }
         tracing::info!(workspace = %id, folder = %back.display(), "a live workspace's folder was put back");
     }
+}
+
+pub(super) fn not_moved(worktree: &Path, error: &io::Error) {
+    tracing::debug!(
+        folder = %worktree.display(),
+        %error,
+        "a worktree could not be moved aside, so it is removed where it is"
+    );
 }

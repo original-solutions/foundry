@@ -437,6 +437,10 @@ impl Sessions {
             .with_state(self.inner.clone())
     }
 
+    pub fn at_rest(&self, id: SessionId) -> bool {
+        at_rest_file(&self.inner.dir, id).exists()
+    }
+
     /// What each of this daemon's sessions is for and doing, from its hooks since it started.
     pub fn briefs(&self) -> HashMap<SessionId, brief::Brief> {
         lock(&self.inner.live)
@@ -1006,6 +1010,28 @@ impl Inner {
         });
         lock(&self.live).insert(id, live.clone());
         live
+    }
+
+    async fn mark_at_rest(&self, live: &Arc<Live>, at_rest: bool) -> Result<(), SessionError> {
+        let _body = live.body.lock().await;
+        if !self.is_live(live) {
+            return Ok(());
+        }
+        let file = at_rest_file(&self.dir, live.id);
+        blocking(move || {
+            if at_rest {
+                return std::fs::write(&file, "");
+            }
+            match std::fs::remove_file(&file) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            }
+        })
+        .await?
+        .map_err(|source| SessionError::Io {
+            what: "the mark of a session at rest".into(),
+            source,
+        })
     }
 
     /// The URL session `id`'s hooks post to.
@@ -1712,9 +1738,21 @@ const GIVEN: &str = ".given";
 
 const PROMPT: &str = ".prompt.md";
 
-fn every_file(dir: &Path, id: SessionId) -> [PathBuf; 4] {
+const AT_REST: &str = ".at-rest";
+
+fn every_file(dir: &Path, id: SessionId) -> [PathBuf; 5] {
     let (settings, curl, given) = files(dir, id);
-    [settings, curl, given, prompt_file(dir, id)]
+    [
+        settings,
+        curl,
+        given,
+        prompt_file(dir, id),
+        at_rest_file(dir, id),
+    ]
+}
+
+fn at_rest_file(dir: &Path, id: SessionId) -> PathBuf {
+    dir.join(format!("{id}{AT_REST}"))
 }
 
 fn prompt_file(dir: &Path, id: SessionId) -> PathBuf {

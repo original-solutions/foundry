@@ -131,6 +131,7 @@ mod pr;
 mod sweep;
 #[cfg(test)]
 mod tests;
+pub mod tidy;
 
 pub use changes::{Changes, Commit, FileChange, FileStatus};
 pub use pr::{Checks, PrState, PullRequest, Review, Shipping};
@@ -277,6 +278,14 @@ pub enum WorkspaceError {
     UnknownCommit(String),
     #[error(transparent)]
     Dirty(Dirty),
+    #[error("workspace {0} was used after it was found quiet")]
+    Used(WorkspaceId),
+    #[error("it holds files git ignores that no tool is known to make again: {}", .0.join(", "))]
+    Ignored(Vec<String>),
+    #[error("its worktree has moved on from branch {branch} at {head}, the pull request's head")]
+    MovedOn { branch: String, head: String },
+    #[error("these build caches could not be moved aside: {}", .0.join(", "))]
+    CachesKept(Vec<String>),
     #[error("git {command} failed: {stderr}")]
     Git {
         command: &'static str,
@@ -831,8 +840,11 @@ impl Workspaces {
         running: impl FnOnce() -> Vec<SessionId> + Send + 'static,
     ) -> Result<(), WorkspaceError> {
         let inner = self.inner.clone();
-        self.locked(id, async move { inner.archive(id, force, running).await })
-            .await
+        self.locked(
+            id,
+            async move { inner.archive(id, force, running, None).await },
+        )
+        .await
     }
 
     /// Runs `write` on live workspace `id`'s files folder, `<data_dir>/files/<id>/`, which is
@@ -1218,7 +1230,7 @@ async fn remove_any(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Deletes `folder`, an archived workspace's worktree in `removing/` or its folder of `files/`,
+/// Deletes `folder`, a worktree or build cache in `removing/` or a workspace's folder of `files/`,
 /// in the background. One that cannot be deleted is logged and stays where it is for the next
 /// start to try again.
 fn delete_in_background(folder: PathBuf) {
@@ -1227,7 +1239,7 @@ fn delete_in_background(folder: PathBuf) {
             tracing::warn!(
                 folder = %folder.display(),
                 %error,
-                "an archived workspace's folder could not be deleted; the next start tries again"
+                "a folder moved aside could not be deleted; the next start tries again"
             );
         }
     });

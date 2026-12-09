@@ -41,7 +41,7 @@ A card of a workspace on this machine still reads its changes while one of its s
 
 ### Where the work has got to
 
-On cards of this machine, a line at the foot of the card says how far the branch has travelled. It reads, for example, **Not pushed** with "1 commit only here", **Pushed** with "No PR yet" (or "GitHub not reachable" when the machine cannot ask GitHub), or the pull request number with its checks and review, such as "Checks pass" and "Approved". The pull request number links to GitHub. When the pull request is merged and no commit came after it, the line offers **Archive**.
+On cards of this machine, a line at the foot of the card says how far the branch has travelled. It reads, for example, **Not pushed** with "1 commit only here", **Pushed** with "No PR yet" (or "GitHub not reachable" when the machine cannot ask GitHub), or the pull request number with its checks and review, such as "Checks pass" and "Approved". The pull request number links to GitHub. When the pull request is merged and no commit came after it, the line offers **Archive**. Foundry also [archives such a workspace by itself](sessions.md#what-foundry-tidies-by-itself) once it has been quiet for an hour.
 
 ## Group the board
 

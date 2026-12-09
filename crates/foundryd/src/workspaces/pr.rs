@@ -63,6 +63,8 @@ pub struct PullRequest {
     pub draft: bool,
     pub checks: Checks,
     pub review: Review,
+    #[serde(skip)]
+    pub head: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -147,10 +149,7 @@ impl Workspaces {
             match self.inner.gh_pull_requests(worktree, &body.branch).await {
                 Some(listed) if listed.is_empty() => (None, false),
                 Some(listed) => {
-                    let pr = listed
-                        .into_iter()
-                        .find(|(head, _)| own.iter().any(|c| c == head))
-                        .map(|(_, pr)| pr);
+                    let pr = listed.into_iter().find(|pr| own.contains(&pr.head));
                     (pr, false)
                 }
                 None => (None, true),
@@ -225,7 +224,7 @@ impl super::Inner {
         &self,
         worktree: &std::path::Path,
         branch: &str,
-    ) -> Option<Vec<(String, PullRequest)>> {
+    ) -> Option<Vec<PullRequest>> {
         let mut run = tokio::process::Command::new(&self.gh);
         run.args([
             "pr",
@@ -298,12 +297,12 @@ struct Check {
 
 /// The pull requests `gh pr list --json` printed, in its order, each with its head commit;
 /// `None` for output that is not such a list.
-fn pull_requests_from(out: &str) -> Option<Vec<(String, PullRequest)>> {
+fn pull_requests_from(out: &str) -> Option<Vec<PullRequest>> {
     let listed: Vec<Listed> = serde_json::from_str(out).ok()?;
     listed.into_iter().map(pull_request).collect()
 }
 
-fn pull_request(first: Listed) -> Option<(String, PullRequest)> {
+fn pull_request(first: Listed) -> Option<PullRequest> {
     let state = match first.state.as_str() {
         "OPEN" => PrState::Open,
         "MERGED" => PrState::Merged,
@@ -316,18 +315,16 @@ fn pull_request(first: Listed) -> Option<(String, PullRequest)> {
         Some("REVIEW_REQUIRED") => Review::Required,
         _ => Review::None,
     };
-    Some((
-        first.head_ref_oid,
-        PullRequest {
-            number: first.number,
-            title: first.title,
-            url: first.url,
-            state,
-            draft: first.is_draft,
-            checks: rolled_up(&first.status_check_rollup.unwrap_or_default()),
-            review,
-        },
-    ))
+    Some(PullRequest {
+        number: first.number,
+        title: first.title,
+        url: first.url,
+        state,
+        draft: first.is_draft,
+        checks: rolled_up(&first.status_check_rollup.unwrap_or_default()),
+        review,
+        head: first.head_ref_oid,
+    })
 }
 
 fn rolled_up(checks: &[Check]) -> Checks {
@@ -366,7 +363,7 @@ mod tests {
     use super::*;
 
     fn pr(json: &str) -> PullRequest {
-        pull_requests_from(json).unwrap().remove(0).1
+        pull_requests_from(json).unwrap().remove(0)
     }
 
     #[test]
@@ -386,14 +383,14 @@ mod tests {
             r#"[{"number":9,"state":"MERGED","headRefOid":"aaa"},{"number":4,"state":"OPEN","headRefOid":"bbb"}]"#,
         )
         .unwrap();
-        let heads: Vec<_> = read.iter().map(|(h, p)| (h.as_str(), p.number)).collect();
+        let heads: Vec<_> = read.iter().map(|p| (p.head.as_str(), p.number)).collect();
         assert_eq!(heads, [("aaa", 9), ("bbb", 4)]);
     }
 
     #[test]
     fn a_merged_pull_request_is_read_with_its_title_and_link() {
         let read = pr(
-            r#"[{"number":35,"title":"Fix the overnight entry","url":"https://github.com/o/r/pull/35","state":"MERGED","isDraft":false,"reviewDecision":"APPROVED","statusCheckRollup":[]}]"#,
+            r#"[{"number":35,"title":"Fix the overnight entry","url":"https://github.com/o/r/pull/35","state":"MERGED","isDraft":false,"reviewDecision":"APPROVED","statusCheckRollup":[],"headRefOid":"aaa"}]"#,
         );
         assert_eq!(
             read,
@@ -405,6 +402,7 @@ mod tests {
                 draft: false,
                 checks: Checks::None,
                 review: Review::Approved,
+                head: "aaa".into(),
             }
         );
     }
