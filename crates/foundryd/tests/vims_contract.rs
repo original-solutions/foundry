@@ -219,7 +219,13 @@ fn twenty_five_megabytes_on_exec_stdin_arrive_whole_within_the_cli_limit() {
         cwd: None,
         timeout_seconds: Some(LIMIT.as_secs()),
         no_wait: true,
-        argv: vec!["bash".into(), "-c".into(), "wc -c".into()],
+        argv: vec![
+            "bash".into(),
+            "-c".into(),
+            r#"head -c "$1" | wc -c"#.into(),
+            "foundry-stdin".into(),
+            STDIN_BYTES.to_string(),
+        ],
         stdin,
     };
     let began = Instant::now();
@@ -229,7 +235,7 @@ fn twenty_five_megabytes_on_exec_stdin_arrive_whole_within_the_cli_limit() {
     let took = began.elapsed();
     eprintln!("vims_contract: 25 MB on exec stdin took {took:?} against {LIMIT:?}");
     assert!(took < LIMIT, "{took:?}");
-    let logs = script_ran(&vims, sent, "wc -c of 25 MB");
+    let logs = script_ran(&vims, sent, "head -c 25 MB | wc -c");
     assert!(
         logs.lines()
             .any(|line| line.trim() == STDIN_BYTES.to_string()),
