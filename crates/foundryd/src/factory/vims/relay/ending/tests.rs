@@ -454,7 +454,7 @@ mod archive {
         let relay = rig.relay();
         relay.own(plan.clone());
         rig.vims.lose("foundry-relay-launch");
-        rig.ticks(&relay, 1);
+        rig.ticks(&relay, 2);
         assert_eq!(rig.execs("launch").len(), 1);
         assert!(rig.kept(plan.session).running, "the launch ran");
         rig.vims.on("remove", removed());
