@@ -7971,6 +7971,45 @@ mod fetch_ahead {
     }
 
     #[tokio::test]
+    async fn a_background_round_runs_no_more_than_its_bound_of_fetches_at_once() {
+        let t = Ahead::new();
+        t.setup.create(&t.remote, "main", "first").await;
+        for n in 0..FETCH_AHEAD_AT_ONCE + 2 {
+            let remote = t.setup.project(&[("README.md", "hello\n")]);
+            t.setup.create(&remote, "main", &format!("more-{n}")).await;
+        }
+        let started = t.setup.data.path().join("started");
+        std::fs::create_dir_all(&started).unwrap();
+        let release = t.setup.data.path().join("release");
+        t.wrap(&format!(
+            "case \"$(pwd -P)\" in */fetches/*) case \" $* \" in *\" fetch \"*\"+refs/heads/\"*) mktemp '{}/f.XXXXXX' >/dev/null; \
+             while [ ! -e '{}' ]; do sleep 0.1; done;; esac;; esac",
+            started.display(),
+            release.display()
+        ));
+        let running = || std::fs::read_dir(&started).unwrap().count();
+
+        let tasks = t.setup.workspaces.inner.fetch_ahead_round().await;
+        let deadline = Instant::now() + WAIT;
+        while running() < FETCH_AHEAD_AT_ONCE {
+            assert!(
+                Instant::now() < deadline,
+                "the background fetches never ran"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let at_once = running();
+
+        std::fs::write(&release, "").unwrap();
+        for task in tasks {
+            task.await.unwrap();
+        }
+        assert_eq!(at_once, FETCH_AHEAD_AT_ONCE);
+        assert_eq!(running(), FETCH_AHEAD_AT_ONCE + 3);
+    }
+
+    #[tokio::test]
     async fn a_background_fetch_still_running_is_not_started_again() {
         let t = Ahead::new();
         t.setup.create(&t.remote, "main", "first").await;

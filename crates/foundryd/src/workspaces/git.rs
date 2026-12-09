@@ -56,7 +56,8 @@ impl Inner {
             return Ok(());
         };
         self.in_fetch_repo(&project.to_string(), async |fetches: &Path| {
-            self.download(fetches, repo, Some(auth)).await?;
+            self.download(fetches, repo, Some(auth), "--no-prune")
+                .await?;
             self.land(clone, fetches).await
         })
         .await
@@ -102,31 +103,8 @@ impl Inner {
     ) -> Result<(BTreeMap<String, String>, Option<String>), WorkspaceError> {
         self.git(staging, "config", ["gc.autoDetach", "false"])
             .await?;
-        self.remote_git(
-            staging,
-            auth,
-            repo,
-            "fetch",
-            [
-                "--quiet",
-                "--prune",
-                "--no-tags",
-                "--",
-                repo,
-                "+refs/heads/*:refs/remotes/origin/*",
-                "+refs/tags/*:refs/tags/*",
-            ],
-        )
-        .await?;
-        let listed = self
-            .remote_git(
-                staging,
-                auth,
-                repo,
-                "ls-remote",
-                ["--symref", "--", repo, "HEAD"],
-            )
-            .await?;
+        self.download(staging, repo, auth, "--prune").await?;
+        let listed = self.remote_head(staging, repo, auth).await?;
         Ok((self.tracked(staging).await?, head_branch(&listed)))
     }
 
@@ -223,6 +201,7 @@ impl Inner {
         into: &Path,
         repo: &str,
         auth: Option<&GitAuth>,
+        prune: &'static str,
     ) -> Result<(), WorkspaceError> {
         self.remote_git(
             into,
@@ -231,7 +210,7 @@ impl Inner {
             "fetch",
             [
                 "--quiet",
-                "--no-prune",
+                prune,
                 "--no-tags",
                 "--",
                 repo,
@@ -241,6 +220,22 @@ impl Inner {
         )
         .await
         .map(|_| ())
+    }
+
+    async fn remote_head(
+        &self,
+        dir: &Path,
+        repo: &str,
+        auth: Option<&GitAuth>,
+    ) -> Result<String, WorkspaceError> {
+        self.remote_git(
+            dir,
+            auth,
+            repo,
+            "ls-remote",
+            ["--symref", "--", repo, "HEAD"],
+        )
+        .await
     }
 
     async fn land(&self, clone: &Path, fetched: &Path) -> Result<(), WorkspaceError> {
@@ -292,14 +287,7 @@ impl Inner {
             }
             Some(auth) => {
                 self.in_fetch_repo(&project.to_string(), async |fetches: &Path| {
-                    self.git_with(
-                        fetches,
-                        auth,
-                        repo,
-                        "ls-remote",
-                        ["--symref", "--", repo, "HEAD"],
-                    )
-                    .await
+                    self.remote_head(fetches, repo, Some(auth)).await
                 })
                 .await?
             }

@@ -161,6 +161,7 @@ const READS: &str = "reads";
 const SWEEP_WITHIN: Duration = Duration::from_secs(60);
 
 const FETCH_AHEAD_EVERY: Duration = Duration::from_secs(60);
+const FETCH_AHEAD_AT_ONCE: usize = 4;
 const FETCHED_FRESH_FOR: Duration = Duration::from_secs(120);
 
 struct Kept {
@@ -674,6 +675,7 @@ struct Inner {
     fetched: Mutex<HashMap<ProjectId, Fetched>>,
     failing: Mutex<HashSet<ProjectId>>,
     ahead: Mutex<HashSet<ProjectId>>,
+    ahead_slots: tokio::sync::Semaphore,
     kept: Mutex<HashMap<ProjectId, Kept>>,
 }
 
@@ -725,6 +727,7 @@ impl Workspaces {
                 fetched: Mutex::default(),
                 failing: Mutex::default(),
                 ahead: Mutex::default(),
+                ahead_slots: tokio::sync::Semaphore::new(FETCH_AHEAD_AT_ONCE),
                 kept: Mutex::default(),
             }),
         }
@@ -1146,7 +1149,9 @@ impl Inner {
             }
             let inner = self.clone();
             tasks.push(tokio::spawn(async move {
+                let slot = inner.ahead_slots.acquire().await;
                 let fetched = inner.fetch_ahead_of(project, &repo, &clone, logins).await;
+                drop(slot);
                 match fetched {
                     Ok(()) => {
                         lock(&inner.failing).remove(&project);
