@@ -1833,10 +1833,7 @@ impl Gate<'_, '_> {
         let state = self.ctx.view.session_state(self.session);
         let shown = self.ctx.view.session_turn(self.session);
         let turn = shown.map(|t| t.turn);
-        if let Some(owed) = seen
-            .sending
-            .filter(|sending| !seen.sent_back_attempts.contains(&sending.attempt))
-        {
+        if let Some(owed) = seen.owed_send() {
             let Some(state) = state else {
                 return self.stuck("session-gone", Stop::new(SESSION_GONE));
             };

@@ -19,6 +19,7 @@ pub mod lister;
 pub mod machine;
 pub mod placement;
 pub mod process;
+pub mod redraw;
 pub mod schedule;
 pub mod secrets;
 pub mod service;

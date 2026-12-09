@@ -596,7 +596,7 @@ exec /bin/sleep "$1"
             )
         }
 
-        const LAST: &str = "foundry/acme__widgets__7__1/build/skills/3";
+        const LAST: &str = "foundry:acme__widgets__7__1:build:skills:3";
 
         #[test]
         fn a_folder_published_by_the_last_attempt_before_turn_1_gives_every_turn_the_flag() {

@@ -452,8 +452,7 @@ impl Store {
         let mut live: usize = 0;
         for json in rows {
             if let AnyRecord::Session(r) = serde_json::from_str(&json?)?
-                && !r.deleted
-                && !r.body.state.is_ended()
+                && r.is_live()
             {
                 live += 1;
             }

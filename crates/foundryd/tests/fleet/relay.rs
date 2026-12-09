@@ -9,7 +9,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::{MachineId, TerminalId, WorkspaceId};
-use foundry_proto::messages::{PROTOCOL, PeerMessage};
+use foundry_proto::messages::{PROTOCOL, PeerMessage, TerminalSize};
 use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::Machine;
 use foundryd::api::{self, Api};
@@ -329,7 +329,11 @@ async fn cutting_the_link_closes_the_socket_with_1013_and_attach_is_503_until_it
 async fn a_relay_to_a_machine_serving_no_terminals_closes_with_a_reason() {
     let fleet = Fleet::start(2);
     let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
-    match a.peers.open_terminal(b.id, TerminalId::random()).await {
+    match a
+        .peers
+        .open_terminal(b.id, TerminalId::random(), None)
+        .await
+    {
         Err(RelayError::Refused(reason)) => {
             assert!(reason.contains("serves no terminals"), "{reason}");
         }
@@ -345,7 +349,7 @@ async fn a_relay_for_a_terminal_b_does_not_hold_closes_with_a_reason() {
     let on_b = Held::new(b.id, b.store.clone());
     b.peers.serve_terminals(on_b.terminals.clone());
     let unknown = TerminalId::random();
-    match a.peers.open_terminal(b.id, unknown).await {
+    match a.peers.open_terminal(b.id, unknown, None).await {
         Err(RelayError::Refused(reason)) => {
             assert!(reason.contains(&unknown.to_string()), "{reason}");
         }
@@ -481,7 +485,7 @@ async fn a_relay_through_keys_accept_carries_a_terminals_bytes_both_ways() {
     let (_snapshot, mut remote): (Snapshot, Remote) = pair
         .a
         .peers
-        .open_terminal(pair.b.keys.me(), pair.terminal)
+        .open_terminal(pair.b.keys.me(), pair.terminal, None)
         .await
         .unwrap();
     remote
@@ -497,7 +501,7 @@ async fn a_relay_from_a_machine_whose_key_is_not_admitted_is_refused_before_any_
     let opened = pair
         .a
         .peers
-        .open_terminal(pair.b.keys.me(), pair.terminal)
+        .open_terminal(pair.b.keys.me(), pair.terminal, None)
         .await;
     match opened {
         Err(RelayError::Refused(reason)) => assert!(reason.contains("refused"), "{reason}"),
@@ -512,7 +516,7 @@ async fn a_relay_from_a_revoked_machine_is_refused_and_an_open_one_closes() {
     let (_snapshot, mut remote) = pair
         .a
         .peers
-        .open_terminal(pair.b.keys.me(), pair.terminal)
+        .open_terminal(pair.b.keys.me(), pair.terminal, None)
         .await
         .unwrap();
     pair.b.keys.revoke(pair.a.keys.me()).unwrap();
@@ -529,7 +533,7 @@ async fn a_relay_from_a_revoked_machine_is_refused_and_an_open_one_closes() {
     let opened = pair
         .a
         .peers
-        .open_terminal(pair.b.keys.me(), pair.terminal)
+        .open_terminal(pair.b.keys.me(), pair.terminal, None)
         .await;
     match opened {
         Err(RelayError::Refused(reason)) => assert!(reason.contains("refused"), "{reason}"),
@@ -555,7 +559,12 @@ async fn remote_closed(remote: &mut Remote) -> Closed {
 async fn a_keyed_relay_for_a_terminal_b_does_not_hold_is_refused_with_bs_reason() {
     let pair = keyed_pair(true).await;
     let unknown = TerminalId::random();
-    match pair.a.peers.open_terminal(pair.b.keys.me(), unknown).await {
+    match pair
+        .a
+        .peers
+        .open_terminal(pair.b.keys.me(), unknown, None)
+        .await
+    {
         Err(RelayError::Refused(reason)) => {
             assert!(reason.contains(&unknown.to_string()), "{reason}");
         }
@@ -571,7 +580,7 @@ async fn a_keyed_relay_whose_child_exits_closes_with_1000() {
     let (_snapshot, mut remote) = pair
         .a
         .peers
-        .open_terminal(pair.b.keys.me(), id)
+        .open_terminal(pair.b.keys.me(), id, None)
         .await
         .unwrap();
     remote.input(Bytes::from_static(b"bye\n")).await.unwrap();
@@ -614,6 +623,7 @@ async fn a_relay_naming_another_machine_than_the_one_proved_is_refused() {
         protocol: PROTOCOL,
         machine: c_keys.me(),
         terminal,
+        size: None,
     };
     conn.send
         .send(serde_json::to_string(&relay).unwrap())
@@ -637,6 +647,7 @@ async fn raw_relay(peers: &Peers, machine: MachineId, terminal: TerminalId) -> C
         protocol: PROTOCOL,
         machine,
         terminal,
+        size: None,
     };
     near.send
         .send(serde_json::to_string(&relay).unwrap())
@@ -853,7 +864,7 @@ const EMPTY_SNAPSHOT: &str = r#"{"type":"snapshot","start":0,"bytes":"","last":t
 async fn an_owner_silent_past_the_offline_limit_closes_the_relay_with_1013() {
     let (peers, owner, _dir) = opener(FakeOwner::answering(&[EMPTY_SNAPSHOT]));
     let (_snapshot, mut remote) = peers
-        .open_terminal(owner, TerminalId::random())
+        .open_terminal(owner, TerminalId::random(), None)
         .await
         .unwrap();
     let start = tokio::time::Instant::now();
@@ -869,7 +880,7 @@ async fn the_owners_close_codes_pass_through_and_any_other_reads_as_1011() {
         let closing = format!(r#"{{"type":"closed","code":{sent},"reason":"odd"}}"#);
         let (peers, owner, _dir) = opener(FakeOwner::answering(&[EMPTY_SNAPSHOT, &closing]));
         let (_snapshot, mut remote) = peers
-            .open_terminal(owner, TerminalId::random())
+            .open_terminal(owner, TerminalId::random(), None)
             .await
             .unwrap();
         let closed = remote_closed(&mut remote).await;
@@ -892,7 +903,7 @@ async fn an_owner_heard_from_that_closes_a_relay_without_answering_has_refused_i
         heard: None,
     });
     let _records = hear_from(&peers, owner).await;
-    match peers.open_terminal(owner, TerminalId::random()).await {
+    match peers.open_terminal(owner, TerminalId::random(), None).await {
         Err(RelayError::Refused(reason)) => assert!(reason.contains("older build"), "{reason}"),
         Err(other) => panic!("refused another way: {other}"),
         Ok(_) => panic!("a relay opened with no answer"),
@@ -906,7 +917,7 @@ async fn a_relay_closed_by_an_owner_not_heard_from_is_down() {
         hold: false,
         heard: None,
     });
-    match peers.open_terminal(owner, TerminalId::random()).await {
+    match peers.open_terminal(owner, TerminalId::random(), None).await {
         Err(RelayError::Down(name)) => assert_eq!(name, "machine-1"),
         Err(other) => panic!("refused another way: {other}"),
         Ok(_) => panic!("a relay opened with no answer"),
@@ -924,7 +935,7 @@ async fn a_link_that_drops_mid_snapshot_is_down() {
         heard: None,
     });
     let _records = hear_from(&peers, owner).await;
-    match peers.open_terminal(owner, TerminalId::random()).await {
+    match peers.open_terminal(owner, TerminalId::random(), None).await {
         Err(RelayError::Down(name)) => assert_eq!(name, "machine-1"),
         Err(other) => panic!("refused another way: {other}"),
         Ok(_) => panic!("a relay opened on half a snapshot"),
@@ -947,7 +958,7 @@ async fn a_snapshot_in_pieces_slower_in_total_than_the_offline_limit_arrives_who
         heard: Some(heard),
     });
     let (snapshot, _remote) = peers
-        .open_terminal(owner, TerminalId::random())
+        .open_terminal(owner, TerminalId::random(), None)
         .await
         .unwrap();
     assert_eq!(snapshot.start, 4);
@@ -974,7 +985,7 @@ async fn the_opener_beats_on_an_idle_relay() {
         ..FakeOwner::answering(&[EMPTY_SNAPSHOT])
     });
     let (_snapshot, _remote) = peers
-        .open_terminal(owner, TerminalId::random())
+        .open_terminal(owner, TerminalId::random(), None)
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -996,7 +1007,7 @@ async fn an_input_larger_than_one_frame_goes_in_pieces_only_the_last_marked() {
         ..FakeOwner::answering(&[EMPTY_SNAPSHOT])
     });
     let (_snapshot, remote) = peers
-        .open_terminal(owner, TerminalId::random())
+        .open_terminal(owner, TerminalId::random(), None)
         .await
         .unwrap();
     remote
@@ -1043,7 +1054,7 @@ async fn input_b_refuses_is_reported_and_the_relay_stays_open() {
     b.peers.serve_terminals(on_b.terminals.clone());
     let script = "stty -echo; echo ready; read l; echo got-$l; sleep 60";
     let id = on_b.start(&["sh", "-c", script]).await;
-    let (snapshot, mut remote) = a.peers.open_terminal(b.id, id).await.unwrap();
+    let (snapshot, mut remote) = a.peers.open_terminal(b.id, id, None).await.unwrap();
     ready(&snapshot, &mut remote).await;
     let too_much = foundry_holder::protocol::MAX_PENDING_INPUT + 1;
     remote
@@ -1077,7 +1088,7 @@ async fn a_screen_larger_than_one_frame_crosses_a_relay_in_pieces_and_arrives_wh
     // Until the holder has all the output, a snapshot may not hold it: attach again until it does.
     let deadline = tokio::time::Instant::now() + WAIT;
     let snapshot = loop {
-        let (snapshot, _remote) = a.peers.open_terminal(b.id, id).await.unwrap();
+        let (snapshot, _remote) = a.peers.open_terminal(b.id, id, None).await.unwrap();
         if String::from_utf8_lossy(&snapshot.bytes).contains("END") {
             break snapshot;
         }
@@ -1145,7 +1156,7 @@ async fn an_input_larger_than_one_frame_reaches_b_whole() {
     b.peers.serve_terminals(on_b.terminals.clone());
     let script = "stty raw -echo; echo ready; head -c 2500000 > typed; echo done";
     let id = on_b.start(&["sh", "-c", script]).await;
-    let (snapshot, mut remote) = a.peers.open_terminal(b.id, id).await.unwrap();
+    let (snapshot, mut remote) = a.peers.open_terminal(b.id, id, None).await.unwrap();
     ready(&snapshot, &mut remote).await;
     remote
         .input(Bytes::from(vec![b'x'; 2_500_000]))
@@ -1202,7 +1213,7 @@ async fn a_snapshot_that_cannot_be_read_or_passes_the_holders_limit_is_refused()
     for answer in [odd, too_much] {
         let answer: Vec<&str> = answer.iter().map(String::as_str).collect();
         let (peers, owner, _dir) = opener(FakeOwner::answering(&answer));
-        match peers.open_terminal(owner, TerminalId::random()).await {
+        match peers.open_terminal(owner, TerminalId::random(), None).await {
             Err(RelayError::Refused(reason)) => {
                 assert!(reason.contains("snapshot that cannot be read"), "{reason}");
             }
@@ -1217,7 +1228,7 @@ async fn output_that_cannot_be_read_closes_the_relay_with_1011() {
     let output = r#"{"type":"output","bytes":"zz"}"#;
     let (peers, owner, _dir) = opener(FakeOwner::answering(&[EMPTY_SNAPSHOT, output]));
     let (_snapshot, mut remote) = peers
-        .open_terminal(owner, TerminalId::random())
+        .open_terminal(owner, TerminalId::random(), None)
         .await
         .unwrap();
     let closed = remote_closed(&mut remote).await;
@@ -1246,4 +1257,140 @@ async fn a_link_whose_first_message_never_comes_is_dropped_after_the_offline_lim
         .await
         .expect("accept gives up on a silent link");
     assert!(start.elapsed() >= OFFLINE_AFTER);
+}
+
+mod a_viewer_that_says_its_size {
+    use super::*;
+
+    const REDRAWS: &str = r#"printf "\033[?1049h"; i=0; while [ $i -lt 60000 ]; do printf "\033[%d;1Hframe %d of many on this screen" $((i % 5 + 1)) $i; i=$((i + 1)); done; printf "\033[7;1HEND"; cat"#;
+    const SIZE: TerminalSize = TerminalSize { cols: 80, rows: 24 };
+
+    async fn drawn(peers: &Peers, owner: MachineId, id: TerminalId) -> Snapshot {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let (snapshot, _remote) = peers.open_terminal(owner, id, None).await.unwrap();
+            if String::from_utf8_lossy(&snapshot.bytes).contains("END") {
+                return snapshot;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "END never reached B's screen"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn gets_a_screen_redrawn_for_megabytes_in_one_small_frame() {
+        let fleet = Fleet::start(2);
+        let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+        let on_b = Held::new(b.id, b.store.clone());
+        b.peers.serve_terminals(on_b.terminals.clone());
+        let id = on_b.start(&["sh", "-c", REDRAWS]).await;
+        synced(a, id).await;
+        let kept = drawn(&a.peers, b.id, id).await;
+        assert!(kept.bytes.len() > 1_000_000, "{}", kept.bytes.len());
+
+        let api = Served::start(a).await;
+        let url = format!("{}?cols={}&rows={}", api.url(id), SIZE.cols, SIZE.rows);
+        let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let Some(Ok(Message::Binary(screen))) = timeout(WAIT, socket.next()).await.unwrap() else {
+            panic!("the first frame is not the snapshot");
+        };
+        assert!(screen.len() < 2_000, "{} bytes", screen.len());
+        let text = String::from_utf8_lossy(&screen);
+        for shown in ["frame 59999 of many", "frame 59995 of many", "END"] {
+            assert!(text.contains(shown), "{shown} is not in {text:?}");
+        }
+
+        socket.send(Message::binary(&b"typed\n"[..])).await.unwrap();
+        read_until(&mut socket, "typed", 2).await;
+
+        let (near, far) = Conn::pair();
+        let served = b.peers.clone();
+        tokio::spawn(async move { served.accept(far).await });
+        let relay = PeerMessage::Relay {
+            protocol: PROTOCOL,
+            machine: a.id,
+            terminal: id,
+            size: Some(SIZE),
+        };
+        near.send
+            .send(serde_json::to_string(&relay).unwrap())
+            .await
+            .unwrap();
+        let mut near = near;
+        let crossed = frame(&mut near, WAIT).await.unwrap();
+        assert_eq!(crossed["deflated"], true);
+        assert_eq!(crossed["last"], true);
+        assert!(
+            crossed["bytes"].as_str().unwrap().len() < 2_000,
+            "{crossed}"
+        );
+    }
+
+    #[tokio::test]
+    async fn gets_a_screen_redrawn_by_its_own_machine_too() {
+        let fleet = Fleet::start(1);
+        let a = &fleet.daemons[0];
+        let api = Served::start(a).await;
+        let id = api._held.start(&["sh", "-c", REDRAWS]).await;
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while !String::from_utf8_lossy(&api.attach(id).await.1).contains("END") {
+            assert!(tokio::time::Instant::now() < deadline, "END never shown");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let url = format!("{}?cols=80&rows=24", api.url(id));
+        let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let Some(Ok(Message::Binary(screen))) = timeout(WAIT, socket.next()).await.unwrap() else {
+            panic!("the first frame is not the snapshot");
+        };
+        assert!(screen.len() < 2_000, "{} bytes", screen.len());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reads_the_plain_snapshot_of_an_owner_on_an_older_build() {
+        let plain = r#"{"type":"snapshot","start":0,"bytes":"6162","last":true}"#;
+        let (peers, owner, _dir) = opener(FakeOwner::answering(&[plain]));
+        let (snapshot, _remote) = peers
+            .open_terminal(owner, TerminalId::random(), Some(SIZE))
+            .await
+            .unwrap();
+        assert_eq!(&snapshot.bytes[..], b"ab");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reads_a_deflated_snapshot_sent_in_pieces_as_one_whole() {
+        let screen = b"one screen, one screen, one screen".repeat(4);
+        let deflated = Hex::of(&miniz_oxide::deflate::compress_to_vec(&screen, 6));
+        let (first, second) = deflated.as_str().split_at(deflated.as_str().len() / 4 * 2);
+        let pieces = [(first, false), (second, true)].map(|(bytes, last)| {
+            format!(
+                r#"{{"type":"snapshot","start":0,"bytes":"{bytes}","last":{last},"deflated":true}}"#
+            )
+        });
+        let pieces = pieces.each_ref().map(String::as_str);
+        let (peers, owner, _dir) = opener(FakeOwner::answering(&pieces));
+        let (snapshot, _remote) = peers
+            .open_terminal(owner, TerminalId::random(), Some(SIZE))
+            .await
+            .unwrap();
+        assert_eq!(&snapshot.bytes[..], &screen[..]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refuses_a_deflated_snapshot_that_cannot_be_read() {
+        let broken = r#"{"type":"snapshot","start":0,"bytes":"ffff","last":true,"deflated":true}"#;
+        let (peers, owner, _dir) = opener(FakeOwner::answering(&[broken]));
+        match peers
+            .open_terminal(owner, TerminalId::random(), Some(SIZE))
+            .await
+        {
+            Err(RelayError::Refused(reason)) => {
+                assert_eq!(reason, "machine-1 sent a snapshot that cannot be read");
+            }
+            Err(other) => panic!("refused another way: {other}"),
+            Ok(_) => panic!("a broken snapshot was read"),
+        }
+    }
 }

@@ -102,3 +102,4 @@
 - [100. A record without a failure outranks a failed one in its generation](0100-a-record-without-a-failure-outranks-a-failed-one-in-its-generation.md)
 - [101. One factory identity decides who is the factory](0101-one-factory-identity-decides-who-is-the-factory.md)
 - [102. A Retry trusts instructors only, and closing pull requests are read onto the default branch](0102-a-retry-trusts-instructors-only-and-closing-pulls-are-read-onto-the-default.md)
+- [103. The owner redraws a terminal for its viewer](0103-the-owner-redraws-a-terminal-for-its-viewer.md)

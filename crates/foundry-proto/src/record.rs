@@ -62,6 +62,12 @@ pub struct Session {
     pub since: Option<u64>,
 }
 
+impl Record<Session> {
+    pub fn is_live(&self) -> bool {
+        !self.deleted && !self.body.state.is_ended()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct MachineSample {
@@ -261,6 +267,31 @@ pub(crate) mod tests {
                 version: None,
                 update_ready: None,
             },
+        }
+    }
+
+    #[test]
+    fn a_session_is_live_unless_it_is_deleted_finished_or_failed() {
+        let with = |state, deleted| {
+            let mut record = session();
+            record.body.state = state;
+            record.deleted = deleted;
+            record
+        };
+        for state in [
+            SessionState::Starting,
+            SessionState::Working,
+            SessionState::WaitingForYou,
+            SessionState::Idle,
+            SessionState::Stuck,
+            SessionState::Unreachable,
+        ] {
+            assert!(with(state, false).is_live(), "{state:?}");
+            assert!(!with(state, true).is_live(), "deleted {state:?}");
+        }
+        for state in [SessionState::Finished, SessionState::Failed] {
+            assert!(!with(state, false).is_live(), "{state:?}");
+            assert!(!with(state, true).is_live(), "deleted {state:?}");
         }
     }
 

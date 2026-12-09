@@ -629,7 +629,7 @@ mod launch_ends {
         relayed
             .rig
             .fake
-            .exec(WS, &kill_exec(&caller), "test/gone")
+            .exec(WS, &kill_exec(&caller), "test:gone")
             .unwrap();
         relayed.ticks(4);
         let view = read(&relayed);
@@ -643,7 +643,7 @@ mod launch_ends {
             .calls_of("exec")
             .iter()
             .filter_map(|call| call.key().map(str::to_owned))
-            .filter(|key| key.contains("/launch:"))
+            .filter(|key| key.contains(":launch:"))
             .collect()
     }
 
@@ -658,7 +658,7 @@ mod launch_ends {
         relayed
             .rig
             .fake
-            .exec(WS, &kill_exec(&caller), "test/gone")
+            .exec(WS, &kill_exec(&caller), "test:gone")
             .unwrap();
         relayed.ticks(4);
     }
@@ -679,8 +679,8 @@ mod launch_ends {
         }
         let keys = launch_keys(&relayed);
         assert_eq!(keys.len(), 2, "{keys:?}");
-        assert!(keys[0].contains("/launch:1/"), "{keys:?}");
-        assert!(keys[1].contains("/launch:2/"), "{keys:?}");
+        assert!(keys[0].contains(":launch:1:"), "{keys:?}");
+        assert!(keys[1].contains(":launch:2:"), "{keys:?}");
         assert_eq!(relayed.relay_execs("send"), sends);
         assert_ne!(
             read(&relayed).session_state(session()),
@@ -695,7 +695,7 @@ mod launch_ends {
             .iter()
             .filter(|call| {
                 call.key()
-                    .is_some_and(|key| key.contains(&format!("/launch:{k}/")))
+                    .is_some_and(|key| key.contains(&format!(":launch:{k}:")))
             })
             .map(|call| call.argv().join(" "))
             .next()
@@ -2403,11 +2403,11 @@ mod ending {
             .calls_of("exec")
             .iter()
             .filter_map(|call| call.key().map(str::to_owned))
-            .filter(|key| key.contains("/kill:"))
+            .filter(|key| key.contains(":kill:"))
             .collect();
         assert_eq!(keys.len(), 2, "{keys:?}");
-        assert!(keys[0].ends_with("/1"), "{keys:?}");
-        assert!(keys[1].ends_with("/2"), "{keys:?}");
+        assert!(keys[0].ends_with(":1"), "{keys:?}");
+        assert!(keys[1].ends_with(":2"), "{keys:?}");
         assert_eq!(end_turns(&relayed), 1);
     }
 
@@ -2873,5 +2873,586 @@ mod unowned_rule {
         )
         .unwrap();
         assert!(!listed(&relayed));
+    }
+}
+
+mod end_not_running {
+    use super::hold::idle;
+    use super::*;
+
+    fn rested(relayed: &Relayed) {
+        for _ in 0..12 {
+            if relayed.worker().rest(build_id()).is_ok() {
+                return;
+            }
+            relayed.ticks(1);
+        }
+        panic!("the build was never put at rest");
+    }
+
+    fn end_turns(relayed: &Relayed) -> Vec<(String, u32)> {
+        relayed
+            .rig
+            .entry()
+            .attempts
+            .into_iter()
+            .filter(|(key, _)| key.starts_with("end-turn"))
+            .collect()
+    }
+
+    fn shown(relayed: &Relayed, status: &str) {
+        relayed.rig.fake.when(
+            "show",
+            WS,
+            Reply::ok(format!(r#"{{"id":"{WS}","status":"{status}"}}"#)),
+        );
+    }
+
+    fn ended_at_once_and_woken_by_nothing(relayed: &Relayed) {
+        let calls = relayed.rig.fake.calls().len();
+        let execs = relayed.rig.calls_of("exec").len();
+        let ended = relayed.worker().end_sessions(build_id());
+        assert!(ended.is_ok(), "{ended:?}");
+        assert_eq!(relayed.rig.calls_of("exec").len(), execs);
+        assert_eq!(relayed.relay_execs("kill"), 0);
+        assert!(relayed.rig.calls_of("start").is_empty());
+        assert_eq!(end_turns(relayed), vec![("end-turn:1".to_owned(), 1)]);
+        let after = relayed.rig.fake.calls().len();
+        relayed.worker().end_sessions(build_id()).unwrap();
+        assert_eq!(relayed.rig.fake.calls().len(), after);
+        assert!(after > calls, "the workspace is read before it is ended");
+        relayed.worker().tidy();
+        relayed.ticks(8);
+        assert_eq!(relayed.rig.calls_of("exec").len(), execs);
+        assert!(relayed.rig.calls_of("start").is_empty());
+        assert_eq!(relayed.relay_execs("kill"), 0);
+    }
+
+    #[test]
+    fn a_build_at_rest_for_its_gate_is_ended_at_once_with_no_kill_and_nothing_woken() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        rested(&relayed);
+        ended_at_once_and_woken_by_nothing(&relayed);
+    }
+
+    #[test]
+    fn a_build_asleep_is_ended_at_once_with_no_kill_and_nothing_woken() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        ended_at_once_and_woken_by_nothing(&relayed);
+    }
+
+    #[test]
+    fn a_build_vims_no_longer_has_is_ended_at_once_with_no_kill_and_nothing_woken() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed
+            .rig
+            .fake
+            .when("show", WS, Reply::refused("NOT_FOUND", "no such workspace"));
+        ended_at_once_and_woken_by_nothing(&relayed);
+    }
+
+    #[test]
+    fn a_build_asleep_with_a_send_queued_is_not_woken_for_it_once_ended() {
+        let relayed = Relayed::new();
+        let id = idle(&relayed);
+        relayed.rig.fake.on(
+            "list",
+            Reply::ok(real::list(&[(WS, "build", "asleep", "idle")])),
+        );
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        relayed
+            .relay
+            .with(id, |owner, _| {
+                owner.send(2, "[foundry message 2] go on".to_owned(), None)
+            })
+            .unwrap();
+        relayed.rig.on("start", "{}");
+        relayed.worker().end_sessions(build_id()).unwrap();
+        relayed.worker().tidy();
+        relayed.ticks(8);
+        assert!(relayed.rig.calls_of("start").is_empty());
+        assert_eq!(relayed.relay_execs("send"), 1);
+        assert_eq!(relayed.relay_execs("kill"), 0);
+    }
+
+    #[test]
+    fn a_build_vims_shows_stopped_is_ended_at_once_with_no_kill_and_nothing_woken() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        shown(&relayed, "stopped");
+        ended_at_once_and_woken_by_nothing(&relayed);
+    }
+
+    #[test]
+    fn a_build_vims_shows_starting_is_ended_at_once_with_no_kill_and_nothing_woken() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        shown(&relayed, "starting");
+        ended_at_once_and_woken_by_nothing(&relayed);
+    }
+
+    #[test]
+    fn an_end_whose_owner_was_overtaken_records_no_end_though_the_build_is_not_running() {
+        let relayed = Relayed::new();
+        let id = idle(&relayed);
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        relayed.worker_at(4, &second).tidy();
+        relayed.tick(&second, 3);
+        relayed.ticks(4);
+        assert_eq!(
+            relayed.relay.standing(id),
+            Some(crate::factory::vims::relay::owner::Standing::Overtaken)
+        );
+        shown(&relayed, "stopped");
+        let ended = relayed.worker().end_sessions(build_id());
+        assert!(
+            matches!(ended, Err(WorkerError::Unreachable(_))),
+            "{ended:?}"
+        );
+        assert!(end_turns(&relayed).is_empty());
+        assert_eq!(relayed.relay_execs("kill"), 0);
+    }
+
+    #[test]
+    fn an_end_whose_owner_is_still_fencing_kills_nothing_and_records_no_end() {
+        let relayed = Relayed::new();
+        let id = idle(&relayed);
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &second);
+        worker.tidy();
+        relayed.rig.fake.when(
+            "exec",
+            "foundry-relay-fence",
+            Reply::ok(json!({"id": "op_fence", "status": "running"}).to_string()),
+        );
+        relayed.tick(&second, 1);
+        assert_eq!(
+            second.standing(id),
+            Some(crate::factory::vims::relay::owner::Standing::Settling)
+        );
+        relayed.rig.fake.when(
+            "operation show",
+            "op_fence",
+            Reply::ok(json!({"id": "op_fence", "status": "succeeded", "exitCode": 0}).to_string()),
+        );
+        relayed
+            .rig
+            .fake
+            .when("operation logs", "op_fence", Reply::ok(""));
+        shown(&relayed, "stopped");
+        let ended = worker.end_sessions(build_id());
+        let Err(WorkerError::Unreachable(why)) = ended else {
+            panic!("an end whose owner is still fencing waits: {ended:?}");
+        };
+        assert!(why.contains("not ready to end it"), "{why}");
+        assert_eq!(relayed.relay_execs("kill"), 0);
+        assert!(relayed.rig.calls_of("start").is_empty());
+        assert!(end_turns(&relayed).is_empty());
+    }
+
+    #[test]
+    fn a_build_whose_show_vims_refuses_for_another_reason_is_unreachable_with_it_and_nothing_sent()
+    {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        let execs = relayed.rig.calls_of("exec").len();
+        relayed.rig.fake.when(
+            "show",
+            WS,
+            Reply::refused("PERMISSION_DENIED", "this token may not read it"),
+        );
+        let Err(WorkerError::Unreachable(why)) = relayed.worker().end_sessions(build_id()) else {
+            panic!("a show Vims refuses leaves the end unreachable");
+        };
+        assert!(why.contains("this token may not read it"), "{why}");
+        assert_eq!(relayed.rig.calls_of("exec").len(), execs);
+        assert!(relayed.rig.calls_of("start").is_empty());
+        assert!(end_turns(&relayed).is_empty());
+    }
+
+    #[test]
+    fn a_build_whose_show_cannot_be_read_is_unreachable_with_the_reason_and_nothing_sent() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        let execs = relayed.rig.calls_of("exec").len();
+        relayed.rig.fake.when("show", WS, Reply::timeout());
+        let Err(WorkerError::Unreachable(why)) = relayed.worker().end_sessions(build_id()) else {
+            panic!("a show that cannot be read leaves the end unreachable");
+        };
+        assert!(why.contains("Vims gave no answer"), "{why}");
+        assert_eq!(relayed.rig.calls_of("exec").len(), execs);
+        assert!(relayed.rig.calls_of("start").is_empty());
+        assert!(end_turns(&relayed).is_empty());
+    }
+
+    fn adopted(relayed: &Relayed) -> (Arc<Relay>, VimsWorker<'_>) {
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &second);
+        worker.tidy();
+        relayed.tick(&second, 1);
+        assert_eq!(
+            second.standing(session()),
+            Some(crate::factory::vims::relay::owner::Standing::Settling),
+            "the adopted owner has not fenced"
+        );
+        (second, worker)
+    }
+
+    fn adopted_ended_at_once_and_woken_by_nothing(relayed: &Relayed) {
+        let fences = relayed.relay_execs("fence");
+        let (second, worker) = adopted(relayed);
+        assert_eq!(relayed.relay_execs("fence"), fences);
+        let calls = relayed.rig.fake.calls().len();
+        let execs = relayed.rig.calls_of("exec").len();
+        let ended = worker.end_sessions(build_id());
+        assert!(ended.is_ok(), "{ended:?}");
+        assert_eq!(relayed.relay_execs("fence"), fences);
+        assert_eq!(relayed.relay_execs("kill"), 0);
+        assert_eq!(relayed.rig.calls_of("exec").len(), execs);
+        assert!(relayed.rig.calls_of("start").is_empty());
+        assert_eq!(end_turns(relayed), vec![("end-turn:1".to_owned(), 1)]);
+        assert!(
+            relayed.rig.fake.calls().len() > calls,
+            "the workspace is read before it is ended"
+        );
+        let after = relayed.rig.fake.calls().len();
+        worker.end_sessions(build_id()).unwrap();
+        assert_eq!(relayed.rig.fake.calls().len(), after);
+        relayed.tick(&second, 8);
+        assert_eq!(relayed.rig.calls_of("exec").len(), execs);
+        assert_eq!(relayed.relay_execs("fence"), fences);
+        assert!(relayed.rig.calls_of("start").is_empty());
+        assert_eq!(end_turns(relayed), vec![("end-turn:1".to_owned(), 1)]);
+    }
+
+    #[test]
+    fn an_adopted_owner_of_a_build_asleep_ends_it_at_once_with_no_fence_and_nothing_woken() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        adopted_ended_at_once_and_woken_by_nothing(&relayed);
+    }
+
+    #[test]
+    fn an_adopted_owner_of_a_build_at_rest_for_its_gate_ends_it_at_once_with_no_fence_and_nothing_woken()
+     {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        rested(&relayed);
+        adopted_ended_at_once_and_woken_by_nothing(&relayed);
+    }
+
+    #[test]
+    fn an_adopted_owner_of_a_build_vims_shows_stopped_ends_it_at_once_with_no_fence_and_nothing_woken()
+     {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        shown(&relayed, "stopped");
+        relayed.ticks(4);
+        adopted_ended_at_once_and_woken_by_nothing(&relayed);
+    }
+
+    #[test]
+    fn an_adopted_owner_not_yet_settled_records_no_end_and_sends_nothing() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &second);
+        worker.tidy();
+        let execs = relayed.rig.calls_of("exec").len();
+        let Err(WorkerError::Unreachable(why)) = worker.end_sessions(build_id()) else {
+            panic!("an owner that has not read its records waits");
+        };
+        assert!(why.contains("not ready to end it"), "{why}");
+        assert_eq!(relayed.rig.calls_of("exec").len(), execs);
+        assert!(relayed.rig.calls_of("start").is_empty());
+        assert!(end_turns(&relayed).is_empty());
+    }
+
+    fn refused_with_nothing_recorded(relayed: &Relayed, worker: &VimsWorker<'_>) {
+        let execs = relayed.rig.calls_of("exec").len();
+        let ended = worker.end_sessions(build_id());
+        let Err(WorkerError::Unreachable(_)) = ended else {
+            panic!("an owner this machine may not hold the session for waits: {ended:?}");
+        };
+        assert!(end_turns(relayed).is_empty());
+        assert_eq!(relayed.rig.calls_of("exec").len(), execs);
+        assert_eq!(relayed.relay_execs("kill"), 0);
+        assert!(relayed.rig.calls_of("start").is_empty());
+    }
+
+    fn fence_exits_not_owner(relayed: &Relayed) {
+        relayed.rig.fake.when(
+            "exec",
+            "foundry-relay-fence",
+            Reply::ok(r#"{"id":"op_fence","status":"succeeded","exitCode":3}"#.to_owned()),
+        );
+        relayed
+            .rig
+            .fake
+            .when("operation logs", "op_fence", Reply::ok(""));
+    }
+
+    fn held_by_peer(relayed: &Relayed, generation: u64) {
+        peer_record(relayed, generation, 1, None);
+    }
+
+    fn peer_record(relayed: &Relayed, generation: u64, version: u64, failure: Option<&str>) {
+        use foundry_proto::factory::{FactoryBody, FactoryRecord};
+        let mut store = relayed.rig.store.lock().unwrap();
+        let mut held = store.newest_host_session(session()).unwrap().unwrap();
+        held.generation = generation;
+        held.owner = peer();
+        held.failure = failure.map(str::to_owned);
+        let record = FactoryRecord {
+            owner: peer(),
+            version,
+            body: FactoryBody::HostSession(held),
+        };
+        store.apply_factory(&record, peer()).unwrap();
+        let newest = store.newest_host_session(session()).unwrap().unwrap();
+        assert_eq!((newest.generation, newest.owner), (generation, peer()));
+    }
+
+    #[test]
+    fn an_adopted_owner_outranked_by_another_machine_records_no_end_and_sends_nothing() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        held_by_peer(&relayed, 4);
+        let (_second, worker) = adopted(&relayed);
+        refused_with_nothing_recorded(&relayed, &worker);
+    }
+
+    #[test]
+    fn an_adopted_owner_whose_peer_at_its_generation_failed_ends_the_build_at_once() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        peer_record(&relayed, 4, 1, Some("the peer's fence broke"));
+        adopted_ended_at_once_and_woken_by_nothing(&relayed);
+    }
+
+    #[test]
+    fn an_adopted_owner_outranked_at_its_tick_records_no_end_once_that_peer_s_record_fails() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        held_by_peer(&relayed, 4);
+        let (_second, worker) = adopted(&relayed);
+        peer_record(&relayed, 4, 2, Some("the peer's fence broke"));
+        refused_with_nothing_recorded(&relayed, &worker);
+    }
+
+    #[test]
+    fn an_adopted_owner_whose_generation_another_machine_took_since_its_tick_records_no_end() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        let (_second, worker) = adopted(&relayed);
+        held_by_peer(&relayed, 4);
+        refused_with_nothing_recorded(&relayed, &worker);
+    }
+
+    #[test]
+    fn an_adopted_owner_a_newer_generation_took_over_since_its_tick_records_no_end() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        let (_second, worker) = adopted(&relayed);
+        held_by_peer(&relayed, 5);
+        refused_with_nothing_recorded(&relayed, &worker);
+    }
+
+    fn fence_failed_before_adoption(relayed: &Relayed, unread: usize) {
+        use crate::factory::vims::relay::keys::{self, SessionStep};
+        let fence = SessionStep::Fence {
+            generation: 4,
+            machine: me(),
+        };
+        relayed.rig.fake.when(
+            "operation list",
+            &keys::session_key(session(), &fence, 1),
+            Reply::ok(json!([{"id": "op_lost", "status": "succeeded", "exitCode": 1}]).to_string()),
+        );
+        for _ in 0..unread {
+            relayed.rig.fake.when(
+                "operation logs",
+                "op_lost",
+                Reply::refused("not_found", "the operation has expired"),
+            );
+        }
+        relayed.rig.fake.when(
+            "operation logs",
+            "op_lost",
+            Reply::ok("fence broke\n".to_owned()),
+        );
+    }
+
+    #[test]
+    fn an_adopted_owner_whose_fence_failed_ends_a_stopped_build_at_once_only_once_its_failure_is_recorded()
+     {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        fence_failed_before_adoption(&relayed, 2);
+        let fences = relayed.relay_execs("fence");
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &second);
+        worker.tidy();
+        relayed.tick(&second, 1);
+        assert_eq!(
+            second.standing(session()),
+            Some(crate::factory::vims::relay::owner::Standing::Settling)
+        );
+        shown(&relayed, "stopped");
+        refused_with_nothing_recorded(&relayed, &worker);
+        relayed.tick(&second, 4);
+        let recorded = relayed
+            .rig
+            .store
+            .lock()
+            .unwrap()
+            .newest_host_session(session())
+            .unwrap()
+            .unwrap();
+        assert_eq!((recorded.generation, recorded.owner), (4, me()));
+        assert!(
+            recorded
+                .failure
+                .as_deref()
+                .is_some_and(|failure| failure.contains("fence broke")),
+            "{recorded:?}"
+        );
+        let execs = relayed.rig.calls_of("exec").len();
+        let ended = worker.end_sessions(build_id());
+        assert!(ended.is_ok(), "{ended:?}");
+        assert_eq!(end_turns(&relayed), vec![("end-turn:1".to_owned(), 1)]);
+        assert_eq!(relayed.rig.calls_of("exec").len(), execs);
+        assert_eq!(relayed.relay_execs("fence"), fences);
+        assert_eq!(relayed.relay_execs("kill"), 0);
+        assert!(relayed.rig.calls_of("start").is_empty());
+    }
+
+    fn newest_failure(relayed: &Relayed) -> Option<String> {
+        relayed
+            .rig
+            .store
+            .lock()
+            .unwrap()
+            .newest_host_session(session())
+            .unwrap()
+            .unwrap()
+            .failure
+    }
+
+    #[test]
+    fn an_adopted_owner_whose_fence_failure_could_not_be_stored_records_no_end_until_it_is() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        fence_failed_before_adoption(&relayed, 0);
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &second);
+        worker.tidy();
+        relayed.rig.store.lock().unwrap().refuse_writes(true);
+        relayed.tick(&second, 1);
+        relayed.rig.store.lock().unwrap().refuse_writes(false);
+        assert_eq!(newest_failure(&relayed), None);
+        shown(&relayed, "stopped");
+        refused_with_nothing_recorded(&relayed, &worker);
+        relayed.tick(&second, 1);
+        assert!(
+            newest_failure(&relayed).is_some_and(|failure| failure.contains("fence broke")),
+            "the failure is stored on the next tick"
+        );
+        let ended = worker.end_sessions(build_id());
+        assert!(ended.is_ok(), "{ended:?}");
+        assert_eq!(end_turns(&relayed), vec![("end-turn:1".to_owned(), 1)]);
+        assert_eq!(relayed.relay_execs("kill"), 0);
+        assert!(relayed.rig.calls_of("start").is_empty());
+    }
+
+    #[test]
+    fn an_adopted_owner_that_cannot_read_the_session_s_records_records_no_end() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        let (_second, worker) = adopted(&relayed);
+        rusqlite::Connection::open(relayed.rig._dir.path().join("foundry.db"))
+            .unwrap()
+            .execute(
+                "INSERT INTO factory_records (kind, id, owner, version, record)
+                 VALUES ('host_session', ?1, ?2, 1, '{not json')",
+                rusqlite::params![format!("{}/4/{}", session(), peer()), peer().to_string()],
+            )
+            .unwrap();
+        assert!(
+            relayed
+                .rig
+                .store
+                .lock()
+                .unwrap()
+                .newest_host_session(session())
+                .is_err()
+        );
+        refused_with_nothing_recorded(&relayed, &worker);
+    }
+
+    #[test]
+    fn an_adopted_owner_whose_fence_found_another_owner_records_no_end_once_the_build_stops() {
+        let relayed = Relayed::new();
+        let id = idle(&relayed);
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &second);
+        worker.tidy();
+        fence_exits_not_owner(&relayed);
+        relayed.tick(&second, 3);
+        assert_eq!(
+            second.standing(id),
+            Some(crate::factory::vims::relay::owner::Standing::Elsewhere)
+        );
+        relayed.rig.fake.sleep(WS);
+        shown(&relayed, "stopped");
+        refused_with_nothing_recorded(&relayed, &worker);
+    }
+
+    #[test]
+    fn an_owner_adopted_after_its_fence_found_another_owner_records_no_end_and_sends_nothing() {
+        let relayed = Relayed::new();
+        let id = idle(&relayed);
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        relayed.worker_at(4, &second).tidy();
+        fence_exits_not_owner(&relayed);
+        relayed.tick(&second, 3);
+        assert_eq!(
+            second.standing(id),
+            Some(crate::factory::vims::relay::owner::Standing::Elsewhere)
+        );
+        relayed.rig.fake.sleep(WS);
+        let fences = relayed.relay_execs("fence");
+        let (_third, worker) = adopted(&relayed);
+        assert_eq!(relayed.relay_execs("fence"), fences);
+        refused_with_nothing_recorded(&relayed, &worker);
     }
 }

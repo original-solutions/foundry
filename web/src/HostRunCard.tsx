@@ -3,11 +3,11 @@ import { Link } from "@tanstack/react-router";
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { handBack, resumeSession, runEvents, stopSession, takeOver, type Blockers, type FactoryStatus, type HostSession, type ManualWorkspace, type RunEvent } from "./api";
 import { FactoryMark, RunPr } from "./FactoryMark";
-import { parseRun } from "./factory";
+import { gateWorkspace, parseRun, runWorkspace } from "./factory";
 import { newestHostSessions, type FactoryRun } from "./fleet";
 import { integrationOf } from "./integrations";
 import { archiveOf, BlockerLines, LOSING } from "./Archive";
-import { couldNot, plural, sessionGlyph, sessionLabel } from "./labels";
+import { couldNot, plural, sessionEnded, sessionGlyph, sessionLabel } from "./labels";
 import type { HostRunItem, Lane } from "./lanes";
 import { button, dangerButton } from "./Modal";
 import { pollEvery } from "./poll";
@@ -38,7 +38,7 @@ export const GATE_EVERY = 10_000;
 
 export function gateTail(run: string, events: RunEvent[]): GateOutputs {
   const parts = parseRun(run);
-  const name = parts ? new RegExp(`^fac/${parts.issue}-${parts.attempt}-g(\\d+)$`) : /^fac\/\d+-\d+-g(\d+)$/;
+  const own = parts && runWorkspace(parts);
   let found: { gate: number; text: string } | undefined;
   let requested: number | undefined;
   let latest = 0;
@@ -48,8 +48,8 @@ export function gateTail(run: string, events: RunEvent[]): GateOutputs {
   for (const { event, data } of events) {
     if (typeof data.attempt === "number") latest = Math.max(latest, data.attempt);
     if (event === "gate_cleanup_failed" && typeof data.dir === "string" && typeof data.error === "string") {
-      const gate = name.exec(data.dir)?.[1];
-      if (gate !== undefined) found = { gate: Number(gate), text: data.error };
+      const gate = gateWorkspace(data.dir);
+      if (gate && (own === undefined || gate.run === own)) found = { gate: gate.gate, text: data.error };
     } else if (event === "step_changed" && typeof data.step === "string") {
       const named = ATTEMPT_STEP.exec(data.step);
       if (named) latest = Math.max(latest, Number(named[1]));
@@ -236,7 +236,7 @@ export const Keyboards = createContext<{ sessions?: HostSession[]; factory?: Rec
 export const buildingNow = (run: { step?: string; gating?: boolean } | undefined) => run?.step === "building" && !run.gating;
 
 export function keyboardOffer(session: HostSession | undefined, building: boolean): "take" | "hand" | undefined {
-  if (!session || session.task.kind !== "factory" || session.state === "finished" || session.state === "failed") return undefined;
+  if (!session || session.task.kind !== "factory" || sessionEnded(session.state)) return undefined;
   if (session.keyboard.holder === "person") return "hand";
   return session.keyboard.holder === "factory" && building ? "take" : undefined;
 }
@@ -274,7 +274,7 @@ export function HostRunCard({ run, machine, list = false }: { run: HostRunItem; 
   const power = run.host.power ?? "unknown";
   const waits = waitsOn(run.host, label);
   const ofRun = newestHostSessions(useContext(Keyboards).sessions).filter((s) => s.task.kind === "factory" && s.task.run === run.run);
-  const session = ofRun.find((s) => s.state !== "finished" && s.state !== "failed") ?? ofRun[0];
+  const session = ofRun.find((s) => !sessionEnded(s.state)) ?? ofRun[0];
   const building = buildingNow(run.mark);
   return (
     <RunCard mark={run.mark} title={run.title} project={run.project} minutes={run.minutes} machine={machine} list={list} accent={accent[run.lane] ?? "bg-sky-500/70"}>
@@ -324,7 +324,7 @@ export function RelayCard({
   const archive = useMutation(archiveOf(workspace.workspace));
   const state = unreachable ? "unreachable" : session.state;
   const glyph = sessionGlyph[state];
-  const ended = session.state === "failed" || session.state === "finished";
+  const ended = sessionEnded(session.state);
   const gone = workspace.removed === true;
   const leaving = workspace.removal_asked === true && !gone;
   const open = !gone && !leaving;

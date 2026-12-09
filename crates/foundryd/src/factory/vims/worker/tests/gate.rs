@@ -59,7 +59,7 @@ fn exited(id: &str, code: i32) -> String {
 }
 
 fn key_of(k: u32, step: &str) -> String {
-    format!("foundry/acme__widgets__7__1/g{k}/{step}/1")
+    format!("foundry:acme__widgets__7__1:g{k}:{step}:1")
 }
 
 /// The build of the round, set up, so the record holds its gate key.
@@ -137,13 +137,13 @@ fn settle(rig: &Rig, k: u32, passes: usize) -> SetupState {
 
 /// The keyed calls made of gate `k`, as `<command> <step>`, in order.
 fn gate_steps(rig: &Rig, k: u32) -> Vec<String> {
-    let prefix = format!("foundry/acme__widgets__7__1/g{k}/");
+    let prefix = format!("foundry:acme__widgets__7__1:g{k}:");
     rig.fake
         .calls()
         .iter()
         .filter_map(|c| {
             let step = c.key()?.strip_prefix(&prefix)?;
-            let step = step.rsplit_once('/').map_or(step, |(step, _)| step);
+            let step = step.rsplit_once(':').map_or(step, |(step, _)| step);
             Some(format!("{} {step}", c.command()))
         })
         .collect()
@@ -778,7 +778,7 @@ fn a_second_gate_makes_a_second_workspace() {
     assert_eq!(
         news,
         [
-            "foundry/acme__widgets__7__1/build/create/1".to_owned(),
+            "foundry:acme__widgets__7__1:build:create:1".to_owned(),
             key_of(1, "create"),
             key_of(2, "create"),
         ]
@@ -843,7 +843,7 @@ fn a_failed_gate_s_workspace_has_gone_before_the_build_is_woken_and_the_next_gat
     rig.worker().rest(build_id()).unwrap();
     assert_eq!(
         keys_of(&rig, "pause"),
-        [format!("{KEY}/pause:1/1"), format!("{KEY}/pause:2/1")]
+        [format!("{KEY}:pause:1:1"), format!("{KEY}:pause:2:1")]
     );
     script_gate(&rig, 2, &[]);
     rig.worker()
@@ -1241,7 +1241,7 @@ fn a_restart_mid_gate_runs_the_rest_at_the_path_recorded_with_the_gate_key() {
     let execs: Vec<Call> = rig
         .calls_of("exec")
         .into_iter()
-        .filter(|c| c.key().is_some_and(|k| k.contains("/g1/")))
+        .filter(|c| c.key().is_some_and(|k| k.contains(":g1:")))
         .collect();
     assert_eq!(execs.len(), 4);
     for exec in execs {
@@ -1458,7 +1458,7 @@ fn a_failed_gate_whose_removal_vims_keeps_refusing_holds_the_build_s_wake_listed
     for (n, key) in removes.iter().enumerate() {
         assert_eq!(
             *key,
-            format!("foundry/acme__widgets__7__1/g1/remove/{}", n + 1)
+            format!("foundry:acme__widgets__7__1:g1:remove:{}", n + 1)
         );
     }
     // The status lists the gate's workspace as still to be removed, with Vims's refusal.
@@ -1607,7 +1607,7 @@ fn a_gate_s_create_refused_for_quota_waits_and_is_sent_again_closed_from_its_rec
     );
     rig.fake.when(
         "new",
-        "foundry/acme__widgets__7__1/g1/create/2",
+        "foundry:acme__widgets__7__1:g1:create:2",
         Reply::ok(r#"{"id":"op_g1new","status":"running","workspaceId":"wsp_g1"}"#),
     );
     script_gate(&rig, 1, &[]);
@@ -1628,12 +1628,12 @@ fn a_gate_s_create_refused_for_quota_waits_and_is_sent_again_closed_from_its_rec
     let news: Vec<_> = rig
         .calls_of("new")
         .into_iter()
-        .filter(|c| c.key().is_some_and(|k| k.contains("/g1/")))
+        .filter(|c| c.key().is_some_and(|k| k.contains(":g1:")))
         .collect();
     assert_eq!(news.len(), 2, "{news:#?}");
     assert_eq!(
         news[1].key(),
-        Some("foundry/acme__widgets__7__1/g1/create/2")
+        Some("foundry:acme__widgets__7__1:g1:create:2")
     );
     assert_eq!(
         news[1].argv()[..4],
@@ -1647,7 +1647,7 @@ fn a_gate_s_create_refused_for_quota_waits_and_is_sent_again_closed_from_its_rec
     assert_eq!(settle(&rig, 1, 10), SetupState::Done);
 }
 
-const BUILD_KEY: &str = "foundry/acme__widgets__7__1/build/create/1";
+const BUILD_KEY: &str = "foundry:acme__widgets__7__1:build:create:1";
 
 fn old_build(rig: &Rig) {
     rig.fake.on("new", Reply::ok(NEW_OP));
@@ -1719,7 +1719,7 @@ fn a_takeover_that_finds_a_gate_s_create_refused_for_quota_sends_the_next_attemp
     let gate_news = || {
         rig.calls_of("new")
             .into_iter()
-            .filter(|c| c.key().is_some_and(|k| k.contains("/g1/")))
+            .filter(|c| c.key().is_some_and(|k| k.contains(":g1:")))
             .collect::<Vec<_>>()
     };
     let state: Arc<VimsState> = Arc::default();
@@ -1740,7 +1740,7 @@ fn a_takeover_that_finds_a_gate_s_create_refused_for_quota_sends_the_next_attemp
     assert_eq!(gate_news().len(), 1);
     rig.fake.when(
         "new",
-        "foundry/acme__widgets__7__1/g1/create/2",
+        "foundry:acme__widgets__7__1:g1:create:2",
         Reply::ok(r#"{"id":"op_g1new","status":"running","workspaceId":"wsp_g1"}"#),
     );
     pass(161, true);
@@ -1748,7 +1748,7 @@ fn a_takeover_that_finds_a_gate_s_create_refused_for_quota_sends_the_next_attemp
     assert_eq!(news.len(), 2, "{news:#?}");
     assert_eq!(
         news[1].key(),
-        Some("foundry/acme__widgets__7__1/g1/create/2")
+        Some("foundry:acme__widgets__7__1:g1:create:2")
     );
     assert_eq!(
         news[1].argv()[..4],
@@ -2253,7 +2253,7 @@ fn a_found_gate_completed_on_a_later_pass_whose_workspace_vims_no_longer_has_is_
     assert!(
         rig.calls_of("exec")
             .iter()
-            .all(|c| !c.argv().iter().any(|a| a.contains("/g1/")))
+            .all(|c| !c.argv().iter().any(|a| a.contains(":g1:")))
     );
     assert_eq!(gate_entry(&rig, 1).vims_id.as_deref(), Some("wsp_g1"));
 }
@@ -2565,7 +2565,7 @@ fn a_gate_s_create_sent_again_waits_while_a_machine_has_fallen_behind_since_its_
     );
     rig.fake.when(
         "new",
-        "foundry/acme__widgets__7__1/g1/create/2",
+        "foundry:acme__widgets__7__1:g1:create:2",
         Reply::ok(r#"{"id":"op_g1new","status":"running","workspaceId":"wsp_g1"}"#),
     );
     script_gate(&rig, 1, &[]);

@@ -3,7 +3,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryStatus, ProjectFactory } from "./api";
-import { issueUrl, keepAnswer, parseRun, runParts, settingsLine, stillKept, tally, useFactoryOverview } from "./factory";
+import { gateWorkspace, issueUrl, keepAnswer, parseRun, runParts, runWorkspace, settingsLine, stillKept, tally, useFactoryOverview } from "./factory";
 import { json, mockFetch } from "./test-utils";
 import { heldUp, liveRun, waitingIssue } from "./test-fixtures";
 
@@ -44,6 +44,23 @@ describe("parseRun", () => {
 
   it("links an issue of its repo", () => {
     expect(issueUrl({ owner: "acme", repo: "foundry", issue: 12 })).toBe("https://github.com/acme/foundry/issues/12");
+  });
+});
+
+describe("factory workspace names", () => {
+  it("names a run's build workspace by its issue and attempt", () => {
+    expect(runWorkspace({ issue: 12, attempt: 3 })).toBe("fac/12-3");
+  });
+
+  it.each([
+    ["fac/12-3-g1", { run: "fac/12-3", gate: 1 }],
+    ["fac/0-0-g10", { run: "fac/0-0", gate: 10 }],
+  ])("takes the gate workspace %s apart", (name, parts) => {
+    expect(gateWorkspace(name)).toEqual(parts);
+  });
+
+  it.each(["", "fac/12-3", "fac/12-g1", "fac/12-3-g", "fac/12-3-gx", "x/fac/12-3-g1", "fac/12-3-g1/x", "fac/12-3-g1 "])("refuses %j as a gate workspace", (name) => {
+    expect(gateWorkspace(name)).toBeUndefined();
   });
 });
 

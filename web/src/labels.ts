@@ -31,6 +31,8 @@ export function couldNot(what: string, error: unknown): string {
 
 export type Glyph = "starting" | "working" | "waiting" | "ready" | "done" | "failed" | "stuck" | "away";
 
+export const sessionEnded = (state: SessionState): boolean => state === "finished" || state === "failed";
+
 export const sessionGlyph: Record<SessionState, Glyph> = {
   starting: "starting",
   working: "working",

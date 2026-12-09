@@ -10,12 +10,14 @@ publish.workspace = true
 foundry-holder.workspace = true
 foundry-proto.workspace = true
 
+alacritty_terminal.workspace = true
 axum.workspace = true
 bytes.workspace = true
 clap.workspace = true
 futures.workspace = true
 icu_normalizer.workspace = true
 jiff.workspace = true
+miniz_oxide.workspace = true
 nix.workspace = true
 ring.workspace = true
 rusqlite.workspace = true

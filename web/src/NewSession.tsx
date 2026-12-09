@@ -1,8 +1,9 @@
 import { useMutation } from "@tanstack/react-query";
-import { useState, type ReactElement } from "react";
+import { useRef, useState, type ReactElement } from "react";
 import { Dialog } from "radix-ui";
-import { startSession } from "./api";
+import { AttachButton, addFiles, FileChips } from "./Attachments";
 import { couldNot } from "./labels";
+import { FileNotSent, sendThenStart } from "./launch";
 import { FirstPrompt, promptOf } from "./FirstPrompt";
 import { button, field, Modal, primaryButton } from "./Modal";
 
@@ -21,14 +22,27 @@ export function NewSession({
 }) {
   const [open, setOpen] = useState(!!onClose);
   const [prompt, setPrompt] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
+  const [refusals, setRefusals] = useState<string[]>([]);
+  const sending = useRef<AbortController>(null);
   const start = useMutation({
-    mutationFn: (input: { model: string; prompt?: string }) => startSession(workspace, input.model, input.prompt),
+    mutationFn: (input: { model: string; prompt?: string; files: File[]; signal: AbortSignal }) => sendThenStart(workspace, input.model, input.prompt, input.files, input.signal),
   });
   const change = (next: boolean) => {
+    sending.current?.abort();
     setOpen(next);
-    if (next) setPrompt("");
-    else onClose?.();
+    if (next) {
+      setPrompt("");
+      setFiles([]);
+      setRefusals([]);
+    } else onClose?.();
     start.reset();
+  };
+  const attach = (added: File[]) => {
+    if (added.length === 0) return;
+    const next = addFiles(files, added);
+    setRefusals(next.refused);
+    setFiles(next.files);
   };
 
   return (
@@ -37,8 +51,10 @@ export function NewSession({
         className="mt-3 space-y-3"
         onSubmit={(event) => {
           event.preventDefault();
+          if (start.isPending) return;
           const model = String(new FormData(event.currentTarget).get("model"));
-          start.mutate({ model, prompt: promptOf(prompt) }, {
+          sending.current = new AbortController();
+          start.mutate({ model, prompt: promptOf(prompt), files, signal: sending.current.signal }, {
               onSuccess: (session) => {
                 onStarted?.(session);
                 change(false);
@@ -50,10 +66,25 @@ export function NewSession({
           Model
           <input name="model" className={field} defaultValue="opus" required />
         </label>
-        <FirstPrompt id={`first-prompt-${workspace}`} value={prompt} onChange={setPrompt} autoFocus />
+        <div>
+          <FirstPrompt id={`first-prompt-${workspace}`} value={prompt} onChange={setPrompt} autoFocus onFiles={start.isPending ? undefined : attach} />
+          <div className="-ml-2 flex items-start">
+            <AttachButton onFiles={attach} disabled={start.isPending} />
+            {files.length > 0 && (
+              <div className="min-w-0 flex-1 py-2">
+                <FileChips files={files} disabled={start.isPending} onRemove={(gone) => setFiles(files.filter((f) => f !== gone))} />
+              </div>
+            )}
+          </div>
+          {refusals.map((refusal) => (
+            <p key={refusal} role="alert" className="text-xs text-red-400">
+              {refusal}
+            </p>
+          ))}
+        </div>
         {start.isError && (
           <p role="alert" className="text-red-400">
-            {couldNot(`start a session in ${name}`, start.error)}
+            {start.error instanceof FileNotSent ? `${start.error.message}. The session did not start.` : couldNot(`start a session in ${name}`, start.error)}
           </p>
         )}
         <div className="flex justify-end gap-2">

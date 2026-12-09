@@ -292,8 +292,11 @@ impl Peers {
     pub(crate) async fn accept_opened(&self, conn: Conn, first: PeerMessage) {
         match first {
             PeerMessage::Relay {
-                machine, terminal, ..
-            } => relay::serve(&self.inner, machine, terminal, conn).await,
+                machine,
+                terminal,
+                size,
+                ..
+            } => relay::serve(&self.inner, machine, terminal, size, conn).await,
             PeerMessage::Call { machine, call, .. } => {
                 call::serve(&self.inner, machine, call, conn).await;
             }

@@ -86,7 +86,7 @@ const waitingAre = (...requests: Placement[]): Routes => ({ "/api/placements": (
 const factoryIs = (overview: FactoryOverview): Routes => ({ "GET /api/factory": () => json(200, overview) });
 const readsOf = (reads: Call[], path: string) => reads.filter((read) => read.url.endsWith(path));
 
-const sockets = (path: string) => FakeSocket.all.filter((s) => s.url.endsWith(path));
+const sockets = (path: string) => FakeSocket.all.filter((s) => s.url.split("?")[0].endsWith(path));
 
 beforeEach(() => {
   localStorage.clear();

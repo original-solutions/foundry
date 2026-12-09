@@ -455,10 +455,7 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     }
     // The gate infers that a send-back reached the session from what the session did after it,
     // so a message waits until the gate has sent the failure and recorded it.
-    if seen
-        .sending
-        .is_some_and(|sending| !seen.sent_back_attempts.contains(&sending.attempt))
-    {
+    if seen.owed_send().is_some() {
         return skip(Skip::GateSendPending);
     }
     // Only a run that would read the issue's activity asks whether the issue is closed. A run
@@ -1719,7 +1716,7 @@ fn resend_first(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::cell::Cell;
     use std::time::Duration;
 
     use foundry_proto::factory::{MachineHeld, RunEvent};
@@ -1732,10 +1729,11 @@ mod tests {
     use super::super::progress::{UNREACHABLE_FOR, read_progress};
     use super::super::testing::*;
     use super::*;
+    use crate::factory::github::fake::Op;
     use crate::factory::github::read::{
         Activity, Comment, Feedback as Item, FeedbackKind as ItemKind, InlineComment as ItemInline,
     };
-    use crate::factory::github::{Commenting, Gh, OtherKind, Tracker, TrackerError};
+    use crate::factory::github::{FakeIssue, Mergeable, PullRequest};
     use crate::factory::ledger::events::{Cause, CauseStep, Event, ResumedFrom};
     use crate::factory::lifecycle::State;
     use crate::factory::messages::{self, LAUNCH_FAILED};
@@ -1778,159 +1776,6 @@ mod tests {
 
     fn setup_terminal() -> TerminalId {
         TerminalId(uuid::Uuid::from_u128(0x7e1))
-    }
-
-    // ----- GitHub: the simulator, with the reads of a feedback round -----
-
-    /// What the hub answers for the reads the simulator has no query for, and every call it
-    /// counts so that the one at an index can be made to fail.
-    #[derive(Default)]
-    struct HubState {
-        feedback: Vec<Item>,
-        activity: Option<Activity>,
-        reads: Vec<String>,
-        counted: usize,
-        fail_at: Option<(usize, bool)>,
-    }
-
-    /// GitHub as a feedback round reads it: the instructors' reviews and comments that a test
-    /// sets, over the simulator for everything else. Every call, the two reads included,
-    /// counts, so the `n`-th can fail with its effect kept or lost.
-    struct Counter {
-        sim: Arc<Sim>,
-        state: Mutex<HubState>,
-    }
-
-    struct Hub(Counter);
-
-    impl std::ops::Deref for Hub {
-        type Target = Counter;
-
-        fn deref(&self) -> &Counter {
-            &self.0
-        }
-    }
-
-    impl Hub {
-        fn new(sim: Arc<Sim>) -> Self {
-            Self(Counter {
-                sim,
-                state: Mutex::new(HubState::default()),
-            })
-        }
-
-        fn counter(&self) -> &Counter {
-            &self.0
-        }
-    }
-
-    impl Counter {
-        fn lock(&self) -> std::sync::MutexGuard<'_, HubState> {
-            self.state.lock().unwrap_or_else(PoisonError::into_inner)
-        }
-
-        fn set_feedback(&self, items: Vec<Item>) {
-            self.lock().feedback = items;
-        }
-
-        fn set_activity(&self, activity: Activity) {
-            self.lock().activity = Some(activity);
-        }
-
-        /// The two reads of a pass, as one line each.
-        fn reads(&self) -> Vec<String> {
-            self.lock().reads.clone()
-        }
-
-        fn forget_reads(&self) {
-            self.lock().reads.clear();
-        }
-
-        /// The calls counted so far.
-        fn counted(&self) -> usize {
-            self.lock().counted
-        }
-
-        /// The call at `index` (counted from the start of the hub) fails; with `lose` it takes
-        /// effect first, as a timeout after GitHub applied the change does.
-        fn fail_at(&self, index: usize, lose: bool) {
-            self.lock().fail_at = Some((index, lose));
-        }
-
-        fn count<T>(
-            &self,
-            run: impl FnOnce() -> Result<T, TrackerError>,
-        ) -> Result<T, TrackerError> {
-            let hit = {
-                let mut state = self.lock();
-                let at = state.counted;
-                state.counted += 1;
-                state.fail_at.filter(|(index, _)| *index == at)
-            };
-            match hit {
-                None => run(),
-                Some((_, lose)) => {
-                    if lose {
-                        let _ = run();
-                    }
-                    Err(TrackerError::Other {
-                        kind: OtherKind::Failed,
-                        message: "`gh` failed: injected failure".into(),
-                    })
-                }
-            }
-        }
-    }
-
-    impl Gh for Counter {
-        fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
-            self.count(|| self.sim.gh(args))
-        }
-    }
-
-    impl Tracker for Hub {
-        crate::factory::github::forward_tracker!(counter => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft);
-
-        fn pr_feedback(
-            &self,
-            _repo: &str,
-            pr: u64,
-            since: &str,
-            floor: &str,
-            instructors: &[String],
-        ) -> Result<Vec<Item>, TrackerError> {
-            self.lock().reads.push(format!(
-                "feedback {pr} {since} {floor} {}",
-                instructors.join(",")
-            ));
-            self.count(|| Ok(self.lock().feedback.clone()))
-        }
-
-        fn activity_since(
-            &self,
-            _repo: &str,
-            issue: u64,
-            since: &str,
-            instructors: &[String],
-        ) -> Result<Activity, TrackerError> {
-            self.lock().reads.push(format!(
-                "activity {issue} {since} {}",
-                instructors.join(",")
-            ));
-            self.count(|| {
-                Ok(self.lock().activity.clone().unwrap_or(Activity {
-                    comments: vec![],
-                    body_edit: None,
-                    dropped: vec![],
-                }))
-            })
-        }
-    }
-
-    impl Commenting for Hub {
-        fn hide(&self, text: &str) -> String {
-            text.to_owned()
-        }
     }
 
     // ----- the fleet -----
@@ -2028,18 +1873,34 @@ mod tests {
         );
         passed_gate(rig, run);
         rig.moved(run, State::Building, State::PrOpen);
-        rig.sim.set_labels(&["factory:pr-open"]);
-        rig.sim.set_assignees(&[LOGIN]);
-        rig.sim.set_pull(
-            12,
-            SimPull {
-                state: "OPEN",
-                draft: false,
-                head: BRANCH.into(),
-                base: base.into(),
-                cross: false,
-            },
-        );
+        if run.issue() != ISSUE {
+            rig.fake.put_issue(
+                REPO,
+                run.issue(),
+                FakeIssue {
+                    history: approval_history(LABELED_AT, "tom", &[]),
+                    ..FakeIssue::default()
+                },
+            );
+        }
+        rig.fake.set_labels(REPO, run.issue(), &["factory:pr-open"]);
+        rig.fake.set_assignees(REPO, run.issue(), &[LOGIN]);
+        rig.fake.set_pull(REPO, pull("OPEN", false, BRANCH, base));
+    }
+
+    fn pull(state: &str, draft: bool, head: &str, base: &str) -> PullRequest {
+        PullRequest {
+            number: 12,
+            is_draft: draft,
+            open: state == "OPEN",
+            merged: state == "MERGED",
+            head_ref: head.into(),
+            cross_repository: false,
+            base_ref: base.into(),
+            head_sha: SHA.into(),
+            mergeable: Mergeable::Mergeable,
+            created_at: LABELED_AT.into(),
+        }
     }
 
     /// A run as `start` leaves it: approved, claimed, its session launched on the build
@@ -2102,8 +1963,8 @@ mod tests {
     /// Everything a test of a round holds.
     struct World {
         rig: Rig,
-        hub: Hub,
         run: RunId,
+        mark: Cell<usize>,
     }
 
     fn slots(runs_free: u32) -> Slots {
@@ -2119,26 +1980,102 @@ mod tests {
         }
 
         fn after(early: &[&str]) -> Self {
-            let mut rig = Rig::new();
+            let mut rig = Rig::on_fake();
             rig.view = fleet().build();
-            let hub = Hub::new(rig.sim.clone());
             let run = run_id(1);
             pr_open_after(&rig, &run, early);
-            Self { rig, hub, run }
+            Self::of(rig, run)
+        }
+
+        fn of(rig: Rig, run: RunId) -> Self {
+            Self {
+                rig,
+                run,
+                mark: Cell::new(0),
+            }
+        }
+
+        fn reads(&self) -> Vec<String> {
+            self.rig.fake.feedback_reads()[self.mark.get()..]
+                .iter()
+                .map(|(op, line)| match op {
+                    Op::PrFeedback => format!("feedback {line}"),
+                    Op::ActivitySince => format!("activity {line}"),
+                    other => unreachable!("{other:?} is not a feedback read"),
+                })
+                .collect()
+        }
+
+        fn forget_reads(&self) {
+            self.mark.set(self.rig.fake.feedback_reads().len());
+        }
+
+        fn counted(&self) -> usize {
+            self.rig.fake.calls().len()
+        }
+
+        fn counted_of(&self, op: Op, line: Option<&str>) -> usize {
+            self.rig
+                .fake
+                .calls()
+                .iter()
+                .filter(|(made, said)| *made == op && line.is_none_or(|line| said == line))
+                .count()
+        }
+
+        fn issue_views(&self) -> usize {
+            self.counted_of(Op::Issue, Some(&ISSUE.to_string()))
+        }
+
+        fn pull_views(&self) -> usize {
+            self.counted_of(Op::PullRequest, None)
+        }
+
+        fn approval_reads(&self) -> usize {
+            self.counted_of(Op::Approval, None)
+                + self.counted_of(Op::ClaimedApproval, None)
+                + self.counted_of(Op::TextCheck, None)
+                + self.counted_of(Op::TextEditedSince, None)
+        }
+
+        fn fail_at(&self, index: usize, lose: bool) {
+            self.rig.fake.fail_at(index, lose);
+        }
+
+        fn set_feedback(&self, items: Vec<Item>) {
+            self.rig.fake.set_feedback(REPO, 12, items);
+        }
+
+        fn set_activity(&self, activity: Activity) {
+            self.rig.fake.set_activity(REPO, ISSUE, activity);
+        }
+
+        fn set_closed(&self, closed: bool) {
+            self.rig.fake.set_closed(REPO, ISSUE, closed);
+        }
+
+        fn labels(&self) -> Vec<String> {
+            self.rig.fake.labels(REPO, ISSUE)
+        }
+
+        fn assignees(&self) -> Vec<String> {
+            self.rig.fake.assignees(REPO, ISSUE)
+        }
+
+        fn comments(&self) -> Vec<String> {
+            self.rig.fake.comments(REPO, ISSUE)
         }
 
         /// A world whose pull request has the review of [`review`] on it.
         fn reviewed() -> Self {
             let world = Self::new();
-            world
-                .hub
-                .set_feedback(vec![review(11, "2026-10-04T11:00:00Z")]);
+            world.set_feedback(vec![review(11, "2026-10-04T11:00:00Z")]);
             world
         }
 
         fn ctx(&self) -> RunContext<'_> {
             RunContext {
-                calls: Calls::new(&self.hub, &self.rig.worker, self.rig.guard.as_ref()),
+                calls: Calls::new(&self.rig.tracker, &self.rig.worker, self.rig.guard.as_ref()),
                 view: &self.rig.view,
                 ledger: &self.rig.ledger,
                 project: &self.rig.project,
@@ -2245,7 +2182,12 @@ mod tests {
 
         /// The run's own writes on GitHub, as one line each.
         fn writes(&self) -> Vec<String> {
-            self.rig.sim.writes()
+            self.rig
+                .fake
+                .writes()
+                .into_iter()
+                .map(|(op, line)| format!("{op:?} {line}"))
+                .collect()
         }
 
         /// The round up to its session: decided, the workspace asked for, its record shown,
@@ -2404,7 +2346,7 @@ mod tests {
             assert_eq!(world.seen().pr_open_since, Some(pass_at));
             assert_eq!(world.go(), FeedbackStep::None);
             let since = second_before(pass_at);
-            assert_eq!(world.hub.reads(), reads(&since, &since));
+            assert_eq!(world.reads(), reads(&since, &since));
         }
     }
 
@@ -2415,11 +2357,15 @@ mod tests {
         fn no_feedback_leaves_the_run_untouched() {
             let world = World::new();
             let before = world.count();
-            let sim_before = world.rig.sim.calls().len();
+            let calls_before = world.counted();
             assert_eq!(world.go(), FeedbackStep::None);
             // Two reads, and a note that they were made: no write on GitHub, no call to a worker.
-            assert_eq!(world.hub.reads(), first_reads(&world));
-            assert_eq!(world.rig.sim.calls().len(), sim_before);
+            assert_eq!(world.reads(), first_reads(&world));
+            let made: Vec<Op> = world.rig.fake.calls()[calls_before..]
+                .iter()
+                .map(|(op, _)| *op)
+                .collect();
+            assert_eq!(made, [Op::PrFeedback, Op::ActivitySince]);
             assert!(world.writes().is_empty());
             assert!(world.rig.worker.calls().is_empty());
             assert_eq!(world.count(), before + 1);
@@ -2428,27 +2374,27 @@ mod tests {
             let after = world.count();
             assert_eq!(world.go(), FeedbackStep::None);
             assert_eq!(world.count(), after);
-            assert_eq!(world.hub.reads().len(), 2);
+            assert_eq!(world.reads().len(), 2);
         }
 
         #[test]
         fn feedback_is_read_at_most_once_every_ten_minutes_per_run() {
             let world = World::new();
             assert_eq!(world.go(), FeedbackStep::None);
-            assert_eq!(world.hub.reads(), first_reads(&world));
+            assert_eq!(world.reads(), first_reads(&world));
             assert_eq!(world.steps_of("feedback-read"), ["feedback-read 1 0 clean"]);
             // A millisecond short of ten minutes later: no read, no write, nothing started.
-            world.hub.forget_reads();
+            world.forget_reads();
             let count = world.count();
             world.wait(TEN_MINUTES - Duration::from_millis(1));
             assert_eq!(world.go(), FeedbackStep::None);
-            assert!(world.hub.reads().is_empty());
+            assert!(world.reads().is_empty());
             assert_eq!(world.count(), count);
             assert!(world.rig.worker.calls().is_empty());
             // Ten minutes later it reads again, and records that read.
             world.wait(Duration::from_millis(1));
             assert_eq!(world.go(), FeedbackStep::None);
-            assert_eq!(world.hub.reads().len(), 2);
+            assert_eq!(world.reads().len(), 2);
             assert_eq!(
                 world.steps_of("feedback-read"),
                 ["feedback-read 1 0 clean", "feedback-read 1 600000 clean"]
@@ -2460,10 +2406,10 @@ mod tests {
             let mut world = World::new();
             world.rig.settings.fleet.feedback_seconds = 0;
             assert_eq!(world.go(), FeedbackStep::None);
-            world.hub.forget_reads();
+            world.forget_reads();
             world.wait(Duration::from_secs(60));
             assert_eq!(world.go(), FeedbackStep::None);
-            assert_eq!(world.hub.reads().len(), 2);
+            assert_eq!(world.reads().len(), 2);
             assert_eq!(
                 world.steps_of("feedback-read"),
                 ["feedback-read 1 0 clean", "feedback-read 1 60000 clean"]
@@ -2475,14 +2421,14 @@ mod tests {
             let mut world = World::new();
             world.rig.settings.fleet.feedback_seconds = 120;
             assert_eq!(world.go(), FeedbackStep::None);
-            world.hub.forget_reads();
+            world.forget_reads();
             world.wait(Duration::from_secs(119));
             assert_eq!(world.go(), FeedbackStep::None);
-            assert!(world.hub.reads().is_empty());
+            assert!(world.reads().is_empty());
             assert_eq!(world.steps_of("feedback-read"), ["feedback-read 1 0 clean"]);
             world.wait(Duration::from_secs(1));
             assert_eq!(world.go(), FeedbackStep::None);
-            assert_eq!(world.hub.reads().len(), 2);
+            assert_eq!(world.reads().len(), 2);
             assert_eq!(
                 world.steps_of("feedback-read"),
                 ["feedback-read 1 0 clean", "feedback-read 1 120000 clean"]
@@ -2496,7 +2442,7 @@ mod tests {
             world.rig.step(&world.run, "feedback-read 1 0 clean");
             world.wait(Duration::from_secs(60));
             assert_eq!(world.go(), FeedbackStep::None);
-            assert!(world.hub.reads().is_empty());
+            assert!(world.reads().is_empty());
             assert!(world.rig.worker.calls().is_empty());
             world.wait(TEN_MINUTES);
             assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
@@ -2505,12 +2451,12 @@ mod tests {
         #[test]
         fn a_read_that_fails_also_waits_for_the_next_one() {
             let world = World::new();
-            world.hub.fail_at(0, false);
+            world.fail_at(0, false);
             assert!(world.try_go().is_err());
             assert_eq!(world.steps_of("feedback-read"), ["feedback-read 1 0"]);
-            world.hub.forget_reads();
+            world.forget_reads();
             assert_eq!(world.go(), FeedbackStep::None);
-            assert!(world.hub.reads().is_empty());
+            assert!(world.reads().is_empty());
         }
 
         #[test]
@@ -2535,7 +2481,7 @@ mod tests {
                 }
                 world.wait(Duration::from_secs(60));
                 assert_eq!(world.go(), FeedbackStep::None, "{name}");
-                assert_eq!(world.hub.reads(), first_reads(&world), "{name}");
+                assert_eq!(world.reads(), first_reads(&world), "{name}");
                 assert_eq!(
                     world.steps_of("feedback-read").last().map(String::as_str),
                     Some("feedback-read 1 60000 clean"),
@@ -2555,11 +2501,11 @@ mod tests {
             let clean = time_of(&world, "feedback-read", " clean");
             assert!(clean > since_ms + 90_000);
             // The next read pages back only to a minute and a second before that read.
-            world.hub.forget_reads();
+            world.forget_reads();
             world.wait(TEN_MINUTES);
             assert_eq!(world.go(), FeedbackStep::None);
             assert_eq!(
-                world.hub.reads(),
+                world.reads(),
                 reads(&second_before(since_ms), &second_before(clean - 60_000))
             );
         }
@@ -2573,18 +2519,18 @@ mod tests {
             assert_eq!(world.go(), FeedbackStep::None);
             let clean = time_of(&world, "feedback-read", " clean");
             world.wait(TEN_MINUTES);
-            world.hub.fail_at(world.hub.counted(), false);
+            world.fail_at(world.counted(), false);
             assert!(world.try_go().is_err());
             // The failed read has a step of its own, with no mark of a clean read.
             assert_eq!(
                 world.steps_of("feedback-read").last().map(String::as_str),
                 Some("feedback-read 1 1200000")
             );
-            world.hub.forget_reads();
+            world.forget_reads();
             world.wait(TEN_MINUTES);
             assert_eq!(world.go(), FeedbackStep::None);
             assert_eq!(
-                world.hub.reads(),
+                world.reads(),
                 reads(&second_before(since_ms), &second_before(clean - 60_000))
             );
         }
@@ -2602,7 +2548,7 @@ mod tests {
             let world = World::after(&["feedback-read 1 0 clean"]);
             world.wait(TEN_MINUTES);
             assert_eq!(world.go(), FeedbackStep::None);
-            assert_eq!(world.hub.reads(), first_reads(&world));
+            assert_eq!(world.reads(), first_reads(&world));
         }
 
         #[test]
@@ -2618,7 +2564,7 @@ mod tests {
                 world.rig.step(&world.run, step);
                 world.wait(TEN_MINUTES);
                 assert_eq!(world.go(), FeedbackStep::None, "{name}");
-                assert_eq!(world.hub.reads(), first_reads(&world), "{name}");
+                assert_eq!(world.reads(), first_reads(&world), "{name}");
             }
         }
 
@@ -2633,12 +2579,12 @@ mod tests {
             assert_eq!(world.go(), FeedbackStep::None);
             let clean = time_of(&world, "feedback-read", " clean");
             world.rig.step(&world.run, "feedback-read 1 1200000");
-            world.hub.forget_reads();
+            world.forget_reads();
             world.wait(TEN_MINUTES * 2);
             assert_eq!(world.go(), FeedbackStep::None);
             let since = world.seen().pr_open_since.unwrap();
             assert_eq!(
-                world.hub.reads(),
+                world.reads(),
                 reads(&second_before(since), &second_before(clean - 60_000))
             );
         }
@@ -2647,14 +2593,14 @@ mod tests {
         fn a_decided_relaunch_is_finished_within_the_ten_minutes_without_a_read() {
             let world = World::reviewed();
             assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
-            let reads_made = world.hub.reads();
+            let reads_made = world.reads();
             assert_eq!(reads_made.len(), 2);
             world.rig.worker.on_create(Ok(fresh()));
             assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
             // The decision's own pass read the feedback a moment ago: nothing is read again.
-            assert_eq!(world.hub.reads(), reads_made);
+            assert_eq!(world.reads(), reads_made);
             assert_eq!(world.steps_of("feedback-read"), ["feedback-read 1 0"]);
-            assert_eq!(world.rig.sim.labels(), ["factory:building"]);
+            assert_eq!(world.labels(), ["factory:building"]);
         }
 
         #[test]
@@ -2666,8 +2612,8 @@ mod tests {
             world.pad(100);
             passed_gate(&world.rig, &world.run);
             world.rig.moved(&world.run, State::Building, State::PrOpen);
-            world.hub.forget_reads();
-            world.hub.set_feedback(vec![]);
+            world.forget_reads();
+            world.set_feedback(vec![]);
             world.wait(TEN_MINUTES);
             assert_eq!(world.go(), FeedbackStep::None);
             // The window starts over at that pass, so what the feedback session posted as the
@@ -2675,7 +2621,7 @@ mod tests {
             let again = world.seen().pr_open_since.unwrap();
             assert_eq!(again, world.seen().pass.unwrap().at_ms);
             let since = second_before(again);
-            assert_eq!(world.hub.reads(), reads(&since, &since));
+            assert_eq!(world.reads(), reads(&since, &since));
         }
 
         #[test]
@@ -2685,7 +2631,7 @@ mod tests {
             assert_eq!(world.go(), FeedbackStep::None);
             let since = second_before(world.seen().pr_open_since.unwrap());
             assert_eq!(
-                world.hub.reads(),
+                world.reads(),
                 vec![
                     format!("feedback 12 {since} {since} rawphp,tom"),
                     format!("activity {ISSUE} {since} rawphp,tom"),
@@ -2708,7 +2654,7 @@ mod tests {
                 },
             );
             world.rig.step(&world.run, "comment-dropped 43");
-            world.hub.set_activity(activity(vec![
+            world.set_activity(activity(vec![
                 issue_comment("42", "2026-10-04T11:00:00Z", "forwarded"),
                 issue_comment("43", "2026-10-04T11:01:00Z", "dropped"),
             ]));
@@ -2716,7 +2662,7 @@ mod tests {
             assert!(world.decisions().is_empty());
             assert!(world.rig.worker.calls().is_empty());
             // The filter is per id: a third comment in the same answer is relaunched alone.
-            world.hub.set_activity(activity(vec![
+            world.set_activity(activity(vec![
                 issue_comment("42", "2026-10-04T11:00:00Z", "forwarded"),
                 issue_comment("43", "2026-10-04T11:01:00Z", "dropped"),
                 issue_comment("44", "2026-10-04T11:02:00Z", "new"),
@@ -2810,13 +2756,19 @@ mod tests {
                 [format!("feedback-machine 1 {}", m1())]
             );
             // GitHub: the pull request a draft again, the issue ours and `building`.
-            assert_eq!(world.rig.sim.labels(), ["factory:building"]);
-            assert_eq!(world.rig.sim.assignees(), [LOGIN]);
-            let writes = world.writes().join("\n");
-            assert!(writes.contains("pr ready 12"), "{writes}");
-            assert!(writes.contains("--undo"), "{writes}");
-            assert!(writes.contains("Factory status:** building"), "{writes}");
-            assert!(writes.contains("- Machine: foundry-w1"), "{writes}");
+            assert_eq!(world.labels(), ["factory:building"]);
+            assert_eq!(world.assignees(), [LOGIN]);
+            assert_eq!(world.counted_of(Op::MarkPrDraft, Some("12")), 1);
+            let building: Vec<String> = world
+                .writes()
+                .into_iter()
+                .filter(|write| write.contains("Factory status:** building"))
+                .collect();
+            assert_eq!(building.len(), 1, "{building:?}");
+            assert!(
+                building[0].contains("- Machine: foundry-w1"),
+                "{building:?}"
+            );
             let moved = world
                 .events()
                 .into_iter()
@@ -2904,8 +2856,8 @@ mod tests {
             );
             // The status comment is written again once the session is known, naming it (the
             // comment hides the id itself, as it hides any long word).
-            let status = world.writes().pop().unwrap();
-            assert!(status.starts_with("api -X PATCH"), "{status}");
+            let (op, status) = world.rig.fake.writes().pop().unwrap();
+            assert_eq!(op, Op::EditIssueComment, "{status}");
             assert!(status.contains("Factory status:** building"), "{status}");
             assert!(status.contains("- Machine: foundry-w1"), "{status}");
             assert!(!status.contains("Session: none"), "{status}");
@@ -2928,11 +2880,11 @@ mod tests {
             let world = World::new();
             let mut late = review(11, "2026-10-04T12:00:00Z");
             late.created_at = "2026-10-04T12:00:00Z".into();
-            world.hub.set_feedback(vec![
+            world.set_feedback(vec![
                 late.clone(),
                 pr_comment(21, "2026-10-04T11:00:00Z", "pr first"),
             ]);
-            world.hub.set_activity(activity(vec![issue_comment(
+            world.set_activity(activity(vec![issue_comment(
                 "42",
                 "2026-10-04T13:00:00Z",
                 "issue last",
@@ -2966,7 +2918,7 @@ mod tests {
         #[test]
         fn an_item_that_was_sent_is_not_sent_again_and_neither_is_an_edited_one() {
             let mut world = World::reviewed();
-            world.hub.set_activity(activity(vec![issue_comment(
+            world.set_activity(activity(vec![issue_comment(
                 "42",
                 "2026-10-04T13:00:00Z",
                 "issue",
@@ -2980,8 +2932,8 @@ mod tests {
             // The same items are still on GitHub, one of them edited since.
             let mut edited = review(11, "2026-10-04T11:00:00Z");
             edited.body = "Edited: never mind".into();
-            world.hub.set_feedback(vec![edited]);
-            world.hub.set_activity(activity(vec![issue_comment(
+            world.set_feedback(vec![edited]);
+            world.set_activity(activity(vec![issue_comment(
                 "42",
                 "2026-10-04T13:00:00Z",
                 "edited issue comment",
@@ -2992,7 +2944,7 @@ mod tests {
             assert_eq!(world.starts().len(), 1);
             assert_eq!(world.count(), count + 1, "the read's own step only");
             // A new item is sent, alone, as the second round.
-            world.hub.set_feedback(vec![
+            world.set_feedback(vec![
                 review(11, "2026-10-04T11:00:00Z"),
                 pr_comment(30, "2026-10-04T14:00:00Z", "one more"),
             ]);
@@ -3076,6 +3028,7 @@ mod tests {
                 world.rig.view = showing();
                 world.rig.guard = Box::new(HeldFor::new(checks));
                 let cut = world.try_go().is_err();
+                let asked = world.archives().len();
                 world.rig.guard = Box::new(crate::factory::worker::AlwaysHeld(1));
                 let between = !world.steps_of("feedback-archiving").is_empty()
                     && world.steps_of("feedback-archive-asked").is_empty();
@@ -3102,7 +3055,7 @@ mod tests {
                     );
                     assert_eq!(world.creates().len(), 1, "{label}");
                     let archives = world.archives();
-                    assert!(archives.len() >= 2, "{label}: {archives:?}");
+                    assert_eq!(archives.len(), asked + 2, "{label}: {archives:?}");
                     assert!(
                         archives
                             .iter()
@@ -3175,7 +3128,7 @@ mod tests {
             assert!(world.writes().is_empty());
             assert!(world.rig.worker.calls().is_empty());
             assert!(world.decisions().is_empty());
-            assert_eq!(world.rig.sim.labels(), ["factory:pr-open"]);
+            assert_eq!(world.labels(), ["factory:pr-open"]);
             // The issue stays `pr-open`, and the wait counts for nothing.
             world.wait(Duration::from_secs(3600));
             world.pad(100);
@@ -3191,7 +3144,7 @@ mod tests {
             assert_eq!(seen.working_since, None);
             // The feedback is read again when a slot is free, and the round starts then.
             assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
-            assert_eq!(world.rig.sim.labels(), ["factory:building"]);
+            assert_eq!(world.labels(), ["factory:building"]);
         }
 
         #[test]
@@ -3209,12 +3162,12 @@ mod tests {
                 world.try_pass(&mut none_free, &mut reserved).unwrap(),
                 waiting
             );
-            assert_eq!(world.hub.reads(), first_reads(&world));
+            assert_eq!(world.reads(), first_reads(&world));
             assert_eq!(world.steps_of("feedback-read"), ["feedback-read 1 0 found"]);
             // The passes before `feedback_seconds` are over ask GitHub nothing, write nothing and
             // say the same.
-            world.hub.forget_reads();
-            let (calls, count) = (world.hub.counted(), world.count());
+            world.forget_reads();
+            let (calls, count) = (world.counted(), world.count());
             for _ in 0..9 {
                 world.wait(Duration::from_secs(60));
                 assert_eq!(
@@ -3222,8 +3175,8 @@ mod tests {
                     waiting
                 );
             }
-            assert_eq!(world.hub.counted(), calls);
-            assert!(world.hub.reads().is_empty());
+            assert_eq!(world.counted(), calls);
+            assert!(world.reads().is_empty());
             assert_eq!(world.count(), count);
             assert!(world.writes().is_empty());
             assert!(world.rig.worker.calls().is_empty());
@@ -3234,7 +3187,7 @@ mod tests {
                 world.try_pass(&mut none_free, &mut reserved).unwrap(),
                 waiting
             );
-            assert_eq!(world.hub.reads(), first_reads(&world));
+            assert_eq!(world.reads(), first_reads(&world));
             assert_eq!(
                 world.steps_of("feedback-read"),
                 ["feedback-read 1 0 found", "feedback-read 1 600000 found"]
@@ -3255,7 +3208,7 @@ mod tests {
                 world.try_pass(&mut none_free, &mut reserved).unwrap(),
                 FeedbackStep::Waiting { .. }
             ));
-            world.hub.forget_reads();
+            world.forget_reads();
             world.wait(Duration::from_secs(60));
             let reads = first_reads(&world);
             // A slot is free: the feedback is read now, though no read is due, and decided.
@@ -3268,8 +3221,8 @@ mod tests {
                     items: 1
                 }
             );
-            assert_eq!(world.hub.reads(), reads);
-            assert_eq!(world.rig.sim.labels(), ["factory:building"]);
+            assert_eq!(world.reads(), reads);
+            assert_eq!(world.labels(), ["factory:building"]);
         }
 
         #[test]
@@ -3282,18 +3235,18 @@ mod tests {
             };
             assert!(reason.starts_with("mac:"), "{reason}");
             assert_eq!(world.steps_of("feedback-read"), ["feedback-read 1 0 found"]);
-            world.hub.forget_reads();
-            let (calls, count) = (world.hub.counted(), world.count());
+            world.forget_reads();
+            let (calls, count) = (world.counted(), world.count());
             world.wait(Duration::from_secs(60));
             assert_eq!(world.go(), FeedbackStep::Waiting { reason });
-            assert_eq!(world.hub.counted(), calls);
+            assert_eq!(world.counted(), calls);
             assert_eq!(world.count(), count);
             // The machine has room: the next pass reads and decides.
             world.rig.view = fleet().build();
             world.wait(Duration::from_secs(60));
             let reads = first_reads(&world);
             assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
-            assert_eq!(world.hub.reads(), reads);
+            assert_eq!(world.reads(), reads);
         }
 
         #[test]
@@ -3310,7 +3263,7 @@ mod tests {
             // Only the found read's step is written.
             assert_eq!(world.count(), before + 1);
             assert!(world.writes().is_empty());
-            assert_eq!(world.rig.sim.labels(), ["factory:pr-open"]);
+            assert_eq!(world.labels(), ["factory:pr-open"]);
             // No machine at all.
             world.rig.view = StoreView::builder().build();
             assert!(matches!(world.go(), FeedbackStep::Waiting { .. }));
@@ -3369,17 +3322,17 @@ mod tests {
 
         #[test]
         fn an_issue_the_runner_left_in_pr_open_with_no_foundry_run_is_not_read_for_feedback() {
-            let rig = Rig::new();
-            let hub = Hub::new(rig.sim.clone());
-            hub.set_feedback(vec![review(11, "2026-10-04T11:00:00Z")]);
-            rig.sim.set_labels(&["factory:pr-open"]);
+            let rig = Rig::on_fake();
+            rig.fake.set_pull(REPO, pull("OPEN", false, BRANCH, "main"));
+            rig.fake
+                .set_feedback(REPO, 12, vec![review(11, "2026-10-04T11:00:00Z")]);
+            rig.fake.set_labels(REPO, ISSUE, &["factory:pr-open"]);
             let run = run_id(1);
-            let world = World { rig, hub, run };
+            let world = World::of(rig, run);
             assert_eq!(world.go(), FeedbackStep::None);
             // No call to GitHub, none to a worker, and nothing written to the ledger.
-            assert_eq!(world.hub.counted(), 0);
-            assert!(world.hub.reads().is_empty());
-            assert!(world.rig.sim.calls().is_empty());
+            assert_eq!(world.counted(), 0);
+            assert!(world.reads().is_empty());
             assert!(world.rig.worker.calls().is_empty());
             assert!(world.events().is_empty());
             // A run that only began, with no session and no gate pass, is not read either.
@@ -3395,22 +3348,22 @@ mod tests {
             );
             let count = world.count();
             assert_eq!(world.go(), FeedbackStep::None);
-            assert_eq!(world.hub.counted(), 0);
+            assert_eq!(world.counted(), 0);
             assert_eq!(world.count(), count);
         }
 
         #[test]
         fn a_run_that_is_not_waiting_in_pr_open_is_left_alone() {
             // Building, with a session: the feedback step does nothing and asks GitHub nothing.
-            let rig = Rig::new();
+            let rig = Rig::on_fake();
             let run = run_id(1);
             pr_open_after(&rig, &run, &[]);
             rig.moved(&run, State::PrOpen, State::Building);
-            let hub = Hub::new(rig.sim.clone());
-            hub.set_feedback(vec![review(11, "2026-10-04T11:00:00Z")]);
-            let building = World { rig, hub, run };
+            rig.fake
+                .set_feedback(REPO, 12, vec![review(11, "2026-10-04T11:00:00Z")]);
+            let building = World::of(rig, run);
             assert_eq!(building.go(), FeedbackStep::None);
-            assert_eq!(building.hub.counted(), 0);
+            assert_eq!(building.counted(), 0);
             // Finished.
             let finished = World::reviewed();
             finished
@@ -3426,12 +3379,12 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(finished.go(), FeedbackStep::None);
-            assert_eq!(finished.hub.counted(), 0);
+            assert_eq!(finished.counted(), 0);
             // Stuck.
             let stuck = World::reviewed();
             stuck.rig.moved(&stuck.run, State::PrOpen, State::Stuck);
             assert_eq!(stuck.go(), FeedbackStep::None);
-            assert_eq!(stuck.hub.counted(), 0);
+            assert_eq!(stuck.counted(), 0);
             // A stop asked for of a building run is the stop step's. (The line of a run in
             // `pr-open` is the gate's stale one, and the run is read: see the next case.)
             let stopping = World::reviewed();
@@ -3445,7 +3398,7 @@ mod tests {
                 .rig
                 .moved(&stopping.run, State::PrOpen, State::Building);
             assert_eq!(stopping.go(), FeedbackStep::None);
-            assert_eq!(stopping.hub.counted(), 0);
+            assert_eq!(stopping.counted(), 0);
         }
 
         #[test]
@@ -3471,7 +3424,7 @@ mod tests {
                     items: 1
                 }
             );
-            assert_eq!(world.hub.reads(), first);
+            assert_eq!(world.reads(), first);
             assert_eq!(world.decisions().len(), 2);
         }
 
@@ -3496,7 +3449,7 @@ mod tests {
                 &mut Reserved::default(),
             );
             assert_eq!(step.unwrap(), FeedbackStep::None);
-            assert_eq!(world.hub.counted(), 0);
+            assert_eq!(world.counted(), 0);
             assert_eq!(world.rig.events(&other).len(), count);
         }
 
@@ -3514,7 +3467,7 @@ mod tests {
             );
             assert!(world.seen().regating);
             assert_eq!(world.go(), FeedbackStep::None);
-            assert_eq!(world.hub.counted(), 0);
+            assert_eq!(world.counted(), 0);
         }
 
         #[test]
@@ -3531,7 +3484,7 @@ mod tests {
             assert!(!world.seen().regating);
             let count = world.count();
             assert_eq!(world.go(), FeedbackStep::None);
-            assert_eq!(world.hub.counted(), 0);
+            assert_eq!(world.counted(), 0);
             assert_eq!(world.count(), count, "nothing is written");
             assert!(world.rig.worker.calls().is_empty());
         }
@@ -3563,7 +3516,7 @@ mod tests {
             );
             let count = world.count();
             assert_eq!(world.go(), FeedbackStep::None);
-            assert_eq!(world.hub.counted(), 0);
+            assert_eq!(world.counted(), 0);
             assert_eq!(world.count(), count);
         }
     }
@@ -3643,7 +3596,7 @@ mod tests {
             world.rig.worker.on_create(Ok(fresh()));
             assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
             let written = world.events();
-            let Rig { _dir, ledger, .. } = Rig::new();
+            let Rig { _dir, ledger, .. } = Rig::on_fake();
             world.rig.ledger = ledger;
             world.rig._dir = _dir;
             for event in written {
@@ -3686,11 +3639,11 @@ mod tests {
         #[test]
         fn a_changed_issue_text_sends_the_run_stuck_and_nothing_is_launched() {
             let world = World::reviewed();
-            world.rig.sim.set_approval(approval_answer(
-                LABELED_AT,
-                "tom",
-                &[("2026-10-04T10:30:00Z", "eve")],
-            ));
+            world.rig.fake.set_history(
+                REPO,
+                ISSUE,
+                approval_history(LABELED_AT, "tom", &[("2026-10-04T10:30:00Z", "eve")]),
+            );
             assert_eq!(
                 world.go(),
                 FeedbackStep::Stuck {
@@ -3700,19 +3653,43 @@ mod tests {
             assert!(world.rig.worker.calls().is_empty());
             assert!(world.decisions().is_empty());
             assert!(world.seen().feedback_sent.is_empty());
-            assert_eq!(world.rig.sim.labels(), ["factory:stuck"]);
-            assert!(
-                world.writes().join("\n").contains("--undo"),
+            assert_eq!(world.labels(), ["factory:stuck"]);
+            assert_eq!(
+                world.counted_of(Op::MarkPrDraft, Some("12")),
+                1,
                 "a draft again"
             );
             assert!(world.rig.finished(&world.run));
         }
 
         #[test]
-        fn an_edit_history_that_cannot_be_judged_sends_the_run_stuck_with_the_same_words() {
+        fn a_cut_off_edit_history_sends_the_run_stuck_as_unverifiable() {
             let world = World::reviewed();
-            // A history that shows no edit but for which the timeline is cut off.
-            world.rig.sim.set_approval("{\"data\": null}".into());
+            let mut history = approval_history(LABELED_AT, "tom", &[]);
+            history.timeline_items.total_count = 2;
+            world.rig.fake.set_history(REPO, ISSUE, history);
+            assert_eq!(
+                world.go(),
+                FeedbackStep::Stuck {
+                    reason: messages::CANNOT_VERIFY_DURING_BUILD.into()
+                }
+            );
+            assert!(world.rig.worker.calls().is_empty());
+            assert!(world.decisions().is_empty());
+            assert!(world.seen().feedback_sent.is_empty());
+            assert_eq!(world.labels(), ["factory:stuck"]);
+            assert_eq!(world.counted_of(Op::MarkPrDraft, Some("12")), 1);
+            assert_eq!(
+                world.events().pop().unwrap().cause.unwrap()["reason"],
+                crate::factory::runs::UNVERIFIED_CODE
+            );
+            assert!(world.rig.finished(&world.run));
+        }
+
+        #[test]
+        fn an_edit_history_that_cannot_be_read_is_an_error_and_nothing_is_launched() {
+            let world = World::reviewed();
+            world.rig.fake.fail(Op::TextCheck, 1);
             let step = world.try_go();
             assert!(
                 step.is_err(),
@@ -3725,16 +3702,10 @@ mod tests {
         #[test]
         fn a_merged_pull_request_ends_the_run_and_the_feedback_is_not_sent() {
             let world = World::reviewed();
-            world.rig.sim.set_pull(
-                12,
-                SimPull {
-                    state: "MERGED",
-                    draft: false,
-                    head: BRANCH.into(),
-                    base: "main".into(),
-                    cross: false,
-                },
-            );
+            world
+                .rig
+                .fake
+                .set_pull(REPO, pull("MERGED", false, BRANCH, "main"));
             assert_eq!(world.go(), FeedbackStep::Ended);
             assert!(world.rig.worker.calls().is_empty());
             assert!(world.decisions().is_empty());
@@ -3744,22 +3715,16 @@ mod tests {
             assert_eq!(end.data["pr_end"], "merged");
             // Nothing was written on GitHub.
             assert!(world.writes().is_empty());
-            assert_eq!(world.rig.sim.labels(), ["factory:pr-open"]);
+            assert_eq!(world.labels(), ["factory:pr-open"]);
         }
 
         #[test]
         fn a_closed_pull_request_ends_the_run_too() {
             let world = World::reviewed();
-            world.rig.sim.set_pull(
-                12,
-                SimPull {
-                    state: "CLOSED",
-                    draft: false,
-                    head: BRANCH.into(),
-                    base: "main".into(),
-                    cross: false,
-                },
-            );
+            world
+                .rig
+                .fake
+                .set_pull(REPO, pull("CLOSED", false, BRANCH, "main"));
             assert_eq!(world.go(), FeedbackStep::Ended);
             assert_eq!(world.events().pop().unwrap().data["pr_end"], "closed");
             assert!(world.rig.worker.calls().is_empty());
@@ -3768,7 +3733,7 @@ mod tests {
         #[test]
         fn a_closed_issue_is_a_persons_move_and_the_feedback_is_not_sent() {
             let world = World::reviewed();
-            world.rig.sim.set_closed(true);
+            world.set_closed(true);
             assert_eq!(world.go(), FeedbackStep::Abandoned);
             assert!(world.rig.worker.calls().is_empty());
             assert!(world.decisions().is_empty());
@@ -3779,16 +3744,10 @@ mod tests {
         fn a_branch_that_is_not_a_plain_name_is_not_passed_to_a_session() {
             for head in ["x; rm -rf ~", "-x", "has space", "ünï", "a..b", ""] {
                 let world = World::reviewed();
-                world.rig.sim.set_pull(
-                    12,
-                    SimPull {
-                        state: "OPEN",
-                        draft: false,
-                        head: head.into(),
-                        base: "main".into(),
-                        cross: false,
-                    },
-                );
+                world
+                    .rig
+                    .fake
+                    .set_pull(REPO, pull("OPEN", false, head, "main"));
                 assert_eq!(
                     world.go(),
                     FeedbackStep::Stuck {
@@ -3797,23 +3756,17 @@ mod tests {
                     "{head:?}"
                 );
                 assert!(world.decisions().is_empty(), "{head:?}");
-                assert_eq!(world.rig.sim.labels(), ["factory:stuck"], "{head:?}");
+                assert_eq!(world.labels(), ["factory:stuck"], "{head:?}");
             }
         }
 
         #[test]
         fn a_pull_request_branch_named_a_dot_dot_b_is_refused_before_any_workspace_is_asked_for() {
             let world = World::reviewed();
-            world.rig.sim.set_pull(
-                12,
-                SimPull {
-                    state: "OPEN",
-                    draft: false,
-                    head: "a..b".into(),
-                    base: "main".into(),
-                    cross: false,
-                },
-            );
+            world
+                .rig
+                .fake
+                .set_pull(REPO, pull("OPEN", false, "a..b", "main"));
             assert_eq!(
                 world.go(),
                 FeedbackStep::Stuck {
@@ -3827,7 +3780,7 @@ mod tests {
             assert!(world.steps_of("feedback-requested").is_empty());
             assert!(world.rig.finished(&world.run));
             // The comment says the factory could not launch, and holds no word of the branch.
-            let comment = world.rig.sim.comments().join("\n");
+            let comment = world.comments().join("\n");
             assert!(comment.contains(LAUNCH_FAILED), "{comment}");
             assert!(!comment.contains("a..b"), "{comment}");
         }
@@ -3840,13 +3793,13 @@ mod tests {
             reason: &str,
             said: &str,
         ) {
-            world.rig.sim.fail("issue comment", 1);
+            world.rig.fake.fail(Op::CreateIssueComment, 1);
             assert!(world.try_go().is_err());
             let seen = world.seen();
             assert!(seen.stuck_stop.is_some());
             assert_eq!(seen.state, Some(State::PrOpen));
             assert!(!seen.finished);
-            assert!(world.rig.sim.comments().is_empty());
+            assert!(world.comments().is_empty());
             assert_eq!(
                 world.go(),
                 FeedbackStep::Stuck {
@@ -3854,8 +3807,8 @@ mod tests {
                 }
             );
             assert!(world.rig.finished(&world.run));
-            assert_eq!(world.rig.sim.labels(), ["factory:stuck"]);
-            let comments = world.rig.sim.comments();
+            assert_eq!(world.labels(), ["factory:stuck"]);
+            let comments = world.comments();
             let stuck: Vec<&String> = comments
                 .iter()
                 .filter(|comment| comment.contains("could not finish this issue"))
@@ -3876,15 +3829,15 @@ mod tests {
             fn a_pr_open_stuck_path_finished_by_the_next_pass_names_the_machine_of_the_session_it_placed()
              {
                 let world = World::reviewed();
-                world.rig.sim.set_approval(approval_answer(
-                    LABELED_AT,
-                    "tom",
-                    &[("2026-10-04T10:30:00Z", "eve")],
-                ));
-                world.rig.sim.fail("issue comment", 1);
+                world.rig.fake.set_history(
+                    REPO,
+                    ISSUE,
+                    approval_history(LABELED_AT, "tom", &[("2026-10-04T10:30:00Z", "eve")]),
+                );
+                world.rig.fake.fail(Op::CreateIssueComment, 1);
                 assert!(world.try_go().is_err());
                 assert!(matches!(world.go(), FeedbackStep::Stuck { .. }));
-                let comments = world.rig.sim.comments();
+                let comments = world.comments();
                 let stuck = comments
                     .iter()
                     .find(|comment| comment.contains("could not finish this issue"))
@@ -3896,11 +3849,11 @@ mod tests {
         #[test]
         fn a_text_stop_from_pr_open_cut_before_the_move_is_finished_by_the_next_pass() {
             let world = World::reviewed();
-            world.rig.sim.set_approval(approval_answer(
-                LABELED_AT,
-                "tom",
-                &[("2026-10-04T10:30:00Z", "eve")],
-            ));
+            world.rig.fake.set_history(
+                REPO,
+                ISSUE,
+                approval_history(LABELED_AT, "tom", &[("2026-10-04T10:30:00Z", "eve")]),
+            );
             a_pr_open_stuck_path_cut_short_is_finished_by_the_next_pass(
                 &world,
                 messages::CHANGED_DURING_BUILD,
@@ -3911,22 +3864,16 @@ mod tests {
         #[test]
         fn a_refused_branch_cut_before_the_move_is_finished_by_the_next_pass() {
             let world = World::reviewed();
-            world.rig.sim.set_pull(
-                12,
-                SimPull {
-                    state: "OPEN",
-                    draft: false,
-                    head: "a..b".into(),
-                    base: "main".into(),
-                    cross: false,
-                },
-            );
+            world
+                .rig
+                .fake
+                .set_pull(REPO, pull("OPEN", false, "a..b", "main"));
             a_pr_open_stuck_path_cut_short_is_finished_by_the_next_pass(
                 &world,
                 BRANCH_REFUSED,
                 LAUNCH_FAILED,
             );
-            let comment = world.rig.sim.comments().join("\n");
+            let comment = world.comments().join("\n");
             assert!(!comment.contains("a..b"), "{comment}");
         }
 
@@ -3939,11 +3886,11 @@ mod tests {
                 world
                     .rig
                     .step(&world.run, "stuck-detail an older private detail");
-                world.rig.sim.set_approval(approval_answer(
-                    LABELED_AT,
-                    "tom",
-                    &[("2026-10-04T10:30:00Z", "eve")],
-                ));
+                world.rig.fake.set_history(
+                    REPO,
+                    ISSUE,
+                    approval_history(LABELED_AT, "tom", &[("2026-10-04T10:30:00Z", "eve")]),
+                );
                 a_pr_open_stuck_path_cut_short_is_finished_by_the_next_pass(
                     &world,
                     messages::CHANGED_DURING_BUILD,
@@ -3968,18 +3915,18 @@ mod tests {
             world.round();
             passed_gate(&world.rig, &world.run);
             world.rig.moved(&world.run, State::Building, State::PrOpen);
-            world.hub.set_feedback(vec![
+            world.set_feedback(vec![
                 review(11, "2026-10-04T11:00:00Z"),
                 pr_comment(30, "2026-10-04T14:00:00Z", "one more"),
             ]);
-            world.rig.sim.set_approval(approval_answer(
-                LABELED_AT,
-                "tom",
-                &[("2026-10-04T10:30:00Z", "eve")],
-            ));
+            world.rig.fake.set_history(
+                REPO,
+                ISSUE,
+                approval_history(LABELED_AT, "tom", &[("2026-10-04T10:30:00Z", "eve")]),
+            );
             world.wait(TEN_MINUTES);
             let calls = world.rig.worker.calls().len();
-            world.rig.sim.fail("issue comment", 1);
+            world.rig.fake.fail(Op::CreateIssueComment, 1);
             assert!(world.try_go().is_err());
             assert_eq!(world.seen().state, Some(State::PrOpen));
             assert_eq!(
@@ -4171,7 +4118,7 @@ mod tests {
                 .collect();
             assert!(names.iter().all(|name| name == "fac/8-1-f1"), "{label}");
             assert_eq!(world.launches().len(), 2, "{label}");
-            assert_eq!(world.rig.sim.labels(), ["factory:building"], "{label}");
+            assert_eq!(world.labels(), ["factory:building"], "{label}");
             assert!(!round_pending(&world.events()), "{label}");
         }
 
@@ -4332,7 +4279,7 @@ mod tests {
             );
             assert_eq!(world.count(), before);
             assert_eq!(free.runs_free, 0);
-            assert_eq!(world.rig.sim.labels(), ["factory:pr-open"]);
+            assert_eq!(world.labels(), ["factory:pr-open"]);
             assert!(world.writes().is_empty());
             assert!(world.rig.worker.calls().is_empty());
         }
@@ -4347,7 +4294,7 @@ mod tests {
                 "{step:?}"
             );
             assert_eq!(free.runs_free, 0);
-            assert_eq!(world.rig.sim.labels(), ["factory:building"]);
+            assert_eq!(world.labels(), ["factory:building"]);
         }
 
         /// A round whose machine stays away for 15 minutes before its session starts gives the
@@ -4479,7 +4426,7 @@ mod tests {
             };
             assert!(reason.starts_with("mac:"), "{reason}");
             assert_eq!(free.runs_free, 1, "a round that waits takes no slot");
-            assert_eq!(world.rig.sim.labels(), ["factory:pr-open"]);
+            assert_eq!(world.labels(), ["factory:pr-open"]);
         }
 
         #[test]
@@ -4536,21 +4483,21 @@ mod tests {
             let mut world = healthy();
             // The pull request's draft mark is the first write of the round: a rate limit there
             // leaves the decision recorded and the label where it was.
-            world.rig.sim.fail("--undo", 1);
+            world.rig.fake.fail(Op::MarkPrDraft, 1);
             assert!(world.try_go().is_err());
             assert_eq!(world.decisions().len(), 1);
-            assert_eq!(world.rig.sim.labels(), ["factory:pr-open"]);
+            assert_eq!(world.labels(), ["factory:pr-open"]);
             assert_eq!(world.seen().state, Some(State::PrOpen));
             assert!(world.starts().is_empty());
             // The next pass finishes the move, with no read of the feedback.
-            world.hub.forget_reads();
+            world.forget_reads();
             let step = world.go();
             assert!(
                 matches!(step, FeedbackStep::Decided { round: 1, .. }),
                 "{step:?}"
             );
-            assert!(world.hub.reads().is_empty());
-            assert_eq!(world.rig.sim.labels(), ["factory:building"]);
+            assert!(world.reads().is_empty());
+            assert_eq!(world.labels(), ["factory:building"]);
             assert_eq!(world.seen().state, Some(State::Building));
             let steps = drive(&mut world);
             assert!(matches!(
@@ -4569,21 +4516,49 @@ mod tests {
                 steps.last(),
                 Some(Ok(FeedbackStep::Started { .. }))
             ));
-            let calls = reference.hub.counted();
-            assert!(calls >= 8, "{calls}");
+            let ops: Vec<Op> = reference
+                .rig
+                .fake
+                .calls()
+                .into_iter()
+                .map(|(op, _)| op)
+                .collect();
+            assert_eq!(
+                ops,
+                [
+                    Op::PrFeedback,
+                    Op::ActivitySince,
+                    Op::PullRequest,
+                    Op::Issue,
+                    Op::TextCheck,
+                    Op::MarkPrDraft,
+                    Op::Assign,
+                    Op::SetState,
+                    Op::IssueComments,
+                    Op::CreateIssueComment,
+                    Op::Issue,
+                    Op::PullRequest,
+                    Op::Issue,
+                    Op::PullRequest,
+                    Op::TextCheck,
+                    Op::IssueComments,
+                    Op::EditIssueComment,
+                ]
+            );
+            let calls = ops.len();
             for call in 0..calls {
                 for lose in [false, true] {
                     let label = format!("call {call}, effect kept: {lose}");
                     let mut world = healthy();
-                    world.hub.fail_at(call, lose);
+                    world.fail_at(call, lose);
                     let _steps = drive(&mut world);
                     // However the round was cut, one session started and one round was made.
                     assert_eq!(world.starts().len(), 1, "{label}");
                     assert_eq!(world.launches().len(), 2, "{label}");
                     assert_eq!(world.seen().feedback_relaunches, 1, "{label}");
                     assert_eq!(world.seen().state, Some(State::Building), "{label}");
-                    assert_eq!(world.rig.sim.labels(), ["factory:building"], "{label}");
-                    assert_eq!(world.rig.sim.assignees(), [LOGIN], "{label}");
+                    assert_eq!(world.labels(), ["factory:building"], "{label}");
+                    assert_eq!(world.assignees(), [LOGIN], "{label}");
                     let names: Vec<_> = world
                         .creates()
                         .into_iter()
@@ -4612,7 +4587,7 @@ mod tests {
             assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
             world.rig.view = round_view();
             // The text is read again before the session starts, and that read fails.
-            world.hub.fail_at(world.hub.counted(), false);
+            world.fail_at(world.counted(), false);
             assert!(world.try_go().is_err());
             assert!(world.starts().is_empty());
             // The next pass carries the round on: one session, started once.
@@ -4688,7 +4663,7 @@ mod tests {
                 panic!("expected stuck");
             };
             assert!(!reason.contains(messages::SESSION_MAY_EXIST), "{reason}");
-            assert_eq!(world.rig.sim.labels(), ["factory:stuck"]);
+            assert_eq!(world.labels(), ["factory:stuck"]);
             // The workspace is kept for a person to look at.
             assert!(world.archives().is_empty());
         }
@@ -4746,8 +4721,8 @@ mod tests {
                 panic!("expected stuck");
             };
             assert!(world.starts().is_empty());
-            assert_eq!(world.rig.sim.labels(), ["factory:stuck"]);
-            let comments = world.rig.sim.comments().join("\n");
+            assert_eq!(world.labels(), ["factory:stuck"]);
+            let comments = world.comments().join("\n");
             assert!(comments.contains("npm ERR! boom"), "{comments}");
             // Its workspace is kept for a person to look at.
             assert!(world.archives().is_empty());
@@ -4790,11 +4765,11 @@ mod tests {
             assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
             assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
             world.rig.view = round_view();
-            world.rig.sim.set_approval(approval_answer(
-                LABELED_AT,
-                "tom",
-                &[("2026-10-04T10:30:00Z", "eve")],
-            ));
+            world.rig.fake.set_history(
+                REPO,
+                ISSUE,
+                approval_history(LABELED_AT, "tom", &[("2026-10-04T10:30:00Z", "eve")]),
+            );
             assert_eq!(
                 world.go(),
                 FeedbackStep::Stuck {
@@ -4802,7 +4777,7 @@ mod tests {
                 }
             );
             assert!(world.starts().is_empty());
-            assert_eq!(world.rig.sim.labels(), ["factory:stuck"]);
+            assert_eq!(world.labels(), ["factory:stuck"]);
         }
 
         /// A round's stuck path as a cut leaves it: the decision, the stuck line and the move
@@ -4840,7 +4815,7 @@ mod tests {
         }
 
         fn assert_finished_once_and_nothing_said_again(world: &World) {
-            let comments = world.rig.sim.comments();
+            let comments = world.comments();
             let writes = world.writes();
             let calls = world.rig.worker.calls().len();
             let FeedbackStep::Stuck { .. } = world.go() else {
@@ -4848,7 +4823,7 @@ mod tests {
             };
             assert!(world.seen().finished);
             assert_eq!(world.events().last().unwrap().event, "finished");
-            assert_eq!(world.rig.sim.comments(), comments);
+            assert_eq!(world.comments(), comments);
             assert_eq!(world.writes(), writes);
             assert_eq!(world.rig.worker.calls().len(), calls);
             let count = world.count();
@@ -4872,13 +4847,16 @@ mod tests {
             world.rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
             // The round's own read finds the issue open; the stuck path's live read, the second
             // issue view, finds a person closed it.
-            let before = issue_views(&world.rig.sim.calls(), ISSUE);
-            world.rig.sim.close_after("issue view", before + 1);
-            let writes = world.rig.sim.writes();
+            let before = world.issue_views();
+            world
+                .rig
+                .fake
+                .close_after(REPO, ISSUE, Op::Issue, before + 1);
+            let writes = world.writes();
             assert_eq!(world.go(), FeedbackStep::Abandoned);
-            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), before + 2);
+            assert_eq!(world.issue_views(), before + 2);
             assert!(world.rig.finished(&world.run));
-            assert_eq!(world.rig.sim.writes(), writes);
+            assert_eq!(world.writes(), writes);
         }
 
         /// The same for a stuck decision of the round that the ledger holds.
@@ -4889,7 +4867,7 @@ mod tests {
                 &world.run,
                 "stuck-stop {\"code\":\"text-changed-during-build\",\"stop\":{\"reason\":\"said so\"}}",
             );
-            world.rig.sim.set_closed(true);
+            world.set_closed(true);
             world.rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
             assert_eq!(world.go(), FeedbackStep::Abandoned);
             assert!(world.rig.finished(&world.run));
@@ -4915,7 +4893,7 @@ mod tests {
             world.rig.worker.on_create(Ok(fresh()));
             assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
             // Before any workspace is asked for there is nothing to end.
-            world.rig.sim.set_closed(true);
+            world.set_closed(true);
             assert_eq!(world.go(), FeedbackStep::Abandoned);
             assert!(world.rig.worker.calls().is_empty());
             assert!(world.rig.finished(&world.run));
@@ -4925,7 +4903,7 @@ mod tests {
             assert!(matches!(made.go(), FeedbackStep::Decided { .. }));
             assert_eq!(made.go(), FeedbackStep::Preparing(Wait::Workspace));
             made.rig.view = round_view();
-            made.rig.sim.set_closed(true);
+            made.set_closed(true);
             assert_eq!(made.go(), FeedbackStep::Abandoned);
             assert!(
                 made.rig
@@ -4943,16 +4921,10 @@ mod tests {
             for (state, end) in [("MERGED", "merged"), ("CLOSED", "closed")] {
                 let world = World::reviewed();
                 assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
-                world.rig.sim.set_pull(
-                    12,
-                    SimPull {
-                        state,
-                        draft: false,
-                        head: BRANCH.into(),
-                        base: "main".into(),
-                        cross: false,
-                    },
-                );
+                world
+                    .rig
+                    .fake
+                    .set_pull(REPO, pull(state, false, BRANCH, "main"));
                 assert_eq!(world.go(), FeedbackStep::Ended, "{state}");
                 assert!(world.rig.worker.calls().is_empty(), "{state}");
                 let last = world.events().pop().unwrap();
@@ -4964,16 +4936,9 @@ mod tests {
                 assert!(matches!(made.go(), FeedbackStep::Decided { .. }));
                 assert_eq!(made.go(), FeedbackStep::Preparing(Wait::Workspace));
                 made.rig.view = round_view();
-                made.rig.sim.set_pull(
-                    12,
-                    SimPull {
-                        state,
-                        draft: false,
-                        head: BRANCH.into(),
-                        base: "main".into(),
-                        cross: false,
-                    },
-                );
+                made.rig
+                    .fake
+                    .set_pull(REPO, pull(state, false, BRANCH, "main"));
                 assert_eq!(made.go(), FeedbackStep::Ended, "{state}");
                 assert!(made.starts().is_empty(), "{state}");
                 assert!(
@@ -4991,17 +4956,11 @@ mod tests {
         fn a_merge_that_closed_the_issue_ends_a_round_under_way() {
             let world = World::reviewed();
             assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
-            world.rig.sim.set_closed(true);
-            world.rig.sim.set_pull(
-                12,
-                SimPull {
-                    state: "MERGED",
-                    draft: false,
-                    head: BRANCH.into(),
-                    base: "main".into(),
-                    cross: false,
-                },
-            );
+            world.set_closed(true);
+            world
+                .rig
+                .fake
+                .set_pull(REPO, pull("MERGED", false, BRANCH, "main"));
             assert_eq!(world.go(), FeedbackStep::Ended);
             let end = world.events().pop().unwrap();
             assert_eq!(end.event, "finished");
@@ -5074,16 +5033,10 @@ mod tests {
             let mut world = World::reviewed();
             world.round();
             // The same pull request, a draft again, is what the session reports.
-            world.rig.sim.set_pull(
-                12,
-                SimPull {
-                    state: "OPEN",
-                    draft: true,
-                    head: BRANCH.into(),
-                    base: "main".into(),
-                    cross: false,
-                },
-            );
+            world
+                .rig
+                .fake
+                .set_pull(REPO, pull("OPEN", true, BRANCH, "main"));
             world.rig.view = session_view(SessionState::Working, Some((0, 1)));
             let step = build(&world.ctx(), &world.run).unwrap();
             assert_eq!(step, BuildStep::Running);
@@ -5122,7 +5075,7 @@ mod tests {
         #[test]
         fn forward_does_not_send_an_issue_comment_again_that_went_as_feedback() {
             let mut world = World::reviewed();
-            world.hub.set_activity(activity(vec![issue_comment(
+            world.set_activity(activity(vec![issue_comment(
                 "42",
                 "2026-10-04T13:00:00Z",
                 "update the docs",
@@ -5135,7 +5088,7 @@ mod tests {
             assert_eq!(forward_in(&world), outcome(0, false));
             assert!(world.sends().is_empty());
             // A comment that was not feedback is still sent.
-            world.hub.set_activity(activity(vec![
+            world.set_activity(activity(vec![
                 issue_comment("42", "2026-10-04T13:00:00Z", "update the docs"),
                 issue_comment("43", "2026-10-04T14:00:00Z", "and the changelog"),
             ]));
@@ -5151,23 +5104,15 @@ mod tests {
         fn relaunches_on_a_run_base_and_records_it() {
             // The runner's `a run whose launch recorded a base other than the project's`: the
             // round's launch line carries the run's base, not the project's.
-            let mut rig = Rig::new();
+            let mut rig = Rig::on_fake();
             rig.view = fleet().build();
-            let hub = Hub::new(rig.sim.clone());
             let run = run_id(1);
             pr_open_on(&rig, &run, &[], "feature/x");
-            rig.sim.set_pull(
-                12,
-                SimPull {
-                    state: "OPEN",
-                    draft: false,
-                    head: BRANCH.into(),
-                    base: "feature/x".into(),
-                    cross: false,
-                },
-            );
-            hub.set_feedback(vec![review(11, "2026-10-04T11:00:00Z")]);
-            let mut world = World { rig, hub, run };
+            rig.fake
+                .set_pull(REPO, pull("OPEN", false, BRANCH, "feature/x"));
+            rig.fake
+                .set_feedback(REPO, 12, vec![review(11, "2026-10-04T11:00:00Z")]);
+            let mut world = World::of(rig, run);
             world.round();
             let bases: Vec<_> = world
                 .launches()
@@ -5264,15 +5209,14 @@ mod tests {
     /// A building run whose session is idle, its newest turn read; GitHub hands back a comment
     /// and an edit of the body, so a missing guard would send them.
     fn forwarding() -> World {
-        let mut rig = Rig::new();
+        let mut rig = Rig::on_fake();
         rig.view = building_view(SessionState::Idle, Some((1, 1)));
-        let hub = Hub::new(rig.sim.clone());
         let run = run_id(1);
         started(&rig, &run, "main");
         rig.step(&run, "turn-read 1");
-        rig.sim.set_labels(&["factory:building"]);
-        rig.sim.set_assignees(&[LOGIN]);
-        World { rig, hub, run }
+        rig.fake.set_labels(REPO, ISSUE, &["factory:building"]);
+        rig.fake.set_assignees(REPO, ISSUE, &[LOGIN]);
+        World::of(rig, run)
     }
 
     fn instructor_activity(world: &World) {
@@ -5306,7 +5250,7 @@ mod tests {
         comments: Vec<Comment>,
         body_edit: Option<crate::factory::github::BodyEdit>,
     ) {
-        world.hub.set_activity(Activity {
+        world.set_activity(Activity {
             comments,
             body_edit,
             dropped: vec![],
@@ -5314,7 +5258,7 @@ mod tests {
     }
 
     fn script_dropped(world: &World, dropped: &[(&str, crate::factory::github::DropReason)]) {
-        world.hub.set_activity(Activity {
+        world.set_activity(Activity {
             comments: vec![],
             body_edit: None,
             dropped: dropped
@@ -5418,7 +5362,7 @@ mod tests {
     }
 
     fn activity_reads(world: &World) -> Vec<String> {
-        world.hub.reads()
+        world.reads()
     }
 
     /// A building run's and a `pr-open` run's reads of their issue, from the pass's snapshot,
@@ -5458,7 +5402,7 @@ mod tests {
                 building_pass(&world);
                 world.rig.clock.advance(PASS);
             }
-            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), 0);
+            assert_eq!(world.issue_views(), 0);
         }
 
         #[test]
@@ -5469,33 +5413,28 @@ mod tests {
                 reconcile(&world.ctx(), &world.run).unwrap(),
                 ReconcileStep::Unchanged
             );
-            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), 1);
+            assert_eq!(world.issue_views(), 1);
         }
 
         #[test]
         fn a_closed_issue_that_left_the_snapshot_abandons_the_run_as_before() {
             let mut world = forwarding();
             world.rig.snapshot = Some(snapshot_without_the_issue());
-            world.rig.sim.set_closed(true);
+            world.set_closed(true);
             assert_eq!(
                 forward_in(&world).skipped,
                 Some(Skip::Abandoned),
                 "{:?}",
                 world.steps()
             );
-            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), 1);
+            assert_eq!(world.issue_views(), 1);
             assert!(world.rig.finished(&world.run));
         }
 
         #[test]
         fn the_text_and_activity_reads_run_once_per_change_and_again_after_the_backstop() {
             let mut world = building_in_the_snapshot(UPDATED);
-            let reads = |world: &World| {
-                (
-                    graphql_reads(&world.rig.sim.calls()),
-                    activity_reads(world).len(),
-                )
-            };
+            let reads = |world: &World| (world.approval_reads(), activity_reads(world).len());
             building_pass(&world);
             assert_eq!(reads(&world), (1, 1));
             // Ten passes, five minutes, nothing changed: no read.
@@ -5518,7 +5457,7 @@ mod tests {
             world.rig.clock.advance(PASS);
             building_pass(&world);
             assert_eq!(reads(&world), (3, 3));
-            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), 0);
+            assert_eq!(world.issue_views(), 0);
         }
 
         #[test]
@@ -5528,7 +5467,7 @@ mod tests {
                 building_pass(&world);
                 world.rig.clock.advance(PASS);
             }
-            assert_eq!(graphql_reads(&world.rig.sim.calls()), 3);
+            assert_eq!(world.approval_reads(), 3);
             assert_eq!(activity_reads(&world).len(), 3);
         }
 
@@ -5541,18 +5480,18 @@ mod tests {
             world.rig.config.instructors = vec!["tom".into(), "rawphp".into()];
             world.rig.clock.advance(PASS);
             building_pass(&world);
-            assert_eq!(graphql_reads(&world.rig.sim.calls()), 1);
+            assert_eq!(world.approval_reads(), 1);
             assert_eq!(activity_reads(&world).len(), 1);
             // The issue changes: both are read again.
             world.rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], LATER));
             world.rig.clock.advance(PASS);
             building_pass(&world);
-            assert_eq!(graphql_reads(&world.rig.sim.calls()), 2);
+            assert_eq!(world.approval_reads(), 2);
             assert_eq!(activity_reads(&world).len(), 2);
             // Thirty minutes with no change: both are read again.
             world.rig.clock.advance(RUN_READS_BACKSTOP);
             building_pass(&world);
-            assert_eq!(graphql_reads(&world.rig.sim.calls()), 3);
+            assert_eq!(world.approval_reads(), 3);
             assert_eq!(activity_reads(&world).len(), 3);
         }
 
@@ -5617,7 +5556,7 @@ mod tests {
             world.rig.clock.advance(PASS);
             building_pass(&world);
             assert_eq!(activity_reads(&world).len(), 2);
-            assert_eq!(graphql_reads(&world.rig.sim.calls()), 2);
+            assert_eq!(world.approval_reads(), 2);
         }
 
         fn pr_open_in_the_snapshot() -> World {
@@ -5627,16 +5566,10 @@ mod tests {
         }
 
         fn merged(world: &World) {
-            world.rig.sim.set_pull(
-                12,
-                SimPull {
-                    state: "MERGED",
-                    draft: false,
-                    head: BRANCH.into(),
-                    base: "main".into(),
-                    cross: false,
-                },
-            );
+            world
+                .rig
+                .fake
+                .set_pull(REPO, pull("MERGED", false, BRANCH, "main"));
         }
 
         #[test]
@@ -5646,7 +5579,7 @@ mod tests {
                 reconcile(&world.ctx(), &world.run).unwrap(),
                 ReconcileStep::Unchanged
             );
-            assert_eq!(pull_views(&world.rig.sim.calls()), 1);
+            assert_eq!(world.pull_views(), 1);
             for _ in 0..9 {
                 world.rig.clock.advance(PASS);
                 assert_eq!(
@@ -5654,14 +5587,14 @@ mod tests {
                     ReconcileStep::Unchanged
                 );
             }
-            assert_eq!(pull_views(&world.rig.sim.calls()), 1);
+            assert_eq!(world.pull_views(), 1);
             world.rig.clock.advance(PR_EVERY - 9 * PASS);
             assert_eq!(
                 reconcile(&world.ctx(), &world.run).unwrap(),
                 ReconcileStep::Unchanged
             );
-            assert_eq!(pull_views(&world.rig.sim.calls()), 2);
-            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), 0);
+            assert_eq!(world.pull_views(), 2);
+            assert_eq!(world.issue_views(), 0);
         }
 
         #[test]
@@ -5679,7 +5612,7 @@ mod tests {
             let step = reconcile(&world.ctx(), &world.run).unwrap();
             assert_eq!(step, ReconcileStep::Ended, "{:?}", world.steps());
             assert!(world.rig.finished(&world.run));
-            assert_eq!(pull_views(&world.rig.sim.calls()), 2);
+            assert_eq!(world.pull_views(), 2);
         }
 
         /// The issue left the snapshot between reads of the pull request: it is read live, and
@@ -5690,13 +5623,13 @@ mod tests {
             let mut world = pr_open_in_the_snapshot();
             reconcile(&world.ctx(), &world.run).unwrap();
             merged(&world);
-            world.rig.sim.set_closed(true);
+            world.set_closed(true);
             world.rig.snapshot = Some(snapshot_without_the_issue());
             world.rig.clock.advance(PASS);
             let step = reconcile(&world.ctx(), &world.run).unwrap();
             assert_eq!(step, ReconcileStep::Ended, "{:?}", world.steps());
-            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), 1);
-            assert_eq!(pull_views(&world.rig.sim.calls()), 2);
+            assert_eq!(world.issue_views(), 1);
+            assert_eq!(world.pull_views(), 2);
         }
 
         /// An open issue that left the snapshot (relabelled) is read live, and the pull request
@@ -5711,8 +5644,8 @@ mod tests {
                 reconcile(&world.ctx(), &world.run).unwrap(),
                 ReconcileStep::Unchanged
             );
-            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), 1);
-            assert_eq!(pull_views(&world.rig.sim.calls()), 1);
+            assert_eq!(world.issue_views(), 1);
+            assert_eq!(world.pull_views(), 1);
         }
 
         /// A context with no snapshot reads as before: the pull request and the issue each pass.
@@ -5726,8 +5659,8 @@ mod tests {
                 );
                 world.rig.clock.advance(PASS);
             }
-            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), 3);
-            assert_eq!(pull_views(&world.rig.sim.calls()), 3);
+            assert_eq!(world.issue_views(), 3);
+            assert_eq!(world.pull_views(), 3);
         }
     }
 
@@ -6122,7 +6055,7 @@ mod tests {
 
         #[test]
         fn skips_a_run_with_no_session() {
-            let rig = Rig::new();
+            let rig = Rig::on_fake();
             let run = run_id(1);
             rig.write(
                 &run,
@@ -6133,8 +6066,7 @@ mod tests {
             );
             rig.moved(&run, State::Ready, State::Triage);
             rig.moved(&run, State::Triage, State::Building);
-            let hub = Hub::new(rig.sim.clone());
-            let world = World { rig, hub, run };
+            let world = World::of(rig, run);
             instructor_activity(&world);
             assert_skips(&world, Skip::NoSession);
         }
@@ -6142,11 +6074,10 @@ mod tests {
         #[test]
         fn skips_every_state_but_building() {
             // Triage, with a session.
-            let rig = Rig::new();
+            let rig = Rig::on_fake();
             let run = run_id(1);
             started(&rig, &run, "main");
-            let hub = Hub::new(rig.sim.clone());
-            let world = World { rig, hub, run };
+            let world = World::of(rig, run);
             world
                 .rig
                 .moved(&world.run, State::Building, State::NeedsInfo);
@@ -6292,7 +6223,7 @@ mod tests {
             let other = RunId::new("rawphp/other", 8, 1).unwrap();
             let step = forward(&world.ctx(), &other).unwrap();
             assert_eq!(step, skipped(Skip::OtherRepo));
-            assert_eq!(world.hub.counted(), 0);
+            assert_eq!(world.counted(), 0);
             assert!(world.rig.worker.calls().is_empty());
         }
 
@@ -6307,15 +6238,10 @@ mod tests {
         fn on_a_run_with_no_events_is_skipped_as_having_no_session() {
             // The runner's `on a run with no file is a ledger error`: a run's events are a read
             // of the store, and a run with none is one Foundry never ran.
-            let rig = Rig::new();
-            let hub = Hub::new(rig.sim.clone());
-            let world = World {
-                rig,
-                hub,
-                run: run_id(1),
-            };
+            let rig = Rig::on_fake();
+            let world = World::of(rig, run_id(1));
             assert_eq!(forward_in(&world), skipped(Skip::NoSession));
-            assert_eq!(world.hub.counted(), 0);
+            assert_eq!(world.counted(), 0);
             assert!(world.rig.worker.calls().is_empty());
         }
 
@@ -6323,7 +6249,7 @@ mod tests {
         fn a_failing_activity_read_is_an_error_with_nothing_sent_or_written() {
             let world = guarded(|_| {});
             let count = world.count();
-            world.hub.fail_at(world.hub.counted(), false);
+            world.fail_at(world.counted(), false);
             assert!(forward(&world.ctx(), &world.run).is_err());
             assert!(world.sends().is_empty());
             assert_eq!(world.count(), count);
@@ -6386,17 +6312,17 @@ mod tests {
                 .on_send(Err(crate::sessions::factory::SendRefused::BodyWithoutPath));
             assert_eq!(forward_in(&world), outcome(0, false));
             assert_eq!(world.sends(), vec![comment_send("tom", "one")]);
-            let notice = world.rig.sim.comments().join("\n");
+            let notice = world.comments().join("\n");
             assert!(notice.contains("Foundry refused it"), "{notice}");
             assert!(world.steps().contains(&"comment-dropped 101".to_string()));
             let cause = world.events().pop().unwrap().cause.unwrap();
             assert_eq!(cause["reason"], "comment-dropped");
             // Never sent again, said once.
             let count = world.count();
-            let notices = world.rig.sim.comments().len();
+            let notices = world.comments().len();
             assert_eq!(forward_in(&world), outcome(0, false));
             assert_eq!(world.sends().len(), 1);
-            assert_eq!(world.rig.sim.comments().len(), notices);
+            assert_eq!(world.comments().len(), notices);
             assert_eq!(world.count(), count);
         }
 
@@ -6436,7 +6362,7 @@ mod tests {
             instructor_activity(&world);
             assert_eq!(forward_in(&world), skipped(Skip::SessionGone));
             assert!(world.sends().is_empty());
-            assert!(world.rig.sim.comments().is_empty());
+            assert!(world.comments().is_empty());
         }
 
         #[test]
@@ -6535,7 +6461,7 @@ mod tests {
         #[test]
         fn closed_by_a_person_abandons_the_run_and_sends_nothing() {
             let world = guarded(|_| {});
-            world.rig.sim.set_closed(true);
+            world.set_closed(true);
             assert_eq!(forward_in(&world), skipped(Skip::Abandoned));
             assert!(activity_reads(&world).is_empty());
             assert!(world.sends().is_empty());
@@ -6560,17 +6486,11 @@ mod tests {
                     },
                 );
             });
-            world.rig.sim.set_closed(true);
-            world.rig.sim.set_pull(
-                12,
-                SimPull {
-                    state: "MERGED",
-                    draft: false,
-                    head: BRANCH.into(),
-                    base: "main".into(),
-                    cross: false,
-                },
-            );
+            world.set_closed(true);
+            world
+                .rig
+                .fake
+                .set_pull(REPO, pull("MERGED", false, BRANCH, "main"));
             let count = world.count();
             assert_eq!(forward_in(&world), skipped(Skip::PrMerged));
             assert!(activity_reads(&world).is_empty());
@@ -6589,7 +6509,7 @@ mod tests {
         }
 
         fn posted(world: &World) -> Vec<String> {
-            world.rig.sim.comments()
+            world.comments()
         }
 
         #[test]
@@ -6651,7 +6571,7 @@ mod tests {
         #[test]
         fn a_dropped_comment_comes_after_what_is_sent_and_changes_nothing_about_it() {
             let world = forwarding();
-            world.hub.set_activity(Activity {
+            world.set_activity(Activity {
                 comments: vec![bare_comment("101", "tom", "Use serde here.")],
                 body_edit: Some(edit(EDITED, "tom", "new")),
                 dropped: vec![crate::factory::github::Dropped {
@@ -6686,7 +6606,7 @@ mod tests {
         #[test]
         fn a_failed_send_leaves_the_drop_for_the_next_pass_and_it_is_still_said_once() {
             let world = forwarding();
-            world.hub.set_activity(Activity {
+            world.set_activity(Activity {
                 comments: vec![bare_comment("101", "tom", "one")],
                 body_edit: None,
                 dropped: vec![crate::factory::github::Dropped {
@@ -6831,7 +6751,7 @@ mod tests {
         fn a_thread_t3_no_longer_has_skips_the_call_and_reports_no_drops() {
             let mut world = forwarding();
             world.rig.view = fleet().build();
-            world.hub.set_activity(Activity {
+            world.set_activity(Activity {
                 comments: vec![bare_comment("101", "tom", "one")],
                 body_edit: None,
                 dropped: vec![crate::factory::github::Dropped {
@@ -6848,8 +6768,7 @@ mod tests {
             let world = forwarding();
             script_dropped(&world, &[("7", DropReason::Unverifiable)]);
             let count = world.count();
-            // The activity read is call 0; the issue read before it in the sim counts too.
-            world.rig.sim.fail("issue comment", 1);
+            world.rig.fake.fail(Op::CreateIssueComment, 1);
             assert!(forward(&world.ctx(), &world.run).is_err());
             assert_eq!(world.count(), count);
             forward_in(&world);
@@ -6878,11 +6797,11 @@ mod tests {
                 .on_send(Err(SendRefused::SecretsUnreadable));
             assert_eq!(forward_in(&world), outcome(0, false));
             assert_eq!(world.sends(), vec![body_send("tom", "new")]);
-            assert_eq!(world.rig.sim.comments().len(), 1);
+            assert_eq!(world.comments().len(), 1);
             assert!(
-                world.rig.sim.comments()[0].starts_with(messages::REFUSED_BODY_EDIT),
+                world.comments()[0].starts_with(messages::REFUSED_BODY_EDIT),
                 "{}",
-                world.rig.sim.comments()[0]
+                world.comments()[0]
             );
             assert!(
                 world
@@ -6939,7 +6858,7 @@ mod tests {
             );
             assert_eq!(forwarded_ids(&world), ["101", "103"]);
             assert_eq!(world.steps_of("comment-dropped"), ["comment-dropped 102"]);
-            let said = world.rig.sim.comments();
+            let said = world.comments();
             assert_eq!(said.len(), 1);
             assert!(said[0].starts_with(&messages::dropped_comment(
                 REPO,
@@ -6960,7 +6879,7 @@ mod tests {
                 world.sends(),
                 vec![comment_send("tom", "one"), body_send("tom", "new")]
             );
-            assert_eq!(world.rig.sim.comments().len(), 1);
+            assert_eq!(world.comments().len(), 1);
             assert_eq!(world.steps_of("comment-dropped"), ["comment-dropped 101"]);
             assert!(
                 world
@@ -6978,7 +6897,7 @@ mod tests {
             world.rig.worker.on_send(Err(SendRefused::BodyWithoutPath));
             world.rig.worker.on_send(Err(SendRefused::BodyWithoutPath));
             assert_eq!(forward_in(&world), outcome(0, false));
-            assert_eq!(world.rig.sim.comments().len(), 2);
+            assert_eq!(world.comments().len(), 2);
             assert_eq!(
                 world.steps_of("comment-dropped").len() + world.steps_of("body-edit-dropped").len(),
                 2
@@ -6996,13 +6915,13 @@ mod tests {
             world.rig.worker.on_send(Err(SendRefused::BodyWithoutPath));
             script(&world, vec![bare_comment("101", "tom", "one")], None);
             // The notice's post fails: no step is written, so the next call says it.
-            world.rig.sim.fail("issue comment", 1);
+            world.rig.fake.fail(Op::CreateIssueComment, 1);
             assert!(forward(&world.ctx(), &world.run).is_err());
             assert!(world.steps_of("comment-dropped").is_empty());
-            assert!(world.rig.sim.comments().is_empty());
+            assert!(world.comments().is_empty());
             world.rig.worker.on_send(Err(SendRefused::BodyWithoutPath));
             assert_eq!(forward_in(&world), outcome(0, false));
-            assert_eq!(world.rig.sim.comments().len(), 1);
+            assert_eq!(world.comments().len(), 1);
             assert_eq!(world.steps_of("comment-dropped"), ["comment-dropped 101"]);
             // The step follows the comment: a crash between them says the notice twice, never
             // loses it.
@@ -7010,9 +6929,9 @@ mod tests {
             world.rig.worker.on_send(Err(SendRefused::BodyWithoutPath));
             world.rig.worker.on_send(Err(SendRefused::BodyWithoutPath));
             script(&world, vec![bare_comment("101", "tom", "one")], None);
-            world.rig.sim.lose("issue comment", 1);
+            world.rig.fake.lose(Op::CreateIssueComment, 1);
             assert!(forward(&world.ctx(), &world.run).is_err());
-            assert_eq!(world.rig.sim.comments().len(), 1, "the comment landed");
+            assert_eq!(world.comments().len(), 1, "the comment landed");
             assert!(world.steps_of("comment-dropped").is_empty());
             assert_eq!(forward_in(&world), outcome(0, false));
             assert_eq!(world.steps_of("comment-dropped"), ["comment-dropped 101"]);
@@ -7036,18 +6955,18 @@ mod tests {
                 prompts: None,
             }));
             assert!(forward(&world.ctx(), &world.run).is_err());
-            assert!(world.rig.sim.comments().is_empty(), "nothing was told yet");
+            assert!(world.comments().is_empty(), "nothing was told yet");
             assert!(world.steps_of("comment-dropped").is_empty());
             // The next call sends the second again first, under the same count, since it may
             // have been typed; the call after it refuses the first again and tells the issue.
             allow(&world, 1);
             assert_eq!(forward_in(&world), outcome(1, false));
             assert_eq!(forwarded_ids(&world), ["102"]);
-            assert!(world.rig.sim.comments().is_empty());
+            assert!(world.comments().is_empty());
             world.rig.worker.on_send(Err(SendRefused::BodyWithoutPath));
             assert_eq!(forward_in(&world), outcome(0, false));
             assert_eq!(world.steps_of("comment-dropped"), ["comment-dropped 101"]);
-            assert_eq!(world.rig.sim.comments().len(), 1);
+            assert_eq!(world.comments().len(), 1);
         }
 
         #[test]
@@ -7074,7 +6993,7 @@ mod tests {
     fn the_feedback_round_reader_ignores_the_machine_steps_of_a_resume() {
         let (a, b, w) = (0xa, 0xb, 0xc);
         let id = |n: u128| uuid::Uuid::from_u128(n);
-        let rig = Rig::new();
+        let rig = Rig::on_fake();
         let run = run_id(1);
         rig.write(
             &run,

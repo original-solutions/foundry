@@ -139,7 +139,7 @@ describe("TerminalPane", () => {
 
   it("attaches to the terminal's socket, sends its size, and writes the kept screen over a reset", () => {
     const { socket } = mount("t 1/x");
-    expect(socket.url).toMatch(/\/api\/terminals\/t%201%2Fx$/);
+    expect(socket.url).toMatch(/\/api\/terminals\/t%201%2Fx\?/);
 
     act(() => socket.open());
     expect(socket.sent).toEqual([JSON.stringify({ type: "resize", cols: 80, rows: 24 })]);
@@ -304,6 +304,12 @@ describe("TerminalPane", () => {
     expect(FakeSocket.all).toHaveLength(count + 1);
   });
 
+  it("says the size of its screen when it attaches, so the owner sends only what fits it", () => {
+    const { socket } = mount();
+
+    expect(socket.url).toMatch(/\/api\/terminals\/t1\?cols=80&rows=24$/);
+  });
+
   it("sends the new size when the terminal is resized", () => {
     const { socket } = mount();
     act(() => socket.open());
@@ -397,13 +403,13 @@ describe("TerminalPane", () => {
 
     view.rerender(<TerminalPane id="t2" running />);
     const next = FakeSocket.last();
-    expect(next.url).toMatch(/\/api\/terminals\/t2$/);
+    expect(next.url).toMatch(/\/api\/terminals\/t2\?/);
     act(() => next.open());
     expect(old.readyState).toBe(FakeSocket.CLOSING);
     act(() => vi.advanceTimersByTime(60_000));
 
     expect(old.readyState).toBe(FakeSocket.CLOSED);
-    expect(FakeSocket.all.filter((s) => /\/t1$/.test(s.url))).toHaveLength(1);
+    expect(FakeSocket.all.filter((s) => /\/t1\?/.test(s.url))).toHaveLength(1);
     expect(screen.queryByText(/reconnecting|trying again/i)).toBeNull();
   });
 
@@ -415,7 +421,7 @@ describe("TerminalPane", () => {
     act(() => FakeSocket.last().open());
     act(() => vi.advanceTimersByTime(60_000));
 
-    expect(FakeSocket.all.filter((s) => /\/t1$/.test(s.url))).toHaveLength(1);
+    expect(FakeSocket.all.filter((s) => /\/t1\?/.test(s.url))).toHaveLength(1);
     expect(screen.queryByText(/reconnecting|trying again/i)).toBeNull();
   });
 
@@ -426,7 +432,7 @@ describe("TerminalPane", () => {
     view.rerender(<TerminalPane id="t2" running />);
 
     expect(socket.readyState).toBe(FakeSocket.CLOSING);
-    expect(FakeSocket.last().url).toMatch(/\/api\/terminals\/t2$/);
+    expect(FakeSocket.last().url).toMatch(/\/api\/terminals\/t2\?/);
   });
 
   describe("touch keys", () => {

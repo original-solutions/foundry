@@ -2696,7 +2696,7 @@ mod tests {
             rig.vims.lose("golden:abc");
             rig.vims.when(
                 "operation list",
-                "/create/1",
+                ":create:1",
                 Reply::ok(
                     json!([
                         {"id": "op_new", "status": "succeeded", "workspaceId": MADE},
@@ -2753,7 +2753,7 @@ mod tests {
             rig.vims.lose("golden:abc");
             for _ in 0..140 {
                 rig.vims
-                    .when("operation list", "/create/1", Reply::exit(1, "", "boom"));
+                    .when("operation list", ":create:1", Reply::exit(1, "", "boom"));
             }
             rig.script("", 0);
             let (_, mut manual) = rig.begin(start()).unwrap();
@@ -2763,7 +2763,7 @@ mod tests {
             let lookups = rig
                 .calls("operation list")
                 .into_iter()
-                .filter(|call| call.argv().iter().any(|arg| arg.contains("/create/1")))
+                .filter(|call| call.argv().iter().any(|arg| arg.contains(":create:1")))
                 .count();
             assert!(lookups > 32, "{lookups}");
         }
@@ -2788,7 +2788,7 @@ mod tests {
             rig.vims.on("new", status("op_new", "succeeded"));
             rig.vims.when(
                 "operation list",
-                "/create/1",
+                ":create:1",
                 Reply::ok(
                     json!([
                         {"id": "op_new", "status": "succeeded"},
@@ -2976,7 +2976,7 @@ mod tests {
             rig.vims.lose("golden:abc");
             for _ in 0..140 {
                 rig.vims
-                    .when("operation list", "/create/1", Reply::exit(1, "", "boom"));
+                    .when("operation list", ":create:1", Reply::exit(1, "", "boom"));
             }
             rig.script("", 0);
             let (begun, mut manual) = rig.begin(start()).unwrap();
@@ -2996,7 +2996,7 @@ mod tests {
                 rig.vims.on("new", status("op_new", state));
                 rig.vims.when(
                     "operation list",
-                    "/create/1",
+                    ":create:1",
                     Reply::ok(
                         json!([
                             {"id": "op_new", "status": state},
@@ -3022,7 +3022,7 @@ mod tests {
             rig.vims.on("new", status("op_new", "failed"));
             for _ in 0..40 {
                 rig.vims
-                    .when("operation list", "/create/1", Reply::exit(1, "", "boom"));
+                    .when("operation list", ":create:1", Reply::exit(1, "", "boom"));
             }
             rig.script("", 0);
             let (_, mut manual) = rig.begin(start()).unwrap();
@@ -4470,7 +4470,7 @@ mod tests {
             fn listed(rig: &Rig, times: usize, found: serde_json::Value) {
                 for _ in 0..times {
                     rig.vims
-                        .when("operation list", "/create/1", Reply::ok(found.to_string()));
+                        .when("operation list", ":create:1", Reply::ok(found.to_string()));
                 }
             }
 
@@ -4602,7 +4602,7 @@ mod tests {
                 );
                 for _ in 0..20 {
                     rig.vims
-                        .when("operation list", "/create/1", Reply::exit(1, "", "boom"));
+                        .when("operation list", ":create:1", Reply::exit(1, "", "boom"));
                 }
                 rig.script("", 0);
                 let (_, mut manual) = rig.begin(start()).unwrap();
@@ -5030,7 +5030,7 @@ mod tests {
                     Reply::ok(json!({"id": "op_new", "status": "failed"}).to_string()),
                 );
                 rig.vims
-                    .when("operation list", "/create/1", Reply::exit(1, "", "boom"));
+                    .when("operation list", ":create:1", Reply::exit(1, "", "boom"));
                 rig.script("", 0);
                 let (_, mut manual) = rig.begin(start()).unwrap();
                 for _ in 0..20 {

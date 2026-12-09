@@ -7,7 +7,19 @@ export function promptOf(text: string): string | undefined {
   return trimmed === "" ? undefined : trimmed;
 }
 
-export function FirstPrompt({ id, value, onChange, autoFocus }: { id: string; value: string; onChange: (value: string) => void; autoFocus?: boolean }) {
+export function FirstPrompt({
+  id,
+  value,
+  onChange,
+  autoFocus,
+  onFiles,
+}: {
+  id: string;
+  value: string;
+  onChange: (value: string) => void;
+  autoFocus?: boolean;
+  onFiles?: (files: File[]) => void;
+}) {
   return (
     <div className="group relative rounded-lg border border-neutral-700 bg-neutral-950 focus-within:border-neutral-400">
       <div className="flex items-center gap-1.5 px-3 pt-2 text-xs text-neutral-400">
@@ -22,6 +34,11 @@ export function FirstPrompt({ id, value, onChange, autoFocus }: { id: string; va
         rows={3}
         value={value}
         onChange={(e) => onChange(e.target.value)}
+        onPaste={(e) => {
+          if (!onFiles || e.clipboardData.files.length === 0) return;
+          e.preventDefault();
+          onFiles(Array.from(e.clipboardData.files));
+        }}
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();

@@ -850,11 +850,11 @@ fn vims_with_a_turn_and_a_gate(result: &str) -> Arc<FakeVims> {
     for _ in 0..3000 {
         fake.on("show", Reply::ok(r#"{"id":"wsp_1","status":"running"}"#));
     }
-    fake.when("new", "/build/create/", made("wsp_1", "op_bnew", false));
+    fake.when("new", ":build:create:", made("wsp_1", "op_bnew", false));
     often("operation show", "op_bnew", made("wsp_1", "op_bnew", true));
     for step in ["fetch", "checkout"] {
         let op = format!("op_b_{step}");
-        fake.when("exec", &format!("/build/{step}/"), running(&op));
+        fake.when("exec", &format!(":build:{step}:"), running(&op));
         often("operation show", &op, ended(&op));
     }
     fake.when("exec", "foundry:body", running("op_body1"));
@@ -873,7 +873,7 @@ fn vims_with_a_turn_and_a_gate(result: &str) -> Arc<FakeVims> {
     fake.when("exec", "foundry:end-turn", running("op_end"));
     often("operation show", "op_end", ended("op_end"));
     let (workspace, new) = ("wsp_g1", "op_g1new");
-    fake.when("new", "/g1/create/", made(workspace, new, false));
+    fake.when("new", ":g1:create:", made(workspace, new, false));
     often("operation show", new, made(workspace, new, true));
     for step in ["grant", "ungrant"] {
         let command = if step == "grant" {
@@ -881,11 +881,11 @@ fn vims_with_a_turn_and_a_gate(result: &str) -> Arc<FakeVims> {
         } else {
             "workspace turn-grant rm"
         };
-        fake.when(command, &format!("/g1/{step}/"), Reply::ok("{}"));
+        fake.when(command, &format!(":g1:{step}:"), Reply::ok("{}"));
     }
     for step in ["fetch", "checkout", "gate:1"] {
         let op = format!("op_g1_{}", step.replace(':', ""));
-        fake.when("exec", &format!("/g1/{step}/"), running(&op));
+        fake.when("exec", &format!(":g1:{step}:"), running(&op));
         often("operation show", &op, ended(&op));
     }
     fake
@@ -1201,7 +1201,7 @@ fn the_coordinator_killed_during_a_build_on_vims_and_the_next_carries_the_run_on
             );
             assert_eq!(rig.claims(12).len(), 1, "the issue was claimed once");
             let calls = vims.calls();
-            let key = "foundry/acme__widgets__12__1/build";
+            let key = "foundry:acme__widgets__12__1:build";
             let keyed = |command: &str, key: &str| {
                 calls
                     .iter()
@@ -1212,18 +1212,18 @@ fn the_coordinator_killed_during_a_build_on_vims_and_the_next_carries_the_run_on
                 calls
                     .iter()
                     .filter(
-                        |c| c.command() == "new" && c.key().is_some_and(|k| k.contains("/build/"))
+                        |c| c.command() == "new" && c.key().is_some_and(|k| k.contains(":build:"))
                     )
                     .count(),
                 1,
                 "one build workspace: {calls:#?}"
             );
-            assert_eq!(keyed("new", &format!("{key}/create/1")), 1);
+            assert_eq!(keyed("new", &format!("{key}:create:1")), 1);
             let (body, turn) = (execs("foundry:body"), execs("foundry:turn"));
             assert_eq!(body.len(), 1, "{body:?}");
             assert_eq!(turn.len(), 1, "{turn:?}");
-            assert_eq!(body[0].key(), Some(&format!("{key}/body:1/1")[..]));
-            assert_eq!(turn[0].key(), Some(&format!("{key}/turn:1/1")[..]));
+            assert_eq!(body[0].key(), Some(&format!("{key}:body:1:1")[..]));
+            assert_eq!(turn[0].key(), Some(&format!("{key}:turn:1:1")[..]));
             assert!(
                 rig.h.workspaces_named("fac/12-1").is_empty(),
                 "no local workspace: the build is on Vims"
