@@ -460,6 +460,21 @@ mod tests {
         }
     }
 
+    struct Paused(nix::unistd::Pid);
+
+    impl Paused {
+        fn of(pid: nix::unistd::Pid) -> Paused {
+            nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGSTOP).unwrap();
+            Paused(pid)
+        }
+    }
+
+    impl Drop for Paused {
+        fn drop(&mut self) {
+            let _ = nix::sys::signal::kill(self.0, nix::sys::signal::Signal::SIGCONT);
+        }
+    }
+
     /// Serves `socket` as a holder that refuses every request, so a close of its terminal fails.
     fn refusing_holder(socket: &Path) -> tokio::task::JoinHandle<()> {
         let listener = tokio::net::UnixListener::bind(socket).unwrap();
@@ -742,16 +757,21 @@ mod tests {
         // The first workspace's holder refuses to close, so its end fails before the other's.
         let socket = f.socket(refusing);
         let aside = socket.with_extension("aside");
+        let real = f.holder_pid(refusing);
+        let paused = Paused::of(real);
         std::fs::rename(&socket, &aside).unwrap();
         let holder = refusing_holder(&socket);
         f.clock.advance(CUT_OFF_AFTER);
         assert_eq!(cutoff.tick().await, [other_in]);
         f.until_ended(other).await;
         f.assert_runs(refusing).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(nix::sys::signal::kill(real, None).is_ok());
 
         holder.abort();
         std::fs::remove_file(&socket).unwrap();
         std::fs::rename(&aside, &socket).unwrap();
+        drop(paused);
         assert_eq!(cutoff.tick().await, [refusing_in]);
         f.until_ended(refusing).await;
     }
