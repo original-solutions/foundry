@@ -2498,5 +2498,20 @@ mod tests {
                 Change::Done
             );
         }
+
+        #[test]
+        fn remove_answered_deleted_with_an_error_is_not_done() {
+            let fake = FakeVims::new();
+            let failed = real::REMOVE.replace(
+                r#""state":"deleted""#,
+                r#""state":"deleted","error":{"code":"PRECONDITION_FAILED"}"#,
+            );
+            assert_ne!(failed, real::REMOVE);
+            fake.on("remove", Reply::ok(&failed));
+            assert!(!matches!(
+                fake.remove(WORKSPACE, "foundry:test:k1"),
+                Ok(Change::Done)
+            ));
+        }
     }
 }
