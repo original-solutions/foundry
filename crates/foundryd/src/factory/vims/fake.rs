@@ -184,6 +184,11 @@ impl FakeVims {
         self
     }
 
+    pub fn stdin_stays_open(&self) -> &Self {
+        self.lock().kept.stdin_stays_open = true;
+        self
+    }
+
     pub fn fail_tty(&self) -> &Self {
         self.lock().tty_fails = true;
         self
