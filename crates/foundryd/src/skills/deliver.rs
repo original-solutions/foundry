@@ -971,7 +971,12 @@ exec "$REAL_TAR" "$@"
             if exit_first {
                 child.wait().unwrap();
             }
-            input.write_all(stdin).unwrap();
+            match input.write_all(stdin) {
+                Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => {
+                    panic!("stdin: {error}")
+                }
+                _ => {}
+            }
             drop(input);
             child.wait_with_output().unwrap()
         }
