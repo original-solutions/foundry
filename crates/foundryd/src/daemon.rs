@@ -606,7 +606,17 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         ),
         (
             "workspace tidying",
-            Box::pin(crate::workspaces::tidy::Tidy::new(workspaces.clone(), clock).run()),
+            Box::pin(
+                crate::workspaces::tidy::Tidy::new(
+                    workspaces.clone(),
+                    Arc::new({
+                        let sessions = sessions.clone();
+                        move || sessions.all_factory_sessions()
+                    }),
+                    clock,
+                )
+                .run(),
+            ),
         ),
     ];
     Ok(Node {

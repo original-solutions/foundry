@@ -6901,6 +6901,7 @@ mod tidy_workspaces {
         setup: Setup,
         remote: Remote,
         clock: Arc<FakeClock>,
+        factory: Arc<Mutex<Vec<SessionId>>>,
     }
 
     impl Tidying {
@@ -6908,12 +6909,16 @@ mod tidy_workspaces {
             let setup = Setup::new();
             let remote = setup.project(&[
                 ("README.md", "hello\n"),
-                (".gitignore", "target/\nplain/\n"),
+                (
+                    ".gitignore",
+                    "target/\nplain/\nnode_modules/\n.venv/\n.env\n.DS_Store\n",
+                ),
             ]);
             Tidying {
                 setup,
                 remote,
                 clock: Arc::new(FakeClock::new()),
+                factory: Arc::default(),
             }
         }
 
@@ -6933,17 +6938,32 @@ mod tidy_workspaces {
                     r#"[{{"number":7,"title":"Ship it","url":"https://github.com/o/r/pull/7","state":"{state}","isDraft":false,"reviewDecision":"APPROVED","statusCheckRollup":[],"headRefOid":"{head}"}}]"#
                 ),
             );
-            Tidy::new(Arc::new(workspaces), self.clock.clone())
+            let factory = self.factory.clone();
+            Tidy::new(
+                Arc::new(workspaces),
+                Arc::new(move || factory.lock().unwrap().clone()),
+                self.clock.clone(),
+            )
         }
 
         fn session(&self, id: WorkspaceId, terminal: TerminalId, state: SessionState) {
+            self.write_session(SessionId::random(), id, terminal, state);
+        }
+
+        fn write_session(
+            &self,
+            session: SessionId,
+            id: WorkspaceId,
+            terminal: TerminalId,
+            state: SessionState,
+        ) {
             let mut store = self.setup.store.lock().unwrap();
             let record = AnyRecord::Session(Record {
                 owner: self.setup.me,
                 version: store.own_next_version().unwrap(),
                 deleted: false,
                 body: Session {
-                    id: SessionId::random(),
+                    id: session,
                     workspace: id,
                     terminal,
                     model: "claude-opus-5-5".into(),
@@ -7173,5 +7193,204 @@ mod tidy_workspaces {
             target.exists(),
             "a cache was cleared twice in one quiet stretch"
         );
+    }
+
+    #[tokio::test]
+    async fn a_turn_or_a_shell_between_two_passes_restarts_the_quiet_count() {
+        let t = Tidying::new();
+        let (id, worktree, head) = t.pushed("turn").await;
+        let terminal = t.setup.sleeper(id, &worktree).await;
+        let session = SessionId::random();
+        t.write_session(session, id, terminal, SessionState::Idle);
+        let target = cache(&worktree, "target", Some(CACHE_TAG));
+        let mut tidy = t.tidy("MERGED", &head);
+
+        tidy.pass().await;
+        t.write_session(session, id, terminal, SessionState::Working);
+        t.write_session(session, id, terminal, SessionState::Idle);
+        t.clock.advance(BUILD_QUIET_FOR);
+        tidy.pass().await;
+        assert!(t.live(id), "archived minutes after a turn");
+        assert!(target.exists(), "a cache went minutes after a turn");
+
+        let shell = t.setup.sleeper(id, &worktree).await;
+        t.setup.terminals.close(shell).await.unwrap();
+        t.clock.advance(BUILD_QUIET_FOR);
+        tidy.pass().await;
+        assert!(t.live(id), "archived minutes after a shell");
+        assert!(target.exists(), "a cache went minutes after a shell");
+
+        t.clock.advance(MERGED_QUIET_FOR);
+        tidy.pass().await;
+        assert!(!t.live(id), "an hour with nothing new kept it");
+    }
+
+    #[tokio::test]
+    async fn a_workspace_used_after_the_pass_found_it_quiet_is_not_archived() {
+        let t = Tidying::new();
+        let (id, worktree, _) = t.pushed("used").await;
+        let terminal = t.setup.sleeper(id, &worktree).await;
+        let session = SessionId::random();
+        t.write_session(session, id, terminal, SessionState::Idle);
+        let inner = &t.setup.workspaces.inner;
+        let quiet = inner.last_change(id).await.unwrap();
+
+        t.write_session(session, id, terminal, SessionState::Working);
+        let refused = t
+            .setup
+            .workspaces
+            .archive_quiet(id, quiet, Vec::new)
+            .await
+            .unwrap_err();
+        assert!(matches!(refused, WorkspaceError::Used(w) if w == id));
+        assert!(t.live(id));
+        assert!(worktree.exists());
+        assert!(
+            t.setup.terminals_of(id).iter().all(|r| !r.deleted),
+            "a working session's terminal was closed"
+        );
+
+        let quiet = inner.last_change(id).await.unwrap();
+        t.setup
+            .workspaces
+            .archive_quiet(id, quiet, Vec::new)
+            .await
+            .unwrap();
+        assert!(!t.live(id));
+    }
+
+    #[tokio::test]
+    async fn a_workspace_used_after_the_pass_found_it_quiet_keeps_its_caches() {
+        let t = Tidying::new();
+        let (id, worktree, _) = t.pushed("building").await;
+        let terminal = t.setup.sleeper(id, &worktree).await;
+        t.session(id, terminal, SessionState::Idle);
+        let target = cache(&worktree, "target", Some(CACHE_TAG));
+        let inner = &t.setup.workspaces.inner;
+        let quiet = inner.last_change(id).await.unwrap();
+
+        t.setup.sleeper(id, &worktree).await;
+        let refused = t
+            .setup
+            .workspaces
+            .clear_caches(id, quiet)
+            .await
+            .unwrap_err();
+        assert!(matches!(refused, WorkspaceError::Used(w) if w == id));
+        assert!(target.join("debug").join("big.bin").exists());
+    }
+
+    #[tokio::test]
+    async fn a_factory_session_without_its_workspaces_marker_is_not_quiet() {
+        let t = Tidying::new();
+        let (id, worktree, head) = t.pushed("unmarked").await;
+        let terminal = t.setup.sleeper(id, &worktree).await;
+        let session = SessionId::random();
+        t.write_session(session, id, terminal, SessionState::Idle);
+        t.factory.lock().unwrap().push(session);
+        let target = cache(&worktree, "target", Some(CACHE_TAG));
+        let mut tidy = t.tidy("MERGED", &head);
+
+        tidy.pass().await;
+        t.clock.advance(BUILD_QUIET_FOR);
+        tidy.pass().await;
+        assert!(t.live(id), "archived under a factory session");
+        assert!(target.exists(), "a factory session lost its cache");
+
+        let quiet = t.setup.workspaces.inner.last_change(id).await.unwrap();
+        let refused = t
+            .setup
+            .workspaces
+            .archive_quiet(id, quiet, move || vec![session])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(refused, WorkspaceError::Dirty(dirty) if dirty.factory_sessions == [session])
+        );
+
+        t.factory.lock().unwrap().clear();
+        tidy.pass().await;
+        t.clock.advance(MERGED_QUIET_FOR);
+        tidy.pass().await;
+        assert!(!t.live(id));
+    }
+
+    #[tokio::test]
+    async fn a_merged_workspace_holding_an_ignored_file_no_tool_makes_again_is_kept() {
+        for kept in [".env", "plain/notes.txt", "web/.env"] {
+            let t = Tidying::new();
+            let (id, worktree, head) = t.pushed("secrets").await;
+            let file = worktree.join(kept);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "mine").unwrap();
+            let mut tidy = t.tidy("MERGED", &head);
+            tidy.pass().await;
+            t.clock.advance(MERGED_QUIET_FOR);
+            tidy.pass().await;
+            assert!(t.live(id), "{kept} went with its workspace");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+
+            std::fs::remove_file(&file).unwrap();
+            if file.parent() != Some(worktree.as_path()) {
+                std::fs::remove_dir(file.parent().unwrap()).unwrap();
+            }
+            tidy.pass().await;
+            assert!(!t.live(id), "{kept}: kept with nothing left to lose");
+        }
+    }
+
+    #[tokio::test]
+    async fn build_output_and_installed_packages_do_not_keep_a_merged_workspace() {
+        let t = Tidying::new();
+        let (id, worktree, _) = t.pushed("built").await;
+        cache(&worktree, "target", Some(CACHE_TAG));
+        cache(&worktree, "plain", Some(CACHE_TAG));
+        cache(&worktree, "node_modules", None);
+        cache(&worktree, "web/node_modules", None);
+        std::fs::write(worktree.join("web").join("index.html"), "page").unwrap();
+        git(&worktree, &["add", "web/index.html"]);
+        git(&worktree, &["commit", "-q", "-m", "page"]);
+        git(&worktree, &["push", "-q", "origin", "HEAD"]);
+        let head = git(&worktree, &["rev-parse", "HEAD"]).trim().to_owned();
+        std::fs::write(worktree.join(".DS_Store"), "finder").unwrap();
+        let mut tidy = t.tidy("MERGED", &head);
+        tidy.pass().await;
+        t.clock.advance(MERGED_QUIET_FOR);
+        tidy.pass().await;
+        assert!(!t.live(id));
+    }
+
+    #[tokio::test]
+    async fn a_tagged_virtualenv_is_not_a_build_cache() {
+        let t = Tidying::new();
+        let (_, worktree, head) = t.pushed("python").await;
+        let venv = cache(&worktree, ".venv", Some(CACHE_TAG));
+        std::fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        let target = cache(&worktree, "target", Some(CACHE_TAG));
+        let mut tidy = t.tidy("OPEN", &head);
+        tidy.pass().await;
+        t.clock.advance(BUILD_QUIET_FOR);
+        tidy.pass().await;
+        assert!(!target.exists());
+        assert!(venv.join("debug").join("big.bin").exists());
+    }
+
+    #[tokio::test]
+    async fn a_cache_that_could_not_be_moved_is_tried_again_at_the_next_pass() {
+        let t = Tidying::new();
+        let (_, worktree, head) = t.pushed("stubborn").await;
+        let target = cache(&worktree, "target", Some(CACHE_TAG));
+        let removing = t.setup.data.path().join("removing");
+        std::fs::write(&removing, "in the way").unwrap();
+        let mut tidy = t.tidy("OPEN", &head);
+        tidy.pass().await;
+        t.clock.advance(BUILD_QUIET_FOR);
+        tidy.pass().await;
+        assert!(target.join("CACHEDIR.TAG").exists());
+        assert!(target.join("debug").join("big.bin").exists());
+
+        std::fs::remove_file(&removing).unwrap();
+        tidy.pass().await;
+        assert!(!target.exists(), "a failed clear was not tried again");
     }
 }

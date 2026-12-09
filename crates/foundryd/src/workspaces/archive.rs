@@ -16,6 +16,7 @@ impl Inner {
         id: WorkspaceId,
         force: bool,
         running: impl FnOnce() -> Vec<SessionId>,
+        quiet: Option<u64>,
     ) -> Result<(), WorkspaceError> {
         let project = self.live(id).await?.project;
         let lock = self.lock(project);
@@ -44,6 +45,10 @@ impl Inner {
                 }
                 other => other?,
             }
+        }
+        if let Some(quiet) = quiet {
+            self.refuse_ignored(&worktree).await?;
+            self.refuse_used(id, quiet).await?;
         }
         for terminal in self.terminals_of(id).await? {
             match self.terminals.close(terminal).await {
