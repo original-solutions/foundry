@@ -146,6 +146,9 @@ fn what_the_program_set_still_holds_for_what_it_writes_next() {
         "123456789012345678日",
         "\x1b[35mpen",
         "\x1b(0lqk",
+        "\x1b)0\x0elqk",
+        "\x1b)0\x0elqk\x0f",
+        "\x1b*0\x1b+0",
         "\x1b[?7lno wrap",
         "insert\x1b[4h\x1b[1;1H",
         "\x1b[?1h\x1b=\x1b[?1000h\x1b[?1006h",
@@ -200,8 +203,69 @@ fn bytes_cut_anywhere_go_on_as_if_they_had_not_been() {
 
 #[test]
 fn a_size_no_viewer_has_is_not_drawn_to() {
-    for (cols, rows) in [(0, 0), (1, 24), (80, 0), (1001, 24), (80, 1001)] {
+    for (cols, rows) in [(0, 0), (1, 24), (80, 0), (501, 24), (80, 301)] {
         assert!(!drawable(TerminalSize { cols, rows }), "{cols}x{rows}");
     }
     assert!(drawable(TerminalSize { cols: 80, rows: 24 }));
+    assert!(drawable(TerminalSize {
+        cols: 500,
+        rows: 300
+    }));
+}
+
+#[test]
+fn a_line_drawing_set_shifted_in_later_still_draws_lines() {
+    same_then(b"\x1b)0plain", b"\x0elqk\x0fplain");
+}
+
+#[tokio::test]
+async fn bytes_the_redraw_would_make_longer_are_sent_as_they_were() {
+    let bytes = Bytes::from_static(b"ab");
+    assert!(redraw(&bytes, SIZE).len() > bytes.len());
+    assert_eq!(redrawn(bytes.clone(), Some(SIZE)).await, bytes);
+}
+
+#[tokio::test]
+async fn a_viewer_with_no_size_or_one_no_viewer_has_gets_the_bytes_as_they_were() {
+    let bytes = Bytes::from_static(b"kept bytes");
+    for size in [None, Some(TerminalSize { cols: 1, rows: 24 })] {
+        let sent = redrawn_by(bytes.clone(), size, |_, _| Vec::new()).await;
+        assert_eq!(sent, bytes, "{size:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_redraw_that_panics_sends_the_bytes_as_they_were() {
+    let bytes = Bytes::from_static(b"kept bytes");
+    let sent = redrawn_by(bytes.clone(), Some(SIZE), |_, _| panic!("no screen")).await;
+    assert_eq!(sent, bytes);
+}
+
+#[tokio::test]
+async fn one_screen_is_redrawn_at_a_time_even_after_its_viewer_left() {
+    let (started, on_start) = std::sync::mpsc::channel();
+    let (go, on_go) = std::sync::mpsc::channel::<()>();
+    let first = tokio::spawn(redrawn_by(
+        Bytes::from_static(b"first"),
+        Some(SIZE),
+        move |_, _| {
+            started.send(()).unwrap();
+            on_go.recv().unwrap();
+            Vec::new()
+        },
+    ));
+    tokio::task::spawn_blocking(move || on_start.recv().unwrap())
+        .await
+        .unwrap();
+    first.abort();
+
+    let mut second = std::pin::pin!(redrawn_by(
+        Bytes::from_static(b"second"),
+        Some(SIZE),
+        |_, _| b"2".to_vec(),
+    ));
+    let waited = tokio::time::timeout(Duration::from_millis(200), second.as_mut()).await;
+    assert!(waited.is_err(), "the second redraw ran beside the first");
+    go.send(()).unwrap();
+    assert_eq!(second.await, Bytes::from_static(b"2"));
 }

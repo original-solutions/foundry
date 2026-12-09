@@ -21,7 +21,7 @@ use nix::fcntl::{Flock, FlockArg};
 use tokio::net::UnixStream;
 use tokio::task::AbortHandle;
 
-use crate::redraw::{drawable, redraw};
+use crate::redraw;
 use crate::store::{SharedStore, Store, StoreError};
 
 /// How long the watcher waits before it attaches again to a holder that dropped it, and the
@@ -130,17 +130,7 @@ pub struct Open {
 
 impl Open {
     pub async fn redrawn(mut self, size: Option<TerminalSize>) -> Self {
-        let Some(size) = size.filter(|size| drawable(*size)) else {
-            return self;
-        };
-        let bytes = self.snapshot.bytes.clone();
-        match tokio::task::spawn_blocking(move || redraw(&bytes, size)).await {
-            Ok(drawn) if drawn.len() < self.snapshot.bytes.len() => {
-                self.snapshot.bytes = Bytes::from(drawn);
-            }
-            Ok(_) => {}
-            Err(error) => tracing::warn!("terminals: a screen was not redrawn: {error}"),
-        }
+        self.snapshot.bytes = redraw::redrawn(self.snapshot.bytes, size).await;
         self
     }
 }

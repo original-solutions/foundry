@@ -1360,6 +1360,25 @@ mod a_viewer_that_says_its_size {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn reads_a_deflated_snapshot_sent_in_pieces_as_one_whole() {
+        let screen = b"one screen, one screen, one screen".repeat(4);
+        let deflated = Hex::of(&miniz_oxide::deflate::compress_to_vec(&screen, 6));
+        let (first, second) = deflated.as_str().split_at(deflated.as_str().len() / 4 * 2);
+        let pieces = [(first, false), (second, true)].map(|(bytes, last)| {
+            format!(
+                r#"{{"type":"snapshot","start":0,"bytes":"{bytes}","last":{last},"deflated":true}}"#
+            )
+        });
+        let pieces = pieces.each_ref().map(String::as_str);
+        let (peers, owner, _dir) = opener(FakeOwner::answering(&pieces));
+        let (snapshot, _remote) = peers
+            .open_terminal(owner, TerminalId::random(), Some(SIZE))
+            .await
+            .unwrap();
+        assert_eq!(&snapshot.bytes[..], &screen[..]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn refuses_a_deflated_snapshot_that_cannot_be_read() {
         let broken = r#"{"type":"snapshot","start":0,"bytes":"ffff","last":true,"deflated":true}"#;
         let (peers, owner, _dir) = opener(FakeOwner::answering(&[broken]));

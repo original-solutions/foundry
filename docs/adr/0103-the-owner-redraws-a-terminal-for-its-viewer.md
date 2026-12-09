@@ -15,13 +15,14 @@ A viewer says the size of its screen when it attaches, in the socket's `cols` an
 - `NeverHeld` applies a synchronized update as it arrives, as xterm.js parses it. Kept bytes that end inside one would otherwise lose it.
 - A cursor move follows each wide or combining character, because xterm.js and `alacritty_terminal` disagree on the width of some of them.
 - A redraw that is no smaller than the kept bytes, or that fails, sends the kept bytes.
+- A size wider than 500 columns or taller than 300 rows is not drawn, and its viewer gets the kept bytes. A daemon draws one screen at a time, and a redraw keeps its turn until it ends, even when its viewer has left. A daemon never holds more than one redrawn terminal, of at most 500 columns by 300 rows with 10,000 lines of scrollback.
 - An opener that sends a size also reads a deflated snapshot, so the owner deflates it and marks the frame `deflated`. An opener that sends none gets the kept bytes, plain. An older owner ignores the size and sends them plain, which a newer opener reads.
 
 `alacritty_terminal` was chosen over `vt100` because `vt100` drops hyperlinks, strikethrough and underline styles.
 
 ## Code
 
-- `crates/foundryd/src/redraw.rs`: `redraw`, `unfinished`, `NeverHeld`, `drawable`
+- `crates/foundryd/src/redraw.rs`: `redrawn`, `redraw`, `unfinished`, `NeverHeld`, `drawable`
 - `crates/foundryd/src/terminals.rs`: `Open::redrawn`
 - `crates/foundryd/src/sync/relay.rs`: `serve`, `open_terminal`
 - `crates/foundryd/src/api/terminals.rs`: `Viewer`

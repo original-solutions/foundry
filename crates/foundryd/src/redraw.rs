@@ -9,11 +9,15 @@ use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{
     CharsetIndex, Color, CursorShape, CursorStyle, Processor, StandardCharset, Timeout,
 };
+use bytes::Bytes;
 use foundry_holder::scrollback::MAX_LINES;
 use foundry_proto::messages::TerminalSize;
+use tokio::sync::Semaphore;
 
-const DRAWN_COLS: std::ops::RangeInclusive<u16> = 2..=1000;
-const DRAWN_ROWS: std::ops::RangeInclusive<u16> = 1..=1000;
+const DRAWN_COLS: std::ops::RangeInclusive<u16> = 2..=500;
+const DRAWN_ROWS: std::ops::RangeInclusive<u16> = 1..=300;
+
+static REDRAWING: Semaphore = Semaphore::const_new(1);
 
 struct Screen(TerminalSize);
 
@@ -60,7 +64,37 @@ const PRIVATE_MODES: [(TermMode, u16); 8] = [
     (TermMode::BRACKETED_PASTE, 2004),
 ];
 
-pub fn drawable(size: TerminalSize) -> bool {
+pub async fn redrawn(bytes: Bytes, size: Option<TerminalSize>) -> Bytes {
+    redrawn_by(bytes, size, redraw).await
+}
+
+async fn redrawn_by(
+    bytes: Bytes,
+    size: Option<TerminalSize>,
+    draw: impl FnOnce(&[u8], TerminalSize) -> Vec<u8> + Send + 'static,
+) -> Bytes {
+    let Some(size) = size.filter(|size| drawable(*size)) else {
+        return bytes;
+    };
+    let Ok(turn) = REDRAWING.acquire().await else {
+        return bytes;
+    };
+    let kept = bytes.clone();
+    let drawing = tokio::task::spawn_blocking(move || {
+        let _turn = turn;
+        draw(&kept, size)
+    });
+    match drawing.await {
+        Ok(drawn) if drawn.len() < bytes.len() => Bytes::from(drawn),
+        Ok(_) => bytes,
+        Err(error) => {
+            tracing::warn!("terminals: a screen was not redrawn: {error}");
+            bytes
+        }
+    }
+}
+
+fn drawable(size: TerminalSize) -> bool {
     DRAWN_COLS.contains(&size.cols) && DRAWN_ROWS.contains(&size.rows)
 }
 
@@ -159,8 +193,15 @@ pub fn redraw(bytes: &[u8], size: TerminalSize) -> Vec<u8> {
     if mode.contains(TermMode::INSERT) {
         pen.out.push_str("\x1b[4h");
     }
-    if cursor.charsets[CharsetIndex::G0] == StandardCharset::SpecialCharacterAndLineDrawing {
-        pen.out.push_str("\x1b(0");
+    for (index, designator) in [
+        (CharsetIndex::G0, '('),
+        (CharsetIndex::G1, ')'),
+        (CharsetIndex::G2, '*'),
+        (CharsetIndex::G3, '+'),
+    ] {
+        if cursor.charsets[index] == StandardCharset::SpecialCharacterAndLineDrawing {
+            pen.push(format_args!("\x1b{designator}0"));
+        }
     }
     if style != UNSTYLED {
         let shape = match style.shape {
@@ -173,9 +214,19 @@ pub fn redraw(bytes: &[u8], size: TerminalSize) -> Vec<u8> {
     if !mode.contains(TermMode::SHOW_CURSOR) {
         pen.out.push_str("\x1b[?25l");
     }
+    if shifted_out(&mut term, &mut parser) {
+        pen.out.push('\x0e');
+    }
     let mut out = pen.out.into_bytes();
     out.extend_from_slice(unfinished);
     out
+}
+
+fn shifted_out(term: &mut Term<VoidListener>, parser: &mut Processor<NeverHeld>) -> bool {
+    parser.advance(term, b"\x1b(B\x1b)0\x1b[1;1H");
+    let at = term.grid().cursor.point;
+    parser.advance(term, b"q");
+    term.grid()[at].c != 'q'
 }
 
 fn cursor_cell(grid: &Grid<Cell>, cursor: &Cursor<Cell>) -> Option<(Cell, usize)> {
