@@ -5,9 +5,9 @@ use std::collections::BTreeSet;
 use foundry_proto::state::SessionState;
 
 use super::{
-    Archive, CHECKS_TIMED_OUT, CI_UNREAD_CHECKS, CI_UNREAD_PULL, ChecksSay, GATE_SESSION_WAITED,
-    GATE_SESSION_WROTE, Gate, GateStep, Kind, Log, Mode, Req, ReqKind, check_command, checks_read,
-    checks_say, checks_timed_out, end_live_in, end_session_in, exhausted, failed_names, gone,
+    Archive, CHECKS_TIMED_OUT, CI_UNREAD_CHECKS, CI_UNREAD_PULL, ChecksSay, Gate, GateStep, Kind,
+    Log, Mode, Req, ReqKind, check_command, checks_read, checks_say, checks_timed_out, end_live_in,
+    end_session_in, exhausted, failed_names, gone,
 };
 use crate::factory::gate;
 use crate::factory::gate_spend;
@@ -23,15 +23,6 @@ use crate::factory::runs::{RunError, Stop, issue_detail, session_id, workspace_i
 use crate::factory::worker::{CreateWorkspace, FactoryFile, Target, WorkerError, fleet_machine};
 use crate::sessions::factory::{BODY_PATH, GateStart};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
-
-impl SessionStuck {
-    fn text(self) -> &'static str {
-        match self {
-            Self::Wrote => GATE_SESSION_WROTE,
-            Self::Waited => GATE_SESSION_WAITED,
-        }
-    }
-}
 
 impl Gate<'_, '_> {
     pub(super) fn begin_ci(

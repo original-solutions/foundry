@@ -497,9 +497,22 @@ pub fn gate_session_running(events: &[RunEvent]) -> bool {
 }
 
 pub fn end_gate_sessions(ctx: &RunContext<'_>, events: &[RunEvent]) -> Result<(), RunError> {
-    for (_, req) in Log::read(events)
-        .in_flight()
-        .filter(|(_, req)| req.session && req.receipt.is_none())
+    end_sessions_where(ctx, &Log::read(events), |req| {
+        !req.cnr && req.receipt.is_none()
+    })
+}
+
+fn end_sessions_where(
+    ctx: &RunContext<'_>,
+    log: &Log,
+    ending: impl Fn(&Req) -> bool,
+) -> Result<(), RunError> {
+    for req in log
+        .gates
+        .reqs
+        .iter()
+        .filter(|req| req.session && !req.archived && req.left.is_none())
+        .filter(|req| ending(req))
     {
         let Some(created) = req.created.as_deref() else {
             continue;
@@ -568,10 +581,6 @@ pub fn gate_holds_slot(events: &[RunEvent]) -> bool {
         req.created.is_some() || !matches!(req.machine.parse::<Target>(), Ok(Target::Host(_)))
     })
 }
-
-pub const GATE_SESSION_WROTE: &str = "the gate session wrote outside .factory/ or made a commit";
-
-pub const GATE_SESSION_WAITED: &str = "the gate session stopped in waiting for you";
 
 pub fn gate_retries_used(events: &[RunEvent], attempt: u32) -> u32 {
     u32::try_from(Log::read(events).tally(attempt).gate_retries).unwrap_or(u32::MAX)
@@ -689,6 +698,12 @@ pub fn interrupted(
     let Some(gate) = Gate::of_the_ledger(ctx, run, &read_progress(events))? else {
         return Ok(Interrupted::Clear);
     };
+    if kind == ReqKind::Gate
+        && !req.cnr
+        && let Some(&verdict) = log.session_stuck.get(&req.k)
+    {
+        return stuck_path_end(gate.stuck(verdict.reason(), Stop::new(verdict.text()))?);
+    }
     if let Some(cnr) = fifth {
         return stuck_path_end(gate.stuck("gate-could-not-run", could_not_run_stop(&cnr.reason))?);
     }
@@ -1895,8 +1910,8 @@ impl Gate<'_, '_> {
     /// The stuck path, with the build session ended first and once.
     fn stuck(&self, code: &str, stop: Stop) -> Result<GateStep, RunError> {
         self.end_session(true)?;
-        self.archive_all_but_sessions()?;
-        self.end_gate_sessions()?;
+        self.archive_all_except(kept_when_stuck)?;
+        end_sessions_where(self.ctx, &self.fresh()?.1, |_| true)?;
         let (seen, _) = self.fresh()?;
         let mut at = self.at(&seen);
         // Ended above, so the stuck path stops nothing. It keeps the build workspace, unless
@@ -1915,32 +1930,6 @@ impl Gate<'_, '_> {
             Ending::Ended { keep },
         )?;
         Ok(stuck_step(end, reason))
-    }
-
-    fn archive_all_but_sessions(&self) -> Result<(), RunError> {
-        let (_, log) = self.fresh()?;
-        for (kind, req) in log
-            .all_reqs()
-            .filter(|(kind, req)| !kept_when_stuck(*kind, req))
-            .filter(|(_, req)| !req.archived && req.left.is_none())
-        {
-            self.archive_gate(kind, req, Mode::Exit)?;
-        }
-        Ok(())
-    }
-
-    fn end_gate_sessions(&self) -> Result<(), RunError> {
-        let (_, log) = self.fresh()?;
-        for req in log
-            .gates
-            .reqs
-            .iter()
-            .filter(|req| req.session && req.receipt.is_none())
-            .filter(|req| !req.archived && req.left.is_none())
-        {
-            end_session_in(self.ctx, req)?;
-        }
-        Ok(())
     }
 
     /// A stuck decision an earlier pass began, finished with the words it recorded.

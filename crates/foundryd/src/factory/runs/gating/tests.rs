@@ -5425,20 +5425,6 @@ mod review2_an_archive_never_wedges_a_run_and_is_never_faked {
     }
 
     #[test]
-    fn a_fifth_could_not_run_is_archived_in_place_mode_before_the_run_sticks() {
-        let (mut rig, run, _hub) = built();
-        place(&mut rig, &run, 1, 1);
-        rig.step(&run, "gate-could-not-run 1 1 5 - disk full");
-        refuse_archives(&rig, 1);
-        assert!(matches!(try_go(&rig, &run), Err(RunError::Worker(_))));
-        assert_eq!(step_count(&rig, &run, "gate-archive-failed"), 1);
-        assert!(!rig.finished(&run));
-        assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
-        assert!(has_step(&rig, &run, "gate-archived 1"));
-        assert!(rig.finished(&run));
-    }
-
-    #[test]
     fn a_closed_issue_still_abandons_while_the_gate_workspace_cannot_be_archived() {
         let (mut rig, run, _hub) = built();
         place(&mut rig, &run, 1, 1);
@@ -12137,6 +12123,7 @@ mod gate_session_retries_writes_and_waits {
     };
     use super::*;
     use crate::factory::github::read::ACTIONS_APP_ID;
+    use crate::factory::ledger::steps::SessionStuck;
     use crate::factory::worker::FileRead;
 
     pub(super) fn stuck_code(rig: &Rig, run: &RunId) -> String {
@@ -12200,7 +12187,7 @@ mod gate_session_retries_writes_and_waits {
         rig.worker.on_factory_file(Ok(read_with(MOVED, &[])));
         assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
         assert_eq!(stuck_code(&rig, &run), "gate-session-wrote");
-        says(&rig, GATE_SESSION_WROTE);
+        says(&rig, SessionStuck::Wrote.text());
         assert!(!archived(&rig).contains(&gate_ws(1)));
         assert!(ended(&rig, 1));
         assert!(!has_step(&rig, &run, "gate-receipt-passed"));
@@ -12398,7 +12385,7 @@ mod gate_session_retries_writes_and_waits {
         );
         assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
         assert_eq!(stuck_code(&rig, &run), "gate-session-waited");
-        says(&rig, GATE_SESSION_WAITED);
+        says(&rig, SessionStuck::Waited.text());
         assert!(!archived(&rig).contains(&gate_ws(1)));
         assert!(ended(&rig, 1));
         assert!(!has_step(&rig, &run, "gate-failing"));
@@ -12519,7 +12506,7 @@ mod gate_session_retries_writes_and_waits {
         rig.worker.on_start_session(Ok(gsession(2)));
         assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
         assert_eq!(stuck_code(&rig, &run), "gate-session-waited");
-        says(&rig, GATE_SESSION_WAITED);
+        says(&rig, SessionStuck::Waited.text());
         assert_eq!(starts(&rig).len(), 1);
         assert_eq!(reads(&rig), 0);
         assert!(!has_step(&rig, &run, "gate-session-retried"));
@@ -12545,7 +12532,7 @@ mod gate_session_retries_writes_and_waits {
         ));
         assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
         assert_eq!(stuck_code(&rig, &run), "gate-session-wrote");
-        says(&rig, GATE_SESSION_WROTE);
+        says(&rig, SessionStuck::Wrote.text());
         assert_eq!(reads(&rig), 1);
         assert_eq!(starts(&rig).len(), 1);
     }
@@ -12564,7 +12551,7 @@ mod gate_session_retries_writes_and_waits {
         hub.set_head(MOVED);
         assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
         assert_eq!(stuck_code(&rig, &run), "gate-session-wrote");
-        says(&rig, GATE_SESSION_WROTE);
+        says(&rig, SessionStuck::Wrote.text());
         assert!(!archived(&rig).contains(&gate_ws(1)));
         assert!(!has_step(&rig, &run, "ci-waiting 2"));
         assert!(!has_step(&rig, &run, "gate-head-moved"));
@@ -12871,6 +12858,109 @@ mod gate_session_retries_writes_and_waits {
         assert!(has_step(&rig, &run, "gate-receipt-passed 1"));
         assert_eq!(reads(&rig), 1);
     }
+
+    fn ends_of(rig: &Rig, k: u32) -> usize {
+        calls(rig)
+            .iter()
+            .filter(|call| {
+                **call
+                    == Call::EndSessions {
+                        workspace: gate_ws(k),
+                    }
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_retried_turn_whose_restart_fails_counts_the_crash_and_the_failed_start() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        rig.worker
+            .on_start_session(Err(WorkerError::Failed("no terminal".into())));
+        crash(&mut rig, &run, 1);
+        assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
+        assert_eq!(step_count(&rig, &run, "gate-session-retried 1 1 1 "), 1);
+        assert_eq!(step_count(&rig, &run, "gate-could-not-run 1 1 2 "), 1);
+        assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 1);
+        assert_eq!(starts(&rig).len(), 2);
+    }
+
+    #[test]
+    fn a_retried_turn_whose_machine_cannot_be_reached_starts_a_fresh_session_next_pass() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        rig.worker
+            .on_start_session(Err(WorkerError::Unreachable("asleep".into())));
+        crash(&mut rig, &run, 1);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert_eq!(step_count(&rig, &run, "gate-session-retried 1 1 1 "), 1);
+        assert!(!has_step(&rig, &run, "gate-could-not-run"));
+        assert_eq!(step_count(&rig, &run, "gate-session-started 1 "), 1);
+        assert_eq!(starts(&rig).len(), 2);
+        rig.worker.on_start_session(Ok(gsession(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert_eq!(starts(&rig).len(), 3);
+        assert_eq!(step_count(&rig, &run, "gate-session-started 1 "), 2);
+        assert!(!has_step(&rig, &run, "gate-could-not-run"));
+    }
+
+    #[test]
+    fn a_head_move_whose_old_checks_cannot_be_read_spends_nothing_until_they_are_read() {
+        let (mut rig, run, hub) = on();
+        placed(&mut rig, &run, 1);
+        hub.set_head(MOVED);
+        hub.fail("check-runs", 1);
+        assert!(matches!(try_go(&rig, &run), Err(RunError::Tracker(_))));
+        assert!(!has_step(&rig, &run, "gate-head-moved"));
+        assert!(!has_step(&rig, &run, "gate-moved-while-pending"));
+        assert!(!ended(&rig, 1));
+        go(&rig, &run);
+        is_free_move(&rig, &run);
+    }
+
+    #[test]
+    fn a_stop_after_a_stored_receipt_ends_the_live_gate_session_before_the_run_sticks() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        idle(&mut rig, &run, 1);
+        rig.worker.on_factory_file(Ok(receipt(PASSING)));
+        go(&rig, &run);
+        assert!(has_step(&rig, &run, "gate-receipt-passed 1"));
+        let before = ends_of(&rig, 1);
+        rig.write(&run, Event::StopRequested { by: "tom".into() });
+        assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+        assert_eq!(stuck_code(&rig, &run), "stop-requested");
+        assert_eq!(ends_of(&rig, 1), before + 1);
+    }
+
+    #[test]
+    fn a_recorded_wrote_verdict_is_replayed_by_restart_recovery_with_the_workspace_kept() {
+        let (mut rig, run, hub) = on();
+        green(&hub);
+        placed(&mut rig, &run, 1);
+        idle(&mut rig, &run, 1);
+        rig.worker
+            .on_keep(Err(WorkerError::Failed("keep refused".into())));
+        rig.worker.on_factory_file(Ok(read_with(MOVED, &[])));
+        assert!(try_go(&rig, &run).is_err());
+        assert!(has_step(
+            &rig,
+            &run,
+            "gate-session-stuck 1 1 gate-session-wrote"
+        ));
+        let events = rig.events(&run);
+        let answer = interrupted(&rig.ctx(), &run, &events).unwrap();
+        assert_eq!(
+            answer,
+            Interrupted::Stuck {
+                reason: SessionStuck::Wrote.text().into()
+            }
+        );
+        assert_eq!(stuck_code(&rig, &run), "gate-session-wrote");
+        assert!(!archived(&rig).contains(&gate_ws(1)));
+        assert!(!has_step(&rig, &run, "gate-could-not-run"));
+        assert!(rig.finished(&run));
+    }
 }
 
 mod gate_session_stuck_ends_before_finishing {
@@ -13110,5 +13200,20 @@ mod gate_session_stuck_ends_before_finishing {
         }
         assert!(archived(&rig).contains(&gate_ws(1)));
         assert!(has_step(&rig, &run, "gate-session-requested 1 2"));
+    }
+
+    #[test]
+    fn a_fifth_could_not_run_is_archived_in_place_mode_before_the_run_sticks() {
+        let (mut rig, run, _hub) = built();
+        place(&mut rig, &run, 1, 1);
+        rig.step(&run, "gate-could-not-run 1 1 5 - disk full");
+        rig.worker
+            .on_archive(Err(WorkerError::Failed("the worktree is busy".into())));
+        assert!(matches!(try_go(&rig, &run), Err(RunError::Worker(_))));
+        assert_eq!(step_count(&rig, &run, "gate-archive-failed"), 1);
+        assert!(!rig.finished(&run));
+        assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+        assert!(has_step(&rig, &run, "gate-archived 1"));
+        assert!(rig.finished(&run));
     }
 }

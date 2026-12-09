@@ -386,6 +386,13 @@ impl SessionStuck {
         }
     }
 
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Wrote => "the gate session wrote outside .factory/ or made a commit",
+            Self::Waited => "the gate session stopped in waiting for you",
+        }
+    }
+
     fn from_reason(reason: &str) -> Option<Self> {
         match reason {
             "gate-session-wrote" => Some(Self::Wrote),
