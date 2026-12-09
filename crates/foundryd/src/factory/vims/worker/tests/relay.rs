@@ -42,6 +42,17 @@ fn start() -> FactoryStart {
     }
 }
 
+fn end_sessions(worker: &VimsWorker<'_>) {
+    assert!(
+        matches!(
+            worker.end_sessions(build_id()),
+            Err(WorkerError::Unreachable(_))
+        ),
+        "a kill is shown before it is done"
+    );
+    worker.end_sessions(build_id()).unwrap();
+}
+
 fn first() -> Message {
     Message::new(
         format!("Build issue 7. Read {BODY_PATH}"),
@@ -151,9 +162,9 @@ impl Relayed {
             .worker()
             .start_session(build_id(), start(), first())
             .unwrap();
-        self.ticks(2);
+        self.ticks(4);
         self.append(START);
-        self.ticks(2);
+        self.ticks(6);
         session
     }
 }
@@ -231,7 +242,7 @@ fn a_send_queues_the_next_message_with_its_marker_and_answers_the_count_before()
     let id = relayed.started();
     relayed.append(&marked(1));
     relayed.append(&stopped("one done"));
-    relayed.ticks(2);
+    relayed.ticks(4);
     let worker = relayed.worker();
     let message = || {
         Message::new(
@@ -244,7 +255,7 @@ fn a_send_queues_the_next_message_with_its_marker_and_answers_the_count_before()
         matches!(queued, Err(SendRefused::Failed { .. })),
         "{queued:?}"
     );
-    relayed.ticks(2);
+    relayed.ticks(4);
     assert_eq!(
         worker.send(id, message(), Some(1)),
         Err(SendRefused::CountRose { now: 2 })
@@ -315,8 +326,8 @@ fn end_sessions_is_the_owners_kill() {
     let relayed = Relayed::new();
     let id = relayed.started();
     assert_eq!(relayed.relay_execs("kill"), 0);
-    relayed.worker().end_sessions(build_id()).unwrap();
-    relayed.ticks(2);
+    end_sessions(&relayed.worker());
+    relayed.ticks(4);
     assert_eq!(relayed.relay_execs("kill"), 1);
     assert_ne!(
         relayed
@@ -675,7 +686,7 @@ mod launch_ends {
                 .worker()
                 .start_session(build_id(), start(), first())
                 .unwrap();
-            relayed.ticks(4);
+            relayed.ticks(6);
         }
         let keys = launch_keys(&relayed);
         assert_eq!(keys.len(), 2, "{keys:?}");
@@ -758,15 +769,15 @@ mod launch_ends {
             .worker()
             .start_session(build_id(), start(), first())
             .unwrap();
-        relayed.ticks(2);
+        relayed.ticks(4);
         relayed.append(r#"{"hook_event_name":"SessionStart"}"#);
-        relayed.ticks(2);
+        relayed.ticks(4);
         assert_eq!(relayed.kept().typed.len(), 1);
         gone(&relayed);
-        relayed.ticks(4);
+        relayed.ticks(6);
         let again = relayed.worker().start_session(build_id(), start(), first());
         assert!(matches!(again, Err(WorkerError::Failed(_))), "{again:?}");
-        relayed.ticks(4);
+        relayed.ticks(6);
         assert_eq!(launch_keys(&relayed).len(), 1);
     }
 
@@ -1642,16 +1653,16 @@ mod hand_back_without_a_result_line {
         let id = idle(&relayed);
         grip(&relayed, Keyboard::HandingBack { target: 1 });
         relayed.worker().tidy();
-        relayed.ticks(2);
+        relayed.ticks(4);
         let worker = relayed.worker();
         let asked = worker.send(id, crate::factory::messages::reminder(), Some(1));
         assert!(
             matches!(asked, Err(SendRefused::Failed { .. })),
             "{asked:?}"
         );
-        relayed.ticks(2);
+        relayed.ticks(4);
         worker.tidy();
-        relayed.ticks(2);
+        relayed.ticks(4);
         let kept = relayed.kept();
         let reminders = kept
             .typed
@@ -1719,7 +1730,7 @@ mod durable_sends {
             matches!(again, Err(SendRefused::Failed { .. })),
             "{again:?}"
         );
-        relayed.ticks(2);
+        relayed.ticks(4);
         assert_eq!(
             worker.send(id, message(), Some(1)),
             Err(SendRefused::CountRose { now: 2 })
@@ -1865,9 +1876,9 @@ mod markers {
             .worker()
             .start_session(build_id(), start(), build_line())
             .unwrap();
-        relayed.ticks(2);
+        relayed.ticks(4);
         relayed.append(START);
-        relayed.ticks(2);
+        relayed.ticks(4);
         let kept = relayed.kept();
         let folder = crate::factory::vims::relay::scripts::session_dir(session());
         assert_eq!(
@@ -1974,9 +1985,9 @@ mod secrets {
                 ),
             )
             .unwrap();
-        relayed.ticks(2);
+        relayed.ticks(4);
         relayed.append(START);
-        relayed.ticks(2);
+        relayed.ticks(4);
         let kept = relayed.kept();
         assert_eq!(kept.typed.len(), 1, "{kept:?}");
         assert!(
@@ -2210,7 +2221,7 @@ mod sends_held {
         let id = relayed.started();
         relayed.append(&marked(1));
         relayed.append(&stopped("one done"));
-        relayed.ticks(2);
+        relayed.ticks(4);
         let worker = relayed.worker();
         let queued = worker.send(id, message("Fix the gate."), Some(1));
         assert!(
@@ -2221,7 +2232,7 @@ mod sends_held {
             worker.send(id, message("Answer the review."), Some(1)),
             Err(SendRefused::NotIdle)
         );
-        relayed.ticks(2);
+        relayed.ticks(4);
         let kept = relayed.kept();
         assert_eq!(kept.typed.len(), 2, "{kept:?}");
         assert!(kept.typed[1].starts_with("Fix the gate."), "{kept:?}");
@@ -2247,16 +2258,16 @@ mod reowned_unlaunched {
             .worker()
             .start_session(build_id(), start(), first())
             .unwrap();
-        relayed.ticks(1);
+        relayed.ticks(2);
         assert_eq!(relayed.kept().launches, 0);
         let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
         let worker = relayed.worker_at(4, &second);
         worker.tidy();
         assert!(second.owns(session()), "tidy took the session again");
-        relayed.tick(&second, 3);
+        relayed.tick(&second, 5);
         assert_eq!(second.with(session(), |owner, _| owner.gone()), Some(true));
         worker.start_session(build_id(), start(), first()).unwrap();
-        relayed.tick(&second, 3);
+        relayed.tick(&second, 12);
         assert_eq!(relayed.kept().launches, 1);
     }
 }
@@ -2268,15 +2279,15 @@ mod ending {
     fn a_session_ended_is_not_started_again_nor_sent_to() {
         let relayed = Relayed::new();
         let id = relayed.started();
-        relayed.worker().end_sessions(build_id()).unwrap();
-        relayed.ticks(2);
+        end_sessions(&relayed.worker());
+        relayed.ticks(4);
         assert_eq!(relayed.relay_execs("kill"), 1);
         for _ in 0..3 {
             assert!(matches!(
                 relayed.worker().start_session(build_id(), start(), first()),
                 Err(WorkerError::Failed(_))
             ));
-            relayed.ticks(4);
+            relayed.ticks(6);
         }
         assert_eq!(relayed.relay_execs("launch"), 1);
         assert_eq!(
@@ -2284,7 +2295,7 @@ mod ending {
             Err(SendRefused::NoSuchSession)
         );
         relayed.worker().end_sessions(build_id()).unwrap();
-        relayed.ticks(2);
+        relayed.ticks(4);
         assert_eq!(relayed.relay_execs("kill"), 1);
     }
 
@@ -2300,8 +2311,8 @@ mod ending {
         ));
         assert_eq!(relayed.relay_execs("kill"), 0);
         worker.tidy();
-        relayed.tick(&second, 3);
-        worker.end_sessions(build_id()).unwrap();
+        relayed.tick(&second, 5);
+        end_sessions(&worker);
         assert_eq!(relayed.relay_execs("kill"), 1);
     }
 
@@ -2316,12 +2327,16 @@ mod ending {
         let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
         let worker = relayed.worker_at(4, &second);
         worker.tidy();
-        relayed.tick(&second, 3);
+        relayed.tick(&second, 5);
         assert_eq!(
             second.with(session(), |owner, _| owner.gate()),
             Some(crate::factory::vims::relay::schedule::Gate::Paused)
         );
-        worker.end_sessions(build_id()).unwrap();
+        assert!(matches!(
+            worker.end_sessions(build_id()),
+            Err(WorkerError::Unreachable(_))
+        ));
+        end_sessions(&worker);
         assert_eq!(relayed.relay_execs("kill"), 1);
     }
 
@@ -2359,8 +2374,8 @@ mod ending {
         let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
         let worker = relayed.worker_at(4, &second);
         worker.tidy();
-        relayed.tick(&second, 3);
-        worker.end_sessions(build_id()).unwrap();
+        relayed.tick(&second, 5);
+        end_sessions(&worker);
         assert_eq!(relayed.relay_execs("kill"), 2);
         assert!(matches!(
             worker.start_session(build_id(), start(), first()),
@@ -2397,7 +2412,7 @@ mod ending {
         };
         assert!(why.contains("could not be killed"), "{why}");
         assert_eq!(end_turns(&relayed), 0);
-        relayed.worker().end_sessions(build_id()).unwrap();
+        end_sessions(&relayed.worker());
         let keys: Vec<String> = relayed
             .rig
             .calls_of("exec")
@@ -2500,9 +2515,9 @@ mod vims_token {
             .worker()
             .start_session(build_id(), start(), launch())
             .unwrap();
-        relayed.ticks(2);
+        relayed.ticks(4);
         relayed.append(START);
-        relayed.ticks(2);
+        relayed.ticks(4);
         says_vims(relayed.kept().bodies.get(&1).expect("body 1"));
     }
 
@@ -2517,9 +2532,9 @@ mod vims_token {
             .worker()
             .start_session(build_id(), start, launch())
             .unwrap();
-        relayed.ticks(2);
+        relayed.ticks(4);
         relayed.append(START);
-        relayed.ticks(2);
+        relayed.ticks(4);
         says_vims(relayed.kept().bodies.get(&1).expect("body 1"));
     }
 
@@ -3086,19 +3101,19 @@ mod launched_without_a_record {
             .worker()
             .start_session(build_id(), start(), first())
             .unwrap();
-        relayed.ticks(1);
+        relayed.ticks(2);
         assert_eq!(relayed.kept().launches, 0);
         let second = taken_over(&relayed);
         let worker = relayed.worker_at(4, &second);
         worker.tidy();
         assert!(second.owns(session()));
-        relayed.tick(&second, 3);
+        relayed.tick(&second, 5);
         assert_eq!(
             relayed.view(&second).session_state(session()),
             Some(SessionState::Failed)
         );
         worker.start_session(build_id(), start(), first()).unwrap();
-        relayed.tick(&second, 3);
+        relayed.tick(&second, 12);
         assert_eq!(relayed.kept().launches, 1);
     }
 
@@ -3147,8 +3162,8 @@ mod launched_without_a_record {
         ));
         assert_eq!(relayed.relay_execs("kill"), 0);
         worker.tidy();
-        relayed.tick(&second, 3);
-        worker.end_sessions(build_id()).unwrap();
+        relayed.tick(&second, 5);
+        end_sessions(&worker);
         assert_eq!(relayed.relay_execs("kill"), 1);
     }
 

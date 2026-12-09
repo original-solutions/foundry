@@ -359,6 +359,7 @@ impl Owner {
             return false;
         }
         self.plan.launch = Some(launch);
+        self.reading = None;
         self.reach(Stage::Unlaunched);
         self.schedule = Schedule::new();
         self.schedule.owe();
@@ -619,6 +620,7 @@ impl Owner {
         self.reach(Stage::Unlaunched);
         self.need = Need::None;
         self.waiting = None;
+        self.reading = None;
         self.schedule.owe();
         Ok(())
     }

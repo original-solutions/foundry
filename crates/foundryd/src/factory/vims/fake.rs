@@ -344,7 +344,13 @@ impl State {
             .and_then(|key| self.taken.get(key).map(|taken| (key, taken)))
             .and_then(
                 |(key, (first, outcome))| match finish(first, outcome.clone()) {
-                    Ok(stdout) => serde_json::from_str(&stdout).ok(),
+                    Ok(stdout) => {
+                        let now = super::Operation::read(&stdout)
+                            .and_then(|operation| self.kept.shown(&operation.id))
+                            .and_then(|shown| finish(first, Reply::ok(shown).outcome).ok())
+                            .unwrap_or(stdout);
+                        serde_json::from_str(&now).ok()
+                    }
                     Err(VimsError::Refused { refusal, .. }) => Some(json!({
                         "id": format!("op_refused:{key}"),
                         "status": "refused",
@@ -512,27 +518,10 @@ pub mod real {
         edited(EXEC, |data| operation(data, id, workspace, "pending", None))
     }
 
-    pub fn attached_operation() -> Value {
-        EXEC_ATTACHED
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .find(|event| event["type"] == "operation")
-            .expect("the sample ends with its operation")["data"]
-            .clone()
-    }
-
     static EXEC_RESULT: LazyLock<Value> = LazyLock::new(|| {
         let shown: Value = serde_json::from_str(OPERATION_EXEC).expect("fixture is JSON");
         shown["data"]["data"]["result"].clone()
     });
-
-    pub fn exec_finished_at_once(id: &str, workspace: &str, exit_code: i32) -> String {
-        let ended = attached_operation();
-        edited(EXEC, |data| {
-            *data = ended;
-            operation(data, id, workspace, "succeeded", Some(exit_code))
-        })
-    }
 
     pub fn operation_exec(
         id: &str,
