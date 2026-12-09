@@ -2431,6 +2431,65 @@ mod tests {
         }
 
         #[test]
+        fn a_deleted_answer_to_any_call_but_remove_is_not_taken_as_made() {
+            let fake = FakeVims::new();
+            fake.on("start", Reply::ok(real::REMOVE));
+            fake.on("operation cancel", Reply::ok(real::REMOVE));
+            fake.on("workspace turn-grant put", Reply::ok(real::REMOVE));
+            assert!(fake.start(WORKSPACE, "foundry:test:k1").is_err());
+            assert!(fake.cancel(CREATE_OP, "foundry:test:k2").is_err());
+            assert!(
+                fake.grant(WORKSPACE, "t1", "github", "push", "foundry:test:k3")
+                    .is_err()
+            );
+        }
+
+        #[test]
+        fn a_target_that_is_no_workspace_is_not_read_as_the_workspace() {
+            let golden = |keep_result: bool| {
+                real::edited(real::OPERATION_CREATE, |answer| {
+                    answer["data"]["target"] = serde_json::json!({"kind": "Golden", "id": "gld_x"});
+                    if !keep_result {
+                        answer["data"]
+                            .as_object_mut()
+                            .expect("an operation")
+                            .remove("result");
+                    }
+                })
+            };
+            let fake = FakeVims::new();
+            fake.on("operation show", Reply::ok(golden(true)));
+            fake.on("operation show", Reply::ok(golden(false)));
+            assert_eq!(
+                fake.operation(CREATE_OP).unwrap().workspace.as_deref(),
+                Some(WORKSPACE)
+            );
+            assert_eq!(fake.operation(CREATE_OP).unwrap().workspace, None);
+        }
+
+        #[test]
+        fn operation_logs_of_a_command_that_printed_nothing_are_empty() {
+            let started_and_exit: String = real::LOGS
+                .lines()
+                .filter(|line| {
+                    line.contains(r#""type":"started""#) || line.contains(r#""type":"exit""#)
+                })
+                .map(|line| format!("{line}\n"))
+                .collect();
+            let fake = FakeVims::new();
+            fake.on("operation logs", Reply::ok(started_and_exit));
+            assert_eq!(fake.operation_logs(EXEC_OP).unwrap(), "");
+        }
+
+        #[test]
+        fn operation_logs_with_an_event_that_does_not_decode_are_given_as_printed() {
+            let broken = real::LOGS.replace("aGVsbG8K", "not base64!");
+            let fake = FakeVims::new();
+            fake.on("operation logs", Reply::ok(broken.clone()));
+            assert_eq!(fake.operation_logs(EXEC_OP).unwrap(), broken);
+        }
+
+        #[test]
         fn remove_answered_with_the_deleted_workspace_is_done() {
             let fake = FakeVims::new();
             fake.on("remove", Reply::ok(real::REMOVE));
