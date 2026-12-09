@@ -541,7 +541,13 @@ impl Gate<'_, '_> {
             Some(SessionState::Failed) => {
                 self.session_lost(req, "the gate session failed").map(Some)
             }
-            Some(SessionState::Idle | SessionState::Finished) => {
+            Some(SessionState::Finished) => self.check_receipt(req, wait, pull, turn),
+            Some(SessionState::Idle)
+                if ctx
+                    .view
+                    .session_turn(session_id(started)?)
+                    .is_some_and(|ended| ended.turn >= 1) =>
+            {
                 self.check_receipt(req, wait, pull, turn)
             }
             Some(_) => Ok(Some(GateStep::Running)),

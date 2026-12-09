@@ -10169,7 +10169,15 @@ mod review_stage {
                 gate_session,
                 gate_ws(1),
                 SessionState::Idle,
-            ));
+            ))
+            .turn(SessionTurn {
+                session: gate_session,
+                workspace: gate_ws(1),
+                project: project_id(),
+                turn: 1,
+                prompts: 1,
+                question: false,
+            });
         idle = idle.workspace(workspace_record(
             machine(),
             gate_ws(1),
