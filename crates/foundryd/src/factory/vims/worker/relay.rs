@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
-use foundry_proto::factory::{HostSession, Keyboard, Power, RunEvent, SessionTask};
+use foundry_proto::factory::{HostSession, Keyboard, Power, SessionTask};
 use foundry_proto::state::SessionState;
 
 use super::ends::{Rounds, key_at};
@@ -93,18 +93,6 @@ pub(super) fn unowned(
     }
 }
 
-pub(super) fn launched(events: &[RunEvent], session: SessionId) -> bool {
-    let thread = session.to_string();
-    events.iter().any(|event| {
-        event.event == names::SESSION_LAUNCHED
-            && event
-                .data
-                .get("thread_id")
-                .and_then(serde_json::Value::as_str)
-                == Some(thread.as_str())
-    })
-}
-
 impl VimsView {
     pub fn with_relay(
         mut self,
@@ -155,11 +143,7 @@ impl VimsView {
                     ),
                     None => {
                         if relay.standing(session).is_none() {
-                            let ran = || {
-                                relay
-                                    .events_of(&host.run)
-                                    .map(|events| launched(&events, session))
-                            };
+                            let ran = || relay.launched(&host.run, session);
                             match unowned(&host.run, w, relay.record_of(session), ran) {
                                 Unowned::NotRun => continue,
                                 Unowned::Unknown(error) => tracing::warn!(
@@ -298,12 +282,10 @@ impl VimsWorker<'_> {
     }
 
     fn launched_in(&self, run: &RunId, session: SessionId) -> Result<bool, StoreError> {
-        let events = self
-            .store
+        self.store
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .run_events(run)?;
-        Ok(launched(&events, session))
+            .run_has_event_of(run, names::SESSION_LAUNCHED, &session.to_string())
     }
 
     fn not_the_runs(&self, run: &RunId, entry: &VimsWorkspace) -> bool {

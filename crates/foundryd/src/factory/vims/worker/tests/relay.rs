@@ -2880,7 +2880,9 @@ mod launched_without_a_record {
     use super::launch_ends::gone;
     use super::never_recorded::record;
     use super::*;
+    use crate::store::Store;
     use foundry_proto::factory::{FactoryBody, FactoryRecord, HostSession, RunEvent};
+    use foundry_proto::ids::MachineId;
 
     fn launched_as(relayed: &Relayed, thread: SessionId) {
         let mut store = relayed.rig.store.lock().unwrap();
@@ -3257,6 +3259,105 @@ mod launched_without_a_record {
             Err(WorkerError::Unreachable(_))
         ));
         assert_eq!(relayed.relay_execs("kill"), 0);
+    }
+
+    fn another_builds_row(relayed: &Relayed) {
+        let db = rusqlite::Connection::open(relayed.rig._dir.path().join("foundry.db")).unwrap();
+        let owner = MachineId::random();
+        db.execute(
+            "INSERT INTO factory_records (kind, id, owner, version, record) \
+             VALUES ('run_event', ?1, ?2, 1, ?3)",
+            rusqlite::params![
+                format!("{}/{owner}/1", run()),
+                owner.to_string(),
+                r#"{"kind":"run_event","later":true}"#
+            ],
+        )
+        .unwrap();
+        assert!(
+            relayed
+                .rig
+                .store
+                .lock()
+                .unwrap()
+                .run_events(&run())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_session_never_launched_is_not_the_runs_though_another_build_wrote_a_row_of_the_run() {
+        let relayed = Relayed::new();
+        launched_as(&relayed, session_id(&run(), Role::Feedback(1)));
+        another_builds_row(&relayed);
+        assert!(!listed(&relayed, &relayed.relay));
+        let worker = relayed.worker();
+        worker.tidy();
+        assert!(!relayed.relay.owns(session()));
+        assert!(
+            matches!(sent(&worker), Err(SendRefused::NoSuchSession)),
+            "{:?}",
+            sent(&worker)
+        );
+        worker.end_sessions(build_id()).unwrap();
+        assert_eq!(relayed.relay_execs("kill"), 0);
+    }
+
+    #[test]
+    fn a_launched_session_is_still_the_runs_though_another_build_wrote_a_row_of_the_run() {
+        let relayed = Relayed::new();
+        relayed.started();
+        let second = taken_over(&relayed);
+        another_builds_row(&relayed);
+        assert!(listed(&relayed, &second));
+        relayed.worker_at(4, &second).tidy();
+        assert!(second.owns(session()));
+    }
+
+    #[test]
+    fn whether_a_session_with_no_record_is_the_runs_is_read_with_no_run_event_row_handed_back() {
+        let relayed = Relayed::new();
+        relayed.started();
+        for turn in 1..=20 {
+            relayed.append(&marked(turn));
+        }
+        relayed.ticks(2);
+        let second = taken_over(&relayed);
+        let worker = relayed.worker_at(4, &second);
+        let read = Store::run_rows_read();
+        assert!(listed(&relayed, &second));
+        let _ = sent(&worker);
+        let _ = worker.end_sessions(build_id());
+        worker.tidy();
+        assert!(second.owns(session()));
+        assert_eq!(Store::run_rows_read(), read);
+    }
+
+    #[test]
+    fn a_launched_session_whose_workspace_fell_asleep_is_taken_over_with_no_second_launch() {
+        let relayed = Relayed::new();
+        let id = relayed.started();
+        relayed.append(&marked(1));
+        relayed.ticks(2);
+        relayed.rig.fake.sleep(WS);
+        relayed.ticks(4);
+        let second = taken_over(&relayed);
+        let worker = relayed.worker_at(4, &second);
+        worker.tidy();
+        assert!(second.owns(id));
+        relayed.tick(&second, 8);
+        assert_eq!(
+            second.with(id, |owner, _| owner.power()).unwrap(),
+            Power::Asleep
+        );
+        assert_ne!(
+            relayed.view(&second).session_state(session()),
+            Some(SessionState::Failed)
+        );
+        assert!(relayed.rig.calls_of("start").is_empty());
+        assert_eq!(relayed.relay_execs("launch"), 1);
+        assert_eq!(relayed.kept().launches, 1);
+        assert_eq!(relayed.kept().typed.len(), 1);
     }
 
     #[test]
