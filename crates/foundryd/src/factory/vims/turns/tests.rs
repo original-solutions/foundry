@@ -1436,6 +1436,17 @@ echo "the end exited $?"
             assert_eq!(out.status.code(), Some(2), "{out:?}");
             assert!(!rig.dir().join("body-1.md").exists());
         }
+
+        #[test]
+        fn a_launch_whose_length_is_not_a_number_is_refused_and_runs_nothing() {
+            let rig = Rig::new();
+            let mut exec = launch(&rig);
+            exec.argv[6] = "12x".into();
+            let out = run_closed(&rig, &exec, "ok");
+            assert_eq!(out.status.code(), Some(2), "{out:?}");
+            assert!(!rig.turn(1).exists());
+            assert!(!rig.fake("runs").exists());
+        }
     }
 }
 

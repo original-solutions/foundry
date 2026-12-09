@@ -2210,6 +2210,66 @@ mod stdin_length {
     }
 
     #[test]
+    fn a_send_with_no_body_whose_line_falls_short_is_refused_types_nothing_and_may_be_tried_again()
+    {
+        let rig = Rig::new();
+        let me = launched(&rig);
+        rig.journal(&idle_after(1));
+        let exec = send_exec(&rig.caller(me), 2, 1, "Carry on.", None);
+        for cut in [1, 3] {
+            let mut cut_short = exec.clone();
+            cut_short.stdin.truncate(exec.stdin.len() - cut);
+            let out = rig.run(&cut_short);
+            assert_eq!(code(&out), 1, "{}", text(&out));
+            assert!(rig.calls_of("send-keys").is_empty());
+            assert!(!rig.dir().join("sent-2").exists());
+        }
+        passed(&rig.run(&exec));
+        assert_eq!(read(&rig.state("typed")), "Carry on.<Enter>");
+    }
+
+    #[test]
+    fn a_send_with_no_body_and_bytes_after_its_line_is_refused() {
+        let rig = Rig::new();
+        let me = launched(&rig);
+        rig.journal(&idle_after(1));
+        let mut exec = send_exec(&rig.caller(me), 2, 1, "Carry on.", None);
+        exec.stdin.extend(b"more");
+        exec.argv[LENGTH_AT] = exec.stdin.len().to_string();
+        refused(&rig.run(&exec), 2);
+        assert!(rig.calls_of("send-keys").is_empty());
+        assert!(!rig.dir().join("sent-2").exists());
+    }
+
+    #[test]
+    fn a_send_whose_length_ends_inside_its_line_is_refused() {
+        let rig = Rig::new();
+        let me = launched(&rig);
+        rig.journal(&idle_after(2));
+        let mut exec = send_exec(&rig.caller(me), 3, 2, "the line", Some("the body"));
+        exec.argv[LENGTH_AT] = "4".into();
+        refused(&rig.run(&exec), 2);
+        assert!(rig.calls_of("send-keys").is_empty());
+        assert!(!rig.dir().join("sent-3").exists());
+        assert!(!rig.dir().join("body-3").exists());
+    }
+
+    #[test]
+    fn a_prompt_or_a_send_whose_length_is_not_a_number_is_refused() {
+        let rig = Rig::new();
+        let me = launched(&rig);
+        rig.journal(&[hook("SessionStart")]);
+        let mut prompt = prompt_exec(&rig.caller(me), "the prompt");
+        prompt.argv[LENGTH_AT] = "12x".into();
+        refused(&rig.run(&prompt), 2);
+        assert!(!rig.dir().join("prompted").exists());
+        let mut send = send_exec(&rig.caller(me), 3, 2, "the line", Some("the body"));
+        send.argv[LENGTH_AT] = "12x".into();
+        refused(&rig.run(&send), 2);
+        assert!(rig.calls_of("send-keys").is_empty());
+    }
+
+    #[test]
     fn a_length_that_is_not_a_number_is_refused() {
         let rig = Rig::new();
         let me = owner(MANUAL, 1);
