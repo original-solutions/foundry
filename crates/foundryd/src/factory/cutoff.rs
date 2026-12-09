@@ -198,7 +198,7 @@ mod tests {
 
     use foundry_holder::protocol::Reply;
     use foundry_proto::factory::NotHolding;
-    use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+    use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
     use foundry_proto::state::SessionState;
     use tempfile::TempDir;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -212,6 +212,7 @@ mod tests {
     use crate::sessions::{Config, Sessions};
     use crate::store::Store;
     use crate::terminals::Terminals;
+    use crate::test_holder::{HolderStopped, holder_of};
 
     const WAIT: Duration = Duration::from_secs(20);
     const MINUTE: Duration = Duration::from_secs(60);
@@ -382,42 +383,24 @@ mod tests {
             assert!(!self.ended(id), "{id} ended: {:?}", self.state(id));
         }
 
-        /// The socket of the holder of session `id`'s terminal.
-        fn socket(&self, id: SessionId) -> PathBuf {
-            let terminal = self
-                .store
+        fn terminal(&self, id: SessionId) -> TerminalId {
+            self.store
                 .lock()
                 .unwrap()
                 .session(id)
                 .unwrap()
                 .unwrap()
                 .body
-                .terminal;
+                .terminal
+        }
+
+        /// The socket of the holder of session `id`'s terminal.
+        fn socket(&self, id: SessionId) -> PathBuf {
+            let terminal = self.terminal(id);
             self.data
                 .path()
                 .join("terminals")
                 .join(format!("{terminal}.sock"))
-        }
-
-        /// The pid of the holder of session `id`'s terminal: the one process that names its
-        /// socket.
-        fn holder_pid(&self, id: SessionId) -> nix::unistd::Pid {
-            let socket = self.socket(id);
-            let out = std::process::Command::new("pgrep")
-                .args(["-f", &socket.to_string_lossy()])
-                .output()
-                .unwrap();
-            let pids: Vec<i32> = String::from_utf8_lossy(&out.stdout)
-                .split_whitespace()
-                .map(|pid| pid.parse().unwrap())
-                .collect();
-            assert_eq!(
-                pids.len(),
-                1,
-                "one holder serves {}: {pids:?}",
-                socket.display()
-            );
-            nix::unistd::Pid::from_raw(pids[0])
         }
 
         /// A second connection to the store's database, to break and mend it under the store.
@@ -480,7 +463,7 @@ mod tests {
     async fn dropping_the_fixture_closes_the_terminals_it_started() {
         let f = Fx::new().await;
         let session = f.start_p1(WorkspaceId::random()).await;
-        let holder = f.holder_pid(session);
+        let holder = holder_of(f.terminal(session));
 
         drop(f);
         until("the holder to exit", || {
@@ -742,6 +725,7 @@ mod tests {
         // The first workspace's holder refuses to close, so its end fails before the other's.
         let socket = f.socket(refusing);
         let aside = socket.with_extension("aside");
+        let paused = HolderStopped::of(f.terminal(refusing));
         std::fs::rename(&socket, &aside).unwrap();
         let holder = refusing_holder(&socket);
         f.clock.advance(CUT_OFF_AFTER);
@@ -752,6 +736,7 @@ mod tests {
         holder.abort();
         std::fs::remove_file(&socket).unwrap();
         std::fs::rename(&aside, &socket).unwrap();
+        drop(paused);
         assert_eq!(cutoff.tick().await, [refusing_in]);
         f.until_ended(refusing).await;
     }

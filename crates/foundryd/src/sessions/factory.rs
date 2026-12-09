@@ -3084,32 +3084,7 @@ exec "$agent" "$@""#;
         assert_eq!(all_values(&seen, "LINE="), ["\"lost\"", "\"lost\""]);
     }
 
-    /// The holder of a terminal, stopped until this is dropped: what is written to it waits in
-    /// its socket, so a send's input is taken and its answer never comes in time.
-    struct HolderStopped(nix::unistd::Pid);
-
-    impl HolderStopped {
-        fn of(terminal: foundry_proto::ids::TerminalId) -> HolderStopped {
-            let out = Command::new("pgrep")
-                .args(["-f", &format!("{terminal}.sock")])
-                .output()
-                .unwrap();
-            let pids: Vec<i32> = String::from_utf8_lossy(&out.stdout)
-                .split_whitespace()
-                .map(|pid| pid.parse().unwrap())
-                .collect();
-            assert_eq!(pids.len(), 1, "one holder serves {terminal}: {pids:?}");
-            let pid = nix::unistd::Pid::from_raw(pids[0]);
-            nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGSTOP).unwrap();
-            HolderStopped(pid)
-        }
-    }
-
-    impl Drop for HolderStopped {
-        fn drop(&mut self) {
-            let _ = nix::sys::signal::kill(self.0, nix::sys::signal::Signal::SIGCONT);
-        }
-    }
+    use crate::test_holder::HolderStopped;
 
     /// Sends `line` to `id` while its holder is stopped, so the terminal takes the line and
     /// gives no answer, and lets the holder go on once the send has failed.

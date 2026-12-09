@@ -3806,35 +3806,6 @@ async fn a_client_cut_off_for_falling_behind_is_closed_with_1013() {
     }
 }
 
-/// Stops every process whose command line names `pattern` until this is dropped.
-struct Stopped(Vec<nix::unistd::Pid>);
-
-impl Stopped {
-    fn matching(pattern: &str) -> Self {
-        let out = Command::new("pgrep")
-            .args(["-f", pattern])
-            .output()
-            .unwrap();
-        let pids: Vec<_> = String::from_utf8_lossy(&out.stdout)
-            .split_whitespace()
-            .map(|pid| nix::unistd::Pid::from_raw(pid.parse().unwrap()))
-            .collect();
-        assert!(!pids.is_empty(), "no process names {pattern}");
-        for pid in &pids {
-            nix::sys::signal::kill(*pid, nix::sys::signal::Signal::SIGSTOP).unwrap();
-        }
-        Stopped(pids)
-    }
-}
-
-impl Drop for Stopped {
-    fn drop(&mut self) {
-        for pid in &self.0 {
-            let _ = nix::sys::signal::kill(*pid, nix::sys::signal::Signal::SIGCONT);
-        }
-    }
-}
-
 /// Input the holder never answers, because it is stopped, ends the socket with 1011 and the
 /// reason, not with 1000 or 1013.
 #[tokio::test]
@@ -3851,7 +3822,7 @@ async fn input_the_holder_never_answers_closes_the_socket_with_1011_and_the_reas
         .unwrap();
     read_until(&mut socket, "before").await;
 
-    let stopped = Stopped::matching(&format!("{id}.sock"));
+    let stopped = crate::test_holder::HolderStopped::of(id);
     socket.send(Message::binary(&b"after\n"[..])).await.unwrap();
     loop {
         let frame = tokio::time::timeout(2 * WAIT, socket.next())

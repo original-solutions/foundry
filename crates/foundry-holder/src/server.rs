@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::AsFd as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::net::UnixListener as StdUnixListener;
 use std::path::Path;
 use std::process::Child;
@@ -38,8 +39,8 @@ const READ_CHUNK: usize = 64 * 1024;
 /// stalled connection costs the holder little.
 const MAX_BACKLOG: usize = 4 * 1024 * 1024;
 
-/// Serves until a client sends `Close`, then removes the socket and, after it, the lock file the
-/// caller still holds, so the socket never outlasts the file that says whether it is served.
+const WATCH_EVERY: Duration = Duration::from_secs(1);
+
 pub fn run(
     listener: StdUnixListener,
     socket: &Path,
@@ -47,13 +48,56 @@ pub fn run(
     pty: Pty,
     child: Child,
 ) -> io::Result<()> {
+    let mut bound = FileId::of(socket).ok();
+    let locked = FileId::of(lock).ok();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let result = runtime.block_on(serve(listener, pty, child));
-    let _ = std::fs::remove_file(socket);
-    let _ = std::fs::remove_file(lock);
+    let result = runtime.block_on(serve(listener, socket, &mut bound, pty, child));
+    remove_own(socket, bound);
+    remove_own(lock, locked);
     result
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileId {
+    dev: u64,
+    ino: u64,
+}
+
+impl FileId {
+    fn of(path: &Path) -> io::Result<FileId> {
+        std::fs::symlink_metadata(path).map(|meta| FileId {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
+    }
+}
+
+fn socket_is_gone(socket: &Path, bound: Option<FileId>) -> bool {
+    match FileId::of(socket) {
+        Ok(now) => bound.is_some_and(|bound| bound != now),
+        Err(e) => matches!(
+            e.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+        ),
+    }
+}
+
+fn check_socket(socket: &Path, bound: &mut Option<FileId>) -> bool {
+    if socket_is_gone(socket, *bound) {
+        return true;
+    }
+    if bound.is_none() {
+        *bound = FileId::of(socket).ok();
+    }
+    false
+}
+
+fn remove_own(path: &Path, own: Option<FileId>) {
+    if own.is_some() && FileId::of(path).ok() == own {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 enum Event {
@@ -183,7 +227,13 @@ struct Terminal {
     exit: Option<i32>,
 }
 
-async fn serve(listener: StdUnixListener, pty: Pty, mut child: Child) -> io::Result<()> {
+async fn serve(
+    listener: StdUnixListener,
+    socket: &Path,
+    bound: &mut Option<FileId>,
+    pty: Pty,
+    mut child: Child,
+) -> io::Result<()> {
     listener.set_nonblocking(true)?;
     let listener = UnixListener::from_std(listener)?;
     let group = Pid::from_raw(i32::try_from(child.id()).map_err(io::Error::other)?);
@@ -203,6 +253,8 @@ async fn serve(listener: StdUnixListener, pty: Pty, mut child: Child) -> io::Res
     let mut next_id = 0u64;
     let mut buf = vec![0u8; READ_CHUNK];
     let mut reading = true;
+    let mut watch = tokio::time::interval(WATCH_EVERY);
+    watch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             ready = master.readable(), if reading => {
@@ -243,9 +295,7 @@ async fn serve(listener: StdUnixListener, pty: Pty, mut child: Child) -> io::Res
                     if !term.clients.contains_key(&id) => {}
                 Event::Request(id, request) => {
                     if term.handle(id, request, master.get_ref()) == Flow::Close {
-                        if term.exit.is_none() {
-                            let _ = killpg(group, Signal::SIGHUP);
-                        }
+                        term.end(group);
                         return Ok(());
                     }
                 }
@@ -257,11 +307,23 @@ async fn serve(listener: StdUnixListener, pty: Pty, mut child: Child) -> io::Res
                     }
                 }
             },
+            _ = watch.tick() => {
+                if check_socket(socket, bound) {
+                    term.end(group);
+                    return Ok(());
+                }
+            }
         }
     }
 }
 
 impl Terminal {
+    fn end(&self, group: Pid) {
+        if self.exit.is_none() {
+            let _ = killpg(group, Signal::SIGHUP);
+        }
+    }
+
     fn connect(&mut self, id: u64, stream: UnixStream, events: mpsc::Sender<Event>) {
         let (mut rd, wr) = stream.into_split();
         let outbox = Arc::new(Outbox::default());
@@ -400,4 +462,94 @@ fn read(mut file: &File, buf: &mut [u8]) -> io::Result<usize> {
 
 fn write(mut file: &File, data: &[u8]) -> io::Result<usize> {
     file.write(data)
+}
+
+#[cfg(test)]
+mod socket_gone {
+    use super::*;
+
+    #[test]
+    fn a_socket_not_noted_at_the_start_is_there_while_a_file_is_at_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("h.sock");
+        std::fs::write(&socket, b"").unwrap();
+
+        assert!(!socket_is_gone(&socket, None));
+    }
+
+    #[test]
+    fn a_socket_not_noted_at_the_start_is_gone_when_nothing_is_at_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+
+        assert!(socket_is_gone(&dir.path().join("h.sock"), None));
+    }
+
+    #[test]
+    fn a_noted_socket_is_there_until_another_file_takes_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("h.sock");
+        std::fs::write(&socket, b"").unwrap();
+        let noted = FileId::of(&socket).ok();
+        assert!(!socket_is_gone(&socket, noted));
+
+        std::fs::hard_link(&socket, dir.path().join("kept")).unwrap();
+        std::fs::remove_file(&socket).unwrap();
+        std::fs::write(&socket, b"").unwrap();
+
+        assert!(socket_is_gone(&socket, noted));
+    }
+
+    #[test]
+    fn a_holder_that_noted_no_socket_takes_the_first_file_and_then_sees_it_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("h.sock");
+        std::fs::write(&socket, b"").unwrap();
+        let mut bound = None;
+
+        assert!(!check_socket(&socket, &mut bound));
+        assert!(bound == FileId::of(&socket).ok());
+
+        std::fs::hard_link(&socket, dir.path().join("kept")).unwrap();
+        std::fs::remove_file(&socket).unwrap();
+        std::fs::write(&socket, b"").unwrap();
+
+        assert!(check_socket(&socket, &mut bound));
+    }
+
+    #[test]
+    fn a_holder_that_cannot_look_keeps_the_socket_it_noted() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("terminals");
+        std::fs::create_dir(&folder).unwrap();
+        let socket = folder.join("h.sock");
+        std::fs::write(&socket, b"").unwrap();
+        let noted = FileId::of(&socket).ok();
+        let mut bound = noted;
+
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let gone = check_socket(&socket, &mut bound);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert!(!gone);
+        assert!(bound == noted);
+    }
+
+    #[test]
+    fn a_holder_that_cannot_look_notes_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("terminals");
+        std::fs::create_dir(&folder).unwrap();
+        let socket = folder.join("h.sock");
+        std::fs::write(&socket, b"").unwrap();
+        let mut bound = None;
+
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let gone = check_socket(&socket, &mut bound);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert!(!gone);
+        assert!(bound.is_none());
+    }
 }
