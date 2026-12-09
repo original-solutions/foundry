@@ -360,7 +360,7 @@ use crate::factory::github::{
 };
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::{Cause, CauseStep, CheckRead, Event, names};
-use crate::factory::ledger::steps::Step;
+use crate::factory::ledger::steps::{SessionStuck, Step};
 use crate::factory::lifecycle::{Action, Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{self, Message, SESSION_GONE, STOPPED_BY_HAND, prepare_output_tail};
 use crate::factory::placing::{self, Slots};
@@ -822,7 +822,7 @@ struct Log {
     /// Attempts whose head moved.
     moved: BTreeSet<u32>,
     free_moves: BTreeSet<u32>,
-    session_stuck: BTreeMap<u32, String>,
+    session_stuck: BTreeMap<u32, SessionStuck>,
     /// What each failed attempt is, as `gate-failing` says.
     failing: BTreeMap<u32, String>,
     /// Attempts whose `gate_finished` is written.
@@ -1210,9 +1210,13 @@ impl Log {
                 self.free_moves.insert(attempt);
                 self.note(attempt, 0);
             }
-            Step::GateSessionStuck { attempt, k, code } => {
+            Step::GateSessionStuck {
+                attempt,
+                k,
+                verdict,
+            } => {
                 self.note(attempt, k);
-                self.session_stuck.insert(k, code);
+                self.session_stuck.insert(k, verdict);
             }
             Step::GateReceiptPassed { k } => {
                 if let Some(req) = self.req(Some(k)) {
@@ -2372,14 +2376,9 @@ impl Gate<'_, '_> {
         // A gate that could not run waits its passes out.
         if let Some(cnr) = cnr {
             match gate::backoff(cnr.failures) {
-                None if kind == ReqKind::Review => {
-                    return self
-                        .review_stuck(review::Stuck::CouldNotRun, Some(&cnr.reason), None)
-                        .map(Some);
-                }
                 None => {
                     return self
-                        .stuck("gate-could-not-run", could_not_run_stop(&cnr.reason))
+                        .review_stuck(review::Stuck::CouldNotRun, Some(&cnr.reason), None)
                         .map(Some);
                 }
                 Some(wait) if waited < wait => {

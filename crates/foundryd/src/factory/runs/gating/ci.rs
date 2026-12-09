@@ -14,7 +14,7 @@ use crate::factory::gate_spend;
 use crate::factory::github::{CheckState, CheckStatus, Mergeable, PullRequest, TrackerError};
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::Event;
-use crate::factory::ledger::steps::Step;
+use crate::factory::ledger::steps::{SessionStuck, Step};
 use crate::factory::messages;
 use crate::factory::placing::{self, Slots};
 use crate::factory::receipt::{self, Verdict};
@@ -23,6 +23,15 @@ use crate::factory::runs::{RunError, Stop, issue_detail, session_id, workspace_i
 use crate::factory::worker::{CreateWorkspace, FactoryFile, Target, WorkerError, fleet_machine};
 use crate::sessions::factory::{BODY_PATH, GateStart};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
+
+impl SessionStuck {
+    fn text(self) -> &'static str {
+        match self {
+            Self::Wrote => GATE_SESSION_WROTE,
+            Self::Waited => GATE_SESSION_WAITED,
+        }
+    }
+}
 
 impl Gate<'_, '_> {
     pub(super) fn begin_ci(
@@ -79,6 +88,9 @@ impl Gate<'_, '_> {
         };
         if !pull.open {
             return self.pr_ended(seen, &pull);
+        }
+        if let Some(step) = self.resume_session_stuck(log, wait)? {
+            return Ok(step);
         }
         if let Some(step) = self.ci_moved(seen, log, wait, &pull)? {
             return Ok(step);
@@ -400,9 +412,6 @@ impl Gate<'_, '_> {
         let Some(req) = held else {
             return self.place_session(log, wait, slots).map(Some);
         };
-        if let Some(code) = log.session_stuck.get(&req.k) {
-            return self.session_stuck(&req, code).map(Some);
-        }
         match req.receipt {
             Some(true) => {
                 end_live_in(self.ctx, &req)?;
@@ -423,25 +432,37 @@ impl Gate<'_, '_> {
         self.read_session(&req, wait, pull, turn)
     }
 
-    fn session_stuck(&self, req: &Req, code: &str) -> Result<GateStep, RunError> {
+    fn resume_session_stuck(
+        &self,
+        log: &Log,
+        wait: &CiWaiting,
+    ) -> Result<Option<GateStep>, RunError> {
+        if !self.ctx.config.review_gate {
+            return Ok(None);
+        }
+        let Some(req) = log.session_req(wait.attempt).filter(|req| !req.cnr) else {
+            return Ok(None);
+        };
+        match log.session_stuck.get(&req.k) {
+            Some(&verdict) => self.session_stuck(req, verdict).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    fn session_stuck(&self, req: &Req, verdict: SessionStuck) -> Result<GateStep, RunError> {
         let (_, log) = self.fresh()?;
         if !log.session_stuck.contains_key(&req.k) {
             self.write(
                 &Step::GateSessionStuck {
                     attempt: req.attempt,
                     k: req.k,
-                    code: code.to_string(),
+                    verdict,
                 },
                 "gate-session-stuck",
                 Some(req.attempt),
             )?;
         }
-        let text = if code == "gate-session-wrote" {
-            GATE_SESSION_WROTE
-        } else {
-            GATE_SESSION_WAITED
-        };
-        self.stuck(code, Stop::new(text))
+        self.stuck(verdict.reason(), Stop::new(verdict.text()))
     }
 
     fn place_session(
@@ -622,7 +643,7 @@ impl Gate<'_, '_> {
         match ctx.view.session_state(session_id(started)?) {
             None => self.unseen(req, machine, None).map(Some),
             Some(SessionState::WaitingForYou) => {
-                self.session_stuck(req, "gate-session-waited").map(Some)
+                self.session_stuck(req, SessionStuck::Waited).map(Some)
             }
             Some(SessionState::Failed) => self.retry_turn(req, "the gate session failed").map(Some),
             Some(SessionState::Finished) => self.check_receipt(req, wait, pull, turn),
@@ -672,7 +693,7 @@ impl Gate<'_, '_> {
             })
             .collect();
         if receipt::gate_session_wrote(committed, &status) {
-            return self.session_stuck(req, "gate-session-wrote").map(Some);
+            return self.session_stuck(req, SessionStuck::Wrote).map(Some);
         }
         if !read.too_large.is_empty() {
             let text = messages::receipt_failure_text(&[], &read.too_large);

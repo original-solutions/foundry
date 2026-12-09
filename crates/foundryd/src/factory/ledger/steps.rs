@@ -76,7 +76,7 @@ pub enum Step {
     GateSessionStuck {
         attempt: u32,
         k: u32,
-        code: String,
+        verdict: SessionStuck,
     },
     GateReadyMarked {
         attempt: u32,
@@ -373,6 +373,29 @@ pub enum Step {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionStuck {
+    Wrote,
+    Waited,
+}
+
+impl SessionStuck {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Wrote => "gate-session-wrote",
+            Self::Waited => "gate-session-waited",
+        }
+    }
+
+    fn from_reason(reason: &str) -> Option<Self> {
+        match reason {
+            "gate-session-wrote" => Some(Self::Wrote),
+            "gate-session-waited" => Some(Self::Waited),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadResult {
     Clean,
     Found,
@@ -660,7 +683,7 @@ fn parse_gate(text: &str) -> Option<Step> {
             Some(Step::GateSessionStuck {
                 attempt: lenient(part.next()?)?,
                 k: lenient(part.next()?)?,
-                code: part.next().filter(|code| !code.is_empty())?.to_owned(),
+                verdict: SessionStuck::from_reason(part.next()?)?,
             })
         }
         ("gate-ready-marked", Some(rest)) => Some(Step::GateReadyMarked {
@@ -981,9 +1004,11 @@ impl fmt::Display for Step {
                 failures,
                 reason,
             } => write!(f, "gate-session-retried {attempt} {k} {failures} {reason}"),
-            Step::GateSessionStuck { attempt, k, code } => {
-                write!(f, "gate-session-stuck {attempt} {k} {code}")
-            }
+            Step::GateSessionStuck {
+                attempt,
+                k,
+                verdict,
+            } => write!(f, "gate-session-stuck {attempt} {k} {}", verdict.reason()),
             Step::GateReadyMarked { attempt } => write!(f, "gate-ready-marked {attempt}"),
             Step::GateCouldNotRun {
                 attempt,
@@ -1695,7 +1720,7 @@ mod tests {
                 Step::GateSessionStuck {
                     attempt: 1,
                     k: 2,
-                    code: "gate-session-waited".into(),
+                    verdict: crate::factory::ledger::steps::SessionStuck::Waited,
                 },
                 Step::GateReadyMarked { attempt: 1 },
                 Step::GateCouldNotRun {
@@ -2310,6 +2335,10 @@ pub(crate) mod gate_forms {
         ("GateSessionStuck", "gate-session-stuck"),
         ("GateSessionStuck", "gate-session-stuck 1 1"),
         ("GateSessionStuck", "gate-session-stuck 1 1 "),
+        (
+            "GateSessionStuck",
+            "gate-session-stuck 1 1 gate-session-lost",
+        ),
         (
             "GateSessionStuck",
             "gate-session-stuck x 1 gate-session-waited",

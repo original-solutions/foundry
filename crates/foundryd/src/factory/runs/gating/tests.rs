@@ -12126,15 +12126,26 @@ mod gate_session_retries_writes_and_waits {
     use crate::factory::github::read::ACTIONS_APP_ID;
     use crate::factory::worker::FileRead;
 
-    fn stuck_code(rig: &Rig, run: &RunId) -> String {
+    pub(super) fn stuck_code(rig: &Rig, run: &RunId) -> String {
         let finish = rig.events(run).pop().unwrap();
         finish.cause.unwrap()["reason"].as_str().unwrap().to_owned()
     }
 
-    fn ended(rig: &Rig, k: u32) -> bool {
+    pub(super) fn ended(rig: &Rig, k: u32) -> bool {
         calls(rig).contains(&Call::EndSessions {
             workspace: gate_ws(k),
         })
+    }
+
+    #[track_caller]
+    fn says(rig: &Rig, public: &str) {
+        let comment = rig
+            .sim
+            .comments()
+            .into_iter()
+            .find(|comment| comment.contains("could not finish"))
+            .expect("a stuck comment");
+        assert!(comment.contains(&format!("Reason: {public}")), "{comment}");
     }
 
     fn ended_before_the_second_start(rig: &Rig) {
@@ -12185,6 +12196,7 @@ mod gate_session_retries_writes_and_waits {
         rig.worker.on_factory_file(Ok(read_with(MOVED, &[])));
         assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
         assert_eq!(stuck_code(&rig, &run), "gate-session-wrote");
+        says(&rig, GATE_SESSION_WROTE);
         assert!(!archived(&rig).contains(&gate_ws(1)));
         assert!(ended(&rig, 1));
         assert!(!has_step(&rig, &run, "gate-receipt-passed"));
@@ -12382,6 +12394,7 @@ mod gate_session_retries_writes_and_waits {
         );
         assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
         assert_eq!(stuck_code(&rig, &run), "gate-session-waited");
+        says(&rig, GATE_SESSION_WAITED);
         assert!(!archived(&rig).contains(&gate_ws(1)));
         assert!(ended(&rig, 1));
         assert!(!has_step(&rig, &run, "gate-failing"));
@@ -12465,36 +12478,48 @@ mod gate_session_retries_writes_and_waits {
     #[test]
     fn a_waited_verdict_survives_a_stuck_path_that_fails_once() {
         let (mut rig, run, _hub) = on();
-        placed(&mut rig, &run, 1);
+        rig.worker
+            .on_create(Err(WorkerError::Failed("down".into())));
+        assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
+        rig.worker.on_create(Ok(gate_ws(2)));
+        rig.worker.on_start_session(Ok(gsession(2)));
+        for _ in 0..6 {
+            view(&mut rig, &run, SessionState::Idle, None, None);
+            if go(&rig, &run) == GateStep::Running {
+                break;
+            }
+        }
+        assert_eq!(starts(&rig).len(), 1);
         rig.worker
             .on_keep(Err(WorkerError::Failed("keep refused".into())));
         view(
             &mut rig,
             &run,
             SessionState::Idle,
-            Some((1, SessionState::WaitingForYou)),
+            Some((2, SessionState::WaitingForYou)),
             None,
         );
         assert!(try_go(&rig, &run).is_err());
-        assert!(ended(&rig, 1));
+        assert!(ended(&rig, 2));
         assert!(!rig.finished(&run));
         assert!(has_step(
             &rig,
             &run,
-            "gate-session-stuck 1 1 gate-session-waited"
+            "gate-session-stuck 1 2 gate-session-waited"
         ));
-        idle(&mut rig, &run, 1);
+        idle(&mut rig, &run, 2);
         rig.worker.on_factory_file(Ok(FileRead {
             head: HEAD.into(),
             ..FileRead::default()
         }));
-        rig.worker.on_start_session(Ok(gsession(1)));
+        rig.worker.on_start_session(Ok(gsession(2)));
         assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
         assert_eq!(stuck_code(&rig, &run), "gate-session-waited");
+        says(&rig, GATE_SESSION_WAITED);
         assert_eq!(starts(&rig).len(), 1);
         assert_eq!(reads(&rig), 0);
         assert!(!has_step(&rig, &run, "gate-session-retried"));
-        assert!(!archived(&rig).contains(&gate_ws(1)));
+        assert!(!archived(&rig).contains(&gate_ws(2)));
     }
 
     #[test]
@@ -12516,8 +12541,129 @@ mod gate_session_retries_writes_and_waits {
         ));
         assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
         assert_eq!(stuck_code(&rig, &run), "gate-session-wrote");
+        says(&rig, GATE_SESSION_WROTE);
         assert_eq!(reads(&rig), 1);
         assert_eq!(starts(&rig).len(), 1);
+    }
+
+    #[test]
+    fn a_wrote_verdict_whose_stuck_path_failed_survives_a_head_move_before_the_next_pass() {
+        let (mut rig, run, hub) = on();
+        green(&hub);
+        placed(&mut rig, &run, 1);
+        idle(&mut rig, &run, 1);
+        rig.worker
+            .on_keep(Err(WorkerError::Failed("keep refused".into())));
+        rig.worker.on_factory_file(Ok(read_with(MOVED, &[])));
+        assert!(try_go(&rig, &run).is_err());
+        assert!(!rig.finished(&run));
+        hub.set_head(MOVED);
+        assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+        assert_eq!(stuck_code(&rig, &run), "gate-session-wrote");
+        says(&rig, GATE_SESSION_WROTE);
+        assert!(!archived(&rig).contains(&gate_ws(1)));
+        assert!(!has_step(&rig, &run, "ci-waiting 2"));
+        assert!(!has_step(&rig, &run, "gate-head-moved"));
+    }
+
+    fn free_moves_only(rig: &mut Rig) {
+        rig.config.limits.gate_retries = 0;
+    }
+
+    #[test]
+    fn with_no_retries_a_move_over_pending_checks_is_not_stuck_and_the_next_attempt_starts() {
+        let (mut rig, run, hub) = on();
+        free_moves_only(&mut rig);
+        placed(&mut rig, &run, 1);
+        hub.set_head(MOVED);
+        let step = go(&rig, &run);
+        assert!(!matches!(step, GateStep::Stuck { .. }), "{step:?}");
+        assert!(!rig.finished(&run));
+        assert!(has_step(&rig, &run, "gate-moved-while-pending 1 "));
+        assert!(!has_step(&rig, &run, "gate-head-moved"));
+        go(&rig, &run);
+        assert!(has_step(&rig, &run, "ci-waiting 2 "));
+        assert!(!rig.finished(&run));
+    }
+
+    #[test]
+    fn with_no_retries_a_free_move_whose_drop_waits_is_not_charged_when_the_checks_turn_green() {
+        let (mut rig, run, hub) = on();
+        free_moves_only(&mut rig);
+        placed(&mut rig, &run, 1);
+        hub.set_head(MOVED);
+        rig.worker
+            .on_archive(Err(WorkerError::Unreachable("down".into())));
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert!(has_step(&rig, &run, "gate-moved-while-pending 1 "));
+        green(&hub);
+        view(
+            &mut rig,
+            &run,
+            SessionState::Idle,
+            Some((1, SessionState::Working)),
+            None,
+        );
+        let step = go(&rig, &run);
+        assert!(!matches!(step, GateStep::Stuck { .. }), "{step:?}");
+        assert!(!rig.finished(&run));
+        assert!(!has_step(&rig, &run, "gate-head-moved"));
+        assert!(archived(&rig).contains(&gate_ws(1)));
+        go(&rig, &run);
+        assert!(has_step(&rig, &run, "ci-waiting 2 "));
+        assert!(!rig.finished(&run));
+    }
+
+    struct DraftRefusedOnce {
+        hub: Arc<Hub>,
+        refused: std::sync::atomic::AtomicBool,
+    }
+
+    impl crate::factory::github::Gh for DraftRefusedOnce {
+        fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
+            use std::sync::atomic::Ordering;
+            if args.iter().any(|arg| arg == "--undo") && !self.refused.swap(true, Ordering::SeqCst)
+            {
+                return Err(TrackerError::RateLimited {
+                    command: "gh pr ready".into(),
+                    stderr: "HTTP 429".into(),
+                });
+            }
+            self.hub.gh(args)
+        }
+    }
+
+    #[test]
+    fn a_free_move_is_recorded_after_the_pr_is_back_in_draft() {
+        let (mut rig, run, hub) = on();
+        let mut slots = Slots {
+            runs_free: 1,
+            gates_free: 0,
+        };
+        assert_eq!(
+            advance(&rig.ctx(), &run, &shared(), &mut slots).unwrap(),
+            GateStep::Queued
+        );
+        assert!(has_step(&rig, &run, "ci-waiting 1 "));
+        assert!(!has_step(&rig, &run, "gate-session-requested"));
+        hub.set_draft(false);
+        hub.set_head(MOVED);
+        rig.tracker = Hiding::new(
+            Arc::new(DraftRefusedOnce {
+                hub: hub.clone(),
+                refused: std::sync::atomic::AtomicBool::new(false),
+            }),
+            Arc::new(|text: &str| text.to_string()),
+        );
+        assert!(matches!(
+            advance(&rig.ctx(), &run, &shared(), &mut slots),
+            Err(RunError::Tracker(TrackerError::RateLimited { .. }))
+        ));
+        assert!(!has_step(&rig, &run, "gate-moved-while-pending"));
+        assert!(!hub.lock().pulls[&12].draft);
+        advance(&rig.ctx(), &run, &shared(), &mut slots).unwrap();
+        assert!(hub.lock().pulls[&12].draft);
+        assert!(has_step(&rig, &run, "gate-moved-while-pending 1 "));
     }
 
     #[test]
@@ -12622,22 +12768,12 @@ mod gate_session_retries_writes_and_waits {
 
 mod gate_session_stuck_ends_before_finishing {
     use super::gate_session_in_ci::{
-        PASSING, green, gsession, idle, on, placed, receipt, starts, view, view_at,
+        PASSING, gsession, idle, on, placed, receipt, starts, view, view_at,
     };
+    use super::gate_session_retries_writes_and_waits::{ended, stuck_code};
     use super::*;
     use crate::factory::runs::stop;
     use crate::factory::worker::FileRead;
-
-    fn stuck_code(rig: &Rig, run: &RunId) -> String {
-        let finish = rig.events(run).pop().unwrap();
-        finish.cause.unwrap()["reason"].as_str().unwrap().to_owned()
-    }
-
-    fn ended(rig: &Rig, k: u32) -> bool {
-        calls(rig).contains(&Call::EndSessions {
-            workspace: gate_ws(k),
-        })
-    }
 
     fn no_receipt() -> FileRead {
         FileRead {
@@ -12775,106 +12911,6 @@ mod gate_session_stuck_ends_before_finishing {
         assert!(rig.finished(&run));
         stop::reconcile(&rig.ctx(), &run).unwrap();
         assert!(archived(&rig).contains(&gate_ws(2)));
-    }
-
-    fn free_moves_only(rig: &mut Rig) {
-        rig.config.limits.gate_retries = 0;
-    }
-
-    #[test]
-    fn with_no_retries_a_move_over_pending_checks_is_not_stuck_and_the_next_attempt_starts() {
-        let (mut rig, run, hub) = on();
-        free_moves_only(&mut rig);
-        placed(&mut rig, &run, 1);
-        hub.set_head(MOVED);
-        let step = go(&rig, &run);
-        assert!(!matches!(step, GateStep::Stuck { .. }), "{step:?}");
-        assert!(!rig.finished(&run));
-        assert!(has_step(&rig, &run, "gate-moved-while-pending 1 "));
-        assert!(!has_step(&rig, &run, "gate-head-moved"));
-        go(&rig, &run);
-        assert!(has_step(&rig, &run, "ci-waiting 2 "));
-        assert!(!rig.finished(&run));
-    }
-
-    #[test]
-    fn with_no_retries_a_free_move_whose_drop_waits_is_not_charged_when_the_checks_turn_green() {
-        let (mut rig, run, hub) = on();
-        free_moves_only(&mut rig);
-        placed(&mut rig, &run, 1);
-        hub.set_head(MOVED);
-        rig.worker
-            .on_archive(Err(WorkerError::Unreachable("down".into())));
-        assert_eq!(go(&rig, &run), GateStep::NotReady);
-        assert!(has_step(&rig, &run, "gate-moved-while-pending 1 "));
-        green(&hub);
-        view(
-            &mut rig,
-            &run,
-            SessionState::Idle,
-            Some((1, SessionState::Working)),
-            None,
-        );
-        let step = go(&rig, &run);
-        assert!(!matches!(step, GateStep::Stuck { .. }), "{step:?}");
-        assert!(!rig.finished(&run));
-        assert!(!has_step(&rig, &run, "gate-head-moved"));
-        assert!(archived(&rig).contains(&gate_ws(1)));
-        go(&rig, &run);
-        assert!(has_step(&rig, &run, "ci-waiting 2 "));
-        assert!(!rig.finished(&run));
-    }
-
-    struct DraftRefusedOnce {
-        hub: Arc<Hub>,
-        refused: std::sync::atomic::AtomicBool,
-    }
-
-    impl crate::factory::github::Gh for DraftRefusedOnce {
-        fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
-            use std::sync::atomic::Ordering;
-            if args.iter().any(|arg| arg == "--undo") && !self.refused.swap(true, Ordering::SeqCst)
-            {
-                return Err(TrackerError::RateLimited {
-                    command: "gh pr ready".into(),
-                    stderr: "HTTP 429".into(),
-                });
-            }
-            self.hub.gh(args)
-        }
-    }
-
-    #[test]
-    fn a_free_move_is_recorded_after_the_pr_is_back_in_draft() {
-        let (mut rig, run, hub) = on();
-        let mut slots = Slots {
-            runs_free: 1,
-            gates_free: 0,
-        };
-        assert_eq!(
-            advance(&rig.ctx(), &run, &shared(), &mut slots).unwrap(),
-            GateStep::Queued
-        );
-        assert!(has_step(&rig, &run, "ci-waiting 1 "));
-        assert!(!has_step(&rig, &run, "gate-session-requested"));
-        hub.set_draft(false);
-        hub.set_head(MOVED);
-        rig.tracker = Hiding::new(
-            Arc::new(DraftRefusedOnce {
-                hub: hub.clone(),
-                refused: std::sync::atomic::AtomicBool::new(false),
-            }),
-            Arc::new(|text: &str| text.to_string()),
-        );
-        assert!(matches!(
-            advance(&rig.ctx(), &run, &shared(), &mut slots),
-            Err(RunError::Tracker(TrackerError::RateLimited { .. }))
-        ));
-        assert!(!has_step(&rig, &run, "gate-moved-while-pending"));
-        assert!(!hub.lock().pulls[&12].draft);
-        advance(&rig.ctx(), &run, &shared(), &mut slots).unwrap();
-        assert!(hub.lock().pulls[&12].draft);
-        assert!(has_step(&rig, &run, "gate-moved-while-pending 1 "));
     }
 
     #[test]
