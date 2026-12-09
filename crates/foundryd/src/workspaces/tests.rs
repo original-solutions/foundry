@@ -17,6 +17,7 @@ use crate::api::files::blocking;
 use crate::secrets::{MemorySecrets, Secrets};
 use crate::store::Store;
 use crate::terminals::Terminals;
+use crate::test_holder::HolderStopped;
 use crate::test_log::Logged;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -1857,16 +1858,21 @@ mod bounded_children {
 
 /// Stands in front of terminal `id`'s holder: the next request to it writes `late.txt` into
 /// `worktree`, as a child would while it is hung up, then the connection ends as the holder's
-/// does on close. The real holder keeps running under another name in the same folder, so
-/// `Setup` still closes it.
-fn writes_on_close(setup: &Setup, id: TerminalId, worktree: &Path) -> std::thread::JoinHandle<()> {
+/// does on close. The real holder is paused under another name in the same folder until the
+/// guard drops, so it does not see its socket replaced and end first.
+fn writes_on_close(
+    setup: &Setup,
+    id: TerminalId,
+    worktree: &Path,
+) -> (std::thread::JoinHandle<()>, HolderStopped) {
     use std::io::Read as _;
     let dir = setup.data.path().join("terminals");
     let socket = dir.join(format!("{id}.sock"));
+    let paused = HolderStopped::of(id);
     std::fs::rename(&socket, dir.join(format!("{id}-real.sock"))).unwrap();
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     let late = worktree.join("late.txt");
-    std::thread::spawn(move || {
+    let stand_in = std::thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
             let mut request = [0u8; 64];
@@ -1875,7 +1881,8 @@ fn writes_on_close(setup: &Setup, id: TerminalId, worktree: &Path) -> std::threa
                 return;
             }
         }
-    })
+    });
+    (stand_in, paused)
 }
 
 #[tokio::test]
@@ -1885,7 +1892,7 @@ async fn work_written_while_the_terminals_close_is_refused_and_kept() {
     let id = setup.create(&remote, "main", "racing").await;
     let worktree = setup.worktree(remote.project, "racing");
     let terminal = setup.sleeper(id, &worktree).await;
-    let stand_in = writes_on_close(&setup, terminal, &worktree);
+    let (stand_in, _paused) = writes_on_close(&setup, terminal, &worktree);
 
     let err = setup.workspaces.archive(id, false).await.unwrap_err();
     stand_in.join().unwrap();
@@ -2536,6 +2543,7 @@ async fn an_archive_stopped_by_a_terminal_that_will_not_close_keeps_the_workspac
     let dir = setup.data.path().join("terminals");
     let socket = dir.join(format!("{second}.sock"));
     let real = dir.join(format!("{second}-real.sock"));
+    let paused = HolderStopped::of(second);
     std::fs::rename(&socket, &real).unwrap();
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     let stand_in = std::thread::spawn(move || {
@@ -2565,6 +2573,7 @@ async fn an_archive_stopped_by_a_terminal_that_will_not_close_keeps_the_workspac
     // Once it answers again, the archive goes through.
     std::fs::remove_file(&socket).unwrap();
     std::fs::rename(&real, &socket).unwrap();
+    drop(paused);
     setup.workspaces.archive(id, false).await.unwrap();
     assert!(setup.record(id).unwrap().deleted);
     assert!(!worktree.exists());

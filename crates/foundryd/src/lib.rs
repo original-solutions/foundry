@@ -33,6 +33,8 @@ pub mod terminals;
 #[cfg(test)]
 mod test_env;
 #[cfg(test)]
+mod test_holder;
+#[cfg(test)]
 mod test_log;
 pub mod update;
 pub mod usage;
