@@ -51,10 +51,7 @@
 //! repo there with no template, so no hook, info file or config comes with it, and runs with
 //! `GIT_DIR` and `GIT_COMMON_DIR` set to it after the token's hardening, so nothing leads git to
 //! another repo. It downloads the branches whole by the project's URL with explicit refspecs, the
-//! clone fetches from it without the token, and the repo is removed. The background fetch stages
-//! in `fetches/<project>-ahead.git` the same way but outside the lock, carrying in only the objects
-//! and refs its own earlier rounds downloaded (kept in `<project>-ahead.objects`, never the
-//! clone's), and takes the lock only to land the refs that moved, each by compare-and-swap.
+//! clone fetches from it without the token, and the repo is removed.
 //!
 //! A create never touches what it did not make, with one exception the spec asks for: a
 //! [`Checkout::Branch`] moves a local branch of that name to `origin`'s, and logs the commits

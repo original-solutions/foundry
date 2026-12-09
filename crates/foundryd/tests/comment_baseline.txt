@@ -130,7 +130,7 @@ crates/foundryd/src/test_log.rs 10
 crates/foundryd/src/update.rs 267
 crates/foundryd/src/usage.rs 54
 crates/foundryd/src/workspaces/changes.rs 75
-crates/foundryd/src/workspaces/mod.rs 348
+crates/foundryd/src/workspaces/mod.rs 345
 crates/foundryd/src/workspaces/pr.rs 47
 crates/foundryd/src/workspaces/tests.rs 282
 crates/foundryd/tests/claude_contract.rs 164
