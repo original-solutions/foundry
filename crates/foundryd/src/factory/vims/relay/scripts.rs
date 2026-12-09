@@ -143,15 +143,6 @@ claim() {
   echo "$2 could not be claimed: $said"
   exit 1
 }
-take() {
-  local got
-  head -c "$1" > "$2" || return 1
-  got=$(wc -c < "$2") || return 1
-  if [ "$((got))" -ne "$1" ]; then
-    echo "standard input ended after $((got)) of $1 bytes"
-    return 1
-  fi
-}
 "#
     };
 }
@@ -202,10 +193,11 @@ echo "fenced for generation $gen on machine $machine"
 pub const LAUNCH_SCRIPT: &str = concat!(
     "# foundry:relay-launch\n",
     prelude!(),
+    crate::factory::vims::stdin_take!(),
     r#"len=$1
 checkout=$2
 shift 2
-digits "$len" "the length of standard input"
+stdin_length "$len"
 owned
 exec 8>> "$dir/launch.lock" || { echo "the launch lock could not be opened"; exit 1; }
 flock -x 8 || { echo "the launch lock could not be taken"; exit 1; }
@@ -328,9 +320,10 @@ FOUNDRY_GUARD
 pub const PROMPT_SCRIPT: &str = concat!(
     "# foundry:relay-prompt\n",
     prelude!(),
+    crate::factory::vims::stdin_take!(),
     guard!(),
     r#"len=$1
-digits "$len" "the length of standard input"
+stdin_length "$len"
 owned
 claimed "$dir/prompted" "the first prompt"
 running
@@ -367,12 +360,13 @@ echo prompted
 pub const SEND_SCRIPT: &str = concat!(
     "# foundry:relay-send\n",
     prelude!(),
+    crate::factory::vims::stdin_take!(),
     guard!(),
     r#"len=$1
 n=$2
 want=$3
 body=$4
-digits "$len" "the length of standard input"
+stdin_length "$len"
 digits "$n" "the message"
 digits "$want" "the prompt count"
 owned
@@ -609,7 +603,7 @@ echo clean
 "#
 );
 
-fn exec_of(script: &str, name: &str, caller: &Caller, args: Vec<String>, stdin: Vec<u8>) -> Exec {
+fn exec_of(script: &str, name: &str, caller: &Caller, args: Vec<String>) -> Exec {
     let mut argv = vec![
         "bash".to_owned(),
         "-lc".to_owned(),
@@ -623,23 +617,31 @@ fn exec_of(script: &str, name: &str, caller: &Caller, args: Vec<String>, stdin: 
         timeout_seconds: Some(120),
         no_wait: true,
         argv,
+        stdin: Vec::new(),
+    }
+}
+
+fn stdin_exec_of(
+    script: &str,
+    name: &str,
+    caller: &Caller,
+    args: Vec<String>,
+    stdin: Vec<u8>,
+) -> Exec {
+    let mut lead = vec![stdin.len().to_string()];
+    lead.extend(args);
+    Exec {
         stdin,
+        ..exec_of(script, name, caller, lead)
     }
 }
 
 pub fn fence_exec(caller: &Caller) -> Exec {
-    exec_of(
-        FENCE_SCRIPT,
-        "foundry-relay-fence",
-        caller,
-        Vec::new(),
-        Vec::new(),
-    )
+    exec_of(FENCE_SCRIPT, "foundry-relay-fence", caller, Vec::new())
 }
 
 pub fn launch_exec(caller: &Caller, launch: &Launch) -> Exec {
     let mut args = vec![
-        launch.hooks.len().to_string(),
         launch.checkout.clone(),
         "--model".to_owned(),
         launch.model.clone(),
@@ -651,7 +653,7 @@ pub fn launch_exec(caller: &Caller, launch: &Launch) -> Exec {
         args.extend(claude::factory_args(effort));
         args.extend(extra.iter().cloned());
     }
-    exec_of(
+    stdin_exec_of(
         LAUNCH_SCRIPT,
         "foundry-relay-launch",
         caller,
@@ -661,11 +663,11 @@ pub fn launch_exec(caller: &Caller, launch: &Launch) -> Exec {
 }
 
 pub fn prompt_exec(caller: &Caller, prompt: &str) -> Exec {
-    exec_of(
+    stdin_exec_of(
         PROMPT_SCRIPT,
         "foundry-relay-prompt",
         caller,
-        vec![prompt.len().to_string()],
+        Vec::new(),
         prompt.as_bytes().to_vec(),
     )
 }
@@ -674,16 +676,11 @@ pub fn send_exec(caller: &Caller, n: u32, prompts: u64, line: &str, body: Option
     let mut stdin = format!("{line}\0").into_bytes();
     stdin.extend(body.unwrap_or_default().as_bytes());
     let has_body = if body.is_some() { "body" } else { "nobody" };
-    exec_of(
+    stdin_exec_of(
         SEND_SCRIPT,
         "foundry-relay-send",
         caller,
-        vec![
-            stdin.len().to_string(),
-            n.to_string(),
-            prompts.to_string(),
-            has_body.to_owned(),
-        ],
+        vec![n.to_string(), prompts.to_string(), has_body.to_owned()],
         stdin,
     )
 }
@@ -701,43 +698,24 @@ pub fn attach_exec(caller: &Caller, access: Access) -> Exec {
             "foundry-relay-attach",
             caller,
             vec![access.to_owned()],
-            Vec::new(),
         )
     }
 }
 
 pub fn capture_exec(caller: &Caller) -> Exec {
-    exec_of(
-        CAPTURE_SCRIPT,
-        "foundry-relay-capture",
-        caller,
-        Vec::new(),
-        Vec::new(),
-    )
+    exec_of(CAPTURE_SCRIPT, "foundry-relay-capture", caller, Vec::new())
 }
 
 pub fn seed_exec(caller: &Caller) -> Exec {
     Exec {
         timeout_seconds: None,
         no_wait: false,
-        ..exec_of(
-            SEED_SCRIPT,
-            "foundry-relay-seed",
-            caller,
-            Vec::new(),
-            Vec::new(),
-        )
+        ..exec_of(SEED_SCRIPT, "foundry-relay-seed", caller, Vec::new())
     }
 }
 
 pub fn kill_exec(caller: &Caller) -> Exec {
-    exec_of(
-        KILL_SCRIPT,
-        "foundry-relay-kill",
-        caller,
-        Vec::new(),
-        Vec::new(),
-    )
+    exec_of(KILL_SCRIPT, "foundry-relay-kill", caller, Vec::new())
 }
 
 pub fn read_exec(caller: &Caller, offset: u64) -> Exec {
@@ -746,7 +724,6 @@ pub fn read_exec(caller: &Caller, offset: u64) -> Exec {
         "foundry-relay-read",
         caller,
         vec![offset.to_string(), READ_LIMIT.to_string()],
-        Vec::new(),
     )
 }
 
@@ -756,7 +733,6 @@ pub fn check_exec(caller: &Caller, checkout: &str, branch: &str) -> Exec {
         "foundry-relay-check",
         caller,
         vec![checkout.to_owned(), branch.to_owned()],
-        Vec::new(),
     )
 }
 

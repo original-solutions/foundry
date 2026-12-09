@@ -13,6 +13,26 @@
 //! coordinator calls it to check a turn-on ([`rules`]), and the Vims host's [`worker`] to make
 //! and set up a run's build workspace, once the conditions and the room of [`room`] hold.
 
+macro_rules! stdin_take {
+    () => {
+        r#"stdin_length() {
+  case "$1" in '' | *[!0123456789]*) echo "the length of standard input is not a number"; exit 2 ;; esac
+}
+take() {
+  local got
+  head -c "$1" > "$2" || return 1
+  got=$(wc -c < "$2") || return 1
+  if [ "$((got))" -ne "$1" ]; then
+    echo "standard input ended after $((got)) of $1 bytes"
+    return 1
+  fi
+}
+"#
+    };
+}
+
+pub(crate) use stdin_take;
+
 pub mod admission;
 pub mod answer;
 pub mod cli;

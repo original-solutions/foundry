@@ -16,26 +16,22 @@ use crate::skills::fetch::Fetcher;
 pub const WAIT: Duration = Duration::from_secs(30);
 pub const PLUGIN: &str = "foundry";
 
-pub const SCRIPT: &str = r#"# foundry:skills
-dir=$1; tag=$(printf %s "$2" | tr / -); len=$3
+pub const SCRIPT: &str = concat!(
+    "# foundry:skills\n",
+    crate::factory::vims::stdin_take!(),
+    r#"dir=$1; tag=$(printf %s "$2" | tr / -); len=$3
 umask 077
 [ -d "$dir/foundry" ] && exit 0
-case $len in
-  ''|*[!0-9]*) echo "the length of standard input is not a number"; exit 2 ;;
-esac
+stdin_length "$len"
 p="$dir.part.$tag"
 rm -rf "$p" "$p.tar"
-mkdir -p "$p" && head -c "$len" > "$p.tar" || { rm -rf "$p" "$p.tar"; exit 1; }
-got=$(wc -c < "$p.tar")
-if [ "$((got))" -ne "$len" ]; then
-  echo "standard input ended after $((got)) of $len bytes"
-  rm -rf "$p" "$p.tar"
-  exit 1
-fi
+mkdir -p "$p" || exit 1
+take "$len" "$p.tar" || { rm -rf "$p" "$p.tar"; exit 1; }
 tar -x -f "$p.tar" -C "$p" && mv "$p" "$dir"
 rm -rf "$p" "$p.tar" "$dir/${p##*/}"
 [ -d "$dir/foundry" ]
-"#;
+"#
+);
 
 const MANIFEST: &[u8] = br#"{"name":"foundry"}"#;
 
