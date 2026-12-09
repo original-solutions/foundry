@@ -135,7 +135,7 @@ export const TerminalPane = memo(function TerminalPane({
     };
 
     const attach = () => {
-      const ws = new WebSocket(socketUrl(`/api/terminals/${encodeURIComponent(id)}`));
+      const ws = new WebSocket(socketUrl(`/api/terminals/${encodeURIComponent(id)}?cols=${term.cols}&rows=${term.rows}`));
       socket = ws;
       ws.binaryType = "arraybuffer";
       let opened = false;

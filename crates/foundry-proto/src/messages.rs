@@ -46,6 +46,12 @@ pub const REFUSED_RUNS_SINCE: u16 = 17;
 
 pub const REVIEW_SETUP_SINCE: u16 = 18;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalSize {
+    pub cols: u16,
+    pub rows: u16,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PeerMessage {
@@ -68,6 +74,8 @@ pub enum PeerMessage {
         protocol: u16,
         machine: MachineId,
         terminal: TerminalId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<TerminalSize>,
     },
     Edit {
         protocol: u16,
@@ -287,6 +295,10 @@ mod tests {
                 protocol: PROTOCOL,
                 machine: MachineId::random(),
                 terminal: TerminalId::random(),
+                size: Some(TerminalSize {
+                    cols: 120,
+                    rows: 40,
+                }),
             },
             PeerMessage::Edit {
                 protocol: PROTOCOL,
@@ -960,6 +972,7 @@ mod tests {
                     protocol: 1,
                     machine: id,
                     terminal: TerminalId(terminal.parse().unwrap()),
+                    size: None,
                 },
             ),
             (
