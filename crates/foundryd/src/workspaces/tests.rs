@@ -8338,7 +8338,7 @@ mod fetch_ahead {
     }
 
     #[tokio::test]
-    async fn a_background_fetch_counts_from_when_it_finished() {
+    async fn a_background_fetch_counts_from_when_it_started() {
         let t = Ahead::new();
         t.setup.create(&t.remote, "main", "first").await;
         t.clock.advance(LONG_AGO);
@@ -8350,15 +8350,15 @@ mod fetch_ahead {
         for task in tasks {
             task.await.unwrap();
         }
-        let fetched = t.origin("main");
         t.remote.push("main", &[("A.md", "a\n")]);
+        let latest = t.setup.remote_at(&t.remote, "main");
         t.clock.advance(Duration::from_secs(30));
 
         let mark = t.mark();
         let id = t.setup.create(&t.remote, "main", "second").await;
 
-        assert_eq!(t.calls_since(mark, "fetch"), Vec::new());
-        assert_eq!(t.head(id).await, fetched);
+        assert!(!t.calls_since(mark, "fetch").is_empty());
+        assert_eq!(t.head(id).await, latest);
     }
 
     #[tokio::test]
