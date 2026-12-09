@@ -48,8 +48,8 @@ pub fn run(
     pty: Pty,
     child: Child,
 ) -> io::Result<()> {
-    let bound = FileId::of(socket);
-    let locked = FileId::of(lock);
+    let bound = FileId::of(socket).ok();
+    let locked = FileId::of(lock).ok();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -66,8 +66,8 @@ struct FileId {
 }
 
 impl FileId {
-    fn of(path: &Path) -> Option<FileId> {
-        std::fs::symlink_metadata(path).ok().map(|meta| FileId {
+    fn of(path: &Path) -> io::Result<FileId> {
+        std::fs::symlink_metadata(path).map(|meta| FileId {
             dev: meta.dev(),
             ino: meta.ino(),
         })
@@ -75,11 +75,17 @@ impl FileId {
 }
 
 fn socket_is_gone(socket: &Path, bound: Option<FileId>) -> bool {
-    bound.is_none() || FileId::of(socket) != bound
+    match FileId::of(socket) {
+        Ok(now) => Some(now) != bound,
+        Err(e) => matches!(
+            e.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+        ),
+    }
 }
 
 fn remove_own(path: &Path, own: Option<FileId>) {
-    if own.is_some() && FileId::of(path) == own {
+    if own.is_some() && FileId::of(path).ok() == own {
         let _ = std::fs::remove_file(path);
     }
 }
