@@ -383,6 +383,7 @@ impl Gate<'_, '_> {
                     return self.could_not_run(&now, attempt, k, &reason);
                 }
             };
+        let criteria = self.attempt_criteria()?;
         slots.gates_free -= 1;
         self.write(
             &Step::GateSessionRequested {
@@ -391,6 +392,7 @@ impl Gate<'_, '_> {
                 head: wait.sha.clone(),
                 base: wait.base.clone(),
                 target: target.to_string(),
+                criteria: criteria.clone(),
             },
             "gate-session-requested",
             Some(attempt),
@@ -402,6 +404,7 @@ impl Gate<'_, '_> {
             base: wait.base.clone(),
             machine: target.to_string(),
             session: true,
+            criteria,
             ..Req::default()
         };
         self.open_session(&req)
@@ -480,7 +483,7 @@ impl Gate<'_, '_> {
             match ctx.worker()?.start_gate_session(
                 workspace,
                 start,
-                messages::gate_session_first(BODY_PATH),
+                messages::gate_session_first(BODY_PATH, &req.criteria),
             ) {
                 Ok(session) => self.write(
                     &Step::GateSessionStarted {
@@ -578,7 +581,15 @@ impl Gate<'_, '_> {
                 .session_lost(req, "the gate session wrote no receipt")
                 .map(Some);
         };
-        let body = issue_detail(ctx, self.issue)?.live(ctx)?.body;
+        let body = if req.criteria.is_empty() {
+            issue_detail(ctx, self.issue)?.live(ctx)?.body
+        } else {
+            let mut held = String::from("## Acceptance criteria\n\n");
+            for criterion in &req.criteria {
+                held.push_str(&format!("- [ ] {criterion}\n"));
+            }
+            held
+        };
         let verdict = receipt::check(&receipt::Attempt {
             issue_body: &body,
             receipt: text,

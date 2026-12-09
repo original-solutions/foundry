@@ -11387,6 +11387,9 @@ mod gate_session_in_ci {
         placed(&mut rig, &run, 1);
         rig.sim
             .set_body("## Acceptance criteria\n\n- [ ] Something else entirely.\n");
+        let start = issue_views(&rig.sim.calls(), ISSUE);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        let per_pass = issue_views(&rig.sim.calls(), ISSUE) - start;
         idle(&mut rig, &run, 1);
         rig.worker.on_factory_file(Ok(receipt(PASSING)));
         let before = issue_views(&rig.sim.calls(), ISSUE);
@@ -11394,7 +11397,7 @@ mod gate_session_in_ci {
         assert_ne!(step, GateStep::SentBack { attempt: 1 });
         assert!(has_step(&rig, &run, "gate-receipt-passed"));
         assert!(!has_step(&rig, &run, "gate-receipt-failed"));
-        assert_eq!(issue_views(&rig.sim.calls(), ISSUE), before);
+        assert_eq!(issue_views(&rig.sim.calls(), ISSUE) - before, per_pass);
     }
 
     #[test]

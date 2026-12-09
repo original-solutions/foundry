@@ -1157,12 +1157,16 @@ pub fn check_failed(sha: &str, failed: &[FailedCheck], body_path: &str) -> Messa
 
 pub const RECEIPT_PATH: &str = ".factory/ac-receipt.txt";
 
-pub fn gate_session_first(body_path: &str) -> Message {
+pub fn gate_session_first(body_path: &str, criteria: &[String]) -> Message {
+    let listed: String = criteria
+        .iter()
+        .map(|criterion| format!("- {criterion}\n"))
+        .collect();
     Message::new(
         format!("Read {}", on_the_line(body_path)),
         format!(
-            "Write the acceptance receipt to {RECEIPT_PATH}, one block per acceptance criterion of the issue, blocks separated by a blank line, then stop. Do not edit anything else.\n\n\
-             criterion: <the checkbox text, trimmed>\n\
+            "The acceptance criteria of the issue, one per line:\n{listed}\nWrite the acceptance receipt to {RECEIPT_PATH}, one block per acceptance criterion of the issue, blocks separated by a blank line, then stop. Do not edit anything else.\n\n\
+             criterion: <the criterion line above, copied exactly>\n\
              test: <path in the git tree at this commit>\n\
              implementation: <path in the git tree at this commit>\n\
              result: pass\n\n\

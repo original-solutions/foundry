@@ -699,6 +699,7 @@ struct Req {
     session: bool,
     session_id: Option<String>,
     receipt: Option<bool>,
+    criteria: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1092,6 +1093,7 @@ impl Log {
                 head,
                 base,
                 target,
+                criteria,
             } => {
                 self.note(attempt, k);
                 self.lines.clear();
@@ -1102,6 +1104,7 @@ impl Log {
                     base,
                     machine: target,
                     session: true,
+                    criteria,
                     ..Req::default()
                 });
             }
@@ -2055,14 +2058,19 @@ impl Gate<'_, '_> {
     }
 
     fn has_no_criteria(&self) -> Result<bool, RunError> {
+        Ok(self.attempt_criteria()?.is_empty())
+    }
+
+    pub(super) fn attempt_criteria(&self) -> Result<Vec<String>, RunError> {
         let issue = match &self.read {
             Some(issue) => issue.clone(),
             None => issue_detail(self.ctx, self.issue)?,
         };
-        if !receipt::criteria(&issue.read().body).is_empty() {
-            return Ok(false);
+        let held = receipt::criteria(&issue.read().body);
+        if !held.is_empty() {
+            return Ok(held);
         }
-        Ok(receipt::criteria(&issue.live(self.ctx)?.body).is_empty())
+        Ok(receipt::criteria(&issue.live(self.ctx)?.body))
     }
 
     fn no_criteria(&self) -> Result<GateStep, RunError> {

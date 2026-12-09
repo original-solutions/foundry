@@ -35,6 +35,7 @@ pub enum Step {
         head: String,
         base: String,
         target: String,
+        criteria: Vec<String>,
     },
     GateSessionStarted {
         k: u32,
@@ -562,13 +563,17 @@ fn parse_gate(text: &str) -> Option<Step> {
             })
         }
         ("gate-session-requested", Some(rest)) => {
-            let mut part = rest.split(' ');
+            let mut part = rest.splitn(6, ' ');
             Some(Step::GateSessionRequested {
                 attempt: lenient(part.next()?)?,
                 k: lenient(part.next()?)?,
                 head: part.next()?.to_owned(),
                 base: part.next()?.to_owned(),
                 target: part.next()?.to_owned(),
+                criteria: match part.next() {
+                    Some(json) => serde_json::from_str(json).ok()?,
+                    None => Vec::new(),
+                },
             })
         }
         ("gate-session-started", Some(rest)) => {
@@ -903,10 +908,18 @@ impl fmt::Display for Step {
                 head,
                 base,
                 target,
-            } => write!(
-                f,
-                "gate-session-requested {attempt} {k} {head} {base} {target}"
-            ),
+                criteria,
+            } => {
+                write!(
+                    f,
+                    "gate-session-requested {attempt} {k} {head} {base} {target}"
+                )?;
+                if criteria.is_empty() {
+                    return Ok(());
+                }
+                let json = serde_json::to_string(criteria).map_err(|_| fmt::Error)?;
+                write!(f, " {json}")
+            }
             Step::GateSessionStarted { k, session } => {
                 write!(f, "gate-session-started {k} {session}")
             }
@@ -1646,6 +1659,7 @@ mod tests {
                     head: head.clone(),
                     base: "a".repeat(40),
                     target: "00000000-0000-0000-0000-000000000002".into(),
+                    criteria: vec!["It \"works\" fine.".into(), "Second  one".into()],
                 },
                 Step::GateSessionStarted {
                     k: 2,
