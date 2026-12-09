@@ -2034,3 +2034,310 @@ fn a_fence_gives_up_and_writes_nothing_while_the_session_s_lock_stays_held() {
         format!("1 {}\n", machine(1))
     );
 }
+
+mod stdin_length {
+    use super::*;
+
+    const LENGTH_AT: usize = 8;
+
+    fn length(exec: &Exec) -> &str {
+        &exec.argv[LENGTH_AT]
+    }
+
+    fn run_open(rig: &Rig, exec: &Exec) -> Output {
+        let mut child = rig.command(exec).spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(&exec.stdin).unwrap();
+        stdin.flush().unwrap();
+        let start = Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if start.elapsed() > Duration::from_secs(10) {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                drop(stdin);
+                panic!("the script did not finish while its standard input stayed open");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let output = child.wait_with_output().unwrap();
+        drop(stdin);
+        output
+    }
+
+    fn short(mut exec: Exec) -> Exec {
+        exec.stdin.pop();
+        exec
+    }
+
+    fn killed_while_reading(rig: &Rig, exec: &Exec) {
+        let mut child = rig.command(exec).spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(&exec.stdin).unwrap();
+        stdin.flush().unwrap();
+        rig.still_running(&mut child, "a read that falls short");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        drop(stdin);
+    }
+
+    fn parts(rig: &Rig) -> Vec<String> {
+        fs::read_dir(rig.dir())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".part"))
+            .collect()
+    }
+
+    fn caller() -> Caller {
+        Caller::new(session(), owner(MANUAL, 1))
+    }
+
+    #[test]
+    fn a_launch_passes_the_length_of_its_hooks() {
+        let mut resumed = launch(factory(&["--plugin-dir", "/root/.foundry/skills"]));
+        resumed.resume = Some("claude-session-1".into());
+        for launched in [launch(Kind::Manual), resumed] {
+            let exec = launch_exec(&caller(), &launched);
+            assert_eq!(exec.stdin, launched.hooks.as_bytes());
+            assert_eq!(length(&exec), exec.stdin.len().to_string());
+            assert_eq!(exec.argv[LENGTH_AT + 1], launched.checkout);
+        }
+    }
+
+    #[test]
+    fn a_prompt_passes_the_length_of_the_prompt() {
+        let exec = prompt_exec(&caller(), "Fix the login page, café");
+        assert_eq!(exec.stdin, "Fix the login page, café".as_bytes());
+        assert_eq!(length(&exec), exec.stdin.len().to_string());
+        assert_eq!(exec.argv.len(), LENGTH_AT + 1);
+    }
+
+    #[test]
+    fn a_send_passes_the_length_of_its_line_and_its_body() {
+        for body in [Some("the body, naïve\n"), Some(""), None] {
+            let exec = send_exec(&caller(), 3, 2, "the line ✓", body);
+            assert_eq!(length(&exec), exec.stdin.len().to_string());
+            assert_eq!(&exec.argv[LENGTH_AT + 1..LENGTH_AT + 3], ["3", "2"]);
+        }
+    }
+
+    #[test]
+    fn a_launch_finishes_and_writes_its_hooks_while_standard_input_stays_open() {
+        let rig = Rig::new();
+        let me = owner(MANUAL, 1);
+        passed(&rig.fence(me));
+        passed(&run_open(
+            &rig,
+            &launch_exec(&rig.caller(me), &launch(Kind::Manual)),
+        ));
+        assert_eq!(read(&rig.dir().join(HOOKS)), r#"{"hooks":{"Stop":[]}}"#);
+        assert!(!rig.dir().join(".hooks.part").exists());
+        assert_eq!(
+            rig.calls_of("new-session"),
+            [format!(
+                "new-session -d -s {} -x 200 -y 50 -c /workspace/widgets claude --settings {} --model opus",
+                tmux_name(session()),
+                rig.dir().join(HOOKS).display()
+            )]
+        );
+    }
+
+    #[test]
+    fn the_first_prompt_finishes_and_is_typed_while_standard_input_stays_open() {
+        let rig = Rig::new();
+        let me = launched(&rig);
+        rig.journal(&[hook("SessionStart")]);
+        let prompt = "Fix the login page\nand then café";
+        passed(&run_open(&rig, &prompt_exec(&rig.caller(me), prompt)));
+        assert_eq!(read(&rig.state("typed")), format!("{prompt}<Enter>"));
+        assert!(rig.dir().join("prompted").is_dir());
+    }
+
+    #[test]
+    fn a_send_finishes_and_writes_its_body_while_standard_input_stays_open() {
+        let rig = Rig::new();
+        let me = launched(&rig);
+        rig.journal(&idle_after(2));
+        let line = "/factory-build acme/widgets#7 body-3 [foundry message 3] ✓";
+        let exec = send_exec(
+            &rig.caller(me),
+            3,
+            2,
+            line,
+            Some("the body\nof message 3, naïve"),
+        );
+        passed(&run_open(&rig, &exec));
+        assert_eq!(
+            read(&rig.dir().join("body-3")),
+            "the body\nof message 3, naïve"
+        );
+        assert_eq!(read(&rig.state("typed")), format!("{line}<Enter>"));
+    }
+
+    #[test]
+    fn a_send_with_no_body_finishes_while_standard_input_stays_open() {
+        let rig = Rig::new();
+        let me = launched(&rig);
+        rig.journal(&idle_after(1));
+        let exec = send_exec(&rig.caller(me), 2, 1, "Carry on.", None);
+        passed(&run_open(&rig, &exec));
+        assert!(!rig.dir().join("body-2").exists());
+        assert_eq!(read(&rig.state("typed")), "Carry on.<Enter>");
+    }
+
+    #[test]
+    fn a_launch_whose_hooks_fall_short_is_refused_and_starts_nothing() {
+        let rig = Rig::new();
+        let me = owner(MANUAL, 1);
+        passed(&rig.fence(me));
+        let out = rig.run(&short(launch_exec(&rig.caller(me), &launch(Kind::Manual))));
+        assert_eq!(code(&out), 1, "{}", text(&out));
+        assert!(text(&out).contains("hooks"), "{}", text(&out));
+        assert!(!rig.dir().join(HOOKS).exists());
+        assert!(!rig.dir().join(".hooks.part").exists());
+        assert!(rig.running().is_empty());
+        passed(&rig.launch(me, Kind::Manual));
+    }
+
+    #[test]
+    fn a_prompt_that_falls_short_is_refused_types_nothing_and_may_be_tried_again() {
+        let rig = Rig::new();
+        let me = launched(&rig);
+        rig.journal(&[hook("SessionStart")]);
+        let out = rig.run(&short(prompt_exec(&rig.caller(me), "the prompt")));
+        assert_eq!(code(&out), 1, "{}", text(&out));
+        assert!(rig.calls_of("paste-buffer").is_empty());
+        assert!(!rig.dir().join("prompted").exists());
+        assert!(parts(&rig).is_empty(), "{:?}", parts(&rig));
+        passed(&rig.run(&prompt_exec(&rig.caller(me), "the prompt")));
+        assert_eq!(read(&rig.state("typed")), "the prompt<Enter>");
+    }
+
+    #[test]
+    fn a_prompt_killed_while_its_open_input_falls_short_claims_nothing_and_may_be_tried_again() {
+        let rig = Rig::new();
+        let me = launched(&rig);
+        rig.journal(&[hook("SessionStart")]);
+        killed_while_reading(&rig, &short(prompt_exec(&rig.caller(me), "the prompt")));
+        assert!(rig.calls_of("paste-buffer").is_empty());
+        assert!(!rig.dir().join("prompted").exists());
+        passed(&run_open(&rig, &prompt_exec(&rig.caller(me), "the prompt")));
+        assert_eq!(read(&rig.state("typed")), "the prompt<Enter>");
+        assert!(parts(&rig).is_empty(), "{:?}", parts(&rig));
+    }
+
+    #[test]
+    fn a_send_killed_while_its_open_body_falls_short_claims_nothing_and_may_be_tried_again() {
+        let rig = Rig::new();
+        let me = launched(&rig);
+        rig.journal(&idle_after(2));
+        let exec = send_exec(&rig.caller(me), 3, 2, "the line", Some("the body"));
+        killed_while_reading(&rig, &short(exec.clone()));
+        assert!(rig.calls_of("send-keys").is_empty());
+        assert!(!rig.dir().join("sent-3").exists());
+        assert!(!rig.dir().join("body-3").exists());
+        passed(&run_open(&rig, &exec));
+        assert_eq!(read(&rig.dir().join("body-3")), "the body");
+        assert_eq!(read(&rig.state("typed")), "the line<Enter>");
+        assert!(parts(&rig).is_empty(), "{:?}", parts(&rig));
+    }
+
+    #[test]
+    fn a_send_with_an_empty_body_finishes_and_writes_it_while_standard_input_stays_open() {
+        let rig = Rig::new();
+        let me = launched(&rig);
+        rig.journal(&idle_after(2));
+        let exec = send_exec(&rig.caller(me), 3, 2, "the line", Some(""));
+        passed(&run_open(&rig, &exec));
+        assert_eq!(read(&rig.dir().join("body-3")), "");
+        assert_eq!(read(&rig.state("typed")), "the line<Enter>");
+        assert!(parts(&rig).is_empty(), "{:?}", parts(&rig));
+    }
+
+    #[test]
+    fn a_send_whose_body_falls_short_is_refused_types_nothing_and_may_be_tried_again() {
+        let rig = Rig::new();
+        let me = launched(&rig);
+        rig.journal(&idle_after(2));
+        let exec = send_exec(&rig.caller(me), 3, 2, "the line", Some("the body"));
+        let out = rig.run(&short(exec.clone()));
+        assert_eq!(code(&out), 1, "{}", text(&out));
+        assert!(rig.calls_of("send-keys").is_empty());
+        assert!(!rig.dir().join("body-3").exists());
+        assert!(!rig.dir().join("sent-3").exists());
+        assert!(parts(&rig).is_empty(), "{:?}", parts(&rig));
+        passed(&rig.run(&exec));
+        assert_eq!(read(&rig.dir().join("body-3")), "the body");
+    }
+
+    #[test]
+    fn a_send_with_no_body_whose_line_falls_short_is_refused_types_nothing_and_may_be_tried_again()
+    {
+        let rig = Rig::new();
+        let me = launched(&rig);
+        rig.journal(&idle_after(1));
+        let exec = send_exec(&rig.caller(me), 2, 1, "Carry on.", None);
+        for cut in [1, 3] {
+            let mut cut_short = exec.clone();
+            cut_short.stdin.truncate(exec.stdin.len() - cut);
+            let out = rig.run(&cut_short);
+            assert_eq!(code(&out), 1, "{}", text(&out));
+            assert!(rig.calls_of("send-keys").is_empty());
+            assert!(!rig.dir().join("sent-2").exists());
+        }
+        passed(&rig.run(&exec));
+        assert_eq!(read(&rig.state("typed")), "Carry on.<Enter>");
+    }
+
+    #[test]
+    fn a_send_with_no_body_and_bytes_after_its_line_is_refused() {
+        let rig = Rig::new();
+        let me = launched(&rig);
+        rig.journal(&idle_after(1));
+        let mut exec = send_exec(&rig.caller(me), 2, 1, "Carry on.", None);
+        exec.stdin.extend(b"more");
+        exec.argv[LENGTH_AT] = exec.stdin.len().to_string();
+        refused(&rig.run(&exec), 2);
+        assert!(rig.calls_of("send-keys").is_empty());
+        assert!(!rig.dir().join("sent-2").exists());
+    }
+
+    #[test]
+    fn a_send_whose_length_ends_inside_its_line_is_refused() {
+        let rig = Rig::new();
+        let me = launched(&rig);
+        rig.journal(&idle_after(2));
+        let mut exec = send_exec(&rig.caller(me), 3, 2, "the line", Some("the body"));
+        exec.argv[LENGTH_AT] = "4".into();
+        refused(&rig.run(&exec), 2);
+        assert!(rig.calls_of("send-keys").is_empty());
+        assert!(!rig.dir().join("sent-3").exists());
+        assert!(!rig.dir().join("body-3").exists());
+    }
+
+    #[test]
+    fn a_prompt_or_a_send_whose_length_is_not_a_number_is_refused() {
+        let rig = Rig::new();
+        let me = launched(&rig);
+        rig.journal(&[hook("SessionStart")]);
+        let mut prompt = prompt_exec(&rig.caller(me), "the prompt");
+        prompt.argv[LENGTH_AT] = "12x".into();
+        refused(&rig.run(&prompt), 2);
+        assert!(!rig.dir().join("prompted").exists());
+        let mut send = send_exec(&rig.caller(me), 3, 2, "the line", Some("the body"));
+        send.argv[LENGTH_AT] = "12x".into();
+        refused(&rig.run(&send), 2);
+        assert!(rig.calls_of("send-keys").is_empty());
+    }
+
+    #[test]
+    fn a_length_that_is_not_a_number_is_refused() {
+        let rig = Rig::new();
+        let me = owner(MANUAL, 1);
+        passed(&rig.fence(me));
+        let mut exec = launch_exec(&rig.caller(me), &launch(Kind::Manual));
+        exec.argv[LENGTH_AT] = "12x".into();
+        refused(&rig.run(&exec), 2);
+        assert!(rig.running().is_empty());
+    }
+}

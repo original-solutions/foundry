@@ -59,7 +59,8 @@ fn the_body_goes_on_standard_input_and_in_no_argument() {
             BODY_SCRIPT,
             "foundry-body",
             "/workspace/.foundry/s",
-            "1"
+            "1",
+            "16"
         ]
     );
     assert_eq!(exec.stdin, b"secret body text");
@@ -87,6 +88,7 @@ fn the_launch_carries_the_model_and_effort_and_resume_only_from_turn_2_and_the_l
             "foundry-turn",
             "/workspace/.foundry/s",
             "1",
+            "62",
             "--model",
             "opus",
             "--effort",
@@ -116,6 +118,7 @@ fn the_launch_carries_the_model_and_effort_and_resume_only_from_turn_2_and_the_l
         [
             "/workspace/.foundry/s",
             "2",
+            "14",
             "--model",
             "opus",
             "--effort",
@@ -364,15 +367,11 @@ exec /bin/sleep "$1"
         fn launch(&self, n: u32, extra: &[&str], line: &str, mode: &str) -> Output {
             let dir = self.dir_text();
             let n = n.to_string();
-            let mut args = vec![dir.as_str(), n.as_str()];
+            let stdin = format!("{line}\n");
+            let len = stdin.len().to_string();
+            let mut args = vec![dir.as_str(), n.as_str(), len.as_str()];
             args.extend_from_slice(extra);
-            let out = self.run(
-                LAUNCH_SCRIPT,
-                "foundry-turn",
-                &args,
-                format!("{line}\n").as_bytes(),
-                mode,
-            );
+            let out = self.run(LAUNCH_SCRIPT, "foundry-turn", &args, stdin.as_bytes(), mode);
             self.note_pid(&self.turn(n.parse().unwrap()).join("pid"));
             out
         }
@@ -587,11 +586,12 @@ exec /bin/sleep "$1"
                 .unwrap()
                 .expect("a delivery");
             let dir = format!("{}/skills", rig.dir_text());
+            let tar = tar_folder(&into).unwrap();
             rig.run(
                 crate::skills::deliver::SCRIPT,
                 "foundry-skills",
-                &[&dir, key],
-                &tar_folder(&into).unwrap(),
+                &[&dir, key, &tar.len().to_string()],
+                &tar,
                 "ok",
             )
         }
@@ -1075,7 +1075,7 @@ exec /bin/sleep "$1"
         let out = rig.run(
             BODY_SCRIPT,
             "foundry-body",
-            &[&dir, "1"],
+            &[&dir, "1", "20"],
             b"the body\nsecond line",
             "ok",
         );
@@ -1096,7 +1096,7 @@ exec /bin/sleep "$1"
             .collect();
         assert_eq!(left, ["body-1.md"]);
         // A second body is a second file.
-        rig.run(BODY_SCRIPT, "foundry-body", &[&dir, "2"], b"two", "ok");
+        rig.run(BODY_SCRIPT, "foundry-body", &[&dir, "2", "3"], b"two", "ok");
         assert_eq!(read(&rig.dir().join("body-2.md")), "two");
     }
 
@@ -1308,5 +1308,215 @@ echo "the end exited $?"
         assert_eq!(fields[3], pid.to_string(), "its session is its own: {stat}");
         assert_eq!(fields[2], pid.to_string(), "and its group: {stat}");
         rig.end(1);
+    }
+
+    mod stdin_stays_open {
+        use super::*;
+
+        const LINE: &str = "/factory-build acme/widgets#7 /workspace/.foundry/s/body-1.md, café";
+        const BODY: &str = "the body\nsecond line, naïve";
+
+        fn command(rig: &Rig, exec: &Exec, mode: &str) -> Command {
+            let mut path = vec![rig.root.path().join("bin")];
+            path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+            let mut command = Command::new("bash");
+            command
+                .arg("-c")
+                .args(&exec.argv[2..])
+                .env("PATH", std::env::join_paths(path).unwrap())
+                .env("FAKE_OUT", rig.root.path().join("fake"))
+                .env("FAKE_MODE", mode)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            if let Some(cwd) = &exec.cwd {
+                command.current_dir(cwd);
+            }
+            command
+        }
+
+        fn run_open(rig: &Rig, exec: &Exec, mode: &str) -> Output {
+            let mut child = command(rig, exec, mode).spawn().unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(&exec.stdin).unwrap();
+            stdin.flush().unwrap();
+            let until = Instant::now() + Duration::from_secs(10);
+            while child.try_wait().unwrap().is_none() {
+                if Instant::now() > until {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    drop(stdin);
+                    panic!("the script did not finish while its standard input stayed open");
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let output = child.wait_with_output().unwrap();
+            drop(stdin);
+            output
+        }
+
+        fn run_closed(rig: &Rig, exec: &Exec, mode: &str) -> Output {
+            let mut child = command(rig, exec, mode).spawn().unwrap();
+            match child.stdin.take().unwrap().write_all(&exec.stdin) {
+                Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => {
+                    panic!("stdin: {error}")
+                }
+                _ => {}
+            }
+            child.wait_with_output().unwrap()
+        }
+
+        fn short(mut exec: Exec) -> Exec {
+            exec.stdin.pop();
+            exec
+        }
+
+        fn launch(rig: &Rig) -> Exec {
+            launch_exec(
+                &rig.dir_text(),
+                1,
+                &rig.root.path().to_string_lossy(),
+                "opus",
+                "high",
+                None,
+                LINE,
+            )
+        }
+
+        #[test]
+        fn a_body_finishes_and_is_written_while_standard_input_stays_open() {
+            let rig = Rig::new();
+            let out = run_open(&rig, &body_exec(&rig.dir_text(), 1, BODY), "ok");
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(read(&rig.dir().join("body-1.md")), BODY);
+        }
+
+        #[test]
+        fn a_launch_finishes_and_runs_claude_on_its_line_while_standard_input_stays_open() {
+            let rig = Rig::new();
+            let out = run_open(&rig, &launch(&rig), "ok");
+            rig.note_pid(&rig.turn(1).join("pid"));
+            assert!(out.status.success(), "{out:?}");
+            rig.wait_gone(1);
+            assert_eq!(read(&rig.turn(1).join("line")), format!("{LINE}\n"));
+            assert_eq!(read(&rig.fake("stdin")), format!("{LINE}\n"));
+            assert!(read(&rig.turn(1).join("result.json")).contains("\"said\""));
+        }
+
+        #[test]
+        fn an_empty_body_finishes_and_is_written_while_standard_input_stays_open() {
+            let rig = Rig::new();
+            let out = run_open(&rig, &body_exec(&rig.dir_text(), 1, ""), "ok");
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(read(&rig.dir().join("body-1.md")), "");
+        }
+
+        #[test]
+        fn a_body_that_falls_short_is_refused_and_writes_no_body() {
+            let rig = Rig::new();
+            let out = run_closed(&rig, &short(body_exec(&rig.dir_text(), 1, BODY)), "ok");
+            assert_eq!(out.status.code(), Some(6), "{out:?}");
+            assert!(!rig.dir().join("body-1.md").exists());
+            assert!(!rig.dir().join(".body-1.part").exists());
+        }
+
+        #[test]
+        fn a_launch_whose_line_falls_short_is_refused_runs_nothing_and_may_be_tried_again() {
+            let rig = Rig::new();
+            let out = run_closed(&rig, &short(launch(&rig)), "ok");
+            rig.note_pid(&rig.turn(1).join("pid"));
+            assert_eq!(out.status.code(), Some(6), "{out:?}");
+            assert!(!rig.turn(1).exists());
+            assert!(!rig.fake("runs").exists());
+            let again = run_closed(&rig, &launch(&rig), "ok");
+            rig.note_pid(&rig.turn(1).join("pid"));
+            assert!(again.status.success(), "{again:?}");
+            rig.wait_gone(1);
+            assert_eq!(read(&rig.turn(1).join("line")), format!("{LINE}\n"));
+        }
+
+        #[test]
+        fn a_launch_killed_while_its_open_line_falls_short_leaves_no_turn_and_may_be_tried_again() {
+            let rig = Rig::new();
+            let exec = short(launch(&rig));
+            let mut child = command(&rig, &exec, "ok").spawn().unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(&exec.stdin).unwrap();
+            stdin.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "the short read did not wait"
+            );
+            child.kill().unwrap();
+            child.wait().unwrap();
+            drop(stdin);
+            assert!(!rig.turn(1).exists());
+            assert!(!rig.fake("runs").exists());
+            let again = run_open(&rig, &launch(&rig), "ok");
+            rig.note_pid(&rig.turn(1).join("pid"));
+            assert!(again.status.success(), "{again:?}");
+            rig.wait_gone(1);
+            assert_eq!(read(&rig.turn(1).join("line")), format!("{LINE}\n"));
+            assert!(!rig.dir().join(".line-1.part").exists());
+        }
+
+        #[test]
+        fn a_length_that_is_not_a_number_is_refused() {
+            let rig = Rig::new();
+            let mut exec = body_exec(&rig.dir_text(), 1, BODY);
+            exec.argv[6] = "12x".into();
+            let out = run_closed(&rig, &exec, "ok");
+            assert_eq!(out.status.code(), Some(2), "{out:?}");
+            assert!(!rig.dir().join("body-1.md").exists());
+        }
+
+        #[test]
+        fn a_launch_whose_length_is_not_a_number_is_refused_and_runs_nothing() {
+            let rig = Rig::new();
+            let mut exec = launch(&rig);
+            exec.argv[6] = "12x".into();
+            let out = run_closed(&rig, &exec, "ok");
+            assert_eq!(out.status.code(), Some(2), "{out:?}");
+            assert!(!rig.turn(1).exists());
+            assert!(!rig.fake("runs").exists());
+        }
+    }
+}
+
+mod stdin_length {
+    use super::*;
+
+    const LENGTH_AT: usize = 6;
+
+    #[test]
+    fn a_body_passes_the_length_of_the_body() {
+        for body in ["secret body text", "", "naïve ✓\nsecond line"] {
+            let exec = body_exec("/workspace/.foundry/s", 2, body);
+            assert_eq!(exec.stdin, body.as_bytes());
+            assert_eq!(exec.argv[LENGTH_AT], exec.stdin.len().to_string());
+            assert_eq!(exec.argv.len(), LENGTH_AT + 1);
+        }
+    }
+
+    #[test]
+    fn a_launch_passes_the_length_of_its_line_and_its_newline() {
+        for (line, resume) in [
+            ("Read the file", None),
+            ("café ✓ body-2.md", Some("abc-123")),
+        ] {
+            let exec = launch_exec(
+                "/workspace/.foundry/s",
+                2,
+                "/workspace/widgets",
+                "opus",
+                "high",
+                resume,
+                line,
+            );
+            assert_eq!(exec.stdin, format!("{line}\n").as_bytes());
+            assert_eq!(exec.argv[LENGTH_AT], exec.stdin.len().to_string());
+            assert_eq!(exec.argv[LENGTH_AT + 1], "--model");
+        }
     }
 }

@@ -64,6 +64,7 @@ struct Workspace {
 pub(super) struct Kept {
     workspaces: BTreeMap<String, Workspace>,
     operations: HashMap<String, (String, String)>,
+    pub(super) stdin_stays_open: bool,
 }
 
 impl Kept {
@@ -144,7 +145,9 @@ impl Kept {
             "start" => workspace.power = Power::Running,
             "pause" => workspace.power = Power::Paused,
             "show" => {}
-            "exec" => return workspace.exec(id, call, &mut self.operations),
+            "exec" => {
+                return workspace.exec(id, call, &mut self.operations, self.stdin_stays_open);
+            }
             _ => return None,
         }
         let (state, reason) = listed(workspace.power);
@@ -160,6 +163,7 @@ impl Workspace {
         id: &str,
         call: &Call,
         operations: &mut HashMap<String, (String, String)>,
+        stdin_stays_open: bool,
     ) -> Option<Reply> {
         if self.power != Power::Running {
             let message = format!("workspace is {}", word(self.power));
@@ -172,7 +176,8 @@ impl Workspace {
         if !STEPS.contains(&step) {
             return None;
         }
-        let (code, output) = match who(generation, machine) {
+        let open = stdin_stays_open && !call.runs_attached();
+        let ran = match who(generation, machine) {
             Ok(who) => {
                 let session = if step == "fence" {
                     Some(self.sessions.entry(dir.clone()).or_default())
@@ -180,18 +185,26 @@ impl Workspace {
                     self.sessions.get_mut(dir)
                 };
                 match session {
-                    Some(session) => session.step(step, dir, who, args, call.stdin()),
-                    None => stopped(EXIT_NOT_OWNER, "no fence has passed for this session"),
+                    Some(session) => session.step(step, dir, who, args, call.stdin(), open),
+                    None => Some(stopped(
+                        EXIT_NOT_OWNER,
+                        "no fence has passed for this session",
+                    )),
                 }
             }
-            Err(exit) => exit,
+            Err(exit) => Some(exit),
+        };
+        let operation = format!("op_relay_{}", operations.len() + 1);
+        let made = real::exec_op(&operation, id);
+        let Some((code, output)) = ran else {
+            let shown = real::operation_exec(&operation, id, "running", None);
+            operations.insert(operation, (shown, String::new()));
+            return Some(Reply::ok(made));
         };
         if call.runs_attached() {
             return Some(Reply::exit(code, output, ""));
         }
-        let operation = format!("op_relay_{}", operations.len() + 1);
         let shown = real::operation_exec(&operation, id, "succeeded", Some(code));
-        let made = real::exec_op(&operation, id);
         operations.insert(operation, (shown, real::logs(&output, code)));
         Some(Reply::ok(made))
     }
@@ -230,7 +243,35 @@ fn number<T: std::str::FromStr>(text: &str, what: &str) -> Result<T, Exit> {
 }
 
 impl KeptSession {
-    fn step(&mut self, step: &str, dir: &str, who: Owner, args: &[String], stdin: &[u8]) -> Exit {
+    fn step(
+        &mut self,
+        step: &str,
+        dir: &str,
+        who: Owner,
+        args: &[String],
+        stdin: &[u8],
+        open: bool,
+    ) -> Option<Exit> {
+        let (args, stdin) = if matches!(step, "launch" | "prompt" | "send") {
+            let len: usize = match number(
+                args.first().map_or("", String::as_str),
+                "the length of standard input",
+            ) {
+                Ok(len) => len,
+                Err(exit) => return Some(exit),
+            };
+            if stdin.len() < len {
+                return (!open).then(|| {
+                    stopped(
+                        1,
+                        &format!("standard input ended after {} of {len} bytes", stdin.len()),
+                    )
+                });
+            }
+            (&args[1..], &stdin[..len])
+        } else {
+            (args, stdin)
+        };
         let done = match step {
             "fence" => self.fence(who),
             "launch" => self.launch(dir, who, args, stdin),
@@ -249,7 +290,7 @@ impl KeptSession {
             "read" => self.read(who, args),
             _ => self.owned(who).map(|()| "clean\n".to_owned()),
         };
-        done.map_or_else(|exit| exit, |output| (0, output))
+        Some(done.map_or_else(|exit| exit, |output| (0, output)))
     }
 
     fn owned(&self, who: Owner) -> Result<(), Exit> {
@@ -1090,6 +1131,112 @@ mod tests {
                     .unwrap()
                     .starts_with("cv.cli.event/")
             }));
+        }
+    }
+
+    mod stdin_stays_open {
+        use super::*;
+
+        fn held() -> Host {
+            let host = Host::new();
+            host.fake.stdin_stays_open();
+            host
+        }
+
+        fn never_finishes(host: &Host, exec: &Exec) {
+            let operation = host.fake.exec(WS, exec, &host.key()).unwrap();
+            for _ in 0..3 {
+                let shown = host.fake.operation(&operation.id).unwrap();
+                assert_eq!(shown.state, OpState::Running);
+            }
+        }
+
+        fn short(mut exec: Exec) -> Exec {
+            exec.stdin.pop();
+            exec
+        }
+
+        #[test]
+        fn a_launch_finishes_and_keeps_its_hooks_while_standard_input_stays_open() {
+            let host = held();
+            let me = caller(1, MACHINE);
+            host.started(&me);
+            let relay = host.relay();
+            assert_eq!(relay.hooks.as_deref(), Some(r#"{"hooks":{}}"#));
+            assert_eq!(
+                relay.command,
+                [
+                    "claude".to_owned(),
+                    "--settings".to_owned(),
+                    format!("{}/hooks.json", session_dir(session())),
+                    "--model".to_owned(),
+                    "opus".to_owned(),
+                ]
+            );
+        }
+
+        #[test]
+        fn the_first_prompt_finishes_and_is_typed_while_standard_input_stays_open() {
+            let host = held();
+            let me = caller(1, MACHINE);
+            host.started(&me);
+            host.append(START);
+            assert_eq!(host.exit(&prompt_exec(&me, "the first prompt")), 0);
+            assert_eq!(host.relay().typed, ["the first prompt"]);
+        }
+
+        #[test]
+        fn a_send_finishes_and_keeps_its_body_while_standard_input_stays_open() {
+            let host = held();
+            let me = caller(1, MACHINE);
+            host.started(&me);
+            host.append(START);
+            assert_eq!(host.exit(&prompt_exec(&me, "go")), 0);
+            host.append(PROMPT);
+            host.append(STOP);
+            assert_eq!(
+                host.exit(&send_exec(&me, 1, 1, "next", Some("the body"))),
+                0
+            );
+            assert_eq!(host.exit(&send_exec(&me, 2, 1, "again", None)), 0);
+            assert_eq!(host.relay().typed, ["go", "next", "again"]);
+            assert_eq!(
+                host.relay().bodies.get(&1).map(String::as_str),
+                Some("the body")
+            );
+            assert!(!host.relay().bodies.contains_key(&2));
+        }
+
+        #[test]
+        fn a_step_whose_standard_input_falls_short_never_finishes_while_it_stays_open() {
+            let host = held();
+            let me = caller(1, MACHINE);
+            host.fenced(&me);
+            never_finishes(&host, &short(launch_exec(&me, &launch())));
+            assert_eq!(host.relay().launches, 0);
+            host.launched(&me);
+            host.append(START);
+            never_finishes(&host, &short(prompt_exec(&me, "go")));
+            assert!(host.relay().typed.is_empty());
+        }
+
+        #[test]
+        fn a_step_whose_standard_input_falls_short_is_refused_once_it_closes() {
+            let host = Host::new();
+            let me = caller(1, MACHINE);
+            host.fenced(&me);
+            assert_eq!(host.exit(&short(launch_exec(&me, &launch()))), 1);
+            assert_eq!(host.relay().launches, 0);
+            host.launched(&me);
+            host.append(START);
+            assert_eq!(host.exit(&short(prompt_exec(&me, "go"))), 1);
+            assert!(!host.relay().prompted);
+            assert_eq!(host.exit(&prompt_exec(&me, "go")), 0);
+            host.append(PROMPT);
+            host.append(STOP);
+            let send = short(send_exec(&me, 1, 1, "next", Some("the body")));
+            assert_eq!(host.exit(&send), 1);
+            assert!(!host.relay().sent.contains(&1));
         }
     }
 }

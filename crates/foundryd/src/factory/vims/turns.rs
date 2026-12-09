@@ -66,18 +66,23 @@ starttime() {
     };
 }
 
-/// Writes the body of a turn: `<dir> <n>`, the body's bytes on standard input. The file is made
+/// Writes the body of a turn: `<dir> <n> <length>`, that many bytes of standard input. It is made
 /// by a move, so a reader never sees half a body, and only its user can read it.
-pub const BODY_SCRIPT: &str = r#"# foundry:body
-umask 077
+pub const BODY_SCRIPT: &str = concat!(
+    "# foundry:body\n",
+    crate::factory::vims::stdin_take!(),
+    r#"umask 077
 dir=$1
 n=$2
+len=$3
+digits "$len" "the length of standard input"
 mkdir -p "$dir" && chmod 700 "$dir" || exit 5
-cat > "$dir/.body-$n.part" || exit 6
+take "$len" "$dir/.body-$n.part" || { rm -f "$dir/.body-$n.part"; exit 6; }
 mv -f "$dir/.body-$n.part" "$dir/body-$n.md" || exit 7
-"#;
+"#
+);
 
-/// Launches a turn: `<dir> <n> <Claude Code's flags…>`, the line on standard input.
+/// Launches a turn: `<dir> <n> <length> <Claude Code's flags…>`, the line on standard input.
 ///
 /// A turn after the first fails (exit 3, its reason on standard output) unless the turn before
 /// has a published result and no process. It makes the folder `turn-<n>`, failing (exit 4) when
@@ -89,10 +94,13 @@ mv -f "$dir/.body-$n.part" "$dir/body-$n.md" || exit 7
 pub const LAUNCH_SCRIPT: &str = concat!(
     "# foundry:turn\n",
     proc_helpers!(),
+    crate::factory::vims::stdin_take!(),
     r#"umask 077
 dir=$1
 n=$2
-shift 2
+len=$3
+shift 3
+digits "$len" "the length of standard input"
 mkdir -p "$dir" && chmod 700 "$dir" || { echo "the session folder could not be made"; exit 5; }
 if [ "$n" -gt 1 ]; then
   before="$dir/turn-$((n - 1))"
@@ -110,12 +118,15 @@ if [ "$n" -gt 1 ]; then
     fi
   fi
 fi
+part="$dir/.line-$n.part"
+trap 'rm -f "$part"' EXIT
+take "$len" "$part" || exit 6
 t="$dir/turn-$n"
 if ! mkdir "$t" 2> /dev/null; then
   echo "turn $n was launched already"
   exit 4
 fi
-cat > "$t/line" || exit 6
+mv -f "$part" "$t/line" || { rmdir "$t"; exit 6; }
 if [ "$n" -eq 1 ] && [ -d "$dir/skills/foundry" ]; then
   : > "$t/plugin"
 fi
@@ -373,7 +384,7 @@ exit 0
 "#;
 
 /// A script as an exec: `bash -lc <script> <name> <args…>`.
-fn exec_of(script: &str, name: &str, args: &[String], stdin: Vec<u8>, seconds: u64) -> Exec {
+fn exec_of(script: &str, name: &str, args: &[String], seconds: u64) -> Exec {
     let mut argv = vec![
         "bash".to_owned(),
         "-lc".to_owned(),
@@ -386,7 +397,24 @@ fn exec_of(script: &str, name: &str, args: &[String], stdin: Vec<u8>, seconds: u
         timeout_seconds: Some(seconds),
         no_wait: true,
         argv,
+        stdin: Vec::new(),
+    }
+}
+
+fn stdin_exec_of(
+    script: &str,
+    name: &str,
+    (dir, n): (&str, u32),
+    flags: Vec<String>,
+    stdin: Vec<u8>,
+    seconds: u64,
+) -> Exec {
+    let mut args = dir_and_turn(dir, n);
+    args.push(stdin.len().to_string());
+    args.extend(flags);
+    Exec {
         stdin,
+        ..exec_of(script, name, &args, seconds)
     }
 }
 
@@ -397,10 +425,11 @@ fn dir_and_turn(dir: &str, n: u32) -> Vec<String> {
 /// The exec that writes the body of turn `n` to `<dir>/body-<n>.md`, the body on standard
 /// input and in no argument.
 pub fn body_exec(dir: &str, n: u32, body: &str) -> Exec {
-    exec_of(
+    stdin_exec_of(
         BODY_SCRIPT,
         "foundry-body",
-        &dir_and_turn(dir, n),
+        (dir, n),
+        Vec::new(),
         body.as_bytes().to_vec(),
         60,
     )
@@ -417,32 +446,22 @@ pub fn launch_exec(
     resume: Option<&str>,
     line: &str,
 ) -> Exec {
-    let mut args = dir_and_turn(dir, n);
-    args.extend(["--model", model, "--effort", effort].map(str::to_owned));
-    args.extend(claude::factory_context_args());
+    let stdin = format!("{line}\n").into_bytes();
+    let mut flags = ["--model", model, "--effort", effort]
+        .map(str::to_owned)
+        .to_vec();
+    flags.extend(claude::factory_context_args());
     if let Some(id) = resume {
-        args.extend(["--resume".to_owned(), id.to_owned()]);
+        flags.extend(["--resume".to_owned(), id.to_owned()]);
     }
-    let mut exec = exec_of(
-        LAUNCH_SCRIPT,
-        "foundry-turn",
-        &args,
-        format!("{line}\n").into_bytes(),
-        120,
-    );
+    let mut exec = stdin_exec_of(LAUNCH_SCRIPT, "foundry-turn", (dir, n), flags, stdin, 120);
     exec.cwd = Some(checkout.to_owned());
     exec
 }
 
 /// The exec that says where turn `n` stands ([`PROBE_SCRIPT`]).
 pub fn probe_exec(dir: &str, n: u32) -> Exec {
-    exec_of(
-        PROBE_SCRIPT,
-        "foundry-probe",
-        &dir_and_turn(dir, n),
-        Vec::new(),
-        60,
-    )
+    exec_of(PROBE_SCRIPT, "foundry-probe", &dir_and_turn(dir, n), 60)
 }
 
 pub fn harvest_exec(dir: &str) -> Exec {
@@ -450,31 +469,18 @@ pub fn harvest_exec(dir: &str) -> Exec {
         &HARVEST_SCRIPT,
         "foundry-harvest",
         &[dir.to_owned()],
-        Vec::new(),
         HARVEST_SECONDS,
     )
 }
 
 /// The exec that prints the result of turn `n` ([`READ_SCRIPT`]).
 pub fn read_exec(dir: &str, n: u32) -> Exec {
-    exec_of(
-        READ_SCRIPT,
-        "foundry-read",
-        &dir_and_turn(dir, n),
-        Vec::new(),
-        60,
-    )
+    exec_of(READ_SCRIPT, "foundry-read", &dir_and_turn(dir, n), 60)
 }
 
 /// The exec that ends turn `n`'s processes ([`END_SCRIPT`]).
 pub fn end_exec(dir: &str, n: u32) -> Exec {
-    exec_of(
-        END_SCRIPT,
-        "foundry-end-turn",
-        &dir_and_turn(dir, n),
-        Vec::new(),
-        120,
-    )
+    exec_of(END_SCRIPT, "foundry-end-turn", &dir_and_turn(dir, n), 120)
 }
 
 /// What [`PROBE_SCRIPT`] said.
