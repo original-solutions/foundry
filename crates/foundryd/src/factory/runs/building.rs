@@ -2472,6 +2472,29 @@ mod tests {
         }
 
         #[test]
+        fn an_ended_sessions_unfinished_turn_goes_to_resume_once_the_send_back_is_recorded() {
+            for state in [SessionState::Finished, SessionState::Failed] {
+                let (mut rig, run) = sent_back_unrecorded();
+                show(&mut rig, state, 2, 2);
+                say(&rig, "Still working on the failing test.");
+                let before = rig.events(&run).len();
+                assert_eq!(pass(&rig, &run), ready(), "{state:?}");
+                assert_eq!(rig.events(&run).len(), before, "{state:?}");
+                rig.write(
+                    &run,
+                    Event::GateSentBack {
+                        attempt: 1,
+                        run_ordinal: 1,
+                    },
+                );
+                let before = rig.events(&run).len();
+                assert_eq!(pass(&rig, &run), BuildStep::Interrupted, "{state:?}");
+                assert_eq!(rig.events(&run).len(), before, "{state:?}");
+                no_writes(&rig);
+            }
+        }
+
+        #[test]
         fn an_idle_session_asking_a_question_still_goes_stuck() {
             let (mut rig, run) = sent_back_unrecorded();
             show_with(&mut rig, SessionState::Idle, 2, 2, true);

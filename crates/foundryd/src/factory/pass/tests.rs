@@ -13128,6 +13128,35 @@ mod a_gate_failure_owed_to_the_session {
     }
 
     #[test]
+    fn a_failed_sessions_unfinished_turn_goes_to_resume_after_the_send_is_recorded_taken() {
+        let mut rig = Rig::new();
+        let run = sent_back_lost(&mut rig);
+        show(&mut rig, SessionState::Failed, 2, 5, None);
+        for _ in 0..3 {
+            rig.worker.inner.on_turn(Ok(TurnText {
+                message: "Still working on the failing test.".into(),
+                question: None,
+                api_error: None,
+            }));
+        }
+        for _ in 0..3 {
+            rig.pass();
+            if lines(&rig, &run).iter().any(|l| l == "session_interrupted") {
+                break;
+            }
+        }
+        let lines = lines(&rig, &run);
+        assert!(
+            at(&lines, "gate_sent_back") < at(&lines, "session_interrupted"),
+            "{lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.starts_with("gate-requested 2 ")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
     fn a_finished_sessions_last_report_is_read_after_the_send_is_recorded_taken() {
         let mut rig = Rig::new();
         let run = sent_back_lost(&mut rig);
