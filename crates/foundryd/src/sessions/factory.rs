@@ -2,10 +2,7 @@
 //!
 //! A factory session is a P1 session started with factory options ([`Inner::start`] does both):
 //! Claude Code runs with `--dangerously-skip-permissions` and an `--effort`, its settings file
-//! holds `skipDangerousModePermissionPrompt`, and its environment holds the project login's
-//! token as `GH_TOKEN` and as the answer of a `GIT_ASKPASS`, read from the secret store at the
-//! start. The token passes through the terminal's private, short-lived env file, as the
-//! gateway key does; it is in no argument, log line, error or other file.
+//! holds `skipDangerousModePermissionPrompt`.
 //!
 //! A message to a factory session is a line typed into its terminal and, when it has a body, a
 //! file in the session's folder that the line names ([`Sessions::send_factory`]). The first
@@ -39,6 +36,7 @@ const MARK: &str = "factory";
 
 /// The name of the file beside the mark that holds the session's workspace.
 const WORKSPACE: &str = "workspace";
+const GATE: &str = "gate";
 
 /// The folder in a session's folder that holds the files of its messages' bodies.
 const MESSAGES: &str = "messages";
@@ -68,6 +66,13 @@ pub struct FactoryStart {
     pub effort: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct GateStart {
+    pub project: ProjectId,
+    pub model: String,
+    pub effort: String,
+}
+
 /// The factory sessions, live or ended, and the project each is for, and how many times each
 /// workspace's factory sessions were ended.
 #[derive(Default)]
@@ -75,6 +80,7 @@ pub(super) struct FactoryState {
     /// A session is in it from the moment it is live in its start, is taken out if the start
     /// fails, or was found by adopt.
     pub marks: HashMap<SessionId, ProjectId>,
+    pub gate: HashSet<SessionId>,
     /// Per workspace, the number of `end_factory` calls so far.
     pub ended: HashMap<WorkspaceId, u64>,
     /// The workspace of each session whose workspace is known: every session this daemon
@@ -93,6 +99,7 @@ impl FactoryState {
     /// Takes a session whose start failed out of everything but the ends asked for.
     pub fn forget(&mut self, id: SessionId) {
         self.marks.remove(&id);
+        self.gate.remove(&id);
         self.workspaces.remove(&id);
         self.counts.remove(&id);
     }
@@ -125,7 +132,11 @@ pub(super) fn write_files(
     workspace: WorkspaceId,
     body: Option<&str>,
     hider: &turns::Hider,
+    gate: bool,
 ) -> Result<Option<PathBuf>, SessionError> {
+    if gate {
+        claude::write_new_private(&folder.join(GATE), b"gate")?;
+    }
     claude::write_new_private(&folder.join(MARK), project.to_string().as_bytes())?;
     claude::write_new_private(&folder.join(WORKSPACE), workspace.to_string().as_bytes())?;
     body.map(|body| write_body(folder, &hider.hide_body(body)?))
@@ -765,6 +776,50 @@ impl Sessions {
         .await?
     }
 
+    pub async fn start_gate_session(
+        &self,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        start: GateStart,
+        first: Message,
+    ) -> Result<SessionId, SessionError> {
+        check_body(&first)?;
+        let generation = lock(&self.inner.factory)
+            .ended
+            .get(&workspace)
+            .copied()
+            .unwrap_or(0);
+        let inner = self.inner.clone();
+        let worktree = worktree.to_path_buf();
+        let prompt = super::first_prompt(&first.line);
+        let first_body = first.body;
+        tokio::spawn(async move {
+            let (home, checked) = (inner.git_home(), worktree.clone());
+            blocking(move || owner_setup_refusal(home.as_deref(), &checked)).await??;
+            let launch = FactoryLaunch {
+                project: start.project,
+                effort: start.effort,
+                env: git_auth::helpers_off_env(),
+                generation,
+                first_body,
+            };
+            inner
+                .start_kind(
+                    workspace,
+                    &worktree,
+                    &start.model,
+                    prompt.as_deref(),
+                    super::Kind::Gate(&launch),
+                )
+                .await
+        })
+        .await?
+    }
+
+    pub fn is_gate_session(&self, session: SessionId) -> bool {
+        lock(&self.inner.factory).gate.contains(&session)
+    }
+
     /// The project session `session` is a factory session of, whether it still runs or has
     /// ended. `None` for a P1 session and for one this daemon knows nothing of.
     pub fn is_factory(&self, session: SessionId) -> Option<ProjectId> {
@@ -1162,6 +1217,7 @@ impl Inner {
                 }
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let session = uuid::Uuid::parse_str(&name).map(SessionId);
+                let gate = entry.path().join(GATE).is_file();
                 let project = std::fs::read_to_string(&mark)
                     .ok()
                     .and_then(|text| uuid::Uuid::parse_str(text.trim()).ok())
@@ -1173,7 +1229,7 @@ impl Inner {
                             .ok()
                             .and_then(|text| uuid::Uuid::parse_str(text.trim()).ok())
                             .map(WorkspaceId);
-                        found.push((session, project, workspace));
+                        found.push((session, project, workspace, gate));
                     }
                     _ => tracing::warn!(
                         folder = %name,
@@ -1187,8 +1243,11 @@ impl Inner {
         .unwrap_or_default();
         let any = !found.is_empty();
         let mut state = lock(&self.factory);
-        for (session, project, workspace) in found {
+        for (session, project, workspace, gate) in found {
             state.marks.insert(session, project);
+            if gate {
+                state.gate.insert(session);
+            }
             if let Some(workspace) = workspace {
                 state.workspaces.insert(session, workspace);
             }
@@ -5964,6 +6023,174 @@ exec "$agent" "$@""#;
 
             until("the lesson to be sent", || !recorder.texts().is_empty()).await;
             assert_eq!(recorder.texts(), ["- hook *** key *** token *** end"]);
+        }
+    }
+
+    mod gate_session {
+        use super::*;
+
+        const GATE_SCRIPT: &str = r"
+- print_env: GH_TOKEN
+- print_env: GITHUB_TOKEN
+- print_env: FOUNDRY_GIT_TOKEN
+- print_env: ANTHROPIC_AUTH_TOKEN
+- print_env: ANTHROPIC_BASE_URL
+- wait_input
+";
+
+        fn gate(project: ProjectId) -> GateStart {
+            GateStart {
+                project,
+                model: MODEL.into(),
+                effort: EFFORT.into(),
+            }
+        }
+
+        #[tokio::test]
+        async fn a_gate_start_with_a_netrc_entry_for_github_com_is_refused_and_leaves_nothing() {
+            let logged = Logged::everywhere();
+            let f = Fx::new(GATE_SCRIPT).await;
+            let project = ProjectId::random();
+            std::fs::write(
+                f.git_home.path().join(".netrc"),
+                format!("machine github.com login x password {SECRET}\n"),
+            )
+            .unwrap();
+
+            let error = f
+                .sessions
+                .start_gate_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    gate(project),
+                    f.line(),
+                )
+                .await
+                .unwrap_err();
+
+            assert!(matches!(error, SessionError::GitSetup(_)), "{error}");
+            let said = format!("{error} {error:?}");
+            assert!(said.contains(".netrc"), "{said}");
+            assert!(!said.contains(SECRET), "{said}");
+            assert!(!logged.text().contains(SECRET));
+            f.assert_nothing_left(&f.sessions, project);
+            assert!(
+                crate::sessions::lock(&f.sessions.inner.factory)
+                    .gate
+                    .is_empty()
+            );
+        }
+
+        #[tokio::test]
+        async fn a_gate_start_has_blank_github_tokens_and_still_has_the_model_access() {
+            let f = Fx::new(GATE_SCRIPT).await;
+            let project = ProjectId::random();
+
+            let id = f
+                .sessions
+                .start_gate_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    gate(project),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+
+            let seen = f
+                .shown(id, |t| value(t, "ANTHROPIC_BASE_URL=").is_some())
+                .await;
+            assert_eq!(value(&seen, "GH_TOKEN=").as_deref(), Some(""), "{seen}");
+            assert_eq!(value(&seen, "GITHUB_TOKEN=").as_deref(), Some(""), "{seen}");
+            assert!(!seen.contains(TOKEN), "{seen}");
+            assert!(
+                seen.contains(&format!("ANTHROPIC_AUTH_TOKEN={}", f.key)),
+                "{seen}"
+            );
+            assert!(seen.contains("ANTHROPIC_BASE_URL=http"), "{seen}");
+            assert_eq!(f.sessions.is_factory(id), Some(project));
+        }
+
+        #[tokio::test]
+        async fn the_gate_mark_is_written_with_the_other_session_files_before_any_launch() {
+            let f = Fx::new("- wait_input\n").await;
+            let dir = tempfile::tempdir().unwrap();
+            let (gated, logged) = (dir.path().join("gated"), dir.path().join("logged"));
+
+            for (folder, gate) in [(&gated, true), (&logged, false)] {
+                write_files(
+                    folder,
+                    ProjectId::random(),
+                    WorkspaceId::random(),
+                    None,
+                    &f.sessions.inner.hider(),
+                    gate,
+                )
+                .unwrap();
+            }
+
+            assert!(gated.join(GATE).is_file() && gated.join(MARK).is_file());
+            assert!(!logged.join(GATE).exists() && logged.join(MARK).is_file());
+        }
+
+        #[tokio::test]
+        async fn a_gate_session_is_a_gate_session_and_a_login_session_is_not() {
+            let f = Fx::new("- wait_input\n").await;
+            let project = ProjectId::random();
+            let gated = f
+                .sessions
+                .start_gate_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    gate(project),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+            let logged = f.start_factory(WorkspaceId::random(), project).await;
+
+            assert!(f.sessions.is_gate_session(gated));
+            assert!(!f.sessions.is_gate_session(logged));
+            assert!(!f.sessions.is_gate_session(SessionId::random()));
+            assert!(f.mark_file(gated).with_file_name("gate").is_file());
+            assert!(!f.mark_file(logged).with_file_name("gate").exists());
+        }
+
+        #[tokio::test]
+        async fn the_gate_kind_is_still_known_after_adopt_and_a_login_session_stays_a_login_one() {
+            let mut f = Fx::new("- wait_input\n").await;
+            let project = ProjectId::random();
+            let gated = f
+                .sessions
+                .start_gate_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    gate(project),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+            let logged = f.start_factory(WorkspaceId::random(), project).await;
+
+            let again = f.again(true);
+            drop(std::mem::replace(&mut f.sessions, again));
+            f.sessions.adopt().await;
+
+            assert!(f.sessions.is_gate_session(gated));
+            assert!(!f.sessions.is_gate_session(logged));
+            assert_eq!(f.sessions.is_factory(gated), Some(project));
+        }
+
+        #[test]
+        fn forgetting_a_session_drops_its_gate_kind() {
+            let mut state = FactoryState::default();
+            let id = SessionId::random();
+            state.marks.insert(id, ProjectId::random());
+            state.gate.insert(id);
+
+            state.forget(id);
+
+            assert!(!state.gate.contains(&id));
         }
     }
 }

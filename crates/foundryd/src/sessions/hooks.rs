@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
 use foundry_proto::ids::SessionId;
 
 use super::brief::acts_on;
-use super::state::{Event, Hook};
+use super::state::{Event, Hook, at_rest_after};
 use super::{Backoff, Inner, Live, lock};
 
 /// How long a hook whose record cannot be written is tried again for, with a growing wait. No
@@ -57,12 +57,15 @@ pub(super) async fn hook(
     note(&inner, &live, &payload);
     let text = text_of(hook, &payload);
     let api_error = api_error_of(hook, &payload);
-    tokio::spawn(async move { apply(&inner, &live, hook, &text, api_error.as_deref()).await })
-        .await
-        .unwrap_or_else(|error| {
-            tracing::error!(session = %session, %error, "hook not recorded");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })
+    let at_rest = at_rest_after(hook, &payload);
+    tokio::spawn(
+        async move { apply(&inner, &live, hook, &text, api_error.as_deref(), at_rest).await },
+    )
+    .await
+    .unwrap_or_else(|error| {
+        tracing::error!(session = %session, %error, "hook not recorded");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })
 }
 
 /// The text a hook carries that is kept whole for a factory session: a `Stop`'s or `StopFailure`'s
@@ -141,13 +144,20 @@ async fn apply(
     hook: Hook,
     text: &str,
     api_error: Option<&str>,
+    at_rest: Option<bool>,
 ) -> StatusCode {
     let give_up_at = tokio::time::Instant::now() + KEEP_TRYING_FOR;
     let mut backoff = Backoff::new();
     let mut prepared = false;
     let factory = lock(&inner.factory).marks.contains_key(&live.id);
     loop {
-        let tried = if factory {
+        let kept = match at_rest {
+            Some(at_rest) => inner.mark_at_rest(live, at_rest).await,
+            None => Ok(()),
+        };
+        let tried = if let Err(error) = kept {
+            Err(error)
+        } else if factory {
             inner
                 .hook_step(live, hook, text, api_error, &mut prepared)
                 .await

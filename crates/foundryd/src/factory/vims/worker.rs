@@ -3336,6 +3336,28 @@ impl Worker for VimsWorker<'_> {
         self.start_session_of(workspace, start, first)
     }
 
+    fn start_gate_session(
+        &self,
+        _: WorkspaceId,
+        _: crate::sessions::factory::GateStart,
+        _: Message,
+    ) -> Result<SessionId, WorkerError> {
+        Err(WorkerError::Failed(
+            "a Vims host does not start a gate session".into(),
+        ))
+    }
+
+    fn factory_file(
+        &self,
+        _: WorkspaceId,
+        _: crate::factory::worker::FactoryFile,
+        _: &str,
+    ) -> Result<crate::factory::worker::FileRead, WorkerError> {
+        Err(WorkerError::Failed(
+            "a Vims host does not read a factory file".into(),
+        ))
+    }
+
     /// Writes the message's body, if it has one, and starts the next turn with `--resume`, once
     /// per ledger message ([`turns`]).
     fn send(

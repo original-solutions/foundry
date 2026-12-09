@@ -3,23 +3,22 @@
 //! Placement is for the fleet: it is not asked for a project built on a host, so it answers a
 //! [`Target::Machine`] and never a host.
 //!
-//! A machine qualifies for the factory only when it is online, has published a
-//! [`MachineHeld`] (a machine on protocol 4 never does, so the factory places nothing there),
-//! holds a token for the project's login and has the `factory-build` skill. A gate goes to the
-//! machine P1's [`placement::place`] picks among those: the lowest load per core under every
-//! limit, then the fewest sessions. A run goes to the narrowest machine first: of the machines
-//! that pass every limit, the one that lists the fewest distinct logins of projects whose
-//! factory is on, so a machine only one project can use is left to it. Machines tied on that
-//! keep the order of `place`. [`place_claim`] is a run that is also told which machines are
-//! [`Kept`] for a stronger waiting project, and passes those over.
+//! A machine qualifies for the factory only when it is online, has published a [`MachineHeld`] (a
+//! machine on protocol 4 never does, so the factory places nothing there), holds a token for the
+//! project's login and has the `factory-build` skill, or for a review or gate session `review-gate`
+//! and its protocol. A gate goes to the machine P1's [`placement::place`] picks among those: the
+//! lowest load per core under every limit, then the fewest sessions. A run goes to the narrowest
+//! machine first: of the machines that pass every limit, the one that lists the fewest distinct
+//! logins of projects whose factory is on, so a machine only one project can use is left to it.
+//! Machines tied on that keep the order of `place`. [`place_claim`] is a run that is also told
+//! which machines are [`Kept`] for a stronger waiting project, and passes those over.
 //!
 //! [`place_run`] and [`place_claim`] keep to every limit, the session limit included, and count
 //! each machine they picked earlier with the same [`Reserved`] one session fuller, as the spec's
 //! shared settings say of a pass that claims more than one issue. A [`Reserved`] made with
 //! [`Reserved::sharing`] counts what a [`Shares`] holds instead, the runs every project's pass
 //! placed, and picks under its lock, so two passes never both take a machine's last session.
-//! [`place_gate`] keeps to the load and disk limits only: a gate has no session. Neither sends
-//! anything; the caller makes the workspace.
+//! Neither sends anything; the caller makes the workspace.
 //!
 //! [`slots`] counts what is free of the fleet's `max_runs` and `max_gates`.
 
@@ -27,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{FactorySettings, MachineHeld};
 use foundry_proto::ids::MachineId;
-use foundry_proto::messages::REVIEW_SETUP_SINCE;
+use foundry_proto::messages::{GATE_SESSION_SINCE, REVIEW_SETUP_SINCE};
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
 
@@ -243,16 +242,18 @@ pub fn place_claim(
     Ok(Target::Machine(machine))
 }
 
-/// The machine a gate goes to: as [`place_run`], but with no session limit, since a gate has
-/// no session. The load and disk limits still hold. A paused machine (a session limit of 0)
-/// still takes gates, as #600 asks. Reserves nothing. The answer is always a
-/// [`Target::Machine`].
 pub fn place_gate(
     view: &dyn FleetView,
     settings: &SharedSettings,
     login: &str,
+    review_gate: bool,
 ) -> Result<Target, Vec<String>> {
-    place_check(view, settings, login, Need::Gate)
+    let need = if review_gate {
+        Need::GateSession
+    } else {
+        Need::Gate
+    };
+    place_check(view, settings, login, need)
 }
 
 pub fn place_review(
@@ -268,6 +269,7 @@ enum Need {
     Run,
     Gate,
     Review,
+    GateSession,
 }
 
 fn place_check(
@@ -281,7 +283,9 @@ fn place_check(
         .iter()
         .map(|(machine, limits)| {
             let mut limits = limits.clone();
-            limits.max_sessions = u32::MAX;
+            if !matches!(need, Need::GateSession) {
+                limits.max_sessions = u32::MAX;
+            }
             (*machine, limits)
         })
         .collect();
@@ -452,19 +456,22 @@ fn not_held(
     }
     match need {
         Need::Run | Need::Gate if !held.skill => why.push("no factory-build skill".to_owned()),
-        Need::Review if !held.review => why.push("no review-gate".to_owned()),
-        Need::Review => match speaks {
-            Some(speaks) if speaks >= REVIEW_SETUP_SINCE => {}
-            Some(speaks) => why.push(format!(
-                "speaks protocol {speaks}, below REVIEW_SETUP_SINCE"
-            )),
-            None => why.push(
-                "its protocol is not known, so it may be below REVIEW_SETUP_SINCE".to_owned(),
-            ),
-        },
+        Need::Review | Need::GateSession if !held.review => why.push("no review-gate".to_owned()),
+        Need::Review => why.extend(below(speaks, REVIEW_SETUP_SINCE, "REVIEW_SETUP_SINCE")),
+        Need::GateSession => why.extend(below(speaks, GATE_SESSION_SINCE, "GATE_SESSION_SINCE")),
         Need::Run | Need::Gate => {}
     }
     (!why.is_empty()).then(|| why.join(", "))
+}
+
+fn below(speaks: Option<u16>, since: u16, name: &str) -> Option<String> {
+    match speaks {
+        Some(speaks) if speaks >= since => None,
+        Some(speaks) => Some(format!("speaks protocol {speaks}, below {name}")),
+        None => Some(format!(
+            "its protocol is not known, so it may be below {name}"
+        )),
+    }
 }
 
 /// Each machine's newest sample, in the order each machine first appears in `samples`. A
@@ -593,7 +600,7 @@ mod tests {
             Ok(Target::Machine(vps))
         );
         assert_eq!(
-            place_gate(&view, &settings, LOGIN),
+            place_gate(&view, &settings, LOGIN, false),
             Ok(Target::Machine(vps))
         );
     }
@@ -612,7 +619,7 @@ mod tests {
             place_run(&view, &settings, LOGIN, &mut reserved),
             Err(reasons.clone())
         );
-        assert_eq!(place_gate(&view, &settings, LOGIN), Err(reasons));
+        assert_eq!(place_gate(&view, &settings, LOGIN, false), Err(reasons));
     }
 
     #[test]
@@ -648,7 +655,7 @@ mod tests {
             Ok(Target::Machine(vps))
         );
         assert_eq!(
-            place_gate(&view, &settings, LOGIN),
+            place_gate(&view, &settings, LOGIN, false),
             Ok(Target::Machine(vps))
         );
 
@@ -661,7 +668,7 @@ mod tests {
             place_run(&alone, &settings, LOGIN, &mut reserved),
             Err(reasons.clone())
         );
-        assert_eq!(place_gate(&alone, &settings, LOGIN), Err(reasons));
+        assert_eq!(place_gate(&alone, &settings, LOGIN, false), Err(reasons));
     }
 
     #[test]
@@ -681,7 +688,7 @@ mod tests {
             Ok(Target::Machine(vps))
         );
         assert_eq!(
-            place_gate(&view, &settings, LOGIN),
+            place_gate(&view, &settings, LOGIN, false),
             Ok(Target::Machine(vps))
         );
     }
@@ -719,7 +726,7 @@ mod tests {
             Ok(Target::Machine(vps))
         );
         assert_eq!(
-            place_gate(&view, &settings, LOGIN),
+            place_gate(&view, &settings, LOGIN, false),
             Ok(Target::Machine(vps))
         );
 
@@ -919,7 +926,7 @@ mod tests {
             Err(vec!["mac: sessions 4 at limit 4".to_owned()])
         );
         assert_eq!(
-            place_gate(&view, &settings, LOGIN),
+            place_gate(&view, &settings, LOGIN, false),
             Ok(Target::Machine(mac))
         );
     }
@@ -1057,7 +1064,7 @@ mod tests {
             Ok(Target::Machine(vps))
         );
         assert_eq!(
-            place_gate(&view(None), &settings, LOGIN),
+            place_gate(&view(None), &settings, LOGIN, false),
             Err(vec!["vps: no factory-build skill".to_owned()])
         );
     }
@@ -1118,7 +1125,7 @@ mod tests {
             .online(mac)
             .build();
         assert_eq!(
-            place_gate(&view, &settings, LOGIN),
+            place_gate(&view, &settings, LOGIN, false),
             Ok(Target::Machine(mac))
         );
     }
@@ -1137,7 +1144,7 @@ mod tests {
             .online(vps)
             .build();
         assert_eq!(
-            place_gate(&view, &settings, LOGIN),
+            place_gate(&view, &settings, LOGIN, false),
             Err(vec![
                 "mac: load 1.5 over limit 1.0".to_owned(),
                 "vps: free disk 1.0 GB under limit 10.0 GB".to_owned(),
@@ -1249,7 +1256,7 @@ mod tests {
             Ok(Target::Machine(mac))
         );
         assert_eq!(
-            place_gate(&view, &settings, LOGIN),
+            place_gate(&view, &settings, LOGIN, false),
             Ok(Target::Machine(mac))
         );
     }
@@ -1521,7 +1528,7 @@ mod tests {
         );
         // A gate keeps today's order: the lowest load.
         assert_eq!(
-            place_gate(&view, &settings, "tomkaczocha"),
+            place_gate(&view, &settings, "tomkaczocha", false),
             Ok(Target::Machine(vps))
         );
     }
@@ -1708,5 +1715,126 @@ mod tests {
             place_run(&view, &settings, "tomkaczocha", &mut Reserved::default()),
             Ok(Target::Machine(vps))
         );
+    }
+
+    mod gate_session {
+        use super::*;
+        use foundry_proto::messages::GATE_SESSION_SINCE;
+
+        fn reviewing() -> MachineHeld {
+            MachineHeld {
+                review: true,
+                ..holds(&[LOGIN], false)
+            }
+        }
+
+        #[test]
+        fn with_review_gate_a_gate_needs_review_gate_and_no_factory_build_skill() {
+            let (mac, vps, settings) = two();
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 0, 0.5))
+                .held(mac, holds(&[LOGIN], true))
+                .held(vps, reviewing())
+                .online(mac)
+                .online(vps)
+                .speaks(mac, GATE_SESSION_SINCE)
+                .speaks(vps, GATE_SESSION_SINCE)
+                .build();
+            assert_eq!(
+                place_gate(&view, &settings, LOGIN, true),
+                Ok(Target::Machine(vps))
+            );
+            assert_eq!(
+                place_gate(&view, &settings, LOGIN, false),
+                Ok(Target::Machine(mac))
+            );
+        }
+
+        #[test]
+        fn with_review_gate_a_gate_needs_a_free_session_and_a_paused_machine_takes_none() {
+            let (mac, _, settings) = two();
+            let full = StoreView::builder()
+                .sample(sample(mac, 4, 0.1))
+                .held(mac, reviewing())
+                .online(mac)
+                .speaks(mac, GATE_SESSION_SINCE)
+                .build();
+            assert_eq!(
+                place_gate(&full, &settings, LOGIN, true),
+                Err(vec!["mac: sessions 4 at limit 4".to_owned()])
+            );
+            let free = StoreView::builder()
+                .sample(sample(mac, 3, 0.1))
+                .held(mac, reviewing())
+                .online(mac)
+                .speaks(mac, GATE_SESSION_SINCE)
+                .build();
+            assert_eq!(
+                place_gate(&free, &settings, LOGIN, true),
+                Ok(Target::Machine(mac))
+            );
+            assert!(place_gate(&free, &paused(settings.clone(), mac), LOGIN, true).is_err());
+            assert_eq!(
+                place_gate(&free, &paused(settings, mac), LOGIN, false),
+                Err(vec!["mac: no factory-build skill".to_owned()])
+            );
+        }
+
+        #[test]
+        fn with_review_gate_a_gate_goes_to_no_machine_older_than_gate_session_since() {
+            let (_, vps, settings) = two();
+            let view = |speaks: Option<u16>| {
+                let view = StoreView::builder()
+                    .sample(sample(vps, 0, 0.1))
+                    .held(vps, reviewing())
+                    .online(vps);
+                match speaks {
+                    Some(speaks) => view.speaks(vps, speaks),
+                    None => view,
+                }
+                .build()
+            };
+            assert_eq!(
+                place_gate(&view(Some(GATE_SESSION_SINCE - 1)), &settings, LOGIN, true),
+                Err(vec![format!(
+                    "vps: speaks protocol {}, below GATE_SESSION_SINCE",
+                    GATE_SESSION_SINCE - 1
+                )])
+            );
+            assert_eq!(
+                place_gate(&view(None), &settings, LOGIN, true),
+                Err(vec![
+                    "vps: its protocol is not known, so it may be below GATE_SESSION_SINCE"
+                        .to_owned()
+                ])
+            );
+            assert_eq!(
+                place_gate(&view(Some(GATE_SESSION_SINCE)), &settings, LOGIN, true),
+                Ok(Target::Machine(vps))
+            );
+        }
+
+        #[test]
+        fn with_review_gate_a_gate_lists_each_machine_it_refused() {
+            let (mac, vps, settings) = two();
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 4, 0.5))
+                .held(mac, holds(&[LOGIN], true))
+                .held(vps, reviewing())
+                .online(mac)
+                .online(vps)
+                .speaks(mac, GATE_SESSION_SINCE)
+                .speaks(vps, GATE_SESSION_SINCE)
+                .build();
+            assert_eq!(
+                place_gate(&view, &settings, LOGIN, true),
+                Err(vec![
+                    "mac: no review-gate".to_owned(),
+                    "vps: sessions 4 at limit 4".to_owned(),
+                ])
+            );
+        }
     }
 }

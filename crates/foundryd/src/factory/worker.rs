@@ -20,7 +20,7 @@ use foundry_proto::state::{SessionState, TerminalState};
 use serde::{Deserialize, Serialize};
 
 use crate::factory::messages::Message;
-use crate::sessions::factory::{FactoryStart, SendRefused};
+use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::store::{Store, StoreError};
 use crate::sync::as_seen;
@@ -68,6 +68,33 @@ impl WorkerError {
             Self::Unreachable(why) | Self::Failed(why) | Self::NotWritten(why) => why,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FactoryFile {
+    AcReceipt,
+    ReviewResult,
+}
+
+impl FactoryFile {
+    pub fn path(self) -> &'static str {
+        match self {
+            Self::AcReceipt => ".factory/ac-receipt.txt",
+            Self::ReviewResult => ".factory/review-result.txt",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileRead {
+    pub text: Option<String>,
+    pub head: String,
+    pub status: Vec<String>,
+    pub blobs: BTreeSet<String>,
+    pub texts: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub too_large: Vec<String>,
 }
 
 pub use foundry_proto::factory::Target;
@@ -146,6 +173,20 @@ pub trait Worker: Send + Sync {
         start: FactoryStart,
         first: Message,
     ) -> Result<SessionId, WorkerError>;
+
+    fn start_gate_session(
+        &self,
+        workspace: WorkspaceId,
+        start: GateStart,
+        first: Message,
+    ) -> Result<SessionId, WorkerError>;
+
+    fn factory_file(
+        &self,
+        workspace: WorkspaceId,
+        file: FactoryFile,
+        commit: &str,
+    ) -> Result<FileRead, WorkerError>;
 
     /// Sends `message` to `session`, only if it has had no more than `only_if_prompts` prompts
     /// when one is given. Answers the count of prompts before the send. A call that could not
@@ -665,6 +706,26 @@ impl Worker for Routed<'_> {
             .start_session(workspace, start, first)
     }
 
+    fn start_gate_session(
+        &self,
+        workspace: WorkspaceId,
+        start: GateStart,
+        first: Message,
+    ) -> Result<SessionId, WorkerError> {
+        self.of_workspace(workspace)
+            .start_gate_session(workspace, start, first)
+    }
+
+    fn factory_file(
+        &self,
+        workspace: WorkspaceId,
+        file: FactoryFile,
+        commit: &str,
+    ) -> Result<FileRead, WorkerError> {
+        self.of_workspace(workspace)
+            .factory_file(workspace, file, commit)
+    }
+
     fn send(
         &self,
         session: SessionId,
@@ -870,6 +931,18 @@ pub enum Call {
         effort: String,
         first: Message,
     },
+    StartGateSession {
+        workspace: WorkspaceId,
+        project: ProjectId,
+        model: String,
+        effort: String,
+        first: Message,
+    },
+    FactoryFile {
+        workspace: WorkspaceId,
+        file: FactoryFile,
+        commit: String,
+    },
     /// [`Worker::send`].
     Send {
         session: SessionId,
@@ -918,6 +991,7 @@ struct FakeState {
     host_calls: Vec<(usize, HostCall)>,
     create: VecDeque<Result<WorkspaceId, WorkerError>>,
     start_session: VecDeque<Result<SessionId, WorkerError>>,
+    factory_file: VecDeque<Result<FileRead, WorkerError>>,
     send: VecDeque<Result<u64, SendRefused>>,
     turn: VecDeque<Result<TurnText, WorkerError>>,
     tail: VecDeque<Result<String, WorkerError>>,
@@ -1001,6 +1075,11 @@ impl FakeWorker {
     /// Queues an answer for [`Worker::start_session`].
     pub fn on_start_session(&self, answer: Result<SessionId, WorkerError>) -> &Self {
         self.lock().start_session.push_back(answer);
+        self
+    }
+
+    pub fn on_factory_file(&self, answer: Result<FileRead, WorkerError>) -> &Self {
+        self.lock().factory_file.push_back(answer);
         self
     }
 
@@ -1189,6 +1268,49 @@ impl Worker for FakeWorker {
             state.homes.insert(*session, workspace);
         }
         answer
+    }
+
+    fn start_gate_session(
+        &self,
+        workspace: WorkspaceId,
+        start: GateStart,
+        first: Message,
+    ) -> Result<SessionId, WorkerError> {
+        let mut state = self.lock();
+        state.calls.push(Call::StartGateSession {
+            workspace,
+            project: start.project,
+            model: start.model,
+            effort: start.effort,
+            first,
+        });
+        let answer = state
+            .start_session
+            .pop_front()
+            .unwrap_or_else(|| Ok(SessionId::random()));
+        if let Ok(session) = &answer {
+            state.delivered.insert(*session, 1);
+            state.homes.insert(*session, workspace);
+        }
+        answer
+    }
+
+    fn factory_file(
+        &self,
+        workspace: WorkspaceId,
+        file: FactoryFile,
+        commit: &str,
+    ) -> Result<FileRead, WorkerError> {
+        let mut state = self.lock();
+        state.calls.push(Call::FactoryFile {
+            workspace,
+            file,
+            commit: commit.to_owned(),
+        });
+        state
+            .factory_file
+            .pop_front()
+            .unwrap_or_else(|| Ok(FileRead::default()))
     }
 
     fn send(
@@ -2959,6 +3081,22 @@ mod tests {
         ) -> Result<SessionId, WorkerError> {
             self.worker.start_session(w, s, m)
         }
+        fn start_gate_session(
+            &self,
+            w: WorkspaceId,
+            s: crate::sessions::factory::GateStart,
+            f: Message,
+        ) -> Result<SessionId, WorkerError> {
+            self.worker.start_gate_session(w, s, f)
+        }
+        fn factory_file(
+            &self,
+            w: WorkspaceId,
+            f: crate::factory::worker::FactoryFile,
+            c: &str,
+        ) -> Result<crate::factory::worker::FileRead, WorkerError> {
+            self.worker.factory_file(w, f, c)
+        }
         fn send(&self, s: SessionId, m: Message, o: Option<u64>) -> Result<u64, SendRefused> {
             self.worker.send(s, m, o)
         }
@@ -3529,6 +3667,22 @@ mod tests {
             ) -> Result<SessionId, WorkerError> {
                 Err(bare())
             }
+            fn start_gate_session(
+                &self,
+                _: WorkspaceId,
+                _: crate::sessions::factory::GateStart,
+                _: Message,
+            ) -> Result<SessionId, WorkerError> {
+                Err(bare())
+            }
+            fn factory_file(
+                &self,
+                _: WorkspaceId,
+                _: crate::factory::worker::FactoryFile,
+                _: &str,
+            ) -> Result<crate::factory::worker::FileRead, WorkerError> {
+                Err(bare())
+            }
             fn send(&self, _: SessionId, _: Message, _: Option<u64>) -> Result<u64, SendRefused> {
                 Err(SendRefused::NoSuchSession)
             }
@@ -3580,6 +3734,116 @@ mod tests {
             reached.ended(&a_run());
             assert_eq!(host.worker.ended_runs(), [a_run()]);
             assert!(reached.owns_workspace(WorkspaceId(id(10))));
+        }
+    }
+
+    mod gate_session {
+        use super::*;
+        use crate::sessions::factory::GateStart;
+
+        fn gate() -> GateStart {
+            GateStart {
+                project: project(1),
+                model: "m".into(),
+                effort: "high".into(),
+            }
+        }
+
+        #[test]
+        fn the_fake_records_a_gate_start_and_answers_like_a_start() {
+            let fake = FakeWorker::new();
+            let ws = WorkspaceId(id(5));
+            fake.on_start_session(Ok(SessionId(id(77))));
+
+            let session = fake.start_gate_session(ws, gate(), msg("go")).unwrap();
+
+            assert_eq!(session, SessionId(id(77)));
+            assert_eq!(
+                fake.calls(),
+                vec![Call::StartGateSession {
+                    workspace: ws,
+                    project: project(1),
+                    model: "m".into(),
+                    effort: "high".into(),
+                    first: msg("go"),
+                }]
+            );
+            assert_eq!(fake.send(session, msg("hi"), None), Ok(1));
+        }
+    }
+
+    mod factory_file {
+        use super::*;
+
+        fn read() -> FileRead {
+            FileRead {
+                text: Some("receipt".into()),
+                head: "abc123".into(),
+                status: vec!["a.rs".into()],
+                blobs: ["a.rs".to_owned()].into(),
+                texts: [("a.rs".to_owned(), "fn a() {}".to_owned())].into(),
+                too_large: Vec::new(),
+            }
+        }
+
+        #[test]
+        fn each_factory_file_names_its_path() {
+            assert_eq!(FactoryFile::AcReceipt.path(), ".factory/ac-receipt.txt");
+            assert_eq!(
+                FactoryFile::ReviewResult.path(),
+                ".factory/review-result.txt"
+            );
+        }
+
+        #[test]
+        fn the_fake_records_a_file_read_and_answers_from_its_script_then_with_nothing() {
+            let fake = FakeWorker::new();
+            let ws = WorkspaceId(id(5));
+            fake.on_factory_file(Ok(read()));
+            fake.on_factory_file(Err(WorkerError::Failed("no".into())));
+
+            let first = fake.factory_file(ws, FactoryFile::AcReceipt, "abc123");
+            let second = fake.factory_file(ws, FactoryFile::ReviewResult, "abc123");
+            let third = fake.factory_file(ws, FactoryFile::ReviewResult, "def456");
+
+            assert_eq!(first, Ok(read()));
+            assert_eq!(second, Err(WorkerError::Failed("no".into())));
+            assert_eq!(third, Ok(FileRead::default()));
+            assert_eq!(
+                fake.calls(),
+                vec![
+                    Call::FactoryFile {
+                        workspace: ws,
+                        file: FactoryFile::AcReceipt,
+                        commit: "abc123".into()
+                    },
+                    Call::FactoryFile {
+                        workspace: ws,
+                        file: FactoryFile::ReviewResult,
+                        commit: "abc123".into()
+                    },
+                    Call::FactoryFile {
+                        workspace: ws,
+                        file: FactoryFile::ReviewResult,
+                        commit: "def456".into()
+                    },
+                ]
+            );
+        }
+
+        #[test]
+        fn routed_asks_the_fleet_for_a_workspace_no_host_owns() {
+            let fleet = FakeWorker::new();
+            fleet.on_factory_file(Ok(read()));
+            let routed = Routed {
+                fleet: &fleet,
+                host: None,
+            };
+
+            let answer = routed.factory_file(WorkspaceId(id(5)), FactoryFile::AcReceipt, "abc");
+
+            assert_eq!(answer, Ok(read()));
+            assert_eq!(fleet.calls().len(), 1);
         }
     }
 }

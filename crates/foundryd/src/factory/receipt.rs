@@ -246,6 +246,39 @@ fn verified_path(test: &str) -> Option<&str> {
     (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NamedPaths {
+    pub paths: BTreeSet<String>,
+    pub tests: BTreeSet<String>,
+}
+
+pub fn named_paths(receipt: &str) -> NamedPaths {
+    let mut named = NamedPaths::default();
+    for block in blocks(receipt) {
+        for test in &block.tests {
+            match verified_path(test) {
+                Some(path) => {
+                    if !path.is_empty() {
+                        named.paths.insert(path.to_owned());
+                    }
+                }
+                None => {
+                    if !test.is_empty() {
+                        named.paths.insert(test.clone());
+                        named.tests.insert(test.clone());
+                    }
+                }
+            }
+        }
+        for implementation in &block.implementations {
+            if !implementation.is_empty() {
+                named.paths.insert(implementation.clone());
+            }
+        }
+    }
+    named
+}
+
 fn blob_reason(path: &str, attempt: &Attempt) -> Option<Reason> {
     if path.is_empty() {
         Some(Reason::Malformed("a path is empty".to_string()))
@@ -1062,6 +1095,64 @@ mod tests {
                 false,
                 &status(&[("target/debug/foundryd", true), ("README.md", false)])
             ));
+        }
+    }
+
+    mod named_paths {
+        use super::*;
+
+        fn set(items: &[&str]) -> BTreeSet<String> {
+            items.iter().map(|item| (*item).to_owned()).collect()
+        }
+
+        #[test]
+        fn every_test_and_implementation_path_is_named_and_a_verified_one_is_no_test() {
+            let receipt = "criterion: One.\n\
+                test: crates/a/tests/one.rs\n\
+                test: verified docs/spec.md\n\
+                implementation: crates/a/src/lib.rs\n\
+                result: pass\n\
+                \n\
+                criterion: Two.\n\
+                test: crates/a/tests/one.rs\n\
+                test: web/src/Two.test.tsx\n\
+                implementation: web/src/Two.tsx\n\
+                implementation: crates/a/src/lib.rs\n\
+                result: pass\n";
+
+            let named = named_paths(receipt);
+
+            assert_eq!(
+                named.paths,
+                set(&[
+                    "crates/a/tests/one.rs",
+                    "docs/spec.md",
+                    "crates/a/src/lib.rs",
+                    "web/src/Two.test.tsx",
+                    "web/src/Two.tsx",
+                ])
+            );
+            assert_eq!(
+                named.tests,
+                set(&["crates/a/tests/one.rs", "web/src/Two.test.tsx"])
+            );
+        }
+
+        #[test]
+        fn an_empty_path_is_not_named() {
+            let receipt = "criterion: One.\n\
+                test: verified\n\
+                test:\n\
+                implementation:\n\
+                result: pass\n";
+
+            assert_eq!(named_paths(receipt), NamedPaths::default());
+        }
+
+        #[test]
+        fn a_receipt_with_no_blocks_names_nothing() {
+            assert_eq!(named_paths(""), NamedPaths::default());
+            assert_eq!(named_paths("\n\n"), NamedPaths::default());
         }
     }
 }
