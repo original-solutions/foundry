@@ -406,6 +406,8 @@ struct Create {
     setup: Setup,
     #[serde(default)]
     tag: Option<FactoryTag>,
+    #[serde(default)]
+    login: Option<String>,
 }
 
 async fn create(api: &Api, body: &Bytes) -> Result<Response, ApiError> {
@@ -421,12 +423,13 @@ async fn create(api: &Api, body: &Bytes) -> Result<Response, ApiError> {
     }
     let made = api
         .workspaces
-        .create_with(
+        .create_as(
             create.project,
             &create.name,
             create.checkout,
             create.setup,
             create.tag,
+            create.login,
         )
         .await;
     match made {

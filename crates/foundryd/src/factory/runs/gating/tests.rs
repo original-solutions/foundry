@@ -9229,10 +9229,68 @@ mod review_stage {
         rig.worker.on_create(Ok(gate_ws(k)));
         view(rig, run, turn, &[], &[], true);
         assert_eq!(go(rig, run), GateStep::Running);
-        view(rig, run, turn, &[exited(k, 0)], &[], true);
-        rig.worker.on_tail(Ok(PASS_TAIL.into()));
+        passed_before_gate_sessions(rig, run, k);
+        view(rig, run, turn, &[], &[], true);
         rig.worker.on_create(Ok(gate_ws(k + 1)));
         go(rig, run)
+    }
+
+    fn passed_before_gate_sessions(rig: &Rig, run: &RunId, k: u32) {
+        let (attempt, head): (u32, String) = rig
+            .steps(run)
+            .iter()
+            .find_map(|step| {
+                let mut part = step.strip_prefix("gate-requested ")?.split(' ');
+                let attempt = part.next()?.parse().ok()?;
+                if part.next()? != k.to_string() {
+                    return None;
+                }
+                Some((attempt, part.next()?.to_owned()))
+            })
+            .expect("the gate was requested");
+        let cause = |reason: &str| Cause::new(CauseStep::Gate, reason).attempt(attempt);
+        rig.ledger
+            .write(
+                run,
+                &Event::GateCleanupFailed {
+                    dir: gate::name(run, k),
+                    error: PASS_TAIL.into(),
+                },
+                &cause("gate-output"),
+            )
+            .unwrap();
+        for step in [
+            Step::GateEnded { k, code: 0 },
+            Step::GateArchiving { k },
+            Step::GateArchived { k },
+        ] {
+            rig.ctx()
+                .write_step(run, &step, &cause("gate-ended"))
+                .unwrap();
+        }
+        for event in [
+            Event::GateCommand {
+                attempt,
+                command: "cargo test".into(),
+                exit_code: 0,
+                duration_ms: 0,
+            },
+            Event::GateFinished {
+                attempt,
+                total_ms: 0,
+            },
+        ] {
+            rig.ledger
+                .write(run, &event, &cause("gate-passed"))
+                .unwrap();
+        }
+        rig.ctx()
+            .write_step(
+                run,
+                &Step::GatePassed { sha: head, n: 1 },
+                &cause("gate-passed"),
+            )
+            .unwrap();
     }
 
     fn reviewed(rig: &mut Rig, run: &RunId, turn: u64, k: u32, code: i32, tail: &str) -> GateStep {
@@ -9330,7 +9388,6 @@ mod review_stage {
         assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
         assert!(hub.lock().pulls[&12].draft);
         assert_eq!(rig.sim.labels(), ["factory:building"]);
-        assert!(archived(&rig).contains(&gate_ws(1)));
         let [request] = &review_creates(&rig)[..] else {
             panic!("expected one review create in {:?}", calls(&rig));
         };
@@ -9627,8 +9684,8 @@ mod review_stage {
         rig.worker.on_create(Ok(gate_ws(1)));
         view(&mut rig, &run, 1, &[], &[], false);
         assert_eq!(go(&rig, &run), GateStep::Running);
-        view(&mut rig, &run, 1, &[exited(1, 0)], &[], false);
-        rig.worker.on_tail(Ok(PASS_TAIL.into()));
+        passed_before_gate_sessions(&rig, &run, 1);
+        view(&mut rig, &run, 1, &[], &[], false);
         let mut step = go(&rig, &run);
         for _ in 0..40 {
             if !matches!(step, GateStep::BackingOff { .. }) {
@@ -10066,8 +10123,8 @@ mod review_stage {
         rig.worker.on_create(Ok(gate_ws(1)));
         view(rig, run, 1, &[], &[], true);
         assert_eq!(go(rig, run), GateStep::Running);
-        view(rig, run, 1, &[exited(1, 0)], &[], true);
-        rig.worker.on_tail(Ok(PASS_TAIL.into()));
+        passed_before_gate_sessions(rig, run, 1);
+        view(rig, run, 1, &[], &[], true);
     }
 
     #[test]
@@ -10309,8 +10366,8 @@ mod review_stage {
             );
             assert!(archived(&rig).contains(&gate_ws(2)));
             assert!(has_step(&rig, &run, &format!("gate-requested 2 3 {MOVED}")));
-            view(&mut rig, &run, 1, &[exited(3, 0)], &[], true);
-            rig.worker.on_tail(Ok(PASS_TAIL.into()));
+            passed_before_gate_sessions(&rig, &run, 3);
+            view(&mut rig, &run, 1, &[], &[], true);
             rig.worker.on_create(Ok(gate_ws(4)));
             assert_eq!(go(&rig, &run), GateStep::Running);
             let tail = format!(
@@ -10345,8 +10402,8 @@ mod review_stage {
         assert_eq!(step, GateStep::Running);
         assert!(has_step(&rig, &run, "review-saved 2 open 1 3 "));
         assert!(sends(&rig).is_empty());
-        view(&mut rig, &run, 1, &[exited(3, 0)], &[], true);
-        rig.worker.on_tail(Ok(PASS_TAIL.into()));
+        passed_before_gate_sessions(&rig, &run, 3);
+        view(&mut rig, &run, 1, &[], &[], true);
         rig.worker.on_create(Ok(gate_ws(4)));
         assert_eq!(go(&rig, &run), GateStep::Running);
         let tail = format!(
@@ -10637,8 +10694,8 @@ mod review_stage {
         rig.worker.on_create(Ok(gate_ws(1)));
         view(&mut rig, &run, 1, &[], &[], true);
         assert_eq!(go(&rig, &run), GateStep::Running);
-        view(&mut rig, &run, 1, &[exited(1, 0)], &[], true);
-        rig.worker.on_tail(Ok(PASS_TAIL.into()));
+        passed_before_gate_sessions(&rig, &run, 1);
+        view(&mut rig, &run, 1, &[], &[], true);
         rig.worker
             .on_create(Err(WorkerError::Failed("unknown variant `review`".into())));
         assert_eq!(go(&rig, &run), GateStep::BackingOff { passes_left: 1 });
@@ -10669,8 +10726,8 @@ mod review_stage {
         rig.worker.on_create(Ok(gate_ws(1)));
         view(&mut rig, &run, 1, &[], &[], true);
         assert_eq!(go(&rig, &run), GateStep::Running);
-        view(&mut rig, &run, 1, &[exited(1, 0)], &[], true);
-        rig.worker.on_tail(Ok(PASS_TAIL.into()));
+        passed_before_gate_sessions(&rig, &run, 1);
+        view(&mut rig, &run, 1, &[], &[], true);
         let mut none = Slots {
             runs_free: 1,
             gates_free: 0,
@@ -10727,8 +10784,8 @@ mod review_stage {
             rig.worker.on_create(Ok(gate_ws(1)));
             view(&mut rig, &run, 1, &[], &[], true);
             assert_eq!(go(&rig, &run), GateStep::Running);
-            view(&mut rig, &run, 1, &[exited(1, 0)], &[], true);
-            rig.worker.on_tail(Ok(PASS_TAIL.into()));
+            passed_before_gate_sessions(&rig, &run, 1);
+            view(&mut rig, &run, 1, &[], &[], true);
             rig.worker
                 .on_create(Err(WorkerError::Unreachable("no answer".into())));
             let _ = go(&rig, &run);
@@ -10748,8 +10805,8 @@ mod review_stage {
             rig.worker.on_create(Ok(gate_ws(1)));
             view(&mut rig, &run, 1, &[], &[], true);
             assert_eq!(go(&rig, &run), GateStep::Running);
-            view(&mut rig, &run, 1, &[exited(1, 0)], &[], true);
-            rig.worker.on_tail(Ok(PASS_TAIL.into()));
+            passed_before_gate_sessions(&rig, &run, 1);
+            view(&mut rig, &run, 1, &[], &[], true);
             rig.worker
                 .on_create(Err(WorkerError::Failed("unknown variant `review`".into())));
             assert_eq!(go(&rig, &run), GateStep::BackingOff { passes_left: 1 });
@@ -10767,8 +10824,8 @@ mod review_stage {
             }
             assert_eq!(step, GateStep::Running);
             assert!(has_step(&rig, &run, &format!("gate-requested 2 3 {MOVED}")));
-            view(&mut rig, &run, 1, &[exited(3, 0)], &[], true);
-            rig.worker.on_tail(Ok(PASS_TAIL.into()));
+            passed_before_gate_sessions(&rig, &run, 3);
+            view(&mut rig, &run, 1, &[], &[], true);
             rig.worker.on_create(Ok(gate_ws(4)));
             assert_eq!(go(&rig, &run), GateStep::Running);
             assert_eq!(review_creates(&rig).len(), 2);

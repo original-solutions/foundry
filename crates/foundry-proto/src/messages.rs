@@ -8,7 +8,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = GATE_SESSION_SINCE;
+pub const PROTOCOL: u16 = CREATE_LOGIN_SINCE;
 
 pub const EDITS_SINCE: u16 = 2;
 
@@ -47,6 +47,8 @@ pub const REFUSED_RUNS_SINCE: u16 = 17;
 pub const REVIEW_SETUP_SINCE: u16 = 18;
 
 pub const GATE_SESSION_SINCE: u16 = 19;
+
+pub const CREATE_LOGIN_SINCE: u16 = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {

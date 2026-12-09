@@ -842,11 +842,24 @@ impl Workspaces {
         setup: Setup,
         factory: Option<FactoryTag>,
     ) -> Result<WorkspaceId, WorkspaceError> {
+        self.create_as(project, name, checkout, setup, factory, None)
+            .await
+    }
+
+    pub async fn create_as(
+        &self,
+        project: ProjectId,
+        name: &str,
+        checkout: Checkout,
+        setup: Setup,
+        factory: Option<FactoryTag>,
+        login: Option<String>,
+    ) -> Result<WorkspaceId, WorkspaceError> {
         let inner = self.inner.clone();
         let name = name.to_owned();
         tokio::spawn(async move {
             inner
-                .create(project, &name, checkout, setup, factory.as_ref())
+                .create(project, &name, checkout, setup, factory.as_ref(), login)
                 .await
         })
         .await?

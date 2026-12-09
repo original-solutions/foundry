@@ -1495,6 +1495,18 @@ impl Log {
         self.all_reqs_mut().find(|req| req.k == k)
     }
 
+    fn local_pass(&self) -> Option<&Req> {
+        let at = self.gates.reqs.iter().rposition(|req| !req.session)?;
+        let setup = &self.gates.reqs[at];
+        let after = &self.gates.reqs[at + 1..];
+        let passed = !setup.cnr && setup.ended.as_ref().is_some_and(|(code, _)| *code == 0);
+        let sessions = !after.is_empty()
+            && after
+                .iter()
+                .all(|req| req.session && req.attempt == setup.attempt);
+        (passed && sessions).then_some(setup)
+    }
+
     fn session_req(&self, attempt: u32) -> Option<&Req> {
         self.gates
             .reqs
@@ -2106,11 +2118,16 @@ impl Gate<'_, '_> {
             }
             _ => {}
         }
+        if self.ctx.config.review_gate
+            && let Some(setup) = log.local_pass().filter(|setup| !closed(setup.attempt))
+        {
+            return self.settle(setup.clone(), turn, slots);
+        }
         if let Some(wait) = log.ci_wait().filter(|wait| !closed(wait.attempt)) {
             if self.gates_in_ci() {
                 return self.wait_ci(seen, log, &wait.clone(), None, turn, slots);
             }
-            if let Some(step) = self.resume_session_stuck(log, wait)? {
+            if let Some(step) = self.resume_session_stuck(log, wait.attempt)? {
                 return Ok(step);
             }
         }
@@ -2879,6 +2896,9 @@ impl Gate<'_, '_> {
         if head != req.sha {
             return self.head_moved(attempt, &pull, &log, Move::Spent);
         }
+        if code == 0 && self.ctx.config.review_gate {
+            return self.wait_local(&req, &commands, &pull, turn, slots);
+        }
         if code == 0 {
             if !pull.is_draft && !seen.ready_outside {
                 self.record(
@@ -3048,7 +3068,11 @@ impl Gate<'_, '_> {
             names if names.is_empty() && ci => &log.ci_passed_checks(pass.attempt),
             names => names,
         };
-        let wanted = !required.is_empty() && seen.checks_passed.as_deref() != Some(&pass.sha);
+        let local_session =
+            self.ctx.config.review_gate && !ci && log.session_req(pass.attempt).is_some();
+        let wanted = !required.is_empty()
+            && !local_session
+            && seen.checks_passed.as_deref() != Some(&pass.sha);
         let pull = self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr)?;
         // The binding is not looked at again after a recorded pass, as in the runner (gating.ts,
         // `gate`); only a moved head is gated again (the spec's one departure here).

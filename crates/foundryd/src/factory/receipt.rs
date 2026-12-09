@@ -279,6 +279,23 @@ pub fn named_paths(receipt: &str) -> NamedPaths {
     named
 }
 
+pub fn not_executed(receipt: &str, output: &str) -> BTreeSet<String> {
+    let unrun: Vec<&str> = output
+        .lines()
+        .filter(|line| {
+            let line = line.to_lowercase();
+            ["skipped", "ignored", "not run"]
+                .iter()
+                .any(|word| line.contains(word))
+        })
+        .collect();
+    named_paths(receipt)
+        .tests
+        .into_iter()
+        .filter(|test| unrun.iter().any(|line| line.contains(test.as_str())))
+        .collect()
+}
+
 fn blob_reason(path: &str, attempt: &Attempt) -> Option<Reason> {
     if path.is_empty() {
         Some(Reason::Malformed("a path is empty".to_string()))

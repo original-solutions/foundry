@@ -6895,6 +6895,7 @@ mod review_setup {
                 run: RUN.into(),
             },
             turn_mode: Default::default(),
+            login: None,
         };
         assert!(!format!("{create:?}").contains(REVIEW_TOKEN));
     }

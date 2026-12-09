@@ -192,16 +192,20 @@ struct Request {
 }
 
 fn create_request(machine: MachineId, request: &CreateWorkspace) -> Request {
+    let mut body = serde_json::json!({
+        "machine": machine,
+        "project": request.project,
+        "name": request.name,
+        "checkout": request.checkout,
+        "setup": request.setup,
+        "tag": request.tag,
+    });
+    if let Some(login) = &request.login {
+        body["login"] = Value::from(login.as_str());
+    }
     Request {
         path: "/api/factory/workspaces".into(),
-        body: Some(serde_json::json!({
-            "machine": machine,
-            "project": request.project,
-            "name": request.name,
-            "checkout": request.checkout,
-            "setup": request.setup,
-            "tag": request.tag,
-        })),
+        body: Some(body),
     }
 }
 
@@ -805,6 +809,7 @@ mod tests {
                     run: "rawphp__softfac__5__1".into(),
                 },
                 turn_mode: Default::default(),
+                login: None,
             },
         );
         assert_eq!(create.path, "/api/factory/workspaces");

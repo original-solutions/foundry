@@ -19,6 +19,7 @@ impl Inner {
         checkout: Checkout,
         provision: Setup,
         factory: Option<&FactoryTag>,
+        login: Option<String>,
     ) -> Result<WorkspaceId, WorkspaceError> {
         match &checkout {
             Checkout::NewBranch {
@@ -39,7 +40,9 @@ impl Inner {
         let (repo, logins) = self
             .with_store(move |store| {
                 let settings = store.settings()?;
-                let logins = factory_logins(&settings, project);
+                let logins = login
+                    .map(|login| vec![login])
+                    .or_else(|| factory_logins(&settings, project));
                 Ok(settings
                     .projects
                     .into_iter()
