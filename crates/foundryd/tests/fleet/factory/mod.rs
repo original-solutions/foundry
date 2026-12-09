@@ -20,6 +20,7 @@
 mod build;
 mod failover;
 mod github;
+mod vims_relay;
 mod workers;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -52,6 +53,7 @@ use foundryd::factory::ledger::Hide;
 use foundryd::factory::messages::Message;
 use foundryd::factory::status::Freshness;
 use foundryd::factory::vims::admission::Asker;
+use foundryd::factory::vims::relay::Relay;
 use foundryd::factory::vims::{Call, FakeVims, Vims, VimsError};
 use foundryd::factory::worker::{CreateWorkspace, Target, Worker, WorkerError};
 use foundryd::factory::{Answering, Factory, Host, Leasing, Watched};
@@ -1343,7 +1345,7 @@ impl Machine {
             sessions.adopt().await;
         }
         let hook_router = sessions.router();
-        let api = Api::new(
+        let mut api = Api::new(
             store,
             peers.clone(),
             terminals,
@@ -1351,6 +1353,24 @@ impl Machine {
             sessions,
             Vec::new(),
         );
+        let relay = vims.clone().map(|vims| {
+            let secrets = secrets.clone();
+            let hide: Hide =
+                Arc::new(move |text: &str| foundryd::secrets::hide_known(text, &*secrets));
+            Arc::new(Relay::new(
+                me,
+                daemon.store.clone(),
+                data.path().join("relay"),
+                clock.clone(),
+                Box::new(move || Some(vims.clone())),
+                None,
+                hide,
+            ))
+        });
+        api.relay = relay.clone();
+        if let Some(relay) = &relay {
+            peers.serve_relay(relay.clone());
+        }
         let listener = api::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
         let addr = listener.local_addr().unwrap();
         peers.serve_calls(addr, foundryd::api::carries);
@@ -1376,6 +1396,10 @@ impl Machine {
             freshness.clone(),
             clock.clone(),
         );
+        let factory = match &relay {
+            Some(relay) => factory.with_relay(relay.clone()),
+            None => factory,
+        };
         let reader = secrets.gateway().map(|url| {
             let secrets: Arc<dyn Secrets> = secrets.clone();
             Arc::new(Reader::new(Some(url), secrets).with_clock(clock.clone()))
@@ -1407,6 +1431,9 @@ impl Machine {
                 clock,
             )),
         ];
+        if let Some(relay) = relay {
+            servers.push(tokio::spawn(relay.run()));
+        }
         if let Some(reader) = reader {
             servers.push(tokio::spawn(async move {
                 loop {
