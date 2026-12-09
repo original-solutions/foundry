@@ -3504,6 +3504,48 @@ fn the_holder_warns_once_when_a_run_s_create_wait_begins_and_once_when_its_reaso
     assert!(warnings[1].contains(&changed), "{warnings:?}");
 }
 
+#[test]
+fn a_create_found_whose_template_cannot_be_read_while_it_waits_on_a_limit_refusal_keeps_that_wait_excused_and_warns_nothing()
+ {
+    let logged = crate::test_log::Logged::default();
+    let _capture = logged.capture();
+    let rig = Rig::new();
+    old_new(
+        &rig,
+        1,
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    let refused = "Vims refused it: QUOTA_EXCEEDED: the quota is spent";
+    rig.state.refuse(
+        build_id(),
+        &run(),
+        refused,
+        Limit::Quota,
+        Duration::from_secs(100),
+        100_000,
+    );
+    rig.fake.on("templates show", Reply::timeout());
+    let Err(error) = rig
+        .paced(8, 160)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+    else {
+        panic!("a template Vims does not show stops the create");
+    };
+    assert!(error.into_reason().contains("template"));
+    assert!(rig.record().is_empty());
+    assert_eq!(rig.calls_of("new").len(), 1);
+    assert_eq!(
+        rig.place(&rig.paced(8, 400)).waits_on.as_deref(),
+        Some(refused)
+    );
+    let warnings = logged.warnings();
+    assert!(
+        !warnings.iter().any(|w| w.contains("cannot go ahead")),
+        "{warnings:?}"
+    );
+    assert_eq!(rig.state.excused(&run(), 400_000), [(100_000, 400_000)]);
+}
+
 fn peer() -> MachineId {
     MachineId(uuid::Uuid::from_u128(0x22))
 }
