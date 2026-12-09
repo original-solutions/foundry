@@ -1086,6 +1086,21 @@ mod socket_gone {
         }
     }
 
+    fn sorted(pids: &[i32]) -> Vec<i32> {
+        let mut pids = pids.to_vec();
+        pids.sort_unstable();
+        pids
+    }
+
+    fn alive(pids: &[i32]) -> Vec<i32> {
+        let alive: Vec<i32> = running()
+            .into_iter()
+            .map(|p| p.pid)
+            .filter(|pid| pids.contains(pid))
+            .collect();
+        sorted(&alive)
+    }
+
     async fn still_running(pids: &[i32], within: Duration) -> Vec<String> {
         let deadline = Instant::now() + within;
         loop {
@@ -1188,12 +1203,7 @@ mod socket_gone {
         tokio::time::sleep(GONE_WITHIN + Duration::from_secs(1)).await;
 
         assert_eq!(holder.status().await, ChildStatus::Running);
-        let alive: Vec<i32> = running()
-            .into_iter()
-            .map(|p| p.pid)
-            .filter(|pid| pids.contains(pid))
-            .collect();
-        assert_eq!(alive, pids, "part of the terminal ended");
+        assert_eq!(alive(&pids), sorted(&pids), "part of the terminal ended");
     }
 
     #[tokio::test]
@@ -1206,12 +1216,7 @@ mod socket_gone {
         tokio::time::sleep(Duration::from_secs(3)).await;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
 
-        let alive: Vec<i32> = running()
-            .into_iter()
-            .map(|p| p.pid)
-            .filter(|pid| pids.contains(pid))
-            .collect();
-        assert_eq!(alive, pids, "part of the terminal ended");
+        assert_eq!(alive(&pids), sorted(&pids), "part of the terminal ended");
         assert_eq!(holder.status().await, ChildStatus::Running);
     }
 
