@@ -521,9 +521,6 @@ impl Gate<'_, '_> {
         turn: Option<u64>,
     ) -> Result<Option<GateStep>, RunError> {
         let ctx = self.ctx;
-        let Some(started) = req.session_id.as_deref() else {
-            return self.open_session(req).map(Some);
-        };
         let target: Target = req
             .machine
             .parse()
@@ -537,6 +534,9 @@ impl Gate<'_, '_> {
         if let Some(reason) = gone {
             return self.session_lost(req, &reason).map(Some);
         }
+        let Some(started) = req.session_id.as_deref() else {
+            return self.open_session(req).map(Some);
+        };
         match ctx.view.session_state(session_id(started)?) {
             None => self.unseen(req, machine, None).map(Some),
             Some(SessionState::Failed) => {
