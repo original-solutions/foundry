@@ -711,6 +711,7 @@ mod tests {
             strings(&[
                 "new",
                 "golden:abc",
+                "--no-wait",
                 "--idempotency-key",
                 "foundry:test:k1",
                 "--json"
@@ -723,6 +724,7 @@ mod tests {
             strings(&[
                 "new",
                 "golden:abc",
+                "--no-wait",
                 "--egress",
                 "closed",
                 "--idempotency-key",
@@ -2324,6 +2326,117 @@ mod tests {
                     "wsp_01M8WM7A34HVNK2R3VWJFTFB53",
                     "wsp_01M8WM7RYJZWBXFSS4EW62BGVZ"
                 ]
+            );
+        }
+    }
+
+    mod vims_0_1_samples {
+        use super::*;
+        use crate::factory::vims::fake::real;
+
+        const CREATE_OP: &str = "op_01M9CG47N4EDR1TH91W5X87DPB";
+        const EXEC_OP: &str = "op_01M9CG4CM79S01XR57FQ1RWNES";
+        const WAITED_OP: &str = "op_01M9CG4DT5845JB323V05V3N4R";
+        const WORKSPACE: &str = "wsp_01M9CG47KFTVM5FRNX0HVZTWM5";
+
+        fn operation(id: &str, state: OpState, exit_code: Option<i32>) -> Operation {
+            Operation {
+                id: id.to_owned(),
+                state,
+                exit_code,
+                error: None,
+                error_message: None,
+                workspace: Some(WORKSPACE.to_owned()),
+            }
+        }
+
+        fn exec(no_wait: bool, script: &str) -> Exec {
+            Exec {
+                cwd: None,
+                timeout_seconds: Some(60),
+                no_wait,
+                argv: strings(&["bash", "-lc", script]),
+                stdin: Vec::new(),
+            }
+        }
+
+        #[test]
+        fn new_asks_for_its_operation_at_once_and_reads_the_one_vims_prints() {
+            let fake = FakeVims::new();
+            fake.on("new", Reply::ok(real::NEW));
+            let made = fake
+                .new_workspace("foundry", Egress::Open, "foundry:test:k1")
+                .unwrap();
+            assert_eq!(
+                argv(&fake),
+                strings(&[
+                    "new",
+                    "foundry",
+                    "--no-wait",
+                    "--idempotency-key",
+                    "foundry:test:k1",
+                    "--json"
+                ])
+            );
+            assert_eq!(made, operation(CREATE_OP, OpState::Running, None));
+        }
+
+        #[test]
+        fn operation_show_of_a_create_is_read_one_data_deeper() {
+            let fake = FakeVims::new();
+            fake.on("operation show", Reply::ok(real::OPERATION_CREATE));
+            assert_eq!(
+                fake.operation(CREATE_OP).unwrap(),
+                operation(CREATE_OP, OpState::Finished, None)
+            );
+        }
+
+        #[test]
+        fn exec_with_no_wait_is_read_as_the_operation_it_prints() {
+            let fake = FakeVims::new();
+            fake.on("exec", Reply::ok(real::EXEC));
+            let script = "echo hello; echo err >&2; exit 3";
+            assert_eq!(
+                fake.exec(WORKSPACE, &exec(true, script), "foundry:test:k1")
+                    .unwrap(),
+                operation(EXEC_OP, OpState::Running, None)
+            );
+        }
+
+        #[test]
+        fn operation_show_of_an_exec_gives_its_host_exit_code() {
+            let fake = FakeVims::new();
+            fake.on("operation show", Reply::ok(real::OPERATION_EXEC));
+            assert_eq!(
+                fake.operation(EXEC_OP).unwrap(),
+                operation(EXEC_OP, OpState::Finished, Some(3))
+            );
+        }
+
+        #[test]
+        fn operation_logs_are_what_the_command_printed_in_the_order_vims_streamed_it() {
+            let fake = FakeVims::new();
+            fake.on("operation logs", Reply::ok(real::LOGS));
+            assert_eq!(fake.operation_logs(EXEC_OP).unwrap(), "hello\nerr\n");
+        }
+
+        #[test]
+        fn an_exec_that_waits_is_read_as_the_operation_on_its_last_line() {
+            let fake = FakeVims::new();
+            fake.on("exec", Reply::ok(real::EXEC_ATTACHED));
+            assert_eq!(
+                fake.run(WORKSPACE, &exec(false, "echo hi")).unwrap(),
+                operation(WAITED_OP, OpState::Finished, Some(0))
+            );
+        }
+
+        #[test]
+        fn remove_answered_with_the_deleted_workspace_is_done() {
+            let fake = FakeVims::new();
+            fake.on("remove", Reply::ok(real::REMOVE));
+            assert_eq!(
+                fake.remove(WORKSPACE, "foundry:test:k1").unwrap(),
+                Change::Done
             );
         }
     }

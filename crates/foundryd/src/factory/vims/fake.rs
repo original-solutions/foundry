@@ -404,6 +404,13 @@ pub mod real {
     pub const TEMPLATE: &str = include_str!("../../fixtures/vims/template.json");
     pub const PROFILE: &str = include_str!("../../fixtures/vims/profile.json");
     pub const LIST: &str = include_str!("../../fixtures/vims/list.json");
+    pub const NEW: &str = include_str!("samples/new.json");
+    pub const OPERATION_CREATE: &str = include_str!("samples/operation-create.json");
+    pub const EXEC: &str = include_str!("samples/exec.json");
+    pub const OPERATION_EXEC: &str = include_str!("samples/operation-exec.json");
+    pub const LOGS: &str = include_str!("samples/logs.ndjson");
+    pub const EXEC_ATTACHED: &str = include_str!("samples/exec-attached.ndjson");
+    pub const REMOVE: &str = include_str!("samples/remove.json");
 
     const RETIRED_AT: &str = "2026-11-30T00:00:00.000Z";
 

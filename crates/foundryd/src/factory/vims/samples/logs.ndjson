@@ -1,0 +1,4 @@
+{"version":"cv.cli.event/v0.1","type":"started","seq":"1","time":"2026-12-09T04:14:06.044Z","operationId":"op_01M9CG4CM79S01XR57FQ1RWNES","executionClass":"interactive","streamVersion":"cv.exec.v0.1","command":"stream"}
+{"version":"cv.cli.event/v0.1","type":"stdout","seq":"2","time":"2026-12-09T04:14:06.063Z","dataBase64":"aGVsbG8K","streamVersion":"cv.exec.v0.1","command":"stream"}
+{"version":"cv.cli.event/v0.1","type":"stderr","seq":"3","time":"2026-12-09T04:14:06.063Z","dataBase64":"ZXJyCg==","streamVersion":"cv.exec.v0.1","command":"stream"}
+{"version":"cv.cli.event/v0.1","type":"exit","seq":"4","time":"2026-12-09T04:14:06.063Z","code":3,"artifacts":[],"streamVersion":"cv.exec.v0.1","command":"stream"}
