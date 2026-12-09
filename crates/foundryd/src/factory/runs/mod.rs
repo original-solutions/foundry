@@ -1702,7 +1702,7 @@ pub(crate) mod testing {
         listed: Vec<Value>,
         closing: Vec<Value>,
         branches: BTreeSet<String>,
-        failures: Vec<(String, usize, usize)>,
+        failures: Vec<(String, usize)>,
         /// Once this many calls containing the needle were made, the issue reads closed.
         close_after: Option<(String, usize)>,
         lost: Vec<(String, usize)>,
@@ -1853,11 +1853,7 @@ pub(crate) mod testing {
 
         /// Makes the next `times` calls whose arguments contain `needle` fail.
         pub fn fail(&self, needle: &str, times: usize) {
-            self.lock().failures.push((needle.into(), 0, times));
-        }
-
-        pub fn fail_after(&self, needle: &str, answered: usize, times: usize) {
-            self.lock().failures.push((needle.into(), answered, times));
+            self.lock().failures.push((needle.into(), times));
         }
 
         /// Closes the issue once `times` calls whose arguments contain `needle` were answered, as
@@ -1972,15 +1968,10 @@ pub(crate) mod testing {
             if let Some(at) = state
                 .failures
                 .iter()
-                .position(|(needle, _, times)| *times > 0 && joined.contains(needle.as_str()))
+                .position(|(needle, times)| *times > 0 && joined.contains(needle.as_str()))
             {
-                let failure = &mut state.failures[at];
-                if failure.1 > 0 {
-                    failure.1 -= 1;
-                } else {
-                    failure.2 -= 1;
-                    return Err(Self::other(args, "injected failure"));
-                }
+                state.failures[at].1 -= 1;
+                return Err(Self::other(args, "injected failure"));
             }
             if state
                 .refused

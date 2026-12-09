@@ -18,8 +18,7 @@
 //! shared settings say of a pass that claims more than one issue. A [`Reserved`] made with
 //! [`Reserved::sharing`] counts what a [`Shares`] holds instead, the runs every project's pass
 //! placed, and picks under its lock, so two passes never both take a machine's last session.
-//! [`place_gate`] keeps to the load and disk limits only: a gate has no session. Neither sends
-//! anything; the caller makes the workspace.
+//! Neither sends anything; the caller makes the workspace.
 //!
 //! [`slots`] counts what is free of the fleet's `max_runs` and `max_gates`.
 
@@ -243,10 +242,6 @@ pub fn place_claim(
     Ok(Target::Machine(machine))
 }
 
-/// The machine a gate goes to: as [`place_run`], but with no session limit, since a gate has
-/// no session. The load and disk limits still hold. A paused machine (a session limit of 0)
-/// still takes gates, as #600 asks. Reserves nothing. The answer is always a
-/// [`Target::Machine`].
 pub fn place_gate(
     view: &dyn FleetView,
     settings: &SharedSettings,

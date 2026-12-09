@@ -451,7 +451,7 @@ pub fn advance(
     let (Some(thread), Some(last)) = (seen.thread_id.clone(), seen.last_pr.clone()) else {
         return Ok(GateStep::NotReady);
     };
-    let gate = Gate {
+    let mut gate = Gate {
         ctx,
         run,
         shared,
@@ -459,10 +459,12 @@ pub fn advance(
         pr: last.pr,
         url: last.url,
         session: session_id(&thread)?,
+        body: None,
     };
     // A closed issue is a person's move, or the run's own merged pull request, which ends the
     // run here unless a recorded pass has the gate finish it.
-    let (closing, _) = closed_issue(ctx, run, &seen)?;
+    let (closing, read) = closed_issue(ctx, run, &seen)?;
+    gate.body = read.map(|issue| issue.detail.body);
     match closing {
         Closing::PersonsMove => {
             gate.archive_all()?;
@@ -1549,6 +1551,7 @@ struct Gate<'a, 'c> {
     pr: u64,
     url: String,
     session: SessionId,
+    body: Option<String>,
 }
 
 impl<'a, 'c> Gate<'a, 'c> {
@@ -1568,6 +1571,7 @@ impl<'a, 'c> Gate<'a, 'c> {
             pr: last.pr,
             url: last.url,
             session: session_id(thread)?,
+            body: None,
         }))
     }
 }
@@ -1920,9 +1924,7 @@ impl Gate<'_, '_> {
         if !pull.open {
             return self.pr_ended(seen, &pull);
         }
-        if self.ctx.config.review_gate
-            && receipt::criteria(&issue_detail(self.ctx, self.issue)?.detail.body).is_empty()
-        {
+        if self.ctx.config.review_gate && receipt::criteria(&self.body()?).is_empty() {
             return self.no_criteria();
         }
         if log.tally(attempt).gate_retries > self.retries() {
@@ -1997,6 +1999,13 @@ impl Gate<'_, '_> {
             ..Req::default()
         };
         self.read_gate(req, slots, true)
+    }
+
+    fn body(&self) -> Result<String, RunError> {
+        match &self.body {
+            Some(body) => Ok(body.clone()),
+            None => Ok(issue_detail(self.ctx, self.issue)?.detail.body),
+        }
     }
 
     fn no_criteria(&self) -> Result<GateStep, RunError> {

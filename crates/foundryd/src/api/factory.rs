@@ -32,8 +32,7 @@
 //!   never will be.
 //! - `POST /api/terminals/{id}/tail`: the end of the terminal's output as plain text, at most
 //!   [`TAIL_LIMIT`] bytes. Only a workspace's setup terminal, where a setup or a gate runs, has
-//!   a tail. Any other is `404`: a session's, whose child holds a token, is read through its
-//!   turns.
+//!   a tail. Any other is `404`: a session's is read through its turns.
 //!
 //! A message is `{line, body}`: one line under [`LINE_LIMIT`] characters with no control
 //! character, and a body of at most [`BODY_LIMIT`] bytes with no NUL, or `null`. Anything else is

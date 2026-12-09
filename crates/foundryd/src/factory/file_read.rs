@@ -52,6 +52,7 @@ impl Git {
             command.env("PATH", path);
         }
         crate::git_auth::harden(&mut command);
+        command.env("GIT_OPTIONAL_LOCKS", "0");
         command
             .arg("--literal-pathspecs")
             .args(args)
@@ -689,6 +690,29 @@ mod tests {
         }
         assert!(calls.contains("cat-file --batch"), "{calls}");
         assert!(!calls.contains(" show "), "{calls}");
+    }
+
+    #[tokio::test]
+    async fn a_read_leaves_the_index_as_it_was_while_its_stat_is_out_of_date() {
+        let dir = repo();
+        let sha = head(dir.path());
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        write(dir.path(), "src/a.rs", "fn a() {}\n");
+        let index = dir.path().join(".git/index");
+        let before = std::fs::read(&index).unwrap();
+
+        file_read(
+            &Git::new(),
+            dir.path(),
+            FactoryFile::ReviewResult,
+            &sha,
+            CAP,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(std::fs::read(&index).unwrap(), before);
+        assert!(!dir.path().join(".git/index.lock").exists());
     }
 
     #[tokio::test]

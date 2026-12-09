@@ -6231,6 +6231,7 @@ mod a_gate_that_waits_on_its_host {
             pr: seen.last_pr.clone().unwrap().pr,
             url: seen.last_pr.unwrap().url,
             session: session_id(&seen.thread_id.unwrap()).unwrap(),
+            body: None,
         };
         let req = Log::read(&events).gates.reqs.last().cloned().unwrap();
         let mut slots = Slots {
@@ -6261,6 +6262,7 @@ mod a_gate_that_waits_on_its_host {
             pr: seen.last_pr.clone().unwrap().pr,
             url: seen.last_pr.unwrap().url,
             session: session_id(&seen.thread_id.unwrap()).unwrap(),
+            body: None,
         };
         let req = Log::read(&events).gates.reqs.last().cloned().unwrap();
         let mut slots = Slots {
@@ -10960,10 +10962,10 @@ mod gate_session {
                 .filter(|call| call.join(" ").contains("issue view"))
                 .count()
         };
-        rig.sim.fail_after("issue view", 1, 1);
+        rig.sim.fail("issue view", 1);
 
         assert!(matches!(try_go(&rig, &run), Err(RunError::Tracker(_))));
-        assert_eq!(issue_views(), 2);
+        assert_eq!(issue_views(), 1);
         assert_eq!(creates(&rig), 0);
         assert_eq!(asked(&rig), 0);
         assert_eq!(rig.sim.labels(), ["factory:building"]);
@@ -10973,6 +10975,21 @@ mod gate_session {
         rig.worker.on_create(Ok(gate_ws(1)));
         assert_eq!(go(&rig, &run), GateStep::Running);
         assert_eq!(creates(&rig), 1);
+    }
+
+    #[test]
+    fn a_pass_with_the_key_on_reads_the_issue_once() {
+        let (rig, run, _hub) = on(AC);
+        rig.worker.on_create(Ok(gate_ws(1)));
+        let before = rig.sim.calls().len();
+
+        assert_eq!(go(&rig, &run), GateStep::Running);
+
+        let reads = rig.sim.calls()[before..]
+            .iter()
+            .filter(|call| call.join(" ").contains("issue view"))
+            .count();
+        assert_eq!(reads, 1);
     }
 
     #[test]
