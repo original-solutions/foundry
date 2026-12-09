@@ -12582,6 +12582,9 @@ mod which_step_acts {
                 .all(|call| !matches!(call, Call::Archive { workspace } if *workspace == WorkspaceId(uuid::Uuid::from_u128(0x6a7)))),
             "{archived:?}"
         );
+        assert!(rig.worker.inner.calls().contains(&Call::EndSessions {
+            workspace: WorkspaceId(uuid::Uuid::from_u128(0x6a7))
+        }));
     }
 
     #[test]

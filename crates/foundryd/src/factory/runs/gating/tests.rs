@@ -12013,6 +12013,60 @@ mod gate_session_in_ci {
     }
 
     #[test]
+    fn a_gate_workspace_made_but_not_recorded_is_found_by_name_and_not_made_again() {
+        let (mut rig, run, _hub) = on();
+        let mut none = Slots {
+            runs_free: 1,
+            gates_free: 0,
+        };
+        assert_eq!(
+            advance(&rig.ctx(), &run, &shared(), &mut none).unwrap(),
+            GateStep::Queued
+        );
+        assert!(has_step(&rig, &run, "ci-waiting 1 "));
+        rig.step(
+            &run,
+            &format!(
+                "gate-session-requested 1 1 {HEAD} {HEAD} {} [\"It works.\"]",
+                Target::Machine(machine())
+            ),
+        );
+        rig.view = session_machine(StoreView::builder(), true)
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
+            .turn(SessionTurn {
+                session: session(),
+                workspace: workspace(),
+                project: project_id(),
+                turn: 1,
+                prompts: 1,
+                question: false,
+            })
+            .workspace(workspace_record(
+                machine(),
+                gate_ws(1),
+                &gate::name(&run, 1),
+            ))
+            .build();
+        rig.worker.on_start_session(Ok(gsession(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert_eq!(creates(&rig), 0);
+        assert!(has_step(
+            &rig,
+            &run,
+            &format!("gate-created 1 {}", gate_ws(1).0)
+        ));
+        let [Call::StartGateSession { workspace, .. }] = &starts(&rig)[..] else {
+            panic!("expected one gate session in {:?}", calls(&rig));
+        };
+        assert_eq!(*workspace, gate_ws(1));
+    }
+
+    #[test]
     fn the_criteria_held_at_placement_read_back_as_the_same_criteria() {
         let criteria: Vec<String> = [
             "It works.",

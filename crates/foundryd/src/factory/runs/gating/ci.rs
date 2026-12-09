@@ -7,7 +7,7 @@ use foundry_proto::state::SessionState;
 use super::{
     Archive, CHECKS_TIMED_OUT, CI_UNREAD_CHECKS, CI_UNREAD_PULL, ChecksSay, Gate, GateStep, Kind,
     Log, Mode, Req, ReqKind, check_command, checks_read, checks_say, checks_timed_out,
-    failed_names, gone,
+    end_session_in, failed_names, gone,
 };
 use crate::factory::gate;
 use crate::factory::github::{CheckState, CheckStatus, Mergeable, PullRequest, TrackerError};
@@ -658,13 +658,7 @@ impl Gate<'_, '_> {
     }
 
     fn end_gate_session(&self, req: &Req) -> Result<(), RunError> {
-        let Some(created) = req.created.as_deref() else {
-            return Ok(());
-        };
-        match self.ctx.end_sessions(workspace_id(created)?) {
-            Ok(()) | Err(RunError::Worker(_)) => Ok(()),
-            Err(error) => Err(error),
-        }
+        end_session_in(self.ctx, req)
     }
 
     pub(super) fn end_live_session(&self, req: &Req) -> Result<(), RunError> {

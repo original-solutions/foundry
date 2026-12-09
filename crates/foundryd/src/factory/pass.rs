@@ -1513,6 +1513,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             if (unmade || gating::gate_session_running(&k.events))
                 && let Some(said) = self.time_limit(&ctx, k)?
             {
+                gating::end_gate_sessions(&ctx, &k.events)?;
                 return Ok(said);
             }
             // Its slot is already counted: a gate in flight is polled, not placed. A gate at a

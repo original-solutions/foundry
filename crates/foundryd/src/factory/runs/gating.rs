@@ -495,6 +495,26 @@ pub fn gate_session_running(events: &[RunEvent]) -> bool {
         .any(|(_, req)| req.session && req.receipt.is_none())
 }
 
+pub fn end_gate_sessions(ctx: &RunContext<'_>, events: &[RunEvent]) -> Result<(), RunError> {
+    for (_, req) in Log::read(events)
+        .in_flight()
+        .filter(|(_, req)| req.session && req.receipt.is_none())
+    {
+        end_session_in(ctx, req)?;
+    }
+    Ok(())
+}
+
+fn end_session_in(ctx: &RunContext<'_>, req: &Req) -> Result<(), RunError> {
+    let Some(created) = req.created.as_deref() else {
+        return Ok(());
+    };
+    match ctx.end_sessions(workspace_id(created)?) {
+        Ok(()) | Err(RunError::Worker(_)) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 pub fn review_running(events: &[RunEvent]) -> bool {
     Log::read(events)
         .in_flight()
@@ -1352,8 +1372,6 @@ impl Log {
         self.all_reqs_mut().find(|req| req.k == k)
     }
 
-    /// The attempt gated in CI that no gate has been requested since: the one that waits, unless
-    /// it is closed.
     fn session_req(&self, attempt: u32) -> Option<&Req> {
         self.gates
             .reqs
@@ -1362,6 +1380,8 @@ impl Log {
             .find(|req| req.session && req.attempt == attempt)
     }
 
+    /// The attempt gated in CI that no gate but a gate session has been requested since: the one
+    /// that waits, unless it is closed.
     fn ci_wait(&self) -> Option<&CiWaiting> {
         self.ci
             .last()
