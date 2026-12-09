@@ -3,14 +3,11 @@
 //! A machine keeps one bare clone per project at `<data dir>/clones/<project>.git`, made the
 //! first time it hosts a workspace of that project, with `origin` set to the project's repo.
 //! A workspace is a worktree of that clone at `<data dir>/worktrees/<project>/<workspace id>`,
-//! made in one of three ways ([`Checkout`]): on a new branch from `origin/<base>`, on an
-//! existing branch of `origin`, where a local branch of that name is moved to `origin`'s, or
-//! detached at one commit, with no branch. A create fetches first, except a manual create on a
-//! new branch: it skips its fetch when the project's last fetch began under 2 minutes ago and
-//! `origin/<base>` is in the clone, and an empty base then takes the default branch that fetch
-//! read. A factory create and a branch or commit checkout always fetch first. A branch the
-//! caller gives is used exactly, `/` kept, once [`branch_refused`] lets it through; one made
-//! from the workspace's name is [`safe_branch`]. Folders made before workspaces were named by id, at
+//! made in one of three ways ([`Checkout`]): on a new branch from `origin/<base>`,
+//! on an existing branch of `origin`, where a local branch of that name is moved to `origin`'s,
+//! or detached at one commit, with no branch. A branch the caller gives is used exactly, `/`
+//! kept, once [`branch_refused`] lets it through; one made from the workspace's name is
+//! [`safe_branch`]. Folders made before workspaces were named by id, at
 //! `worktrees/<project>/<branch>`, stay where they are: the folder of a workspace is its id's,
 //! or the old one when only that is there, and sweep and archive find either.
 //!
@@ -58,17 +55,6 @@
 //! URL with explicit refspecs into that repo, the clone then fetches from it without the token,
 //! branches and tags, and the repo is removed. As the runner's gate does, a create's token
 //! fetch downloads the repo's branches whole every time.
-//!
-//! Each machine also fetches each project's clone in the background once a minute
-//! ([`Workspaces::fetch_ahead`]), outside the project's lock, so a create never waits for it.
-//! It downloads into a new repo at `<data dir>/fetches/<project>-ahead.git`, made as a token
-//! fetch's is, with the token when the project's factory is on. That repo is given only the
-//! objects and refs its own earlier rounds downloaded, kept at
-//! `<data dir>/fetches/<project>-ahead.objects` and in memory: no alternates and nothing read
-//! from the clone, which worktrees can write. So it downloads only what its last round lacked,
-//! and in full after the daemon starts or after a round fails. Then, under the lock, it lands
-//! into the clone, without the token, only the refs that moved since it read the clone's, each
-//! with a compare-and-swap, so a ref a create fetched meanwhile is never moved back.
 //!
 //! A create never touches what it did not make, with one exception the spec asks for: a
 //! [`Checkout::Branch`] moves a local branch of that name to `origin`'s, and logs the commits
@@ -155,8 +141,8 @@ pub use pr::{Checks, PrState, PullRequest, Review, Shipping};
 const BRANCH_AT_MOST: usize = 100;
 
 /// How long any one git call may run before it is killed and fails. A first fetch downloads the
-/// whole repo, a create's token fetch downloads the repo's branches whole every time, and a
-/// background fetch does so after each start of the daemon, so this is generous; it is there so a remote that stops answering cannot hold a project's lock for
+/// whole repo, and a token fetch downloads the repo's branches whole every time, so this is
+/// generous; it is there so a remote that stops answering cannot hold a project's lock for
 /// good.
 const GIT_WITHIN: Duration = Duration::from_secs(10 * 60);
 
