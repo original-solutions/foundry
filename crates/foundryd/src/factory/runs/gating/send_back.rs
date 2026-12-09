@@ -140,11 +140,7 @@ impl Gate<'_, '_> {
     }
 
     pub(super) fn receipt_text(&self, log: &Log, attempt: u32) -> Result<String, RunError> {
-        log.gates
-            .reqs
-            .iter()
-            .rev()
-            .find(|req| req.session && req.attempt == attempt)
+        log.session_req(attempt)
             .and_then(|req| log.tail_of(req.k))
             .cloned()
             .ok_or_else(|| RunError::Invalid("the rejected receipt is not on record".into()))

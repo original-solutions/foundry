@@ -338,14 +338,7 @@ impl Gate<'_, '_> {
             return Ok(None);
         }
         let attempt = wait.attempt;
-        let held = log
-            .gates
-            .reqs
-            .iter()
-            .rev()
-            .find(|req| req.session && req.attempt == attempt)
-            .filter(|req| !req.cnr)
-            .cloned();
+        let held = log.session_req(attempt).filter(|req| !req.cnr).cloned();
         let Some(req) = held else {
             return self.place_session(log, wait, slots).map(Some);
         };

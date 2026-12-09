@@ -11991,6 +11991,28 @@ mod gate_session_in_ci {
     }
 
     #[test]
+    fn a_red_suite_whose_gate_archive_is_unreachable_waits_before_it_records_the_checks() {
+        let (mut rig, run, hub) = on();
+        placed(&mut rig, &run, 1);
+        idle(&mut rig, &run, 1);
+        rig.worker.on_factory_file(Ok(receipt(PASSING)));
+        red(&hub);
+        rig.worker
+            .on_archive(Err(WorkerError::Unreachable("a blip".into())));
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert!(has_step(&rig, &run, "gate-receipt-passed 1"));
+        assert!(!has_step(&rig, &run, "gate-failing"));
+        assert_eq!(event_count(&rig, &run, names::CHECKS_READ), 0);
+        assert!(sent_lines(&rig).is_empty());
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        assert_eq!(step_count(&rig, &run, "gate-failing 1 checks"), 1);
+        assert_eq!(event_count(&rig, &run, names::CHECKS_READ), 1);
+        assert!(has_step(&rig, &run, "gate-archived 1"));
+        assert!(!has_step(&rig, &run, "gate-left "));
+        assert!(!gate_holds_slot(&rig.events(&run)));
+    }
+
+    #[test]
     fn the_criteria_held_at_placement_read_back_as_the_same_criteria() {
         let criteria: Vec<String> = [
             "It works.",

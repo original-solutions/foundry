@@ -1354,6 +1354,14 @@ impl Log {
 
     /// The attempt gated in CI that no gate has been requested since: the one that waits, unless
     /// it is closed.
+    fn session_req(&self, attempt: u32) -> Option<&Req> {
+        self.gates
+            .reqs
+            .iter()
+            .rev()
+            .find(|req| req.session && req.attempt == attempt)
+    }
+
     fn ci_wait(&self) -> Option<&CiWaiting> {
         self.ci
             .last()
