@@ -340,6 +340,59 @@ describe("gateTail", () => {
   it("reads any gate's name when the run's id names no issue", () => {
     expect(gateTail("opaque", [output(1, "fac/9-1-g3", "tail")])).toEqual({ tail: { gate: 3, text: "tail" } });
   });
+
+  describe("a gate session's receipt", () => {
+    const placed = (n: number, attempt: number, k: number) => step(n, `gate-session-requested ${attempt} ${k} abc def 00000000-0000-0000-0000-000000000002`);
+    const blocks = "## Gate\n- cargo test: exit 101";
+    const rejected = [placed(0, 1, 1), output(1, "fac/162-1-g1", blocks), step(2, "gate-receipt-failed 1"), sentBack(3, 1)];
+    const passed = [placed(0, 1, 1), output(1, "fac/162-1-g1", "all checks passed"), step(2, "gate-receipt-passed 1")];
+
+    it("maps a gate session's gate to its attempt and names it requested, as a gate-requested step does", () => {
+      expect(gateTail(RUN, [placed(0, 1, 1), output(1, "fac/162-1-g1", blocks)])).toEqual({ tail: { gate: 1, attempt: 1, text: blocks }, requested: 1, latest: 1 });
+      expect(gateTail(RUN, [placed(0, 3, 2)]).latest).toBe(3);
+    });
+
+    it("reads a rejected receipt's blocks as the failed tail of its gate", () => {
+      expect(gateTail(RUN, rejected)).toEqual({ tail: { gate: 1, attempt: 1, text: blocks, rejected: true }, requested: 1, latest: 1, spent: true });
+    });
+
+    it("clears spent when a gate session is placed after a verdict was acted on", () => {
+      expect(gateTail(RUN, [...rejected, placed(4, 2, 2)])).toEqual({ tail: { gate: 1, attempt: 1, text: blocks, rejected: true }, requested: 2, latest: 2 });
+    });
+
+    it("shows a rejected receipt's blocks in the building lane", async () => {
+      answer = events(...rejected);
+      show(item("building", { power: "running" }, {}, { gateTries: 1 }));
+      const tail = await within(card()).findByRole("region", { name: "Gate output" });
+      expect(tail.textContent).toContain("cargo test: exit 101");
+      expect(tail.textContent).toContain("gate 1");
+      expect(tail.textContent).not.toContain("Exit code");
+    });
+
+    it("shows a rejected receipt's blocks in the building lane for a sent-back run whose gate retries are unspent", async () => {
+      answer = events(...rejected);
+      show(item("building", { power: "running" }, {}, { prUrl: "https://github.com/o/r/pull/12" }));
+      const tail = await within(card()).findByRole("region", { name: "Gate output" });
+      expect(tail.textContent).toContain("cargo test: exit 101");
+      expect(tail.textContent).toContain("gate 1");
+    });
+
+    it("marks only the gate whose receipt was rejected", async () => {
+      const later = [...rejected, placed(4, 2, 2), output(5, "fac/162-1-g2", "all checks passed"), step(6, "gate-receipt-passed 2")];
+      expect(gateTail(RUN, later)).toEqual({ tail: { gate: 2, attempt: 2, text: "all checks passed" }, requested: 2, latest: 2 });
+      answer = events(...later, sentBack(7, 2));
+      show(item("building", { power: "running" }, {}, { gateTries: 1, prUrl: "https://github.com/o/r/pull/12" }));
+      await settle();
+      expect(within(card()).queryByRole("region", { name: "Gate output" })).toBeNull();
+    });
+
+    it("shows no tail in the building lane for a receipt that passed", async () => {
+      answer = events(...passed);
+      show(item("building", { power: "running" }, {}, { gateTries: 1 }));
+      await settle();
+      expect(within(card()).queryByRole("region", { name: "Gate output" })).toBeNull();
+    });
+  });
 });
 
 describe("Take over and Hand back", () => {

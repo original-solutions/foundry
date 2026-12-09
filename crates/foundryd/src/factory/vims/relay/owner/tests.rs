@@ -247,7 +247,7 @@ fn caller(session: SessionId, generation: u64, machine: MachineId) -> Caller {
 
 fn started(rig: &Rig, session: SessionId, generation: u64) -> Owner {
     let mut owner = Owner::new(plan(session, generation));
-    rig.ticks(&mut owner, a(), 2);
+    rig.ticks(&mut owner, a(), 4);
     assert_eq!(owner.standing(), Standing::Owned);
     assert_eq!(rig.kept(session).launches, 1);
     owner
@@ -277,7 +277,7 @@ mod ownership {
         let mut owner = Owner::new(plan(session, 1));
         assert!(rig.kept(session).owner.is_none());
 
-        rig.tick(&mut owner, a());
+        rig.ticks(&mut owner, a(), 2);
 
         assert_eq!(owner.standing(), Standing::Owned);
         let fence = rig.execs("fence");
@@ -338,11 +338,11 @@ mod ownership {
         let rig = Rig::new();
         let session = SessionId::random();
         let mut first = Owner::new(plan(session, 1));
-        rig.tick(&mut first, a());
+        rig.ticks(&mut first, a(), 4);
         assert_eq!(first.standing(), Standing::Owned);
 
         let mut second = Owner::new(plan(session, 1));
-        rig.tick(&mut second, b());
+        rig.ticks(&mut second, b(), 4);
 
         assert_eq!(second.standing(), Standing::Elsewhere);
         let fences = rig.execs("fence");
@@ -363,13 +363,13 @@ mod ownership {
             )
             .unwrap();
         assert_eq!(
-            again.exit_code,
+            rig.vims.operation(&again.id).unwrap().exit_code,
             Some(0),
             "the first's key keeps its outcome"
         );
 
         let calls = rig.vims.calls().len();
-        rig.ticks(&mut second, b(), 3);
+        rig.ticks(&mut second, b(), 6);
         assert_eq!(
             rig.vims.calls().len(),
             calls,
@@ -396,7 +396,7 @@ mod ownership {
         assert_eq!(rig.kept(session).clients, 1);
 
         let mut restarted = Owner::new(plan(session, 1));
-        rig.tick(&mut restarted, a());
+        rig.ticks(&mut restarted, a(), 2);
 
         assert_eq!(restarted.standing(), Standing::Owned);
         assert_eq!(rig.execs("fence").len(), 2);
@@ -409,7 +409,7 @@ mod ownership {
         assert_eq!(rig.kept(session).launches, 1, "a restart launches nothing");
 
         let mut other = Owner::new(plan(session, 1));
-        rig.tick(&mut other, b());
+        rig.ticks(&mut other, b(), 2);
         assert_eq!(other.standing(), Standing::Elsewhere);
     }
 
@@ -429,12 +429,14 @@ mod ownership {
             launch: None,
             ..plan(session, 2)
         });
-        rig.clock.advance(READ_EVERY);
-        newer.tick(&rig.ctx_on(b(), fresh));
+        for _ in 0..3 {
+            rig.clock.advance(READ_EVERY);
+            newer.tick(&rig.ctx_on(b(), fresh.clone()));
+        }
         assert_eq!(newer.standing(), Standing::Owned);
         assert_eq!(rig.kept(session).owner.unwrap().generation, 2);
 
-        rig.tick(&mut older, a());
+        rig.ticks(&mut older, a(), 2);
 
         assert_eq!(older.standing(), Standing::Overtaken);
         assert_eq!(closer.0.load(Ordering::SeqCst), 1);
@@ -460,7 +462,10 @@ mod ownership {
             .vims
             .exec(WS, &kill_exec(&caller(session, 1, a())), "test:kill")
             .unwrap();
-        assert_eq!(refused.exit_code, Some(scripts::EXIT_NOT_OWNER));
+        assert_eq!(
+            rig.vims.operation(&refused.id).unwrap().exit_code,
+            Some(scripts::EXIT_NOT_OWNER)
+        );
         assert!(rig.kept(session).running);
     }
 
@@ -491,7 +496,7 @@ mod ownership {
         assert_eq!(applied, crate::store::Applied::Stored);
         let calls = rig.vims.calls().len();
 
-        rig.tick(&mut older, a());
+        rig.ticks(&mut older, a(), 2);
 
         assert_eq!(older.standing(), Standing::Overtaken);
         assert_eq!(closer.0.load(Ordering::SeqCst), 1);
@@ -505,7 +510,7 @@ mod ownership {
         let session = SessionId::random();
         rig.vims.lose("foundry-relay-launch");
         let mut old = Owner::new(plan(session, 1));
-        rig.tick(&mut old, a());
+        rig.ticks(&mut old, a(), 4);
         assert_eq!(
             rig.kept(session).launches,
             1,
@@ -549,6 +554,8 @@ mod ownership {
             .position(|call| call.argv().iter().any(|arg| arg == "foundry-relay-fence"))
             .expect("the new owner fences once every step is settled");
         assert!(looked < fenced);
+        rig.clock.advance(READ_EVERY);
+        new.tick(&rig.ctx_on(b(), blank.clone()));
         assert_eq!(new.standing(), Standing::Owned);
 
         rig.clock.advance(READ_EVERY);
@@ -661,11 +668,11 @@ mod journal {
         assert_eq!(rig.record(session).unwrap().state, SessionState::Idle);
 
         let reads = rig.execs("read").len();
-        rig.ticks(&mut owner, a(), 5);
+        rig.ticks(&mut owner, a(), 10);
         assert_eq!(
             rig.execs("read").len(),
             reads + 5,
-            "an idle session with a task at work is read each tick"
+            "an idle session with a task at work is read again as soon as its last read is shown"
         );
 
         rig.append(session, &stopped_with(&["completed", "failed"]));
@@ -733,7 +740,7 @@ mod journal {
         let rig = Rig::new();
         let session = SessionId::random();
         let mut owner = Owner::new(factory_plan(session, 1));
-        rig.ticks(&mut owner, a(), 2);
+        rig.ticks(&mut owner, a(), 4);
         let before = rig.record(session).unwrap();
         assert_eq!(before.offset, 0);
 
@@ -745,7 +752,7 @@ mod journal {
         rig.append(session, &stopped("FACTORY-STOP: stuck"));
         rig.append(session, &marked(2));
         let writes = rig.writes(a());
-        rig.tick(&mut owner, a());
+        rig.ticks(&mut owner, a(), 2);
 
         assert_eq!(
             rig.record(session).unwrap().offset,
@@ -755,7 +762,7 @@ mod journal {
         assert_eq!(rig.writes(a()), writes);
 
         std::fs::remove_file(turns.join("turns")).unwrap();
-        rig.tick(&mut owner, a());
+        rig.ticks(&mut owner, a(), 3);
 
         assert_eq!(
             std::fs::read_to_string(turns.join("turns").join("1.txt")).unwrap(),
@@ -914,7 +921,7 @@ mod power {
         let reads = rig.execs("read").len();
 
         owner.end();
-        rig.ticks(&mut owner, a(), 3);
+        rig.ticks(&mut owner, a(), 8);
 
         assert_eq!(
             rig.execs("read").len(),
@@ -937,6 +944,7 @@ mod power {
         );
         assert_eq!(rig.record(session).unwrap().steps.capture, 1);
 
+        assert_eq!(owner.kill(&rig.ctx(a())), Progress::Waiting);
         assert_eq!(owner.kill(&rig.ctx(a())), Progress::Done);
         let kills = rig.execs("kill");
         assert_eq!(kills.len(), 1);
@@ -1051,16 +1059,20 @@ mod service {
                 .unwrap();
         }
         first.own(plan);
-        rig.clock.advance(READ_EVERY);
-        first.tick();
+        for _ in 0..2 {
+            rig.clock.advance(READ_EVERY);
+            first.tick();
+        }
         assert!(rig.record(session).is_some());
 
         let second = relay(&rig, Some(rig.vims.clone()));
         second.adopt();
 
         assert!(second.owns(session));
-        rig.clock.advance(READ_EVERY);
-        second.tick();
+        for _ in 0..2 {
+            rig.clock.advance(READ_EVERY);
+            second.tick();
+        }
         assert_eq!(rig.kept(session).launches, 1);
     }
 }
@@ -1170,12 +1182,12 @@ mod review_one {
             Reply::refused(PRECONDITION_FAILED, "workspace is asleep"),
         );
         let mut owner = Owner::new(plan(session, 1));
-        rig.tick(&mut owner, a());
+        rig.ticks(&mut owner, a(), 2);
         assert_eq!(owner.standing(), Standing::Owned);
         assert_eq!(rig.kept(session).launches, 0);
         rig.vims.sleep(WS);
 
-        rig.ticks(&mut owner, a(), 4);
+        rig.ticks(&mut owner, a(), 8);
 
         assert_eq!(rig.asks().len(), 1, "{:?}", rig.asks());
         assert_eq!(rig.asks()[0].kind, AskKind::Wake);
@@ -1230,9 +1242,13 @@ mod review_one {
             launch: None,
             ..plan(session, 2)
         });
-        newer.tick(&rig.ctx_on(b(), fresh));
+        for _ in 0..3 {
+            rig.clock.advance(READ_EVERY);
+            newer.tick(&rig.ctx_on(b(), fresh.clone()));
+        }
         assert_eq!(newer.standing(), Standing::Owned);
 
+        assert_eq!(older.kill(&rig.ctx(a())), Progress::Waiting);
         assert_eq!(older.kill(&rig.ctx(a())), Progress::Overtaken);
 
         assert_eq!(rig.execs("kill").len(), 1);
@@ -1263,6 +1279,7 @@ mod review_one {
         old.end();
         rig.ticks(&mut old, a(), 4);
         assert_eq!(rig.execs("capture").len(), 1);
+        assert_eq!(old.kill(&rig.ctx(a())), Progress::Waiting);
         assert_eq!(old.kill(&rig.ctx(a())), Progress::Done);
 
         let blank = Arc::new(Mutex::new(
@@ -1272,7 +1289,7 @@ mod review_one {
             prompt: Some("fix the flaky test".into()),
             ..plan(session, 2)
         });
-        for _ in 0..3 {
+        for _ in 0..6 {
             rig.clock.advance(READ_EVERY);
             new.tick(&rig.ctx_on(b(), blank.clone()));
         }
@@ -1330,7 +1347,7 @@ mod review_one {
             launch: None,
             ..factory_plan(session, 2)
         });
-        rig.tick(&mut new, b());
+        rig.ticks(&mut new, b(), 2);
         let carried = rig.record(session).unwrap();
         assert_eq!((carried.generation, carried.owner), (2, b()));
         assert_eq!(
@@ -1339,7 +1356,7 @@ mod review_one {
         );
 
         rig.append(session, &stopped("FACTORY-STOP: needs-info"));
-        rig.ticks(&mut new, b(), 2);
+        rig.ticks(&mut new, b(), 4);
 
         let text = rig
             .disk
@@ -1391,8 +1408,10 @@ mod review_one {
             vims: "wsp_gone".into(),
             ..plan(unlisted, 1)
         });
-        rig.clock.advance(READ_EVERY);
-        relay.tick();
+        for _ in 0..2 {
+            rig.clock.advance(READ_EVERY);
+            relay.tick();
+        }
         assert_eq!(rig.record(listed).unwrap().power, Power::Running);
 
         *rig.room.granted.lock().unwrap() = false;
@@ -1554,6 +1573,8 @@ mod review_one {
 
         rig.clock.advance(Duration::from_secs(60));
         relay.tick();
+        rig.clock.advance(READ_EVERY);
+        relay.tick();
 
         assert!(relay.owns(plan.session));
         assert_eq!(relay.standing(plan.session), Some(Standing::Owned));
@@ -1598,8 +1619,10 @@ mod review_one {
             FactoryBody::ManualWorkspace(manual_workspace(&plan, a())),
         );
         first.own(plan);
-        rig.clock.advance(READ_EVERY);
-        first.tick();
+        for _ in 0..2 {
+            rig.clock.advance(READ_EVERY);
+            first.tick();
+        }
         assert_eq!(rig.kept(session).launches, 1);
         assert!(rig.execs("prompt").is_empty());
         drop(first);
@@ -1607,7 +1630,7 @@ mod review_one {
         let second = relay(&rig);
         second.adopt();
         rig.append(session, START);
-        for _ in 0..4 {
+        for _ in 0..8 {
             rig.clock.advance(READ_EVERY);
             second.tick();
         }
@@ -1639,8 +1662,10 @@ mod review_two {
         let rig = Rig::new();
         let relay = relay(&rig);
         relay.own(plan(SessionId::random(), 1));
-        rig.clock.advance(READ_EVERY);
-        relay.tick();
+        for _ in 0..2 {
+            rig.clock.advance(READ_EVERY);
+            relay.tick();
+        }
 
         rig.vims.workspace("wsp_two");
         let session = SessionId::random();
@@ -1648,8 +1673,10 @@ mod review_two {
             vims: "wsp_two".into(),
             ..plan(session, 1)
         });
-        rig.clock.advance(READ_EVERY);
-        relay.tick();
+        for _ in 0..5 {
+            rig.clock.advance(READ_EVERY);
+            relay.tick();
+        }
 
         assert_eq!(
             relay.with(session, |owner, _| owner.power()),
@@ -2000,12 +2027,12 @@ mod review_three {
         });
         rig.ticks(&mut owner, a(), 2);
         rig.append(session, START);
-        rig.ticks(&mut owner, a(), 3);
+        rig.ticks(&mut owner, a(), 5);
         assert_eq!(rig.kept(session).typed, ["fix the flaky test"]);
         assert!(!rig.record(session).unwrap().prompt_unconfirmed);
 
         rig.clock.advance(FIRST_PROMPT_READS);
-        rig.ticks(&mut owner, a(), 2);
+        rig.ticks(&mut owner, a(), 3);
         let record = rig.record(session).unwrap();
         assert!(record.prompt_unconfirmed, "{record:?}");
         assert_eq!(record.prompts, 0);
@@ -2105,7 +2132,7 @@ mod review_three {
         let mut owner = Owner::new(plan(session, 1));
         rig.store.lock().unwrap().refuse_writes(true);
 
-        rig.tick(&mut owner, a());
+        rig.ticks(&mut owner, a(), 2);
         assert_eq!(owner.standing(), Standing::Owned, "the fence passed");
         assert!(owner.record().is_none());
         assert!(rig.record(session).is_none());
@@ -2118,7 +2145,7 @@ mod review_three {
         );
 
         rig.store.lock().unwrap().refuse_writes(false);
-        rig.tick(&mut owner, a());
+        rig.ticks(&mut owner, a(), 2);
 
         assert!(owner.record().is_some());
         assert!(rig.record(session).is_some());
@@ -2324,9 +2351,9 @@ mod review_three {
         rig.append(session, START);
         exits(&rig, "prompt", EXIT_NOT_READY, "not idle\n");
 
-        rig.ticks(&mut owner, a(), 2);
+        rig.ticks(&mut owner, a(), 3);
         assert_eq!(rig.execs("prompt").len(), 1);
-        rig.tick(&mut owner, a());
+        rig.ticks(&mut owner, a(), 2);
 
         assert_eq!(rig.execs("prompt").len(), 2);
         assert_eq!(rig.kept(session).typed, ["fix the flaky test"]);
@@ -2395,6 +2422,7 @@ mod review_three {
         assert_eq!(rig.execs("kill").len(), 1, "no send within 30 s");
 
         rig.clock.advance(Duration::from_secs(1));
+        assert_eq!(owner.kill(&rig.ctx(a())), Progress::Waiting);
         assert_eq!(owner.kill(&rig.ctx(a())), Progress::Done);
 
         let kills = rig.execs("kill");
@@ -2434,6 +2462,7 @@ mod review_three {
         assert_eq!(rig.execs("kill").len(), 1, "no send within 30 s");
 
         rig.clock.advance(Duration::from_secs(1));
+        assert_eq!(owner.kill(&rig.ctx(a())), Progress::Waiting);
         assert_eq!(owner.kill(&rig.ctx(a())), Progress::Done);
 
         let kills = rig.execs("kill");
@@ -2528,7 +2557,7 @@ mod review_three {
             .when("exec", "foundry-relay-launch", Reply::timeout());
         let mut owner = Owner::new(plan(session, 1));
 
-        rig.ticks(&mut owner, a(), 3);
+        rig.ticks(&mut owner, a(), 5);
 
         let launches = rig.execs("launch");
         assert_eq!(launches.len(), 2);
@@ -2950,7 +2979,11 @@ mod review_three {
                 "test:prompt",
             )
             .unwrap();
-        assert_eq!(typed.exit_code, Some(0), "typed before the owner sends it");
+        assert_eq!(
+            rig.vims.operation(&typed.id).unwrap().exit_code,
+            Some(0),
+            "typed before the owner sends it"
+        );
         let before = rig.execs("prompt").len();
 
         rig.ticks(&mut owner, a(), 4);
@@ -3057,7 +3090,7 @@ mod review_three {
         );
         let mut owner = Owner::new(plan(session, 1));
 
-        rig.ticks(&mut owner, a(), 2);
+        rig.ticks(&mut owner, a(), 3);
         assert_eq!(rig.execs("launch").len(), 1);
         assert!(
             owner
@@ -3763,7 +3796,7 @@ mod lifecycle {
         let rig = Rig::new();
         let session = SessionId::random();
         let mut owner = Owner::new(prompted(session));
-        rig.ticks(&mut owner, a(), 2);
+        rig.ticks(&mut owner, a(), 4);
         for _ in 0..40 {
             rig.vims.when(
                 "exec",
@@ -3781,7 +3814,7 @@ mod lifecycle {
         }
         rig.append(session, START);
         rig.append(session, PROMPT);
-        rig.ticks(&mut owner, a(), 2);
+        rig.ticks(&mut owner, a(), 4);
         assert!(!rig.execs("prompt").is_empty());
         rig.vims
             .exec(WS, &kill_exec(&caller(session, 1, a())), "test:gone")
@@ -4569,7 +4602,7 @@ mod first_fence {
         assert!(!failure.contains("the old reason"), "{failure}");
         let writes = rig.writes(b());
         assert!(writes > 0);
-        rig.ticks(&mut second, b(), 3);
+        rig.ticks(&mut second, b(), 6);
         assert_eq!(rig.writes(b()), writes, "written once");
         assert_eq!(
             rig.record(session).unwrap(),
@@ -5174,7 +5207,7 @@ mod refused_attempts {
             prompt: Some("fix the flaky test".into()),
             ..plan(session, 1)
         });
-        rig.ticks(&mut owner, a(), 2);
+        rig.ticks(&mut owner, a(), 4);
         rig.append(session, START);
         owner
     }
@@ -5204,7 +5237,7 @@ mod refused_attempts {
         let mut owner = prompting(&rig, session);
         prompt_exits(&rig, 1, EXIT_NOT_READY);
         prompt_exits(&rig, 2, EXIT_NOT_READY);
-        rig.ticks(&mut owner, a(), 2);
+        rig.ticks(&mut owner, a(), 3);
         assert_eq!(rig.execs("prompt").len(), 1);
         let writes = rig.writes(a());
 
@@ -5235,7 +5268,7 @@ mod refused_attempts {
             "foundry-relay-prompt",
             Reply::refused("FORBIDDEN", FORBIDDEN),
         );
-        rig.ticks(&mut old, a(), 2);
+        rig.ticks(&mut old, a(), 3);
         assert_eq!(rig.execs("prompt").len(), 1);
         rig.clock.advance(Duration::from_secs(30));
         prompt_exits(&rig, 2, EXIT_NOT_READY);
@@ -5368,11 +5401,11 @@ mod refused_attempts {
             Reply::refused(PRECONDITION_FAILED, "workspace is asleep"),
         );
         let mut owner = Owner::new(plan(session, 1));
-        rig.tick(&mut owner, a());
+        rig.ticks(&mut owner, a(), 2);
         assert_eq!(owner.standing(), Standing::Owned);
         rig.vims.sleep(WS);
 
-        rig.ticks(&mut owner, a(), 4);
+        rig.ticks(&mut owner, a(), 8);
 
         let launches = rig.execs("launch");
         assert_eq!(launches.len(), 2);
@@ -5409,6 +5442,7 @@ mod refused_attempts {
         let writes = rig.writes(a());
         rig.clock.advance(Duration::from_secs(30));
 
+        assert_eq!(owner.kill(&rig.ctx(a())), Progress::Waiting);
         assert_eq!(owner.kill(&rig.ctx(a())), Progress::Done);
 
         let kills = rig.execs("kill");
@@ -5810,7 +5844,7 @@ mod ending {
         let session = SessionId::random();
         rig.vims.lose("foundry-relay-launch");
         let mut owner = Owner::new(plan(session, 1));
-        rig.tick(&mut owner, a());
+        rig.ticks(&mut owner, a(), 2);
         assert_eq!(
             rig.kept(session).launches,
             1,
@@ -5819,7 +5853,7 @@ mod ending {
 
         owner.stop(&rig.ctx(a())).unwrap();
         assert!(rig.record(session).unwrap().stop_pending);
-        rig.ticks(&mut owner, a(), 8);
+        rig.ticks(&mut owner, a(), 12);
 
         assert_eq!(rig.execs("launch").len(), 1, "the launch is not sent again");
         let captures = rig.execs("capture");
@@ -6771,7 +6805,7 @@ mod split_fleet_takeover {
             ..factory_plan(session, 2)
         });
 
-        rig.ticks(&mut owner, c(), 1);
+        rig.ticks(&mut owner, c(), 2);
 
         let written = rig.records_by(c());
         let written = written.first().expect("the takeover wrote its record");
@@ -7116,7 +7150,7 @@ mod split_fleet_takeover {
             ..factory_plan(session, 2)
         });
 
-        rig.ticks(&mut owner, c(), 1);
+        rig.ticks(&mut owner, c(), 2);
 
         let written = rig.records_by(c());
         let written = written.first().expect("the takeover wrote its record");
@@ -7170,7 +7204,7 @@ mod split_fleet_takeover {
             ..factory_plan(session, 3)
         });
 
-        rig.ticks(&mut owner, c(), 1);
+        rig.ticks(&mut owner, c(), 2);
 
         let written = rig.records_by(c());
         let written = written.first().expect("the takeover wrote its record");
@@ -7260,5 +7294,80 @@ mod split_fleet_takeover {
         let taken = taken.last().expect("the takeover wrote its record");
         assert_eq!(taken.failure, None, "{taken:?}");
         assert_eq!(rig.execs("launch").len(), 1, "settled as if no record");
+    }
+}
+
+mod relaunch_reads {
+    use super::*;
+
+    #[test]
+    fn a_relaunch_drops_the_read_sent_before_it_so_the_new_session_is_launched_once() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = Owner::new(Plan {
+            prompt: Some("fix the flaky test".into()),
+            ..factory_plan(session, 1)
+        });
+        rig.ticks(&mut owner, a(), 4);
+        rig.append(session, START);
+        rig.ticks(&mut owner, a(), 4);
+        rig.vims
+            .exec(WS, &kill_exec(&caller(session, 1, a())), "test:gone")
+            .unwrap();
+        for _ in 0..20 {
+            if owner.gone() && owner.reading.is_some() {
+                break;
+            }
+            rig.tick(&mut owner, a());
+        }
+        assert!(owner.gone() && owner.reading.is_some());
+
+        assert!(owner.relaunch(launch(Kind::Factory {
+            effort: "high".into(),
+            extra: Vec::new(),
+        })));
+        rig.ticks(&mut owner, a(), 6);
+
+        assert!(!owner.gone());
+        let launches = rig.execs("launch");
+        assert_eq!(launches.len(), 2, "{launches:?}");
+        assert_eq!(rig.kept(session).launches, 2);
+    }
+}
+
+mod resume_reads {
+    use super::*;
+
+    #[test]
+    fn a_resume_drops_the_read_sent_before_it_so_the_resumed_session_is_launched_once() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = Owner::new(Plan {
+            prompt: Some("build it".into()),
+            ..plan(session, 1)
+        });
+        rig.ticks(&mut owner, a(), 4);
+        rig.append(session, START);
+        rig.ticks(&mut owner, a(), 4);
+        rig.vims
+            .exec(WS, &kill_exec(&caller(session, 1, a())), "test:gone")
+            .unwrap();
+        for _ in 0..20 {
+            if rig.record(session).unwrap().state == SessionState::Failed && owner.reading.is_some()
+            {
+                break;
+            }
+            rig.tick(&mut owner, a());
+        }
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Failed);
+        assert!(owner.reading.is_some());
+
+        owner.resume(&rig.ctx(a())).unwrap();
+        rig.ticks(&mut owner, a(), 6);
+
+        assert_ne!(rig.record(session).unwrap().state, SessionState::Failed);
+        let launches = rig.execs("launch");
+        assert_eq!(launches.len(), 2, "{launches:?}");
+        assert_eq!(rig.kept(session).launches, 2);
     }
 }

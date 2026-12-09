@@ -282,7 +282,7 @@ mod take_over {
         assert_eq!(rig.relay.take_over(session), Ok(TakeOver::Waiting));
         assert_eq!(rig.keyboard(session), Keyboard::Factory);
 
-        rig.ticks(1);
+        rig.ticks(3);
         assert_eq!(rig.record(session).sent, Some(1));
         assert_eq!(rig.relay.take_over(session), Ok(TakeOver::Waiting));
         assert_eq!(rig.keyboard(session), Keyboard::Factory);
@@ -476,6 +476,7 @@ mod hand_back {
         let before = rig.execs("fence");
 
         rig.relay.hand_back(session).unwrap();
+        rig.ticks(1);
 
         assert_eq!(rig.clients(session), 0);
         let first = rig.execs("fence");
@@ -485,6 +486,7 @@ mod hand_back {
         rig.attach(session);
         assert_eq!(rig.clients(session), 1);
         rig.relay.hand_back(session).unwrap();
+        rig.ticks(1);
 
         assert_eq!(rig.clients(session), 0);
         let second = rig.execs("fence");
@@ -558,6 +560,7 @@ mod hand_back {
         rig.vims.output(WS, &scripts::fence_exec(&other)).unwrap();
 
         rig.relay.hand_back(session).unwrap();
+        rig.ticks(1);
 
         let standing = rig
             .relay
@@ -583,6 +586,7 @@ mod hand_back {
         );
         rig.vims.output(WS, &scripts::fence_exec(&other)).unwrap();
         rig.relay.hand_back(session).unwrap();
+        rig.ticks(1);
         let stored = rig.keyboard(session);
         rig.relay
             .with(session, |owner, _| {
@@ -760,6 +764,7 @@ mod detach {
     fn handed_back_and_detached(rig: &Rig, session: SessionId) {
         rig.attach(session);
         rig.relay.hand_back(session).unwrap();
+        rig.ticks(1);
         assert_eq!(rig.clients(session), 0);
         regained(rig, session);
     }

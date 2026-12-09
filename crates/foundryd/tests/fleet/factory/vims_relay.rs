@@ -541,7 +541,8 @@ async fn two_lease_holders_on_one_generation_in_a_split_fleet_leave_one_owner_an
                 &fence_key(session, owner),
             )
             .unwrap();
-        assert_eq!(again.exit_code, Some(code), "{owner:?} keeps its outcome");
+        let shown = fake.operation(&again.id).unwrap();
+        assert_eq!(shown.exit_code, Some(code), "{owner:?} keeps its outcome");
     }
 
     ticks(&first, &clock, 2);

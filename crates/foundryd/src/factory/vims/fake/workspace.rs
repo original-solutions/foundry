@@ -122,6 +122,12 @@ impl Kept {
         Reply::ok(real::list(&items))
     }
 
+    pub(super) fn shown(&self, operation: &str) -> Option<String> {
+        self.operations
+            .get(operation)
+            .map(|(shown, _)| shown.clone())
+    }
+
     fn operation(&self, call: &Call) -> Option<Reply> {
         let (shown, logs) = self.operations.get(call.args.first()?)?;
         Some(Reply::ok(if call.command() == "operation show" {
@@ -185,7 +191,7 @@ impl Workspace {
         }
         let operation = format!("op_relay_{}", operations.len() + 1);
         let shown = real::operation_exec(&operation, id, "succeeded", Some(code));
-        let made = real::exec_finished_at_once(&operation, id, code);
+        let made = real::exec_op(&operation, id);
         operations.insert(operation, (shown, real::logs(&output, code)));
         Some(Reply::ok(made))
     }
@@ -1036,26 +1042,37 @@ mod tests {
         }
 
         #[test]
-        fn a_relay_step_is_finished_at_once_in_the_attached_exec_s_operation_shape() {
+        fn a_relay_step_sent_with_no_wait_is_pending_and_the_next_show_finishes_it() {
             let host = Host::new();
             let me = caller(1, MACHINE);
-            let made = answer(&host, &exec_call(WS, &fence_exec(&me)).keyed(host.key()));
+            let fence = fence_exec(&me);
+            assert!(fence.no_wait);
+            let call = exec_call(WS, &fence).keyed(host.key());
+            assert!(!call.runs_attached());
+            let made = answer(&host, &call);
             assert_eq!(made["kind"], "workspace.execute-interactive");
             assert_eq!(made["target"], json!({"kind": "Workspace", "id": WS}));
-            let printed = real::attached_operation();
-            let keys = |value: &Value| {
-                let mut keys: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
-                keys.sort();
-                keys
-            };
-            assert_eq!(keys(&made), keys(&printed));
-            assert_eq!(made["result"]["hostResult"]["exitCode"], 0);
+            assert_eq!(made["state"], "pending");
+            assert!(made.get("result").is_none(), "{made}");
             let id = made["id"].as_str().unwrap();
             let shown = answer(&host, &Call::new("operation show").arg(id));
             assert_eq!(shown["id"], id);
             assert_eq!(shown["state"], "succeeded");
             assert_eq!(shown["target"]["id"], WS);
             assert_eq!(shown["result"]["hostResult"]["exitCode"], 0);
+            let refused = answer(
+                &host,
+                &exec_call(WS, &fence_exec(&caller(0, OTHER))).keyed(host.key()),
+            );
+            assert_eq!(refused["state"], "pending");
+            assert!(refused.get("result").is_none(), "{refused}");
+            let refused_id = refused["id"].as_str().unwrap();
+            let refused_shown = answer(&host, &Call::new("operation show").arg(refused_id));
+            assert_eq!(refused_shown["state"], "succeeded");
+            assert_eq!(
+                refused_shown["result"]["hostResult"]["exitCode"],
+                EXIT_NOT_OWNER
+            );
             let logs = host
                 .fake
                 .call(&Call::new("operation logs").arg(id))

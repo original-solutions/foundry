@@ -19,6 +19,7 @@ export interface GateTail {
   attempt?: number;
   text: string;
   code?: number;
+  rejected?: true;
 }
 
 export interface GateOutputs {
@@ -30,7 +31,7 @@ export interface GateOutputs {
 
 const ACTED_ON = new Set(["gate_sent_back", "feedback_relaunching", "feedback_forwarding", "regate_relaunching"]);
 
-const ATTEMPT_STEP = /^(?:gate-requested|gate-failing|ci-waiting) (\d+)( |$)/;
+const ATTEMPT_STEP = /^(?:gate-requested|gate-session-requested|gate-failing|ci-waiting) (\d+)( |$)/;
 
 export const TAIL_LINES = 20;
 
@@ -45,6 +46,7 @@ export function gateTail(run: string, events: RunEvent[]): GateOutputs {
   let spent = false;
   const codes = new Map<number, number>();
   const attempts = new Map<number, number>();
+  const rejected = new Set<number>();
   for (const { event, data } of events) {
     if (typeof data.attempt === "number") latest = Math.max(latest, data.attempt);
     if (event === "gate_cleanup_failed" && typeof data.dir === "string" && typeof data.error === "string") {
@@ -55,7 +57,9 @@ export function gateTail(run: string, events: RunEvent[]): GateOutputs {
       if (named) latest = Math.max(latest, Number(named[1]));
       const ended = /^gate-ended (\d+) (-?\d+)$/.exec(data.step);
       if (ended) codes.set(Number(ended[1]), Number(ended[2]));
-      const asked = /^gate-requested (\d+) (\d+)( |$)/.exec(data.step);
+      const receipt = /^gate-receipt-failed (\d+)$/.exec(data.step);
+      if (receipt) rejected.add(Number(receipt[1]));
+      const asked = /^gate(?:-session)?-requested (\d+) (\d+)( |$)/.exec(data.step);
       if (asked) {
         attempts.set(Number(asked[2]), Number(asked[1]));
         requested = Number(asked[2]);
@@ -66,11 +70,13 @@ export function gateTail(run: string, events: RunEvent[]): GateOutputs {
   }
   const attempt = found && attempts.get(found.gate);
   const code = found && codes.get(found.gate);
-  const tail = found && { gate: found.gate, ...(attempt !== undefined && { attempt }), text: found.text, ...(code !== undefined && { code }) };
+  const tail = found && { gate: found.gate, ...(attempt !== undefined && { attempt }), text: found.text, ...(code !== undefined && { code }), ...(rejected.has(found.gate) && { rejected: true as const }) };
   return { ...(tail && { tail }), ...(requested !== undefined && { requested }), ...(latest > 0 && { latest }), ...(spent && { spent: true as const }) };
 }
 
-const failed = (tail: GateTail) => tail.code !== undefined && tail.code !== 0;
+const exited = (tail: GateTail) => tail.code !== undefined && tail.code !== 0;
+
+const failed = (tail: GateTail) => exited(tail) || tail.rejected === true;
 
 function shown(lane: Lane, { tail, requested, latest, spent }: GateOutputs): GateTail | undefined {
   if (!tail) return undefined;
@@ -79,7 +85,7 @@ function shown(lane: Lane, { tail, requested, latest, spent }: GateOutputs): Gat
   return failed(tail) ? tail : undefined;
 }
 
-const asksEvents = (run: HostRunItem) => run.lane === "gate" || (run.lane === "building" && (run.mark.gateTries ?? 0) > 0);
+const asksEvents = (run: HostRunItem) => run.lane === "gate" || (run.lane === "building" && ((run.mark.gateTries ?? 0) > 0 || run.mark.prUrl !== undefined));
 
 function useGateTail(run: HostRunItem): GateTail | undefined {
   const asks = asksEvents(run);
@@ -141,7 +147,7 @@ function TailView({ tail }: { tail: GateTail }) {
       <span className="flex items-center gap-2 text-xs text-neutral-400">
         Gate output
         <span className="text-neutral-500">gate {tail.gate}</span>
-        {failed(tail) && <span className="text-amber-300">Exit code {tail.code}</span>}
+        {exited(tail) && <span className="text-amber-300">Exit code {tail.code}</span>}
       </span>
       <pre ref={box} className="max-h-40 overflow-auto rounded bg-neutral-950 px-2 py-1.5 font-mono text-[11px] leading-4 whitespace-pre-wrap text-neutral-300">
         {text}

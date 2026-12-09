@@ -156,7 +156,9 @@ impl Rig {
     fn session(&self, task: SessionTask, power: Power) -> SessionId {
         let session = SessionId::random();
         self.relay.own(plan(session, task, power));
-        self.tick();
+        for _ in 0..4 {
+            self.tick();
+        }
         session
     }
 
