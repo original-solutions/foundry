@@ -497,7 +497,7 @@ pub fn gate_session_running(events: &[RunEvent]) -> bool {
 }
 
 pub fn end_gate_sessions(ctx: &RunContext<'_>, events: &[RunEvent]) -> Result<(), RunError> {
-    end_sessions_where(ctx, &Log::read(events), |req| {
+    end_sessions_where(ctx, &Log::read(events), false, |req| {
         !req.cnr && req.receipt.is_none()
     })
 }
@@ -505,6 +505,7 @@ pub fn end_gate_sessions(ctx: &RunContext<'_>, events: &[RunEvent]) -> Result<()
 fn end_sessions_where(
     ctx: &RunContext<'_>,
     log: &Log,
+    exit: bool,
     ending: impl Fn(&Req) -> bool,
 ) -> Result<(), RunError> {
     for req in log
@@ -523,7 +524,7 @@ fn end_sessions_where(
         }
         match ctx.end_sessions(workspace_id(created)?) {
             Ok(()) => {}
-            Err(RunError::Worker(_)) if !live(state) => {}
+            Err(RunError::Worker(_)) if exit || !live(state) => {}
             Err(error) => return Err(error),
         }
     }
@@ -1911,7 +1912,7 @@ impl Gate<'_, '_> {
     fn stuck(&self, code: &str, stop: Stop) -> Result<GateStep, RunError> {
         self.end_session(true)?;
         self.archive_all_except(kept_when_stuck)?;
-        end_sessions_where(self.ctx, &self.fresh()?.1, |_| true)?;
+        end_sessions_where(self.ctx, &self.fresh()?.1, true, |_| true)?;
         let (seen, _) = self.fresh()?;
         let mut at = self.at(&seen);
         // Ended above, so the stuck path stops nothing. It keeps the build workspace, unless

@@ -12934,6 +12934,35 @@ mod gate_session_retries_writes_and_waits {
     }
 
     #[test]
+    fn a_waited_session_whose_end_is_refused_still_sticks_gate_session_waited() {
+        for refusal in [
+            WorkerError::Failed("the worker refused".into()),
+            WorkerError::Unreachable("asleep".into()),
+        ] {
+            let (mut rig, run, _hub) = on();
+            placed(&mut rig, &run, 1);
+            view(
+                &mut rig,
+                &run,
+                SessionState::Idle,
+                Some((1, SessionState::WaitingForYou)),
+                None,
+            );
+            rig.worker.on_end_sessions(Ok(()));
+            for _ in 0..10 {
+                rig.worker.on_end_sessions(Err(refusal.clone()));
+            }
+            assert!(
+                matches!(go(&rig, &run), GateStep::Stuck { .. }),
+                "{refusal:?}"
+            );
+            assert_eq!(stuck_code(&rig, &run), "gate-session-waited");
+            assert!(ended(&rig, 1), "{refusal:?}");
+            assert!(rig.finished(&run));
+        }
+    }
+
+    #[test]
     fn a_recorded_wrote_verdict_is_replayed_by_restart_recovery_with_the_workspace_kept() {
         let (mut rig, run, hub) = on();
         green(&hub);
