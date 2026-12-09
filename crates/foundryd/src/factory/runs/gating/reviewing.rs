@@ -1,4 +1,4 @@
-use super::{Archive, Gate, GateStep, Kind, Log, Mode, Req, ReqKind};
+use super::{Archive, Gate, GateStep, Kind, Log, Mode, Req, ReqKind, end_live_in};
 use foundry_proto::state::TerminalState;
 
 use crate::factory::gate;
@@ -64,6 +64,12 @@ impl Gate<'_, '_> {
         let (_, log) = self.fresh()?;
         if log.passed_review(pass.attempt, &pass.sha).is_some() {
             return self.finish_pass(pass, true);
+        }
+        if log.is_ci(pass.attempt)
+            && let Some(req) = log.session_req(pass.attempt)
+        {
+            end_live_in(self.ctx, req)?;
+            return Ok(GateStep::NotReady);
         }
         let attempt = pass.attempt;
         if let Some(req) = log

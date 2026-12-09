@@ -745,6 +745,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
     // The `gate_command` lines since the newest `gate_checkout`, newest last.
     let mut command_run: Vec<CommandLine> = Vec::new();
     let mut last_checkout: Option<(u32, String)> = None;
+    let mut gate_sessions: BTreeSet<u32> = BTreeSet::new();
 
     for event in events {
         let decoded = || Event::from_parts(&event.event, &event.data);
@@ -984,6 +985,26 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 if matches!(typed, Step::CiWaiting { .. }) {
                     // An attempt gated in CI waits for its checks: the time is the factory's.
                     worked.hold(ms);
+                }
+                match &typed {
+                    Step::GateSessionRequested { k, .. } => {
+                        gate_sessions.insert(*k);
+                    }
+                    Step::GateSessionStarted { k, .. } if gate_sessions.contains(k) => {
+                        if worked.since.is_none() {
+                            worked.since = Some(ms);
+                        }
+                    }
+                    Step::GateReceiptPassed { k }
+                    | Step::GateReceiptFailed { k }
+                    | Step::GateArchiving { k }
+                    | Step::GateLeft { k, .. }
+                    | Step::GateCouldNotRun { k, .. }
+                        if gate_sessions.contains(k) =>
+                    {
+                        worked.hold(ms)
+                    }
+                    _ => {}
                 }
                 if let Some((sha, count)) = passed_of(&typed) {
                     // The wait for the required checks begins: it is the factory's.
@@ -2986,6 +3007,80 @@ mod tests {
             ));
             assert_eq!(seen.worked_ms, 12 * MINUTE);
             assert_eq!(seen.working_since, None);
+        }
+
+        fn in_a_gate_session(extra: Vec<Line>) -> Vec<Line> {
+            let waiting = vec![
+                step(12 * MINUTE, &format!("ci-waiting 1 {HEAD} 1 0 main")),
+                step(
+                    13 * MINUTE,
+                    &format!("gate-session-requested 1 1 {HEAD} {HEAD} target"),
+                ),
+                step(14 * MINUTE, "gate-session-started 1 session"),
+            ];
+            plus(&plus(&building_to_pr(), waiting), extra)
+        }
+
+        #[test]
+        fn counts_the_time_a_gate_session_is_open() {
+            let seen = seen_of(&in_a_gate_session(vec![]));
+            assert_eq!(seen.worked_ms, 12 * MINUTE);
+            assert_eq!(seen.working_since, Some(14 * MINUTE));
+            let decided = seen_of(&in_a_gate_session(vec![step(
+                20 * MINUTE,
+                "gate-receipt-passed 1",
+            )]));
+            assert_eq!(decided.worked_ms, 18 * MINUTE);
+            assert_eq!(decided.working_since, None);
+            let failed = seen_of(&in_a_gate_session(vec![step(
+                21 * MINUTE,
+                "gate-receipt-failed 1",
+            )]));
+            assert_eq!(failed.worked_ms, 19 * MINUTE);
+            assert_eq!(failed.working_since, None);
+        }
+
+        #[test]
+        fn a_gate_that_is_not_a_gate_session_leaves_the_clock_running() {
+            let requested = || {
+                plus(
+                    &building_to_pr(),
+                    vec![step(
+                        12 * MINUTE,
+                        &format!("gate-requested 1 1 {HEAD} {HEAD} target"),
+                    )],
+                )
+            };
+            let before = seen_of(&requested());
+            assert!(before.working_since.is_some());
+            for gate_step in [
+                "gate-could-not-run 1 1 1 1 no machine can take the gate",
+                "gate-archiving 1",
+                "gate-left 1 - its machine is gone",
+            ] {
+                assert!(matches!(
+                    Step::parse(gate_step),
+                    Step::GateCouldNotRun { .. }
+                        | Step::GateArchiving { .. }
+                        | Step::GateLeft { .. }
+                ));
+                let seen = seen_of(&plus(&requested(), vec![step(13 * MINUTE, gate_step)]));
+                assert_eq!(seen.worked_ms, before.worked_ms, "{gate_step}");
+                assert_eq!(seen.working_since, before.working_since, "{gate_step}");
+            }
+        }
+
+        #[test]
+        fn a_gate_session_that_could_not_run_holds_the_clock() {
+            for gate_step in [
+                "gate-could-not-run 1 1 1 1 the gate session failed",
+                "gate-archiving 1",
+                "gate-left 1 - its machine is gone",
+            ] {
+                let seen = seen_of(&in_a_gate_session(vec![step(20 * MINUTE, gate_step)]));
+                assert_eq!(seen.worked_ms, 18 * MINUTE, "{gate_step}");
+                assert_eq!(seen.working_since, None, "{gate_step}");
+            }
         }
 
         #[test]

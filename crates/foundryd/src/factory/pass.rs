@@ -1092,8 +1092,8 @@ impl<'a, 'w> Pass<'a, 'w> {
         placed.then_some(machine)
     }
 
-    /// What this project's runs hold of the fleet, by their events, with the records of their
-    /// sessions that `view` shows.
+    /// What this project's unfinished runs hold of the fleet, by their events and the session
+    /// records `view` shows: a finished run, stuck included, holds no slot (`known_of`).
     fn holding(known: &[Known], view: Option<&dyn FleetView>, worker: Option<&dyn Worker>) -> Held {
         let place = |k: &Known| worker.and_then(|worker| worker.host()?.host_place(&k.info.id));
         Held {
@@ -1507,10 +1507,12 @@ impl<'a, 'w> Pass<'a, 'w> {
         let resume_has_it = gate_holds && resume::takes_from_the_gate(&ctx, &k.events);
         if gating::gate_running(&k.events) && !resume_has_it {
             let unmade = !gating::gate_holds_slot(&k.events);
-            // A gate at a host not yet made waits on its build workspace's pause, on room or on
-            // a gate slot, with the run's clock running: `limits.minutes` ends a wait that never
-            // ends, as it does a build.
-            if unmade && let Some(said) = self.time_limit(&ctx, k)? {
+            // An unmade gate's wait and an open gate session's turn run on the run's clock:
+            // `limits.minutes` ends them as it does a build, and the time limit ends the gate
+            // session before the run goes stuck.
+            if (unmade || gating::gate_session_running(&k.events))
+                && let Some(said) = self.time_limit(&ctx, k)?
+            {
                 return Ok(said);
             }
             // Its slot is already counted: a gate in flight is polled, not placed. A gate at a
