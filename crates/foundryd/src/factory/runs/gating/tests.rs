@@ -6231,6 +6231,7 @@ mod a_gate_that_waits_on_its_host {
             pr: seen.last_pr.clone().unwrap().pr,
             url: seen.last_pr.unwrap().url,
             session: session_id(&seen.thread_id.unwrap()).unwrap(),
+            read: None,
         };
         let req = Log::read(&events).gates.reqs.last().cloned().unwrap();
         let mut slots = Slots {
@@ -6261,6 +6262,7 @@ mod a_gate_that_waits_on_its_host {
             pr: seen.last_pr.clone().unwrap().pr,
             url: seen.last_pr.unwrap().url,
             session: session_id(&seen.thread_id.unwrap()).unwrap(),
+            read: None,
         };
         let req = Log::read(&events).gates.reqs.last().cloned().unwrap();
         let mut slots = Slots {
@@ -9149,6 +9151,8 @@ mod review_stage {
 
     fn turned_on_hiding(rig: &mut Rig, hub: &Arc<Hub>, hider: crate::factory::github::Hider) {
         rig.config.review_gate = true;
+        rig.sim
+            .set_body("## Acceptance criteria\n\n- [ ] It works.\n");
         rig.tracker = Hiding::new(hub.clone(), hider).with_poster(Arc::new(|| {
             Ok(Poster {
                 login: BOT.into(),
@@ -10780,5 +10784,270 @@ mod the_gate_log_reads_a_checkout {
         assert_eq!(log.max_attempt, 3);
         assert!(log.lines.is_empty());
         assert!(log.finished.is_empty());
+    }
+}
+
+mod gate_session {
+    use super::*;
+
+    const AC: &str = "## Acceptance criteria\n\n- [ ] It works.\n";
+
+    fn on(body: &str) -> (Rig, RunId, Arc<Hub>) {
+        let (mut rig, run, hub) = built();
+        rig.config.review_gate = true;
+        rig.sim.set_body(body);
+        (rig, run, hub)
+    }
+
+    #[test]
+    fn with_no_acceptance_criteria_the_run_asks_for_them_and_places_no_gate() {
+        let (rig, run, hub) = on("Do the thing.");
+        assert_eq!(go(&rig, &run), GateStep::NeedsInfo);
+        assert!(
+            rig.sim
+                .comments()
+                .iter()
+                .any(|comment| comment.starts_with("The issue has no acceptance criteria.")),
+            "{:?}",
+            rig.sim.comments()
+        );
+        assert!(
+            !rig.sim
+                .comments()
+                .iter()
+                .any(|comment| comment.contains("The factory needs answers"))
+        );
+        assert_eq!(rig.sim.labels(), ["factory:needs-info"]);
+        assert_eq!(creates(&rig), 0);
+        ended_and_archived_once(&rig);
+        assert!(!has_step(&rig, &run, "gate-requested"));
+        assert!(hub.lock().pulls[&12].draft);
+        assert_eq!(rig.events(&run).last().unwrap().event, "finished");
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+    }
+
+    fn ended_and_archived_once(rig: &Rig) {
+        let ends = calls(rig)
+            .into_iter()
+            .filter(|call| *call == end_of_build())
+            .count();
+        assert_eq!(ends, 1, "{:?}", calls(rig));
+        assert_eq!(archived(rig), vec![workspace()]);
+    }
+
+    fn asked(rig: &Rig) -> usize {
+        rig.sim
+            .comments()
+            .iter()
+            .filter(|comment| comment.starts_with("The issue has no acceptance criteria."))
+            .count()
+    }
+
+    #[test]
+    fn a_pass_cut_anywhere_on_the_no_criteria_path_asks_once_and_ends_needs_info_on_the_next() {
+        let mut cut_after_the_event = 0;
+        for checks in 0..40 {
+            let (mut rig, run, hub) = on("Do the thing.");
+            rig.guard = Box::new(HeldFor::new(checks));
+            if try_go(&rig, &run).is_ok() {
+                continue;
+            }
+            let events = rig.events(&run);
+            let recorded = events.iter().any(|event| event.event == "questions_posted");
+            if recorded && events.iter().all(|event| event.event != "finished") {
+                cut_after_the_event += 1;
+            }
+            let moved = events
+                .iter()
+                .rev()
+                .find(|event| event.event == "state_changed")
+                .is_some_and(|event| event.data["to"] == "needs-info");
+            rig.guard = Box::new(AlwaysHeld(1));
+
+            if moved {
+                assert_eq!(
+                    super::super::super::building::advance(&rig.ctx(), &run).unwrap(),
+                    super::super::super::building::BuildStep::NeedsInfo,
+                    "{checks}"
+                );
+            } else {
+                assert_eq!(go(&rig, &run), GateStep::NeedsInfo, "{checks}");
+            }
+            assert_eq!(asked(&rig), 1, "{checks}: {:?}", rig.sim.comments());
+            assert_eq!(rig.sim.labels(), ["factory:needs-info"], "{checks}");
+            assert_eq!(creates(&rig), 0, "{checks}");
+            assert!(calls(&rig).contains(&end_of_build()), "{checks}");
+            assert!(
+                archived(&rig).iter().all(|gone| *gone == workspace()),
+                "{checks}"
+            );
+            assert!(!archived(&rig).is_empty(), "{checks}");
+            assert!(hub.lock().pulls[&12].draft, "{checks}");
+            assert_eq!(
+                rig.events(&run).last().unwrap().event,
+                "finished",
+                "{checks}"
+            );
+        }
+        assert!(cut_after_the_event > 0);
+    }
+
+    #[test]
+    fn a_post_that_landed_with_its_answer_lost_is_not_posted_again() {
+        let (rig, run, hub) = on("Do the thing.");
+        rig.sim.lose(NO_CRITERIA, 1);
+
+        assert!(try_go(&rig, &run).is_err());
+        assert_eq!(asked(&rig), 1);
+        assert!(
+            rig.events(&run)
+                .iter()
+                .all(|event| event.event != "questions_posted")
+        );
+
+        assert_eq!(go(&rig, &run), GateStep::NeedsInfo);
+        assert_eq!(asked(&rig), 1, "{:?}", rig.sim.comments());
+        assert_eq!(rig.sim.labels(), ["factory:needs-info"]);
+        assert_eq!(creates(&rig), 0);
+        ended_and_archived_once(&rig);
+        assert!(hub.lock().pulls[&12].draft);
+        assert_eq!(rig.events(&run).last().unwrap().event, "finished");
+    }
+
+    #[test]
+    fn a_gate_that_could_not_run_is_archived_or_left_before_the_run_asks_for_criteria() {
+        for (unreachable, ended) in [(1, "gate-archived 1"), (usize::MAX, "gate-left 1 ")] {
+            let (mut rig, run, _hub) = on(AC);
+            place(&mut rig, &run, 1, 1);
+            rig.step(&run, "gate-could-not-run 1 1 1 - disk full");
+            rig.sim.set_body("Do the thing.");
+            let mut step = GateStep::NotReady;
+            for pass in 0..12 {
+                if pass < unreachable {
+                    rig.worker
+                        .on_archive(Err(WorkerError::Unreachable("no route".into())));
+                }
+                step = go(&rig, &run);
+                if step == GateStep::NeedsInfo {
+                    break;
+                }
+                assert!(!has_step(&rig, &run, "questions-commenting"), "{ended}");
+                rig.clock.advance(Duration::from_secs(60));
+            }
+
+            assert_eq!(step, GateStep::NeedsInfo, "{ended}");
+            let steps = rig.steps(&run);
+            let at = |prefix: &str| steps.iter().position(|step| step.starts_with(prefix));
+            assert!(
+                at(ended).unwrap() < at("questions-commenting").unwrap(),
+                "{steps:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn with_acceptance_criteria_the_gate_goes_on_to_place() {
+        let (rig, run, _hub) = on(AC);
+        rig.worker.on_create(Ok(gate_ws(1)));
+        assert_ne!(go(&rig, &run), GateStep::NeedsInfo);
+    }
+
+    #[test]
+    fn an_issue_read_that_fails_places_nothing_posts_nothing_and_the_next_pass_places_the_gate() {
+        let (rig, run, _hub) = on(AC);
+        let issue_views = || {
+            rig.sim
+                .calls()
+                .iter()
+                .filter(|call| call.join(" ").contains("issue view"))
+                .count()
+        };
+        rig.sim.fail("issue view", 1);
+
+        assert!(matches!(try_go(&rig, &run), Err(RunError::Tracker(_))));
+        assert_eq!(issue_views(), 1);
+        assert_eq!(creates(&rig), 0);
+        assert_eq!(asked(&rig), 0);
+        assert_eq!(rig.sim.labels(), ["factory:building"]);
+        assert!(!has_step(&rig, &run, "questions-commenting"));
+        assert!(!rig.finished(&run));
+
+        rig.worker.on_create(Ok(gate_ws(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert_eq!(creates(&rig), 1);
+    }
+
+    #[test]
+    fn a_pass_with_the_key_on_reads_the_issue_once() {
+        let (rig, run, _hub) = on(AC);
+        rig.worker.on_create(Ok(gate_ws(1)));
+        let before = rig.sim.calls().len();
+
+        assert_eq!(go(&rig, &run), GateStep::Running);
+
+        let reads = rig.sim.calls()[before..]
+            .iter()
+            .filter(|call| call.join(" ").contains("issue view"))
+            .count();
+        assert_eq!(reads, 1);
+    }
+
+    fn snapped_with(body: &str, live: &str) -> (Rig, RunId, Arc<Hub>) {
+        let (mut rig, run, hub) = on(live);
+        let mut snapshot = (*snapshot_holding(&["factory:building"], &[LOGIN], UPDATED)).clone();
+        snapshot.issues[0].body = body.into();
+        rig.snapshot = Some(Arc::new(snapshot));
+        (rig, run, hub)
+    }
+
+    fn issue_views(rig: &Rig) -> usize {
+        rig.sim
+            .calls()
+            .iter()
+            .filter(|call| call.join(" ").contains("issue view"))
+            .count()
+    }
+
+    #[test]
+    fn criteria_the_snapshot_holds_place_the_gate_with_no_live_issue_read() {
+        let (rig, run, _hub) = snapped_with(AC, "Do the thing.");
+        rig.worker.on_create(Ok(gate_ws(1)));
+
+        assert_eq!(go(&rig, &run), GateStep::Running);
+
+        assert_eq!(creates(&rig), 1);
+        assert_eq!(asked(&rig), 0);
+        assert_eq!(issue_views(&rig), 0);
+    }
+
+    #[test]
+    fn a_snapshot_body_with_no_criteria_is_read_live_before_the_run_stops() {
+        let (rig, run, _hub) = snapped_with("Do the thing.", AC);
+        rig.worker.on_create(Ok(gate_ws(1)));
+
+        assert_eq!(go(&rig, &run), GateStep::Running);
+
+        assert_eq!(asked(&rig), 0);
+        assert_eq!(creates(&rig), 1);
+        assert_eq!(issue_views(&rig), 1);
+    }
+
+    #[test]
+    fn with_no_criteria_in_the_snapshot_or_live_the_run_asks_for_them_and_places_no_gate() {
+        let (rig, run, _hub) = snapped_with("Do the thing.", "Do the thing.");
+
+        assert_eq!(go(&rig, &run), GateStep::NeedsInfo);
+
+        assert_eq!(asked(&rig), 1);
+        assert_eq!(creates(&rig), 0);
+        assert_eq!(rig.sim.labels(), ["factory:needs-info"]);
+    }
+
+    #[test]
+    fn with_the_key_off_an_issue_with_no_criteria_is_gated_as_before() {
+        let (rig, run, _hub) = built();
+        rig.sim.set_body("Do the thing.");
+        rig.worker.on_create(Ok(gate_ws(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
     }
 }

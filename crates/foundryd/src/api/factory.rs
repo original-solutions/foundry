@@ -17,11 +17,6 @@
 //!   [`Workspaces::create_with`](crate::workspaces::Workspaces::create_with), `201 {id}`. A
 //!   second create with the same `tag` and `name` answers with the first workspace. A workspace
 //!   made whose setup could not be started is still `201`, with an `error` beside the `id`.
-//! - `POST /api/workspaces/{id}/factory/session` `{project, login, model, effort, message}`:
-//!   starts a factory session in the workspace on `message`, `201 {id}`. While a factory session
-//!   of the project runs in the workspace, it is `200 {id}` with that session, and nothing
-//!   starts, so a start sent again after its answer was lost starts no second session. A login
-//!   this machine holds no token for is `422`.
 //! - `POST /api/workspaces/{id}/factory/end`: ends each factory session of the workspace,
 //!   `204`. A forced archive is P1's carried archive route.
 //! - `POST /api/sessions/{id}/factory/message` `{message, only_if_prompts}`: sends `message` to
@@ -37,8 +32,7 @@
 //!   never will be.
 //! - `POST /api/terminals/{id}/tail`: the end of the terminal's output as plain text, at most
 //!   [`TAIL_LIMIT`] bytes. Only a workspace's setup terminal, where a setup or a gate runs, has
-//!   a tail. Any other is `404`: a session's, whose child holds a token, is read through its
-//!   turns.
+//!   a tail. Any other is `404`: a session's is read through its turns.
 //!
 //! A message is `{line, body}`: one line under [`LINE_LIMIT`] characters with no control
 //! character, and a body of at most [`BODY_LIMIT`] bytes with no NUL, or `null`. Anything else is
@@ -162,6 +156,7 @@ use super::{
     unprocessable_field,
 };
 use crate::coordinator::{Coordinator, CoordinatorError};
+use crate::factory::file_read::{Git, ReadError, file_read};
 use crate::factory::ledger::Ledger;
 use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
 use crate::factory::runs::RunError;
@@ -170,12 +165,12 @@ use crate::factory::vims::admission::{ROOM_PATH, RoomAsk};
 use crate::factory::vims::relay::Relay;
 use crate::factory::vims::relay::keyboard::{self, TakeOver};
 use crate::factory::vims::rules;
-use crate::factory::worker::Guard;
+use crate::factory::worker::{FactoryFile, Guard};
 use crate::factory::{ActingCoordinator, Leased, Leases, github_repo, status};
 use crate::git_auth::NoToken;
 use crate::secrets::{self, Secrets, redact};
 use crate::sessions::SessionError;
-use crate::sessions::factory::{FactoryStart, SendRefused, runs_in, runs_on};
+use crate::sessions::factory::{FactoryStart, GateStart, SendRefused, runs_in, runs_on};
 use crate::sessions::turns::TurnText;
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
@@ -215,6 +210,7 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::Create => create(api, &body).await,
         Worker::Start(id) => start(api, id, &body).await,
         Worker::End(id) => end(api, id).await,
+        Worker::File(id) => file(api, id, &body).await,
         Worker::Message(id) => message(api, id, &body).await,
         Worker::Turn(id) => turn(api, id, &body).await,
         Worker::Tail(id) => tail(api, id).await,
@@ -399,8 +395,6 @@ impl Sent {
     }
 }
 
-// --- workspaces ---
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Create {
@@ -472,7 +466,8 @@ fn one_word(what: &str, text: &str) -> Result<(), ApiError> {
 #[serde(deny_unknown_fields)]
 struct Start {
     project: ProjectId,
-    login: String,
+    #[serde(default)]
+    login: Option<String>,
     model: String,
     effort: String,
     message: Sent,
@@ -483,11 +478,19 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
     one_word("a model", &start.model)?;
     one_word("an effort", &start.effort)?;
     let first = start.message.checked()?;
-    let factory = FactoryStart {
-        project: start.project,
-        login: start.login,
-        model: start.model,
-        effort: start.effort,
+    let project = start.project;
+    let factory = match start.login {
+        Some(login) => Begin::Login(FactoryStart {
+            project,
+            login,
+            model: start.model,
+            effort: start.effort,
+        }),
+        None => Begin::Gate(GateStart {
+            project,
+            model: start.model,
+            effort: start.effort,
+        }),
     };
     let (sessions, store, me) = (api.sessions.clone(), api.store.clone(), api.peers.me());
     // The workspace's lifecycle lock is held from the look to the start, so two starts of one
@@ -497,7 +500,7 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
         .start_in(id, move |worktree| async move {
             // Only the project's factory sessions that run here are read, each by its id, and
             // the one with the lowest version answers.
-            let running = sessions.factory_sessions(factory.project);
+            let running = sessions.factory_sessions(project);
             let found = on_store(&store, move |store| {
                 let mut found: Option<(u64, SessionId)> = None;
                 for session in running {
@@ -514,13 +517,28 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
             })
             .await?;
             if let Some(session) = found {
+                let gated = sessions.is_gate_session(session);
+                if gated != matches!(factory, Begin::Gate(_)) {
+                    return Err(ApiError::Rejected(
+                        StatusCode::CONFLICT,
+                        "a factory session of another kind already runs in this workspace"
+                            .to_owned(),
+                    ));
+                }
                 return Ok(Started::Running(session));
             }
-            sessions
-                .start_factory(id, &worktree, factory, first)
-                .await
-                .map(Started::New)
-                .map_err(start_refused)
+            match factory {
+                Begin::Login(factory) => {
+                    sessions.start_factory(id, &worktree, factory, first).await
+                }
+                Begin::Gate(gate) => {
+                    sessions
+                        .start_gate_session(id, &worktree, gate, first)
+                        .await
+                }
+            }
+            .map(Started::New)
+            .map_err(start_refused)
         })
         .await?;
     Ok(match started {
@@ -529,6 +547,11 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
             Json(serde_json::json!({ "id": session.to_string() })).into_response()
         }
     })
+}
+
+enum Begin {
+    Login(FactoryStart),
+    Gate(GateStart),
 }
 
 /// What a factory start did.
@@ -562,7 +585,113 @@ async fn end(api: &Api, id: WorkspaceId) -> Result<Response, ApiError> {
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-// --- sessions ---
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileAsk {
+    path: String,
+    commit: String,
+}
+
+fn factory_file_named(path: &str) -> Option<FactoryFile> {
+    [FactoryFile::AcReceipt, FactoryFile::ReviewResult]
+        .into_iter()
+        .find(|file| file.path() == path)
+}
+
+fn is_commit(commit: &str) -> bool {
+    commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+async fn file(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
+    let ask: FileAsk = read(body)?;
+    let Some(file) = factory_file_named(&ask.path) else {
+        return Err(ApiError::Rejected(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "path is not a factory file this route reads".to_owned(),
+        ));
+    };
+    if !is_commit(&ask.commit) {
+        return Err(ApiError::Rejected(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "commit is not a commit sha".to_owned(),
+        ));
+    }
+    let me = api.peers.me();
+    let owned = on_store(&api.store, move |store| store.workspace(id))
+        .await?
+        .is_some_and(|record| record.owner == me);
+    if !owned {
+        return Err(ApiError::NotFound(format!("no workspace {id} here")));
+    }
+    let commit = ask.commit;
+    let found = api
+        .workspaces
+        .start_in(id, move |worktree| async move {
+            Ok::<_, ApiError>(
+                file_read(
+                    &Git::new(),
+                    &worktree,
+                    file,
+                    &commit,
+                    super::carry::CARRIED_FILE,
+                )
+                .await,
+            )
+        })
+        .await?
+        .map_err(|e| match e {
+            ReadError::BadCommit => ApiError::Rejected(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "commit is not a commit of this workspace".to_owned(),
+            ),
+            ReadError::Failed(why) => {
+                ApiError::Rejected(StatusCode::SERVICE_UNAVAILABLE, why.to_owned())
+            }
+        })?;
+    let value = serde_json::to_value(found).map_err(|e| {
+        ApiError::Rejected(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("the file read could not be answered: {e}"),
+        )
+    })?;
+    let secrets = api.secrets.clone();
+    let value = blocking(move || hidden(value, secrets.as_deref())).await??;
+    Ok(Json(value).into_response())
+}
+
+fn hidden(mut value: Value, secrets: Option<&dyn Secrets>) -> Result<Value, ApiError> {
+    secrets
+        .map_or(Err(Unreadable), |secrets| {
+            hide_answer(&mut value, &|text| secrets::hide_known(text, secrets))
+        })
+        .map(|()| value)
+        .map_err(|Unreadable| {
+            ApiError::Rejected(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the secret store could not be read, so the answer, which must have the known \
+                 secrets hidden, is not shown"
+                    .to_owned(),
+            )
+        })
+}
+
+fn hide_answer(value: &mut Value, hide: &dyn Fn(&str) -> String) -> Result<(), Unreadable> {
+    let keys: Vec<String> = value
+        .get("texts")
+        .and_then(Value::as_object)
+        .map(|texts| texts.keys().cloned().collect())
+        .unwrap_or_default();
+    let mut shown = Value::Array(keys.iter().cloned().map(Value::String).collect());
+    hide_strings(&mut shown, hide)?;
+    if let Some(texts) = value.get_mut("texts").and_then(Value::as_object_mut) {
+        for (key, hidden) in keys.iter().zip(shown.as_array().into_iter().flatten()) {
+            if hidden.as_str() != Some(key.as_str()) {
+                texts.remove(key);
+            }
+        }
+    }
+    hide_strings(value, hide)
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -681,8 +810,6 @@ async fn turn(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiErr
     ))
 }
 
-// --- terminals ---
-
 /// Only a terminal this machine owns that its workspace's record names as its setup has a tail.
 /// The setup terminal is named only once it has started, and a session's terminal never is, so
 /// a session's terminal has no tail even before its session's record is written.
@@ -729,8 +856,6 @@ fn last_bytes(text: &str, max: usize) -> &str {
     }
     &text[at..]
 }
-
-// --- the Factory view ---
 
 /// The start every repo URL a factory may be turned on for has.
 pub const GITHUB_HTTPS: &str = "https://github.com/";
@@ -1926,12 +2051,141 @@ mod tests {
         hide_strings(&mut value, &unreadable).unwrap();
     }
 
+    mod hidden_answer {
+        use super::*;
+
+        const SECRET: &str = "ghp_0123456789abcdefghij";
+
+        fn hide(text: &str) -> String {
+            text.replace(SECRET, "***")
+        }
+
+        #[test]
+        fn a_test_text_key_that_hiding_changes_is_dropped_with_its_text() {
+            let mut value = serde_json::json!({
+                "text": format!("receipt {SECRET}"),
+                "head": SECRET,
+                "status": [format!("a/{SECRET}.rs")],
+                "blobs": [format!("tests/{SECRET}.rs"), "tests/ok.rs"],
+                "too_large": [format!("tests/{SECRET}.big")],
+                "texts": {
+                    format!("tests/{SECRET}.rs"): "body",
+                    "tests/ok.rs": format!("fn ok() {{ \"{SECRET}\" }}"),
+                },
+            });
+
+            hide_answer(&mut value, &hide).unwrap();
+
+            let shown = value.to_string();
+            assert!(!shown.contains(SECRET), "{shown}");
+            assert_eq!(
+                value["texts"],
+                serde_json::json!({"tests/ok.rs": "fn ok() { \"***\" }"})
+            );
+            assert_eq!(value["head"], "***");
+            assert_eq!(value["status"], serde_json::json!(["a/***.rs"]));
+            assert_eq!(
+                value["blobs"],
+                serde_json::json!(["tests/***.rs", "tests/ok.rs"])
+            );
+            assert_eq!(value["too_large"], serde_json::json!(["tests/***.big"]));
+        }
+
+        #[test]
+        fn an_unreadable_store_hides_nothing_and_is_an_error() {
+            let unreadable = |_: &str| crate::secrets::HIDDEN_UNREADABLE.to_owned();
+            let mut value = serde_json::json!({"texts": {"a": "b"}});
+
+            assert!(hide_answer(&mut value, &unreadable).is_err());
+            assert_eq!(value, serde_json::json!({"texts": {"a": "b"}}));
+        }
+
+        fn holding_the_secret() -> crate::api::test_secrets::Switch {
+            let store = crate::api::test_secrets::Switch::default();
+            store.set("github:softfac-bot", SECRET).unwrap();
+            store
+        }
+
+        fn answer() -> Value {
+            serde_json::json!({
+                "text": format!("receipt {SECRET}"),
+                "status": [format!("a/{SECRET}.rs")],
+                "texts": {
+                    format!("tests/{SECRET}.rs"): "body",
+                    "tests/ok.rs": format!("fn ok() {{ \"{SECRET}\" }}"),
+                },
+            })
+        }
+
+        fn refused(answered: Result<Value, ApiError>) -> bool {
+            matches!(
+                answered,
+                Err(ApiError::Rejected(StatusCode::SERVICE_UNAVAILABLE, why)) if !why.contains(SECRET)
+            )
+        }
+
+        #[test]
+        fn the_route_hides_a_held_secret_in_every_string_and_drops_a_key_it_changes() {
+            let store = holding_the_secret();
+
+            let Ok(shown) = hidden(answer(), Some(&store)) else {
+                panic!("a readable store refused the answer");
+            };
+
+            assert!(!shown.to_string().contains(SECRET), "{shown}");
+            assert_eq!(
+                shown["texts"],
+                serde_json::json!({"tests/ok.rs": "fn ok() { \"***\" }"})
+            );
+        }
+
+        #[test]
+        fn the_route_answers_503_and_shows_nothing_when_the_store_cannot_be_read() {
+            let store = holding_the_secret();
+            store.readable(false);
+
+            assert!(refused(hidden(answer(), Some(&store))));
+        }
+
+        #[test]
+        fn the_route_answers_503_and_shows_nothing_with_no_secret_store() {
+            assert!(refused(hidden(answer(), None)));
+        }
+    }
+
     #[test]
     fn a_tail_is_cut_to_its_last_bytes_on_a_character_boundary() {
         let text = format!("é{}", "x".repeat(10));
         assert_eq!(last_bytes(&text, 11), "x".repeat(10));
         assert_eq!(last_bytes(&text, 12), text);
         assert_eq!(last_bytes("short", TAIL_LIMIT), "short");
+    }
+
+    mod factory_file {
+        use super::*;
+
+        #[test]
+        fn only_the_two_factory_files_are_named_and_a_commit_is_hex() {
+            assert_eq!(
+                factory_file_named(".factory/ac-receipt.txt"),
+                Some(FactoryFile::AcReceipt)
+            );
+            assert_eq!(
+                factory_file_named(".factory/review-result.txt"),
+                Some(FactoryFile::ReviewResult)
+            );
+            assert_eq!(factory_file_named(".factory/other.txt"), None);
+            assert_eq!(factory_file_named("../.factory/ac-receipt.txt"), None);
+            assert!(is_commit("0123456789abcdef0123456789abcdef01234567"));
+            assert!(!is_commit("abc123"));
+            assert!(is_commit("0123456789ABCDEF0123456789abcdef01234567"));
+            assert!(!is_commit("0123456789abcdef0123456789abcdef0123456"));
+            assert!(!is_commit("0123456789abcdef0123456789abcdef0123456g"));
+            assert!(!is_commit(""));
+            assert!(!is_commit("--all"));
+            assert!(!is_commit("HEAD"));
+            assert!(!is_commit(&"a".repeat(41)));
+        }
     }
 }
 

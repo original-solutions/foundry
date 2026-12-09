@@ -3441,3 +3441,61 @@ mod field_lessons {
         assert_eq!(runs(&f), before);
     }
 }
+
+#[tokio::test]
+async fn a_session_is_at_rest_from_a_stop_that_lists_nothing_until_its_next_turn_restarts_included()
+{
+    let f = Fixture::new(
+        "- wait_input\n\
+         - hook: {event: SessionStart}\n\
+         - wait_input\n\
+         - hook: {event: Stop, background_tasks: []}\n\
+         - wait_input\n\
+         - hook: {event: UserPromptSubmit}\n\
+         - wait_input\n\
+         - hook: {event: StopFailure, error: rate_limit}\n\
+         - wait_input\n\
+         - hook: {event: Stop, background_tasks: []}\n\
+         - wait_input\n\
+         - hook: {event: SessionEnd}\n\
+         - exit: 0\n",
+    )
+    .await;
+    let id = f.start().await;
+    f.enter(id).await;
+    f.until_state(id, SessionState::Idle).await;
+    assert!(!f.sessions.at_rest(id), "nothing is known before a turn");
+
+    f.enter(id).await;
+    until("the stop to be marked", || f.sessions.at_rest(id)).await;
+    let restarted = Sessions::new(
+        f.me,
+        f.store.clone(),
+        f.terminals.clone(),
+        f.data.path(),
+        Config {
+            claude: Vec::new(),
+            claude_json: f.claude_json(),
+            hook_port: f.port,
+            gateway_url: None,
+        },
+    );
+    assert!(restarted.at_rest(id));
+
+    f.enter(id).await;
+    f.until_state(id, SessionState::Working).await;
+    assert!(!f.sessions.at_rest(id));
+
+    f.enter(id).await;
+    f.until_state(id, SessionState::Idle).await;
+    assert!(
+        !f.sessions.at_rest(id),
+        "a failed turn says nothing of what still runs"
+    );
+
+    f.enter(id).await;
+    until("the stop to be marked", || f.sessions.at_rest(id)).await;
+    f.enter(id).await;
+    until("the exit to be seen", || f.files_gone(id)).await;
+    assert!(!f.sessions.at_rest(id));
+}

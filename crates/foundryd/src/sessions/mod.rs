@@ -437,6 +437,10 @@ impl Sessions {
             .with_state(self.inner.clone())
     }
 
+    pub fn at_rest(&self, id: SessionId) -> bool {
+        at_rest_file(&self.inner.dir, id).exists()
+    }
+
     /// What each of this daemon's sessions is for and doing, from its hooks since it started.
     pub fn briefs(&self) -> HashMap<SessionId, brief::Brief> {
         lock(&self.inner.live)
@@ -525,6 +529,24 @@ impl Inner {
         prompt: Option<&str>,
         factory: Option<&FactoryLaunch>,
     ) -> Result<SessionId, SessionError> {
+        let kind = factory.map_or(Kind::Plain, Kind::Factory);
+        self.start_kind(workspace, worktree, model, prompt, kind)
+            .await
+    }
+
+    async fn start_kind(
+        self: Arc<Self>,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        model: &str,
+        prompt: Option<&str>,
+        kind: Kind<'_>,
+    ) -> Result<SessionId, SessionError> {
+        let (factory, gate) = match kind {
+            Kind::Plain => (None, false),
+            Kind::Factory(launch) => (Some(launch), false),
+            Kind::Gate(launch) => (Some(launch), true),
+        };
         // The key is read now, so one stored since the daemon started is used, and a start with
         // a URL and none, or with no login, stops before it writes anything.
         let gateway = self.gateway_now().await?;
@@ -616,6 +638,7 @@ impl Inner {
                             workspace,
                             body.as_deref(),
                             &hider,
+                            gate,
                         )?;
                         let stage = claude::stage_factory_skill(&data, skill_file.as_deref())?;
                         Ok((body_path, stage))
@@ -697,6 +720,9 @@ impl Inner {
                 let ended = state.ended.get(&workspace).copied().unwrap_or(0) != factory.generation;
                 if !ended {
                     state.marks.insert(id, factory.project);
+                    if gate {
+                        state.gate.insert(id);
+                    }
                     state.workspaces.insert(id, workspace);
                     // A new session has no record yet, so its counts are zeros.
                     state.counts.insert(id, turns::Tally::default());
@@ -984,6 +1010,28 @@ impl Inner {
         });
         lock(&self.live).insert(id, live.clone());
         live
+    }
+
+    async fn mark_at_rest(&self, live: &Arc<Live>, at_rest: bool) -> Result<(), SessionError> {
+        let _body = live.body.lock().await;
+        if !self.is_live(live) {
+            return Ok(());
+        }
+        let file = at_rest_file(&self.dir, live.id);
+        blocking(move || {
+            if at_rest {
+                return std::fs::write(&file, "");
+            }
+            match std::fs::remove_file(&file) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            }
+        })
+        .await?
+        .map_err(|source| SessionError::Io {
+            what: "the mark of a session at rest".into(),
+            source,
+        })
     }
 
     /// The URL session `id`'s hooks post to.
@@ -1415,6 +1463,13 @@ struct FirstPrompt {
     pending: Option<Arc<AtomicBool>>,
 }
 
+#[derive(Clone, Copy)]
+enum Kind<'a> {
+    Plain,
+    Factory(&'a FactoryLaunch),
+    Gate(&'a FactoryLaunch),
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Awaited {
     Prompt(Bytes),
@@ -1683,9 +1738,21 @@ const GIVEN: &str = ".given";
 
 const PROMPT: &str = ".prompt.md";
 
-fn every_file(dir: &Path, id: SessionId) -> [PathBuf; 4] {
+const AT_REST: &str = ".at-rest";
+
+fn every_file(dir: &Path, id: SessionId) -> [PathBuf; 5] {
     let (settings, curl, given) = files(dir, id);
-    [settings, curl, given, prompt_file(dir, id)]
+    [
+        settings,
+        curl,
+        given,
+        prompt_file(dir, id),
+        at_rest_file(dir, id),
+    ]
+}
+
+fn at_rest_file(dir: &Path, id: SessionId) -> PathBuf {
+    dir.join(format!("{id}{AT_REST}"))
 }
 
 fn prompt_file(dir: &Path, id: SessionId) -> PathBuf {
