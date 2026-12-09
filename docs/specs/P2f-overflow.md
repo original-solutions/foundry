@@ -233,6 +233,7 @@ No test spends a model call or Vims credit. Vims is the fake P2c's tests use.
 - With neither, the issue is left, the project is waiting, machines are kept for it, and the reason reads "no machine can take it now: {reasons}, and Vims cannot take it: {why}", and "waiting behind {names}, and Vims cannot take it: {why}" when the machines were kept.
 - With every machine kept for a stronger project and Vims with room, the claim goes to Vims.
 - Vims not answering, a Vims step waiting on a refusal, a failed claiming condition and logins that are not `host:vims.login` alone each rule Vims out, and the claim goes to a machine with room.
+- With both switches on, `factory:<project>.logins` exactly `host:vims.login` and `host:<project>.login` another login, a pass rules Vims out: the claim goes to a machine with room, and with none the reason names the failed condition.
 - A pool hold (PP7) holds the issue from both hosts with PP's text, and asks neither.
 - With no run slot, nothing is claimed on either host, with P2's reason.
 - After the pass finds no machine, a later issue asks Vims; after it finds no Vims room, a later issue does not ask again; with both cached, the issue is left without a blockers read.
