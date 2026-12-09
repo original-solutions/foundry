@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::{FactorySettings, HostSession, Power};
+use foundry_proto::factory::{FactorySettings, HostSession, Power, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 
 use crate::clock::Clock;
@@ -180,6 +180,10 @@ impl Relay {
 
     pub fn record_of(&self, session: SessionId) -> Result<Option<HostSession>, StoreError> {
         lock(&self.store).newest_host_session(session)
+    }
+
+    pub fn events_of(&self, run: &RunId) -> Result<Vec<RunEvent>, StoreError> {
+        lock(&self.store).run_events(run)
     }
 
     pub fn standing(&self, session: SessionId) -> Option<Standing> {

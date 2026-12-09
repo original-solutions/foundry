@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
-use foundry_proto::factory::{HostSession, Keyboard, Power, SessionTask};
+use foundry_proto::factory::{HostSession, Keyboard, Power, RunEvent, SessionTask};
 use foundry_proto::state::SessionState;
 
 use super::ends::{Rounds, key_at};
@@ -59,10 +59,7 @@ pub(super) fn reading(record: &HostSession) -> Reading {
 }
 
 pub(super) enum Unowned {
-    Run {
-        vims: String,
-        record: Box<HostSession>,
-    },
+    Run { vims: String, power: Power },
     Unknown(StoreError),
     NotRun,
 }
@@ -71,6 +68,7 @@ pub(super) fn unowned(
     run: &RunId,
     entry: &VimsWorkspace,
     record: Result<Option<HostSession>, StoreError>,
+    launched: impl FnOnce() -> Result<bool, StoreError>,
 ) -> Unowned {
     let Some(vims) = entry.vims_id.clone().filter(|_| !turns_ending(entry)) else {
         return Unowned::NotRun;
@@ -80,11 +78,31 @@ pub(super) fn unowned(
         Ok(Some(record)) if record.task == (SessionTask::Factory { run: run.clone() }) => {
             Unowned::Run {
                 vims,
-                record: Box::new(record),
+                power: record.power,
             }
         }
-        Ok(_) => Unowned::NotRun,
+        Ok(Some(_)) => Unowned::NotRun,
+        Ok(None) => match launched() {
+            Err(error) => Unowned::Unknown(error),
+            Ok(true) => Unowned::Run {
+                vims,
+                power: Power::Running,
+            },
+            Ok(false) => Unowned::NotRun,
+        },
     }
+}
+
+pub(super) fn launched(events: &[RunEvent], session: SessionId) -> bool {
+    let thread = session.to_string();
+    events.iter().any(|event| {
+        event.event == names::SESSION_LAUNCHED
+            && event
+                .data
+                .get("thread_id")
+                .and_then(serde_json::Value::as_str)
+                == Some(thread.as_str())
+    })
 }
 
 impl VimsView {
@@ -137,10 +155,15 @@ impl VimsView {
                     ),
                     None => {
                         if relay.standing(session).is_none() {
-                            match unowned(&host.run, w, relay.record_of(session)) {
+                            let ran = || {
+                                relay
+                                    .events_of(&host.run)
+                                    .map(|events| launched(&events, session))
+                            };
+                            match unowned(&host.run, w, relay.record_of(session), ran) {
                                 Unowned::NotRun => continue,
                                 Unowned::Unknown(error) => tracing::warn!(
-                                    "relay: the record of session {session} could not be read: {error}"
+                                    "relay: whether session {session} is the run's could not be read: {error}"
                                 ),
                                 Unowned::Run { .. } => {}
                             }
@@ -238,7 +261,8 @@ impl VimsWorker<'_> {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .newest_host_session(session);
-            let Unowned::Run { vims, record } = unowned(&run, &entry, record) else {
+            let ran = || self.launched_in(&run, session);
+            let Unowned::Run { vims, power } = unowned(&run, &entry, record, ran) else {
                 continue;
             };
             relay.own(Plan {
@@ -246,10 +270,10 @@ impl VimsWorker<'_> {
                 workspace: workspace_id(&run, entry.role),
                 vims,
                 project: self.scope.project,
-                task: record.task,
+                task: SessionTask::Factory { run: run.clone() },
                 generation,
                 vcpu: entry.vcpu.unwrap_or(UNSIZED_VCPU),
-                power: record.power,
+                power,
                 launch: None,
                 prompt: None,
             });
@@ -273,14 +297,25 @@ impl VimsWorker<'_> {
         });
     }
 
-    fn unrecorded(&self, session: SessionId) -> bool {
-        matches!(
-            self.store
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .newest_host_session(session),
-            Ok(None)
-        )
+    fn launched_in(&self, run: &RunId, session: SessionId) -> Result<bool, StoreError> {
+        let events = self
+            .store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .run_events(run)?;
+        Ok(launched(&events, session))
+    }
+
+    fn unlaunched(&self, run: &RunId, entry: &VimsWorkspace) -> bool {
+        let session = session_id(run, entry.role);
+        let record = self
+            .store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .newest_host_session(session);
+        let unrecorded = matches!(record, Ok(None));
+        let ran = || self.launched_in(run, session);
+        unrecorded && matches!(unowned(run, entry, record, ran), Unowned::NotRun)
     }
 
     fn relay_keyboard(&self, relay: &Relay, session: SessionId) -> Option<Keyboard> {
@@ -611,7 +646,7 @@ impl VimsWorker<'_> {
             return Err(SendRefused::NoSuchSession);
         }
         if !relay.owns(session) {
-            if self.unrecorded(session) {
+            if self.unlaunched(run, entry) {
                 return Err(SendRefused::NoSuchSession);
             }
             return Err(SendRefused::Failed {
@@ -768,7 +803,7 @@ impl VimsWorker<'_> {
             return end(sent);
         }
         match relay.with(session, |owner, ctx| (owner.kill(ctx), owner.sent())) {
-            None if self.unrecorded(session) => Ok(()),
+            None if self.unlaunched(run, entry) => Ok(()),
             None => Err(WorkerError::Unreachable(
                 "the relay holds no owner for the session yet, so it is not killed yet".into(),
             )),
