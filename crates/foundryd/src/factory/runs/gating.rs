@@ -178,25 +178,26 @@
 //!
 //! **An attempt gated in CI** (`gate_in_ci`, `docs/specs/ci-gate.md`). Before step 4 places
 //! anything, after the conflict check, a project with `gate_in_ci` chooses where the attempt is
-//! gated (`choose`): a base that is not the default branch is gated locally; otherwise the
-//! changed files are read, every page, then the pull request again, and a head or base that
-//! moved between the two reads records nothing (`NotReady`, the next pass chooses again). A path
-//! that is `.github` or under it, before or after a rename, or a list of `MAX_LISTED_FILES` or
-//! more, is gated locally, exactly as without the key. Anything else records
-//! `ci-waiting <attempt> <head> <generation> <ms> <base>` (`Step::CiWaiting`, which holds
-//! the time worked as a gate's checkout does), places no workspace and takes no slot. Each pass
-//! while it waits (`wait_ci`) reads the pull request and the Actions-only checks on the
-//! recorded head (`Tracker::actions_checks`) and takes the first that holds: merged or closed
-//! ends the run with no pass; a head or base that moved is `gate-head-moved` and the next attempt
-//! is chosen again (a base off the run's goes through the binding check first), before any
+//! gated (`choose`): a base that is not the default branch is gated locally; otherwise the changed
+//! files are read, every page, then the pull request again, and a head or base that moved between
+//! the two reads records nothing (`NotReady`, the next pass chooses again). A path that is
+//! `.github` or under it, before or after a rename, or a list of `MAX_LISTED_FILES` or more, is
+//! gated locally, exactly as without the key. Anything else records `ci-waiting <attempt> <head>
+//! <generation> <ms> <base>` (`Step::CiWaiting`, which holds the time worked as a gate's checkout
+//! does), places no workspace and takes no slot unless `review_gate` places a gate session
+//! (`ci.rs`), which takes a gate slot, holds a red check, and must store an accepted receipt before
+//! `gate-passed`. Each pass while it waits (`wait_ci`) reads the pull request and the Actions-only
+//! checks on the recorded head (`Tracker::actions_checks`) and takes the first that holds: merged
+//! or closed ends the run with no pass; a head or base that moved is `gate-head-moved` and the next
+//! attempt is chosen again (a base off the run's goes through the binding check first), before any
 //! check is read, so the old head's cancelled runs spend no retry; a decision on record stands;
-//! GitHub's conflict fails the attempt with the conflict message; a failed check is sent back as
-//! a check failure; pending or missing waits up to `checks_minutes` from the wait's start, on
-//! the clock the checks wait uses (a takeover restarts it with a `checks-waiting` step), then is
-//! stuck (`checks-timed-out`); all passed records the attempt's `gate_command` lines (one per
-//! check, `required check <name>`, exit code 0, and 1 for a failed one on a failure) and its
-//! `gate_finished`, so the attempt counts as any other, then `gate-passed`, then the read with
-//! each check's result and link, and finishes the pass as step 7 does, the results comment
+//! GitHub's conflict fails the attempt with the conflict message; a failed check is sent back as a
+//! check failure; pending or missing waits up to `checks_minutes` from the wait's start, on the
+//! clock the checks wait uses (a takeover restarts it with a `checks-waiting` step), then is stuck
+//! (`checks-timed-out`); all passed records the attempt's `gate_command` lines (one per check,
+//! `required check <name>`, exit code 0, and 1 for a failed one on a failure) and its
+//! `gate_finished`, so the attempt counts as any other, then `gate-passed`, then the read with each
+//! check's result and link, and finishes the pass as step 7 does, the results comment
 //! (`gate::ci_results_comment`) built from that recorded read. A read that fails in the wait
 //! decides nothing and is the pass's error until `checks_minutes` have passed, then the run is
 //! stuck naming what could not be read. A pass gated in CI that a later pass finds on record is
@@ -500,27 +501,33 @@ pub fn end_gate_sessions(ctx: &RunContext<'_>, events: &[RunEvent]) -> Result<()
         .in_flight()
         .filter(|(_, req)| req.session && req.receipt.is_none())
     {
-        if let Some(created) = req.created.as_deref()
-            && session_live(ctx, req)?
-        {
-            ctx.end_sessions(workspace_id(created)?)?;
+        let Some(created) = req.created.as_deref() else {
+            continue;
+        };
+        let state = session_shown(ctx, req)?;
+        if state.is_some_and(SessionState::is_ended) {
+            continue;
+        }
+        match ctx.end_sessions(workspace_id(created)?) {
+            Ok(()) => {}
+            Err(RunError::Worker(_)) if !live(state) => {}
+            Err(error) => return Err(error),
         }
     }
     Ok(())
 }
 
-fn session_live(ctx: &RunContext<'_>, req: &Req) -> Result<bool, RunError> {
-    let Some(started) = req.session_id.as_deref() else {
-        return Ok(false);
-    };
-    Ok(ctx
-        .view
-        .session_state(session_id(started)?)
-        .is_some_and(|state| !state.is_ended()))
+fn session_shown(ctx: &RunContext<'_>, req: &Req) -> Result<Option<SessionState>, RunError> {
+    let id = req.session_id.as_deref().map(session_id).transpose()?;
+    Ok(id.and_then(|id| ctx.view.session_state(id)))
+}
+
+fn live(state: Option<SessionState>) -> bool {
+    state.is_some_and(|state| !state.is_ended() && state != SessionState::Unreachable)
 }
 
 fn end_live_in(ctx: &RunContext<'_>, req: &Req) -> Result<(), RunError> {
-    if session_live(ctx, req)? {
+    if live(session_shown(ctx, req)?) {
         end_session_in(ctx, req)
     } else {
         Ok(())
@@ -2053,8 +2060,7 @@ impl Gate<'_, '_> {
         if pull.mergeable == Mergeable::Conflicting {
             return self.conflicted(seen, attempt, pull, turn);
         }
-        // With `gate_in_ci`, a pull request into the default branch that changes nothing under
-        // `.github/` is gated on its checks, with no workspace and no slot.
+        // With `gate_in_ci`, a default-branch pull request outside `.github/` is gated in CI.
         match self.choose(&pull)? {
             Choice::Local => {}
             Choice::Again => return Ok(GateStep::NotReady),
