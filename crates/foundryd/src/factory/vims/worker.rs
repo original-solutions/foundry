@@ -3296,6 +3296,7 @@ impl Worker for VimsWorker<'_> {
             self.followed(vims, &run, role, self.create_from(&run, role)),
         )?;
         if !matches!(followed, Followed::Taken { .. }) && self.entry(&run, role).is_some() {
+            self.state.clear_wait(id, self.now_ms());
             return Err(no_longer_shown(&run, role));
         }
         if !matches!(followed, Followed::Never(1)) {
