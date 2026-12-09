@@ -493,6 +493,7 @@ impl Gate<'_, '_> {
                     "gate-session-started",
                     Some(req.attempt),
                 )?,
+                Err(WorkerError::Unreachable(_)) => return Ok(GateStep::Running),
                 Err(error) => {
                     let (_, log) = self.fresh()?;
                     let fresh = log
