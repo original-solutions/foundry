@@ -8906,6 +8906,7 @@ mod typed_step {
             "CiWaiting" => !log.ci.is_empty(),
             "GateHeadMoved" => !log.moved.is_empty(),
             "GateSessionRetried" => !log.gates.retried.is_empty(),
+            "GateSessionStuck" => !log.session_stuck.is_empty(),
             "GateMovedWhilePending" => !log.free_moves.is_empty(),
             "GateFailing" => !log.failing.is_empty(),
             "GateReadyMarked" => !log.ready_marked.is_empty(),
@@ -8923,6 +8924,7 @@ mod typed_step {
                 | "CiWaiting"
                 | "GateHeadMoved"
                 | "GateSessionRetried"
+                | "GateSessionStuck"
                 | "GateMovedWhilePending"
                 | "GateFailing"
                 | "GateReadyMarked"
@@ -11181,7 +11183,7 @@ mod gate_session_in_ci {
         view_at(rig, run, build, gate, gone, 1);
     }
 
-    fn view_at(
+    pub(super) fn view_at(
         rig: &mut Rig,
         run: &RunId,
         build: SessionState,
@@ -12286,6 +12288,43 @@ mod gate_session_retries_writes_and_waits {
     }
 
     #[test]
+    fn a_fifth_turn_with_no_receipt_ends_its_live_session_before_the_run_sticks() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        for _ in 0..5 {
+            rig.worker.on_start_session(Ok(gsession(1)));
+        }
+        for _ in 0..4 {
+            crash(&mut rig, &run, 1);
+            assert_eq!(go(&rig, &run), GateStep::Running);
+        }
+        idle(&mut rig, &run, 1);
+        rig.worker.on_factory_file(Ok(FileRead {
+            head: HEAD.into(),
+            ..FileRead::default()
+        }));
+        assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+        assert_eq!(stuck_code(&rig, &run), "gate-could-not-run");
+        let all = calls(&rig);
+        let last_start = all
+            .iter()
+            .rposition(|call| matches!(call, Call::StartGateSession { .. }))
+            .unwrap();
+        let last_end = all
+            .iter()
+            .rposition(|call| {
+                *call
+                    == Call::EndSessions {
+                        workspace: gate_ws(1),
+                    }
+            })
+            .unwrap();
+        assert_eq!(starts(&rig).len(), 5);
+        assert!(last_end > last_start);
+        assert!(!archived(&rig).contains(&gate_ws(1)));
+    }
+
+    #[test]
     fn a_placement_failure_and_crashes_share_one_count_and_the_fifth_sticks() {
         let (mut rig, run, _hub) = on();
         rig.worker
@@ -12437,20 +12476,48 @@ mod gate_session_retries_writes_and_waits {
             None,
         );
         assert!(try_go(&rig, &run).is_err());
-        if ended(&rig, 1) {
-            idle(&mut rig, &run, 1);
-            rig.worker.on_factory_file(Ok(FileRead {
-                head: HEAD.into(),
-                ..FileRead::default()
-            }));
-            rig.worker.on_start_session(Ok(gsession(1)));
-        }
+        assert!(ended(&rig, 1));
+        assert!(!rig.finished(&run));
+        assert!(has_step(
+            &rig,
+            &run,
+            "gate-session-stuck 1 1 gate-session-waited"
+        ));
+        idle(&mut rig, &run, 1);
+        rig.worker.on_factory_file(Ok(FileRead {
+            head: HEAD.into(),
+            ..FileRead::default()
+        }));
+        rig.worker.on_start_session(Ok(gsession(1)));
         assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
         assert_eq!(stuck_code(&rig, &run), "gate-session-waited");
         assert_eq!(starts(&rig).len(), 1);
+        assert_eq!(reads(&rig), 0);
         assert!(!has_step(&rig, &run, "gate-session-retried"));
-        assert!(ended(&rig, 1));
         assert!(!archived(&rig).contains(&gate_ws(1)));
+    }
+
+    #[test]
+    fn a_wrote_verdict_survives_a_stuck_path_that_fails_once() {
+        let (mut rig, run, hub) = on();
+        green(&hub);
+        placed(&mut rig, &run, 1);
+        idle(&mut rig, &run, 1);
+        rig.worker
+            .on_keep(Err(WorkerError::Failed("keep refused".into())));
+        rig.worker.on_factory_file(Ok(read_with(MOVED, &[])));
+        assert!(try_go(&rig, &run).is_err());
+        assert!(ended(&rig, 1));
+        assert!(!rig.finished(&run));
+        assert!(has_step(
+            &rig,
+            &run,
+            "gate-session-stuck 1 1 gate-session-wrote"
+        ));
+        assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+        assert_eq!(stuck_code(&rig, &run), "gate-session-wrote");
+        assert_eq!(reads(&rig), 1);
+        assert_eq!(starts(&rig).len(), 1);
     }
 
     #[test]
@@ -12550,5 +12617,301 @@ mod gate_session_retries_writes_and_waits {
         go(&rig, &run);
         assert!(has_step(&rig, &run, "gate-receipt-passed 1"));
         assert_eq!(reads(&rig), 1);
+    }
+}
+
+mod gate_session_stuck_ends_before_finishing {
+    use super::gate_session_in_ci::{
+        PASSING, green, gsession, idle, on, placed, receipt, starts, view, view_at,
+    };
+    use super::*;
+    use crate::factory::runs::stop;
+    use crate::factory::worker::FileRead;
+
+    fn stuck_code(rig: &Rig, run: &RunId) -> String {
+        let finish = rig.events(run).pop().unwrap();
+        finish.cause.unwrap()["reason"].as_str().unwrap().to_owned()
+    }
+
+    fn ended(rig: &Rig, k: u32) -> bool {
+        calls(rig).contains(&Call::EndSessions {
+            workspace: gate_ws(k),
+        })
+    }
+
+    fn no_receipt() -> FileRead {
+        FileRead {
+            head: HEAD.into(),
+            ..FileRead::default()
+        }
+    }
+
+    #[test]
+    fn a_stop_requested_with_a_session_mid_turn_ends_it_before_the_run_is_finished_at_every_cut() {
+        let mut cut_before_the_end = 0;
+        let mut finished_runs = 0;
+        for checks in 0..=60 {
+            let (mut rig, run, _hub) = on();
+            placed(&mut rig, &run, 1);
+            rig.write(&run, Event::StopRequested { by: "tom".into() });
+            rig.guard = Box::new(HeldFor::new(checks));
+            let first = try_go(&rig, &run);
+            if rig.finished(&run) {
+                finished_runs += 1;
+                assert!(ended(&rig, 1), "{checks}: finished with the session live");
+            }
+            if first.is_err() && !rig.finished(&run) && !ended(&rig, 1) {
+                cut_before_the_end += 1;
+                assert!(matches!(first, Err(RunError::LeaseLost(_))), "{checks}");
+                rig.guard = Box::new(AlwaysHeld(1));
+                assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }), "{checks}");
+                assert!(ended(&rig, 1), "{checks}");
+                assert_eq!(stuck_code(&rig, &run), "stop-requested");
+            }
+            assert!(
+                rig.finished(&run) || try_go(&rig, &run).is_err() || ended(&rig, 1),
+                "{checks}"
+            );
+        }
+        assert!(finished_runs > 0);
+        assert!(cut_before_the_end > 0);
+    }
+
+    #[test]
+    fn an_end_that_fails_with_a_lost_lease_leaves_the_run_unfinished_and_the_next_pass_ends_it() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        rig.write(&run, Event::StopRequested { by: "tom".into() });
+        let mut cut = None;
+        for checks in 0..=60 {
+            let (mut probe, probe_run, _hub) = on();
+            placed(&mut probe, &probe_run, 1);
+            probe.write(&probe_run, Event::StopRequested { by: "tom".into() });
+            probe.guard = Box::new(HeldFor::new(checks));
+            let _ = try_go(&probe, &probe_run);
+            if !probe.finished(&probe_run) && !ended(&probe, 1) {
+                cut = Some(checks);
+            }
+        }
+        let checks = cut.expect("a cut falls before the end");
+        rig.guard = Box::new(HeldFor::new(checks));
+        assert!(try_go(&rig, &run).is_err());
+        assert!(!rig.finished(&run));
+        assert!(!ended(&rig, 1));
+        rig.guard = Box::new(AlwaysHeld(1));
+        assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+        assert!(ended(&rig, 1));
+        assert!(rig.finished(&run));
+    }
+
+    fn at_the_second_session(rig: &mut Rig, run: &RunId, hub: &Hub) {
+        for round in 1..=2u32 {
+            let turn = u64::from(round);
+            rig.worker.on_create(Ok(gate_ws(round)));
+            rig.worker.on_start_session(Ok(gsession(round)));
+            if round > 1 {
+                reported_again(rig, run, hub, turn);
+            }
+            view_at(rig, run, SessionState::Idle, None, None, turn);
+            assert_eq!(go(rig, run), GateStep::Running, "round {round}");
+            if round == 1 {
+                view_at(
+                    rig,
+                    run,
+                    SessionState::Idle,
+                    Some((1, SessionState::Idle)),
+                    None,
+                    turn,
+                );
+                rig.worker.on_factory_file(Ok(FileRead {
+                    text: Some(
+                        "criterion: It works.\ntest: src/it.rs\nimplementation: src/lib.rs\nresult: fail\nreason: it breaks\n"
+                            .into(),
+                    ),
+                    ..receipt(PASSING)
+                }));
+                assert_eq!(go(rig, run), GateStep::SentBack { attempt: 1 });
+            }
+        }
+        view_at(
+            rig,
+            run,
+            SessionState::Idle,
+            Some((2, SessionState::Working)),
+            None,
+            2,
+        );
+    }
+
+    #[test]
+    fn a_stuck_second_gate_session_is_archived_by_the_sweep_when_the_issue_leaves_stuck() {
+        let (mut rig, run, hub) = on();
+        at_the_second_session(&mut rig, &run, &hub);
+        view_at(
+            &mut rig,
+            &run,
+            SessionState::Idle,
+            Some((2, SessionState::WaitingForYou)),
+            None,
+            2,
+        );
+        assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+        assert_eq!(stuck_code(&rig, &run), "gate-session-waited");
+        assert!(!archived(&rig).contains(&gate_ws(2)));
+        let live =
+            crate::factory::runs::progress::live_workspaces(&rig.ctx(), &run, &rig.events(&run));
+        assert!(live.iter().any(|live| live.id == gate_ws(2) && live.gate));
+        rig.sim.set_labels(&[]);
+        stop::reconcile(&rig.ctx(), &run).unwrap();
+        assert!(archived(&rig).contains(&gate_ws(2)));
+    }
+
+    #[test]
+    fn a_second_gate_session_of_a_run_the_person_closed_is_archived_by_the_sweep() {
+        let (mut rig, run, hub) = on();
+        at_the_second_session(&mut rig, &run, &hub);
+        rig.sim.set_closed(true);
+        assert_eq!(go(&rig, &run), GateStep::Abandoned);
+        assert!(rig.finished(&run));
+        stop::reconcile(&rig.ctx(), &run).unwrap();
+        assert!(archived(&rig).contains(&gate_ws(2)));
+    }
+
+    fn free_moves_only(rig: &mut Rig) {
+        rig.config.limits.gate_retries = 0;
+    }
+
+    #[test]
+    fn with_no_retries_a_move_over_pending_checks_is_not_stuck_and_the_next_attempt_starts() {
+        let (mut rig, run, hub) = on();
+        free_moves_only(&mut rig);
+        placed(&mut rig, &run, 1);
+        hub.set_head(MOVED);
+        let step = go(&rig, &run);
+        assert!(!matches!(step, GateStep::Stuck { .. }), "{step:?}");
+        assert!(!rig.finished(&run));
+        assert!(has_step(&rig, &run, "gate-moved-while-pending 1 "));
+        assert!(!has_step(&rig, &run, "gate-head-moved"));
+        go(&rig, &run);
+        assert!(has_step(&rig, &run, "ci-waiting 2 "));
+        assert!(!rig.finished(&run));
+    }
+
+    #[test]
+    fn with_no_retries_a_free_move_whose_drop_waits_is_not_charged_when_the_checks_turn_green() {
+        let (mut rig, run, hub) = on();
+        free_moves_only(&mut rig);
+        placed(&mut rig, &run, 1);
+        hub.set_head(MOVED);
+        rig.worker
+            .on_archive(Err(WorkerError::Unreachable("down".into())));
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert!(has_step(&rig, &run, "gate-moved-while-pending 1 "));
+        green(&hub);
+        view(
+            &mut rig,
+            &run,
+            SessionState::Idle,
+            Some((1, SessionState::Working)),
+            None,
+        );
+        let step = go(&rig, &run);
+        assert!(!matches!(step, GateStep::Stuck { .. }), "{step:?}");
+        assert!(!rig.finished(&run));
+        assert!(!has_step(&rig, &run, "gate-head-moved"));
+        assert!(archived(&rig).contains(&gate_ws(1)));
+        go(&rig, &run);
+        assert!(has_step(&rig, &run, "ci-waiting 2 "));
+        assert!(!rig.finished(&run));
+    }
+
+    struct DraftRefusedOnce {
+        hub: Arc<Hub>,
+        refused: std::sync::atomic::AtomicBool,
+    }
+
+    impl crate::factory::github::Gh for DraftRefusedOnce {
+        fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
+            use std::sync::atomic::Ordering;
+            if args.iter().any(|arg| arg == "--undo") && !self.refused.swap(true, Ordering::SeqCst)
+            {
+                return Err(TrackerError::RateLimited {
+                    command: "gh pr ready".into(),
+                    stderr: "HTTP 429".into(),
+                });
+            }
+            self.hub.gh(args)
+        }
+    }
+
+    #[test]
+    fn a_free_move_is_recorded_after_the_pr_is_back_in_draft() {
+        let (mut rig, run, hub) = on();
+        let mut slots = Slots {
+            runs_free: 1,
+            gates_free: 0,
+        };
+        assert_eq!(
+            advance(&rig.ctx(), &run, &shared(), &mut slots).unwrap(),
+            GateStep::Queued
+        );
+        assert!(has_step(&rig, &run, "ci-waiting 1 "));
+        assert!(!has_step(&rig, &run, "gate-session-requested"));
+        hub.set_draft(false);
+        hub.set_head(MOVED);
+        rig.tracker = Hiding::new(
+            Arc::new(DraftRefusedOnce {
+                hub: hub.clone(),
+                refused: std::sync::atomic::AtomicBool::new(false),
+            }),
+            Arc::new(|text: &str| text.to_string()),
+        );
+        assert!(matches!(
+            advance(&rig.ctx(), &run, &shared(), &mut slots),
+            Err(RunError::Tracker(TrackerError::RateLimited { .. }))
+        ));
+        assert!(!has_step(&rig, &run, "gate-moved-while-pending"));
+        assert!(!hub.lock().pulls[&12].draft);
+        advance(&rig.ctx(), &run, &shared(), &mut slots).unwrap();
+        assert!(hub.lock().pulls[&12].draft);
+        assert!(has_step(&rig, &run, "gate-moved-while-pending 1 "));
+    }
+
+    #[test]
+    fn a_fifth_failure_whose_stuck_path_fails_once_sticks_next_pass_with_the_workspace_kept() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        for _ in 0..5 {
+            rig.worker.on_start_session(Ok(gsession(1)));
+        }
+        for _ in 0..4 {
+            view(
+                &mut rig,
+                &run,
+                SessionState::Idle,
+                Some((1, SessionState::Failed)),
+                None,
+            );
+            assert_eq!(go(&rig, &run), GateStep::Running);
+        }
+        view(
+            &mut rig,
+            &run,
+            SessionState::Idle,
+            Some((1, SessionState::Failed)),
+            None,
+        );
+        rig.worker
+            .on_keep(Err(WorkerError::Failed("keep refused".into())));
+        assert!(try_go(&rig, &run).is_err());
+        assert!(!rig.finished(&run));
+        assert!(has_step(&rig, &run, "gate-could-not-run 1 1 5 "));
+        assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+        assert_eq!(stuck_code(&rig, &run), "gate-could-not-run");
+        assert!(!archived(&rig).contains(&gate_ws(1)));
+        assert!(ended(&rig, 1));
+        idle(&mut rig, &run, 1);
+        rig.worker.on_factory_file(Ok(no_receipt()));
+        assert_eq!(starts(&rig).len(), 5);
     }
 }

@@ -73,6 +73,11 @@ pub enum Step {
         failures: u32,
         reason: String,
     },
+    GateSessionStuck {
+        attempt: u32,
+        k: u32,
+        code: String,
+    },
     GateReadyMarked {
         attempt: u32,
     },
@@ -650,6 +655,14 @@ fn parse_gate(text: &str) -> Option<Step> {
                 reason: part.next()?.to_owned(),
             })
         }
+        ("gate-session-stuck", Some(rest)) => {
+            let mut part = rest.splitn(3, ' ');
+            Some(Step::GateSessionStuck {
+                attempt: lenient(part.next()?)?,
+                k: lenient(part.next()?)?,
+                code: part.next().filter(|code| !code.is_empty())?.to_owned(),
+            })
+        }
         ("gate-ready-marked", Some(rest)) => Some(Step::GateReadyMarked {
             attempt: lenient(rest)?,
         }),
@@ -968,6 +981,9 @@ impl fmt::Display for Step {
                 failures,
                 reason,
             } => write!(f, "gate-session-retried {attempt} {k} {failures} {reason}"),
+            Step::GateSessionStuck { attempt, k, code } => {
+                write!(f, "gate-session-stuck {attempt} {k} {code}")
+            }
             Step::GateReadyMarked { attempt } => write!(f, "gate-ready-marked {attempt}"),
             Step::GateCouldNotRun {
                 attempt,
@@ -1277,6 +1293,7 @@ mod tests {
                 Step::GateHeadMoved { .. } => "GateHeadMoved",
                 Step::GateMovedWhilePending { .. } => "GateMovedWhilePending",
                 Step::GateSessionRetried { .. } => "GateSessionRetried",
+                Step::GateSessionStuck { .. } => "GateSessionStuck",
                 Step::GateReadyMarked { .. } => "GateReadyMarked",
                 Step::GateCouldNotRun { .. } => "GateCouldNotRun",
                 Step::GateWaiting { .. } => "GateWaiting",
@@ -1374,7 +1391,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 98);
+            assert_eq!(distinct.len(), 99);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -1675,6 +1692,11 @@ mod tests {
                     failures: 1,
                     reason: "the gate session failed".into(),
                 },
+                Step::GateSessionStuck {
+                    attempt: 1,
+                    k: 2,
+                    code: "gate-session-waited".into(),
+                },
                 Step::GateReadyMarked { attempt: 1 },
                 Step::GateCouldNotRun {
                     attempt: 1,
@@ -1857,7 +1879,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 98);
+            assert_eq!(named.len(), 99);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -2027,6 +2049,14 @@ pub(crate) mod gate_forms {
             "GateSessionRetried",
             "gate-session-retried 2 1 4 the gate session wrote no receipt",
         ),
+        (
+            "GateSessionStuck",
+            "gate-session-stuck 1 2 gate-session-waited",
+        ),
+        (
+            "GateSessionStuck",
+            "gate-session-stuck 2 1 gate-session-wrote",
+        ),
         ("GateReadyMarked", "gate-ready-marked 1"),
         ("GateReadyMarked", "gate-ready-marked 2"),
         ("GateCouldNotRun", "gate-could-not-run 1 1 5 - disk full"),
@@ -2145,6 +2175,10 @@ pub(crate) mod gate_forms {
         ),
         ("GateSessionRetried", "gate-session-retried 01 1 1 r"),
         ("GateSessionRetried", "gate-session-retried 1 +1 1 r"),
+        (
+            "GateSessionStuck",
+            "gate-session-stuck 01 +1 gate-session-waited",
+        ),
         ("GateReadyMarked", "gate-ready-marked +1"),
         ("GateReadyMarked", "gate-ready-marked 01"),
         ("GateCouldNotRun", "gate-could-not-run 01 +1 1 - r"),
@@ -2273,6 +2307,17 @@ pub(crate) mod gate_forms {
         ("GateSessionRetried", "gate-session-retried"),
         ("GateSessionRetried", "gate-session-retried 1 1 1"),
         ("GateSessionRetried", "gate-session-retried x 1 1 r"),
+        ("GateSessionStuck", "gate-session-stuck"),
+        ("GateSessionStuck", "gate-session-stuck 1 1"),
+        ("GateSessionStuck", "gate-session-stuck 1 1 "),
+        (
+            "GateSessionStuck",
+            "gate-session-stuck x 1 gate-session-waited",
+        ),
+        (
+            "GateSessionStuck",
+            "gate-session-stuck 1 -1 gate-session-waited",
+        ),
         ("GateHeadMoved", "gate-head-moved"),
         ("GateHeadMoved", "gate-head-moved "),
         (

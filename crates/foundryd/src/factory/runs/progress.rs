@@ -1858,7 +1858,9 @@ pub(super) fn live_workspaces(ctx: &RunContext<'_>, run: &RunId, events: &[RunEv
         .iter()
         .filter_map(step_text)
         .filter_map(|step| match Step::parse(&step) {
-            Step::GateRequested { k, .. } | Step::ReviewRequested { k, .. } => Some(k),
+            Step::GateRequested { k, .. }
+            | Step::GateSessionRequested { k, .. }
+            | Step::ReviewRequested { k, .. } => Some(k),
             _ => None,
         })
         .max()

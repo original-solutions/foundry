@@ -822,6 +822,7 @@ struct Log {
     /// Attempts whose head moved.
     moved: BTreeSet<u32>,
     free_moves: BTreeSet<u32>,
+    session_stuck: BTreeMap<u32, String>,
     /// What each failed attempt is, as `gate-failing` says.
     failing: BTreeMap<u32, String>,
     /// Attempts whose `gate_finished` is written.
@@ -1073,6 +1074,14 @@ impl Log {
         }
     }
 
+    fn move_event(&self, attempt: u32) -> gate_spend::Event {
+        if self.free_moves.contains(&attempt) {
+            gate_spend::Event::MovedWhileChecksPending
+        } else {
+            gate_spend::Event::HeadMoved
+        }
+    }
+
     fn tally(&self, attempt: u32) -> Tally {
         let review_rounds = self
             .failing
@@ -1200,6 +1209,10 @@ impl Log {
                 self.moved.insert(attempt);
                 self.free_moves.insert(attempt);
                 self.note(attempt, 0);
+            }
+            Step::GateSessionStuck { attempt, k, code } => {
+                self.note(attempt, k);
+                self.session_stuck.insert(k, code);
             }
             Step::GateReceiptPassed { k } => {
                 if let Some(req) = self.req(Some(k)) {
@@ -1871,6 +1884,7 @@ impl Gate<'_, '_> {
     fn stuck(&self, code: &str, stop: Stop) -> Result<GateStep, RunError> {
         self.end_session(true)?;
         self.archive_all_but_sessions()?;
+        self.end_gate_sessions()?;
         let (seen, _) = self.fresh()?;
         let mut at = self.at(&seen);
         // Ended above, so the stuck path stops nothing. It keeps the build workspace, unless
@@ -1888,7 +1902,6 @@ impl Gate<'_, '_> {
             None,
             Ending::Ended { keep },
         )?;
-        self.end_gate_sessions()?;
         Ok(stuck_step(end, reason))
     }
 
@@ -2340,14 +2353,21 @@ impl Gate<'_, '_> {
     ) -> Result<Option<GateStep>, RunError> {
         let held = |req: &&Req| req.cnr && !req.archived && req.left.is_none();
         let lane = log.lane(kind);
-        // A gate that could not run is archived before another is placed.
-        for req in lane.reqs.iter().filter(held) {
-            self.archive_gate(kind, req, Mode::Place)?;
-        }
         let cnr = match kind {
             ReqKind::Gate => lane.active_cnr(),
             ReqKind::Review => lane.active_cnr().filter(|cnr| cnr.attempt == attempt),
         };
+        if kind == ReqKind::Gate
+            && let Some(cnr) = &cnr
+            && gate::backoff(cnr.failures).is_none()
+        {
+            return self
+                .stuck("gate-could-not-run", could_not_run_stop(&cnr.reason))
+                .map(Some);
+        }
+        for req in lane.reqs.iter().filter(held) {
+            self.archive_gate(kind, req, Mode::Place)?;
+        }
         let waited = lane.waited;
         // A gate that could not run waits its passes out.
         if let Some(cnr) = cnr {
@@ -2806,7 +2826,7 @@ impl Gate<'_, '_> {
         let pull = pull.ok_or_else(gone)?;
         let head = pull.head_sha.to_lowercase();
         if log.moved.contains(&attempt) {
-            return self.after_moved(attempt, &log, log.free_moves.contains(&attempt));
+            return self.after_moved(attempt, &log, log.move_event(attempt));
         }
         if !pull.open {
             if code == 0 && pull.merged && head == req.sha {
@@ -2830,7 +2850,7 @@ impl Gate<'_, '_> {
                 return Ok(GateStep::Ended);
             }
             if pull.merged && head != req.sha {
-                self.moved(attempt, &head, &log, false)?;
+                self.moved(attempt, &head, &log, gate_spend::Event::HeadMoved)?;
                 return Ok(GateStep::NotReady);
             }
             let mut at = self.at(&seen);
@@ -2841,7 +2861,7 @@ impl Gate<'_, '_> {
             return Ok(GateStep::Ended);
         }
         if head != req.sha {
-            return self.head_moved(attempt, &pull, &log, false);
+            return self.head_moved(attempt, &pull, &log, gate_spend::Event::HeadMoved);
         }
         if code == 0 {
             if !pull.is_draft && !seen.ready_outside {
@@ -2881,34 +2901,37 @@ impl Gate<'_, '_> {
         )
     }
 
-    fn moved(&self, attempt: u32, head: &str, log: &Log, pending: bool) -> Result<(), RunError> {
+    fn moved(
+        &self,
+        attempt: u32,
+        head: &str,
+        log: &Log,
+        event: gate_spend::Event,
+    ) -> Result<(), RunError> {
         if log.moved.contains(&attempt) {
             return Ok(());
         }
         let head = head.to_string();
-        if pending {
-            self.write(
+        match event {
+            gate_spend::Event::MovedWhileChecksPending => self.write(
                 &Step::GateMovedWhilePending { attempt, head },
                 "gate-moved-while-pending",
                 Some(attempt),
-            )
-        } else {
-            self.write(
+            ),
+            _ => self.write(
                 &Step::GateHeadMoved { attempt, head },
                 "gate-head-moved",
                 Some(attempt),
-            )
+            ),
         }
     }
 
-    /// A head that moved is gated again as the next attempt, which spends a retry: with none
-    /// left the run is stuck.
-    fn after_moved(&self, attempt: u32, log: &Log, pending: bool) -> Result<GateStep, RunError> {
-        let event = if pending {
-            gate_spend::Event::MovedWhileChecksPending
-        } else {
-            gate_spend::Event::HeadMoved
-        };
+    fn after_moved(
+        &self,
+        attempt: u32,
+        log: &Log,
+        event: gate_spend::Event,
+    ) -> Result<GateStep, RunError> {
         let spend = log.tally(attempt).spend(event, &self.ctx.config.limits);
         if spend.stuck.is_some() {
             return self.stuck("head-kept-moving", Stop::new(HEAD_KEPT_MOVING));
@@ -3032,7 +3055,7 @@ impl Gate<'_, '_> {
             if let Some(step) = self.drop_reviews(pass, &head, log)? {
                 return Ok(step);
             }
-            return self.head_moved(pass.attempt, &pull, log, false);
+            return self.head_moved(pass.attempt, &pull, log, gate_spend::Event::HeadMoved);
         }
         if !wanted {
             return self.reviewed_or_finished(pass, turn, slots);
