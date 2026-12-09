@@ -1092,8 +1092,8 @@ impl<'a, 'w> Pass<'a, 'w> {
         placed.then_some(machine)
     }
 
-    /// What this project's runs hold of the fleet, by their events, with the records of their
-    /// sessions that `view` shows.
+    /// What this project's unfinished runs hold of the fleet, by their events and the session
+    /// records `view` shows: a finished run, stuck included, holds no slot (`known_of`).
     fn holding(known: &[Known], view: Option<&dyn FleetView>, worker: Option<&dyn Worker>) -> Held {
         let place = |k: &Known| worker.and_then(|worker| worker.host()?.host_place(&k.info.id));
         Held {

@@ -12660,6 +12660,17 @@ mod which_step_acts {
     }
 
     #[test]
+    fn a_gate_session_the_time_limit_stops_gives_back_its_gate_slot() {
+        let mut rig = Rig::new();
+        let run = two_hours_ago(&mut rig, gate_session_open);
+        let gates =
+            |rig: &Rig| Pass::holding(&known_of(&rig.ledger, REPO).unwrap(), None, None).gates;
+        assert_eq!(gates(&rig), 1);
+        acts(&mut rig, &run, &format!("stuck: {TIME_LIMIT}"), &STUCK_PATH);
+        assert_eq!(gates(&rig), 0);
+    }
+
+    #[test]
     fn a_stop_asked_for_while_building_is_stuck_stopped_by_hand() {
         let mut rig = Rig::new();
         let run = live(&rig, 5, State::Building);
