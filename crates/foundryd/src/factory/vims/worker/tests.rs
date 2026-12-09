@@ -3211,6 +3211,51 @@ fn a_create_whose_lookup_vims_refuses_waits_on_the_reason_until_a_later_pass_get
 }
 
 #[test]
+fn a_create_sent_after_its_lookup_was_refused_no_longer_waits_though_vims_does_not_answer_it() {
+    let rig = Rig::new();
+    lookup_refused(&rig);
+    rig.create_build().unwrap_err();
+    rig.on("templates show", &template());
+    rig.fake.on("new", Reply::timeout());
+    let _ = rig.create_build();
+    assert_eq!(rig.calls_of("new").len(), 1);
+    assert_eq!(rig.place(&rig.worker()).waits_on, None);
+}
+
+#[test]
+fn a_recorded_create_vims_no_longer_lists_no_longer_waits_on_the_lookup_that_found_it_gone() {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.fake.on("show", Reply::timeout());
+    let _ = rig.create_build();
+    assert_eq!(rig.entry().commit, "");
+    let state: Arc<VimsState> = Arc::default();
+    lookup_refused(&rig);
+    rig.worker_with(state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap_err();
+    assert_eq!(
+        rig.place(&rig.worker_with(state.clone()))
+            .waits_on
+            .as_deref(),
+        Some(LOOKUP_REFUSED)
+    );
+    rig.fake.when(
+        "operation list",
+        &format!("{KEY}:create:1"),
+        Reply::ok("[]"),
+    );
+    let Err(error) = rig
+        .worker_with(state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+    else {
+        panic!("a create whose workspace is known is never sent again");
+    };
+    assert!(error.into_reason().contains("no longer shows"));
+    assert_eq!(rig.place(&rig.worker_with(state.clone())).waits_on, None);
+}
+
+#[test]
 fn a_create_whose_template_cannot_be_read_waits_on_the_reason() {
     let rig = Rig::new();
     rig.fake.on("templates show", Reply::timeout());
