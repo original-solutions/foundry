@@ -52,7 +52,7 @@ impl OpState {
 }
 
 impl Operation {
-    /// The operation in `value`, at the top or under `operation`.
+    /// The operation in `value`: at the top, under `operation`, or one level under `data`.
     fn from_value(value: &Value) -> Option<Self> {
         let value = inner(value, "operation");
         let value = match value.get("id") {
@@ -283,7 +283,7 @@ impl Named {
     }
 }
 
-/// The output `operation logs` answers: the text, or the text under `logs` or `output`.
+/// The stdout events vims streamed, decoded; else the text `operation logs` answers.
 pub(super) fn read_logs(stdout: &str) -> String {
     if let Some(output) = streamed(stdout) {
         return output;
@@ -306,10 +306,7 @@ fn streamed(stdout: &str) -> Option<String> {
         if !text(&event, &[&["version"]])?.starts_with("cv.cli.event/") {
             return None;
         }
-        if matches!(
-            text(&event, &[&["type"]]).as_deref(),
-            Some("stdout" | "stderr")
-        ) {
+        if text(&event, &[&["type"]]).as_deref() == Some("stdout") {
             let data = text(&event, &[&["dataBase64"]]).unwrap_or_default();
             output.extend(crate::base64::decode(&data)?);
         }

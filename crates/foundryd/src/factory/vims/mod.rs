@@ -2414,10 +2414,33 @@ mod tests {
         }
 
         #[test]
-        fn operation_logs_are_what_the_command_printed_in_the_order_vims_streamed_it() {
+        fn operation_logs_are_what_the_command_printed_on_stdout() {
             let fake = FakeVims::new();
             fake.on("operation logs", Reply::ok(real::LOGS));
-            assert_eq!(fake.operation_logs(EXEC_OP).unwrap(), "hello\nerr\n");
+            assert_eq!(fake.operation_logs(EXEC_OP).unwrap(), "hello\n");
+        }
+
+        #[test]
+        fn operation_logs_leave_out_what_the_command_printed_on_stderr_before_its_stdout() {
+            let event = |kind: &str, data: &str| {
+                format!(
+                    r#"{{"version":"cv.cli.event/v0.1","type":"{kind}","dataBase64":"{data}"}}"#
+                )
+            };
+            let logs = [
+                event("stderr", "c2V0bG9jYWxlOiBMQ19BTEwK"),
+                event("stdout", "eyJ0IjoxfQo="),
+                event("stderr", "d2FybmluZwo="),
+                event("stdout", "eyJ0IjoyfQo="),
+                r#"{"version":"cv.cli.event/v0.1","type":"exit","exitCode":0}"#.to_owned(),
+            ]
+            .join("\n");
+            let fake = FakeVims::new();
+            fake.on("operation logs", Reply::ok(logs));
+            assert_eq!(
+                fake.operation_logs(EXEC_OP).unwrap(),
+                "{\"t\":1}\n{\"t\":2}\n"
+            );
         }
 
         #[test]
