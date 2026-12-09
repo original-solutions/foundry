@@ -1089,19 +1089,21 @@ mod socket_gone {
     async fn still_running(pids: &[i32], within: Duration) -> Vec<String> {
         let deadline = Instant::now() + within;
         loop {
-            let left: Vec<String> = running()
+            let left: Vec<Process> = running()
                 .into_iter()
                 .filter(|p| pids.contains(&p.pid))
-                .map(|p| format!("{} {}", p.pid, p.args))
                 .collect();
             if left.is_empty() || Instant::now() >= deadline {
-                for pid in pids {
+                for p in &left {
                     let _ = nix::sys::signal::kill(
-                        nix::unistd::Pid::from_raw(*pid),
+                        nix::unistd::Pid::from_raw(p.pid),
                         nix::sys::signal::Signal::SIGKILL,
                     );
                 }
-                return left;
+                return left
+                    .iter()
+                    .map(|p| format!("{} {}", p.pid, p.args))
+                    .collect();
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -1136,6 +1138,46 @@ mod socket_gone {
             holder.socket.exists(),
             "the holder removed the file that replaced its socket"
         );
+    }
+
+    #[tokio::test]
+    async fn a_holder_whose_lock_file_is_replaced_leaves_the_new_one() {
+        let holder = Holder::start(&["sh", "-c", "sleep 300"], &[]);
+        let pids = terminal(&holder.socket, "sleep 300");
+        let lock = lock_file(&holder.socket);
+
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::write(&lock, b"").unwrap();
+        std::fs::remove_file(&holder.socket).unwrap();
+
+        let left = still_running(&pids, GONE_WITHIN).await;
+        assert!(left.is_empty(), "still running: {left:?}");
+        assert!(
+            lock.exists(),
+            "the holder removed the file that replaced its lock file"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_holder_whose_folder_became_a_file_ends_its_child_and_exits() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("terminals");
+        std::fs::create_dir(&folder).unwrap();
+        let socket = folder.join("h.sock");
+        let output = run_starter(holder_command(
+            &dir,
+            &socket,
+            &["sh", "-c", "sleep 300"],
+            &[],
+        ));
+        assert!(output.status.success(), "foundry-holder failed");
+        let pids = terminal(&socket, "sleep 300");
+
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::write(&folder, b"").unwrap();
+
+        let left = still_running(&pids, GONE_WITHIN).await;
+        assert!(left.is_empty(), "still running: {left:?}");
     }
 
     #[tokio::test]

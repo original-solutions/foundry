@@ -453,3 +453,39 @@ fn read(mut file: &File, buf: &mut [u8]) -> io::Result<usize> {
 fn write(mut file: &File, data: &[u8]) -> io::Result<usize> {
     file.write(data)
 }
+
+#[cfg(test)]
+mod socket_gone {
+    use super::*;
+
+    #[test]
+    fn a_socket_not_noted_at_the_start_is_there_while_a_file_is_at_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("h.sock");
+        std::fs::write(&socket, b"").unwrap();
+
+        assert!(!socket_is_gone(&socket, None));
+    }
+
+    #[test]
+    fn a_socket_not_noted_at_the_start_is_gone_when_nothing_is_at_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+
+        assert!(socket_is_gone(&dir.path().join("h.sock"), None));
+    }
+
+    #[test]
+    fn a_noted_socket_is_there_until_another_file_takes_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("h.sock");
+        std::fs::write(&socket, b"").unwrap();
+        let noted = FileId::of(&socket).ok();
+        assert!(!socket_is_gone(&socket, noted));
+
+        std::fs::hard_link(&socket, dir.path().join("kept")).unwrap();
+        std::fs::remove_file(&socket).unwrap();
+        std::fs::write(&socket, b"").unwrap();
+
+        assert!(socket_is_gone(&socket, noted));
+    }
+}
