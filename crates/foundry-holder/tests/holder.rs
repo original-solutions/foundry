@@ -1155,6 +1155,25 @@ mod socket_gone {
     }
 
     #[tokio::test]
+    async fn a_holder_that_cannot_look_at_its_socket_runs_on() {
+        let holder = Holder::start(&["sh", "-c", "sleep 300"], &[]);
+        let pids = terminal(&holder.socket, "sleep 300");
+        let dir = holder.dir.path();
+
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let alive: Vec<i32> = running()
+            .into_iter()
+            .map(|p| p.pid)
+            .filter(|pid| pids.contains(pid))
+            .collect();
+        assert_eq!(alive, pids, "part of the terminal ended");
+        assert_eq!(holder.status().await, ChildStatus::Running);
+    }
+
+    #[tokio::test]
     async fn a_holder_whose_child_exited_keeps_the_code_until_its_socket_goes() {
         let holder = Holder::start(&["sh", "-c", "exit 3"], &[]);
         let pid = holder_pid(&holder.socket);
