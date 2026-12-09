@@ -12593,6 +12593,32 @@ mod gate_session_retries_writes_and_waits {
     }
 
     #[test]
+    fn a_wrote_verdict_whose_stuck_path_failed_survives_an_unread_or_missing_pull_request_after_the_wait_ran_out()
+     {
+        for missing in [false, true] {
+            let (mut rig, run, hub) = on();
+            green(&hub);
+            placed(&mut rig, &run, 1);
+            idle(&mut rig, &run, 1);
+            rig.worker
+                .on_keep(Err(WorkerError::Failed("keep refused".into())));
+            rig.worker.on_factory_file(Ok(read_with(MOVED, &[])));
+            assert!(try_go(&rig, &run).is_err());
+            assert!(!rig.finished(&run));
+            rig.clock.advance(Duration::from_secs(60 * 60));
+            if missing {
+                hub.remove_pull();
+            } else {
+                hub.fail("pr view 12", 10);
+            }
+            assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+            assert_eq!(stuck_code(&rig, &run), "gate-session-wrote");
+            assert!(!has_step(&rig, &run, "checks-timed-out"));
+            assert!(!archived(&rig).contains(&gate_ws(1)));
+        }
+    }
+
+    #[test]
     fn a_head_move_while_a_session_could_not_run_is_backing_off_is_a_free_move() {
         let (mut rig, run, hub) = on();
         placed(&mut rig, &run, 1);

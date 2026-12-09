@@ -73,6 +73,9 @@ impl Gate<'_, '_> {
         slots: &mut Slots,
     ) -> Result<GateStep, RunError> {
         let attempt = wait.attempt;
+        if let Some(step) = self.resume_session_stuck(log, wait)? {
+            return Ok(step);
+        }
         let pull = match pull {
             Some(pull) => Some(pull),
             None => match self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr) {
@@ -86,9 +89,6 @@ impl Gate<'_, '_> {
                 None => Err(gone()),
             };
         };
-        if let Some(step) = self.resume_session_stuck(log, wait)? {
-            return Ok(step);
-        }
         if !pull.open {
             return self.pr_ended(seen, &pull);
         }
