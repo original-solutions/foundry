@@ -3,15 +3,15 @@
 //! Placement is for the fleet: it is not asked for a project built on a host, so it answers a
 //! [`Target::Machine`] and never a host.
 //!
-//! A machine qualifies for the factory only when it is online, has published a
-//! [`MachineHeld`] (a machine on protocol 4 never does, so the factory places nothing there),
-//! holds a token for the project's login and has the `factory-build` skill. A gate goes to the
-//! machine P1's [`placement::place`] picks among those: the lowest load per core under every
-//! limit, then the fewest sessions. A run goes to the narrowest machine first: of the machines
-//! that pass every limit, the one that lists the fewest distinct logins of projects whose
-//! factory is on, so a machine only one project can use is left to it. Machines tied on that
-//! keep the order of `place`. [`place_claim`] is a run that is also told which machines are
-//! [`Kept`] for a stronger waiting project, and passes those over.
+//! A machine qualifies for the factory only when it is online, has published a [`MachineHeld`] (a
+//! machine on protocol 4 never does, so the factory places nothing there), holds a token for the
+//! project's login and has the `factory-build` skill, or for a review or gate session `review-gate`
+//! and its protocol. A gate goes to the machine P1's [`placement::place`] picks among those: the
+//! lowest load per core under every limit, then the fewest sessions. A run goes to the narrowest
+//! machine first: of the machines that pass every limit, the one that lists the fewest distinct
+//! logins of projects whose factory is on, so a machine only one project can use is left to it.
+//! Machines tied on that keep the order of `place`. [`place_claim`] is a run that is also told
+//! which machines are [`Kept`] for a stronger waiting project, and passes those over.
 //!
 //! [`place_run`] and [`place_claim`] keep to every limit, the session limit included, and count
 //! each machine they picked earlier with the same [`Reserved`] one session fuller, as the spec's
