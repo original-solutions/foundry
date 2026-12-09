@@ -8010,6 +8010,84 @@ mod fetch_ahead {
     }
 
     #[tokio::test]
+    async fn a_round_whose_landing_fails_records_no_fetch_and_moves_no_ref() {
+        let t = Ahead::new();
+        t.setup.create(&t.remote, "main", "first").await;
+        let before = t.setup.remote_at(&t.remote, "main");
+        t.remote.push("main", &[("A.md", "a\n")]);
+        let latest = t.setup.remote_at(&t.remote, "main");
+        t.clock.advance(LONG_AGO);
+        let clone = t.setup.clone_of(t.remote.project);
+        let held = clone.join("refs/remotes/origin/main.lock");
+        std::fs::create_dir_all(held.parent().unwrap()).unwrap();
+        std::fs::write(&held, "").unwrap();
+        let logs = Logged::default();
+        let _guard = logs.capture();
+
+        t.round().await;
+        std::fs::remove_file(&held).unwrap();
+
+        let failed = logs.text().matches("background fetch failed").count();
+        assert_eq!(failed, 1, "{}", logs.text());
+        assert_eq!(
+            git(&clone, &["rev-parse", "refs/remotes/origin/main"]).trim(),
+            before
+        );
+        let mark = t.mark();
+        let id = t.setup.create(&t.remote, "main", "after-landing").await;
+        assert!(!t.calls_since(mark, "fetch").is_empty());
+        assert_eq!(t.head(id).await, latest);
+    }
+
+    #[tokio::test]
+    async fn a_repo_move_drops_the_default_branch_the_old_repo_named() {
+        let t = Ahead::new();
+        t.setup.create(&t.remote, "main", "first").await;
+        default_trunk(&t.remote);
+        t.clock.advance(LONG_AGO);
+        t.round().await;
+        let moved = t.setup.project(&[("README.md", "moved\n")]);
+        move_repo(&t.setup, t.remote.project, &moved.bare.to_string_lossy());
+        t.setup.create(&t.remote, "main", "after-move").await;
+
+        let mark = t.mark();
+        let id = t.setup.create(&t.remote, "", "empty").await;
+
+        assert!(!t.calls_since(mark, "ls-remote").is_empty());
+        assert_eq!(t.setup.body(id).base, "main");
+    }
+
+    #[tokio::test]
+    async fn a_round_removes_the_kept_objects_of_a_project_it_no_longer_fetches() {
+        let t = Ahead::new();
+        t.setup.create(&t.remote, "main", "first").await;
+        let other = t.setup.project(&[("README.md", "other\n")]);
+        t.setup.create(&other, "main", "other").await;
+        t.round().await;
+        let kept = |remote: &Remote| {
+            t.setup
+                .data
+                .path()
+                .join("fetches")
+                .join(format!("{}-ahead.objects", remote.project))
+        };
+        assert!(kept(&t.remote).is_dir());
+        assert!(kept(&other).is_dir());
+        {
+            let mut store = t.setup.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings.projects.retain(|p| p.id != t.remote.project);
+            assert!(store.apply_settings(settings).unwrap());
+        }
+
+        t.round().await;
+
+        assert!(!kept(&t.remote).exists());
+        assert!(kept(&other).is_dir());
+    }
+
+    #[tokio::test]
     async fn a_background_fetch_still_running_is_not_started_again() {
         let t = Ahead::new();
         t.setup.create(&t.remote, "main", "first").await;

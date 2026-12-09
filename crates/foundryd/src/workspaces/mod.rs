@@ -45,16 +45,16 @@
 //! workspaces start again.
 //!
 //! For a project whose factory is on, the fetch is made with the login's token
-//! ([`crate::git_auth::GitAuth`]), and that call must read no config other code can write. The
-//! clone's config is shared with every worktree, so the token never goes to it. Every token
-//! fetch gets a new repo: under the project's lock, whatever is at
-//! `<data dir>/fetches/<project>.git` is removed, a bare repo is made there with no template, so
-//! no hook, info file or config comes with it, and the call runs with `GIT_DIR` and
-//! `GIT_COMMON_DIR` set to it after the token's hardening, so no file in it and no discovery
-//! from the folder the call runs in can lead git to another repo. It fetches by the project's
-//! URL with explicit refspecs into that repo, the clone then fetches from it without the token,
-//! branches and tags, and the repo is removed. As the runner's gate does, a create's token
-//! fetch downloads the repo's branches whole every time.
+//! ([`crate::git_auth::GitAuth`]), and that call must read no config, objects or refs other code
+//! can write. The clone is shared with every worktree, so the token never goes to it. A create's
+//! token fetch, under the project's lock, removes `<data dir>/fetches/<project>.git`, makes a bare
+//! repo there with no template, so no hook, info file or config comes with it, and runs with
+//! `GIT_DIR` and `GIT_COMMON_DIR` set to it after the token's hardening, so nothing leads git to
+//! another repo. It downloads the branches whole by the project's URL with explicit refspecs, the
+//! clone fetches from it without the token, and the repo is removed. The background fetch stages
+//! in `fetches/<project>-ahead.git` the same way but outside the lock, carrying in only the objects
+//! and refs its own earlier rounds downloaded (kept in `<project>-ahead.objects`, never the
+//! clone's), and takes the lock only to land the refs that moved, each by compare-and-swap.
 //!
 //! A create never touches what it did not make, with one exception the spec asks for: a
 //! [`Checkout::Branch`] moves a local branch of that name to `origin`'s, and logs the commits
@@ -1139,11 +1139,13 @@ impl Inner {
             }
         };
         let mut tasks = Vec::new();
+        let mut cloned = HashSet::new();
         for (project, repo, logins) in projects {
             let clone = self.data.join("clones").join(format!("{project}.git"));
             if !matches!(tokio::fs::try_exists(&clone).await, Ok(true)) {
                 continue;
             }
+            cloned.insert(project);
             if !lock(&self.ahead).insert(project) {
                 continue;
             }
@@ -1169,7 +1171,28 @@ impl Inner {
                 lock(&inner.ahead).remove(&project);
             }));
         }
+        self.drop_kept_except(&cloned).await;
         tasks
+    }
+
+    async fn drop_kept_except(&self, cloned: &HashSet<ProjectId>) {
+        lock(&self.kept).retain(|project, _| cloned.contains(project));
+        let wanted: HashSet<String> = cloned
+            .iter()
+            .map(|project| format!("{project}-ahead.objects"))
+            .collect();
+        let Ok(mut entries) = tokio::fs::read_dir(self.data.join("fetches")).await else {
+            return;
+        };
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with("-ahead.objects")
+                && !wanted.contains(&name)
+                && let Err(e) = remove_any(&entry.path()).await
+            {
+                tracing::warn!(path = %entry.path().display(), error = %e, "kept fetch objects could not be removed");
+            }
+        }
     }
 
     async fn fetch_ahead_of(
