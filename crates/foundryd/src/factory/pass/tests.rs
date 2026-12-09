@@ -12597,6 +12597,173 @@ mod which_step_acts {
         acts(&mut rig, &run, &format!("stuck: {TIME_LIMIT}"), &STUCK_PATH);
     }
 
+    fn gate_session_open(rig: &mut Rig) -> RunId {
+        let run = building_with_report(rig);
+        let sha = "1111111111111111111111111111111111111111";
+        write(
+            rig,
+            &run,
+            Event::PrOpened {
+                pr: 12,
+                url: format!("https://github.com/{REPO}/pull/12"),
+            },
+        );
+        step(rig, &run, &format!("ci-waiting 1 {sha} 1 0 main"));
+        step(
+            rig,
+            &run,
+            &format!("gate-session-requested 1 1 {sha} {sha} {}", me()),
+        );
+        step(
+            rig,
+            &run,
+            &format!(
+                "gate-created 1 {}",
+                WorkspaceId(uuid::Uuid::from_u128(0x6a7)).0
+            ),
+        );
+        step(
+            rig,
+            &run,
+            &format!(
+                "gate-session-started 1 {}",
+                SessionId(uuid::Uuid::from_u128(0x6e1))
+            ),
+        );
+        gate_session_shown(rig, Some(SessionState::Working));
+        run
+    }
+
+    fn gate_session_shown(rig: &mut Rig, state: Option<SessionState>) {
+        let workspace = WorkspaceId(uuid::Uuid::from_u128(0x55));
+        let session = SessionId(uuid::Uuid::from_u128(0x56));
+        let gate = WorkspaceId(uuid::Uuid::from_u128(0x6a7));
+        let mut view = StoreView::builder()
+            .online(me())
+            .online(builder_machine())
+            .sample(sample(builder_machine(), 1))
+            .held(
+                builder_machine(),
+                MachineHeld {
+                    logins: vec![LOGIN.into()],
+                    skill: true,
+                    ..Default::default()
+                },
+            )
+            .workspace(workspace_record(builder_machine(), workspace, "fac/5-1"))
+            .workspace(workspace_record(me(), gate, "fac/5-1-g1"))
+            .session(
+                session_record(builder_machine(), session, workspace, SessionState::Idle).at(2),
+            );
+        if let Some(state) = state {
+            view = view.session(session_record(
+                me(),
+                SessionId(uuid::Uuid::from_u128(0x6e1)),
+                gate,
+                state,
+            ));
+        }
+        rig.view = view
+            .turn(SessionTurn {
+                session,
+                workspace,
+                project: project_id(),
+                turn: 1,
+                prompts: 1,
+                question: false,
+            })
+            .build();
+    }
+
+    fn gate_session_ends(rig: &Rig) -> usize {
+        rig.worker
+            .inner
+            .calls()
+            .iter()
+            .filter(|call| {
+                **call
+                    == Call::EndSessions {
+                        workspace: WorkspaceId(uuid::Uuid::from_u128(0x6a7)),
+                    }
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_gate_session_open_past_the_time_limit_is_stuck_for_the_time_limit_and_keeps_its_workspace()
+    {
+        let mut rig = Rig::new();
+        let run = two_hours_ago(&mut rig, gate_session_open);
+        acts(&mut rig, &run, &format!("stuck: {TIME_LIMIT}"), &STUCK_PATH);
+        let archived: Vec<_> = rig
+            .worker
+            .inner
+            .calls()
+            .into_iter()
+            .filter(|call| matches!(call, Call::Archive { .. }))
+            .collect();
+        assert!(
+            archived
+                .iter()
+                .all(|call| !matches!(call, Call::Archive { workspace } if *workspace == WorkspaceId(uuid::Uuid::from_u128(0x6a7)))),
+            "{archived:?}"
+        );
+        assert_eq!(gate_session_ends(&rig), 1);
+    }
+
+    #[test]
+    fn a_gate_session_end_that_fails_at_the_time_limit_is_asked_again_before_the_run_is_stuck() {
+        let mut rig = Rig::new();
+        let run = two_hours_ago(&mut rig, gate_session_open);
+        rig.worker
+            .inner
+            .on_end_sessions(Err(WorkerError::Unreachable("away".into())));
+        let report = rig.pass();
+        assert_eq!(gate_session_ends(&rig), 1);
+        assert!(
+            rig.ledger
+                .read(&run)
+                .unwrap()
+                .iter()
+                .all(|event| event.event != "finished"),
+            "{report:?}"
+        );
+        acts(&mut rig, &run, &format!("stuck: {TIME_LIMIT}"), &STUCK_PATH);
+        assert_eq!(gate_session_ends(&rig), 2);
+    }
+
+    #[test]
+    fn a_gate_session_on_an_unreachable_machine_does_not_hold_up_the_time_limit() {
+        let mut rig = Rig::new();
+        let run = two_hours_ago(&mut rig, gate_session_open);
+        gate_session_shown(&mut rig, Some(SessionState::Unreachable));
+        rig.worker
+            .inner
+            .on_end_sessions(Err(WorkerError::Unreachable("away".into())));
+        acts(&mut rig, &run, &format!("stuck: {TIME_LIMIT}"), &STUCK_PATH);
+        assert_eq!(gate_session_ends(&rig), 1);
+    }
+
+    #[test]
+    fn a_gate_session_the_fleet_does_not_show_is_asked_to_end_at_the_time_limit() {
+        let mut rig = Rig::new();
+        let run = two_hours_ago(&mut rig, gate_session_open);
+        gate_session_shown(&mut rig, None);
+        acts(&mut rig, &run, &format!("stuck: {TIME_LIMIT}"), &STUCK_PATH);
+        assert_eq!(gate_session_ends(&rig), 1);
+    }
+
+    #[test]
+    fn a_gate_session_the_time_limit_stops_gives_back_its_gate_slot() {
+        let mut rig = Rig::new();
+        let run = two_hours_ago(&mut rig, gate_session_open);
+        let gates =
+            |rig: &Rig| Pass::holding(&known_of(&rig.ledger, REPO).unwrap(), None, None).gates;
+        assert_eq!(gates(&rig), 1);
+        acts(&mut rig, &run, &format!("stuck: {TIME_LIMIT}"), &STUCK_PATH);
+        assert_eq!(gates(&rig), 0);
+    }
+
     #[test]
     fn a_stop_asked_for_while_building_is_stuck_stopped_by_hand() {
         let mut rig = Rig::new();

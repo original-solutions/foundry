@@ -1027,6 +1027,7 @@ fn time_limit_at(
     {
         return skipped("was ended by its own merged pull request");
     }
+    gating::end_gate_sessions(ctx, &events)?;
     let stop = Stop {
         reason: time_limit_reason(worked, None),
         branch: seen.last_branch.as_deref().and_then(prepared),

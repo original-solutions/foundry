@@ -29,6 +29,24 @@ pub enum Step {
         base: String,
         target: String,
     },
+    GateSessionRequested {
+        attempt: u32,
+        k: u32,
+        head: String,
+        base: String,
+        target: String,
+        criteria: Vec<String>,
+    },
+    GateSessionStarted {
+        k: u32,
+        session: String,
+    },
+    GateReceiptPassed {
+        k: u32,
+    },
+    GateReceiptFailed {
+        k: u32,
+    },
     GateSending {
         attempt: u32,
         ordinal: u32,
@@ -544,6 +562,29 @@ fn parse_gate(text: &str) -> Option<Step> {
                 target: part.next()?.to_owned(),
             })
         }
+        ("gate-session-requested", Some(rest)) => {
+            let mut part = rest.splitn(6, ' ');
+            Some(Step::GateSessionRequested {
+                attempt: lenient(part.next()?)?,
+                k: lenient(part.next()?)?,
+                head: part.next()?.to_owned(),
+                base: part.next()?.to_owned(),
+                target: part.next()?.to_owned(),
+                criteria: match part.next() {
+                    Some(json) => serde_json::from_str(json).ok()?,
+                    None => Vec::new(),
+                },
+            })
+        }
+        ("gate-session-started", Some(rest)) => {
+            let (k, session) = rest.split_once(' ')?;
+            Some(Step::GateSessionStarted {
+                k: lenient(k)?,
+                session: session.to_owned(),
+            })
+        }
+        ("gate-receipt-passed", Some(rest)) => Some(Step::GateReceiptPassed { k: lenient(rest)? }),
+        ("gate-receipt-failed", Some(rest)) => Some(Step::GateReceiptFailed { k: lenient(rest)? }),
         ("gate-sending", Some(rest)) => {
             let mut part = rest.split(' ');
             let (attempt, ordinal) = (part.next()?, part.next()?);
@@ -861,6 +902,29 @@ impl fmt::Display for Step {
                 base,
                 target,
             } => write!(f, "gate-requested {attempt} {k} {head} {base} {target}"),
+            Step::GateSessionRequested {
+                attempt,
+                k,
+                head,
+                base,
+                target,
+                criteria,
+            } => {
+                write!(
+                    f,
+                    "gate-session-requested {attempt} {k} {head} {base} {target}"
+                )?;
+                if criteria.is_empty() {
+                    return Ok(());
+                }
+                let json = serde_json::to_string(criteria).map_err(|_| fmt::Error)?;
+                write!(f, " {json}")
+            }
+            Step::GateSessionStarted { k, session } => {
+                write!(f, "gate-session-started {k} {session}")
+            }
+            Step::GateReceiptPassed { k } => write!(f, "gate-receipt-passed {k}"),
+            Step::GateReceiptFailed { k } => write!(f, "gate-receipt-failed {k}"),
             Step::GateSending { attempt, ordinal } => {
                 write!(f, "gate-sending {attempt} {ordinal}")
             }
@@ -1168,6 +1232,10 @@ mod tests {
         fn variant(step: &Step) -> &'static str {
             match step {
                 Step::GateRequested { .. } => "GateRequested",
+                Step::GateSessionRequested { .. } => "GateSessionRequested",
+                Step::GateSessionStarted { .. } => "GateSessionStarted",
+                Step::GateReceiptPassed { .. } => "GateReceiptPassed",
+                Step::GateReceiptFailed { .. } => "GateReceiptFailed",
                 Step::GateSending { .. } => "GateSending",
                 Step::GatePassed { .. } => "GatePassed",
                 Step::GateFailing { .. } => "GateFailing",
@@ -1269,7 +1337,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 92);
+            assert_eq!(distinct.len(), 96);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -1585,6 +1653,20 @@ mod tests {
                 Step::GateResultsCommenting { above: None },
                 Step::GateResultsCommenting { above: Some(9) },
                 Step::GateResultsPosted,
+                Step::GateSessionRequested {
+                    attempt: 1,
+                    k: 2,
+                    head: head.clone(),
+                    base: "a".repeat(40),
+                    target: "00000000-0000-0000-0000-000000000002".into(),
+                    criteria: vec!["It \"works\" fine.".into(), "Second  one".into()],
+                },
+                Step::GateSessionStarted {
+                    k: 2,
+                    session: "00000000-0000-0000-0000-0000000006e2".into(),
+                },
+                Step::GateReceiptPassed { k: 2 },
+                Step::GateReceiptFailed { k: 2 },
                 Step::GateCreated {
                     k: 2,
                     workspace: "00000000-0000-0000-0000-000000000b02".into(),
@@ -1728,7 +1810,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 92);
+            assert_eq!(named.len(), 96);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -2209,6 +2291,10 @@ pub(crate) mod gate_forms {
 #[cfg(test)]
 pub(crate) mod end_forms {
     pub(crate) const NAMES: &[&str] = &[
+        "GateSessionRequested",
+        "GateSessionStarted",
+        "GateReceiptPassed",
+        "GateReceiptFailed",
         "GateCreated",
         "GateEnded",
         "GateUnseen",
@@ -2234,6 +2320,16 @@ pub(crate) mod end_forms {
     pub(crate) const KS: &[u32] = &[0, 1, 2, 5, u32::MAX];
 
     pub(crate) const ACCEPTED: &[(&str, &str)] = &[
+        (
+            "GateSessionRequested",
+            "gate-session-requested 1 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 00000000-0000-0000-0000-000000000002",
+        ),
+        (
+            "GateSessionStarted",
+            "gate-session-started 1 00000000-0000-0000-0000-0000000006e1",
+        ),
+        ("GateReceiptPassed", "gate-receipt-passed 1"),
+        ("GateReceiptFailed", "gate-receipt-failed 2"),
         (
             "GateCreated",
             "gate-created 2 00000000-0000-0000-0000-000000000b02",
@@ -2398,6 +2494,21 @@ pub(crate) mod end_forms {
     ];
 
     pub(crate) const REJECTED: &[(&str, &str)] = &[
+        (
+            "GateSessionRequested",
+            "gate-session-requested 1 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ),
+        ("GateSessionRequested", "gate-session-requested"),
+        ("GateSessionStarted", "gate-session-started"),
+        ("GateSessionStarted", "gate-session-started 1"),
+        ("GateSessionStarted", "gate-session-started x s"),
+        ("GateSessionStarted", "Gate-session-started 1 s"),
+        ("GateReceiptPassed", "gate-receipt-passed"),
+        ("GateReceiptPassed", "gate-receipt-passed x"),
+        ("GateReceiptPassed", "gate-receipt-passed 1 2"),
+        ("GateReceiptFailed", "gate-receipt-failed"),
+        ("GateReceiptFailed", "gate-receipt-failed -1"),
+        ("GateReceiptFailed", "gate-receipt-failed 1 2"),
         ("GateCreated", "gate-created"),
         ("GateCreated", "gate-created "),
         ("GateCreated", "gate-created 2"),
@@ -2536,8 +2647,9 @@ pub(crate) mod end_forms {
     ];
 
     #[test]
-    fn every_form_is_tagged_with_one_of_the_twenty_names_and_every_name_has_an_accepted_form() {
-        assert_eq!(NAMES.len(), 20);
+    fn every_form_is_tagged_with_one_of_the_twenty_four_names_and_every_name_has_an_accepted_form()
+    {
+        assert_eq!(NAMES.len(), 24);
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");
         }

@@ -1,15 +1,27 @@
 use std::time::Duration;
 
+use std::collections::BTreeSet;
+
+use foundry_proto::state::SessionState;
+
 use super::{
-    CHECKS_TIMED_OUT, CI_UNREAD_CHECKS, CI_UNREAD_PULL, ChecksSay, Gate, GateStep, Log,
-    check_command, checks_read, checks_say, checks_timed_out, failed_names, gone,
+    Archive, CHECKS_TIMED_OUT, CI_UNREAD_CHECKS, CI_UNREAD_PULL, ChecksSay, Gate, GateStep, Kind,
+    Log, Mode, Req, ReqKind, check_command, checks_read, checks_say, checks_timed_out, end_live_in,
+    end_session_in, failed_names, gone,
 };
+use crate::factory::gate;
 use crate::factory::github::{CheckState, CheckStatus, Mergeable, PullRequest, TrackerError};
+use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::Step;
-use crate::factory::placing::Slots;
+use crate::factory::messages;
+use crate::factory::placing::{self, Slots};
+use crate::factory::receipt::{self, Verdict};
 use crate::factory::runs::progress::{CiWaiting, Seen};
-use crate::factory::runs::{RunError, Stop};
+use crate::factory::runs::{RunError, Stop, issue_detail, session_id, workspace_id};
+use crate::factory::worker::{CreateWorkspace, FactoryFile, Target, WorkerError, fleet_machine};
+use crate::sessions::factory::{BODY_PATH, GateStart};
+use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 impl Gate<'_, '_> {
     pub(super) fn begin_ci(
@@ -68,6 +80,9 @@ impl Gate<'_, '_> {
             return self.pr_ended(seen, &pull);
         }
         if let Some(step) = self.ci_moved(seen, log, wait, &pull)? {
+            return Ok(step);
+        }
+        if let Some(step) = self.gate_session(log, wait, &pull, turn, slots)? {
             return Ok(step);
         }
         let state = self.ctx.view.session_state(self.session);
@@ -175,6 +190,9 @@ impl Gate<'_, '_> {
         if !pull.is_draft
             && let Some(step) = self.back_to_draft(pull)?
         {
+            return Ok(step);
+        }
+        if let Some(step) = self.drop_session(attempt, log)? {
             return Ok(step);
         }
         self.moved(attempt, &pull.head_sha.to_lowercase(), log)?;
@@ -307,4 +325,378 @@ impl Gate<'_, '_> {
             tracker.checks(repo, sha, names)?
         })
     }
+
+    fn gate_session(
+        &self,
+        log: &Log,
+        wait: &CiWaiting,
+        pull: &PullRequest,
+        turn: Option<u64>,
+        slots: &mut Slots,
+    ) -> Result<Option<GateStep>, RunError> {
+        if !self.ctx.config.review_gate {
+            return Ok(None);
+        }
+        let attempt = wait.attempt;
+        let held = log.session_req(attempt).filter(|req| !req.cnr).cloned();
+        let Some(req) = held else {
+            return self.place_session(log, wait, slots).map(Some);
+        };
+        match req.receipt {
+            Some(true) => {
+                end_live_in(self.ctx, &req)?;
+                return Ok(None);
+            }
+            Some(false) => {
+                return self
+                    .fail_attempt(req.attempt, Kind::Receipt, Some(pull.clone()), turn)
+                    .map(Some);
+            }
+            None => {}
+        }
+        if req.archived || req.left.is_some() {
+            return self
+                .session_lost(&req, "the gate session's workspace is gone")
+                .map(Some);
+        }
+        self.read_session(&req, wait, pull, turn)
+    }
+
+    fn place_session(
+        &self,
+        log: &Log,
+        wait: &CiWaiting,
+        slots: &mut Slots,
+    ) -> Result<GateStep, RunError> {
+        let attempt = wait.attempt;
+        if let Some(step) = self.wait_out_could_not_run(ReqKind::Gate, log, attempt)? {
+            return Ok(step);
+        }
+        if slots.gates_free == 0 {
+            return Ok(GateStep::Queued);
+        }
+        let (_, now) = self.fresh()?;
+        let k = now.max_k + 1;
+        let target =
+            match placing::place_gate(self.ctx.view, self.shared, &self.ctx.project.login, true) {
+                Ok(target) => target,
+                Err(reasons) => {
+                    let reason = format!("no machine can take the gate: {}", reasons.join("; "));
+                    return self.could_not_run(&now, attempt, k, &reason);
+                }
+            };
+        let criteria = self.attempt_criteria()?;
+        slots.gates_free -= 1;
+        self.write(
+            &Step::GateSessionRequested {
+                attempt,
+                k,
+                head: wait.sha.clone(),
+                base: wait.base.clone(),
+                target: target.to_string(),
+                criteria: criteria.clone(),
+            },
+            "gate-session-requested",
+            Some(attempt),
+        )?;
+        let req = Req {
+            attempt,
+            k,
+            sha: wait.sha.clone(),
+            base: wait.base.clone(),
+            machine: target.to_string(),
+            session: true,
+            criteria,
+            ..Req::default()
+        };
+        self.open_session(&req)
+    }
+
+    fn open_session(&self, req: &Req) -> Result<GateStep, RunError> {
+        let ctx = self.ctx;
+        let target: Target = req
+            .machine
+            .parse()
+            .map_err(|_| RunError::Invalid(format!("the gate's machine {:?}", req.machine)))?;
+        let name = gate::name(self.run, req.k);
+        let workspace = match &req.created {
+            Some(id) => workspace_id(id)?,
+            None => {
+                let found = ctx
+                    .view
+                    .workspace_named(ctx.project.id, &name)
+                    .map(|record| record.body.id);
+                let id = match found {
+                    Some(id) => id,
+                    None => {
+                        let request = CreateWorkspace {
+                            project: ctx.project.id,
+                            name,
+                            checkout: Checkout::Commit {
+                                sha: req.sha.clone(),
+                            },
+                            setup: Setup::None,
+                            tag: FactoryTag {
+                                project: ctx.project.id,
+                                run: self.run.to_string(),
+                            },
+                            turn_mode: Default::default(),
+                        };
+                        match self.create_gate(req, target, request)? {
+                            Ok(id) => id,
+                            Err(step) => return Ok(step),
+                        }
+                    }
+                };
+                self.write(
+                    &Step::GateCreated {
+                        k: req.k,
+                        workspace: id.0.to_string(),
+                    },
+                    "gate-created",
+                    Some(req.attempt),
+                )?;
+                id
+            }
+        };
+        if req.session_id.is_none()
+            && let Some(found) = ctx.view.session_of(workspace)
+            && ctx.view.session_turn(found.body.id).is_some()
+        {
+            self.write(
+                &Step::GateSessionStarted {
+                    k: req.k,
+                    session: found.body.id.0.to_string(),
+                },
+                "gate-session-started",
+                Some(req.attempt),
+            )?;
+            return Ok(GateStep::Running);
+        }
+        if req.session_id.is_none() {
+            let start = GateStart {
+                project: ctx.project.id,
+                model: ctx.settings.fleet.model.clone(),
+                effort: ctx.settings.fleet.effort.clone(),
+            };
+            match ctx.worker()?.start_gate_session(
+                workspace,
+                start,
+                messages::gate_session_first(BODY_PATH, &req.criteria),
+            ) {
+                Ok(session) => self.write(
+                    &Step::GateSessionStarted {
+                        k: req.k,
+                        session: session.0.to_string(),
+                    },
+                    "gate-session-started",
+                    Some(req.attempt),
+                )?,
+                Err(WorkerError::Unreachable(_)) => return Ok(GateStep::Running),
+                Err(error) => {
+                    let (_, log) = self.fresh()?;
+                    let fresh = log
+                        .gates
+                        .reqs
+                        .iter()
+                        .find(|held| held.k == req.k)
+                        .cloned()
+                        .unwrap_or_else(|| req.clone());
+                    return self.session_lost(
+                        &fresh,
+                        &format!("the gate session could not be started: {error}"),
+                    );
+                }
+            }
+        }
+        Ok(GateStep::Running)
+    }
+
+    fn read_session(
+        &self,
+        req: &Req,
+        wait: &CiWaiting,
+        pull: &PullRequest,
+        turn: Option<u64>,
+    ) -> Result<Option<GateStep>, RunError> {
+        let ctx = self.ctx;
+        let target: Target = req
+            .machine
+            .parse()
+            .map_err(|_| RunError::Invalid(format!("the gate's machine {:?}", req.machine)))?;
+        let machine = fleet_machine(target)?;
+        let gone = gate::could_not_run(
+            None,
+            ctx.view.unreachable_for(Target::Machine(machine)),
+            None,
+        );
+        if let Some(reason) = gone {
+            return self.session_lost(req, &reason).map(Some);
+        }
+        let Some(started) = req.session_id.as_deref() else {
+            return self.open_session(req).map(Some);
+        };
+        match ctx.view.session_state(session_id(started)?) {
+            None => self.unseen(req, machine, None).map(Some),
+            Some(SessionState::Failed) => {
+                self.session_lost(req, "the gate session failed").map(Some)
+            }
+            Some(SessionState::Finished) => self.check_receipt(req, wait, pull, turn),
+            Some(SessionState::Idle)
+                if ctx
+                    .view
+                    .session_turn(session_id(started)?)
+                    .is_some_and(|ended| ended.turn >= 1) =>
+            {
+                self.check_receipt(req, wait, pull, turn)
+            }
+            Some(_) => Ok(Some(GateStep::Running)),
+        }
+    }
+
+    fn check_receipt(
+        &self,
+        req: &Req,
+        wait: &CiWaiting,
+        pull: &PullRequest,
+        turn: Option<u64>,
+    ) -> Result<Option<GateStep>, RunError> {
+        let ctx = self.ctx;
+        let Some(created) = req.created.as_deref() else {
+            return self.open_session(req).map(Some);
+        };
+        let read = match ctx.worker()?.factory_file(
+            workspace_id(created)?,
+            FactoryFile::AcReceipt,
+            &wait.sha,
+        ) {
+            Ok(read) => read,
+            Err(WorkerError::Unreachable(_)) => return Ok(Some(GateStep::Running)),
+            Err(error) => {
+                return self
+                    .session_lost(req, &format!("the receipt could not be read: {error}"))
+                    .map(Some);
+            }
+        };
+        if !read.too_large.is_empty() {
+            let text = messages::receipt_failure_text(&[], &read.too_large);
+            return self.reject(req, pull, turn, &text).map(Some);
+        }
+        let Some(text) = read.text.as_deref() else {
+            return self
+                .session_lost(req, "the gate session wrote no receipt")
+                .map(Some);
+        };
+        let body = if req.criteria.is_empty() {
+            issue_detail(ctx, self.issue)?.live(ctx)?.body
+        } else {
+            held_issue_body(&req.criteria)
+        };
+        let verdict = receipt::check(&receipt::Attempt {
+            issue_body: &body,
+            receipt: text,
+            blobs: &read.blobs,
+            test_texts: &read.texts,
+            not_executed: &BTreeSet::new(),
+        });
+        match verdict {
+            Verdict::Absent => {
+                if let Some(step) = self.drop_session(wait.attempt, &self.fresh()?.1)? {
+                    return Ok(Some(step));
+                }
+                self.no_criteria().map(Some)
+            }
+            Verdict::Rejected(rejections) => {
+                let text = messages::receipt_failure_text(&rejections, &[]);
+                self.reject(req, pull, turn, &text).map(Some)
+            }
+            Verdict::Accepted => {
+                self.write(
+                    &Step::GateReceiptPassed { k: req.k },
+                    "gate-receipt-passed",
+                    Some(req.attempt),
+                )?;
+                end_session_in(self.ctx, req)?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn reject(
+        &self,
+        req: &Req,
+        pull: &PullRequest,
+        turn: Option<u64>,
+        text: &str,
+    ) -> Result<GateStep, RunError> {
+        let (_, log) = self.fresh()?;
+        if log.tail_of(req.k).is_none() {
+            self.record(
+                Event::GateCleanupFailed {
+                    dir: gate::name(self.run, req.k),
+                    error: cut_output(text).to_owned(),
+                },
+                "gate-output",
+                req.attempt,
+            )?;
+        }
+        self.write(
+            &Step::GateReceiptFailed { k: req.k },
+            "gate-receipt-failed",
+            Some(req.attempt),
+        )?;
+        self.fail_attempt(req.attempt, Kind::Receipt, Some(pull.clone()), turn)
+    }
+
+    fn session_lost(&self, req: &Req, reason: &str) -> Result<GateStep, RunError> {
+        let (_, log) = self.fresh()?;
+        if let Some(step) = self.drop_session(req.attempt, &log)? {
+            return Ok(step);
+        }
+        let (_, log) = self.fresh()?;
+        self.could_not_run(&log, req.attempt, req.k, reason)
+    }
+
+    fn open_sessions(log: &Log, attempt: u32) -> impl Iterator<Item = &Req> {
+        log.gates
+            .reqs
+            .iter()
+            .filter(move |req| req.session && req.attempt == attempt)
+            .filter(|req| !req.archived && req.left.is_none())
+    }
+
+    pub(super) fn session_open(log: &Log, attempt: u32) -> bool {
+        Self::open_sessions(log, attempt).next().is_some()
+    }
+
+    pub(super) fn drop_session(
+        &self,
+        attempt: u32,
+        log: &Log,
+    ) -> Result<Option<GateStep>, RunError> {
+        if !Self::session_open(log, attempt) {
+            return Ok(None);
+        }
+        for req in Self::open_sessions(log, attempt) {
+            if req.receipt.is_none() {
+                end_session_in(self.ctx, req)?;
+            }
+            if self.archive_gate(ReqKind::Gate, req, Mode::Place)? != Archive::Done {
+                return Ok(Some(GateStep::NotReady));
+            }
+        }
+        let (_, now) = self.fresh()?;
+        if Self::session_open(&now, attempt) {
+            return Ok(Some(GateStep::NotReady));
+        }
+        Ok(None)
+    }
+}
+
+pub(super) fn held_issue_body(criteria: &[String]) -> String {
+    let mut held = String::from("## Acceptance criteria\n\n");
+    for criterion in criteria {
+        held.push_str(&format!("- [ ] {criterion}\n"));
+    }
+    held
 }
