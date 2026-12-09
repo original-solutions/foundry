@@ -184,15 +184,10 @@ impl Workspace {
             return Some(Reply::exit(code, output, ""));
         }
         let operation = format!("op_relay_{}", operations.len() + 1);
-        let shown = json!({
-            "id": operation,
-            "status": "succeeded",
-            "exitCode": code,
-            "workspaceId": id,
-        })
-        .to_string();
-        operations.insert(operation, (shown.clone(), output));
-        Some(Reply::ok(shown))
+        let shown = real::operation_exec(&operation, id, "succeeded", Some(code));
+        let made = real::exec_op(&operation, id, "succeeded", Some(code));
+        operations.insert(operation, (shown, real::logs(&output)));
+        Some(Reply::ok(made))
     }
 }
 
@@ -452,7 +447,7 @@ mod tests {
 
     use crate::factory::vims::Change;
     use crate::factory::vims::answer::WorkspaceState;
-    use crate::factory::vims::fake::{FakeVims, Reply};
+    use crate::factory::vims::fake::{FakeVims, Reply, real};
     use crate::factory::vims::relay::keys::{SessionStep, session_key};
     use crate::factory::vims::relay::scripts::{
         Access, Caller, EXIT_NOT_OWNER, EXIT_NOT_READY, EXIT_SENT_ALREADY, EXIT_SESSION_EXISTS,
@@ -841,7 +836,10 @@ mod tests {
     fn a_workspace_the_fake_does_not_keep_is_answered_by_the_script() {
         let fake = FakeVims::new();
         fake.workspace(WS);
-        fake.on("exec", Reply::ok(r#"{"id":"op_9","status":"running"}"#));
+        fake.on(
+            "exec",
+            Reply::ok(real::exec_op("op_9", "wsp_2", "pending", None)),
+        );
         let me = caller(1, MACHINE);
         let other = fake
             .exec("wsp_2", &fence_exec(&me), "foundry:test:k1")
@@ -855,7 +853,10 @@ mod tests {
     fn a_command_that_is_no_relay_step_on_a_running_kept_workspace_is_answered_by_the_script() {
         let fake = FakeVims::new();
         fake.workspace(WS);
-        fake.on("exec", Reply::ok(r#"{"id":"op_9","status":"running"}"#));
+        fake.on(
+            "exec",
+            Reply::ok(real::exec_op("op_9", WS, "pending", None)),
+        );
         let exec = Exec {
             cwd: None,
             timeout_seconds: None,
@@ -1028,5 +1029,47 @@ mod tests {
         fake.workspace(WS);
         fake.on("ls", Reply::ok(r#"{"items":[]}"#));
         assert!(fake.list().unwrap().is_empty());
+    }
+
+    mod vims_0_1_shapes {
+        use serde_json::{Value, json};
+
+        use super::*;
+        use crate::factory::vims::Call;
+
+        fn answer(host: &Host, call: &Call) -> Value {
+            serde_json::from_str(&host.fake.call(call).unwrap()).unwrap()
+        }
+
+        #[test]
+        fn a_relay_step_sent_with_no_wait_is_answered_in_the_shapes_vims_0_1_prints() {
+            let host = Host::new();
+            let me = caller(1, MACHINE);
+            let made = answer(&host, &exec_call(WS, &fence_exec(&me)).keyed(host.key()));
+            assert_eq!(made["kind"], "workspace.execute-interactive");
+            assert_eq!(made["target"], json!({"kind": "Workspace", "id": WS}));
+            let id = made["id"].as_str().unwrap();
+            let shown = answer(&host, &Call::new("operation show").arg(id))["data"].clone();
+            assert_eq!(shown["id"], id);
+            assert_eq!(shown["state"], "succeeded");
+            assert_eq!(shown["target"]["id"], WS);
+            assert_eq!(shown["result"]["hostResult"]["exitCode"], 0);
+            let logs = host
+                .fake
+                .call(&Call::new("operation logs").arg(id))
+                .unwrap();
+            let events: Vec<Value> = logs
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(events.first().unwrap()["type"], "started");
+            assert_eq!(events.last().unwrap()["type"], "exit");
+            assert!(events.iter().all(|event| {
+                event["version"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("cv.cli.event/")
+            }));
+        }
     }
 }
