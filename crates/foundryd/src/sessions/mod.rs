@@ -525,7 +525,8 @@ impl Inner {
         prompt: Option<&str>,
         factory: Option<&FactoryLaunch>,
     ) -> Result<SessionId, SessionError> {
-        self.start_kind(workspace, worktree, model, prompt, factory, false)
+        let kind = factory.map_or(Kind::Plain, Kind::Factory);
+        self.start_kind(workspace, worktree, model, prompt, kind)
             .await
     }
 
@@ -535,9 +536,13 @@ impl Inner {
         worktree: &Path,
         model: &str,
         prompt: Option<&str>,
-        factory: Option<&FactoryLaunch>,
-        gate: bool,
+        kind: Kind<'_>,
     ) -> Result<SessionId, SessionError> {
+        let (factory, gate) = match kind {
+            Kind::Plain => (None, false),
+            Kind::Factory(launch) => (Some(launch), false),
+            Kind::Gate(launch) => (Some(launch), true),
+        };
         // The key is read now, so one stored since the daemon started is used, and a start with
         // a URL and none, or with no login, stops before it writes anything.
         let gateway = self.gateway_now().await?;
@@ -1430,6 +1435,13 @@ struct FirstPrompt {
     /// The session's "first prompt still waits" flag, cleared once the box takes keys, when the
     /// wait is given up and when this is dropped, so no way out of the follower leaves it set.
     pending: Option<Arc<AtomicBool>>,
+}
+
+#[derive(Clone, Copy)]
+enum Kind<'a> {
+    Plain,
+    Factory(&'a FactoryLaunch),
+    Gate(&'a FactoryLaunch),
 }
 
 #[derive(Debug, PartialEq, Eq)]

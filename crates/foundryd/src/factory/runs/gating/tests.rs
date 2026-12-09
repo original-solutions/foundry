@@ -10951,6 +10951,31 @@ mod gate_session {
     }
 
     #[test]
+    fn an_issue_read_that_fails_places_nothing_posts_nothing_and_the_next_pass_places_the_gate() {
+        let (rig, run, _hub) = on(AC);
+        let issue_views = || {
+            rig.sim
+                .calls()
+                .iter()
+                .filter(|call| call.join(" ").contains("issue view"))
+                .count()
+        };
+        rig.sim.fail_after("issue view", 1, 1);
+
+        assert!(matches!(try_go(&rig, &run), Err(RunError::Tracker(_))));
+        assert_eq!(issue_views(), 2);
+        assert_eq!(creates(&rig), 0);
+        assert_eq!(asked(&rig), 0);
+        assert_eq!(rig.sim.labels(), ["factory:building"]);
+        assert!(!has_step(&rig, &run, "questions-commenting"));
+        assert!(!rig.finished(&run));
+
+        rig.worker.on_create(Ok(gate_ws(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert_eq!(creates(&rig), 1);
+    }
+
+    #[test]
     fn with_the_key_off_an_issue_with_no_criteria_is_gated_as_before() {
         let (rig, run, _hub) = built();
         rig.sim.set_body("Do the thing.");

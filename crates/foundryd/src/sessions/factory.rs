@@ -812,8 +812,7 @@ impl Sessions {
                     &worktree,
                     &start.model,
                     prompt.as_deref(),
-                    Some(&launch),
-                    true,
+                    super::Kind::Gate(&launch),
                 )
                 .await
         })
