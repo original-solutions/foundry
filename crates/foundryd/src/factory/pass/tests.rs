@@ -12527,6 +12527,54 @@ mod which_step_acts {
         acts(&mut rig, &run, &format!("stuck: {TIME_LIMIT}"), &STUCK_PATH);
     }
 
+    fn gate_session_open(rig: &mut Rig) -> RunId {
+        let run = building_with_report(rig);
+        let sha = "1111111111111111111111111111111111111111";
+        write(
+            rig,
+            &run,
+            Event::PrOpened {
+                pr: 12,
+                url: format!("https://github.com/{REPO}/pull/12"),
+            },
+        );
+        step(
+            rig,
+            &run,
+            &format!("gate-session-requested 1 1 {sha} {sha} {}", me()),
+        );
+        step(
+            rig,
+            &run,
+            &format!(
+                "gate-session-started 1 {}",
+                SessionId(uuid::Uuid::from_u128(0x6e1))
+            ),
+        );
+        run
+    }
+
+    #[test]
+    fn a_gate_session_open_past_the_time_limit_is_stuck_for_the_time_limit_and_keeps_its_workspace()
+    {
+        let mut rig = Rig::new();
+        let run = two_hours_ago(&mut rig, gate_session_open);
+        acts(&mut rig, &run, &format!("stuck: {TIME_LIMIT}"), &STUCK_PATH);
+        let archived: Vec<_> = rig
+            .worker
+            .inner
+            .calls()
+            .into_iter()
+            .filter(|call| matches!(call, Call::Archive { .. }))
+            .collect();
+        assert!(
+            archived
+                .iter()
+                .all(|call| !matches!(call, Call::Archive { workspace } if *workspace == WorkspaceId(uuid::Uuid::from_u128(0x6a7)))),
+            "{archived:?}"
+        );
+    }
+
     #[test]
     fn a_stop_asked_for_while_building_is_stuck_stopped_by_hand() {
         let mut rig = Rig::new();
