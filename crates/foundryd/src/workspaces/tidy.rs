@@ -3,11 +3,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
+use foundry_proto::ids::{SessionId, WorkspaceId};
+use foundry_proto::record::{Record, Terminal};
 use foundry_proto::state::{SessionState, TerminalState};
 
 use super::{Inner, PrState, WorkspaceError, Workspaces, delete_in_background};
 use crate::clock::Clock;
+use crate::sessions::Sessions;
 use crate::store::{Store, StoreError};
 
 pub const TIDY_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -28,7 +30,25 @@ const MADE_AGAIN: [&str; 9] = [
     ".DS_Store",
 ];
 
-pub type FactorySessions = Arc<dyn Fn() -> Vec<SessionId> + Send + Sync>;
+pub trait Running: Send + Sync {
+    fn factory_sessions(&self) -> Vec<SessionId>;
+    fn left_running(&self, session: SessionId) -> bool;
+}
+
+impl Running for Sessions {
+    fn factory_sessions(&self) -> Vec<SessionId> {
+        self.all_factory_sessions()
+    }
+
+    fn left_running(&self, session: SessionId) -> bool {
+        Sessions::left_running(self, session)
+    }
+}
+
+pub(super) struct MergedQuiet {
+    pub(super) last_change: u64,
+    pub(super) head: String,
+}
 
 struct Quiet {
     since: Duration,
@@ -38,7 +58,7 @@ struct Quiet {
 
 pub struct Tidy {
     workspaces: Arc<Workspaces>,
-    factory_sessions: FactorySessions,
+    running: Arc<dyn Running>,
     clock: Arc<dyn Clock>,
     quiet: HashMap<WorkspaceId, Quiet>,
 }
@@ -46,12 +66,12 @@ pub struct Tidy {
 impl Tidy {
     pub fn new(
         workspaces: Arc<Workspaces>,
-        factory_sessions: FactorySessions,
+        running: Arc<dyn Running>,
         clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
             workspaces,
-            factory_sessions,
+            running,
             clock,
             quiet: HashMap::new(),
         }
@@ -102,7 +122,8 @@ impl Tidy {
             .keys()
             .copied()
             .collect();
-        let factory_sessions = (self.factory_sessions)();
+        let running = self.running.clone();
+        let factory_sessions = running.factory_sessions();
         self.workspaces
             .inner
             .with_store(move |store| {
@@ -113,7 +134,8 @@ impl Tidy {
                         continue;
                     }
                     let mut busy = false;
-                    for terminal in store.terminals_in(me, id)? {
+                    let terminals = store.terminals_in(me, id)?;
+                    for terminal in &terminals {
                         if terminal.deleted || terminal.body.state != TerminalState::Running {
                             continue;
                         }
@@ -122,6 +144,7 @@ impl Tidy {
                                 && !s.deleted
                                 && s.body.state == SessionState::Idle
                                 && !factory_sessions.contains(&s.body.id)
+                                && !running.left_running(s.body.id)
                         });
                         if !idle {
                             busy = true;
@@ -129,7 +152,7 @@ impl Tidy {
                         }
                     }
                     if !busy {
-                        quiet.insert(id, last_change(store, me, id)?);
+                        quiet.insert(id, last_change(store, id, &terminals)?);
                     }
                 }
                 Ok(quiet)
@@ -145,17 +168,20 @@ impl Tidy {
                 return false;
             }
         };
-        let merged = shipping
-            .pr
-            .as_ref()
-            .is_some_and(|pr| pr.state == PrState::Merged);
-        if !merged || !shipping.pushed || shipping.unpushed > 0 {
+        let Some(pr) = shipping.pr.filter(|pr| pr.state == PrState::Merged) else {
+            return false;
+        };
+        if !shipping.pushed || shipping.unpushed > 0 {
             return false;
         }
-        let factory_sessions = self.factory_sessions.clone();
+        let quiet = MergedQuiet {
+            last_change,
+            head: pr.head,
+        };
+        let running = self.running.clone();
         match self
             .workspaces
-            .archive_quiet(id, last_change, move || factory_sessions())
+            .archive_quiet(id, quiet, move || running.factory_sessions())
             .await
         {
             Ok(()) => {
@@ -196,12 +222,12 @@ impl Workspaces {
     pub(super) async fn archive_quiet(
         &self,
         id: WorkspaceId,
-        last_change: u64,
+        quiet: MergedQuiet,
         running: impl FnOnce() -> Vec<SessionId> + Send + 'static,
     ) -> Result<(), WorkspaceError> {
         let inner = self.inner.clone();
         self.locked(id, async move {
-            inner.archive(id, false, running, Some(last_change)).await
+            inner.archive(id, false, running, Some(quiet)).await
         })
         .await
     }
@@ -226,7 +252,7 @@ impl Workspaces {
                 }
                 inner.refuse_used(id, last_change).await?;
                 match inner.move_aside(WorkspaceId::random(), &folder).await {
-                    Some(aside) => {
+                    Ok(aside) => {
                         tracing::info!(
                             workspace = %id,
                             folder = %folder.display(),
@@ -234,7 +260,7 @@ impl Workspaces {
                         );
                         delete_in_background(aside);
                     }
-                    None => kept.push(ignored),
+                    Err(error) => kept.push(format!("{ignored} ({error})")),
                 }
             }
             if kept.is_empty() {
@@ -250,7 +276,7 @@ impl Workspaces {
 impl Inner {
     pub(super) async fn last_change(&self, id: WorkspaceId) -> Result<u64, WorkspaceError> {
         let me = self.me;
-        self.with_store(move |store| last_change(store, me, id))
+        self.with_store(move |store| last_change(store, id, &store.terminals_in(me, id)?))
             .await
     }
 
@@ -263,6 +289,26 @@ impl Inner {
             Ok(())
         } else {
             Err(WorkspaceError::Used(id))
+        }
+    }
+
+    pub(super) async fn refuse_moved_on(
+        &self,
+        worktree: &Path,
+        branch: &str,
+        head: &str,
+    ) -> Result<(), WorkspaceError> {
+        let at = self.git(worktree, "rev-parse", ["HEAD"]).await?;
+        let on = self
+            .git(worktree, "rev-parse", ["--symbolic-full-name", "HEAD"])
+            .await?;
+        if at.trim() == head && on.trim() == format!("refs/heads/{branch}") {
+            Ok(())
+        } else {
+            Err(WorkspaceError::MovedOn {
+                branch: branch.to_owned(),
+                head: head.to_owned(),
+            })
         }
     }
 
@@ -284,8 +330,12 @@ impl Inner {
     }
 }
 
-fn last_change(store: &Store, me: MachineId, id: WorkspaceId) -> Result<u64, StoreError> {
-    let terminal = store.terminals_in(me, id)?.last().map(|r| r.version);
+fn last_change(
+    store: &Store,
+    id: WorkspaceId,
+    terminals: &[Record<Terminal>],
+) -> Result<u64, StoreError> {
+    let terminal = terminals.last().map(|r| r.version);
     let session = store.session_in(id)?.map(|r| r.version);
     Ok(terminal.max(session).unwrap_or_default())
 }

@@ -3441,3 +3441,54 @@ mod field_lessons {
         assert_eq!(runs(&f), before);
     }
 }
+
+#[tokio::test]
+async fn work_a_turn_left_running_is_known_after_a_restart_until_a_turn_ends_without_it() {
+    let f = Fixture::new(
+        "- wait_input\n\
+         - hook: {event: Stop, background_tasks: [{id: b1, type: shell, status: running, command: npm run dev}]}\n\
+         - wait_input\n\
+         - hook: {event: UserPromptSubmit}\n\
+         - wait_input\n\
+         - hook: {event: Stop, background_tasks: []}\n\
+         - wait_input\n\
+         - hook: {event: Stop, background_tasks: [{id: b2, type: monitor, status: running}]}\n\
+         - wait_input\n\
+         - hook: {event: SessionEnd}\n\
+         - exit: 0\n",
+    )
+    .await;
+    let id = f.start().await;
+    assert!(!f.sessions.left_running(id));
+
+    f.enter(id).await;
+    f.until_state(id, SessionState::Idle).await;
+    assert!(f.sessions.left_running(id));
+    let restarted = Sessions::new(
+        f.me,
+        f.store.clone(),
+        f.terminals.clone(),
+        f.data.path(),
+        Config {
+            claude: Vec::new(),
+            claude_json: f.claude_json(),
+            hook_port: f.port,
+            gateway_url: None,
+        },
+    );
+    assert!(restarted.left_running(id));
+
+    f.enter(id).await;
+    f.until_state(id, SessionState::Working).await;
+    assert!(f.sessions.left_running(id), "a prompt ends no shell");
+
+    f.enter(id).await;
+    f.until_state(id, SessionState::Idle).await;
+    assert!(!f.sessions.left_running(id));
+
+    f.enter(id).await;
+    until("the monitor to be known", || f.sessions.left_running(id)).await;
+    f.enter(id).await;
+    until("the exit to be seen", || f.files_gone(id)).await;
+    assert!(!f.sessions.left_running(id));
+}

@@ -282,6 +282,8 @@ pub enum WorkspaceError {
     Used(WorkspaceId),
     #[error("it holds files git ignores that no tool is known to make again: {}", .0.join(", "))]
     Ignored(Vec<String>),
+    #[error("its worktree has moved on from branch {branch} at {head}, the pull request's head")]
+    MovedOn { branch: String, head: String },
     #[error("these build caches could not be moved aside: {}", .0.join(", "))]
     CachesKept(Vec<String>),
     #[error("git {command} failed: {stderr}")]

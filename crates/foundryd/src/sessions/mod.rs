@@ -437,6 +437,13 @@ impl Sessions {
             .with_state(self.inner.clone())
     }
 
+    pub fn left_running(&self, id: SessionId) -> bool {
+        !matches!(
+            left_running_file(&self.inner.dir, id).try_exists(),
+            Ok(false)
+        )
+    }
+
     /// What each of this daemon's sessions is for and doing, from its hooks since it started.
     pub fn briefs(&self) -> HashMap<SessionId, brief::Brief> {
         lock(&self.inner.live)
@@ -984,6 +991,28 @@ impl Inner {
         });
         lock(&self.live).insert(id, live.clone());
         live
+    }
+
+    async fn keep_left_running(&self, live: &Arc<Live>, left: bool) -> Result<(), SessionError> {
+        let _body = live.body.lock().await;
+        if !self.is_live(live) {
+            return Ok(());
+        }
+        let file = left_running_file(&self.dir, live.id);
+        blocking(move || {
+            if left {
+                return std::fs::write(&file, "");
+            }
+            match std::fs::remove_file(&file) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            }
+        })
+        .await?
+        .map_err(|source| SessionError::Io {
+            what: "the mark of work left running".into(),
+            source,
+        })
     }
 
     /// The URL session `id`'s hooks post to.
@@ -1683,9 +1712,21 @@ const GIVEN: &str = ".given";
 
 const PROMPT: &str = ".prompt.md";
 
-fn every_file(dir: &Path, id: SessionId) -> [PathBuf; 4] {
+const LEFT_RUNNING: &str = ".left-running";
+
+fn every_file(dir: &Path, id: SessionId) -> [PathBuf; 5] {
     let (settings, curl, given) = files(dir, id);
-    [settings, curl, given, prompt_file(dir, id)]
+    [
+        settings,
+        curl,
+        given,
+        prompt_file(dir, id),
+        left_running_file(dir, id),
+    ]
+}
+
+fn left_running_file(dir: &Path, id: SessionId) -> PathBuf {
+    dir.join(format!("{id}{LEFT_RUNNING}"))
 }
 
 fn prompt_file(dir: &Path, id: SessionId) -> PathBuf {

@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::record::Workspace;
 
+use super::sweep::not_moved;
+use super::tidy::MergedQuiet;
 use super::{
     Dirty, Inner, Removing, WorkspaceError, delete_in_background, legacy_able, remove_any,
 };
@@ -16,7 +18,7 @@ impl Inner {
         id: WorkspaceId,
         force: bool,
         running: impl FnOnce() -> Vec<SessionId>,
-        quiet: Option<u64>,
+        quiet: Option<MergedQuiet>,
     ) -> Result<(), WorkspaceError> {
         let project = self.live(id).await?.project;
         let lock = self.lock(project);
@@ -47,8 +49,10 @@ impl Inner {
             }
         }
         if let Some(quiet) = quiet {
+            self.refuse_moved_on(&worktree, &body.branch, &quiet.head)
+                .await?;
             self.refuse_ignored(&worktree).await?;
-            self.refuse_used(id, quiet).await?;
+            self.refuse_used(id, quiet.last_change).await?;
         }
         for terminal in self.terminals_of(id).await? {
             match self.terminals.close(terminal).await {
@@ -69,8 +73,11 @@ impl Inner {
                 "archive anyway deletes a folder git no longer lists as a worktree, unread"
             );
             match self.move_aside(id, &worktree).await {
-                Some(aside) => delete_in_background(aside),
-                None => remove_any(&worktree).await?,
+                Ok(aside) => delete_in_background(aside),
+                Err(error) => {
+                    not_moved(&worktree, &error);
+                    remove_any(&worktree).await?;
+                }
             }
         } else if there {
             self.remove_worktree_aside(id, &clone, &worktree, force)

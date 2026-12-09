@@ -214,9 +214,9 @@ The machine still holds the archive up while a factory session runs in the works
 
 ### What Foundry tidies by itself
 
-Every 10 minutes each machine looks at its own workspaces, apart from the factory's. A workspace is quiet while nothing runs in it but idle sessions. A shell, a working session or one that needs you makes it busy, and each new turn or shell starts the count again.
+Every 10 minutes each machine looks at its own workspaces, apart from the factory's. A workspace is quiet while nothing runs in it but idle sessions. A shell, a working session, one that needs you, or an idle one whose last turn left a dev server or another job running in the background makes it busy, and each new turn or shell starts the count again.
 
-- **Quiet for an hour with its pull request merged:** the workspace is archived without asking. Its idle sessions are closed and its branch is kept. Uncommitted or unpushed work keeps the workspace. So does a file git ignores that Foundry does not know a tool makes again, such as a `.env` or a local database. Archive such a workspace yourself when you no longer need the file.
+- **Quiet for an hour with its pull request merged:** the workspace is archived without asking. Its idle sessions are closed and its branch is kept. Uncommitted or unpushed work keeps the workspace, and so does any commit made after the pull request's last one, or another branch checked out in it. A file git ignores, such as a `.env` or a local database, keeps it too. Archive such a workspace yourself when you no longer need the file. What is inside these ignored folders does not keep it, wherever they are in the worktree, and goes with it: `node_modules`, `vendor`, `target`, `dist`, `build`, `.next`, `test-results`, `playwright-report`, and any folder its tool marked as a cache. Do not keep a `.env` or a database in one of them.
 - **Quiet for 12 hours:** its build caches are deleted, whatever its pull request says. These are the folders at the top of the worktree that git ignores and that the build tool marked as a cache, such as Cargo's `target/`. The next build makes them again and takes longer. Python virtualenvs are kept.
 
 ## On a phone
