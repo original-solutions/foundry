@@ -7642,3 +7642,462 @@ mod tidy_workspaces {
         }
     }
 }
+
+mod fetch_ahead {
+    use super::*;
+    use crate::clock::FakeClock;
+
+    const FRESH: Duration = Duration::from_secs(119);
+    const STALE: Duration = Duration::from_secs(121);
+    const LONG_AGO: Duration = Duration::from_secs(200);
+
+    struct Ahead {
+        setup: Setup,
+        clock: Arc<FakeClock>,
+        remote: Remote,
+    }
+
+    impl Ahead {
+        fn new() -> Self {
+            Self::with(None)
+        }
+
+        fn with(secrets: Option<Arc<dyn Secrets>>) -> Self {
+            let mut setup = Setup::with_git_log(secrets.clone());
+            let clock = Arc::new(FakeClock::new());
+            let workspaces = Workspaces::with_git_within(
+                setup.me,
+                setup.store.clone(),
+                setup.data.path(),
+                setup.terminals.clone(),
+                GIT_WITHIN,
+            )
+            .with_git(&setup.data.path().join("git-wrapper.sh"))
+            .with_clock(clock.clone());
+            setup.workspaces = match secrets {
+                Some(secrets) => workspaces.with_secrets(secrets),
+                None => workspaces,
+            };
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            Self {
+                setup,
+                clock,
+                remote,
+            }
+        }
+
+        async fn round(&self) {
+            for task in self.setup.workspaces.inner.fetch_ahead_round().await {
+                task.await.unwrap();
+            }
+        }
+
+        fn mark(&self) -> usize {
+            self.setup.git_calls().len()
+        }
+
+        fn calls_since(&self, mark: usize, command: &str) -> Vec<(bool, PathBuf, String)> {
+            self.setup
+                .git_calls()
+                .into_iter()
+                .skip(mark)
+                .filter(|(_, _, args, _, _)| args.split_whitespace().any(|a| a == command))
+                .map(|(token, dir, args, _, _)| (token, dir, args))
+                .collect()
+        }
+
+        async fn head(&self, id: WorkspaceId) -> String {
+            let worktree = self.setup.workspaces.worktree(id).await.unwrap();
+            git(&worktree, &["rev-parse", "HEAD"]).trim().to_owned()
+        }
+
+        fn wrap(&self, header: &str) {
+            let wrapper = self.setup.data.path().join("git-wrapper.sh");
+            let script = std::fs::read_to_string(&wrapper).unwrap().replacen(
+                "#!/bin/sh\n",
+                &format!("#!/bin/sh\n{header}\n"),
+                1,
+            );
+            std::fs::write(&wrapper, script).unwrap();
+        }
+
+        fn ahead_repos(&self) -> Vec<String> {
+            let dir = self.setup.data.path().join("fetches");
+            if dir.exists() {
+                names_in(&dir)
+            } else {
+                Vec::new()
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_manual_create_within_two_minutes_of_a_background_fetch_runs_no_fetch() {
+        let t = Ahead::new();
+        t.setup.create(&t.remote, "main", "first").await;
+        t.clock.advance(LONG_AGO);
+        t.remote.push("main", &[("A.md", "a\n")]);
+        t.round().await;
+        let fetched = t.setup.remote_at(&t.remote, "main");
+        t.remote.push("main", &[("B.md", "b\n")]);
+        t.clock.advance(FRESH);
+
+        let mark = t.mark();
+        let id = t.setup.create(&t.remote, "main", "second").await;
+
+        assert_eq!(t.calls_since(mark, "fetch"), Vec::new());
+        assert_eq!(t.calls_since(mark, "ls-remote"), Vec::new());
+        assert_eq!(t.head(id).await, fetched);
+    }
+
+    #[tokio::test]
+    async fn a_manual_create_more_than_two_minutes_after_the_last_fetch_fetches_first() {
+        let t = Ahead::new();
+        t.setup.create(&t.remote, "main", "first").await;
+        t.clock.advance(LONG_AGO);
+        t.remote.push("main", &[("A.md", "a\n")]);
+        t.round().await;
+        t.remote.push("main", &[("B.md", "b\n")]);
+        let latest = t.setup.remote_at(&t.remote, "main");
+        t.clock.advance(STALE);
+
+        let mark = t.mark();
+        let id = t.setup.create(&t.remote, "main", "second").await;
+
+        assert!(!t.calls_since(mark, "fetch").is_empty());
+        assert_eq!(t.head(id).await, latest);
+    }
+
+    #[tokio::test]
+    async fn a_create_fetch_counts_as_the_last_fetch() {
+        let t = Ahead::new();
+        t.setup.create(&t.remote, "main", "first").await;
+        let fetched = t.setup.remote_at(&t.remote, "main");
+        t.remote.push("main", &[("A.md", "a\n")]);
+        t.clock.advance(FRESH);
+
+        let mark = t.mark();
+        let id = t.setup.create(&t.remote, "main", "second").await;
+
+        assert_eq!(t.calls_since(mark, "fetch"), Vec::new());
+        assert_eq!(t.head(id).await, fetched);
+    }
+
+    #[tokio::test]
+    async fn a_base_pushed_after_the_last_fetch_is_fetched_and_the_create_succeeds() {
+        let t = Ahead::new();
+        t.setup.create(&t.remote, "main", "first").await;
+        t.clock.advance(LONG_AGO);
+        t.round().await;
+        t.remote.push("late", &[("LATE.md", "late\n")]);
+        let late = t.setup.remote_at(&t.remote, "late");
+        t.clock.advance(Duration::from_secs(1));
+
+        let mark = t.mark();
+        let id = t.setup.create(&t.remote, "late", "on-late").await;
+
+        assert!(!t.calls_since(mark, "fetch").is_empty());
+        assert_eq!(t.head(id).await, late);
+    }
+
+    #[tokio::test]
+    async fn a_branch_checkout_not_among_the_fetched_refs_is_fetched_first() {
+        let t = Ahead::new();
+        t.setup.create(&t.remote, "main", "first").await;
+        t.clock.advance(LONG_AGO);
+        t.round().await;
+        t.remote.push("pushed-late", &[("LATE.md", "late\n")]);
+        let late = t.setup.remote_at(&t.remote, "pushed-late");
+
+        let mark = t.mark();
+        let checkout = Checkout::Branch {
+            name: "pushed-late".into(),
+        };
+        let id = t
+            .setup
+            .make(&t.remote, "on-branch", checkout, Provision::None, None)
+            .await
+            .unwrap();
+
+        assert!(!t.calls_since(mark, "fetch").is_empty());
+        assert_eq!(t.head(id).await, late);
+    }
+
+    #[tokio::test]
+    async fn a_factory_create_fetches_even_right_after_a_background_fetch() {
+        let t = Ahead::with(Some(secrets_with_token()));
+        t.setup.factory_on(t.remote.project, "rawphp");
+        t.setup
+            .make(
+                &t.remote,
+                "first",
+                Checkout::NewBranch {
+                    base: "main".into(),
+                    branch: None,
+                },
+                Provision::None,
+                tag(t.remote.project, "run-1"),
+            )
+            .await
+            .unwrap();
+        t.clock.advance(LONG_AGO);
+        t.round().await;
+        t.remote.push("main", &[("A.md", "a\n")]);
+        let latest = t.setup.remote_at(&t.remote, "main");
+
+        let mark = t.mark();
+        let manual = t.setup.create(&t.remote, "main", "manual").await;
+        assert_eq!(t.calls_since(mark, "fetch"), Vec::new());
+        assert_ne!(t.head(manual).await, latest);
+
+        let mark = t.mark();
+        let id = t
+            .setup
+            .make(
+                &t.remote,
+                "second",
+                Checkout::NewBranch {
+                    base: "main".into(),
+                    branch: None,
+                },
+                Provision::None,
+                tag(t.remote.project, "run-2"),
+            )
+            .await
+            .unwrap();
+
+        let fetches = t.calls_since(mark, "fetch");
+        assert!(fetches.iter().any(|(token, _, _)| *token), "{fetches:#?}");
+        assert_eq!(t.head(id).await, latest);
+    }
+
+    #[tokio::test]
+    async fn a_manual_create_does_not_wait_for_a_background_fetch_that_hangs() {
+        let t = Ahead::new();
+        t.setup.create(&t.remote, "main", "first").await;
+        t.clock.advance(LONG_AGO);
+        let blocked = t.setup.data.path().join("blocked");
+        let release = t.setup.data.path().join("release");
+        t.wrap(&format!(
+            "case \"$(pwd -P)\" in */fetches/*) case \" $* \" in *\" fetch \"*) touch '{}'; \
+             while [ ! -e '{}' ]; do sleep 0.1; done;; esac;; esac",
+            blocked.display(),
+            release.display()
+        ));
+        let tasks = t.setup.workspaces.inner.fetch_ahead_round().await;
+        let deadline = Instant::now() + WAIT;
+        while !blocked.exists() {
+            assert!(Instant::now() < deadline, "the background fetch never ran");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        t.remote.push("main", &[("A.md", "a\n")]);
+        let latest = t.setup.remote_at(&t.remote, "main");
+
+        let made = tokio::time::timeout(
+            Duration::from_secs(10),
+            t.setup
+                .workspaces
+                .create(t.remote.project, "main", "second"),
+        )
+        .await;
+
+        std::fs::write(&release, "").unwrap();
+        for task in tasks {
+            task.await.unwrap();
+        }
+        let id = made
+            .expect("the create waited for the background fetch")
+            .unwrap();
+        assert_eq!(t.head(id).await, latest);
+    }
+
+    #[tokio::test]
+    async fn a_background_fetch_still_running_is_not_started_again() {
+        let t = Ahead::new();
+        t.setup.create(&t.remote, "main", "first").await;
+        let blocked = t.setup.data.path().join("blocked");
+        let release = t.setup.data.path().join("release");
+        t.wrap(&format!(
+            "case \"$(pwd -P)\" in */fetches/*) case \" $* \" in *\" fetch \"*) touch '{}'; \
+             while [ ! -e '{}' ]; do sleep 0.1; done;; esac;; esac",
+            blocked.display(),
+            release.display()
+        ));
+        let first = t.setup.workspaces.inner.fetch_ahead_round().await;
+        assert_eq!(first.len(), 1);
+        let deadline = Instant::now() + WAIT;
+        while !blocked.exists() {
+            assert!(Instant::now() < deadline, "the background fetch never ran");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let second = t.setup.workspaces.inner.fetch_ahead_round().await;
+
+        std::fs::write(&release, "").unwrap();
+        for task in first.into_iter().chain(second.into_iter()) {
+            task.await.unwrap();
+        }
+        let fetches: Vec<_> = t
+            .calls_since(0, "fetch")
+            .into_iter()
+            .filter(|(_, dir, _)| dir.to_string_lossy().contains("/fetches/"))
+            .collect();
+        assert_eq!(fetches.len(), 1, "{fetches:#?}");
+    }
+
+    #[tokio::test]
+    async fn an_empty_base_within_two_minutes_uses_the_default_branch_the_background_fetch_read() {
+        let t = Ahead::new();
+        t.setup.create(&t.remote, "main", "first").await;
+        default_trunk(&t.remote);
+        t.clock.advance(LONG_AGO);
+        t.round().await;
+        t.clock.advance(FRESH);
+
+        let mark = t.mark();
+        let id = t.setup.create(&t.remote, "", "empty").await;
+
+        assert_eq!(t.calls_since(mark, "ls-remote"), Vec::new());
+        assert_eq!(t.calls_since(mark, "fetch"), Vec::new());
+        assert_eq!(t.setup.body(id).base, "trunk");
+        assert_eq!(t.head(id).await, t.setup.remote_at(&t.remote, "trunk"));
+    }
+
+    #[tokio::test]
+    async fn an_empty_base_more_than_two_minutes_after_the_background_fetch_asks_the_remote() {
+        let t = Ahead::new();
+        t.setup.create(&t.remote, "main", "first").await;
+        t.clock.advance(LONG_AGO);
+        t.round().await;
+        default_trunk(&t.remote);
+        t.clock.advance(STALE);
+
+        let mark = t.mark();
+        let id = t.setup.create(&t.remote, "", "empty").await;
+
+        assert!(!t.calls_since(mark, "ls-remote").is_empty());
+        assert_eq!(t.setup.body(id).base, "trunk");
+    }
+
+    #[tokio::test]
+    async fn the_background_fetch_records_the_remotes_default_branch_in_the_clone() {
+        let t = Ahead::new();
+        t.setup.create(&t.remote, "main", "first").await;
+        default_trunk(&t.remote);
+
+        t.round().await;
+
+        let clone = t.setup.clone_of(t.remote.project);
+        assert_eq!(
+            git(&clone, &["symbolic-ref", "refs/remotes/origin/HEAD"]).trim(),
+            "refs/remotes/origin/trunk"
+        );
+        assert_eq!(
+            git(&clone, &["rev-parse", "refs/remotes/origin/trunk"]).trim(),
+            t.setup.remote_at(&t.remote, "trunk")
+        );
+        assert_eq!(t.ahead_repos(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_failing_background_fetch_is_logged_once_until_one_succeeds_and_changes_nothing() {
+        let t = Ahead::new();
+        t.setup.create(&t.remote, "main", "first").await;
+        let before = t.setup.remote_at(&t.remote, "main");
+        t.remote.push("main", &[("A.md", "a\n")]);
+        t.clock.advance(LONG_AGO);
+        let broken = t.setup.data.path().join("broken");
+        std::fs::write(&broken, "").unwrap();
+        t.wrap(&format!(
+            "case \"$(pwd -P)\" in */fetches/*) if [ -e '{}' ]; then \
+             echo 'fatal: unreachable' >&2; exit 128; fi;; esac",
+            broken.display()
+        ));
+        let logs = Logged::default();
+        let _guard = logs.capture();
+
+        t.round().await;
+        t.round().await;
+        let failed = |logs: &Logged| logs.text().matches("background fetch failed").count();
+        assert_eq!(failed(&logs), 1, "{}", logs.text());
+        let clone = t.setup.clone_of(t.remote.project);
+        assert_eq!(
+            git(&clone, &["rev-parse", "refs/remotes/origin/main"]).trim(),
+            before
+        );
+        assert_eq!(t.ahead_repos(), Vec::<String>::new());
+
+        let mark = t.mark();
+        t.setup.create(&t.remote, "main", "after-failure").await;
+        assert!(!t.calls_since(mark, "fetch").is_empty());
+
+        std::fs::remove_file(&broken).unwrap();
+        t.round().await;
+        std::fs::write(&broken, "").unwrap();
+        t.round().await;
+        assert_eq!(failed(&logs), 2, "{}", logs.text());
+    }
+
+    #[tokio::test]
+    async fn the_background_fetch_of_a_factory_project_holds_the_token_only_in_its_fetch_repo() {
+        let t = Ahead::with(Some(secrets_with_token()));
+        t.setup.factory_on(t.remote.project, "rawphp");
+        t.setup.create(&t.remote, "main", "first").await;
+        t.remote.push("main", &[("A.md", "a\n")]);
+        let latest = t.setup.remote_at(&t.remote, "main");
+        t.clock.advance(LONG_AGO);
+
+        let mark = t.mark();
+        t.round().await;
+
+        let calls: Vec<_> = t.setup.git_calls().into_iter().skip(mark).collect();
+        assert!(calls.iter().any(|(token, ..)| *token), "{calls:#?}");
+        for (token, dir, args, _, _) in &calls {
+            if *token {
+                assert!(
+                    dir.to_string_lossy().contains("/fetches/"),
+                    "{dir:?} {args}"
+                );
+            }
+        }
+        let clone = t.setup.clone_of(t.remote.project);
+        assert_eq!(
+            git(&clone, &["rev-parse", "refs/remotes/origin/main"]).trim(),
+            latest
+        );
+        assert_eq!(t.ahead_repos(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_repo_moved_since_the_background_fetch_is_fetched_by_the_create() {
+        let t = Ahead::new();
+        t.setup.create(&t.remote, "main", "first").await;
+        t.clock.advance(LONG_AGO);
+        t.round().await;
+        let moved = t.setup.project(&[("MOVED.md", "moved\n")]);
+        move_repo(&t.setup, t.remote.project, &moved.bare.to_string_lossy());
+
+        let mark = t.mark();
+        let id = t.setup.create(&t.remote, "main", "after-move").await;
+
+        assert!(!t.calls_since(mark, "fetch").is_empty());
+        assert_eq!(t.head(id).await, t.setup.remote_at(&moved, "main"));
+    }
+
+    #[tokio::test]
+    async fn a_clone_of_a_project_no_longer_in_settings_is_not_fetched() {
+        let t = Ahead::new();
+        t.setup.create(&t.remote, "main", "first").await;
+        {
+            let mut store = t.setup.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings.projects.retain(|p| p.id != t.remote.project);
+            assert!(store.apply_settings(settings).unwrap());
+        }
+
+        let tasks = t.setup.workspaces.inner.fetch_ahead_round().await;
+
+        assert!(tasks.is_empty());
+    }
+}
