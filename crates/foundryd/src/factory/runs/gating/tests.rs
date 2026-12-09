@@ -13255,3 +13255,349 @@ mod gate_session_stuck_ends_before_finishing {
         assert!(rig.finished(&run));
     }
 }
+
+mod local_gate_session {
+    use super::gate_session_in_ci::{PASSING, creates_of, gsession, receipt, starts};
+    use super::*;
+    use crate::factory::worker::CreateWorkspace;
+    use foundry_proto::messages::{CREATE_LOGIN_SINCE, GATE_SESSION_SINCE};
+
+    const AC: &str = "## Acceptance criteria\n\n- [ ] It works.\n";
+    const SKIPPED_TAIL: &str = "$ cargo test\ntest src/it.rs::it ... ignored\nrunning 3 tests\n";
+
+    fn on() -> (Rig, RunId, Arc<Hub>) {
+        on_speaking(CREATE_LOGIN_SINCE)
+    }
+
+    fn on_speaking(protocol: u16) -> (Rig, RunId, Arc<Hub>) {
+        let (mut rig, run, hub) = built();
+        rig.config.review_gate = true;
+        rig.config.required_checks = vec!["lint".into(), "test".into()];
+        rig.sim.set_body(AC);
+        hub.set_changed(&[("src/lib.rs", None)]);
+        rig.view = local_view(&run, protocol, &[], None, false);
+        (rig, run, hub)
+    }
+
+    fn local_view(
+        run: &RunId,
+        protocol: u16,
+        gates: &[G],
+        gate_session: Option<(u32, SessionState)>,
+        gone: bool,
+    ) -> crate::factory::worker::StoreView {
+        let mut view = StoreView::builder()
+            .online(builder())
+            .sample(sample(machine(), 0))
+            .held(machine(), super::gate_session_in_ci::gate_machine())
+            .speaks(machine(), protocol)
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
+            .turn(SessionTurn {
+                session: session(),
+                workspace: workspace(),
+                project: project_id(),
+                turn: 1,
+                prompts: 1,
+                question: false,
+            });
+        view = if gone {
+            view.unreachable(machine(), gate::MACHINE_GONE_AFTER)
+        } else {
+            view.online(machine())
+        };
+        for (workspace, terminal) in gate_records(run, gates) {
+            view = view.workspace(workspace).terminal(terminal);
+        }
+        if let Some((k, state)) = gate_session {
+            view = view
+                .session(session_record(machine(), gsession(k), gate_ws(k), state))
+                .workspace(workspace_record(machine(), gate_ws(k), &gate::name(run, k)));
+            if state != SessionState::Working {
+                view = view.turn(SessionTurn {
+                    session: gsession(k),
+                    workspace: gate_ws(k),
+                    project: project_id(),
+                    turn: 1,
+                    prompts: 1,
+                    question: false,
+                });
+            }
+        }
+        view.build()
+    }
+
+    fn show_local(
+        rig: &mut Rig,
+        run: &RunId,
+        gates: &[G],
+        gate_session: Option<(u32, SessionState)>,
+    ) {
+        rig.view = local_view(run, CREATE_LOGIN_SINCE, gates, gate_session, false);
+    }
+
+    fn setup_exits(rig: &mut Rig, run: &RunId, code: i32, tail: &str) -> GateStep {
+        rig.worker.on_create(Ok(gate_ws(1)));
+        assert_eq!(go(rig, run), GateStep::Running);
+        show_local(rig, run, &[running(1)], None);
+        assert_eq!(go(rig, run), GateStep::Running);
+        show_local(rig, run, &[exited(1, code)], None);
+        rig.worker.on_tail(Ok(tail.into()));
+        rig.worker.on_create(Ok(gate_ws(2)));
+        rig.worker.on_start_session(Ok(gsession(2)));
+        go(rig, run)
+    }
+
+    fn passed_setup(rig: &mut Rig, run: &RunId, tail: &str) {
+        assert_eq!(setup_exits(rig, run, 0, tail), GateStep::Running);
+        show_local(rig, run, &[], Some((2, SessionState::Working)));
+    }
+
+    fn setups(rig: &Rig) -> usize {
+        creates_of(rig)
+            .iter()
+            .filter(|request| matches!(request.setup, Setup::Commands { .. }))
+            .count()
+    }
+
+    fn sessions(rig: &Rig) -> Vec<(Target, CreateWorkspace)> {
+        calls(rig)
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::Create { target, request } if matches!(request.setup, Setup::None) => {
+                    Some((target, request))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn check_reads(hub: &Hub) -> usize {
+        hub.reads()
+            .iter()
+            .filter(|read| read.contains("check-runs"))
+            .count()
+    }
+
+    fn ends_of(rig: &Rig, k: u32) -> usize {
+        calls(rig)
+            .iter()
+            .filter(|call| {
+                **call
+                    == Call::EndSessions {
+                        workspace: gate_ws(k),
+                    }
+            })
+            .count()
+    }
+
+    fn receipt_read(rig: &mut Rig, run: &RunId, text: &str) -> GateStep {
+        show_local(rig, run, &[], Some((2, SessionState::Idle)));
+        rig.worker.on_factory_file(Ok(receipt(text)));
+        go(rig, run)
+    }
+
+    #[test]
+    fn a_setup_exit_0_places_the_gate_session_at_the_same_commit_and_passes_nothing_yet() {
+        let (mut rig, run, hub) = on();
+        assert_eq!(setup_exits(&mut rig, &run, 0, PASS_TAIL), GateStep::Running);
+        assert_eq!(setups(&rig), 1);
+        let [(target, request)] = &sessions(&rig)[..] else {
+            panic!("expected one gate session workspace in {:?}", calls(&rig));
+        };
+        assert_eq!(*target, Target::Machine(machine()));
+        assert!(matches!(&request.checkout, Checkout::Commit { sha } if sha == HEAD));
+        assert_eq!(starts(&rig).len(), 1);
+        assert!(has_step(
+            &rig,
+            &run,
+            &format!("gate-session-requested 1 2 {HEAD} ")
+        ));
+        assert!(!has_step(&rig, &run, "gate-passed"));
+        assert!(archived(&rig).contains(&gate_ws(1)));
+        assert_eq!(check_reads(&hub), 0);
+    }
+
+    #[test]
+    fn a_failing_setup_sends_back_spends_a_gate_retry_and_starts_no_session() {
+        let (mut rig, run, _hub) = on();
+        let step = setup_exits(&mut rig, &run, 101, FAIL_TAIL);
+        assert_eq!(step, GateStep::SentBack { attempt: 1 });
+        assert!(sends(&rig).contains(&sent(1, failed_message(FAIL_OUTPUT))));
+        assert!(starts(&rig).is_empty());
+        assert!(sessions(&rig).is_empty());
+        assert!(!has_step(&rig, &run, "gate-session-requested"));
+    }
+
+    #[test]
+    fn an_accepted_receipt_passes_the_setup_commit_with_no_required_checks_read() {
+        let (mut rig, run, hub) = on();
+        passed_setup(&mut rig, &run, PASS_TAIL);
+        receipt_read(&mut rig, &run, PASSING);
+        assert!(has_step(&rig, &run, "gate-receipt-passed 2"));
+        assert!(has_step(&rig, &run, &format!("gate-passed {HEAD} ")));
+        assert_eq!(check_reads(&hub), 0);
+        assert_eq!(setups(&rig), 1);
+    }
+
+    #[test]
+    fn the_setup_exit_0_is_not_run_again_on_the_passes_that_follow() {
+        let (mut rig, run, _hub) = on();
+        passed_setup(&mut rig, &run, PASS_TAIL);
+        for _ in 0..3 {
+            assert_eq!(go(&rig, &run), GateStep::Running);
+        }
+        assert_eq!(setups(&rig), 1);
+        assert_eq!(sessions(&rig).len(), 1);
+        assert_eq!(step_count(&rig, &run, "gate-ended 1 0"), 1);
+    }
+
+    #[test]
+    fn a_crashed_gate_session_keeps_the_setup_exit_0_and_runs_no_second_setup() {
+        let (mut rig, run, _hub) = on();
+        passed_setup(&mut rig, &run, PASS_TAIL);
+        rig.worker.on_start_session(Ok(gsession(2)));
+        show_local(&mut rig, &run, &[], Some((2, SessionState::Failed)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert_eq!(setups(&rig), 1);
+        assert_eq!(starts(&rig).len(), 2);
+    }
+
+    #[test]
+    fn a_machine_lost_before_the_receipt_places_a_new_session_and_no_second_setup() {
+        let (mut rig, run, _hub) = on();
+        passed_setup(&mut rig, &run, PASS_TAIL);
+        rig.view = local_view(
+            &run,
+            CREATE_LOGIN_SINCE,
+            &[],
+            Some((2, SessionState::Idle)),
+            true,
+        );
+        let mut placed_again = false;
+        for _ in 0..10 {
+            rig.worker.on_create(Ok(gate_ws(3)));
+            rig.worker.on_start_session(Ok(gsession(3)));
+            go(&rig, &run);
+            if sessions(&rig).len() > 1 {
+                placed_again = true;
+                break;
+            }
+            show_local(&mut rig, &run, &[], None);
+        }
+        assert!(placed_again, "{:?}", calls(&rig));
+        assert_eq!(setups(&rig), 1);
+        assert!(has_step(&rig, &run, "gate-session-requested 1 3 "));
+    }
+
+    #[test]
+    fn a_head_move_during_the_receipt_turn_spends_a_gate_retry_and_ends_the_session() {
+        let (mut rig, run, hub) = on();
+        rig.config.limits.gate_retries = 0;
+        passed_setup(&mut rig, &run, PASS_TAIL);
+        hub.set_head(MOVED);
+        let step = go(&rig, &run);
+        assert_stuck(&rig, &run, &step, "head-kept-moving", HEAD_KEPT_MOVING);
+        assert!(ends_of(&rig, 2) > 0 || archived(&rig).contains(&gate_ws(2)));
+        assert!(!has_step(&rig, &run, "gate-passed"));
+    }
+
+    #[test]
+    fn a_head_move_during_the_receipt_turn_starts_the_next_attempt_at_choosing_the_gate() {
+        let (mut rig, run, hub) = on();
+        passed_setup(&mut rig, &run, PASS_TAIL);
+        hub.set_head(MOVED);
+        hub.set_file(MOVED, DEFAULT_CONFIG);
+        go(&rig, &run);
+        assert_eq!(step_count(&rig, &run, "gate-head-moved 1 "), 1);
+        show_local(&mut rig, &run, &[], None);
+        rig.worker.on_create(Ok(gate_ws(3)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert!(has_step(
+            &rig,
+            &run,
+            &format!("gate-requested 2 3 {MOVED} ")
+        ));
+        assert_eq!(setups(&rig), 2);
+    }
+
+    #[test]
+    fn a_failing_setup_on_a_commit_the_head_moved_off_spends_only_the_move() {
+        let (mut rig, run, hub) = on();
+        rig.worker.on_create(Ok(gate_ws(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        show_local(&mut rig, &run, &[running(1)], None);
+        hub.set_head(MOVED);
+        show_local(&mut rig, &run, &[exited(1, 101)], None);
+        rig.worker.on_tail(Ok(FAIL_TAIL.into()));
+        go(&rig, &run);
+        assert_eq!(step_count(&rig, &run, "gate-head-moved 1 "), 1);
+        assert!(!sends(&rig).contains(&sent(1, failed_message(FAIL_OUTPUT))));
+        assert!(!has_step(&rig, &run, "gate-failing"));
+        assert!(starts(&rig).is_empty());
+    }
+
+    #[test]
+    fn a_receipt_test_on_a_setup_line_that_says_ignored_is_not_executed_and_fails_its_block() {
+        let (mut rig, run, _hub) = on();
+        passed_setup(&mut rig, &run, SKIPPED_TAIL);
+        let step = receipt_read(&mut rig, &run, PASSING);
+        assert_eq!(step, GateStep::SentBack { attempt: 1 });
+        assert!(has_step(&rig, &run, "gate-receipt-failed 2"));
+        assert!(!has_step(&rig, &run, "gate-passed"));
+    }
+
+    #[test]
+    fn a_vims_projects_suite_exit_0_places_the_fleet_session_carrying_the_placements_login() {
+        let (rig, run, _hub) = on();
+        rig.step(&run, &format!("gate-requested 1 1 {HEAD} {BASE_TIP} vims"));
+        rig.write(
+            &run,
+            Event::GateCleanupFailed {
+                dir: gate::name(&run, 1),
+                error: PASS_TAIL.into(),
+            },
+        );
+        rig.step(&run, "gate-ended 1 0");
+        rig.worker.on_create(Ok(gate_ws(2)));
+        rig.worker.on_start_session(Ok(gsession(2)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        let [(target, request)] = &sessions(&rig)[..] else {
+            panic!("expected one fleet session workspace in {:?}", calls(&rig));
+        };
+        assert_eq!(*target, Target::Machine(machine()));
+        assert!(matches!(&request.checkout, Checkout::Commit { sha } if sha == HEAD));
+        assert_eq!(request.login.as_deref(), Some(LOGIN));
+        assert!(!has_step(&rig, &run, "gate-requested 1 2"));
+    }
+
+    #[test]
+    fn a_machine_that_does_not_speak_the_create_login_is_sent_none() {
+        let (mut rig, run, _hub) = on_speaking(GATE_SESSION_SINCE);
+        rig.worker.on_create(Ok(gate_ws(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        rig.view = local_view(&run, GATE_SESSION_SINCE, &[exited(1, 0)], None, false);
+        rig.worker.on_tail(Ok(PASS_TAIL.into()));
+        rig.worker.on_create(Ok(gate_ws(2)));
+        rig.worker.on_start_session(Ok(gsession(2)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        let [(_, request)] = &sessions(&rig)[..] else {
+            panic!("expected one gate session workspace in {:?}", calls(&rig));
+        };
+        assert_eq!(request.login, None);
+    }
+
+    #[test]
+    fn with_the_key_off_a_local_pass_still_waits_for_the_required_checks() {
+        let (mut rig, run, hub) = built();
+        rig.config.required_checks = vec!["lint".into(), "test".into()];
+        gated(&mut rig, &run, 0, PASS_TAIL);
+        assert!(has_step(&rig, &run, &format!("gate-passed {HEAD} ")));
+        assert!(check_reads(&hub) > 0);
+        assert!(sessions(&rig).is_empty());
+    }
+}

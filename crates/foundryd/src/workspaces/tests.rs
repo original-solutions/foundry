@@ -8764,3 +8764,74 @@ mod fetch_ahead {
         );
     }
 }
+
+mod placement_login {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_create_that_carries_a_login_fetches_with_its_token_while_the_factory_is_off() {
+        let setup = Setup::with_git_log(Some(secrets_with_token()));
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        setup
+            .workspaces
+            .create_as(
+                remote.project,
+                "gate",
+                new_branch("main", "fac/3-1"),
+                Provision::None,
+                tag(remote.project, "run"),
+                Some("rawphp".into()),
+            )
+            .await
+            .unwrap();
+        let calls = setup.git_calls();
+        assert_eq!(
+            calls.iter().filter(|(token, ..)| *token).count(),
+            1,
+            "{calls:#?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_carried_login_is_used_in_place_of_the_projects_logins() {
+        let setup = Setup::with_secrets(Arc::new(MemorySecrets::default()));
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        setup.factory_on(remote.project, "nobody");
+        let err = setup
+            .workspaces
+            .create_as(
+                remote.project,
+                "gate",
+                new_branch("main", "fac/3-1"),
+                Provision::None,
+                tag(remote.project, "run"),
+                Some("placed".into()),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, WorkspaceError::NoToken(_)), "{err:?}");
+        assert!(err.to_string().contains("placed"), "{err}");
+        assert!(!err.to_string().contains("nobody"), "{err}");
+        assert!(setup.workspace_records().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_create_with_no_login_carried_fetches_as_it_did() {
+        let setup = Setup::with_git_log(Some(secrets_with_token()));
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        setup
+            .workspaces
+            .create_as(
+                remote.project,
+                "gate",
+                new_branch("main", "fac/3-1"),
+                Provision::None,
+                tag(remote.project, "run"),
+                None,
+            )
+            .await
+            .unwrap();
+        let calls = setup.git_calls();
+        assert!(!calls.iter().any(|(token, ..)| *token), "{calls:#?}");
+    }
+}

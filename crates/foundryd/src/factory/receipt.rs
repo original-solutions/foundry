@@ -1155,4 +1155,62 @@ mod tests {
             assert_eq!(named_paths("\n\n"), NamedPaths::default());
         }
     }
+
+    mod setup_skipped {
+        use super::*;
+
+        const RECEIPT: &str = "criterion: One.\n\
+            test: crates/a/tests/one.rs\n\
+            test: verified docs/spec.md\n\
+            implementation: crates/a/src/lib.rs\n\
+            result: pass\n\
+            \n\
+            criterion: Two.\n\
+            test: web/src/Two.test.tsx\n\
+            implementation: web/src/Two.tsx\n\
+            result: pass\n";
+
+        fn set(items: &[&str]) -> BTreeSet<String> {
+            items.iter().map(|item| (*item).to_owned()).collect()
+        }
+
+        #[test]
+        fn a_test_path_on_a_skipped_ignored_or_not_run_line_is_not_executed() {
+            let output = "$ cargo test\n\
+                test crates/a/tests/one.rs::one ... ignored\n\
+                web/src/Two.test.tsx (1 test | 1 SKIPPED)\n";
+
+            assert_eq!(
+                not_executed(RECEIPT, output),
+                set(&["crates/a/tests/one.rs", "web/src/Two.test.tsx"])
+            );
+            assert_eq!(
+                not_executed(RECEIPT, "crates/a/tests/one.rs: Not Run\n"),
+                set(&["crates/a/tests/one.rs"])
+            );
+        }
+
+        #[test]
+        fn a_test_path_on_a_line_that_ran_is_executed() {
+            let output = "test crates/a/tests/one.rs::one ... ok\n\
+                web/src/Two.test.tsx passed\n\
+                3 tests skipped elsewhere\n";
+
+            assert!(not_executed(RECEIPT, output).is_empty());
+        }
+
+        #[test]
+        fn a_verified_path_and_an_implementation_path_are_never_not_executed() {
+            let output =
+                "docs/spec.md skipped\ncrates/a/src/lib.rs ignored\nweb/src/Two.tsx not run\n";
+
+            assert!(not_executed(RECEIPT, output).is_empty());
+        }
+
+        #[test]
+        fn no_setup_output_marks_nothing() {
+            assert!(not_executed(RECEIPT, "").is_empty());
+            assert!(not_executed("", "crates/a/tests/one.rs skipped\n").is_empty());
+        }
+    }
 }

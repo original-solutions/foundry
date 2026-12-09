@@ -1807,6 +1807,40 @@ async fn project_host(
 mod tests {
     use super::*;
 
+    mod create_login {
+        use super::*;
+
+        fn body(login: Option<&str>) -> Bytes {
+            let mut body = serde_json::json!({
+                "machine": uuid::Uuid::from_u128(2).to_string(),
+                "project": uuid::Uuid::from_u128(5).to_string(),
+                "name": "fac/5-2",
+                "checkout": {"kind": "commit", "sha": "0123456789abcdef0123456789abcdef01234567"},
+                "setup": {"kind": "none"},
+            });
+            if let Some(login) = login {
+                body["login"] = login.into();
+            }
+            Bytes::from(body.to_string())
+        }
+
+        #[test]
+        fn a_create_reads_the_login_it_carries() {
+            let Ok(create) = read::<Create>(&body(Some("rawphp"))) else {
+                panic!("a create with a login is read");
+            };
+            assert_eq!(create.login.as_deref(), Some("rawphp"));
+        }
+
+        #[test]
+        fn a_create_from_an_older_build_reads_with_no_login() {
+            let Ok(create) = read::<Create>(&body(None)) else {
+                panic!("a create with no login is read");
+            };
+            assert_eq!(create.login, None);
+        }
+    }
+
     mod turn_api_error {
         use super::*;
 

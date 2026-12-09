@@ -738,6 +738,44 @@ mod tests {
         ));
         assert!(!said.contains("hunter2"), "{said}");
     }
+    mod create_login {
+        use super::*;
+        use crate::workspaces::{Checkout, FactoryTag, Setup};
+
+        fn create(login: Option<&str>) -> Request {
+            let id = uuid::Uuid::from_u128(0x55);
+            create_request(
+                MachineId(uuid::Uuid::from_u128(0x2)),
+                &CreateWorkspace {
+                    project: foundry_proto::ids::ProjectId(id),
+                    name: "fac/5-2".into(),
+                    checkout: Checkout::Commit {
+                        sha: "0123456789abcdef0123456789abcdef01234567".into(),
+                    },
+                    setup: Setup::None,
+                    tag: FactoryTag {
+                        project: foundry_proto::ids::ProjectId(id),
+                        run: "rawphp__softfac__5__1".into(),
+                    },
+                    turn_mode: Default::default(),
+                    login: login.map(str::to_owned),
+                },
+            )
+        }
+
+        #[test]
+        fn a_create_that_carries_a_login_sends_it() {
+            let sent = create(Some("rawphp"));
+            assert_eq!(sent.body.as_ref().unwrap()["login"], "rawphp");
+        }
+
+        #[test]
+        fn a_create_with_no_login_sends_no_login_field() {
+            let sent = create(None);
+            assert!(sent.body.as_ref().unwrap().get("login").is_none());
+        }
+    }
+
     #[test]
     fn each_call_names_its_worker_route_and_the_fields_the_route_takes() {
         use crate::workspaces::{Checkout, FactoryTag, Setup};
