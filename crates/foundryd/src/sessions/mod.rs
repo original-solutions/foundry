@@ -525,6 +525,24 @@ impl Inner {
         prompt: Option<&str>,
         factory: Option<&FactoryLaunch>,
     ) -> Result<SessionId, SessionError> {
+        let kind = factory.map_or(Kind::Plain, Kind::Factory);
+        self.start_kind(workspace, worktree, model, prompt, kind)
+            .await
+    }
+
+    async fn start_kind(
+        self: Arc<Self>,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        model: &str,
+        prompt: Option<&str>,
+        kind: Kind<'_>,
+    ) -> Result<SessionId, SessionError> {
+        let (factory, gate) = match kind {
+            Kind::Plain => (None, false),
+            Kind::Factory(launch) => (Some(launch), false),
+            Kind::Gate(launch) => (Some(launch), true),
+        };
         // The key is read now, so one stored since the daemon started is used, and a start with
         // a URL and none, or with no login, stops before it writes anything.
         let gateway = self.gateway_now().await?;
@@ -616,6 +634,7 @@ impl Inner {
                             workspace,
                             body.as_deref(),
                             &hider,
+                            gate,
                         )?;
                         let stage = claude::stage_factory_skill(&data, skill_file.as_deref())?;
                         Ok((body_path, stage))
@@ -697,6 +716,9 @@ impl Inner {
                 let ended = state.ended.get(&workspace).copied().unwrap_or(0) != factory.generation;
                 if !ended {
                     state.marks.insert(id, factory.project);
+                    if gate {
+                        state.gate.insert(id);
+                    }
                     state.workspaces.insert(id, workspace);
                     // A new session has no record yet, so its counts are zeros.
                     state.counts.insert(id, turns::Tally::default());
@@ -1413,6 +1435,13 @@ struct FirstPrompt {
     /// The session's "first prompt still waits" flag, cleared once the box takes keys, when the
     /// wait is given up and when this is dropped, so no way out of the follower leaves it set.
     pending: Option<Arc<AtomicBool>>,
+}
+
+#[derive(Clone, Copy)]
+enum Kind<'a> {
+    Plain,
+    Factory(&'a FactoryLaunch),
+    Gate(&'a FactoryLaunch),
 }
 
 #[derive(Debug, PartialEq, Eq)]

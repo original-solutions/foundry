@@ -7604,3 +7604,34 @@ mod host_hooks {
         assert!(std::ptr::addr_eq(host, &raw const worker));
     }
 }
+
+mod gate_session {
+    use super::*;
+    use crate::factory::worker::FactoryFile;
+    use crate::sessions::factory::GateStart;
+
+    #[test]
+    fn a_vims_host_refuses_a_gate_start_and_a_factory_file_read_with_no_vims_call() {
+        let rig = Rig::new();
+        let worker = rig.worker();
+        let gate = GateStart {
+            project: project(),
+            model: "m".into(),
+            effort: "high".into(),
+        };
+        let first = Message {
+            line: "go".into(),
+            body: None,
+        };
+
+        let started = worker.start_gate_session(build_id(), gate, first);
+        let read = worker.factory_file(build_id(), FactoryFile::AcReceipt, &"a".repeat(40));
+
+        assert!(
+            matches!(started, Err(WorkerError::Failed(_))),
+            "{started:?}"
+        );
+        assert!(matches!(read, Err(WorkerError::Failed(_))), "{read:?}");
+        assert!(rig.fake.calls().is_empty());
+    }
+}

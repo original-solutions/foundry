@@ -57,6 +57,7 @@ pub mod receipt;
 
 mod credential;
 pub mod cutoff;
+pub mod file_read;
 pub mod fleet;
 pub mod gate;
 pub mod gate_spend;
@@ -1319,6 +1320,22 @@ impl Worker for NoWorker {
         _: crate::sessions::factory::FactoryStart,
         _: messages::Message,
     ) -> Result<foundry_proto::ids::SessionId, worker::WorkerError> {
+        Err(Self::refused())
+    }
+    fn start_gate_session(
+        &self,
+        _: foundry_proto::ids::WorkspaceId,
+        _: crate::sessions::factory::GateStart,
+        _: messages::Message,
+    ) -> Result<foundry_proto::ids::SessionId, worker::WorkerError> {
+        Err(Self::refused())
+    }
+    fn factory_file(
+        &self,
+        _: foundry_proto::ids::WorkspaceId,
+        _: worker::FactoryFile,
+        _: &str,
+    ) -> Result<worker::FileRead, worker::WorkerError> {
         Err(Self::refused())
     }
     fn send(
