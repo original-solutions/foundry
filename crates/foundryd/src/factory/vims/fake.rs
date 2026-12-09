@@ -512,27 +512,10 @@ pub mod real {
         edited(EXEC, |data| operation(data, id, workspace, "pending", None))
     }
 
-    pub fn attached_operation() -> Value {
-        EXEC_ATTACHED
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .find(|event| event["type"] == "operation")
-            .expect("the sample ends with its operation")["data"]
-            .clone()
-    }
-
     static EXEC_RESULT: LazyLock<Value> = LazyLock::new(|| {
         let shown: Value = serde_json::from_str(OPERATION_EXEC).expect("fixture is JSON");
         shown["data"]["data"]["result"].clone()
     });
-
-    pub fn exec_finished_at_once(id: &str, workspace: &str, exit_code: i32) -> String {
-        let ended = attached_operation();
-        edited(EXEC, |data| {
-            *data = ended;
-            operation(data, id, workspace, "succeeded", Some(exit_code))
-        })
-    }
 
     pub fn operation_exec(
         id: &str,

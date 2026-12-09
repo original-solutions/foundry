@@ -185,7 +185,7 @@ impl Workspace {
         }
         let operation = format!("op_relay_{}", operations.len() + 1);
         let shown = real::operation_exec(&operation, id, "succeeded", Some(code));
-        let made = real::exec_finished_at_once(&operation, id, code);
+        let made = real::exec_op(&operation, id);
         operations.insert(operation, (shown, real::logs(&output, code)));
         Some(Reply::ok(made))
     }
