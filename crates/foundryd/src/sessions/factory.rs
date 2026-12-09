@@ -2,20 +2,20 @@
 //!
 //! A factory session is a P1 session started with factory options ([`Inner::start`] does both):
 //! Claude Code runs with `--dangerously-skip-permissions` and an `--effort`, its settings file
-//! holds `skipDangerousModePermissionPrompt`, and its environment holds the project login's
-//! token as `GH_TOKEN` and as the answer of a `GIT_ASKPASS`, read from the secret store at the
-//! start. The token passes through the terminal's private, short-lived env file, as the
-//! gateway key does; it is in no argument, log line, error or other file.
+//! holds `skipDangerousModePermissionPrompt`, and its environment holds the project login's token
+//! as `GH_TOKEN` and as the answer of a `GIT_ASKPASS`, read from the secret store at the start,
+//! blank in a gate session. The token passes through the terminal's private, short-lived env
+//! file, as the gateway key does; it is in no argument, log line, error or other file.
 //!
 //! A message to a factory session is a line typed into its terminal and, when it has a body, a
 //! file in the session's folder that the line names ([`Sessions::send_factory`]). The first
 //! message of a start goes the same way. The folder is under the data dir, so a body is never in
 //! the worktree. A session's turns are written by [`turns`].
 //!
-//! A file `factory` in the session's own folder, `<data dir>/sessions/<session>/`, marks the
-//! session as a factory session and holds its project. [`Sessions::adopt`] reads the marks
-//! again, so a daemon that starts again still knows its factory sessions. The sweeper removes
-//! the folder, mark included, once the session has ended and its workspace is archived.
+//! A file `factory` in the session's folder, `<data dir>/sessions/<session>/`, marks a factory
+//! session and holds its project; a file `gate`, written before it, marks a gate session.
+//! [`Sessions::adopt`] reads both again after a restart. The sweeper removes the folder once the
+//! session has ended and its workspace is archived.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -135,7 +135,11 @@ pub(super) fn write_files(
     workspace: WorkspaceId,
     body: Option<&str>,
     hider: &turns::Hider,
+    gate: bool,
 ) -> Result<Option<PathBuf>, SessionError> {
+    if gate {
+        claude::write_new_private(&folder.join(GATE), b"gate")?;
+    }
     claude::write_new_private(&folder.join(MARK), project.to_string().as_bytes())?;
     claude::write_new_private(&folder.join(WORKSPACE), workspace.to_string().as_bytes())?;
     body.map(|body| write_body(folder, &hider.hide_body(body)?))
@@ -802,18 +806,16 @@ impl Sessions {
                 generation,
                 first_body,
             };
-            let id = inner
-                .clone()
-                .start(
+            inner
+                .start_kind(
                     workspace,
                     &worktree,
                     &start.model,
                     prompt.as_deref(),
                     Some(&launch),
+                    true,
                 )
-                .await?;
-            inner.record_gate(id).await?;
-            Ok(id)
+                .await
         })
         .await?
     }
@@ -924,24 +926,6 @@ impl Sessions {
 }
 
 impl Inner {
-    pub(super) async fn record_gate(&self, id: SessionId) -> Result<(), SessionError> {
-        let mark = folder(&self.dir, id).join(GATE);
-        let written = blocking(move || claude::write_new_private(&mark, b"gate")).await?;
-        match written {
-            Ok(()) => {
-                lock(&self.factory).gate.insert(id);
-                Ok(())
-            }
-            Err(error) => {
-                if let Some(live) = self.live(id) {
-                    let terminal = live.body.lock().await.terminal;
-                    let _ = self.terminals.close(terminal).await;
-                }
-                Err(error)
-            }
-        }
-    }
-
     /// Tests: the home whose git setup and factory-build skill a factory start reads. Tests only.
     pub(super) fn git_home(&self) -> Option<PathBuf> {
         #[cfg(test)]
@@ -6097,6 +6081,28 @@ exec "$agent" "$@""#;
         }
 
         #[tokio::test]
+        async fn the_gate_mark_is_written_with_the_other_session_files_before_any_launch() {
+            let f = Fx::new("- wait_input\n").await;
+            let dir = tempfile::tempdir().unwrap();
+            let (gated, logged) = (dir.path().join("gated"), dir.path().join("logged"));
+
+            for (folder, gate) in [(&gated, true), (&logged, false)] {
+                write_files(
+                    folder,
+                    ProjectId::random(),
+                    WorkspaceId::random(),
+                    None,
+                    &f.sessions.inner.hider(),
+                    gate,
+                )
+                .unwrap();
+            }
+
+            assert!(gated.join(GATE).is_file() && gated.join(MARK).is_file());
+            assert!(!logged.join(GATE).exists() && logged.join(MARK).is_file());
+        }
+
+        #[tokio::test]
         async fn a_gate_session_is_a_gate_session_and_a_login_session_is_not() {
             let f = Fx::new("- wait_input\n").await;
             let project = ProjectId::random();
@@ -6142,33 +6148,6 @@ exec "$agent" "$@""#;
             assert!(f.sessions.is_gate_session(gated));
             assert!(!f.sessions.is_gate_session(logged));
             assert_eq!(f.sessions.is_factory(gated), Some(project));
-        }
-
-        #[tokio::test]
-        async fn a_gate_mark_that_cannot_be_written_ends_the_session_and_gives_the_error() {
-            let f = Fx::new("- wait_input\n").await;
-            let project = ProjectId::random();
-            let id = f
-                .sessions
-                .start_gate_session(
-                    WorkspaceId::random(),
-                    f.worktree.path(),
-                    gate(project),
-                    f.line(),
-                )
-                .await
-                .unwrap();
-
-            let refused = f.sessions.inner.record_gate(id).await;
-
-            assert!(refused.is_err());
-            until("the session whose mark failed to end", || {
-                matches!(
-                    f.state(id),
-                    Some(SessionState::Finished | SessionState::Failed)
-                )
-            })
-            .await;
         }
 
         #[test]

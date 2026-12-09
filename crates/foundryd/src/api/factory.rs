@@ -699,10 +699,12 @@ const TEXT_CAP: u64 = 1024 * 1024;
 const TEXTS_CAP: u64 = 3 * 1024 * 1024;
 const NAMED_CAP: usize = 500;
 const GIT_LIMIT: Duration = Duration::from_secs(30);
+const READ_LIMIT: Duration = Duration::from_secs(60);
 
 struct Git {
     program: std::ffi::OsString,
     limit: Duration,
+    total: Duration,
 }
 
 #[derive(Debug)]
@@ -716,6 +718,7 @@ impl Git {
         Self {
             program: "git".into(),
             limit: GIT_LIMIT,
+            total: READ_LIMIT,
         }
     }
 
@@ -723,6 +726,16 @@ impl Git {
         &self,
         worktree: &std::path::Path,
         args: &[&str],
+    ) -> Result<std::process::Output, ReadError> {
+        self.run_with(worktree, args, std::process::Stdio::null())
+            .await
+    }
+
+    async fn run_with(
+        &self,
+        worktree: &std::path::Path,
+        args: &[&str],
+        stdin: std::process::Stdio,
     ) -> Result<std::process::Output, ReadError> {
         let mut command = std::process::Command::new(&self.program);
         command.env_clear();
@@ -734,7 +747,7 @@ impl Git {
             .arg("--literal-pathspecs")
             .args(args)
             .current_dir(worktree)
-            .stdin(std::process::Stdio::null());
+            .stdin(stdin);
         let mut command = tokio::process::Command::from(command);
         match crate::process::output_within(&mut command, self.limit).await {
             None => Err(ReadError::Failed("a git call did not finish in time")),
@@ -753,6 +766,17 @@ impl Git {
 }
 
 async fn file_read(
+    git: &Git,
+    worktree: &std::path::Path,
+    file: FactoryFile,
+    commit: &str,
+) -> Result<FileRead, ReadError> {
+    tokio::time::timeout(git.total, read_at(git, worktree, file, commit))
+        .await
+        .unwrap_or(Err(ReadError::Failed("the read did not finish in time")))
+}
+
+async fn read_at(
     git: &Git,
     worktree: &std::path::Path,
     file: FactoryFile,
@@ -812,6 +836,7 @@ async fn file_read(
             let mut entries = tree_blobs(&listed);
             entries.sort();
             let mut total = 0u64;
+            let mut read = Vec::new();
             for (path, object, size) in entries {
                 if !named.paths.contains(&path) {
                     continue;
@@ -824,15 +849,13 @@ async fn file_read(
                     too_large.push(path);
                     continue;
                 }
-                let shown = git.run(worktree, &["cat-file", "blob", &object]).await?;
-                if !shown.status.success() {
-                    return Err(ReadError::Failed("a git call failed"));
-                }
                 total += size;
-                found
-                    .texts
-                    .insert(path, String::from_utf8_lossy(&shown.stdout).into_owned());
+                read.push((path, object));
             }
+            let texts = blob_texts(git, worktree, &read).await?;
+            found
+                .texts
+                .extend(read.into_iter().map(|(path, _)| path).zip(texts));
         }
     }
     found.text = text;
@@ -841,15 +864,71 @@ async fn file_read(
     Ok(found)
 }
 
+async fn blob_texts(
+    git: &Git,
+    worktree: &std::path::Path,
+    blobs: &[(String, String)],
+) -> Result<Vec<String>, ReadError> {
+    use std::io::Write;
+
+    if blobs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (reader, mut writer) =
+        std::io::pipe().map_err(|_| ReadError::Failed("a git call could not run"))?;
+    let objects: String = blobs
+        .iter()
+        .map(|(_, object)| format!("{object}\n"))
+        .collect();
+    std::thread::spawn(move || writer.write_all(objects.as_bytes()));
+    let out = git
+        .run_with(worktree, &["cat-file", "--batch"], reader.into())
+        .await?;
+    if !out.status.success() {
+        return Err(ReadError::Failed("a git call failed"));
+    }
+    let mut rest = out.stdout.as_slice();
+    let mut texts = Vec::with_capacity(blobs.len());
+    for (_, object) in blobs {
+        let text = batch_blob(&mut rest, object)
+            .ok_or(ReadError::Failed("a git call answered what was not asked"))?;
+        texts.push(String::from_utf8_lossy(text).into_owned());
+    }
+    Ok(texts)
+}
+
+fn batch_blob<'a>(rest: &mut &'a [u8], object: &str) -> Option<&'a [u8]> {
+    let end = rest.iter().position(|b| *b == b'\n')?;
+    let header = std::str::from_utf8(&rest[..end]).ok()?;
+    let size: usize = header
+        .strip_prefix(object)?
+        .strip_prefix(" blob ")?
+        .parse()
+        .ok()?;
+    let body = rest.get(end + 1..end + 1 + size)?;
+    *rest = rest.get(end + 1 + size..)?.strip_prefix(b"\n")?;
+    Some(body)
+}
+
 fn fit(found: &mut FileRead, cap: usize) -> Result<(), ReadError> {
-    while serde_json::to_vec(found).map_or(usize::MAX, |bytes| bytes.len()) >= cap {
-        let Some(last) = found.texts.keys().next_back().cloned() else {
+    let over = |found: &FileRead| {
+        serde_json::to_vec(found)
+            .map_or(usize::MAX, |bytes| bytes.len() + 1)
+            .saturating_sub(cap)
+    };
+    let mut left = over(found);
+    while left > 0 {
+        let Some((path, text)) = found.texts.pop_last() else {
             return Err(ReadError::Failed(
                 "the answer is too large to carry even with no test texts",
             ));
         };
-        found.texts.remove(&last);
-        found.too_large.push(last);
+        let freed = serde_json::to_vec(&text).map_or(0, |bytes| bytes.len());
+        found.too_large.push(path);
+        left = left.saturating_sub(freed);
+        if left == 0 {
+            left = over(found);
+        }
     }
     Ok(())
 }
@@ -2759,6 +2838,7 @@ mod tests {
             let git_run = Git {
                 program: program.into(),
                 limit: std::time::Duration::from_secs(30),
+                ..Git::new()
             };
 
             file_read(&git_run, dir.path(), FactoryFile::AcReceipt, &sha)
@@ -2777,7 +2857,7 @@ mod tests {
                 }
                 assert!(call.ends_with("|1|1"), "{call}");
             }
-            assert!(calls.contains("cat-file blob"), "{calls}");
+            assert!(calls.contains("cat-file --batch"), "{calls}");
             assert!(!calls.contains(" show "), "{calls}");
         }
 
@@ -2795,6 +2875,7 @@ mod tests {
             let git_run = Git {
                 program: program.into(),
                 limit: std::time::Duration::from_secs(30),
+                ..Git::new()
             };
 
             file_read(&git_run, dir.path(), FactoryFile::ReviewResult, &sha)
@@ -2837,6 +2918,67 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_read_whose_calls_each_finish_in_time_still_fails_past_the_limit_in_all() {
+            let dir = repo();
+            let sha = receipt_for(dir.path());
+            let tools = tempfile::tempdir().unwrap();
+            let program = script(tools.path(), "git", "sleep 0.4\nexec git \"$@\"");
+            let slow = Git {
+                program: program.into(),
+                limit: std::time::Duration::from_secs(30),
+                total: std::time::Duration::from_secs(1),
+            };
+
+            let read = file_read(&slow, dir.path(), FactoryFile::AcReceipt, &sha).await;
+
+            assert!(
+                matches!(read, Err(ReadError::Failed(why)) if why == "the read did not finish in time"),
+                "{read:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn many_test_texts_are_read_in_one_git_call_each_with_its_own_text() {
+            let dir = repo();
+            let names: Vec<String> = (0..300).map(|n| format!("tests/t{n:03}.rs")).collect();
+            for (n, name) in names.iter().enumerate() {
+                write(dir.path(), name, &format!("fn t{n}() {{}}\n"));
+            }
+            write(dir.path(), "tests/same.rs", "fn t0() {}\n");
+            let sha = commit_all(dir.path());
+            let mut tests: Vec<&str> = names.iter().map(String::as_str).collect();
+            tests.push("tests/same.rs");
+            write(
+                dir.path(),
+                ".factory/ac-receipt.txt",
+                &tests_receipt(&tests),
+            );
+            let tools = tempfile::tempdir().unwrap();
+            let log = tools.path().join("log");
+            let program = script(
+                tools.path(),
+                "git",
+                &format!("echo \"$*\" >> '{}'\nexec git \"$@\"", log.display()),
+            );
+            let counted = Git {
+                program: program.into(),
+                limit: std::time::Duration::from_secs(30),
+                ..Git::new()
+            };
+
+            let read = file_read(&counted, dir.path(), FactoryFile::AcReceipt, &sha)
+                .await
+                .unwrap();
+
+            assert_eq!(read.texts.len(), 301);
+            assert_eq!(read.texts["tests/t007.rs"], "fn t7() {}\n");
+            assert_eq!(read.texts["tests/t299.rs"], "fn t299() {}\n");
+            assert_eq!(read.texts["tests/same.rs"], "fn t0() {}\n");
+            let calls = std::fs::read_to_string(&log).unwrap();
+            assert_eq!(calls.matches("cat-file").count(), 1, "{calls}");
+        }
+
+        #[tokio::test]
         async fn a_call_past_its_limit_is_killed_and_fails_without_holding_the_read() {
             let dir = repo();
             let sha = head(dir.path());
@@ -2845,6 +2987,7 @@ mod tests {
             let slow = Git {
                 program: program.into(),
                 limit: std::time::Duration::from_millis(300),
+                ..Git::new()
             };
             let began = std::time::Instant::now();
 
@@ -2868,6 +3011,7 @@ mod tests {
                 let broken = Git {
                     program: program.into(),
                     limit: std::time::Duration::from_secs(30),
+                    ..Git::new()
                 };
 
                 let read = file_read(&broken, dir.path(), FactoryFile::AcReceipt, &sha).await;

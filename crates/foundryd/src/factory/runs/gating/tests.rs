@@ -10817,10 +10817,20 @@ mod gate_session {
         );
         assert_eq!(rig.sim.labels(), ["factory:needs-info"]);
         assert_eq!(creates(&rig), 0);
+        ended_and_archived_once(&rig);
         assert!(!has_step(&rig, &run, "gate-requested"));
         assert!(hub.lock().pulls[&12].draft);
         assert_eq!(rig.events(&run).last().unwrap().event, "finished");
         assert_eq!(go(&rig, &run), GateStep::NotReady);
+    }
+
+    fn ended_and_archived_once(rig: &Rig) {
+        let ends = calls(rig)
+            .into_iter()
+            .filter(|call| *call == end_of_build())
+            .count();
+        assert_eq!(ends, 1, "{:?}", calls(rig));
+        assert_eq!(archived(rig), vec![workspace()]);
     }
 
     fn asked(rig: &Rig) -> usize {
@@ -10864,6 +10874,12 @@ mod gate_session {
             assert_eq!(asked(&rig), 1, "{checks}: {:?}", rig.sim.comments());
             assert_eq!(rig.sim.labels(), ["factory:needs-info"], "{checks}");
             assert_eq!(creates(&rig), 0, "{checks}");
+            assert!(calls(&rig).contains(&end_of_build()), "{checks}");
+            assert!(
+                archived(&rig).iter().all(|gone| *gone == workspace()),
+                "{checks}"
+            );
+            assert!(!archived(&rig).is_empty(), "{checks}");
             assert!(hub.lock().pulls[&12].draft, "{checks}");
             assert_eq!(
                 rig.events(&run).last().unwrap().event,
@@ -10891,6 +10907,7 @@ mod gate_session {
         assert_eq!(asked(&rig), 1, "{:?}", rig.sim.comments());
         assert_eq!(rig.sim.labels(), ["factory:needs-info"]);
         assert_eq!(creates(&rig), 0);
+        ended_and_archived_once(&rig);
         assert!(hub.lock().pulls[&12].draft);
         assert_eq!(rig.events(&run).last().unwrap().event, "finished");
     }
