@@ -13,13 +13,27 @@
 //! coordinator calls it to check a turn-on ([`rules`]), and the Vims host's [`worker`] to make
 //! and set up a run's build workspace, once the conditions and the room of [`room`] hold.
 
+macro_rules! digits {
+    () => {
+        r#"digits() {
+  case "$1" in '' | *[!0123456789]*) echo "$2 is not a number"; exit 2 ;; esac
+}
+"#
+    };
+}
+
+pub(crate) use digits;
+
 macro_rules! stdin_take {
     () => {
-        r#"stdin_length() {
-  case "$1" in '' | *[!0123456789]*) echo "the length of standard input is not a number"; exit 2 ;; esac
-}
-take() {
+        concat!(
+            crate::factory::vims::digits!(),
+            r#"take() {
   local got
+  if [ "$1" -eq 0 ]; then
+    : > "$2"
+    return
+  fi
   head -c "$1" > "$2" || return 1
   got=$(wc -c < "$2") || return 1
   if [ "$((got))" -ne "$1" ]; then
@@ -28,6 +42,7 @@ take() {
   fi
 }
 "#
+        )
     };
 }
 

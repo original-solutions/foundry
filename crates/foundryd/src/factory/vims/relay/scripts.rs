@@ -95,9 +95,6 @@ case "$machine" in '' | *[!0123456789abcdef-]*) echo "the machine id is not an i
 t() {
   (umask "$mask" && tmux "$@") 8>&- 9>&-
 }
-digits() {
-  case "$1" in '' | *[!0123456789]*) echo "$2 is not a number"; exit 2 ;; esac
-}
 lock() {
   exec 9>> "$dir/lock" || { echo "the session's lock could not be opened"; exit 1; }
 }
@@ -197,7 +194,7 @@ pub const LAUNCH_SCRIPT: &str = concat!(
     r#"len=$1
 checkout=$2
 shift 2
-stdin_length "$len"
+digits "$len" "the length of standard input"
 owned
 exec 8>> "$dir/launch.lock" || { echo "the launch lock could not be opened"; exit 1; }
 flock -x 8 || { echo "the launch lock could not be taken"; exit 1; }
@@ -323,7 +320,7 @@ pub const PROMPT_SCRIPT: &str = concat!(
     crate::factory::vims::stdin_take!(),
     guard!(),
     r#"len=$1
-stdin_length "$len"
+digits "$len" "the length of standard input"
 owned
 claimed "$dir/prompted" "the first prompt"
 running
@@ -332,20 +329,18 @@ if [ "$state" != idle ]; then
   echo "the session is $state, not idle, so the first prompt was not typed"
   exit 5
 fi
-claim "$dir/prompted" "the first prompt"
-if ! take "$len" "$dir/.prompt.part" 2>&1; then
-  rm -f "$dir/.prompt.part"
-  rmdir "$dir/prompted"
+part="$dir/.prompt-$$.part"
+trap 'rm -f "$part"' EXIT
+if ! take "$len" "$part" 2>&1; then
   echo "the prompt could not be read"
   exit 1
 fi
-t load-buffer -b "$name" - < "$dir/.prompt.part" 2>&1 || {
-  rm -f "$dir/.prompt.part"
+claim "$dir/prompted" "the first prompt"
+t load-buffer -b "$name" - < "$part" 2>&1 || {
   rmdir "$dir/prompted"
   echo "the prompt could not be loaded"
   exit 1
 }
-rm -f "$dir/.prompt.part"
 t paste-buffer -p -d -b "$name" -t "$name" 2>&1 || {
   t delete-buffer -b "$name" > /dev/null 2>&1
   rmdir "$dir/prompted"
@@ -366,7 +361,7 @@ pub const SEND_SCRIPT: &str = concat!(
 n=$2
 want=$3
 body=$4
-stdin_length "$len"
+digits "$len" "the length of standard input"
 digits "$n" "the message"
 digits "$want" "the prompt count"
 owned
@@ -400,14 +395,19 @@ if [ "$body" != body ] && [ "$rest" -ne 0 ]; then
   echo "standard input holds $rest bytes after the line of message $n, which has no body"
   exit 2
 fi
-claim "$dir/sent-$n" "message $n"
 if [ "$body" = body ]; then
-  if ! { take "$rest" "$dir/.body-$n.part" && put "$dir/.body-$n.part" "$dir/body-$n"; } 2>&1; then
-    rm -f "$dir/.body-$n.part"
-    rmdir "$dir/sent-$n"
-    echo "the body of message $n could not be written"
+  part="$dir/.body-$n-$$.part"
+  trap 'rm -f "$part"' EXIT
+  if ! take "$rest" "$part" 2>&1; then
+    echo "the body of message $n could not be read"
     exit 1
   fi
+fi
+claim "$dir/sent-$n" "message $n"
+if [ "$body" = body ] && ! put "$part" "$dir/body-$n" 2>&1; then
+  rmdir "$dir/sent-$n"
+  echo "the body of message $n could not be written"
+  exit 1
 fi
 t send-keys -l -t "$name" -- "$line" 2>&1 || {
   rmdir "$dir/sent-$n"
@@ -490,6 +490,7 @@ echo killed
 pub const READ_SCRIPT: &str = concat!(
     "# foundry:relay-read\n",
     prelude!(),
+    crate::factory::vims::digits!(),
     r#"offset=$1
 limit=$2
 digits "$offset" "the offset"

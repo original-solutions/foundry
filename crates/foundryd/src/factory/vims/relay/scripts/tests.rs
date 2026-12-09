@@ -2069,6 +2069,25 @@ mod stdin_length {
         exec
     }
 
+    fn killed_while_reading(rig: &Rig, exec: &Exec) {
+        let mut child = rig.command(exec).spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(&exec.stdin).unwrap();
+        stdin.flush().unwrap();
+        rig.still_running(&mut child, "a read that falls short");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        drop(stdin);
+    }
+
+    fn parts(rig: &Rig) -> Vec<String> {
+        fs::read_dir(rig.dir())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".part"))
+            .collect()
+    }
+
     fn caller() -> Caller {
         Caller::new(session(), owner(MANUAL, 1))
     }
@@ -2189,9 +2208,48 @@ mod stdin_length {
         assert_eq!(code(&out), 1, "{}", text(&out));
         assert!(rig.calls_of("paste-buffer").is_empty());
         assert!(!rig.dir().join("prompted").exists());
-        assert!(!rig.dir().join(".prompt.part").exists());
+        assert!(parts(&rig).is_empty(), "{:?}", parts(&rig));
         passed(&rig.run(&prompt_exec(&rig.caller(me), "the prompt")));
         assert_eq!(read(&rig.state("typed")), "the prompt<Enter>");
+    }
+
+    #[test]
+    fn a_prompt_killed_while_its_open_input_falls_short_claims_nothing_and_may_be_tried_again() {
+        let rig = Rig::new();
+        let me = launched(&rig);
+        rig.journal(&[hook("SessionStart")]);
+        killed_while_reading(&rig, &short(prompt_exec(&rig.caller(me), "the prompt")));
+        assert!(rig.calls_of("paste-buffer").is_empty());
+        assert!(!rig.dir().join("prompted").exists());
+        passed(&run_open(&rig, &prompt_exec(&rig.caller(me), "the prompt")));
+        assert_eq!(read(&rig.state("typed")), "the prompt<Enter>");
+    }
+
+    #[test]
+    fn a_send_killed_while_its_open_body_falls_short_claims_nothing_and_may_be_tried_again() {
+        let rig = Rig::new();
+        let me = launched(&rig);
+        rig.journal(&idle_after(2));
+        let exec = send_exec(&rig.caller(me), 3, 2, "the line", Some("the body"));
+        killed_while_reading(&rig, &short(exec.clone()));
+        assert!(rig.calls_of("send-keys").is_empty());
+        assert!(!rig.dir().join("sent-3").exists());
+        assert!(!rig.dir().join("body-3").exists());
+        passed(&run_open(&rig, &exec));
+        assert_eq!(read(&rig.dir().join("body-3")), "the body");
+        assert_eq!(read(&rig.state("typed")), "the line<Enter>");
+    }
+
+    #[test]
+    fn a_send_with_an_empty_body_finishes_and_writes_it_while_standard_input_stays_open() {
+        let rig = Rig::new();
+        let me = launched(&rig);
+        rig.journal(&idle_after(2));
+        let exec = send_exec(&rig.caller(me), 3, 2, "the line", Some(""));
+        passed(&run_open(&rig, &exec));
+        assert_eq!(read(&rig.dir().join("body-3")), "");
+        assert_eq!(read(&rig.state("typed")), "the line<Enter>");
+        assert!(parts(&rig).is_empty(), "{:?}", parts(&rig));
     }
 
     #[test]
@@ -2205,6 +2263,7 @@ mod stdin_length {
         assert!(rig.calls_of("send-keys").is_empty());
         assert!(!rig.dir().join("body-3").exists());
         assert!(!rig.dir().join("sent-3").exists());
+        assert!(parts(&rig).is_empty(), "{:?}", parts(&rig));
         passed(&rig.run(&exec));
         assert_eq!(read(&rig.dir().join("body-3")), "the body");
     }

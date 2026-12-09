@@ -22,7 +22,7 @@ pub const SCRIPT: &str = concat!(
     r#"dir=$1; tag=$(printf %s "$2" | tr / -); len=$3
 umask 077
 [ -d "$dir/foundry" ] && exit 0
-stdin_length "$len"
+digits "$len" "the length of standard input"
 p="$dir.part.$tag"
 rm -rf "$p" "$p.tar"
 mkdir -p "$p" || exit 1

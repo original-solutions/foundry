@@ -303,7 +303,7 @@ A removal that fails is logged.
     dir=$1; tag=$(printf %s "$2" | tr / -); len=$3
     umask 077
     [ -d "$dir/foundry" ] && exit 0
-    stdin_length "$len"
+    digits "$len" "the length of standard input"
     p="$dir.part.$tag"
     rm -rf "$p" "$p.tar"
     mkdir -p "$p" || exit 1
@@ -313,7 +313,7 @@ A removal that fails is logged.
     [ -d "$dir/foundry" ]
     ```
 
-    `stdin_length` and `take` are the shared helpers of `factory::vims::stdin_take!`, which the relay and turn scripts use too.
+    `digits` and `take` are the shared helpers of `factory::vims::stdin_take!`, which the relay and turn scripts use too.
 
   - The host temp folder is deleted when the exec call returns, whatever its outcome. `cleanup` takes any left by a crash.
   - If `deliver` returns `None`, the step is dropped and nothing is sent.

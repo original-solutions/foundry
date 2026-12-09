@@ -75,7 +75,7 @@ pub const BODY_SCRIPT: &str = concat!(
 dir=$1
 n=$2
 len=$3
-stdin_length "$len"
+digits "$len" "the length of standard input"
 mkdir -p "$dir" && chmod 700 "$dir" || exit 5
 take "$len" "$dir/.body-$n.part" || { rm -f "$dir/.body-$n.part"; exit 6; }
 mv -f "$dir/.body-$n.part" "$dir/body-$n.md" || exit 7
@@ -100,7 +100,7 @@ dir=$1
 n=$2
 len=$3
 shift 3
-stdin_length "$len"
+digits "$len" "the length of standard input"
 mkdir -p "$dir" && chmod 700 "$dir" || { echo "the session folder could not be made"; exit 5; }
 if [ "$n" -gt 1 ]; then
   before="$dir/turn-$((n - 1))"
@@ -118,12 +118,15 @@ if [ "$n" -gt 1 ]; then
     fi
   fi
 fi
+part="$dir/.line-$n-$$.part"
+trap 'rm -f "$part"' EXIT
+take "$len" "$part" || exit 6
 t="$dir/turn-$n"
 if ! mkdir "$t" 2> /dev/null; then
   echo "turn $n was launched already"
   exit 4
 fi
-take "$len" "$t/line" || { rm -f "$t/line"; rmdir "$t"; exit 6; }
+mv -f "$part" "$t/line" || { rmdir "$t"; exit 6; }
 if [ "$n" -eq 1 ] && [ -d "$dir/skills/foundry" ]; then
   : > "$t/plugin"
 fi

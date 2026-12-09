@@ -1404,6 +1404,14 @@ echo "the end exited $?"
         }
 
         #[test]
+        fn an_empty_body_finishes_and_is_written_while_standard_input_stays_open() {
+            let rig = Rig::new();
+            let out = run_open(&rig, &body_exec(&rig.dir_text(), 1, ""), "ok");
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(read(&rig.dir().join("body-1.md")), "");
+        }
+
+        #[test]
         fn a_body_that_falls_short_is_refused_and_writes_no_body() {
             let rig = Rig::new();
             let out = run_closed(&rig, &short(body_exec(&rig.dir_text(), 1, BODY)), "ok");
@@ -1421,6 +1429,31 @@ echo "the end exited $?"
             assert!(!rig.turn(1).exists());
             assert!(!rig.fake("runs").exists());
             let again = run_closed(&rig, &launch(&rig), "ok");
+            rig.note_pid(&rig.turn(1).join("pid"));
+            assert!(again.status.success(), "{again:?}");
+            rig.wait_gone(1);
+            assert_eq!(read(&rig.turn(1).join("line")), format!("{LINE}\n"));
+        }
+
+        #[test]
+        fn a_launch_killed_while_its_open_line_falls_short_leaves_no_turn_and_may_be_tried_again() {
+            let rig = Rig::new();
+            let exec = short(launch(&rig));
+            let mut child = command(&rig, &exec, "ok").spawn().unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(&exec.stdin).unwrap();
+            stdin.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "the short read did not wait"
+            );
+            child.kill().unwrap();
+            child.wait().unwrap();
+            drop(stdin);
+            assert!(!rig.turn(1).exists());
+            assert!(!rig.fake("runs").exists());
+            let again = run_open(&rig, &launch(&rig), "ok");
             rig.note_pid(&rig.turn(1).join("pid"));
             assert!(again.status.success(), "{again:?}");
             rig.wait_gone(1);
