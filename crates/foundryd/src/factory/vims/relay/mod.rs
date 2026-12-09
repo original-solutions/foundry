@@ -17,11 +17,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::{FactorySettings, HostSession, Power};
+use foundry_proto::factory::{FactorySettings, HostSession, Power, RunId};
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 
 use crate::clock::Clock;
 use crate::factory::ledger::Hide;
+use crate::factory::ledger::events::names;
 use crate::factory::vims::Vims;
 use crate::factory::vims::admission::Asker;
 use crate::secrets::Secrets;
@@ -180,6 +181,10 @@ impl Relay {
 
     pub fn record_of(&self, session: SessionId) -> Result<Option<HostSession>, StoreError> {
         lock(&self.store).newest_host_session(session)
+    }
+
+    pub fn launched(&self, run: &RunId, session: SessionId) -> Result<bool, StoreError> {
+        lock(&self.store).run_has_event_of(run, names::SESSION_LAUNCHED, &session.to_string())
     }
 
     pub fn standing(&self, session: SessionId) -> Option<Standing> {
