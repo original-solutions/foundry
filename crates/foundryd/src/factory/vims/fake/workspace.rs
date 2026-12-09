@@ -515,7 +515,7 @@ mod tests {
 
         fn key(&self) -> String {
             self.keys.set(self.keys.get() + 1);
-            format!("key-{}", self.keys.get())
+            format!("foundry:test:key-{}", self.keys.get())
         }
 
         fn run(&self, exec: &Exec) -> (i32, String) {
@@ -611,7 +611,7 @@ mod tests {
         host.started(&me);
         assert_eq!(host.fake.list().unwrap()[0].power, Power::Running);
 
-        host.fake.pause(WS, "pause-1").unwrap();
+        host.fake.pause(WS, "foundry:test:pause-1").unwrap();
         assert_eq!(host.fake.list().unwrap()[0].power, Power::Paused);
         assert_eq!(host.fake.show(WS).unwrap().state, WorkspaceState::Paused);
         let keyed = host
@@ -621,7 +621,7 @@ mod tests {
         assert_eq!(keyed.code(), Some(PRECONDITION_FAILED));
         let unkeyed = host.fake.run(WS, &read_exec(&me, 0)).unwrap_err();
         assert_eq!(unkeyed.code(), Some(PRECONDITION_FAILED));
-        host.fake.start(WS, "start-1").unwrap();
+        host.fake.start(WS, "foundry:test:start-1").unwrap();
         assert_eq!(host.fake.list().unwrap()[0].power, Power::Running);
         assert!(host.read(&me, 0).pane.is_some());
         assert_eq!(host.relay().launches, 1);
@@ -635,7 +635,7 @@ mod tests {
                 .code(),
             Some(PRECONDITION_FAILED)
         );
-        host.fake.start(WS, "start-2").unwrap();
+        host.fake.start(WS, "foundry:test:start-2").unwrap();
         assert!(host.read(&me, 0).pane.is_some());
         assert!(host.relay().running);
         assert_eq!(host.relay().launches, 1);
@@ -843,7 +843,9 @@ mod tests {
         fake.workspace(WS);
         fake.on("exec", Reply::ok(r#"{"id":"op_9","status":"running"}"#));
         let me = caller(1, MACHINE);
-        let other = fake.exec("wsp_2", &fence_exec(&me), "k1").unwrap();
+        let other = fake
+            .exec("wsp_2", &fence_exec(&me), "foundry:test:k1")
+            .unwrap();
         assert_eq!(other.id, "op_9");
         assert_eq!(fake.kept_session("wsp_2", session()), None);
         assert_eq!(fake.kept_session(WS, session()), None);
@@ -861,7 +863,7 @@ mod tests {
             argv: vec!["true".into()],
             stdin: Vec::new(),
         };
-        assert_eq!(fake.exec(WS, &exec, "k1").unwrap().id, "op_9");
+        assert_eq!(fake.exec(WS, &exec, "foundry:test:k1").unwrap().id, "op_9");
     }
 
     fn idle_after(lines: &[&str], want: u64) -> bool {
@@ -947,9 +949,9 @@ mod tests {
         let host = Host::new();
         let fake = &host.fake;
         assert_eq!(fake.show(WS).unwrap().state, WorkspaceState::Running);
-        fake.pause(WS, "p1").unwrap();
+        fake.pause(WS, "foundry:test:p1").unwrap();
         assert_eq!(fake.show(WS).unwrap().state, WorkspaceState::Paused);
-        let started = fake.start(WS, "s1").unwrap();
+        let started = fake.start(WS, "foundry:test:s1").unwrap();
         let Change::Workspace(workspace) = started else {
             panic!("{started:?}");
         };
@@ -957,7 +959,7 @@ mod tests {
         assert_eq!(fake.show(WS).unwrap().state, WorkspaceState::Running);
         fake.sleep(WS);
         assert_eq!(fake.show(WS).unwrap().state, WorkspaceState::Paused);
-        let paused = fake.pause(WS, "p2").unwrap();
+        let paused = fake.pause(WS, "foundry:test:p2").unwrap();
         let Change::Workspace(workspace) = paused else {
             panic!("{paused:?}");
         };
@@ -973,7 +975,9 @@ mod tests {
         fn answered(fake: &FakeVims, command: &'static str) -> Value {
             let call = match command {
                 "show" => Call::new(command).arg(WS),
-                _ => Call::new(command).arg(WS).keyed(command),
+                _ => Call::new(command)
+                    .arg(WS)
+                    .keyed(format!("foundry:test:{command}")),
             };
             serde_json::from_str(&fake.call(&call).unwrap()).unwrap()
         }

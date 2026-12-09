@@ -392,7 +392,7 @@ fn a_create_writes_the_record_before_it_sends_new() {
     };
     assert_eq!(
         call.key(),
-        Some("foundry/acme__widgets__7__1/build/create/1")
+        Some("foundry:acme__widgets__7__1:build:create:1")
     );
     assert_eq!(held.role, Role::Build);
     assert_eq!(held.source, "golden:abc123");
@@ -451,7 +451,7 @@ fn an_existing_branch_is_fetched_and_checked_out_with_its_provision_read_at_its_
     );
     assert_eq!(
         rig.calls_of("new")[0].key(),
-        Some("foundry/acme__widgets__7__1/f1/create/1")
+        Some("foundry:acme__widgets__7__1:f1:create:1")
     );
 }
 
@@ -976,9 +976,9 @@ fn each_exec_runs_the_command_through_bash_as_one_argument_in_the_checkout() {
     assert_eq!(
         keys,
         [
-            "foundry/acme__widgets__7__1/build/fetch/1",
-            "foundry/acme__widgets__7__1/build/checkout/1",
-            "foundry/acme__widgets__7__1/build/provision:1/1",
+            "foundry:acme__widgets__7__1:build:fetch:1",
+            "foundry:acme__widgets__7__1:build:checkout:1",
+            "foundry:acme__widgets__7__1:build:provision:1:1",
         ]
     );
     let setup = rig.entry().setup;
@@ -1021,8 +1021,10 @@ fn every_changing_call_is_sent_after_the_record_holds_its_attempt_and_one_step_g
     assert_eq!(seen.len(), 4);
     for (call, held) in seen.iter() {
         let key = call.key().unwrap();
-        let mut parts = key.rsplit('/');
-        let (attempt, step) = (parts.next().unwrap(), parts.next().unwrap());
+        let (step, attempt) = key
+            .strip_prefix(&format!("{KEY}:"))
+            .and_then(|rest| rest.rsplit_once(':'))
+            .unwrap();
         let held = held.as_ref().expect("a record before the call");
         assert_eq!(
             held.attempts.get(step).map(u32::to_string).as_deref(),
@@ -1069,12 +1071,12 @@ fn a_create_whose_answer_is_lost_is_found_by_its_key_and_sent_no_second_time() {
     assert!(
         lookup[1]
             .argv()
-            .contains(&"foundry/acme__widgets__7__1/build/create/1".to_owned())
+            .contains(&"foundry:acme__widgets__7__1:build:create:1".to_owned())
     );
     assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_1"));
     assert_eq!(
         rig.exec_keys(),
-        ["foundry/acme__widgets__7__1/build/fetch/1"]
+        ["foundry:acme__widgets__7__1:build:fetch:1"]
     );
 }
 
@@ -1149,9 +1151,9 @@ fn a_coordinator_killed_between_two_setup_commands_runs_neither_twice() {
     assert_eq!(
         keys,
         [
-            "foundry/acme__widgets__7__1/build/fetch/1",
-            "foundry/acme__widgets__7__1/build/checkout/1",
-            "foundry/acme__widgets__7__1/build/provision:1/1",
+            "foundry:acme__widgets__7__1:build:fetch:1",
+            "foundry:acme__widgets__7__1:build:checkout:1",
+            "foundry:acme__widgets__7__1:build:provision:1:1",
         ]
     );
     assert_eq!(rig.calls_of("new").len(), 1);
@@ -1173,8 +1175,8 @@ fn a_coordinator_killed_after_the_record_and_before_the_send_sends_the_same_key(
     assert_eq!(
         rig.exec_keys(),
         [
-            "foundry/acme__widgets__7__1/build/fetch/1",
-            "foundry/acme__widgets__7__1/build/fetch/1"
+            "foundry:acme__widgets__7__1:build:fetch:1",
+            "foundry:acme__widgets__7__1:build:fetch:1"
         ]
     );
     assert_eq!(rig.entry().attempts["fetch"], 1);
@@ -1699,7 +1701,7 @@ fn the_ids_and_the_vims_id_stay_out_of_what_a_failure_says() {
 
 // The one rule for what is tried again: only a create refused for a limit (P2c, V10).
 
-const FETCH_1: &str = "foundry/acme__widgets__7__1/build/fetch/1";
+const FETCH_1: &str = "foundry:acme__widgets__7__1:build:fetch:1";
 
 #[test]
 fn a_lasting_refusal_ends_the_setup_at_once_with_no_resend() {
@@ -1865,12 +1867,12 @@ fn a_second_workspace_of_a_run_is_made_and_set_up_once_the_first_is_removed() {
     let lookups: Vec<String> = rig.calls_of("operation list")[lists..]
         .iter()
         .flat_map(|c| c.argv())
-        .filter(|a| a.starts_with("foundry/"))
+        .filter(|a| a.starts_with("foundry:"))
         .collect();
     assert!(!lookups.is_empty());
-    assert!(lookups.iter().all(|k| k.contains("/f1/")), "{lookups:?}");
+    assert!(lookups.iter().all(|k| k.contains(":f1:")), "{lookups:?}");
     let last = rig.calls_of("exec").pop().unwrap();
-    assert_eq!(last.key(), Some("foundry/acme__widgets__7__1/f1/fetch/1"));
+    assert_eq!(last.key(), Some("foundry:acme__widgets__7__1:f1:fetch:1"));
     assert_eq!(last.argv()[1], "wsp_2");
 }
 
@@ -1925,7 +1927,7 @@ fn a_new_refused_for_a_quota_is_tried_again_under_create_2_and_its_workspace_set
         .iter()
         .map(|c| c.key().unwrap().to_owned())
         .collect();
-    assert_eq!(keys[1], "foundry/acme__widgets__7__1/build/create/2");
+    assert_eq!(keys[1], "foundry:acme__widgets__7__1:build:create:2");
     assert_eq!(rig.exec_keys(), [FETCH_1]);
     assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_1"));
 }
@@ -2090,7 +2092,7 @@ fn fetching(rig: &Rig) {
     assert_eq!(rig.state.setup(build_id()), SetupState::Running);
 }
 
-const KEY: &str = "foundry/acme__widgets__7__1/build";
+const KEY: &str = "foundry:acme__widgets__7__1:build";
 
 fn keys_of(rig: &Rig, command: &str) -> Vec<String> {
     rig.calls_of(command)
@@ -2119,7 +2121,7 @@ fn rest_pauses_once_under_pause_1_and_wake_starts_under_start_1_then_each_counts
         rig.worker().rest(build_id()),
         Err(WorkerError::Unreachable(_))
     ));
-    assert_eq!(keys_of(&rig, "pause"), [format!("{KEY}/pause:1/1")]);
+    assert_eq!(keys_of(&rig, "pause"), [format!("{KEY}:pause:1:1")]);
     assert_eq!(rig.calls_of("pause")[0].argv()[1], "wsp_1");
     assert_eq!(rig.entry().attempts.get("pause:1"), Some(&1));
     // A rest asked again of a workspace at rest sends no second pause.
@@ -2132,7 +2134,7 @@ fn rest_pauses_once_under_pause_1_and_wake_starts_under_start_1_then_each_counts
         panic!("a start still running is waited on");
     };
     assert!(said.contains("start"), "{said}");
-    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
+    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}:start:1:1")]);
     rig.on("operation show", r#"{"id":"op_s1","status":"succeeded"}"#);
     rig.worker().wake(build_id()).unwrap();
     assert_eq!(rig.calls_of("start").len(), 1);
@@ -2144,8 +2146,8 @@ fn rest_pauses_once_under_pause_1_and_wake_starts_under_start_1_then_each_counts
     rig.on("pause", "{}").on("start", "{}");
     rig.worker().rest(build_id()).unwrap();
     rig.worker().wake(build_id()).unwrap();
-    assert_eq!(keys_of(&rig, "pause")[1], format!("{KEY}/pause:2/1"));
-    assert_eq!(keys_of(&rig, "start")[1], format!("{KEY}/start:2/1"));
+    assert_eq!(keys_of(&rig, "pause")[1], format!("{KEY}:pause:2:1"));
+    assert_eq!(keys_of(&rig, "start")[1], format!("{KEY}:start:2:1"));
 }
 
 #[test]
@@ -2167,12 +2169,12 @@ fn a_start_sent_for_a_workspace_vims_put_to_sleep_is_no_wake_and_the_next_rest_a
     rig.on("pause", r#"{"id":"op_p1","status":"running"}"#);
     // The rest waits until the pause has finished (#364).
     assert!(rig.worker().rest(build_id()).is_err());
-    assert_eq!(keys_of(&rig, "pause"), [format!("{KEY}/pause:1/1")]);
+    assert_eq!(keys_of(&rig, "pause"), [format!("{KEY}:pause:1:1")]);
     // The wake after it is `start:2`, the second start of the workspace whatever caused it.
     rig.on("operation show", r#"{"id":"op_p1","status":"succeeded"}"#);
     rig.on("start", r#"{"id":"op_s2","status":"running"}"#);
     assert!(rig.worker().wake(build_id()).is_err());
-    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:2/1")]);
+    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}:start:2:1")]);
     rig.on("operation show", r#"{"id":"op_s2","status":"succeeded"}"#);
     rig.worker().wake(build_id()).unwrap();
     // Awake again: a wake sends nothing, and the second gate round's rest is `pause:2` and its
@@ -2182,8 +2184,8 @@ fn a_start_sent_for_a_workspace_vims_put_to_sleep_is_no_wake_and_the_next_rest_a
     rig.on("pause", "{}").on("start", "{}");
     rig.worker().rest(build_id()).unwrap();
     rig.worker().wake(build_id()).unwrap();
-    assert_eq!(keys_of(&rig, "pause")[1], format!("{KEY}/pause:2/1"));
-    assert_eq!(keys_of(&rig, "start")[1], format!("{KEY}/start:3/1"));
+    assert_eq!(keys_of(&rig, "pause")[1], format!("{KEY}:pause:2:1"));
+    assert_eq!(keys_of(&rig, "start")[1], format!("{KEY}:start:3:1"));
 }
 
 #[test]
@@ -2206,7 +2208,7 @@ fn a_wake_vims_refuses_for_quota_or_credit_waits_and_is_sent_again_under_the_nex
         rig.worker().wake(build_id()).unwrap();
         assert_eq!(
             keys_of(&rig, "start"),
-            [format!("{KEY}/start:1/1"), format!("{KEY}/start:1/2")],
+            [format!("{KEY}:start:1:1"), format!("{KEY}:start:1:2")],
             "{code}"
         );
     }
@@ -2223,11 +2225,11 @@ fn end_sessions_cancels_what_still_runs_and_keep_then_stops_the_workspace_under_
     let cancels = rig.calls_of("operation cancel");
     assert_eq!(cancels.len(), 1);
     assert_eq!(cancels[0].argv()[2], "op_1");
-    assert_eq!(cancels[0].key(), Some(&*format!("{KEY}/cancel:op_1/1")));
+    assert_eq!(cancels[0].key(), Some(&*format!("{KEY}:cancel:op_1:1")));
     rig.on("operation show", r#"{"id":"op_1","status":"cancelled"}"#)
         .on("stop", r#"{"id":"op_stop","status":"running"}"#);
     rig.worker().keep(build_id()).unwrap();
-    assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}/stop/1")]);
+    assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}:stop:1")]);
     assert_eq!(rig.calls_of("stop")[0].argv()[1], "wsp_1");
     assert_eq!(rig.calls_of("operation cancel").len(), 1);
     // A kept workspace is never removed by keep.
@@ -2262,7 +2264,7 @@ fn stop_with_the_build_workspace_paused_and_no_quota_to_start_it_is_complete_wit
     rig.on("remove", "{}");
     rig.worker().archive(build_id()).unwrap();
     assert!(rig.calls_of("start").is_empty());
-    assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+    assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}:remove:1")]);
     assert!(rig.record().is_empty());
     assert!(to_remove(&rig).is_empty());
 }
@@ -2291,9 +2293,9 @@ fn stop_is_pending_while_vims_cannot_be_reached_and_complete_only_after_every_st
     rig.worker().tidy();
     assert_eq!(
         keys_of(&rig, "operation cancel"),
-        [format!("{KEY}/cancel:op_1/1")]
+        [format!("{KEY}:cancel:op_1:1")]
     );
-    assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}/stop/1")]);
+    assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}:stop:1")]);
     assert!(
         to_remove(&rig)[0].waits_on.is_some(),
         "the steps are under way"
@@ -2323,7 +2325,7 @@ fn a_stuck_run_s_workspace_that_sleeps_is_stopped_with_no_vims_start() {
     rig.on("stop", r#"{"id":"wsp_1","status":"stopped"}"#);
     rig.worker().end_sessions(build_id()).unwrap();
     rig.worker().keep(build_id()).unwrap();
-    assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}/stop/1")]);
+    assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}:stop:1")]);
     assert_eq!(to_remove(&rig)[0].waits_on, None);
     assert!(rig.worker().wake(build_id()).is_err());
     rig.worker().tidy();
@@ -2384,9 +2386,9 @@ fn a_remove_vims_refuses_is_sent_again_under_the_next_attempt_each_pass_until_it
     assert_eq!(
         keys_of(&rig, "remove"),
         [
-            format!("{KEY}/remove/1"),
-            format!("{KEY}/remove/2"),
-            format!("{KEY}/remove/3"),
+            format!("{KEY}:remove:1"),
+            format!("{KEY}:remove:2"),
+            format!("{KEY}:remove:3"),
         ]
     );
     assert_eq!(
@@ -2485,8 +2487,8 @@ fn end_sessions_alone_leaves_the_workspace_live_so_it_is_paused_woken_and_not_li
     rig.worker().rest(build_id()).unwrap();
     assert!(to_remove(&rig).is_empty());
     rig.worker().wake(build_id()).unwrap();
-    assert_eq!(keys_of(&rig, "pause"), [format!("{KEY}/pause:1/1")]);
-    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
+    assert_eq!(keys_of(&rig, "pause"), [format!("{KEY}:pause:1:1")]);
+    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}:start:1:1")]);
 }
 
 #[test]
@@ -2642,7 +2644,7 @@ fn a_removal_waits_while_what_runs_in_the_workspace_is_being_cancelled() {
     rig.on("operation show", r#"{"id":"op_1","status":"cancelled"}"#)
         .on("remove", "{}");
     rig.worker().tidy();
-    assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+    assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}:remove:1")]);
     assert!(rig.record().is_empty());
 }
 
@@ -2727,7 +2729,7 @@ fn a_new_holder_sees_through_a_change_vims_answered_with_the_workspace_and_sends
     assert_eq!(HostWorker::to_remove(&fresh).unwrap()[0].waits_on, None);
     let stops = keys_of(&rig, "stop");
     assert!(
-        stops.iter().all(|k| *k == format!("{KEY}/stop/1")),
+        stops.iter().all(|k| *k == format!("{KEY}:stop:1")),
         "{stops:?}"
     );
 
@@ -2743,7 +2745,7 @@ fn a_new_holder_sees_through_a_change_vims_answered_with_the_workspace_and_sends
     assert!(rig.worker().wake(build_id()).is_err());
     rig.on("show", r#"{"id":"wsp_1","status":"running"}"#);
     rig.worker_with(Arc::default()).wake(build_id()).unwrap();
-    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
+    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}:start:1:1")]);
 }
 
 #[test]
@@ -2761,7 +2763,7 @@ fn a_rest_whose_key_cannot_be_looked_up_waits_and_is_not_taken_as_sent() {
     // The next pass looks the key up, finds it never taken, and sends the pause.
     rig.on("pause", "{}");
     rig.worker_with(Arc::default()).rest(build_id()).unwrap();
-    assert_eq!(keys_of(&rig, "pause"), [format!("{KEY}/pause:1/1")]);
+    assert_eq!(keys_of(&rig, "pause"), [format!("{KEY}:pause:1:1")]);
 }
 
 #[test]
@@ -2831,7 +2833,7 @@ fn a_setup_lookup_that_cannot_be_read_holds_back_only_the_removal_and_the_stop_i
     let worker = rig.worker_with(Arc::default());
     tidy(&worker);
     // V7's stop waits for nothing; only the removal waits until what runs can be read.
-    assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}/stop/1")]);
+    assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}:stop:1")]);
     assert!(rig.calls_of("remove").is_empty());
     let waits = HostWorker::to_remove(&worker).unwrap()[0]
         .waits_on
@@ -2869,7 +2871,7 @@ fn a_remove_whose_operation_ends_failed_keeps_the_workspace_and_is_sent_again_un
     rig.worker().tidy();
     assert_eq!(
         keys_of(&rig, "remove"),
-        [format!("{KEY}/remove/1"), format!("{KEY}/remove/2")]
+        [format!("{KEY}:remove:1"), format!("{KEY}:remove:2")]
     );
     assert!(rig.record().is_empty());
 }
@@ -2890,7 +2892,7 @@ fn a_stop_vims_refuses_on_a_running_workspace_or_whose_operation_fails_is_sent_a
     rig.worker().tidy();
     assert_eq!(
         keys_of(&rig, "stop"),
-        [format!("{KEY}/stop/1"), format!("{KEY}/stop/2")]
+        [format!("{KEY}:stop:1"), format!("{KEY}:stop:2")]
     );
     assert_eq!(to_remove(&rig)[0].waits_on, None);
 
@@ -2908,7 +2910,7 @@ fn a_stop_vims_refuses_on_a_running_workspace_or_whose_operation_fails_is_sent_a
     rig.worker().tidy();
     assert_eq!(
         keys_of(&rig, "stop"),
-        [format!("{KEY}/stop/1"), format!("{KEY}/stop/2")]
+        [format!("{KEY}:stop:1"), format!("{KEY}:stop:2")]
     );
     assert_eq!(to_remove(&rig)[0].waits_on, None);
     assert!(rig.calls_of("start").is_empty());
@@ -2946,11 +2948,11 @@ fn a_cancel_vims_refuses_or_whose_operation_fails_is_sent_again_and_the_removal_
     assert_eq!(
         keys_of(&rig, "operation cancel"),
         [
-            format!("{KEY}/cancel:op_1/1"),
-            format!("{KEY}/cancel:op_1/2")
+            format!("{KEY}:cancel:op_1:1"),
+            format!("{KEY}:cancel:op_1:2")
         ]
     );
-    assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+    assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}:remove:1")]);
     assert!(rig.record().is_empty());
 }
 
@@ -2967,7 +2969,7 @@ fn a_cancel_with_no_answer_to_read_holds_back_only_the_removal_and_the_stop_is_s
     rig.on("stop", r#"{"id":"op_stop","status":"running"}"#);
     rig.worker().tidy();
     // V7's stop waits for nothing; the removal waits until nothing runs.
-    assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}/stop/1")]);
+    assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}:stop:1")]);
     assert!(rig.calls_of("remove").is_empty());
     let waits = to_remove(&rig)[0].waits_on.clone().unwrap();
     assert!(waits.contains("cancel"), "{waits}");
@@ -3002,7 +3004,7 @@ fn a_wake_whose_start_operation_fails_for_a_limit_waits_and_one_that_fails_other
     rig.worker().wake(build_id()).unwrap();
     assert_eq!(
         keys_of(&rig, "start"),
-        [format!("{KEY}/start:1/1"), format!("{KEY}/start:1/2")]
+        [format!("{KEY}:start:1:1"), format!("{KEY}:start:1:2")]
     );
 
     // Failed for anything else: the wake fails, and nothing is sent again.
@@ -3037,7 +3039,7 @@ fn a_stop_with_no_answer_to_read_does_not_hold_back_an_owed_removal() {
     rig.on("show", r#"{"id":"wsp_1","status":"running"}"#)
         .on("remove", "{}");
     rig.worker().archive(build_id()).unwrap();
-    assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+    assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}:remove:1")]);
     assert_eq!(rig.calls_of("stop").len(), 1);
     assert!(rig.record().is_empty());
 }
@@ -3663,7 +3665,7 @@ fn another_projects_workspace_with_no_vims_id_counts_once_its_create_was_taken()
             "attempts": {"create": 1}, "vcpu": 8,
         }),
     );
-    let create = "foundry/acme__gadgets__1__1/build/create/1";
+    let create = "foundry:acme__gadgets__1__1:build:create:1";
     rig.fake.when("operation list", create, Reply::ok("[]"));
     assert!(HostWorker::room(&rig.paced(8, 100), false).is_ok());
     rig.fake.when(
@@ -3937,7 +3939,7 @@ fn a_refused_create_is_sent_again_only_once_the_pass_grants_a_slot() {
     granted.advance(build_id()).unwrap();
     assert_eq!(
         keys_of(&rig, "new"),
-        [format!("{KEY}/create/1"), format!("{KEY}/create/2")]
+        [format!("{KEY}:create:1"), format!("{KEY}:create:2")]
     );
     assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_1"));
     assert!(!rig.place(&granted).slotless);
@@ -4395,7 +4397,7 @@ fn a_wake_refused_for_credit_keeps_the_workspace_and_its_slot_and_is_sent_again_
     late.wake(build_id()).unwrap();
     assert_eq!(
         keys_of(&rig, "start"),
-        [format!("{KEY}/start:1/1"), format!("{KEY}/start:1/2")]
+        [format!("{KEY}:start:1:1"), format!("{KEY}:start:1:2")]
     );
     assert_eq!(HostWorker::host_state(&late).unwrap().waits, None);
 }
@@ -4475,7 +4477,7 @@ fn a_create_refused_for_quota_while_our_count_shows_room_is_sent_again_only_afte
     due.advance(build_id()).unwrap();
     assert_eq!(
         keys_of(&rig, "new"),
-        [format!("{KEY}/create/1"), format!("{KEY}/create/2")]
+        [format!("{KEY}:create:1"), format!("{KEY}:create:2")]
     );
 }
 
@@ -4517,7 +4519,7 @@ fn a_wake_refused_for_quota_while_our_count_shows_room_is_sent_again_only_after_
     assert!(rig.paced(100, 160).wake(build_id()).is_err());
     assert_eq!(
         keys_of(&rig, "start"),
-        [format!("{KEY}/start:1/1"), format!("{KEY}/start:1/2")]
+        [format!("{KEY}:start:1:1"), format!("{KEY}:start:1:2")]
     );
 }
 
@@ -4628,7 +4630,7 @@ fn a_pause_vims_refused_is_sent_again_and_the_rest_waits_unless_the_workspace_is
     rig.worker().rest(build_id()).unwrap();
     assert_eq!(
         keys_of(&rig, "pause"),
-        [format!("{KEY}/pause:1/1"), format!("{KEY}/pause:1/2")]
+        [format!("{KEY}:pause:1:1"), format!("{KEY}:pause:1:2")]
     );
     // A refusal for a workspace Vims shows paused is done.
     let rig = Rig::new();
@@ -5302,7 +5304,7 @@ fn a_hold_for_room_then_a_rest_that_waits_on_its_pause_ends_the_excused_span_the
     );
     assert_eq!(
         keys_of(&rig, "pause"),
-        [format!("{KEY}/pause:1/1"), format!("{KEY}/pause:2/1")]
+        [format!("{KEY}:pause:1:1"), format!("{KEY}:pause:2:1")]
     );
     assert_eq!(rig.place(&rig.paced(8, 400)).excused, [(100_000, 200_000)]);
 }
@@ -5451,7 +5453,7 @@ fn a_lookup_with_no_answer_after_a_restart_counts_the_workspace_as_running() {
     rig.on("operation show", r#"{"id":"op_p1","status":"succeeded"}"#);
     rig.fake.when(
         "operation list",
-        &format!("{KEY}/start:1/1"),
+        &format!("{KEY}:start:1:1"),
         Reply::timeout(),
     );
     let fresh: Arc<VimsState> = Arc::default();
@@ -5656,7 +5658,7 @@ fn a_feedback_round_s_or_a_resume_s_create_refused_for_quota_holds_no_slot_and_i
         granted.advance(id).unwrap();
         let keys = keys_of(&rig, "new");
         assert_eq!(keys.len(), 2, "{name}");
-        assert!(keys[1].ends_with("/create/2"), "{keys:?}");
+        assert!(keys[1].ends_with(":create:2"), "{keys:?}");
         assert!(!rig.place(&granted).slotless, "{name}");
     }
 }
@@ -5805,7 +5807,7 @@ fn old_new(rig: &Rig, attempt: u32, reply: Reply) {
     let _ = rig.fake.new_workspace(
         "golden:old999",
         Egress::Open,
-        &format!("{KEY}/create/{attempt}"),
+        &format!("{KEY}:create:{attempt}"),
     );
 }
 
@@ -5839,13 +5841,13 @@ fn a_coordinator_killed_after_vims_took_a_new_and_before_its_record_synced_is_fo
     );
     rig.worker_with(state).advance(build_id()).unwrap();
     assert_eq!(rig.calls_of("new").len(), sent);
-    assert_eq!(rig.exec_keys(), [format!("{KEY}/fetch/1")]);
+    assert_eq!(rig.exec_keys(), [format!("{KEY}:fetch:1")]);
     let calls = rig.fake.calls();
     let sent_at = calls.iter().position(|c| c.command() == "exec").unwrap();
     let looked = calls[..sent_at]
         .iter()
         .rposition(|c| {
-            c.command() == "operation list" && c.argv().contains(&format!("{KEY}/fetch/1"))
+            c.command() == "operation list" && c.argv().contains(&format!("{KEY}:fetch:1"))
         })
         .expect("the fetch's key is looked up before it is sent");
     assert!(looked < sent_at);
@@ -5924,12 +5926,12 @@ fn a_takeover_that_finds_only_refusals_sends_the_next_attempt_once_after_feedbac
     pass(100, true);
     pass(101, true);
     pass(160, false);
-    assert_eq!(keys_of(&rig, "new"), [format!("{KEY}/create/1")]);
+    assert_eq!(keys_of(&rig, "new"), [format!("{KEY}:create:1")]);
     rig.on("new", NEW_OP);
     pass(161, true);
     assert_eq!(
         keys_of(&rig, "new"),
-        [format!("{KEY}/create/1"), format!("{KEY}/create/2")]
+        [format!("{KEY}:create:1"), format!("{KEY}:create:2")]
     );
     assert_eq!(rig.calls_of("new")[1].argv()[1], "golden:abc123");
 }
@@ -5962,7 +5964,7 @@ fn a_create_or_a_wake_an_earlier_holder_retried_at_a_later_attempt_counts_as_run
     rig.fake
         .on("start", Reply::ok(r#"{"id":"op_s2","status":"running"}"#));
     assert_eq!(HostWorker::room(&rig.paced(4, 200), false), Ok(()));
-    let _ = rig.fake.start("wsp_1", &format!("{KEY}/start:1/2"));
+    let _ = rig.fake.start("wsp_1", &format!("{KEY}:start:1:2"));
     let Err(why) = HostWorker::room(&rig.paced(4, 201), false) else {
         panic!("the wake Vims took at attempt 2 runs");
     };
@@ -6016,7 +6018,7 @@ fn a_record_behind_vims_follows_to_the_attempt_vims_took_and_sends_nothing_new()
     assert_eq!(rig.calls_of("new").len(), sent);
     assert_eq!(rig.entry().attempts["create"], 3);
     assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_1"));
-    assert_eq!(rig.exec_keys(), [format!("{KEY}/fetch/1")]);
+    assert_eq!(rig.exec_keys(), [format!("{KEY}:fetch:1")]);
 }
 
 #[test]
@@ -6103,7 +6105,7 @@ fn a_step_after_an_adopted_outcome_is_looked_up_and_one_vims_took_is_not_sent_ag
         stdin: Vec::new(),
     };
     rig.fake
-        .exec("wsp_1", &old, &format!("{KEY}/fetch/1"))
+        .exec("wsp_1", &old, &format!("{KEY}:fetch:1"))
         .unwrap();
     let execs = rig.calls_of("exec").len();
     rig.on("templates show", &template());
@@ -6125,7 +6127,7 @@ fn a_step_after_an_adopted_outcome_is_looked_up_and_one_vims_took_is_not_sent_ag
     rig.worker_with(state).advance(build_id()).unwrap();
     assert_eq!(
         rig.exec_keys().last().unwrap(),
-        &format!("{KEY}/checkout/1")
+        &format!("{KEY}:checkout:1")
     );
     assert_eq!(rig.calls_of("exec").len(), execs + 1);
 }
@@ -6276,7 +6278,7 @@ fn a_found_build_with_no_source_key_whose_create_vims_no_longer_lists_sends_no_s
     let news = rig.calls_of("new").len();
     rig.fake.when(
         "operation list",
-        &format!("{KEY}/create/1"),
+        &format!("{KEY}:create:1"),
         Reply::ok("[]"),
     );
     let Err(WorkerError::Failed(why)) = rig.worker_with(Arc::default()).advance(build_id()) else {
@@ -6358,7 +6360,7 @@ fn a_create_called_again_for_a_found_entry_looks_its_key_up_from_the_attempt_the
     assert_eq!(rig.entry().attempts["create"], 3);
     rig.fake.when(
         "operation list",
-        &format!("{KEY}/create/1"),
+        &format!("{KEY}:create:1"),
         Reply::ok("[]"),
     );
     rig.on("show", OLD_SHOWN);
@@ -6380,7 +6382,7 @@ fn a_create_listed_rejected_for_a_limit_is_followed_and_one_listed_refused_with_
     rig.on("templates show", &template());
     rig.fake.when(
         "operation list",
-        &format!("{KEY}/create/1"),
+        &format!("{KEY}:create:1"),
         Reply::ok(
             r#"[{"id":"op_x","status":"rejected","error":{"code":"QUOTA_EXCEEDED","message":"no room"}}]"#,
         ),
@@ -6394,7 +6396,7 @@ fn a_create_listed_rejected_for_a_limit_is_followed_and_one_listed_refused_with_
     rig.on("templates show", &template());
     rig.fake.when(
         "operation list",
-        &format!("{KEY}/create/1"),
+        &format!("{KEY}:create:1"),
         Reply::ok(r#"[{"id":"op_x","status":"refused"}]"#),
     );
     let state: Arc<VimsState> = Arc::default();
@@ -6430,7 +6432,7 @@ fn a_recorded_create_with_a_workspace_whose_key_vims_no_longer_lists_waits_and_s
         let news = rig.calls_of("new").len();
         rig.fake.when(
             "operation list",
-            &format!("{KEY}/create/1"),
+            &format!("{KEY}:create:1"),
             Reply::ok("[]"),
         );
         let Err(WorkerError::Unreachable(why)) =
@@ -6462,7 +6464,7 @@ fn a_setup_step_after_the_fetch_that_an_earlier_holder_sent_is_not_adopted_under
             stdin: Vec::new(),
         };
         rig.fake
-            .exec("wsp_1", &old, &format!("{KEY}/{step}/1"))
+            .exec("wsp_1", &old, &format!("{KEY}:{step}:1"))
             .unwrap();
     }
     let execs = rig.calls_of("exec").len();
@@ -6504,7 +6506,7 @@ fn a_build_fetch_an_earlier_holder_sent_is_not_adopted_under_a_commit_worked_out
         stdin: Vec::new(),
     };
     rig.fake
-        .exec("wsp_1", &old, &format!("{KEY}/fetch/1"))
+        .exec("wsp_1", &old, &format!("{KEY}:fetch:1"))
         .unwrap();
     let execs = rig.calls_of("exec").len();
     rig.on("templates show", &template());
@@ -6552,7 +6554,7 @@ fn a_lookup_error_before_the_step_after_an_adopted_outcome_sends_nothing_and_the
     assert!(rig.calls_of("exec").is_empty());
     assert_eq!(rig.entry().attempts["fetch"], 1);
     rig.worker_with(state).advance(build_id()).unwrap();
-    assert_eq!(rig.exec_keys(), [format!("{KEY}/fetch/1")]);
+    assert_eq!(rig.exec_keys(), [format!("{KEY}:fetch:1")]);
 }
 
 #[test]
@@ -6562,7 +6564,7 @@ fn a_step_sent_under_an_earlier_lease_is_not_proof_that_nobody_went_past_it() {
     rig.on("exec", r#"{"id":"op_1","status":"running"}"#);
     rig.create_build().unwrap();
     rig.worker().advance(build_id()).unwrap();
-    assert_eq!(rig.exec_keys(), [format!("{KEY}/fetch/1")]);
+    assert_eq!(rig.exec_keys(), [format!("{KEY}:fetch:1")]);
     rig.on(
         "operation show",
         r#"{"id":"op_1","status":"succeeded","exitCode":0}"#,
@@ -6584,11 +6586,11 @@ fn a_step_sent_under_an_earlier_lease_is_not_proof_that_nobody_went_past_it() {
     assert!(
         lookups[before]
             .argv()
-            .contains(&format!("{KEY}/checkout/1"))
+            .contains(&format!("{KEY}:checkout:1"))
     );
     assert_eq!(
         rig.exec_keys().last().unwrap(),
-        &format!("{KEY}/checkout/1")
+        &format!("{KEY}:checkout:1")
     );
 }
 
@@ -6608,9 +6610,9 @@ fn a_start_refused_for_quota_that_an_earlier_holder_got_taken_under_the_next_att
         .on("start", Reply::refused("QUOTA_EXCEEDED", "no room"));
     rig.fake
         .on("start", Reply::ok(r#"{"id":"op_s2","status":"running"}"#));
-    let _ = rig.fake.start("wsp_1", &format!("{KEY}/start:1/1"));
+    let _ = rig.fake.start("wsp_1", &format!("{KEY}:start:1:1"));
     rig.fake
-        .start("wsp_1", &format!("{KEY}/start:1/2"))
+        .start("wsp_1", &format!("{KEY}:start:1:2"))
         .unwrap();
     let sent = rig.calls_of("start").len();
     let state: Arc<VimsState> = Arc::default();
@@ -6638,9 +6640,9 @@ fn a_pause_refused_that_an_earlier_holder_got_taken_under_the_next_attempt_is_fo
         .on("pause", Reply::refused("PRECONDITION_FAILED", "busy"));
     rig.fake
         .on("pause", Reply::ok(r#"{"id":"op_p2","status":"running"}"#));
-    let _ = rig.fake.pause("wsp_1", &format!("{KEY}/pause:1/1"));
+    let _ = rig.fake.pause("wsp_1", &format!("{KEY}:pause:1:1"));
     rig.fake
-        .pause("wsp_1", &format!("{KEY}/pause:1/2"))
+        .pause("wsp_1", &format!("{KEY}:pause:1:2"))
         .unwrap();
     let sent = rig.calls_of("pause").len();
     rig.on("show", r#"{"id":"wsp_1","status":"running"}"#);
@@ -6812,7 +6814,7 @@ fn a_checkout_an_earlier_holder_sent_is_not_adopted_when_the_record_already_name
         stdin: Vec::new(),
     };
     rig.fake
-        .exec("wsp_1", &old, &format!("{KEY}/checkout/1"))
+        .exec("wsp_1", &old, &format!("{KEY}:checkout:1"))
         .unwrap();
     rig.on("templates show", &template());
     rig.on("show", OLD_SHOWN);
@@ -6851,7 +6853,7 @@ fn a_second_takeover_does_not_adopt_a_checkout_the_first_holder_sent_once_anothe
         stdin: Vec::new(),
     };
     rig.fake
-        .exec("wsp_1", &old, &format!("{KEY}/checkout/1"))
+        .exec("wsp_1", &old, &format!("{KEY}:checkout:1"))
         .unwrap();
     rig.on("templates show", &template());
     rig.on("show", OLD_SHOWN);
@@ -6900,7 +6902,7 @@ fn a_restart_after_a_takeover_re_derived_the_setup_adopts_the_steps_that_holder_
     }
     assert_eq!(
         rig.exec_keys(),
-        [format!("{KEY}/fetch/1"), format!("{KEY}/checkout/1")]
+        [format!("{KEY}:fetch:1"), format!("{KEY}:checkout:1")]
     );
     assert!(!rig.entry().rederived);
     rig.on("templates show", &template());
@@ -6936,7 +6938,7 @@ fn a_step_a_re_deriving_holder_sends_after_finding_it_untaken_clears_the_mark_fo
         .unwrap();
     assert!(rig.entry().rederived);
     rig.worker_with(state.clone()).advance(build_id()).unwrap();
-    assert_eq!(rig.exec_keys(), [format!("{KEY}/fetch/1")]);
+    assert_eq!(rig.exec_keys(), [format!("{KEY}:fetch:1")]);
     assert!(!rig.entry().rederived);
     rig.on("templates show", &template());
     let state: Arc<VimsState> = Arc::default();
@@ -6948,7 +6950,7 @@ fn a_step_a_re_deriving_holder_sends_after_finding_it_untaken_clears_the_mark_fo
     assert_eq!(keys.len(), 3);
     assert_eq!(
         keys.iter()
-            .filter(|k| **k == format!("{KEY}/fetch/1"))
+            .filter(|k| **k == format!("{KEY}:fetch:1"))
             .count(),
         1
     );
@@ -7425,15 +7427,15 @@ mod room_granted {
         );
         assert_eq!(
             asked(&full),
-            [(format!("{KEY}/start:1/1"), AskKind::Wake, 4)]
+            [(format!("{KEY}:start:1:1"), AskKind::Wake, 4)]
         );
         rig.on("start", "{}");
         let granted = granting();
         let _ = rig.paced_with(asking(&granted, 130)).wake(build_id());
-        assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
+        assert_eq!(keys_of(&rig, "start"), [format!("{KEY}:start:1:1")]);
         assert_eq!(
             asked(&granted),
-            [(format!("{KEY}/start:1/1"), AskKind::Wake, 4)]
+            [(format!("{KEY}:start:1:1"), AskKind::Wake, 4)]
         );
     }
 
@@ -7509,10 +7511,10 @@ mod room_granted {
             asked(&granted),
             [
                 ("foundry/acme/widgets/claim:1".to_owned(), AskKind::Claim, 4),
-                (format!("{KEY}/create/1"), AskKind::Claim, 4),
+                (format!("{KEY}:create:1"), AskKind::Claim, 4),
             ]
         );
-        assert_eq!(keys_of(&rig, "new"), [format!("{KEY}/create/1")]);
+        assert_eq!(keys_of(&rig, "new"), [format!("{KEY}:create:1")]);
     }
 
     #[test]

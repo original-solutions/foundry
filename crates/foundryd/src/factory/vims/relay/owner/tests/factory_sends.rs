@@ -373,8 +373,8 @@ mod send_exits {
             .iter()
             .filter_map(|call| call.key().map(str::to_owned))
             .collect();
-        assert!(keys[0].ends_with("/send:1/1"), "{keys:?}");
-        assert!(keys[1].ends_with("/send:1/2"), "{keys:?}");
+        assert!(keys[0].ends_with(":send:1:1"), "{keys:?}");
+        assert!(keys[1].ends_with(":send:1:2"), "{keys:?}");
         assert_eq!(rig.kept(session).typed.len(), 1);
         assert_eq!(owner.sent(), Some(1));
         assert!(!owner.send_waiting());

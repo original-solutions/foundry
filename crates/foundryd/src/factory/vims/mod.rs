@@ -704,13 +704,19 @@ mod tests {
         let fake = FakeVims::new();
         fake.on("new", Reply::ok(r#"{"id":"op_1"}"#))
             .on("new", Reply::ok(r#"{"id":"op_2"}"#));
-        fake.new_workspace("golden:abc", Egress::Open, "k1")
+        fake.new_workspace("golden:abc", Egress::Open, "foundry:test:k1")
             .unwrap();
         assert_eq!(
             argv(&fake),
-            strings(&["new", "golden:abc", "--idempotency-key", "k1", "--json"])
+            strings(&[
+                "new",
+                "golden:abc",
+                "--idempotency-key",
+                "foundry:test:k1",
+                "--json"
+            ])
         );
-        fake.new_workspace("golden:abc", Egress::Closed, "k2")
+        fake.new_workspace("golden:abc", Egress::Closed, "foundry:test:k2")
             .unwrap();
         assert_eq!(
             argv(&fake),
@@ -720,7 +726,7 @@ mod tests {
                 "--egress",
                 "closed",
                 "--idempotency-key",
-                "k2",
+                "foundry:test:k2",
                 "--json"
             ])
         );
@@ -738,7 +744,7 @@ mod tests {
             argv: strings(&["bash", "-lc", "composer install --no-interaction"]),
             stdin: b"the body".to_vec(),
         };
-        fake.exec("wsp_1", &exec, "k1").unwrap();
+        fake.exec("wsp_1", &exec, "foundry:test:k1").unwrap();
         assert_eq!(
             argv(&fake),
             strings(&[
@@ -750,7 +756,7 @@ mod tests {
                 "--timeout",
                 "1800",
                 "--idempotency-key",
-                "k1",
+                "foundry:test:k1",
                 "--json",
                 "--",
                 "bash",
@@ -767,14 +773,14 @@ mod tests {
             argv: strings(&["true"]),
             stdin: Vec::new(),
         };
-        fake.exec("wsp_1", &plain, "k2").unwrap();
+        fake.exec("wsp_1", &plain, "foundry:test:k2").unwrap();
         assert_eq!(
             argv(&fake),
             strings(&[
                 "exec",
                 "wsp_1",
                 "--idempotency-key",
-                "k2",
+                "foundry:test:k2",
                 "--json",
                 "--",
                 "true"
@@ -830,10 +836,16 @@ mod tests {
             argv(&fake),
             strings(&["operation", "show", "op_1", "--json"])
         );
-        fake.operations_by_key("k1").unwrap();
+        fake.operations_by_key("foundry:test:k1").unwrap();
         assert_eq!(
             argv(&fake),
-            strings(&["operation", "list", "--idempotency-key", "k1", "--json"])
+            strings(&[
+                "operation",
+                "list",
+                "--idempotency-key",
+                "foundry:test:k1",
+                "--json"
+            ])
         );
         assert_eq!(fake.calls().last().unwrap().key(), None);
         fake.operation_logs("op_1").unwrap();
@@ -841,7 +853,7 @@ mod tests {
             argv(&fake),
             strings(&["operation", "logs", "op_1", "--json"])
         );
-        fake.cancel("op_1", "k2").unwrap();
+        fake.cancel("op_1", "foundry:test:k2").unwrap();
         assert_eq!(
             argv(&fake),
             strings(&[
@@ -849,7 +861,7 @@ mod tests {
                 "cancel",
                 "op_1",
                 "--idempotency-key",
-                "k2",
+                "foundry:test:k2",
                 "--json"
             ])
         );
@@ -861,22 +873,40 @@ mod tests {
         for command in ["pause", "start", "stop", "remove"] {
             fake.on(command, Reply::ok("{}"));
         }
-        fake.pause("wsp_1", "k1").unwrap();
+        fake.pause("wsp_1", "foundry:test:k1").unwrap();
         assert_eq!(
             argv(&fake),
-            strings(&["pause", "wsp_1", "--idempotency-key", "k1", "--json"])
+            strings(&[
+                "pause",
+                "wsp_1",
+                "--idempotency-key",
+                "foundry:test:k1",
+                "--json"
+            ])
         );
-        fake.start("wsp_1", "k2").unwrap();
+        fake.start("wsp_1", "foundry:test:k2").unwrap();
         assert_eq!(
             argv(&fake),
-            strings(&["start", "wsp_1", "--idempotency-key", "k2", "--json"])
+            strings(&[
+                "start",
+                "wsp_1",
+                "--idempotency-key",
+                "foundry:test:k2",
+                "--json"
+            ])
         );
-        fake.stop("wsp_1", "k3").unwrap();
+        fake.stop("wsp_1", "foundry:test:k3").unwrap();
         assert_eq!(
             argv(&fake),
-            strings(&["stop", "wsp_1", "--idempotency-key", "k3", "--json"])
+            strings(&[
+                "stop",
+                "wsp_1",
+                "--idempotency-key",
+                "foundry:test:k3",
+                "--json"
+            ])
         );
-        fake.remove("wsp_1", "k4").unwrap();
+        fake.remove("wsp_1", "foundry:test:k4").unwrap();
         assert_eq!(
             argv(&fake),
             strings(&[
@@ -884,7 +914,7 @@ mod tests {
                 "wsp_1",
                 "--in-use",
                 "--idempotency-key",
-                "k4",
+                "foundry:test:k4",
                 "--json"
             ])
         );
@@ -912,7 +942,7 @@ mod tests {
         let fake = FakeVims::new();
         fake.on("workspace turn-grant put", Reply::ok("{}"))
             .on("workspace turn-grant rm", Reply::ok("{}"));
-        fake.grant("wsp_1", "fetch", "conn_gh", "30m", "k1")
+        fake.grant("wsp_1", "fetch", "conn_gh", "30m", "foundry:test:k1")
             .unwrap();
         assert_eq!(
             argv(&fake),
@@ -928,11 +958,12 @@ mod tests {
                 "--for",
                 "30m",
                 "--idempotency-key",
-                "k1",
+                "foundry:test:k1",
                 "--json"
             ])
         );
-        fake.ungrant("wsp_1", "fetch", "conn_gh", "k2").unwrap();
+        fake.ungrant("wsp_1", "fetch", "conn_gh", "foundry:test:k2")
+            .unwrap();
         assert_eq!(
             argv(&fake),
             strings(&[
@@ -944,7 +975,7 @@ mod tests {
                 "fetch",
                 "conn_gh",
                 "--idempotency-key",
-                "k2",
+                "foundry:test:k2",
                 "--json"
             ])
         );
@@ -1037,9 +1068,15 @@ mod tests {
                 Reply::ok(r#"{"operations":[{"id":"op_2"}]}"#),
             )
             .on("operation list", Reply::ok(r#"{"operations":[]}"#));
-        assert_eq!(fake.operations_by_key("k").unwrap()[0].id, "op_1");
-        assert_eq!(fake.operations_by_key("k").unwrap()[0].id, "op_2");
-        assert!(fake.operations_by_key("k").unwrap().is_empty());
+        assert_eq!(
+            fake.operations_by_key("foundry:test:k").unwrap()[0].id,
+            "op_1"
+        );
+        assert_eq!(
+            fake.operations_by_key("foundry:test:k").unwrap()[0].id,
+            "op_2"
+        );
+        assert!(fake.operations_by_key("foundry:test:k").unwrap().is_empty());
     }
 
     #[test]
@@ -1055,7 +1092,10 @@ mod tests {
             let fake = FakeVims::new();
             fake.on("operation list", Reply::ok(answer));
             assert!(
-                matches!(fake.operations_by_key("k"), Err(VimsError::Unknown { .. })),
+                matches!(
+                    fake.operations_by_key("foundry:test:k"),
+                    Err(VimsError::Unknown { .. })
+                ),
                 "{answer}"
             );
         }
@@ -1083,14 +1123,17 @@ mod tests {
         )
         .on("pause", Reply::ok(""));
         assert!(matches!(
-            fake.pause("wsp_1", "k1").unwrap(),
+            fake.pause("wsp_1", "foundry:test:k1").unwrap(),
             Change::Operation(operation) if operation.id == "op_4"
         ));
         assert!(matches!(
-            fake.pause("wsp_1", "k2").unwrap(),
+            fake.pause("wsp_1", "foundry:test:k2").unwrap(),
             Change::Workspace(workspace) if workspace.state == WorkspaceState::Paused
         ));
-        assert_eq!(fake.pause("wsp_1", "k3").unwrap(), Change::Done);
+        assert_eq!(
+            fake.pause("wsp_1", "foundry:test:k3").unwrap(),
+            Change::Done
+        );
     }
 
     #[test]
@@ -1103,7 +1146,7 @@ mod tests {
         ] {
             fake.on("remove", Reply::ok(answer));
         }
-        for key in ["k1", "k2", "k3"] {
+        for key in ["foundry:test:k1", "foundry:test:k2", "foundry:test:k3"] {
             assert!(
                 matches!(
                     fake.remove("wsp_1", key).unwrap(),
@@ -1120,10 +1163,10 @@ mod tests {
         fake.on("stop", Reply::ok(r#"{"id":"wsp_1","status":"stopped"}"#))
             .on("stop", Reply::ok("{}"));
         assert!(matches!(
-            fake.stop("wsp_1", "k1").unwrap(),
+            fake.stop("wsp_1", "foundry:test:k1").unwrap(),
             Change::Workspace(workspace) if workspace.state == WorkspaceState::Stopped
         ));
-        assert_eq!(fake.stop("wsp_1", "k2").unwrap(), Change::Done);
+        assert_eq!(fake.stop("wsp_1", "foundry:test:k2").unwrap(), Change::Done);
     }
 
     #[test]
@@ -1137,7 +1180,7 @@ mod tests {
             fake.on("operation cancel", Reply::ok(answer));
             assert!(
                 matches!(
-                    fake.cancel("op_5", "k1").unwrap(),
+                    fake.cancel("op_5", "foundry:test:k1").unwrap(),
                     Change::Operation(operation) if operation.id == "op_5"
                 ),
                 "{answer}"
@@ -1159,11 +1202,13 @@ mod tests {
             Reply::ok(r#"{"error":{"code":"PRECONDITION_FAILED"}}"#),
         );
         assert_eq!(
-            fake.grant("wsp_1", "fetch", "conn_gh", "30m", "k1")
+            fake.grant("wsp_1", "fetch", "conn_gh", "30m", "foundry:test:k1")
                 .unwrap(),
             Change::Done
         );
-        let error = fake.ungrant("wsp_1", "fetch", "conn_gh", "k2").unwrap_err();
+        let error = fake
+            .ungrant("wsp_1", "fetch", "conn_gh", "foundry:test:k2")
+            .unwrap_err();
         assert!(matches!(error, VimsError::Unknown { .. }), "{error:?}");
         assert!(
             error
@@ -1188,14 +1233,14 @@ mod tests {
                 .on("workspace turn-grant rm", Reply::ok(answer));
             assert!(
                 matches!(
-                    fake.grant("wsp_1", "fetch", "conn_gh", "30m", "k1"),
+                    fake.grant("wsp_1", "fetch", "conn_gh", "30m", "foundry:test:k1"),
                     Err(VimsError::Unknown { .. })
                 ),
                 "{answer}"
             );
             assert!(
                 matches!(
-                    fake.ungrant("wsp_1", "fetch", "conn_gh", "k2"),
+                    fake.ungrant("wsp_1", "fetch", "conn_gh", "foundry:test:k2"),
                     Err(VimsError::Unknown { .. })
                 ),
                 "{answer}"
@@ -1219,12 +1264,12 @@ mod tests {
             let fake = FakeVims::new();
             fake.on("workspace turn-grant put", Reply::ok(answer.clone()))
                 .on("workspace turn-grant rm", Reply::ok(answer));
-            let granted = fake.grant("wsp_1", "fetch", "conn_gh", "30m", "k1");
+            let granted = fake.grant("wsp_1", "fetch", "conn_gh", "30m", "foundry:test:k1");
             assert_eq!(granted.is_ok(), put, "put {state}: {granted:?}");
             if let Err(error) = granted {
                 assert!(matches!(error, VimsError::Unknown { .. }), "put {state}");
             }
-            let removed = fake.ungrant("wsp_1", "fetch", "conn_gh", "k2");
+            let removed = fake.ungrant("wsp_1", "fetch", "conn_gh", "foundry:test:k2");
             assert_eq!(removed.is_ok(), rm, "rm {state}: {removed:?}");
             if let Err(error) = removed {
                 assert!(matches!(error, VimsError::Unknown { .. }), "rm {state}");
@@ -1247,7 +1292,7 @@ mod tests {
         ] {
             let fake = FakeVims::new();
             fake.on("workspace turn-grant rm", Reply::ok(answer));
-            let result = fake.ungrant("wsp_1", "fetch", "conn_gh", "k1");
+            let result = fake.ungrant("wsp_1", "fetch", "conn_gh", "foundry:test:k1");
             assert_eq!(result.is_ok(), removed, "{answer}: {result:?}");
             if let Err(error) = result {
                 assert!(matches!(error, VimsError::Unknown { .. }), "{answer}");
@@ -1267,12 +1312,13 @@ mod tests {
             Reply::ok(r#"{"id":"tg_1","status":"revoked"}"#),
         );
         assert_eq!(
-            fake.grant("wsp_1", "fetch", "conn_gh", "30m", "k1")
+            fake.grant("wsp_1", "fetch", "conn_gh", "30m", "foundry:test:k1")
                 .unwrap(),
             Change::Done
         );
         assert_eq!(
-            fake.ungrant("wsp_1", "fetch", "conn_gh", "k2").unwrap(),
+            fake.ungrant("wsp_1", "fetch", "conn_gh", "foundry:test:k2")
+                .unwrap(),
             Change::Done
         );
     }
@@ -1290,14 +1336,14 @@ mod tests {
                 .on("workspace turn-grant rm", Reply::ok(answer));
             assert!(
                 matches!(
-                    fake.grant("wsp_1", "fetch", "conn_gh", "30m", "k1"),
+                    fake.grant("wsp_1", "fetch", "conn_gh", "30m", "foundry:test:k1"),
                     Err(VimsError::Unknown { .. })
                 ),
                 "{answer}"
             );
             assert!(
                 matches!(
-                    fake.ungrant("wsp_1", "fetch", "conn_gh", "k2"),
+                    fake.ungrant("wsp_1", "fetch", "conn_gh", "foundry:test:k2"),
                     Err(VimsError::Unknown { .. })
                 ),
                 "{answer}"
@@ -1309,7 +1355,7 @@ mod tests {
             Reply::ok(r#"{"status":"succeeded"}"#),
         );
         assert_eq!(
-            fake.grant("wsp_1", "fetch", "conn_gh", "30m", "k1")
+            fake.grant("wsp_1", "fetch", "conn_gh", "30m", "foundry:test:k1")
                 .unwrap(),
             Change::Done
         );
@@ -1327,12 +1373,12 @@ mod tests {
             Reply::ok(r#"{"id":"op_3","status":"running"}"#),
         );
         assert_eq!(
-            fake.grant("wsp_1", "fetch", "conn_gh", "30m", "k1")
+            fake.grant("wsp_1", "fetch", "conn_gh", "30m", "foundry:test:k1")
                 .unwrap(),
             Change::Done
         );
         assert!(matches!(
-            fake.grant("wsp_1", "fetch", "conn_gh", "30m", "k2").unwrap(),
+            fake.grant("wsp_1", "fetch", "conn_gh", "30m", "foundry:test:k2").unwrap(),
             Change::Operation(operation) if operation.id == "op_3"
         ));
     }
@@ -1351,7 +1397,10 @@ mod tests {
             let fake = FakeVims::new();
             fake.on("remove", Reply::ok(answer));
             assert!(
-                matches!(fake.remove("wsp_1", "k1"), Err(VimsError::Unknown { .. })),
+                matches!(
+                    fake.remove("wsp_1", "foundry:test:k1"),
+                    Err(VimsError::Unknown { .. })
+                ),
                 "{answer}"
             );
         }
@@ -1573,13 +1622,13 @@ mod tests {
             fake.on("operation list", Reply::ok(answer));
         }
         assert_eq!(
-            fake.stop("wsp_1", "k1").unwrap(),
-            fake.stop("wsp_1", "k2").unwrap()
+            fake.stop("wsp_1", "foundry:test:k1").unwrap(),
+            fake.stop("wsp_1", "foundry:test:k2").unwrap()
         );
         assert_eq!(
-            fake.grant("wsp_1", "fetch", "conn_gh", "30m", "k3")
+            fake.grant("wsp_1", "fetch", "conn_gh", "30m", "foundry:test:k3")
                 .unwrap(),
-            fake.grant("wsp_1", "fetch", "conn_gh", "30m", "k4")
+            fake.grant("wsp_1", "fetch", "conn_gh", "30m", "foundry:test:k4")
                 .unwrap()
         );
         assert_eq!(
@@ -1587,8 +1636,8 @@ mod tests {
             fake.operation("op_3").unwrap()
         );
         assert_eq!(
-            fake.operations_by_key("k").unwrap(),
-            fake.operations_by_key("k").unwrap()
+            fake.operations_by_key("foundry:test:k").unwrap(),
+            fake.operations_by_key("foundry:test:k").unwrap()
         );
     }
 
@@ -1607,20 +1656,25 @@ mod tests {
             ] {
                 fake.on(command, Reply::ok(answer.clone()));
             }
-            assert_eq!(fake.stop("wsp_1", "k1").unwrap(), Change::Done, "{answer}");
             assert_eq!(
-                fake.remove("wsp_1", "k2").unwrap(),
+                fake.stop("wsp_1", "foundry:test:k1").unwrap(),
                 Change::Done,
                 "{answer}"
             );
             assert_eq!(
-                fake.grant("wsp_1", "fetch", "conn_gh", "30m", "k3")
+                fake.remove("wsp_1", "foundry:test:k2").unwrap(),
+                Change::Done,
+                "{answer}"
+            );
+            assert_eq!(
+                fake.grant("wsp_1", "fetch", "conn_gh", "30m", "foundry:test:k3")
                     .unwrap(),
                 Change::Done,
                 "{answer}"
             );
             assert_eq!(
-                fake.ungrant("wsp_1", "fetch", "conn_gh", "k4").unwrap(),
+                fake.ungrant("wsp_1", "fetch", "conn_gh", "foundry:test:k4")
+                    .unwrap(),
                 Change::Done,
                 "{answer}"
             );
@@ -2016,7 +2070,7 @@ mod tests {
             "{error}"
         );
         assert!(matches!(
-            fake.new_workspace("golden:abc", Egress::Open, "k1"),
+            fake.new_workspace("golden:abc", Egress::Open, "foundry:test:k1"),
             Err(VimsError::Unknown { .. })
         ));
     }

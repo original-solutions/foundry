@@ -629,7 +629,7 @@ mod launch_ends {
         relayed
             .rig
             .fake
-            .exec(WS, &kill_exec(&caller), "test/gone")
+            .exec(WS, &kill_exec(&caller), "test:gone")
             .unwrap();
         relayed.ticks(4);
         let view = read(&relayed);
@@ -643,7 +643,7 @@ mod launch_ends {
             .calls_of("exec")
             .iter()
             .filter_map(|call| call.key().map(str::to_owned))
-            .filter(|key| key.contains("/launch:"))
+            .filter(|key| key.contains(":launch:"))
             .collect()
     }
 
@@ -658,7 +658,7 @@ mod launch_ends {
         relayed
             .rig
             .fake
-            .exec(WS, &kill_exec(&caller), "test/gone")
+            .exec(WS, &kill_exec(&caller), "test:gone")
             .unwrap();
         relayed.ticks(4);
     }
@@ -679,8 +679,8 @@ mod launch_ends {
         }
         let keys = launch_keys(&relayed);
         assert_eq!(keys.len(), 2, "{keys:?}");
-        assert!(keys[0].contains("/launch:1/"), "{keys:?}");
-        assert!(keys[1].contains("/launch:2/"), "{keys:?}");
+        assert!(keys[0].contains(":launch:1:"), "{keys:?}");
+        assert!(keys[1].contains(":launch:2:"), "{keys:?}");
         assert_eq!(relayed.relay_execs("send"), sends);
         assert_ne!(
             read(&relayed).session_state(session()),
@@ -695,7 +695,7 @@ mod launch_ends {
             .iter()
             .filter(|call| {
                 call.key()
-                    .is_some_and(|key| key.contains(&format!("/launch:{k}/")))
+                    .is_some_and(|key| key.contains(&format!(":launch:{k}:")))
             })
             .map(|call| call.argv().join(" "))
             .next()
@@ -2403,11 +2403,11 @@ mod ending {
             .calls_of("exec")
             .iter()
             .filter_map(|call| call.key().map(str::to_owned))
-            .filter(|key| key.contains("/kill:"))
+            .filter(|key| key.contains(":kill:"))
             .collect();
         assert_eq!(keys.len(), 2, "{keys:?}");
-        assert!(keys[0].ends_with("/1"), "{keys:?}");
-        assert!(keys[1].ends_with("/2"), "{keys:?}");
+        assert!(keys[0].ends_with(":1"), "{keys:?}");
+        assert!(keys[1].ends_with(":2"), "{keys:?}");
         assert_eq!(end_turns(&relayed), 1);
     }
 

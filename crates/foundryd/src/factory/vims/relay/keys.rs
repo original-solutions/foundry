@@ -3,6 +3,7 @@ use std::fmt;
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 
 use crate::factory::vims::ids::{NAMESPACE, v5};
+use crate::factory::vims::keys::{ROOT, SEPARATOR};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SessionStep {
@@ -60,9 +61,6 @@ impl fmt::Display for WorkspaceStep {
     }
 }
 
-const ROOT: &str = "foundry";
-const SEPARATOR: char = '/';
-
 pub fn session_key(session: SessionId, step: &SessionStep, attempt: u32) -> String {
     format!("{ROOT}{SEPARATOR}{session}{SEPARATOR}{step}{SEPARATOR}{attempt}")
 }
@@ -72,16 +70,11 @@ pub fn workspace_key(workspace: WorkspaceId, step: &WorkspaceStep, attempt: u32)
 }
 
 pub(crate) fn create_key_of(key: &str) -> Option<(WorkspaceId, u32)> {
-    let mut parts = key.split(SEPARATOR);
-    let (Some(ROOT), Some(id), Some(step), Some(attempt), None) = (
-        parts.next(),
-        parts.next(),
-        parts.next(),
-        parts.next(),
-        parts.next(),
-    ) else {
-        return None;
-    };
+    let (id, rest) = key
+        .strip_prefix(ROOT)?
+        .strip_prefix(SEPARATOR)?
+        .split_once(SEPARATOR)?;
+    let (step, attempt) = rest.rsplit_once(SEPARATOR)?;
     if step != WorkspaceStep::Create.to_string() {
         return None;
     }
@@ -146,7 +139,7 @@ mod tests {
         ] {
             assert_eq!(
                 session_key(session(), &step, 2),
-                format!("foundry/{SESSION}/{name}/2")
+                format!("foundry:{SESSION}:{name}:2")
             );
         }
     }
@@ -163,7 +156,7 @@ mod tests {
         ] {
             assert_eq!(
                 workspace_key(workspace(), &step, 1),
-                format!("foundry/{WORKSPACE}/{name}/1")
+                format!("foundry:{WORKSPACE}:{name}:1")
             );
         }
     }
@@ -202,7 +195,7 @@ mod tests {
         let one = session_key(session(), &SessionStep::Launch(1), 1);
         let two = session_key(session(), &SessionStep::Launch(1), 2);
         assert_ne!(one, two);
-        assert!(two.ends_with("/launch:1/2"), "{two}");
+        assert!(two.ends_with(":launch:1:2"), "{two}");
     }
 
     #[test]
@@ -226,9 +219,9 @@ mod tests {
             create_key_of(&session_key(session(), &SessionStep::Launch(1), 1)),
             None
         );
-        assert_eq!(create_key_of("foundry/not-a-uuid/create/1"), None);
+        assert_eq!(create_key_of("foundry:not-a-uuid:create:1"), None);
         assert_eq!(
-            create_key_of(&format!("foundry/{WORKSPACE}/create/one")),
+            create_key_of(&format!("foundry:{WORKSPACE}:create:one")),
             None
         );
     }
@@ -252,5 +245,82 @@ mod tests {
         assert_eq!(id, session_of(workspace()));
         assert_ne!(id, session_of(WorkspaceId(Uuid::from_u128(1))));
         assert_ne!(id.0, workspace().0);
+    }
+
+    mod vims_rule {
+        use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
+        use uuid::Uuid;
+
+        use super::super::*;
+        use crate::factory::vims::keys::accepted;
+
+        fn every_session_step_at_its_longest() -> Vec<SessionStep> {
+            let machine = MachineId(Uuid::from_u128(u128::MAX));
+            let steps = vec![
+                SessionStep::Fence {
+                    generation: u64::MAX,
+                    machine,
+                },
+                SessionStep::Detach {
+                    generation: u64::MAX,
+                    machine,
+                },
+                SessionStep::Launch(u32::MAX),
+                SessionStep::Prompt,
+                SessionStep::Send(u32::MAX),
+                SessionStep::Capture(u32::MAX),
+                SessionStep::Kill(u32::MAX),
+                SessionStep::Wake(u32::MAX),
+            ];
+            for step in &steps {
+                match step {
+                    SessionStep::Fence { .. }
+                    | SessionStep::Detach { .. }
+                    | SessionStep::Launch(_)
+                    | SessionStep::Prompt
+                    | SessionStep::Send(_)
+                    | SessionStep::Capture(_)
+                    | SessionStep::Kill(_)
+                    | SessionStep::Wake(_) => {}
+                }
+            }
+            steps
+        }
+
+        fn every_workspace_step_at_its_longest() -> Vec<WorkspaceStep> {
+            let steps = vec![
+                WorkspaceStep::Create,
+                WorkspaceStep::Fetch,
+                WorkspaceStep::Branch,
+                WorkspaceStep::Provision,
+                WorkspaceStep::Check(u32::MAX),
+                WorkspaceStep::Remove,
+            ];
+            for step in &steps {
+                match step {
+                    WorkspaceStep::Create
+                    | WorkspaceStep::Fetch
+                    | WorkspaceStep::Branch
+                    | WorkspaceStep::Provision
+                    | WorkspaceStep::Check(_)
+                    | WorkspaceStep::Remove => {}
+                }
+            }
+            steps
+        }
+
+        #[test]
+        fn the_longest_key_of_every_relay_step_is_one_vims_accepts() {
+            let session = SessionId(Uuid::from_u128(u128::MAX));
+            let workspace = WorkspaceId(Uuid::from_u128(u128::MAX));
+            for step in every_session_step_at_its_longest() {
+                let key = session_key(session, &step, u32::MAX);
+                assert!(accepted(&key), "{key} ({} chars)", key.len());
+            }
+            for step in every_workspace_step_at_its_longest() {
+                let key = workspace_key(workspace, &step, u32::MAX);
+                assert!(accepted(&key), "{key} ({} chars)", key.len());
+            }
+        }
     }
 }

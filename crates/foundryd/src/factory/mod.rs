@@ -4262,7 +4262,7 @@ mod tests {
         use crate::skills::deliver::fixture::{NoPeer, bundle, hold};
         use crate::skills::fetch::Fetcher;
 
-        const KEY: &str = "foundry/rawphp__softfac__8__1/build/skills/1";
+        const KEY: &str = "foundry:rawphp__softfac__8__1:build:skills:1";
 
         fn launched_build(store: &Mutex<Store>) {
             let run = RunId::new("rawphp/softfac", 8, 1).unwrap();
@@ -4380,7 +4380,7 @@ mod tests {
         use crate::factory::vims::{Exec, FakeVims, Reply};
         use crate::lessons::Queue;
 
-        const TURN_KEY: &str = "foundry/rawphp__softfac__8__1/build/turn:1/1";
+        const TURN_KEY: &str = "foundry:rawphp__softfac__8__1:build:turn:1:1";
 
         fn ended_build(store: &Mutex<Store>) {
             let run = RunId::new("rawphp/softfac", 8, 1).unwrap();
@@ -6318,7 +6318,7 @@ mod tests {
                     .asker()
                     .expect("the daemon asks the acting coordinator");
                 let wake = || RoomAsk {
-                    key: "foundry/rawphp__softfac__8__1/build/start:1/1".into(),
+                    key: "foundry:rawphp__softfac__8__1:build:start:1:1".into(),
                     kind: AskKind::Wake,
                     vcpu: 4,
                 };
