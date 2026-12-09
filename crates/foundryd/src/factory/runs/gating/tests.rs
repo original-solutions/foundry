@@ -12159,6 +12159,29 @@ mod gate_session_retries_writes_and_waits {
         assert!(end < second);
     }
 
+    pub(super) fn wrote_and_stuck_path_failed() -> (Rig, RunId, Arc<Hub>) {
+        let (mut rig, run, hub) = on();
+        green(&hub);
+        placed(&mut rig, &run, 1);
+        idle(&mut rig, &run, 1);
+        rig.worker
+            .on_keep(Err(WorkerError::Failed("keep refused".into())));
+        rig.worker.on_factory_file(Ok(read_with(MOVED, &[])));
+        assert!(try_go(&rig, &run).is_err());
+        assert!(!rig.finished(&run));
+        (rig, run, hub)
+    }
+
+    pub(super) fn fifth_and_stuck_path_failed(rig: &mut Rig, run: &RunId) {
+        placed(rig, run, 1);
+        crashed_four_times(rig, run);
+        crash(rig, run, 1);
+        rig.worker
+            .on_keep(Err(WorkerError::Failed("keep refused".into())));
+        assert!(try_go(rig, run).is_err());
+        assert!(!rig.finished(run));
+    }
+
     pub(super) fn crashed_four_times(rig: &mut Rig, run: &RunId) {
         for _ in 0..5 {
             rig.worker.on_start_session(Ok(gsession(1)));
@@ -12444,6 +12467,40 @@ mod gate_session_retries_writes_and_waits {
     }
 
     #[test]
+    fn a_head_move_after_a_recorded_failed_read_spends_a_retry_while_the_old_runs_are_rerun() {
+        let (mut rig, run, hub) = on();
+        placed(&mut rig, &run, 1);
+        rig.ctx()
+            .record(
+                &run,
+                Event::ChecksRead {
+                    sha: HEAD.into(),
+                    checks: vec![CheckRead {
+                        name: "test".into(),
+                        state: "failed".into(),
+                        conclusion: Some("failure".into()),
+                        url: None,
+                    }],
+                },
+                &Cause::new(CauseStep::Gate, "required-checks-failed").attempt(1),
+            )
+            .unwrap();
+        hub.set_runs(
+            HEAD,
+            &[
+                ("lint", "completed", Some("success"), ACTIONS_APP_ID),
+                ("test", "in_progress", None, ACTIONS_APP_ID),
+            ],
+        );
+        hub.set_head(MOVED);
+        go(&rig, &run);
+        assert!(has_step(&rig, &run, "gate-head-moved 1 "));
+        assert!(!has_step(&rig, &run, "gate-moved-while-pending"));
+        let events = rig.events(&run);
+        assert_eq!(Log::read(&events).tally(2).gate_retries, 1);
+    }
+
+    #[test]
     fn the_could_not_run_count_starts_again_at_the_next_attempt() {
         let (mut rig, run, hub) = on();
         placed(&mut rig, &run, 1);
@@ -12545,14 +12602,7 @@ mod gate_session_retries_writes_and_waits {
 
     #[test]
     fn a_wrote_verdict_survives_a_stuck_path_that_fails_once() {
-        let (mut rig, run, hub) = on();
-        green(&hub);
-        placed(&mut rig, &run, 1);
-        idle(&mut rig, &run, 1);
-        rig.worker
-            .on_keep(Err(WorkerError::Failed("keep refused".into())));
-        rig.worker.on_factory_file(Ok(read_with(MOVED, &[])));
-        assert!(try_go(&rig, &run).is_err());
+        let (rig, run, _hub) = wrote_and_stuck_path_failed();
         assert!(ended(&rig, 1));
         assert!(!rig.finished(&run));
         assert!(has_step(
@@ -12569,15 +12619,7 @@ mod gate_session_retries_writes_and_waits {
 
     #[test]
     fn a_wrote_verdict_whose_stuck_path_failed_survives_a_head_move_before_the_next_pass() {
-        let (mut rig, run, hub) = on();
-        green(&hub);
-        placed(&mut rig, &run, 1);
-        idle(&mut rig, &run, 1);
-        rig.worker
-            .on_keep(Err(WorkerError::Failed("keep refused".into())));
-        rig.worker.on_factory_file(Ok(read_with(MOVED, &[])));
-        assert!(try_go(&rig, &run).is_err());
-        assert!(!rig.finished(&run));
+        let (rig, run, hub) = wrote_and_stuck_path_failed();
         hub.set_head(MOVED);
         assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
         assert_eq!(stuck_code(&rig, &run), "gate-session-wrote");
@@ -12591,15 +12633,7 @@ mod gate_session_retries_writes_and_waits {
     fn a_wrote_verdict_whose_stuck_path_failed_survives_the_pull_request_ending_before_the_next_pass()
      {
         for state in ["MERGED", "CLOSED"] {
-            let (mut rig, run, hub) = on();
-            green(&hub);
-            placed(&mut rig, &run, 1);
-            idle(&mut rig, &run, 1);
-            rig.worker
-                .on_keep(Err(WorkerError::Failed("keep refused".into())));
-            rig.worker.on_factory_file(Ok(read_with(MOVED, &[])));
-            assert!(try_go(&rig, &run).is_err());
-            assert!(!rig.finished(&run));
+            let (rig, run, hub) = wrote_and_stuck_path_failed();
             hub.set_state(state);
             assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
             assert_eq!(stuck_code(&rig, &run), "gate-session-wrote");
@@ -12613,15 +12647,7 @@ mod gate_session_retries_writes_and_waits {
     fn a_wrote_verdict_whose_stuck_path_failed_survives_an_unread_or_missing_pull_request_after_the_wait_ran_out()
      {
         for missing in [false, true] {
-            let (mut rig, run, hub) = on();
-            green(&hub);
-            placed(&mut rig, &run, 1);
-            idle(&mut rig, &run, 1);
-            rig.worker
-                .on_keep(Err(WorkerError::Failed("keep refused".into())));
-            rig.worker.on_factory_file(Ok(read_with(MOVED, &[])));
-            assert!(try_go(&rig, &run).is_err());
-            assert!(!rig.finished(&run));
+            let (rig, run, hub) = wrote_and_stuck_path_failed();
             rig.clock.advance(Duration::from_secs(60 * 60));
             if missing {
                 hub.remove_pull();
@@ -12657,15 +12683,7 @@ mod gate_session_retries_writes_and_waits {
 
     #[test]
     fn a_recorded_wrote_verdict_sticks_after_review_gate_is_turned_off() {
-        let (mut rig, run, hub) = on();
-        green(&hub);
-        placed(&mut rig, &run, 1);
-        idle(&mut rig, &run, 1);
-        rig.worker
-            .on_keep(Err(WorkerError::Failed("keep refused".into())));
-        rig.worker.on_factory_file(Ok(read_with(MOVED, &[])));
-        assert!(try_go(&rig, &run).is_err());
-        assert!(!rig.finished(&run));
+        let (mut rig, run, _hub) = wrote_and_stuck_path_failed();
         rig.config.review_gate = false;
         assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
         assert_eq!(stuck_code(&rig, &run), "gate-session-wrote");
@@ -12674,15 +12692,7 @@ mod gate_session_retries_writes_and_waits {
 
     #[test]
     fn a_recorded_wrote_verdict_sticks_after_ci_gating_is_turned_off() {
-        let (mut rig, run, hub) = on();
-        green(&hub);
-        placed(&mut rig, &run, 1);
-        idle(&mut rig, &run, 1);
-        rig.worker
-            .on_keep(Err(WorkerError::Failed("keep refused".into())));
-        rig.worker.on_factory_file(Ok(read_with(MOVED, &[])));
-        assert!(try_go(&rig, &run).is_err());
-        assert!(!rig.finished(&run));
+        let (mut rig, run, _hub) = wrote_and_stuck_path_failed();
         rig.config.gate_in_ci = false;
         assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
         assert_eq!(stuck_code(&rig, &run), "gate-session-wrote");
@@ -13022,14 +13032,7 @@ mod gate_session_retries_writes_and_waits {
 
     #[test]
     fn a_recorded_wrote_verdict_is_replayed_by_restart_recovery_with_the_workspace_kept() {
-        let (mut rig, run, hub) = on();
-        green(&hub);
-        placed(&mut rig, &run, 1);
-        idle(&mut rig, &run, 1);
-        rig.worker
-            .on_keep(Err(WorkerError::Failed("keep refused".into())));
-        rig.worker.on_factory_file(Ok(read_with(MOVED, &[])));
-        assert!(try_go(&rig, &run).is_err());
+        let (rig, run, _hub) = wrote_and_stuck_path_failed();
         assert!(has_step(
             &rig,
             &run,
@@ -13055,7 +13058,7 @@ mod gate_session_stuck_ends_before_finishing {
         FAILING, gsession, idle, on, placed, receipt, starts, view, view_at,
     };
     use super::gate_session_retries_writes_and_waits::{
-        crash, crashed_four_times, ended, stuck_code,
+        ended, fifth_and_stuck_path_failed, stuck_code,
     };
     use super::*;
     use crate::factory::runs::stop;
@@ -13196,13 +13199,7 @@ mod gate_session_stuck_ends_before_finishing {
     #[test]
     fn a_fifth_failure_whose_stuck_path_fails_once_sticks_next_pass_with_the_workspace_kept() {
         let (mut rig, run, _hub) = on();
-        placed(&mut rig, &run, 1);
-        crashed_four_times(&mut rig, &run);
-        crash(&mut rig, &run, 1);
-        rig.worker
-            .on_keep(Err(WorkerError::Failed("keep refused".into())));
-        assert!(try_go(&rig, &run).is_err());
-        assert!(!rig.finished(&run));
+        fifth_and_stuck_path_failed(&mut rig, &run);
         assert!(has_step(&rig, &run, "gate-could-not-run 1 1 5 "));
         assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
         assert_eq!(stuck_code(&rig, &run), "gate-could-not-run");
@@ -13217,13 +13214,7 @@ mod gate_session_stuck_ends_before_finishing {
     fn a_fifth_failure_whose_stuck_path_fails_once_and_whose_head_then_moves_still_sticks_could_not_run()
      {
         let (mut rig, run, hub) = on();
-        placed(&mut rig, &run, 1);
-        crashed_four_times(&mut rig, &run);
-        crash(&mut rig, &run, 1);
-        rig.worker
-            .on_keep(Err(WorkerError::Failed("keep refused".into())));
-        assert!(try_go(&rig, &run).is_err());
-        assert!(!rig.finished(&run));
+        fifth_and_stuck_path_failed(&mut rig, &run);
         hub.set_head(MOVED);
         assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
         assert_eq!(stuck_code(&rig, &run), "gate-could-not-run");
