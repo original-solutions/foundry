@@ -289,7 +289,10 @@ fn a_gate_is_made_closed_granted_fetched_ungranted_and_checked_out_with_no_branc
     );
     // A fresh workspace with closed egress, from the round's gate key.
     let new = call_keyed(&rig, &key_of(1, "create")).argv();
-    assert_eq!(new[..4], ["new", "golden:abc123", "--egress", "closed"]);
+    assert_eq!(
+        new[..5],
+        ["new", "golden:abc123", "--no-wait", "--egress", "closed"]
+    );
     // The grant: read-only, on the first GitHub connection, for the gate, for 10 minutes; its
     // removal names the same.
     let grant = call_keyed(&rig, &key_of(1, "grant")).argv();
@@ -1636,8 +1639,8 @@ fn a_gate_s_create_refused_for_quota_waits_and_is_sent_again_closed_from_its_rec
         Some("foundry:acme__widgets__7__1:g1:create:2")
     );
     assert_eq!(
-        news[1].argv()[..4],
-        ["new", "golden:abc123", "--egress", "closed"]
+        news[1].argv()[..5],
+        ["new", "golden:abc123", "--no-wait", "--egress", "closed"]
     );
     // The retry keeps what the gate's create recorded.
     let entry = gate_entry(&rig, 1);
@@ -1751,8 +1754,8 @@ fn a_takeover_that_finds_a_gate_s_create_refused_for_quota_sends_the_next_attemp
         Some("foundry:acme__widgets__7__1:g1:create:2")
     );
     assert_eq!(
-        news[1].argv()[..4],
-        ["new", "golden:abc123", "--egress", "closed"]
+        news[1].argv()[..5],
+        ["new", "golden:abc123", "--no-wait", "--egress", "closed"]
     );
 }
 
@@ -1909,8 +1912,8 @@ fn a_takeover_after_the_template_moved_makes_the_gate_from_the_key_the_first_hol
         .unwrap();
     let new = call_keyed(&rig, &key_of(1, "create"));
     assert_eq!(
-        new.argv()[..4],
-        ["new", "golden:gate9", "--egress", "closed"]
+        new.argv()[..5],
+        ["new", "golden:gate9", "--no-wait", "--egress", "closed"]
     );
     assert_eq!(gate_entry(&rig, 1).source, "golden:gate9");
 }

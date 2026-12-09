@@ -383,7 +383,7 @@ pub trait Vims: Send + Sync {
         egress: Egress,
         key: &str,
     ) -> Result<Operation, VimsError> {
-        let mut call = Call::new("new").arg(source_key);
+        let mut call = Call::new("new").arg(source_key).arg("--no-wait");
         if egress == Egress::Closed {
             call = call.arg("--egress").arg("closed");
         }

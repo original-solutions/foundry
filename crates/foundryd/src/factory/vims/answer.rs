@@ -34,7 +34,7 @@ pub enum OpState {
 }
 
 impl OpState {
-    // Guessed spellings: P2c names none of these states.
+    // Seen in vims 0.1.0: `pending` and `succeeded`. The other spellings are guessed.
     pub(super) fn read(status: &str) -> Self {
         let status = status.to_ascii_lowercase();
         match status.as_str() {
@@ -55,12 +55,17 @@ impl Operation {
     /// The operation in `value`, at the top or under `operation`.
     fn from_value(value: &Value) -> Option<Self> {
         let value = inner(value, "operation");
-        // Guessed: `id`; `exitCode` beside the state or in its `result`; `error.code`.
+        let value = match value.get("id") {
+            Some(_) => value,
+            None => inner(value, "data"),
+        };
+        // Seen in vims 0.1.0: id, state, target, result.hostResult.exitCode. The rest is guessed.
         let id = text(value, &[&["id"], &["operationId"], &["operation_id"]])?;
         let state = OpState::read(&text(value, &[&["status"], &["state"]]).unwrap_or_default());
         let exit_code = first(
             value,
             &[
+                &["result", "hostResult", "exitCode"],
                 &["exitCode"],
                 &["exit_code"],
                 &["result", "exitCode"],
@@ -88,18 +93,25 @@ impl Operation {
                 &["result", "error", "message"],
             ],
         );
-        let workspace = text(
-            value,
-            &[
-                &["workspaceId"],
-                &["workspace_id"],
-                &["workspace", "id"],
-                &["workspace"],
-                &["resourceId"],
-                &["result", "workspaceId"],
-                &["result", "workspace", "id"],
-            ],
-        );
+        let target = value.get("target").filter(|target| {
+            text(target, &[&["kind"]]).is_some_and(|kind| kind.eq_ignore_ascii_case("workspace"))
+        });
+        let workspace = target
+            .and_then(|target| text(target, &[&["id"]]))
+            .or_else(|| {
+                text(
+                    value,
+                    &[
+                        &["workspaceId"],
+                        &["workspace_id"],
+                        &["workspace", "id"],
+                        &["workspace"],
+                        &["resourceId"],
+                        &["result", "workspaceId"],
+                        &["result", "workspace", "id"],
+                    ],
+                )
+            });
         Some(Operation {
             id,
             state,
@@ -112,7 +124,15 @@ impl Operation {
 
     /// The operation `stdout` answers.
     pub(super) fn read(stdout: &str) -> Option<Self> {
-        Self::from_value(&json(stdout)?)
+        match json(stdout) {
+            Some(value) => Self::from_value(&value),
+            None => stdout
+                .lines()
+                .rev()
+                .filter_map(json)
+                .find(|line| text(line, &[&["type"]]).as_deref() == Some("operation"))
+                .and_then(|line| Self::from_value(&line)),
+        }
     }
 
     /// The operations `operation list` answers: an array, or one under `operations`.
@@ -189,10 +209,13 @@ impl Change {
         if named.workspace || named.is_workspace() {
             return Workspace::from_value(&value).map(Change::Workspace);
         }
-        // The change is made only by an answer that is no error and whose state, if it has one,
-        // says it is done, or is one of the grant's words on its own id. A failed or cancelled
-        // state is never the change made; work under way, or any other word, may not have
-        // happened yet, so the caller finds out by the key.
+        // Seen in vims 0.1.0: `remove` answers the workspace's name with the state `deleted`.
+        // Else the change is made only by an answer that is no error and whose state, if it has
+        // one, says it is done, or is one of the grant's words on its own id. A failed or
+        // cancelled state is never made; any other word may not have happened yet.
+        if !failed && state == Some(OpState::Other("deleted".to_owned())) {
+            return Some(Change::Done);
+        }
         let grant = made_by?;
         let made_state = match &state {
             None => grant == Grant::Put,
@@ -254,6 +277,9 @@ impl Named {
 
 /// The output `operation logs` answers: the text, or the text under `logs` or `output`.
 pub(super) fn read_logs(stdout: &str) -> String {
+    if let Some(output) = streamed(stdout) {
+        return output;
+    }
     // Guessed: plain text, a JSON string, or a string under `logs`, `output` or `text`.
     match json(stdout) {
         Some(Value::String(text)) => text,
@@ -262,6 +288,26 @@ pub(super) fn read_logs(stdout: &str) -> String {
         }
         None => stdout.to_owned(),
     }
+}
+
+fn streamed(stdout: &str) -> Option<String> {
+    let mut output = Vec::new();
+    let mut events = 0;
+    for line in stdout.lines().filter(|line| !line.trim().is_empty()) {
+        let event = json(line)?;
+        if !text(&event, &[&["version"]])?.starts_with("cv.cli.event/") {
+            return None;
+        }
+        if matches!(
+            text(&event, &[&["type"]]).as_deref(),
+            Some("stdout" | "stderr")
+        ) {
+            let data = text(&event, &[&["dataBase64"]]).unwrap_or_default();
+            output.extend(crate::base64::decode(&data)?);
+        }
+        events += 1;
+    }
+    (events > 0).then(|| String::from_utf8_lossy(&output).into_owned())
 }
 
 /// One workspace, as `vims show` gives it.
