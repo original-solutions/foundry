@@ -3182,6 +3182,91 @@ fn a_create_held_back_for_room_sends_nothing_records_nothing_and_waits_with_the_
     assert_eq!(HostWorker::host_state(&worker).unwrap().waits, None);
 }
 
+const LOOKUP_REFUSED: &str = "looking up the create of the build workspace: \
+     Vims refused it: INVALID_ARGUMENT: idempotencyKey is invalid";
+
+/// Vims refuses the lookup of the build workspace's create, as it did keys it took to be invalid.
+fn lookup_refused(rig: &Rig) {
+    rig.fake.on(
+        "operation list",
+        Reply::refused("INVALID_ARGUMENT", "idempotencyKey is invalid"),
+    );
+}
+
+#[test]
+fn a_create_whose_lookup_vims_refuses_waits_on_the_reason_until_a_later_pass_gets_past_it() {
+    let rig = Rig::new();
+    lookup_refused(&rig);
+    let Err(WorkerError::Unreachable(said)) = rig.create_build() else {
+        panic!("a lookup Vims refuses stops the create");
+    };
+    assert_eq!(said, LOOKUP_REFUSED);
+    assert_eq!(rig.calls_of("new").len(), 0);
+    assert_eq!(
+        rig.place(&rig.worker()).waits_on.as_deref(),
+        Some(LOOKUP_REFUSED)
+    );
+    rig.on("templates show", &template()).on("new", NEW_OP);
+    rig.create_build().unwrap();
+    assert_eq!(rig.place(&rig.worker()).waits_on, None);
+}
+
+#[test]
+fn a_create_whose_template_cannot_be_read_waits_on_the_reason() {
+    let rig = Rig::new();
+    rig.fake.on("templates show", Reply::timeout());
+    let Err(error) = rig.create_build() else {
+        panic!("a template Vims does not show stops the create");
+    };
+    let said = error.into_reason();
+    assert_eq!(rig.calls_of("new").len(), 0);
+    assert_eq!(
+        rig.place(&rig.worker()).waits_on.as_deref(),
+        Some(said.as_str())
+    );
+}
+
+#[test]
+fn a_create_that_cannot_go_ahead_counts_toward_the_run_s_minutes() {
+    let rig = Rig::new();
+    lookup_refused(&rig);
+    rig.paced(8, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap_err();
+    lookup_refused(&rig);
+    rig.paced(8, 160)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap_err();
+    assert_eq!(
+        rig.place(&rig.paced(8, 160)).waits_on.as_deref(),
+        Some(LOOKUP_REFUSED)
+    );
+    assert_eq!(rig.state.excused(&run(), 400_000), []);
+}
+
+#[test]
+fn the_holder_warns_once_when_a_run_s_create_wait_begins_and_once_when_its_reason_changes() {
+    let logged = crate::test_log::Logged::default();
+    let _capture = logged.capture();
+    let rig = Rig::new();
+    lookup_refused(&rig);
+    rig.create_build().unwrap_err();
+    lookup_refused(&rig);
+    rig.create_build().unwrap_err();
+    let warnings = logged.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains(&run().to_string()), "{warnings:?}");
+    assert!(warnings[0].contains(LOOKUP_REFUSED), "{warnings:?}");
+    rig.fake.on("operation list", Reply::timeout());
+    let Err(error) = rig.create_build() else {
+        panic!("a lookup with no answer stops the create");
+    };
+    let changed = error.into_reason();
+    let warnings = logged.warnings();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings[1].contains(&changed), "{warnings:?}");
+}
+
 fn peer() -> MachineId {
     MachineId(uuid::Uuid::from_u128(0x22))
 }
