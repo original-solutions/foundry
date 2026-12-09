@@ -5,8 +5,8 @@
 //! have sent. It reads `foundry:<run>:<role>:<step>:<attempt>`, for example
 //! `foundry:trilogy-care__tc-supplier-portal-v2__1680__2:build:provision:3:1`. The attempt is
 //! last and is a number, so no two calls share a key even when a step carries an operation id.
-//! Vims takes only a key matching `^[A-Za-z0-9:._-]{8,128}$`: a step longer at attempt `u32::MAX`
-//! names its run, at every attempt, as `h` and the first 32 hex digits of the run id's SHA-256.
+//! Vims takes only a key matching `^[A-Za-z0-9:._-]{8,128}$`. P2c "Keys" says when a key names its
+//! run, or a cancel its operation id, by `h` and the first 32 hex digits of its SHA-256.
 
 use std::fmt;
 
