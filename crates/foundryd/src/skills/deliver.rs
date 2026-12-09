@@ -930,7 +930,11 @@ exec "$REAL_TAR" "$@"
             tar_folder(&into).unwrap()
         }
 
-        fn spawn(&self, key: &str, barrier: bool) -> Child {
+        fn spawn(&self, key: &str, len: usize, barrier: bool) -> Child {
+            self.spawn_with(key, &len.to_string(), barrier)
+        }
+
+        fn spawn_with(&self, key: &str, len: &str, barrier: bool) -> Child {
             let mut path = vec![self.root.path().join("bin")];
             path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
             Command::new("bash")
@@ -939,6 +943,7 @@ exec "$REAL_TAR" "$@"
                 .arg("foundry-skills")
                 .arg(self.dir())
                 .arg(key)
+                .arg(len)
                 .env("PATH", std::env::join_paths(path).unwrap())
                 .env("REAL_TAR", real_tar())
                 .env("TAR_LOG", self.root.path().join("tar.log"))
@@ -961,12 +966,25 @@ exec "$REAL_TAR" "$@"
             self.run_in_order(key, stdin, false)
         }
 
+        fn run_with_length(&self, key: &str, len: &str, stdin: &[u8]) -> Output {
+            let mut child = self.spawn_with(key, len, false);
+            let mut input = child.stdin.take().unwrap();
+            match input.write_all(stdin) {
+                Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => {
+                    panic!("stdin: {error}")
+                }
+                _ => {}
+            }
+            drop(input);
+            child.wait_with_output().unwrap()
+        }
+
         fn run_after_exit(&self, key: &str, stdin: &[u8]) -> Output {
             self.run_in_order(key, stdin, true)
         }
 
         fn run_in_order(&self, key: &str, stdin: &[u8], exit_first: bool) -> Output {
-            let mut child = self.spawn(key, false);
+            let mut child = self.spawn(key, stdin.len(), false);
             let mut input = child.stdin.take().unwrap();
             if exit_first {
                 child.wait().unwrap();
@@ -1150,8 +1168,8 @@ exec "$REAL_TAR" "$@"
     fn two_overlapping_execs_publish_one_complete_folder_and_leave_no_staging_folder() {
         let rig = Rig::new();
         let tar = rig.tar();
-        let mut one = rig.spawn(KEY, true);
-        let mut two = rig.spawn(OTHER_KEY, true);
+        let mut one = rig.spawn(KEY, tar.len(), true);
+        let mut two = rig.spawn(OTHER_KEY, tar.len(), true);
         let feed = |child: &mut Child| {
             let mut stdin = child.stdin.take().unwrap();
             let tar = tar.clone();
@@ -1186,5 +1204,110 @@ exec "$REAL_TAR" "$@"
             listed(&rig.dir().join("foundry/skills")),
             BTreeSet::from(["review".to_owned(), "weekly-deps".to_owned()])
         );
+    }
+
+    mod stdin_length {
+        use std::time::{Duration, Instant};
+
+        use super::*;
+
+        fn run_open(rig: &Rig, len: &str, stdin: &[u8]) -> Output {
+            let mut path = vec![rig.root.path().join("bin")];
+            path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+            let mut child = Command::new("bash")
+                .arg("-c")
+                .arg(SCRIPT)
+                .arg("foundry-skills")
+                .arg(rig.dir())
+                .arg(KEY)
+                .arg(len)
+                .env("PATH", std::env::join_paths(path).unwrap())
+                .env("REAL_TAR", real_tar())
+                .env("TAR_LOG", rig.root.path().join("tar.log"))
+                .env("TAR_BARRIER", "")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut input = child.stdin.take().unwrap();
+            input.write_all(stdin).unwrap();
+            input.flush().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while child.try_wait().unwrap().is_none() {
+                if Instant::now() > deadline {
+                    child.kill().unwrap();
+                    let _ = child.wait();
+                    panic!("the script did not finish while its standard input stayed open");
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let out = child.wait_with_output().unwrap();
+            drop(input);
+            out
+        }
+
+        #[test]
+        fn the_exec_passes_the_length_of_its_tar() {
+            let tar = b"tar bytes".to_vec();
+            let exec = vims_exec("/workspace/.foundry/s/skills", KEY, tar.clone());
+            assert_eq!(exec.argv.len(), 7, "{:?}", exec.argv);
+            assert_eq!(exec.argv[6], tar.len().to_string());
+            assert_eq!(exec.argv[6], exec.stdin.len().to_string());
+        }
+
+        #[test]
+        fn an_extract_finishes_and_publishes_the_folder_while_standard_input_stays_open() {
+            let rig = Rig::new();
+            let tar = rig.tar();
+            let out = run_open(&rig, &tar.len().to_string(), &tar);
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(
+                fs::read_to_string(rig.dir().join("foundry/.claude-plugin/plugin.json")).unwrap(),
+                r#"{"name":"foundry"}"#
+            );
+            assert_eq!(listed(&rig.dir()), BTreeSet::from(["foundry".to_owned()]));
+            assert_eq!(
+                listed(&rig.session()),
+                BTreeSet::from(["skills".to_owned()])
+            );
+        }
+
+        #[test]
+        fn a_tar_that_falls_short_of_its_length_is_refused_and_publishes_nothing() {
+            let rig = Rig::new();
+            let tar = rig.tar();
+            let out = rig.run_with_length(KEY, &(tar.len() + 10).to_string(), &tar);
+            assert_eq!(out.status.code(), Some(1), "{out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stdout).contains(&format!(
+                    "standard input ended after {} of {} bytes",
+                    tar.len(),
+                    tar.len() + 10
+                )),
+                "{out:?}"
+            );
+            assert_eq!(rig.log(), "");
+            assert!(!rig.dir().exists());
+            assert_eq!(listed(&rig.session()), BTreeSet::new());
+            let again = rig.run(KEY, &tar);
+            assert!(again.status.success(), "{again:?}");
+            assert!(
+                rig.dir()
+                    .join("foundry/.claude-plugin/plugin.json")
+                    .is_file()
+            );
+        }
+
+        #[test]
+        fn a_length_that_is_not_a_number_is_refused_and_publishes_nothing() {
+            let rig = Rig::new();
+            let tar = rig.tar();
+            let out = rig.run_with_length(KEY, "12x", &tar);
+            assert_eq!(out.status.code(), Some(2), "{out:?}");
+            assert_eq!(rig.log(), "");
+            assert!(!rig.dir().exists());
+            assert_eq!(listed(&rig.session()), BTreeSet::new());
+        }
     }
 }
