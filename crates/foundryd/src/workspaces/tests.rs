@@ -7781,6 +7781,9 @@ mod fetch_ahead {
             let dir = self.setup.data.path().join("fetches");
             if dir.exists() {
                 names_in(&dir)
+                    .into_iter()
+                    .filter(|name| name.ends_with(".git"))
+                    .collect()
             } else {
                 Vec::new()
             }
@@ -8233,33 +8236,95 @@ mod fetch_ahead {
     }
 
     #[tokio::test]
-    async fn the_background_fetch_of_a_factory_project_downloads_only_the_objects_the_clone_lacks()
-    {
+    async fn the_background_fetch_of_a_factory_project_downloads_only_what_its_last_round_lacked() {
         let t = Ahead::with(Some(secrets_with_token()));
         t.setup.factory_on(t.remote.project, "rawphp");
         t.setup.create(&t.remote, "main", "first").await;
+        t.clock.advance(LONG_AGO);
+        t.round().await;
         t.remote.push("main", &[("A.md", "a\n")]);
-        let counted = t.setup.data.path().join("counted");
+        let (before, after) = (
+            t.setup.data.path().join("before"),
+            t.setup.data.path().join("after"),
+        );
         t.wrap(&format!(
             "case \"$(pwd -P)\" in */fetches/*) case \" $* \" in *\" ls-remote \"*) \
-             git count-objects -v > '{}';; esac;; esac",
-            counted.display()
+             git count-objects -v > '{}';; *\" fetch \"*) git count-objects -v > '{}';; esac;; esac",
+            after.display(),
+            before.display()
         ));
         t.clock.advance(LONG_AGO);
 
         t.round().await;
 
-        let counts = std::fs::read_to_string(&counted).unwrap();
-        let count = |key: &str| -> u64 {
-            counts
-                .lines()
-                .find_map(|line| line.strip_prefix(key))
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap()
+        let count = |file: &Path| -> u64 {
+            let counts = std::fs::read_to_string(file).unwrap();
+            ["count:", "in-pack:"]
+                .iter()
+                .map(|key| {
+                    counts
+                        .lines()
+                        .find_map(|line| line.strip_prefix(key))
+                        .unwrap()
+                        .trim()
+                        .parse::<u64>()
+                        .unwrap()
+                })
+                .sum()
         };
-        assert_eq!(count("count:") + count("in-pack:"), 3, "{counts}");
+        assert_eq!(count(&after) - count(&before), 3);
+        assert_eq!(t.origin("main"), t.setup.remote_at(&t.remote, "main"));
+    }
+
+    #[tokio::test]
+    async fn the_token_holding_background_fetch_reads_no_objects_or_refs_of_the_clone() {
+        let t = Ahead::with(Some(secrets_with_token()));
+        t.setup.factory_on(t.remote.project, "rawphp");
+        t.setup.create(&t.remote, "main", "first").await;
+        let clone = t.setup.clone_of(t.remote.project);
+        let other = other_repo(&t.setup, "evil\n");
+        std::fs::write(
+            clone.join("objects/info/alternates"),
+            format!("{}\n", other.join("objects").display()),
+        )
+        .unwrap();
+        git(
+            &clone,
+            &[
+                "update-ref",
+                "refs/remotes/origin/planted",
+                &t.origin("main"),
+            ],
+        );
+        let seen = t.setup.data.path().join("seen");
+        t.wrap(&format!(
+            "if [ -n \"$FOUNDRY_GIT_TOKEN\" ]; then {{ cat \"$GIT_DIR/objects/info/alternates\" \
+             2>/dev/null; git for-each-ref --format='%(refname)'; }} >> '{}'; fi",
+            seen.display()
+        ));
+        t.clock.advance(LONG_AGO);
+        t.round().await;
+        let kept = t
+            .setup
+            .data
+            .path()
+            .join("fetches")
+            .join(format!("{}-ahead.objects", t.remote.project));
+        std::fs::create_dir_all(kept.join("info")).unwrap();
+        std::fs::write(
+            kept.join("info/alternates"),
+            format!("{}\n", clone.join("objects").display()),
+        )
+        .unwrap();
+        t.remote.push("main", &[("A.md", "a\n")]);
+        t.clock.advance(LONG_AGO);
+
+        t.round().await;
+
+        let seen = std::fs::read_to_string(&seen).unwrap();
+        assert!(seen.contains("refs/remotes/origin/main"), "{seen}");
+        assert!(!seen.contains("objects"), "{seen}");
+        assert!(!seen.contains("planted"), "{seen}");
         assert_eq!(t.origin("main"), t.setup.remote_at(&t.remote, "main"));
     }
 
