@@ -8301,6 +8301,49 @@ mod fetch_ahead {
     }
 
     #[tokio::test]
+    async fn a_background_fetch_a_create_overtook_does_not_age_the_creates_fetch() {
+        let t = Ahead::new();
+        t.setup.create(&t.remote, "main", "first").await;
+        t.clock.advance(LONG_AGO);
+        let (blocked, release) = t.pause_after_download();
+        let tasks = t.setup.workspaces.inner.fetch_ahead_round().await;
+        t.until_exists(&blocked).await;
+        t.clock.advance(Duration::from_secs(60));
+        t.setup.create(&t.remote, "main", "second").await;
+        std::fs::write(&release, "").unwrap();
+        for task in tasks {
+            task.await.unwrap();
+        }
+        t.clock.advance(Duration::from_secs(70));
+
+        let mark = t.mark();
+        t.setup.create(&t.remote, "main", "third").await;
+
+        assert_eq!(t.calls_since(mark, "fetch"), Vec::new());
+    }
+
+    #[tokio::test]
+    async fn a_create_that_fetches_keeps_the_default_branch_the_background_fetch_read() {
+        let t = Ahead::new();
+        t.setup.create(&t.remote, "main", "first").await;
+        default_trunk(&t.remote);
+        t.clock.advance(LONG_AGO);
+        t.round().await;
+        t.remote.push("feature", &[("F.md", "f\n")]);
+        t.clock.advance(Duration::from_secs(10));
+        let mark = t.mark();
+        t.setup.create(&t.remote, "feature", "fetches").await;
+        assert!(!t.calls_since(mark, "fetch").is_empty());
+        t.clock.advance(Duration::from_secs(10));
+
+        let mark = t.mark();
+        let id = t.setup.create(&t.remote, "", "empty").await;
+
+        assert_eq!(t.calls_since(mark, "ls-remote"), Vec::new());
+        assert_eq!(t.setup.body(id).base, "trunk");
+    }
+
+    #[tokio::test]
     async fn a_background_fetch_of_a_repo_moved_while_it_downloaded_lands_nothing() {
         let t = Ahead::new();
         t.setup.create(&t.remote, "main", "first").await;
