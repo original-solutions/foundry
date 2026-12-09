@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -60,64 +61,134 @@ impl Inner {
         .await
     }
 
-    pub(super) async fn fetch_ahead_of(
+    pub(super) async fn stage_from(
         &self,
-        project: ProjectId,
-        repo: &str,
+        staging: &Path,
         clone: &Path,
-        logins: Option<Vec<String>>,
+    ) -> Result<BTreeMap<String, String>, WorkspaceError> {
+        let info = staging.join("objects").join("info");
+        tokio::fs::create_dir_all(&info).await?;
+        let objects = clone.join("objects");
+        tokio::fs::write(info.join("alternates"), format!("{}\n", objects.display())).await?;
+        self.git(
+            staging,
+            "fetch",
+            [
+                OsStr::new("--quiet"),
+                OsStr::new("--no-tags"),
+                OsStr::new("--no-write-fetch-head"),
+                OsStr::new("--"),
+                clone.as_os_str(),
+                OsStr::new("+refs/remotes/origin/*:refs/remotes/origin/*"),
+                OsStr::new("+refs/tags/*:refs/tags/*"),
+            ],
+        )
+        .await?;
+        self.tracked(staging).await
+    }
+
+    pub(super) async fn download_ahead(
+        &self,
+        staging: &Path,
+        repo: &str,
+        auth: Option<&GitAuth>,
+    ) -> Result<(BTreeMap<String, String>, Option<String>), WorkspaceError> {
+        self.download(staging, repo, auth).await?;
+        let listed = self
+            .remote_git(
+                staging,
+                auth,
+                repo,
+                "ls-remote",
+                ["--symref", "--", repo, "HEAD"],
+            )
+            .await?;
+        Ok((self.tracked(staging).await?, head_branch(&listed)))
+    }
+
+    pub(super) async fn land_moved(
+        &self,
+        clone: &Path,
+        staging: &Path,
+        before: &BTreeMap<String, String>,
+        after: &BTreeMap<String, String>,
     ) -> Result<(), WorkspaceError> {
-        let auth = match logins {
-            Some(logins) => Some(self.auth(logins).await?),
-            None => None,
-        };
-        let generation = self.fetch_generation(project);
-        self.in_fetch_repo(&format!("{project}-ahead"), async |staging: &Path| {
-            if auth.is_none() {
-                let info = staging.join("objects").join("info");
-                tokio::fs::create_dir_all(&info).await?;
-                let objects = clone.join("objects");
-                tokio::fs::write(info.join("alternates"), format!("{}\n", objects.display()))
-                    .await?;
+        let moved: Vec<(&String, &String)> = after
+            .iter()
+            .filter(|(reference, at)| before.get(*reference) != Some(*at))
+            .collect();
+        if moved.is_empty() {
+            return Ok(());
+        }
+        let mut args = vec![
+            OsStr::new("--quiet"),
+            OsStr::new("--no-tags"),
+            OsStr::new("--no-write-fetch-head"),
+            OsStr::new("--"),
+            staging.as_os_str(),
+        ];
+        args.extend(
+            moved
+                .iter()
+                .map(|(reference, _)| OsStr::new(reference.as_str())),
+        );
+        self.git(clone, "fetch", args).await?;
+        for (reference, at) in moved {
+            let was = before.get(reference).map_or("", String::as_str);
+            let updated = self
+                .git(clone, "update-ref", ["--no-deref", reference, at, was])
+                .await;
+            if let Err(e) = updated
+                && self.rev(clone, reference).await?.as_deref().unwrap_or("") == was
+            {
+                return Err(e);
             }
-            self.download(staging, repo, auth.as_ref()).await?;
-            let listed = self
-                .remote_git(
-                    staging,
-                    auth.as_ref(),
-                    repo,
-                    "ls-remote",
-                    ["--symref", "--", repo, "HEAD"],
-                )
-                .await?;
-            let default = head_branch(&listed);
-            let lock = self.lock(project);
-            let _held = lock.lock().await;
-            if self.fetch_generation(project) != generation {
-                return Ok(());
-            }
-            let origin = self
-                .git(clone, "config", ["--get", "remote.origin.url"])
-                .await?;
-            if origin.trim_end_matches('\n') != repo {
-                return Ok(());
-            }
-            self.land(clone, staging).await?;
-            if let Some(branch) = &default {
-                self.git(
-                    clone,
-                    "symbolic-ref",
-                    [
-                        "refs/remotes/origin/HEAD".to_owned(),
-                        format!("refs/remotes/origin/{branch}"),
-                    ],
-                )
-                .await?;
-            }
-            self.record_fetch(project, repo, default);
-            Ok(())
-        })
+        }
+        Ok(())
+    }
+
+    pub(super) async fn point_origin_head(
+        &self,
+        clone: &Path,
+        branch: &str,
+    ) -> Result<(), WorkspaceError> {
+        self.git(
+            clone,
+            "symbolic-ref",
+            [
+                "refs/remotes/origin/HEAD".to_owned(),
+                format!("refs/remotes/origin/{branch}"),
+            ],
+        )
         .await
+        .map(|_| ())
+    }
+
+    pub(super) async fn origin_url(&self, clone: &Path) -> Result<String, WorkspaceError> {
+        let origin = self
+            .git(clone, "config", ["--get", "remote.origin.url"])
+            .await?;
+        Ok(origin.trim_end_matches('\n').to_owned())
+    }
+
+    async fn tracked(&self, repo: &Path) -> Result<BTreeMap<String, String>, WorkspaceError> {
+        let listed = self
+            .git(
+                repo,
+                "for-each-ref",
+                [
+                    "--format=%(objectname) %(refname)",
+                    "refs/remotes/origin/",
+                    "refs/tags/",
+                ],
+            )
+            .await?;
+        Ok(listed
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .filter(|(_, reference)| *reference != "refs/remotes/origin/HEAD")
+            .map(|(at, reference)| (reference.to_owned(), at.to_owned()))
+            .collect())
     }
 
     async fn download(
@@ -209,7 +280,7 @@ impl Inner {
         head_branch(&listed).ok_or(WorkspaceError::NoDefaultBase)
     }
 
-    async fn in_fetch_repo<T>(
+    pub(super) async fn in_fetch_repo<T>(
         &self,
         stem: &str,
         body: impl AsyncFnOnce(&Path) -> Result<T, WorkspaceError>,
@@ -361,10 +432,7 @@ impl Inner {
         let parent = self.data.join("clones");
         let bare = parent.join(format!("{project}.git"));
         if tokio::fs::try_exists(&bare).await? {
-            let origin = self
-                .git(&bare, "config", ["--get", "remote.origin.url"])
-                .await?;
-            if origin.trim_end_matches('\n') != repo {
+            if self.origin_url(&bare).await? != repo {
                 let old = self
                     .git(
                         &bare,
@@ -373,7 +441,8 @@ impl Inner {
                     )
                     .await?;
                 for reference in old.lines() {
-                    self.git(&bare, "update-ref", ["-d", reference]).await?;
+                    self.git(&bare, "update-ref", ["--no-deref", "-d", reference])
+                        .await?;
                 }
                 self.git(&bare, "remote", ["set-url", "--", "origin", repo])
                     .await?;

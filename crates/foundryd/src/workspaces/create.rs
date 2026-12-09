@@ -7,8 +7,8 @@ use foundry_proto::record::Workspace;
 
 use super::{
     Branched, Checkout, FactoryTag, Inner, Marker, Plan, ReviewSetup, SETUP_LIMITED, Setup,
-    WorkspaceError, branch_refused, fold, is_commit_id, legacy_able, lock, marker_of, safe_branch,
-    setup, sh, worktrees_in,
+    WorkspaceError, branch_refused, factory_logins, fold, is_commit_id, legacy_able, lock,
+    marker_of, safe_branch, setup, sh, worktrees_in,
 };
 
 impl Inner {
@@ -39,11 +39,7 @@ impl Inner {
         let (repo, logins) = self
             .with_store(move |store| {
                 let settings = store.settings()?;
-                let logins = settings
-                    .project_factory
-                    .get(&project)
-                    .filter(|f| f.on)
-                    .map(|f| f.logins.clone());
+                let logins = factory_logins(&settings, project);
                 Ok(settings
                     .projects
                     .into_iter()
@@ -82,8 +78,9 @@ impl Inner {
             _ => false,
         };
         if !fetched {
+            let started = self.clock.now();
             self.fetch(project, &repo, &clone, auth.as_ref()).await?;
-            self.record_fetch(project, &repo, None);
+            self.record_fetch(project, &repo, started, None);
         }
         let checkout = match checkout {
             Checkout::NewBranch { base, branch } if base.trim().is_empty() => {
@@ -694,7 +691,6 @@ fn needed_ref(checkout: &Checkout) -> Option<String> {
     match checkout {
         Checkout::NewBranch { base, .. } if base.trim().is_empty() => None,
         Checkout::NewBranch { base, .. } => Some(format!("refs/remotes/origin/{base}^{{commit}}")),
-        Checkout::Branch { name } => Some(format!("refs/remotes/origin/{name}^{{commit}}")),
-        Checkout::Commit { sha } => Some(format!("{sha}^{{commit}}")),
+        Checkout::Branch { .. } | Checkout::Commit { .. } => None,
     }
 }

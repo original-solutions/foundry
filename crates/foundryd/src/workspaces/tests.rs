@@ -7926,7 +7926,7 @@ mod fetch_ahead {
         let blocked = t.setup.data.path().join("blocked");
         let release = t.setup.data.path().join("release");
         t.wrap(&format!(
-            "case \"$(pwd -P)\" in */fetches/*) case \" $* \" in *\" fetch \"*) touch '{}'; \
+            "case \"$(pwd -P)\" in */fetches/*) case \" $* \" in *\" fetch \"*\"+refs/heads/\"*) touch '{}'; \
              while [ ! -e '{}' ]; do sleep 0.1; done;; esac;; esac",
             blocked.display(),
             release.display()
@@ -7965,7 +7965,7 @@ mod fetch_ahead {
         let blocked = t.setup.data.path().join("blocked");
         let release = t.setup.data.path().join("release");
         t.wrap(&format!(
-            "case \"$(pwd -P)\" in */fetches/*) case \" $* \" in *\" fetch \"*) touch '{}'; \
+            "case \"$(pwd -P)\" in */fetches/*) case \" $* \" in *\" fetch \"*\"+refs/heads/\"*) touch '{}'; \
              while [ ! -e '{}' ]; do sleep 0.1; done;; esac;; esac",
             blocked.display(),
             release.display()
@@ -7987,7 +7987,9 @@ mod fetch_ahead {
         let fetches: Vec<_> = t
             .calls_since(0, "fetch")
             .into_iter()
-            .filter(|(_, dir, _)| dir.to_string_lossy().contains("/fetches/"))
+            .filter(|(_, dir, args)| {
+                dir.to_string_lossy().contains("/fetches/") && args.contains("+refs/heads/")
+            })
             .collect();
         assert_eq!(fetches.len(), 1, "{fetches:#?}");
     }
@@ -8397,6 +8399,7 @@ mod fetch_ahead {
     async fn a_moved_repo_leaves_no_default_branch_of_the_old_one_in_the_clone() {
         let t = Ahead::new();
         t.setup.create(&t.remote, "main", "first").await;
+        default_trunk(&t.remote);
         t.round().await;
         let moved = t.setup.project(&[("MOVED.md", "moved\n")]);
         move_repo(&t.setup, t.remote.project, &moved.bare.to_string_lossy());
@@ -8404,15 +8407,20 @@ mod fetch_ahead {
         t.setup.create(&t.remote, "main", "after-move").await;
 
         let clone = t.setup.clone_of(t.remote.project);
-        let head = Command::new("git")
-            .args(["symbolic-ref", "-q", "refs/remotes/origin/HEAD"])
-            .current_dir(&clone)
-            .output()
-            .unwrap();
+        let succeeds = |args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .current_dir(&clone)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        let symbolic = succeeds(&["symbolic-ref", "-q", "refs/remotes/origin/HEAD"]);
+        let resolves = succeeds(&["rev-parse", "--verify", "-q", "refs/remotes/origin/HEAD"]);
         assert!(
-            !head.status.success(),
-            "{}",
-            String::from_utf8_lossy(&head.stdout)
+            !symbolic || resolves,
+            "refs/remotes/origin/HEAD names a branch that is gone"
         );
     }
 }

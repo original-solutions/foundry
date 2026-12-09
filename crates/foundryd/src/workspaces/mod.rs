@@ -171,6 +171,17 @@ struct Fetched {
     generation: u64,
 }
 
+fn factory_logins(
+    settings: &foundry_proto::settings::SharedSettings,
+    project: ProjectId,
+) -> Option<Vec<String>> {
+    settings
+        .project_factory
+        .get(&project)
+        .filter(|f| f.on)
+        .map(|f| f.logins.clone())
+}
+
 /// Runs each command given after it in turn, says which one failed and exits with its code.
 const SETUP: &str = r#"for command do
   printf '$ %s\n' "$command"
@@ -1105,15 +1116,8 @@ impl Inner {
                 let settings = store.settings()?;
                 Ok(settings
                     .projects
-                    .into_iter()
-                    .map(|p| {
-                        let logins = settings
-                            .project_factory
-                            .get(&p.id)
-                            .filter(|f| f.on)
-                            .map(|f| f.logins.clone());
-                        (p.id, p.repo, logins)
-                    })
+                    .iter()
+                    .map(|p| (p.id, p.repo.clone(), factory_logins(&settings, p.id)))
                     .collect::<Vec<_>>())
             })
             .await
@@ -1156,6 +1160,38 @@ impl Inner {
         tasks
     }
 
+    async fn fetch_ahead_of(
+        &self,
+        project: ProjectId,
+        repo: &str,
+        clone: &Path,
+        logins: Option<Vec<String>>,
+    ) -> Result<(), WorkspaceError> {
+        let auth = match logins {
+            Some(logins) => Some(self.auth(logins).await?),
+            None => None,
+        };
+        let generation = self.fetch_generation(project);
+        let started = self.clock.now();
+        self.in_fetch_repo(&format!("{project}-ahead"), async |staging: &Path| {
+            let before = self.stage_from(staging, clone).await?;
+            let (after, default) = self.download_ahead(staging, repo, auth.as_ref()).await?;
+            let lock = self.lock(project);
+            let _held = lock.lock().await;
+            if self.fetch_generation(project) != generation || self.origin_url(clone).await? != repo
+            {
+                return Ok(());
+            }
+            self.land_moved(clone, staging, &before, &after).await?;
+            if let Some(branch) = &default {
+                self.point_origin_head(clone, branch).await?;
+            }
+            self.record_fetch(project, repo, started, default);
+            Ok(())
+        })
+        .await
+    }
+
     fn fetched_recently(&self, project: ProjectId, repo: &str) -> Option<Fetched> {
         let now = self.clock.now();
         lock(&self.fetched)
@@ -1168,20 +1204,25 @@ impl Inner {
         lock(&self.fetched).get(&project).map(|f| f.generation)
     }
 
-    fn record_fetch(&self, project: ProjectId, repo: &str, default: Option<String>) {
-        let now = self.clock.now();
+    fn record_fetch(
+        &self,
+        project: ProjectId,
+        repo: &str,
+        started: Duration,
+        default: Option<String>,
+    ) {
         let mut fetched = lock(&self.fetched);
         let old = fetched.remove(&project);
         let generation = old.as_ref().map_or(1, |f| f.generation + 1);
         let default = match default {
-            Some(branch) => Some((branch, now)),
+            Some(branch) => Some((branch, started)),
             None => old.filter(|f| f.repo == repo).and_then(|f| f.default),
         };
         fetched.insert(
             project,
             Fetched {
                 repo: repo.to_owned(),
-                at: now,
+                at: started,
                 default,
                 generation,
             },
