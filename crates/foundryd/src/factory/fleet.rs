@@ -22,11 +22,13 @@ use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use serde_json::Value;
 
 use super::messages::Message;
-use super::worker::{CreateWorkspace, Target, Worker, WorkerError, fleet_machine};
+use super::worker::{
+    CreateWorkspace, FactoryFile, FileRead, Target, Worker, WorkerError, fleet_machine,
+};
 use crate::api::factory::{NotSent, NotSentReason};
 use crate::api::{self, Api};
 use crate::secrets::redact;
-use crate::sessions::factory::{FactoryStart, SendRefused};
+use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::sync::call::{Answer, CallError};
 
@@ -216,6 +218,18 @@ fn start_request(workspace: WorkspaceId, start: &FactoryStart, first: &Message) 
     }
 }
 
+fn gate_start_request(workspace: WorkspaceId, start: &GateStart, first: &Message) -> Request {
+    Request {
+        path: format!("/api/workspaces/{workspace}/factory/session"),
+        body: Some(serde_json::json!({
+            "project": start.project,
+            "model": start.model,
+            "effort": start.effort,
+            "message": message_json(first),
+        })),
+    }
+}
+
 fn send_request(session: SessionId, message: &Message, only_if_prompts: Option<u64>) -> Request {
     Request {
         path: format!("/api/sessions/{session}/factory/message"),
@@ -238,6 +252,24 @@ fn tail_request(terminal: TerminalId) -> Request {
         path: format!("/api/terminals/{terminal}/tail"),
         body: None,
     }
+}
+
+fn file_request(workspace: WorkspaceId, file: FactoryFile, commit: &str) -> Request {
+    Request {
+        path: format!("/api/workspaces/{workspace}/factory/file"),
+        body: Some(serde_json::json!({
+            "path": file.path(),
+            "commit": commit,
+        })),
+    }
+}
+
+fn file_read(answer: &Answer) -> Result<FileRead, WorkerError> {
+    if !success(answer) {
+        return Err(WorkerError::Failed(reason(answer)));
+    }
+    serde_json::from_slice(&answer.body)
+        .map_err(|e| WorkerError::Failed(format!("the machine's answer is not a file read: {e}")))
 }
 
 fn end_request(workspace: WorkspaceId) -> Request {
@@ -304,6 +336,26 @@ impl Worker for FleetWorker {
         first: Message,
     ) -> Result<SessionId, WorkerError> {
         let answer = self.answered(start_request(workspace, &start, &first))?;
+        created_id(&answer).map(SessionId)
+    }
+
+    fn factory_file(
+        &self,
+        workspace: WorkspaceId,
+        file: FactoryFile,
+        commit: &str,
+    ) -> Result<FileRead, WorkerError> {
+        let answer = self.answered(file_request(workspace, file, commit))?;
+        file_read(&answer)
+    }
+
+    fn start_gate_session(
+        &self,
+        workspace: WorkspaceId,
+        start: GateStart,
+        first: Message,
+    ) -> Result<SessionId, WorkerError> {
+        let answer = self.answered(gate_start_request(workspace, &start, &first))?;
         created_id(&answer).map(SessionId)
     }
 
@@ -777,5 +829,94 @@ mod tests {
                 body: Some(serde_json::json!({"force": true}))
             }
         );
+    }
+
+    mod gate_session {
+        use super::*;
+        use crate::sessions::factory::GateStart;
+
+        #[test]
+        fn a_gate_start_is_the_session_route_with_no_login() {
+            let id = uuid::Uuid::from_u128(0x55);
+            let message = Message {
+                line: "/gate".into(),
+                body: None,
+            };
+            let request = gate_start_request(
+                WorkspaceId(id),
+                &GateStart {
+                    project: foundry_proto::ids::ProjectId(id),
+                    model: "opus".into(),
+                    effort: "high".into(),
+                },
+                &message,
+            );
+            assert_eq!(
+                request.path,
+                format!("/api/workspaces/{id}/factory/session")
+            );
+            let body = request.body.unwrap();
+            let mut keys: Vec<&String> = body.as_object().unwrap().keys().collect();
+            keys.sort();
+            assert_eq!(keys, ["effort", "message", "model", "project"]);
+        }
+    }
+
+    mod factory_file {
+        use super::*;
+
+        #[test]
+        fn a_file_read_is_the_file_route_with_the_path_and_the_commit() {
+            let id = uuid::Uuid::from_u128(0x55);
+
+            let request = file_request(WorkspaceId(id), FactoryFile::AcReceipt, "abc123");
+
+            assert_eq!(
+                request,
+                Request {
+                    path: format!("/api/workspaces/{id}/factory/file"),
+                    body: Some(serde_json::json!({
+                        "path": ".factory/ac-receipt.txt",
+                        "commit": "abc123",
+                    })),
+                }
+            );
+        }
+
+        #[test]
+        fn the_answer_is_read_into_a_file_read_and_a_missing_file_has_no_text() {
+            let read = file_read(&answer(
+                200,
+                r#"{"text":null,"head":"abc","status":["a.rs"],"blobs":["a.rs"],"texts":{"a.rs":"x"}}"#,
+            ))
+            .unwrap();
+
+            assert_eq!(
+                read,
+                FileRead {
+                    text: None,
+                    head: "abc".into(),
+                    status: vec!["a.rs".into()],
+                    blobs: ["a.rs".to_owned()].into(),
+                    texts: [("a.rs".to_owned(), "x".to_owned())].into(),
+                    too_large: Vec::new(),
+                }
+            );
+        }
+
+        #[test]
+        fn a_refused_or_unreadable_answer_is_a_failure_naming_the_reason() {
+            let refused = file_read(&answer(404, "no workspace x here"));
+            let unreadable = file_read(&answer(200, "not json"));
+
+            assert_eq!(
+                refused,
+                Err(WorkerError::Failed("no workspace x here".into()))
+            );
+            assert!(
+                matches!(unreadable, Err(WorkerError::Failed(_))),
+                "{unreadable:?}"
+            );
+        }
     }
 }

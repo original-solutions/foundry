@@ -85,6 +85,23 @@ impl Worker for Watched {
         self.note("start_session");
         self.inner.start_session(w, s, f)
     }
+    fn start_gate_session(
+        &self,
+        w: WorkspaceId,
+        s: crate::sessions::factory::GateStart,
+        f: Message,
+    ) -> Result<SessionId, WorkerError> {
+        self.note("start_gate_session");
+        self.inner.start_gate_session(w, s, f)
+    }
+    fn factory_file(
+        &self,
+        w: WorkspaceId,
+        f: crate::factory::worker::FactoryFile,
+        c: &str,
+    ) -> Result<crate::factory::worker::FileRead, WorkerError> {
+        self.inner.factory_file(w, f, c)
+    }
     fn send(&self, s: SessionId, m: Message, o: Option<u64>) -> Result<u64, SendRefused> {
         self.note("send");
         self.inner.send(s, m, o)
@@ -7460,6 +7477,76 @@ mod a_project_on_a_host_that_waits {
             [format!("stuck: {TIME_LIMIT}")],
             "{report:?}"
         );
+    }
+
+    #[test]
+    fn a_triage_run_whose_vims_create_cannot_go_ahead_shows_why_on_its_host() {
+        use crate::factory::vims::worker::{Scope, VimsState, VimsWorker};
+        use crate::factory::vims::{FakeVims, Reply, Vims};
+        use crate::factory::worker::{CreateWorkspace, Target};
+        use crate::workspaces::{Checkout, FactoryTag, Setup};
+        use foundry_proto::factory::VimsOptions;
+        const WHY: &str = "looking up the create of the build workspace: \
+             Vims refused it: INVALID_ARGUMENT: idempotencyKey is invalid";
+        let mut rig = on_vims();
+        let run = live(&rig, 5, State::Triage);
+        let state: Arc<VimsState> = Arc::default();
+        let worker_on = {
+            let store = rig.store.clone();
+            let state = state.clone();
+            move |vims: Option<Arc<dyn Vims>>, run: &RunId| {
+                let tracker = Hiding::new(Hub::new(), Arc::new(|text: &str| text.to_string()));
+                let guard = AlwaysHeld(1);
+                let scope = Scope {
+                    me: me(),
+                    repo: REPO.into(),
+                    project: project_id(),
+                    login: LOGIN.into(),
+                    options: VimsOptions {
+                        template: "widgets".into(),
+                        gate_template: String::new(),
+                    },
+                    hide: Arc::new(|text: &str| text.to_string()),
+                };
+                let calls = vims.is_some();
+                let worker =
+                    VimsWorker::read(vims, state.clone(), &store, &guard, &tracker, scope).unwrap();
+                let request = CreateWorkspace {
+                    project: project_id(),
+                    name: "fac/5-1".into(),
+                    checkout: Checkout::NewBranch {
+                        base: "main".into(),
+                        branch: Some("fac/5-1".into()),
+                    },
+                    setup: Setup::Own,
+                    tag: FactoryTag {
+                        project: project_id(),
+                        run: run.to_string(),
+                    },
+                    turn_mode: Default::default(),
+                };
+                let created = calls.then(|| worker.create(Target::Host(HostKind::Vims), request));
+                (created, HostWorker::host_place(&worker, run))
+            }
+        };
+        let fake = Arc::new(FakeVims::new());
+        fake.on(
+            "operation list",
+            Reply::refused("INVALID_ARGUMENT", "idempotencyKey is invalid"),
+        );
+        let (created, _) = worker_on(Some(fake), &run);
+        assert!(created.is_some_and(|c| c.is_err()));
+        *rig.worker.place_from.lock().unwrap() =
+            Some(Box::new(move |run: &RunId| worker_on(None, run).1));
+        rig.pass();
+        let status = rig.status();
+        let live = status
+            .runs
+            .iter()
+            .find(|r| r.run == run)
+            .expect("a live run");
+        let host = live.host.as_ref().expect("a place on the host");
+        assert_eq!(host.waits_on.as_deref(), Some(WHY));
     }
 
     #[test]

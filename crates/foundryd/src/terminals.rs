@@ -10,6 +10,7 @@ use bytes::Bytes;
 use foundry_holder::protocol::{self, ChildStatus, Reply, Request, UNKNOWN_EXIT};
 use foundry_holder::pty;
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
+use foundry_proto::messages::TerminalSize;
 use foundry_proto::record::{AnyRecord, Record, Terminal};
 use foundry_proto::state::TerminalState;
 use futures::StreamExt as _;
@@ -20,6 +21,7 @@ use nix::fcntl::{Flock, FlockArg};
 use tokio::net::UnixStream;
 use tokio::task::AbortHandle;
 
+use crate::redraw;
 use crate::store::{SharedStore, Store, StoreError};
 
 /// How long the watcher waits before it attaches again to a holder that dropped it, and the
@@ -124,6 +126,13 @@ pub struct Open {
     pub snapshot: Snapshot,
     pub output: Output,
     pub typed: Option<tokio::sync::mpsc::Sender<Typed>>,
+}
+
+impl Open {
+    pub async fn redrawn(mut self, size: Option<TerminalSize>) -> Self {
+        self.snapshot.bytes = redraw::redrawn(self.snapshot.bytes, size).await;
+        self
+    }
 }
 
 /// This machine's terminals.

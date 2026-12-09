@@ -8,7 +8,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = REVIEW_SETUP_SINCE;
+pub const PROTOCOL: u16 = GATE_SESSION_SINCE;
 
 pub const EDITS_SINCE: u16 = 2;
 
@@ -46,6 +46,14 @@ pub const REFUSED_RUNS_SINCE: u16 = 17;
 
 pub const REVIEW_SETUP_SINCE: u16 = 18;
 
+pub const GATE_SESSION_SINCE: u16 = 19;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalSize {
+    pub cols: u16,
+    pub rows: u16,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PeerMessage {
@@ -68,6 +76,8 @@ pub enum PeerMessage {
         protocol: u16,
         machine: MachineId,
         terminal: TerminalId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<TerminalSize>,
     },
     Edit {
         protocol: u16,
@@ -287,6 +297,10 @@ mod tests {
                 protocol: PROTOCOL,
                 machine: MachineId::random(),
                 terminal: TerminalId::random(),
+                size: Some(TerminalSize {
+                    cols: 120,
+                    rows: 40,
+                }),
             },
             PeerMessage::Edit {
                 protocol: PROTOCOL,
@@ -482,7 +496,18 @@ mod tests {
     #[test]
     fn the_review_setup_comes_with_the_protocol_after_refused_runs_and_this_build_speaks_it() {
         assert_eq!(REVIEW_SETUP_SINCE, REFUSED_RUNS_SINCE + 1);
-        assert_eq!(PROTOCOL, REVIEW_SETUP_SINCE);
+        const { assert!(PROTOCOL >= REVIEW_SETUP_SINCE) };
+    }
+
+    mod gate_session {
+        use super::super::*;
+
+        #[test]
+        fn the_gate_session_comes_with_the_protocol_after_the_review_setup_and_this_build_speaks_it()
+         {
+            assert_eq!(GATE_SESSION_SINCE, REVIEW_SETUP_SINCE + 1);
+            assert_eq!(PROTOCOL, GATE_SESSION_SINCE);
+        }
     }
 
     #[test]
@@ -960,6 +985,7 @@ mod tests {
                     protocol: 1,
                     machine: id,
                     terminal: TerminalId(terminal.parse().unwrap()),
+                    size: None,
                 },
             ),
             (

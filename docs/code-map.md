@@ -45,10 +45,10 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/store/mod.rs` | The SQLite schema, migrations and record upsert. |
 | `crates/foundryd/src/sync/mod.rs` | Peer links, record exchange and catch-up. `crates/foundryd/src/sync/relay.rs` carries a terminal of another machine over a link of its own. |
 | `crates/foundryd/src/tailscale.rs` | This machine's Tailscale addresses and the entry it lists itself under. |
-| `crates/foundryd/src/terminals.rs` | Starts holders, reattaches to them after a restart, relays their bytes. |
+| `crates/foundryd/src/terminals.rs` | Starts holders, reattaches to them after a restart, relays their bytes. `crates/foundryd/src/redraw.rs` turns the bytes a holder kept into the screen they leave, at a viewer's size. |
 | `crates/foundryd/src/update.rs` | Readies newer releases to install and rolls back a trial that does not stay up. |
 | `crates/foundryd/src/usage.rs` | This machine's CPU and memory use, one row a minute, kept 90 days. |
-| `crates/foundryd/src/workspaces/mod.rs` | Bare clones, worktrees, setup commands, pull requests and archiving. |
+| `crates/foundryd/src/workspaces/mod.rs` | Bare clones, worktrees, setup commands, pull requests and archiving. `crates/foundryd/src/workspaces/tidy.rs` archives a quiet workspace whose pull request merged and deletes the build caches of one quiet for 12 hours. |
 
 ## Web areas
 

@@ -77,6 +77,19 @@ impl Inner {
             checkout => checkout,
         };
         let plan = self.plan(project, &clone, &folder, name, &checkout).await?;
+        const ONE_WORKER_PER_CORE: &str = "checkout.workers=0";
+        fn as_worktree(error: WorkspaceError) -> WorkspaceError {
+            match error {
+                WorkspaceError::Git {
+                    command: "-c",
+                    stderr,
+                } => WorkspaceError::Git {
+                    command: "worktree",
+                    stderr,
+                },
+                error => error,
+            }
+        }
         let mut branched = None;
         let made = async {
             let (branch, base) = match &plan {
@@ -111,8 +124,10 @@ impl Inner {
                     });
                     self.git(
                         &clone,
-                        "worktree",
+                        "-c",
                         [
+                            OsStr::new(ONE_WORKER_PER_CORE),
+                            OsStr::new("worktree"),
                             OsStr::new("add"),
                             OsStr::new("--quiet"),
                             OsStr::new("--"),
@@ -120,7 +135,8 @@ impl Inner {
                             OsStr::new(branch),
                         ],
                     )
-                    .await?;
+                    .await
+                    .map_err(as_worktree)?;
                     (Some(branch.as_str()), base.as_str())
                 }
                 Plan::Existing {
@@ -135,8 +151,10 @@ impl Inner {
                     });
                     self.git(
                         &clone,
-                        "worktree",
+                        "-c",
                         [
+                            OsStr::new(ONE_WORKER_PER_CORE),
+                            OsStr::new("worktree"),
                             OsStr::new("add"),
                             OsStr::new("--quiet"),
                             OsStr::new("--no-track"),
@@ -147,14 +165,17 @@ impl Inner {
                             OsStr::new(&format!("refs/remotes/origin/{branch}")),
                         ],
                     )
-                    .await?;
+                    .await
+                    .map_err(as_worktree)?;
                     (Some(branch.as_str()), branch.as_str())
                 }
                 Plan::Detached { sha } => {
                     self.git(
                         &clone,
-                        "worktree",
+                        "-c",
                         [
+                            OsStr::new(ONE_WORKER_PER_CORE),
+                            OsStr::new("worktree"),
                             OsStr::new("add"),
                             OsStr::new("--quiet"),
                             OsStr::new("--detach"),
@@ -163,7 +184,8 @@ impl Inner {
                             OsStr::new(sha),
                         ],
                     )
-                    .await?;
+                    .await
+                    .map_err(as_worktree)?;
                     (None, sha.as_str())
                 }
             };

@@ -958,8 +958,26 @@ exec "$REAL_TAR" "$@"
         }
 
         fn run(&self, key: &str, stdin: &[u8]) -> Output {
+            self.run_in_order(key, stdin, false)
+        }
+
+        fn run_after_exit(&self, key: &str, stdin: &[u8]) -> Output {
+            self.run_in_order(key, stdin, true)
+        }
+
+        fn run_in_order(&self, key: &str, stdin: &[u8], exit_first: bool) -> Output {
             let mut child = self.spawn(key, false);
-            child.stdin.take().unwrap().write_all(stdin).unwrap();
+            let mut input = child.stdin.take().unwrap();
+            if exit_first {
+                child.wait().unwrap();
+            }
+            match input.write_all(stdin) {
+                Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => {
+                    panic!("stdin: {error}")
+                }
+                _ => {}
+            }
+            drop(input);
             child.wait_with_output().unwrap()
         }
     }
@@ -1103,6 +1121,17 @@ exec "$REAL_TAR" "$@"
         let rig = Rig::new();
         fs::create_dir_all(rig.dir().join("foundry")).unwrap();
         let out = rig.run(KEY, b"not a tar");
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(rig.log(), "");
+        assert_eq!(listed(&rig.dir()), BTreeSet::from(["foundry".to_owned()]));
+    }
+
+    #[test]
+    fn the_script_exits_0_and_unpacks_nothing_when_the_folder_is_there_and_it_exited_before_its_stdin_is_written()
+     {
+        let rig = Rig::new();
+        fs::create_dir_all(rig.dir().join("foundry")).unwrap();
+        let out = rig.run_after_exit(KEY, b"not a tar");
         assert!(out.status.success(), "{out:?}");
         assert_eq!(rig.log(), "");
         assert_eq!(listed(&rig.dir()), BTreeSet::from(["foundry".to_owned()]));

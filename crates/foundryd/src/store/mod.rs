@@ -5,7 +5,7 @@
 //! a record arriving late or twice changes nothing. Records are ordered by version, never by
 //! a time: two machines' clocks may disagree.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -437,6 +437,26 @@ impl Store {
         for json in rows {
             if let AnyRecord::Terminal(record) = serde_json::from_str(&json?)? {
                 records.push(record);
+            }
+        }
+        Ok(records)
+    }
+
+    pub fn terminals_by_workspace(
+        &self,
+        owner: MachineId,
+    ) -> Result<HashMap<WorkspaceId, Vec<Record<Terminal>>>, StoreError> {
+        let mut query = self.conn.prepare_cached(
+            "SELECT record FROM records WHERE owner = ?1 AND kind = 'terminal' ORDER BY version",
+        )?;
+        let rows = query.query_map(params![owner.to_string()], |row| row.get::<_, String>(0))?;
+        let mut records: HashMap<WorkspaceId, Vec<Record<Terminal>>> = HashMap::new();
+        for json in rows {
+            if let AnyRecord::Terminal(record) = serde_json::from_str(&json?)? {
+                records
+                    .entry(record.body.workspace)
+                    .or_default()
+                    .push(record);
             }
         }
         Ok(records)

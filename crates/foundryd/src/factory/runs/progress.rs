@@ -434,6 +434,11 @@ impl Seen {
             launch_sent: self.launch_sent,
         })
     }
+
+    pub fn owed_send(&self) -> Option<Sending> {
+        self.sending
+            .filter(|owed| !self.sent_back_attempts.contains(&owed.attempt))
+    }
 }
 
 fn current_of(events: &[RunEvent], seen: &Seen) -> Option<Current> {
@@ -5392,6 +5397,44 @@ mod tests {
                 ..Seen::default()
             };
             assert_eq!(worked_ms_at(&seen, T0 + MINUTE, &[]), u64::MAX);
+        }
+    }
+
+    mod the_owed_send {
+        use super::*;
+
+        const SENDING: Sending = Sending {
+            attempt: 2,
+            run_ordinal: 3,
+        };
+
+        #[test]
+        fn nothing_is_owed_without_a_sending() {
+            let seen = Seen {
+                sent_back_attempts: BTreeSet::from([1]),
+                ..Seen::default()
+            };
+            assert_eq!(seen.owed_send(), None);
+        }
+
+        #[test]
+        fn a_sending_whose_attempt_is_not_sent_back_is_owed() {
+            let seen = Seen {
+                sending: Some(SENDING),
+                sent_back_attempts: BTreeSet::from([1]),
+                ..Seen::default()
+            };
+            assert_eq!(seen.owed_send(), Some(SENDING));
+        }
+
+        #[test]
+        fn a_sending_whose_attempt_is_sent_back_is_not_owed() {
+            let seen = Seen {
+                sending: Some(SENDING),
+                sent_back_attempts: BTreeSet::from([1, 2]),
+                ..Seen::default()
+            };
+            assert_eq!(seen.owed_send(), None);
         }
     }
 

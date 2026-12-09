@@ -175,12 +175,14 @@ impl Served {
                 gateway_url: Some("http://127.0.0.1:9/gateway".into()),
             },
         );
-        let sessions = Arc::new(match factory {
-            Some(factory) => sessions.with_secrets(factory.secrets),
-            None => sessions.with_secrets(Held::with_key()),
-        });
+        let secrets = match factory {
+            Some(factory) => factory.secrets,
+            None => Held::with_key(),
+        };
+        let sessions = Arc::new(sessions.with_secrets(secrets.clone()));
         let hook_router = sessions.router();
-        let api = Api::new(store, peers, terminals, workspaces, sessions, Vec::new());
+        let mut api = Api::new(store, peers, terminals, workspaces, sessions, Vec::new());
+        api.secrets = Some(secrets);
         let kept = api.clone();
         let placing = api.clone();
         let listener = api::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
@@ -1741,6 +1743,10 @@ fn a_worker_route_without_the_carried_mark_or_with_a_browsers_headers_is_404_on_
                 (path.clone(), Some(start)),
                 (format!("/api/workspaces/{workspace}/factory/end"), None),
                 (
+                    format!("/api/workspaces/{workspace}/factory/file"),
+                    Some(json!({"path": ".factory/review-result.txt", "commit": "abc123"})),
+                ),
+                (
                     format!("/api/sessions/{session}/factory/message"),
                     Some(json!({"message": {"line": "hi", "body": null}, "only_if_prompts": null})),
                 ),
@@ -1928,6 +1934,315 @@ fn a_start_on_a_machine_that_refuses_sessions_is_503_and_starts_nothing() {
             assert_eq!(pair.sessions_in(workspace), 0);
         },
     );
+}
+
+mod gate_session {
+    use super::*;
+
+    #[test]
+    fn a_start_with_no_login_starts_one_session_on_the_owner_and_the_same_start_again_answers_it() {
+        isolated(
+            "gate_session::a_start_with_no_login_starts_one_session_on_the_owner_and_the_same_start_again_answers_it",
+            || async {
+                let pair = Pair::start().await;
+                let (status, text) = pair
+                    .call(
+                        "/api/factory/workspaces",
+                        Some(pair.create("fac/12-1", json!({"kind": "none"}))),
+                    )
+                    .await;
+                assert_eq!(status, 201, "{text}");
+                let workspace = workspace_of(&text);
+                let mut start = pair.start_body(LOGIN, "test-model", "high", "/gate demo#12");
+                start.as_object_mut().unwrap().remove("login");
+                let path = format!("/api/workspaces/{workspace}/factory/session");
+
+                let (status, text) = pair.call(&path, Some(start.clone())).await;
+                assert_eq!(status, 201, "{text}");
+                let session = session_of(&text);
+                let (status, text) = pair.call(&path, Some(start)).await;
+
+                assert_eq!(status, 200, "{text}");
+                assert_eq!(session_of(&text), session);
+                assert_eq!(pair.sessions_in(workspace), 1);
+            },
+        );
+    }
+
+    #[test]
+    fn a_gate_start_never_gets_a_login_session_back_and_a_login_start_never_gets_a_gate_session_back()
+     {
+        isolated(
+            "gate_session::a_gate_start_never_gets_a_login_session_back_and_a_login_start_never_gets_a_gate_session_back",
+            || async {
+                let pair = Pair::start().await;
+                let (status, text) = pair
+                    .call(
+                        "/api/factory/workspaces",
+                        Some(pair.create("fac/13-1", json!({"kind": "none"}))),
+                    )
+                    .await;
+                assert_eq!(status, 201, "{text}");
+                let login_workspace = workspace_of(&text);
+                let (status, text) = pair
+                    .call(
+                        "/api/factory/workspaces",
+                        Some(pair.create("fac/13-2", json!({"kind": "none"}))),
+                    )
+                    .await;
+                assert_eq!(status, 201, "{text}");
+                let gate_workspace = workspace_of(&text);
+                let login = pair.start_body(LOGIN, "test-model", "high", "/go demo#13");
+                let mut gate = login.clone();
+                gate.as_object_mut().unwrap().remove("login");
+                let login_path = format!("/api/workspaces/{login_workspace}/factory/session");
+                let gate_path = format!("/api/workspaces/{gate_workspace}/factory/session");
+
+                let (status, text) = pair.call(&login_path, Some(login.clone())).await;
+                assert_eq!(status, 201, "{text}");
+                let (status, text) = pair.call(&login_path, Some(gate.clone())).await;
+                assert_eq!(status, 409, "a gate start against a login session: {text}");
+                assert_eq!(pair.sessions_in(login_workspace), 1, "nothing was started");
+                let (status, text) = pair.call(&login_path, Some(login.clone())).await;
+                assert_eq!(status, 200, "the same kind reuses: {text}");
+
+                let (status, text) = pair.call(&gate_path, Some(gate.clone())).await;
+                assert_eq!(status, 201, "{text}");
+                let (status, text) = pair.call(&gate_path, Some(login)).await;
+                assert_eq!(status, 409, "a login start against a gate session: {text}");
+                assert_eq!(pair.sessions_in(gate_workspace), 1, "nothing was started");
+                let (status, text) = pair.call(&gate_path, Some(gate)).await;
+                assert_eq!(status, 200, "the same kind reuses: {text}");
+            },
+        );
+    }
+}
+
+mod factory_file {
+    use super::*;
+
+    fn head_of(dir: &Path) -> String {
+        let out = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    fn worktree_of(pair: &Pair) -> PathBuf {
+        std::fs::read_dir(pair.on_b.data.path().join("worktrees"))
+            .unwrap()
+            .flat_map(|project| std::fs::read_dir(project.unwrap().path()).unwrap())
+            .map(|branch| branch.unwrap().path())
+            .find(|path| path.join(".git").exists())
+            .unwrap()
+    }
+
+    async fn made(pair: &Pair, name: &str) -> WorkspaceId {
+        let (status, text) = pair
+            .call(
+                "/api/factory/workspaces",
+                Some(pair.create(name, json!({"kind": "none"}))),
+            )
+            .await;
+        assert_eq!(status, 201, "{text}");
+        workspace_of(&text)
+    }
+
+    #[test]
+    fn a_read_called_on_a_is_answered_by_b_with_the_receipt_hidden_and_its_head_status_blobs_and_texts()
+     {
+        isolated(
+            "factory_file::a_read_called_on_a_is_answered_by_b_with_the_receipt_hidden_and_its_head_status_blobs_and_texts",
+            || async {
+                let pair = Pair::start().await;
+                let workspace = made(&pair, "gate-1").await;
+                let worktree = worktree_of(&pair);
+                std::fs::create_dir_all(worktree.join("src")).unwrap();
+                std::fs::create_dir_all(worktree.join("tests")).unwrap();
+                std::fs::write(
+                    worktree.join("src/a.rs"),
+                    "fn a() {}
+",
+                )
+                .unwrap();
+                std::fs::write(
+                    worktree.join("tests/a.rs"),
+                    "#[test]
+fn a() {}
+",
+                )
+                .unwrap();
+                git(&worktree, &["add", "src/a.rs", "tests/a.rs"]);
+                git(&worktree, &["commit", "-q", "-m", "work"]);
+                let commit = head_of(&worktree);
+                std::fs::create_dir_all(worktree.join(".factory")).unwrap();
+                let receipt = format!(
+                    "criterion: One {TOKEN}.
+test: tests/a.rs
+implementation: src/a.rs
+implementation: gone.rs
+result: pass
+"
+                );
+                std::fs::write(worktree.join(".factory/ac-receipt.txt"), &receipt).unwrap();
+                let path = format!("/api/workspaces/{workspace}/factory/file");
+                let ask = json!({"path": ".factory/ac-receipt.txt", "commit": commit});
+
+                let (status, text) = pair.call(&path, Some(ask)).await;
+
+                assert_eq!(status, 200, "{text}");
+                assert!(!text.contains(TOKEN), "the answer holds the token: {text}");
+                let answer: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(answer["head"], commit.as_str());
+                assert_eq!(answer["status"], json!([".factory/"]));
+                assert_eq!(answer["blobs"], json!(["src/a.rs", "tests/a.rs"]));
+                assert_eq!(
+                    answer["texts"],
+                    json!({"tests/a.rs": "#[test]
+fn a() {}
+"})
+                );
+                let shown = answer["text"].as_str().unwrap();
+                assert!(shown.starts_with("criterion: One "), "{shown}");
+                assert!(shown.contains("test: tests/a.rs"), "{shown}");
+            },
+        );
+    }
+
+    #[test]
+    fn a_test_named_by_a_secret_is_left_out_and_the_secret_is_in_no_part_of_the_answer() {
+        isolated(
+            "factory_file::a_test_named_by_a_secret_is_left_out_and_the_secret_is_in_no_part_of_the_answer",
+            || async {
+                let pair = Pair::start().await;
+                let workspace = made(&pair, "gate-1").await;
+                let worktree = worktree_of(&pair);
+                std::fs::create_dir_all(worktree.join("tests")).unwrap();
+                let secret_test = format!("tests/{TOKEN}.rs");
+                std::fs::write(worktree.join(&secret_test), "#[test]\nfn a() {}\n").unwrap();
+                std::fs::write(worktree.join("tests/b.rs"), "#[test]\nfn b() {}\n").unwrap();
+                git(&worktree, &["add", "tests"]);
+                git(&worktree, &["commit", "-q", "-m", "work"]);
+                let commit = head_of(&worktree);
+                std::fs::create_dir_all(worktree.join(".factory")).unwrap();
+                let receipt = format!(
+                    "criterion: One.\ntest: {secret_test}\ntest: tests/b.rs\nimplementation: src/a.rs\nresult: pass\n"
+                );
+                std::fs::write(worktree.join(".factory/ac-receipt.txt"), &receipt).unwrap();
+                let path = format!("/api/workspaces/{workspace}/factory/file");
+                let ask = json!({"path": ".factory/ac-receipt.txt", "commit": commit});
+
+                let (status, text) = pair.call(&path, Some(ask)).await;
+
+                assert_eq!(status, 200, "{text}");
+                assert!(!text.contains(TOKEN), "the answer holds the token: {text}");
+                let answer: Value = serde_json::from_str(&text).unwrap();
+                let texts = answer["texts"].as_object().unwrap();
+                assert_eq!(texts.keys().collect::<Vec<_>>(), vec!["tests/b.rs"]);
+            },
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_not_there_has_no_text() {
+        isolated(
+            "factory_file::a_file_that_is_not_there_has_no_text",
+            || async {
+                let pair = Pair::start().await;
+                let workspace = made(&pair, "gate-1").await;
+                let commit = head_of(&worktree_of(&pair));
+                let path = format!("/api/workspaces/{workspace}/factory/file");
+                let ask = json!({"path": ".factory/review-result.txt", "commit": commit});
+
+                let (status, text) = pair.call(&path, Some(ask)).await;
+
+                assert_eq!(status, 200, "{text}");
+                let answer: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(answer["text"], Value::Null);
+                assert_eq!(answer["blobs"], json!([]));
+                assert_eq!(answer["texts"], json!({}));
+            },
+        );
+    }
+
+    #[test]
+    fn a_path_outside_the_two_files_a_bad_commit_or_another_field_is_422() {
+        isolated(
+            "factory_file::a_path_outside_the_two_files_a_bad_commit_or_another_field_is_422",
+            || async {
+                let pair = Pair::start().await;
+                let workspace = made(&pair, "gate-1").await;
+                let path = format!("/api/workspaces/{workspace}/factory/file");
+                for ask in [
+                    json!({"path": ".factory/other.txt", "commit": "abc123"}),
+                    json!({"path": "../.factory/ac-receipt.txt", "commit": "abc123"}),
+                    json!({"path": ".factory/ac-receipt.txt", "commit": "--all"}),
+                    json!({"path": ".factory/ac-receipt.txt", "commit": ""}),
+                    json!({"path": ".factory/ac-receipt.txt", "commit": "abc123", "more": 1}),
+                    json!({"path": ".factory/ac-receipt.txt"}),
+                ] {
+                    let (status, text) = pair.call(&path, Some(ask.clone())).await;
+                    assert_eq!(status, 422, "{ask}: {text}");
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn a_commit_that_is_not_a_commit_of_the_worktree_is_422_and_a_failed_git_call_is_503_and_frees_the_workspace()
+     {
+        isolated(
+            "factory_file::a_commit_that_is_not_a_commit_of_the_worktree_is_422_and_a_failed_git_call_is_503_and_frees_the_workspace",
+            || async {
+                let pair = Pair::start().await;
+                let workspace = made(&pair, "gate-1").await;
+                let worktree = worktree_of(&pair);
+                let commit = head_of(&worktree);
+                let path = format!("/api/workspaces/{workspace}/factory/file");
+                let ask =
+                    |commit: &str| json!({"path": ".factory/review-result.txt", "commit": commit});
+
+                let (status, text) = pair.call(&path, Some(ask(&"1".repeat(40)))).await;
+                assert_eq!(status, 422, "{text}");
+
+                let link = std::fs::read_to_string(worktree.join(".git")).unwrap();
+                std::fs::write(worktree.join(".git"), "gitdir: /nonexistent\n").unwrap();
+                let (status, text) = pair.call(&path, Some(ask(&commit))).await;
+                assert_eq!(status, 503, "{text}");
+                std::fs::write(worktree.join(".git"), link).unwrap();
+
+                let (status, text) = tokio::time::timeout(
+                    Duration::from_secs(20),
+                    pair.call(&path, Some(ask(&commit))),
+                )
+                .await
+                .expect("the workspace's lifecycle lock was released");
+                assert_eq!(status, 200, "{text}");
+            },
+        );
+    }
+
+    #[test]
+    fn a_workspace_another_machine_owns_is_404_where_the_call_is_answered() {
+        isolated(
+            "factory_file::a_workspace_another_machine_owns_is_404_where_the_call_is_answered",
+            || async {
+                let pair = Pair::start().await;
+                let workspace = made(&pair, "gate-1").await;
+                let path = format!("/api/workspaces/{workspace}/factory/file");
+                let ask = json!({"path": ".factory/ac-receipt.txt", "commit": "a".repeat(40)});
+
+                let (status, text) = pair
+                    .on_a
+                    .post_with(&path, Some(ask), &[(CARRIED, "1".into())])
+                    .await;
+
+                assert_eq!(status, 404, "{text}");
+            },
+        );
+    }
 }
 
 #[test]
