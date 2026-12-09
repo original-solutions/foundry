@@ -2382,13 +2382,13 @@ impl<'a> VimsWorker<'a> {
             ..
         } = &followed
         {
+            self.state.clear_wait(id, self.now_ms());
             self.write(run, |vims| {
                 if !vims.workspaces.iter().any(|w| w.role == role) {
                     vims.workspaces
                         .push(self.found_entry(role, attempt, workspace.clone()));
                 }
             })?;
-            self.state.clear_wait(id, self.now_ms());
             self.state.create_settled(id);
             let done = self.complete_found(vims, run, role, shape, operation, workspace.clone());
             return self.after_found(id, role, done);
@@ -3296,7 +3296,7 @@ impl Worker for VimsWorker<'_> {
             self.followed(vims, &run, role, self.create_from(&run, role)),
         )?;
         if !matches!(followed, Followed::Taken { .. }) && self.entry(&run, role).is_some() {
-            return self.held(id, &run, Err(no_longer_shown(&run, role)));
+            return Err(no_longer_shown(&run, role));
         }
         if !matches!(followed, Followed::Never(1)) {
             return self.create_found(vims, &run, role, &shape, followed);
