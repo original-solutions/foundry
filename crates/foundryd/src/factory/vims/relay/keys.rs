@@ -252,13 +252,7 @@ mod tests {
         use uuid::Uuid;
 
         use super::super::*;
-
-        fn vims_accepts(key: &str) -> bool {
-            (8..=128).contains(&key.len())
-                && key
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-'))
-        }
+        use crate::factory::vims::keys::accepted;
 
         fn every_session_step_at_its_longest() -> Vec<SessionStep> {
             let machine = MachineId(Uuid::from_u128(u128::MAX));
@@ -321,11 +315,11 @@ mod tests {
             let workspace = WorkspaceId(Uuid::from_u128(u128::MAX));
             for step in every_session_step_at_its_longest() {
                 let key = session_key(session, &step, u32::MAX);
-                assert!(vims_accepts(&key), "{key} ({} chars)", key.len());
+                assert!(accepted(&key), "{key} ({} chars)", key.len());
             }
             for step in every_workspace_step_at_its_longest() {
                 let key = workspace_key(workspace, &step, u32::MAX);
-                assert!(vims_accepts(&key), "{key} ({} chars)", key.len());
+                assert!(accepted(&key), "{key} ({} chars)", key.len());
             }
         }
     }

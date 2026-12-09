@@ -116,13 +116,21 @@ impl Step {
 /// The idempotency key of `step` on the workspace of `role` in `run`, at `attempt` (the first
 /// is 1). The run names the repo, the issue and the run's own attempt.
 pub fn key(run: &RunId, role: Role, step: &Step, attempt: u32) -> String {
-    let joined = |run: &dyn fmt::Display, attempt: u32| {
+    let joined = |run: &dyn fmt::Display, step: &dyn fmt::Display, attempt: u32| {
         format!("{ROOT}{SEPARATOR}{run}{SEPARATOR}{role}{SEPARATOR}{step}{SEPARATOR}{attempt}")
     };
-    if joined(run, u32::MAX).len() <= LONGEST {
-        return joined(run, attempt);
-    }
-    joined(&hashed(run), attempt)
+    let run_hashed = hashed(&run.to_string());
+    let step_hashed = match step {
+        Step::Cancel(operation) => format!("cancel{SEPARATOR}{}", hashed(operation)),
+        other => other.to_string(),
+    };
+    let forms: [(&dyn fmt::Display, &dyn fmt::Display); 3] =
+        [(run, step), (run, &step_hashed), (&run_hashed, step)];
+    let (run, step) = forms
+        .into_iter()
+        .find(|(run, step)| accepted(&joined(*run, *step, u32::MAX)))
+        .unwrap_or((&run_hashed, &step_hashed));
+    joined(run, step, attempt)
 }
 
 pub const ROOT: &str = "foundry";
@@ -136,8 +144,8 @@ pub fn accepted(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-'))
 }
 
-fn hashed(run: &RunId) -> String {
-    format!("h{}", &crate::factory::text::sha256(&run.to_string())[..32])
+fn hashed(text: &str) -> String {
+    format!("h{}", &crate::factory::text::sha256(text)[..32])
 }
 
 #[cfg(test)]
@@ -346,11 +354,18 @@ mod tests {
 
         use super::super::*;
 
-        fn vims_accepts(key: &str) -> bool {
-            (8..=128).contains(&key.len())
-                && key
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-'))
+        #[test]
+        fn accepted_is_the_rule_vims_was_probed_with() {
+            let eight = "foundry1";
+            assert!(accepted(eight));
+            assert!(accepted(&"a".repeat(128)));
+            assert!(accepted("foundry:a.b_c-D9"));
+            assert!(!accepted(&eight[..7]));
+            assert!(!accepted(&"a".repeat(129)));
+            for refused in ['/', '=', '+', '~', '@', ' ', 'é'] {
+                let key = format!("foundry:{refused}:1");
+                assert!(!accepted(&key), "{key}");
+            }
         }
 
         fn longest_run() -> RunId {
@@ -420,9 +435,41 @@ mod tests {
             for role in every_role_at_its_longest() {
                 for step in every_step_at_its_longest() {
                     let key = key(&longest_run(), role, &step, u32::MAX);
-                    assert!(vims_accepts(&key), "{key} ({} chars)", key.len());
+                    assert!(accepted(&key), "{key} ({} chars)", key.len());
                 }
             }
+        }
+
+        #[test]
+        fn a_cancel_of_an_operation_id_vims_would_not_take_in_a_key_names_it_by_its_hash() {
+            let long = format!("op_{}", "x".repeat(200));
+            for operation in [long.as_str(), "op/1", "op=1", "op 1", "opé1"] {
+                let step = Step::Cancel(operation.to_owned());
+                for role in every_role_at_its_longest() {
+                    for run in [longest_run(), RunId::new("acme/widgets", 7, 1).unwrap()] {
+                        let first = key(&run, role, &step, 1);
+                        let last = key(&run, role, &step, u32::MAX);
+                        assert!(accepted(&first), "{first}");
+                        assert!(accepted(&last), "{last}");
+                        assert_eq!(base(&first), base(&last));
+                    }
+                }
+            }
+            let run = RunId::new("acme/widgets", 7, 1).unwrap();
+            let cancel =
+                |operation: &str| key(&run, Role::Build, &Step::Cancel(operation.to_owned()), 1);
+            assert_eq!(
+                cancel("op/1"),
+                format!(
+                    "foundry:acme__widgets__7__1:build:cancel:{}:1",
+                    hashed("op/1")
+                )
+            );
+            assert_ne!(cancel("op/1"), cancel("op/2"));
+            assert_eq!(
+                cancel("op_01M8WM7A34HVNK2R3VWJFTFB53"),
+                "foundry:acme__widgets__7__1:build:cancel:op_01M8WM7A34HVNK2R3VWJFTFB53:1"
+            );
         }
 
         #[test]
@@ -477,10 +524,10 @@ mod tests {
                     .bytes()
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
             );
-            assert!(vims_accepts(&first), "{first}");
+            assert!(accepted(&first), "{first}");
             let last = key(&over, Role::Build, &Step::Create, u32::MAX);
             assert_eq!(base(&first), base(&last));
-            assert!(vims_accepts(&last), "{last}");
+            assert!(accepted(&last), "{last}");
         }
 
         #[test]
