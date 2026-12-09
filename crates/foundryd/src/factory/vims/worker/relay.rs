@@ -245,7 +245,7 @@ impl VimsWorker<'_> {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .newest_host_session(session);
-            let ran = || self.launched_in(&run, session);
+            let ran = || relay.launched(&run, session);
             let Unowned::Run { vims, power } = unowned(&run, &entry, record, ran) else {
                 continue;
             };
@@ -281,14 +281,7 @@ impl VimsWorker<'_> {
         });
     }
 
-    fn launched_in(&self, run: &RunId, session: SessionId) -> Result<bool, StoreError> {
-        self.store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .run_has_event_of(run, names::SESSION_LAUNCHED, &session.to_string())
-    }
-
-    fn not_the_runs(&self, run: &RunId, entry: &VimsWorkspace) -> bool {
+    fn not_the_runs(&self, relay: &Relay, run: &RunId, entry: &VimsWorkspace) -> bool {
         let session = session_id(run, entry.role);
         let record = self
             .store
@@ -296,7 +289,7 @@ impl VimsWorker<'_> {
             .unwrap_or_else(PoisonError::into_inner)
             .newest_host_session(session);
         let unrecorded = matches!(record, Ok(None));
-        let ran = || self.launched_in(run, session);
+        let ran = || relay.launched(run, session);
         unrecorded && matches!(unowned(run, entry, record, ran), Unowned::NotRun)
     }
 
@@ -628,7 +621,7 @@ impl VimsWorker<'_> {
             return Err(SendRefused::NoSuchSession);
         }
         if !relay.owns(session) {
-            if self.not_the_runs(run, entry) {
+            if self.not_the_runs(relay, run, entry) {
                 return Err(SendRefused::NoSuchSession);
             }
             return Err(SendRefused::Failed {
@@ -785,7 +778,7 @@ impl VimsWorker<'_> {
             return end(sent);
         }
         match relay.with(session, |owner, ctx| (owner.kill(ctx), owner.sent())) {
-            None if self.not_the_runs(run, entry) => Ok(()),
+            None if self.not_the_runs(relay, run, entry) => Ok(()),
             None => Err(WorkerError::Unreachable(
                 "the relay holds no owner for the session yet, so it is not killed yet".into(),
             )),
