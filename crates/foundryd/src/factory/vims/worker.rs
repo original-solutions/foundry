@@ -591,8 +591,9 @@ impl VimsState {
         now: Duration,
         now_ms: u64,
         excuse: bool,
-    ) {
+    ) -> bool {
         let mut inner = self.lock();
+        let before = inner.waits.get(&workspace).map(|wait| wait.reason.clone());
         let wait = inner
             .waits
             .entry(workspace)
@@ -611,8 +612,10 @@ impl VimsState {
             reason.clone_into(&mut wait.reason);
         }
         wait.behind = None;
+        let changed = before.as_deref() != Some(wait.reason.as_str());
         let run = wait.run.clone();
         inner.keep_span(run, closed);
+        changed
     }
 
     /// Notes that Vims refused the create or start of `workspace` for `limit` at `now` on the
@@ -2346,6 +2349,23 @@ impl<'a> VimsWorker<'a> {
         self.settle_found(workspace_id(run, role), role, done)
     }
 
+    fn held<T>(
+        &self,
+        workspace: WorkspaceId,
+        run: &RunId,
+        result: Result<T, WorkerError>,
+    ) -> Result<T, WorkerError> {
+        result.inspect_err(|error| {
+            let reason = error.clone().into_reason();
+            let changed =
+                self.state
+                    .hold(workspace, run, &reason, self.now(), self.now_ms(), false);
+            if changed {
+                tracing::warn!("factory: the create of {run} cannot go ahead: {reason}");
+            }
+        })
+    }
+
     fn create_found(
         &self,
         vims: &dyn Vims,
@@ -2362,6 +2382,7 @@ impl<'a> VimsWorker<'a> {
             ..
         } = &followed
         {
+            self.state.clear_wait(id, self.now_ms());
             self.write(run, |vims| {
                 if !vims.workspaces.iter().any(|w| w.role == role) {
                     vims.workspaces
@@ -2372,10 +2393,10 @@ impl<'a> VimsWorker<'a> {
             let done = self.complete_found(vims, run, role, shape, operation, workspace.clone());
             return self.after_found(id, role, done);
         }
-        let (commit, setup) = self.setup(shape)?;
-        let chosen = self.template(vims)?;
+        let (commit, setup) = self.held(id, run, self.setup(shape))?;
+        let chosen = self.held(id, run, self.template(vims))?;
         let gate = match self.scope.options.gate_template() {
-            Some(name) => self.chosen(vims, name)?,
+            Some(name) => self.held(id, run, self.chosen(vims, name))?,
             None => Chosen {
                 source: chosen.source.clone(),
                 path: chosen.path.clone(),
@@ -2389,7 +2410,9 @@ impl<'a> VimsWorker<'a> {
             gate_path: Some(gate.path),
             ..self.found_entry(role, attempt, None)
         };
-        self.write(run, |vims| vims.workspaces.push(entry))?;
+        let written = self.write(run, |vims| vims.workspaces.push(entry));
+        self.held(id, run, written)?;
+        self.state.clear_wait(id, self.now_ms());
         self.state.keep_checkout(id, &chosen.path);
         if let Followed::Refused { refusal, .. } = followed {
             self.cannot(
@@ -3267,8 +3290,13 @@ impl Worker for VimsWorker<'_> {
         }
         let shape = Shape::of(&request.checkout)?;
         let vims = self.client()?;
-        let followed = self.followed(vims, &run, role, self.create_from(&run, role))?;
+        let followed = self.held(
+            id,
+            &run,
+            self.followed(vims, &run, role, self.create_from(&run, role)),
+        )?;
         if !matches!(followed, Followed::Taken { .. }) && self.entry(&run, role).is_some() {
+            self.state.clear_wait(id, self.now_ms());
             return Err(no_longer_shown(&run, role));
         }
         if !matches!(followed, Followed::Never(1)) {
@@ -3282,19 +3310,18 @@ impl Worker for VimsWorker<'_> {
         };
         let asked = key(&run, role, &Step::Create, 1);
         self.start_room(vims, &run, id, None, (turn, asked), |sizes| sizes.build)?;
-        self.state.clear_wait(id, self.now_ms());
         // Read before every round's first create, never copied from another role's.
-        let chosen = self.template(vims)?;
+        let chosen = self.held(id, &run, self.template(vims))?;
         // The key the round's gates are made from, kept with the round's first create: the gate
         // template's, or the build template's own when the project names none.
         let gate = match self.scope.options.gate_template() {
-            Some(name) => self.chosen(vims, name)?,
+            Some(name) => self.held(id, &run, self.chosen(vims, name))?,
             None => Chosen {
                 source: chosen.source.clone(),
                 path: chosen.path.clone(),
             },
         };
-        let (commit, setup) = self.setup(&shape)?;
+        let (commit, setup) = self.held(id, &run, self.setup(&shape))?;
         let entry = VimsWorkspace {
             role,
             source: chosen.source,
@@ -3314,12 +3341,14 @@ impl Worker for VimsWorker<'_> {
             rederived: false,
             vcpu: self.machine_vcpu(role),
         };
-        self.write(&run, |vims| {
+        let written = self.write(&run, |vims| {
             vims.workspaces.push(entry.clone());
             if !request.turn_mode.is_headless() {
                 vims.turn_mode = request.turn_mode;
             }
-        })?;
+        });
+        self.held(id, &run, written)?;
+        self.state.clear_wait(id, self.now_ms());
         self.state.keep_checkout(id, &chosen.path);
         let sent = self.send_step(vims, &run, &entry, &Step::Create, 1)?;
         self.sent(&run, &entry, &Step::Create, 1, sent)?;

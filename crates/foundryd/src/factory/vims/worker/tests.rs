@@ -3182,6 +3182,370 @@ fn a_create_held_back_for_room_sends_nothing_records_nothing_and_waits_with_the_
     assert_eq!(HostWorker::host_state(&worker).unwrap().waits, None);
 }
 
+const LOOKUP_REFUSED: &str = "looking up the create of the build workspace: \
+     Vims refused it: INVALID_ARGUMENT: idempotencyKey is invalid";
+
+fn lookup_refused(rig: &Rig) {
+    rig.fake.on(
+        "operation list",
+        Reply::refused("INVALID_ARGUMENT", "idempotencyKey is invalid"),
+    );
+}
+
+#[test]
+fn a_create_whose_lookup_vims_refuses_waits_on_the_reason_until_a_later_pass_gets_past_it() {
+    let rig = Rig::new();
+    lookup_refused(&rig);
+    let Err(WorkerError::Unreachable(said)) = rig.create_build() else {
+        panic!("a lookup Vims refuses stops the create");
+    };
+    assert_eq!(said, LOOKUP_REFUSED);
+    assert_eq!(rig.calls_of("new").len(), 0);
+    assert_eq!(
+        rig.place(&rig.worker()).waits_on.as_deref(),
+        Some(LOOKUP_REFUSED)
+    );
+    rig.on("templates show", &template()).on("new", NEW_OP);
+    rig.create_build().unwrap();
+    assert_eq!(rig.place(&rig.worker()).waits_on, None);
+}
+
+#[test]
+fn a_create_sent_after_its_lookup_was_refused_no_longer_waits_though_vims_does_not_answer_it() {
+    let rig = Rig::new();
+    lookup_refused(&rig);
+    rig.create_build().unwrap_err();
+    rig.on("templates show", &template());
+    rig.fake.on("new", Reply::timeout());
+    let _ = rig.create_build();
+    assert_eq!(rig.calls_of("new").len(), 1);
+    assert_eq!(rig.place(&rig.worker()).waits_on, None);
+}
+
+#[test]
+fn a_recorded_create_vims_no_longer_lists_no_longer_waits_on_the_lookup_that_found_it_gone() {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.fake.on("show", Reply::timeout());
+    let _ = rig.create_build();
+    assert_eq!(rig.entry().commit, "");
+    let state: Arc<VimsState> = Arc::default();
+    lookup_refused(&rig);
+    rig.worker_with(state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap_err();
+    assert_eq!(
+        rig.place(&rig.worker_with(state.clone()))
+            .waits_on
+            .as_deref(),
+        Some(LOOKUP_REFUSED)
+    );
+    rig.fake.when(
+        "operation list",
+        &format!("{KEY}:create:1"),
+        Reply::ok("[]"),
+    );
+    let Err(error) = rig
+        .worker_with(state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+    else {
+        panic!("a create whose workspace is known is never sent again");
+    };
+    assert!(error.into_reason().contains("no longer shows"));
+    assert_eq!(rig.place(&rig.worker_with(state.clone())).waits_on, None);
+}
+
+#[test]
+fn a_create_whose_template_cannot_be_read_waits_on_the_reason() {
+    let rig = Rig::new();
+    rig.fake.on("templates show", Reply::timeout());
+    let Err(error) = rig.create_build() else {
+        panic!("a template Vims does not show stops the create");
+    };
+    let said = error.into_reason();
+    assert_eq!(rig.calls_of("new").len(), 0);
+    assert_eq!(
+        rig.place(&rig.worker()).waits_on.as_deref(),
+        Some(said.as_str())
+    );
+}
+
+#[test]
+fn a_create_whose_base_cannot_be_read_waits_on_the_reason() {
+    let rig = Rig::new();
+    rig.on("templates show", &template());
+    rig.hub.tips.lock().unwrap().insert(
+        "main".into(),
+        Err(TrackerError::Timeout {
+            command: "gh api".into(),
+            seconds: 30,
+        }),
+    );
+    let Err(error) = rig.create_build() else {
+        panic!("a base the hub does not answer stops the create");
+    };
+    let said = error.into_reason();
+    assert!(rig.record().is_empty());
+    assert_eq!(
+        rig.place(&rig.worker()).waits_on.as_deref(),
+        Some(said.as_str())
+    );
+}
+
+#[test]
+fn a_create_whose_gate_template_cannot_be_read_waits_on_the_reason() {
+    let rig = Rig::new();
+    rig.on("templates show", &template());
+    rig.fake.on("templates show", Reply::timeout());
+    let mut scope = Rig::scope();
+    scope.options.gate_template = "gates".into();
+    let worker = VimsWorker::read(
+        Some(rig.spy.clone()),
+        rig.state.clone(),
+        &rig.store,
+        &AlwaysHeld(3),
+        &rig.hub,
+        scope,
+    )
+    .unwrap()
+    .with_wall(rig.wall());
+    let Err(error) = worker.create(VIMS, new_branch("fac/7-1", "main")) else {
+        panic!("a gate template Vims does not show stops the create");
+    };
+    let said = error.into_reason();
+    assert_eq!(rig.calls_of("templates show").len(), 2);
+    assert_eq!(rig.calls_of("new").len(), 0);
+    assert_eq!(
+        rig.place(&rig.worker()).waits_on.as_deref(),
+        Some(said.as_str())
+    );
+}
+
+#[test]
+fn a_create_found_taken_after_its_lookup_was_refused_no_longer_waits() {
+    let rig = Rig::new();
+    lookup_refused(&rig);
+    rig.create_build().unwrap_err();
+    assert_eq!(
+        rig.place(&rig.worker()).waits_on.as_deref(),
+        Some(LOOKUP_REFUSED)
+    );
+    rig.on(
+        "operation list",
+        r#"[{"id":"op_new","status":"running","workspaceId":"wsp_1"}]"#,
+    );
+    rig.on("operation show", NEW_OP);
+    rig.on("templates show", &template());
+    rig.on(
+        "show",
+        r#"{"id":"wsp_1","status":"running","versions":{"base":{"variantDigest":"sha256:abc123"}}}"#,
+    );
+    assert_eq!(rig.create_build().unwrap(), build_id());
+    assert_eq!(rig.calls_of("new").len(), 0);
+    assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_1"));
+    assert_eq!(rig.place(&rig.worker()).waits_on, None);
+}
+
+#[test]
+fn a_create_found_taken_whose_record_cannot_be_written_no_longer_waits_on_its_lookup() {
+    let rig = Rig::new();
+    lookup_refused(&rig);
+    rig.create_build().unwrap_err();
+    rig.on(
+        "operation list",
+        r#"[{"id":"op_new","status":"running","workspaceId":"wsp_1"}]"#,
+    );
+    let guard = HeldFor::new(0).at(3);
+    let Err(error) =
+        lapsing(&rig, rig.state.clone(), &guard).create(VIMS, new_branch("fac/7-1", "main"))
+    else {
+        panic!("a lost lease stops the create");
+    };
+    assert!(error.into_reason().contains("lease"));
+    assert!(rig.record().is_empty());
+    assert_eq!(
+        HostWorker::host_place(&rig.worker(), &run()).and_then(|place| place.waits_on),
+        None
+    );
+}
+
+fn a_lost_create_vims_refused(rig: &Rig) -> Arc<VimsState> {
+    old_new(rig, 1, Reply::refused("INVALID_ARGUMENT", "no such source"));
+    Arc::default()
+}
+
+fn waits_on_its_error(rig: &Rig, worker: &VimsWorker<'_>, state: &Arc<VimsState>) -> String {
+    let Err(error) = worker.create(VIMS, new_branch("fac/7-1", "main")) else {
+        panic!("a create that cannot go ahead is an error");
+    };
+    let said = error.into_reason();
+    assert!(rig.record().is_empty());
+    assert_eq!(
+        rig.place(&rig.worker_with(state.clone()))
+            .waits_on
+            .as_deref(),
+        Some(said.as_str())
+    );
+    said
+}
+
+#[test]
+fn a_create_found_refused_whose_template_cannot_be_read_waits_on_the_reason_until_it_is_recorded() {
+    let rig = Rig::new();
+    let state = a_lost_create_vims_refused(&rig);
+    rig.fake.on("templates show", Reply::timeout());
+    waits_on_its_error(&rig, &rig.worker_with(state.clone()), &state);
+    rig.on("templates show", &template());
+    let worker = rig.worker_with(state.clone());
+    worker.create(VIMS, new_branch("fac/7-1", "main")).unwrap();
+    assert_eq!(rig.entry().attempts["create"], 1);
+    assert_eq!(rig.place(&worker).waits_on, None);
+}
+
+#[test]
+fn a_create_found_refused_whose_base_cannot_be_read_waits_on_the_reason() {
+    let rig = Rig::new();
+    let state = a_lost_create_vims_refused(&rig);
+    rig.on("templates show", &template());
+    rig.hub.tips.lock().unwrap().insert(
+        "main".into(),
+        Err(TrackerError::Timeout {
+            command: "gh api".into(),
+            seconds: 30,
+        }),
+    );
+    waits_on_its_error(&rig, &rig.worker_with(state.clone()), &state);
+}
+
+#[test]
+fn a_create_found_refused_whose_gate_template_cannot_be_read_waits_on_the_reason() {
+    let rig = Rig::new();
+    let state = a_lost_create_vims_refused(&rig);
+    rig.on("templates show", &template());
+    rig.fake.on("templates show", Reply::timeout());
+    let mut scope = Rig::scope();
+    scope.options.gate_template = "gates".into();
+    let worker = VimsWorker::read(
+        Some(rig.spy.clone()),
+        state.clone(),
+        &rig.store,
+        &AlwaysHeld(3),
+        &rig.hub,
+        scope,
+    )
+    .unwrap()
+    .with_wall(rig.wall());
+    waits_on_its_error(&rig, &worker, &state);
+    assert_eq!(rig.calls_of("templates show").len(), 2);
+}
+
+#[test]
+fn a_create_found_refused_whose_record_cannot_be_written_waits_on_the_reason() {
+    let rig = Rig::new();
+    let state = a_lost_create_vims_refused(&rig);
+    rig.on("templates show", &template());
+    let guard = HeldFor::new(0).at(3);
+    let said = waits_on_its_error(&rig, &lapsing(&rig, state.clone(), &guard), &state);
+    assert!(said.contains("lease"), "{said}");
+}
+
+#[test]
+fn a_create_whose_record_cannot_be_written_waits_on_the_reason_and_sends_nothing() {
+    let rig = Rig::new();
+    rig.on("templates show", &template());
+    let state: Arc<VimsState> = Arc::default();
+    let guard = HeldFor::new(0).at(3);
+    let said = waits_on_its_error(&rig, &lapsing(&rig, state.clone(), &guard), &state);
+    assert!(said.contains("lease"), "{said}");
+    assert_eq!(rig.calls_of("templates show").len(), 1);
+    assert!(rig.calls_of("new").is_empty());
+}
+
+#[test]
+fn a_create_that_cannot_go_ahead_counts_toward_the_run_s_minutes() {
+    let rig = Rig::new();
+    rig.running(8);
+    rig.running(9);
+    rig.on("templates show", &template());
+    rig.paced(8, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap_err();
+    lookup_refused(&rig);
+    rig.paced(8, 160)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap_err();
+    assert_eq!(
+        rig.place(&rig.paced(8, 400)).waits_on.as_deref(),
+        Some(LOOKUP_REFUSED)
+    );
+    assert_eq!(rig.state.excused(&run(), 400_000), [(100_000, 160_000)]);
+}
+
+#[test]
+fn the_holder_warns_once_when_a_run_s_create_wait_begins_and_once_when_its_reason_changes() {
+    let logged = crate::test_log::Logged::default();
+    let _capture = logged.capture();
+    let rig = Rig::new();
+    lookup_refused(&rig);
+    rig.create_build().unwrap_err();
+    lookup_refused(&rig);
+    rig.create_build().unwrap_err();
+    let warnings = logged.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains(&run().to_string()), "{warnings:?}");
+    assert!(warnings[0].contains(LOOKUP_REFUSED), "{warnings:?}");
+    rig.fake.on("operation list", Reply::timeout());
+    let Err(error) = rig.create_build() else {
+        panic!("a lookup with no answer stops the create");
+    };
+    let changed = error.into_reason();
+    let warnings = logged.warnings();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings[1].contains(&changed), "{warnings:?}");
+}
+
+#[test]
+fn a_create_found_whose_template_cannot_be_read_while_it_waits_on_a_limit_refusal_keeps_that_wait_excused_and_warns_nothing()
+ {
+    let logged = crate::test_log::Logged::default();
+    let _capture = logged.capture();
+    let rig = Rig::new();
+    old_new(
+        &rig,
+        1,
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    let refused = "Vims refused it: QUOTA_EXCEEDED: the quota is spent";
+    rig.state.refuse(
+        build_id(),
+        &run(),
+        refused,
+        Limit::Quota,
+        Duration::from_secs(100),
+        100_000,
+    );
+    rig.fake.on("templates show", Reply::timeout());
+    let Err(error) = rig
+        .paced(8, 160)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+    else {
+        panic!("a template Vims does not show stops the create");
+    };
+    assert!(error.into_reason().contains("template"));
+    assert!(rig.record().is_empty());
+    assert_eq!(rig.calls_of("new").len(), 1);
+    assert_eq!(
+        rig.place(&rig.paced(8, 400)).waits_on.as_deref(),
+        Some(refused)
+    );
+    let warnings = logged.warnings();
+    assert!(
+        !warnings.iter().any(|w| w.contains("cannot go ahead")),
+        "{warnings:?}"
+    );
+    assert_eq!(rig.state.excused(&run(), 400_000), [(100_000, 400_000)]);
+}
+
 fn peer() -> MachineId {
     MachineId(uuid::Uuid::from_u128(0x22))
 }
