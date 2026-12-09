@@ -1239,6 +1239,24 @@ fn a_failure_reads_the_same_after_a_restart() {
     assert_eq!(rig.exec_keys().len(), 3);
 }
 
+#[test]
+fn a_provision_failure_s_tail_holds_what_it_printed_on_stderr() {
+    let rig = Rig::new();
+    rig.on(
+        "operation logs",
+        &real::streamed("fatal: could not read from remote repository\n", "", 2),
+    );
+    build_ending(&rig, r#"{"id":"op_3","status":"succeeded","exitCode":2}"#).unwrap();
+    let tail = rig
+        .worker()
+        .tail(setup_terminal(&run(), Role::Build))
+        .unwrap();
+    assert!(
+        tail.contains("fatal: could not read from remote repository"),
+        "{tail}"
+    );
+}
+
 // A failed step whose logs cannot be read (#702).
 
 #[test]

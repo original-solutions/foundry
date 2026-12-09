@@ -1546,8 +1546,8 @@ fn a_failed_gate_is_sent_back_and_passes_on_the_retry_spending_one_of_gate_retri
             for k in 1..=2 {
                 let gate = &calls[keyed(&format!("{run}:g{k}:create:1"))];
                 assert_eq!(
-                    gate.argv()[..4],
-                    ["new", "golden:abc123", "--egress", "closed"]
+                    gate.argv()[..5],
+                    ["new", "golden:abc123", "--no-wait", "--egress", "closed"]
                 );
                 // Granted, fetched, the grant gone, then checked out at the head with no branch.
                 let order = ["grant", "fetch", "ungrant", "checkout", "gate:1"]

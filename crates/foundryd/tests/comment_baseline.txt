@@ -75,7 +75,7 @@ crates/foundryd/src/factory/runs/start.rs 245
 crates/foundryd/src/factory/runs/stop.rs 321
 crates/foundryd/src/factory/status.rs 79
 crates/foundryd/src/factory/text.rs 78
-crates/foundryd/src/factory/vims/answer.rs 89
+crates/foundryd/src/factory/vims/answer.rs 86
 crates/foundryd/src/factory/vims/cli.rs 71
 crates/foundryd/src/factory/vims/fake.rs 45
 crates/foundryd/src/factory/vims/gate.rs 39

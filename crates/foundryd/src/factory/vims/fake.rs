@@ -398,12 +398,21 @@ impl Vims for FakeVims {
 }
 
 pub mod real {
+    use std::sync::LazyLock;
+
     use serde_json::{Value, json};
 
     pub const GITHUB: &str = include_str!("../../fixtures/vims/github.json");
     pub const TEMPLATE: &str = include_str!("../../fixtures/vims/template.json");
     pub const PROFILE: &str = include_str!("../../fixtures/vims/profile.json");
     pub const LIST: &str = include_str!("../../fixtures/vims/list.json");
+    pub const NEW: &str = include_str!("samples/new.json");
+    pub const OPERATION_CREATE: &str = include_str!("samples/operation-create.json");
+    pub const EXEC: &str = include_str!("samples/exec.json");
+    pub const OPERATION_EXEC: &str = include_str!("samples/operation-exec.json");
+    pub const LOGS: &str = include_str!("samples/logs.ndjson");
+    pub const EXEC_ATTACHED: &str = include_str!("samples/exec-attached.ndjson");
+    pub const REMOVE: &str = include_str!("samples/remove.json");
 
     const RETIRED_AT: &str = "2026-11-30T00:00:00.000Z";
 
@@ -495,6 +504,111 @@ pub mod real {
         edited(template, |data| data["retiredAt"] = json!(RETIRED_AT))
     }
 
+    pub fn new_op(id: &str, workspace: &str, state: &str) -> String {
+        edited(NEW, |data| operation(data, id, workspace, state, None))
+    }
+
+    pub fn exec_op(id: &str, workspace: &str) -> String {
+        edited(EXEC, |data| operation(data, id, workspace, "pending", None))
+    }
+
+    pub fn attached_operation() -> Value {
+        EXEC_ATTACHED
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|event| event["type"] == "operation")
+            .expect("the sample ends with its operation")["data"]
+            .clone()
+    }
+
+    static EXEC_RESULT: LazyLock<Value> = LazyLock::new(|| {
+        let shown: Value = serde_json::from_str(OPERATION_EXEC).expect("fixture is JSON");
+        shown["data"]["data"]["result"].clone()
+    });
+
+    pub fn exec_finished_at_once(id: &str, workspace: &str, exit_code: i32) -> String {
+        let ended = attached_operation();
+        edited(EXEC, |data| {
+            *data = ended;
+            operation(data, id, workspace, "succeeded", Some(exit_code))
+        })
+    }
+
+    pub fn operation_exec(
+        id: &str,
+        workspace: &str,
+        state: &str,
+        exit_code: Option<i32>,
+    ) -> String {
+        edited(OPERATION_EXEC, |answer| {
+            operation(&mut answer["data"], id, workspace, state, exit_code)
+        })
+    }
+
+    pub fn logs(output: &str, exit_code: i32) -> String {
+        streamed("", output, exit_code)
+    }
+
+    pub fn streamed(stderr: &str, stdout: &str, exit_code: i32) -> String {
+        let events: Vec<Value> = LOGS
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("an event is JSON"))
+            .collect();
+        let event = |kind: &str| {
+            events
+                .iter()
+                .find(|event| event["type"] == kind)
+                .expect("the sample holds this event")
+                .clone()
+        };
+        let mut kept = vec![event("started")];
+        for (kind, printed) in [("stderr", stderr), ("stdout", stdout)] {
+            if !printed.is_empty() {
+                let mut printed_event = event(kind);
+                printed_event["dataBase64"] = json!(standard_base64(printed.as_bytes()));
+                kept.push(printed_event);
+            }
+        }
+        let mut exit = event("exit");
+        exit["code"] = json!(exit_code);
+        kept.push(exit);
+        kept.iter().map(|event| format!("{event}\n")).collect()
+    }
+
+    fn operation(data: &mut Value, id: &str, workspace: &str, state: &str, exit_code: Option<i32>) {
+        data["id"] = json!(id);
+        data["target"]["id"] = json!(workspace);
+        data["state"] = json!(state);
+        let result = data.get("result").cloned();
+        let fields = data.as_object_mut().expect("data is an object");
+        match exit_code {
+            Some(code) => {
+                let mut result = result.unwrap_or_else(|| EXEC_RESULT.clone());
+                result["hostResult"]["exitCode"] = json!(code);
+                result["workspaceId"] = json!(workspace);
+                fields.insert("result".into(), result);
+            }
+            None => {
+                fields.remove("result");
+            }
+        }
+    }
+
+    fn standard_base64(bytes: &[u8]) -> String {
+        let mut text: String = crate::base64::encode_url(bytes)
+            .chars()
+            .map(|char| match char {
+                '-' => '+',
+                '_' => '/',
+                other => other,
+            })
+            .collect();
+        while !text.len().is_multiple_of(4) {
+            text.push('=');
+        }
+        text
+    }
+
     pub fn data(answer: &str) -> String {
         let answer: Value = serde_json::from_str(answer).expect("answer is JSON");
         answer["data"].to_string()
@@ -517,7 +631,9 @@ mod tests {
     use super::*;
     use crate::factory::vims::{Egress, Exec, Limit, OpState, Outcome, Vims, VimsError};
 
-    const NEW_OP: &str = r#"{"id":"op_1","status":"running","workspaceId":"wsp_1"}"#;
+    fn new_op() -> String {
+        real::new_op("op_1", "wsp_1", "pending")
+    }
 
     fn exec(argv: &[&str], stdin: &[u8]) -> Exec {
         Exec {
@@ -534,9 +650,9 @@ mod tests {
         let fake = FakeVims::new();
         fake.on(
             "operation show",
-            Reply::ok(r#"{"id":"op_9","status":"succeeded","result":{"exitCode":0}}"#),
+            Reply::ok(real::operation_exec("op_9", "wsp_1", "succeeded", Some(0))),
         )
-        .on("new", Reply::ok(NEW_OP));
+        .on("new", Reply::ok(new_op()));
         let shown = fake.operation("op_9").unwrap();
         assert_eq!(shown.id, "op_9");
         assert_eq!(shown.exit_code, Some(0));
@@ -551,11 +667,11 @@ mod tests {
         let fake = FakeVims::new();
         fake.on(
             "operation show",
-            Reply::ok(r#"{"id":"op_1","status":"running"}"#),
+            Reply::ok(real::operation_exec("op_1", "wsp_1", "pending", None)),
         )
         .on(
             "operation show",
-            Reply::ok(r#"{"id":"op_1","status":"succeeded"}"#),
+            Reply::ok(real::operation_exec("op_1", "wsp_1", "succeeded", Some(0))),
         );
         assert_eq!(fake.operation("op_1").unwrap().state, OpState::Running);
         assert_eq!(fake.operation("op_1").unwrap().state, OpState::Finished);
@@ -572,10 +688,8 @@ mod tests {
     #[test]
     fn a_repeated_key_is_answered_with_the_first_operation_and_spends_no_script() {
         let fake = FakeVims::new();
-        fake.on("new", Reply::ok(NEW_OP)).on(
-            "new",
-            Reply::ok(r#"{"id":"op_2","status":"running","workspaceId":"wsp_2"}"#),
-        );
+        fake.on("new", Reply::ok(new_op()))
+            .on("new", Reply::ok(real::new_op("op_2", "wsp_2", "pending")));
         let first = fake
             .new_workspace("golden:abc", Egress::Open, "foundry:test:k1")
             .unwrap();
@@ -593,7 +707,7 @@ mod tests {
     #[test]
     fn a_reused_key_with_a_different_request_is_refused() {
         let fake = FakeVims::new();
-        fake.on("new", Reply::ok(NEW_OP));
+        fake.on("new", Reply::ok(new_op()));
         fake.new_workspace("golden:abc", Egress::Open, "foundry:test:k1")
             .unwrap();
         let error = fake
@@ -614,7 +728,7 @@ mod tests {
     #[test]
     fn standard_input_is_part_of_the_request_a_key_holds() {
         let fake = FakeVims::new();
-        fake.on("exec", Reply::ok(r#"{"id":"op_5","status":"running"}"#));
+        fake.on("exec", Reply::ok(real::exec_op("op_5", "wsp_1")));
         fake.exec("wsp_1", &exec(&["cat"], b"one"), "foundry:test:k1")
             .unwrap();
         assert_eq!(
@@ -633,7 +747,7 @@ mod tests {
     fn a_reused_key_with_another_command_or_argv_is_refused() {
         let fake = FakeVims::new();
         fake.on("pause", Reply::ok("{}"))
-            .on("exec", Reply::ok(r#"{"id":"op_5","status":"running"}"#));
+            .on("exec", Reply::ok(real::exec_op("op_5", "wsp_1")));
         fake.pause("wsp_1", "foundry:test:k1").unwrap();
         assert_eq!(
             fake.start("wsp_1", "foundry:test:k1").unwrap_err().code(),
@@ -661,7 +775,7 @@ mod tests {
                     stderr: String::new(),
                 }),
             )
-            .on("new", Reply::ok(NEW_OP));
+            .on("new", Reply::ok(new_op()));
         for _ in 0..2 {
             assert!(matches!(
                 fake.new_workspace("golden:abc", Egress::Open, "foundry:test:k1"),
@@ -680,7 +794,7 @@ mod tests {
     #[test]
     fn a_dropped_answer_is_no_answer_but_the_call_was_taken() {
         let fake = FakeVims::new();
-        fake.on("new", Reply::ok(NEW_OP).dropped());
+        fake.on("new", Reply::ok(new_op()).dropped());
         let error = fake
             .new_workspace("golden:abc", Egress::Open, "foundry:test:k1")
             .unwrap_err();
@@ -704,7 +818,7 @@ mod tests {
     #[test]
     fn a_key_never_sent_finds_no_operation() {
         let fake = FakeVims::new();
-        fake.on("new", Reply::ok(NEW_OP));
+        fake.on("new", Reply::ok(new_op()));
         fake.new_workspace("golden:abc", Egress::Open, "foundry:test:k1")
             .unwrap();
         assert_eq!(fake.operations_by_key("foundry:test:k9").unwrap(), vec![]);
@@ -714,7 +828,7 @@ mod tests {
     fn a_call_that_never_reached_vims_holds_no_key() {
         let fake = FakeVims::new();
         fake.on("new", Reply::timeout())
-            .on("new", Reply::ok(NEW_OP));
+            .on("new", Reply::ok(new_op()));
         assert!(matches!(
             fake.new_workspace("golden:abc", Egress::Open, "foundry:test:k1"),
             Err(VimsError::Timeout { .. })
@@ -735,7 +849,7 @@ mod tests {
             "new",
             Reply::refused("QUOTA_EXCEEDED", "no room for 4 vCPU"),
         )
-        .on("new", Reply::ok(NEW_OP));
+        .on("new", Reply::ok(new_op()));
         let refused = fake
             .new_workspace("golden:abc", Egress::Open, "foundry:test:k1")
             .unwrap_err();
@@ -757,7 +871,7 @@ mod tests {
     fn a_scripted_operation_list_answers_before_the_kept_operations() {
         let fake = FakeVims::new();
         fake.on("operation list", Reply::ok("[]"))
-            .on("new", Reply::ok(NEW_OP).dropped());
+            .on("new", Reply::ok(new_op()).dropped());
         let _ = fake.new_workspace("golden:abc", Egress::Open, "foundry:test:k1");
         assert_eq!(fake.operations_by_key("foundry:test:k1").unwrap(), vec![]);
         assert_eq!(fake.operations_by_key("foundry:test:k1").unwrap().len(), 1);
@@ -766,7 +880,7 @@ mod tests {
     #[test]
     fn every_call_is_recorded_in_order_with_its_input() {
         let fake = FakeVims::new();
-        fake.on("exec", Reply::ok(r#"{"id":"op_5","status":"running"}"#));
+        fake.on("exec", Reply::ok(real::exec_op("op_5", "wsp_1")));
         fake.exec("wsp_1", &exec(&["cat"], b"body"), "foundry:test:k1")
             .unwrap();
         let _ = fake.show("wsp_1");
@@ -791,16 +905,16 @@ mod tests {
     #[test]
     fn a_reply_for_a_needle_answers_the_call_that_holds_it_in_an_argument_or_on_stdin() {
         let fake = FakeVims::new();
-        fake.on("exec", Reply::ok(r#"{"id":"op_any","status":"running"}"#))
+        fake.on("exec", Reply::ok(real::exec_op("op_any", "wsp_1")))
             .when(
                 "exec",
                 "foundry:probe",
-                Reply::ok(r#"{"id":"op_probe","status":"running"}"#),
+                Reply::ok(real::exec_op("op_probe", "wsp_1")),
             )
             .when(
                 "exec",
                 "the secret body",
-                Reply::ok(r#"{"id":"op_body","status":"running"}"#),
+                Reply::ok(real::exec_op("op_body", "wsp_1")),
             );
         assert_eq!(
             fake.exec(
@@ -834,9 +948,21 @@ mod tests {
     #[test]
     fn replies_for_one_needle_come_in_order_and_each_needle_has_its_own_queue() {
         let fake = FakeVims::new();
-        fake.when("exec", "needle-a", Reply::ok(r#"{"id":"op_a1"}"#))
-            .when("exec", "needle-a", Reply::ok(r#"{"id":"op_a2"}"#))
-            .when("exec", "needle-b", Reply::ok(r#"{"id":"op_b1"}"#));
+        fake.when(
+            "exec",
+            "needle-a",
+            Reply::ok(real::exec_op("op_a1", "wsp_1")),
+        )
+        .when(
+            "exec",
+            "needle-a",
+            Reply::ok(real::exec_op("op_a2", "wsp_1")),
+        )
+        .when(
+            "exec",
+            "needle-b",
+            Reply::ok(real::exec_op("op_b1", "wsp_1")),
+        );
         let id = |what: &str, key: &str| fake.exec("wsp_1", &exec(&[what], b""), key).unwrap().id;
         assert_eq!(id("needle-b", "foundry:test:k1"), "op_b1");
         assert_eq!(id("needle-a", "foundry:test:k2"), "op_a1");
@@ -855,7 +981,7 @@ mod tests {
         fake.when(
             "exec",
             "needle-a",
-            Reply::ok(r#"{"id":"op_a1","status":"running"}"#),
+            Reply::ok(real::exec_op("op_a1", "wsp_1")),
         );
         fake.exec("wsp_1", &exec(&["needle-a"], b""), "foundry:test:k1")
             .unwrap();
@@ -874,7 +1000,7 @@ mod tests {
         fake.when(
             "exec",
             "foundry:read",
-            Reply::ok(r#"{"id":"op_read","status":"running"}"#),
+            Reply::ok(real::exec_op("op_read", "wsp_1")),
         );
         let operation = fake
             .run("wsp_1", &exec(&["bash", "-lc", "# foundry:read"], b""))
@@ -897,7 +1023,7 @@ mod tests {
         #[test]
         fn a_key_vims_would_refuse_is_refused_as_vims_refuses_it_and_holds_nothing() {
             let fake = FakeVims::new();
-            fake.on("new", Reply::ok(NEW_OP));
+            fake.on("new", Reply::ok(new_op()));
             let invalid = [
                 "k1".to_owned(),
                 "new".to_owned(),

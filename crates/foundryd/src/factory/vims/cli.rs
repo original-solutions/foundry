@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::answer::{self, OpState};
+use super::answer::{self, OpState, Streams};
 use super::{Call, Exec, Refusal, Tty, Vims, VimsError, one_line, tty_args};
 use crate::clock::Clock;
 use crate::process;
@@ -145,7 +145,7 @@ fn unwrapped(stdout: String) -> String {
         .keys()
         .all(|name| ["version", "ok", "command", "error"].contains(&name.as_str()));
     match (enveloped, fields.get("ok").and_then(Value::as_bool)) {
-        (true, Some(true)) => match fields.get("data") {
+        (true, Some(true)) => match fields.get("data").map(opened) {
             None | Some(Value::Null) => String::new(),
             Some(data) => data.to_string(),
         },
@@ -153,6 +153,17 @@ fn unwrapped(stdout: String) -> String {
             serde_json::json!({ "error": field("error") }).to_string()
         }
         _ => stdout,
+    }
+}
+
+fn opened(data: &Value) -> &Value {
+    let workspaces = data
+        .get("apiVersion")
+        .and_then(Value::as_str)
+        .is_some_and(|version| version.starts_with("cv.workspaces/"));
+    match data.get("data") {
+        Some(inner) if workspaces => inner,
+        _ => data,
     }
 }
 
@@ -338,6 +349,11 @@ impl Vims for VimsCli {
         finish(call, self.run(call))
     }
 
+    fn operation_streams(&self, operation: &str, streams: Streams) -> Result<String, VimsError> {
+        let call = Call::new("operation logs").arg(operation);
+        Ok(self.hidden(answer::read_logs(&self.call(&call)?, streams).as_bytes()))
+    }
+
     fn tty(&self, workspace: &str, exec: &Exec) -> Result<Tty, VimsError> {
         if self.token.trim().is_empty() {
             return Err(VimsError::NotRun {
@@ -387,42 +403,39 @@ impl SignedIn {
         self.program = program.into();
         self
     }
+
+    fn signed(&self, command: String, no_token: &str) -> Result<VimsCli, VimsError> {
+        let not_run = |reason: &str| VimsError::NotRun {
+            command,
+            reason: reason.into(),
+        };
+        match self.secrets.get(secrets::VIMS) {
+            Ok(Some(token)) if !token.trim().is_empty() => {
+                Ok(VimsCli::new(token, self.clock.clone()).with_program(&self.program))
+            }
+            Ok(_) => Err(not_run(no_token)),
+            Err(_) => Err(not_run("this machine's Vims token could not be read")),
+        }
+    }
 }
+
+const NO_TOKEN: &str = "this machine holds no Vims token; run `foundryd secret set vims`";
 
 impl Vims for SignedIn {
     /// Runs the call with the token the secret store holds now. With none, or when the store
     /// cannot be read, nothing runs; the error says neither the token nor why the store failed.
     fn call(&self, call: &Call) -> Result<String, VimsError> {
-        let not_run = |reason: &str| VimsError::NotRun {
-            command: call.text(),
-            reason: reason.into(),
-        };
-        let token = match self.secrets.get(secrets::VIMS) {
-            Ok(Some(token)) if !token.trim().is_empty() => token,
-            Ok(_) => {
-                return Err(not_run(
-                    "this machine holds no Vims token; run `foundryd secret set vims`",
-                ));
-            }
-            Err(_) => return Err(not_run("this machine's Vims token could not be read")),
-        };
-        VimsCli::new(token, self.clock.clone())
-            .with_program(&self.program)
-            .call(call)
+        self.signed(call.text(), NO_TOKEN)?.call(call)
+    }
+
+    fn operation_streams(&self, operation: &str, streams: Streams) -> Result<String, VimsError> {
+        let call = Call::new("operation logs").arg(operation);
+        self.signed(call.text(), NO_TOKEN)?
+            .operation_streams(operation, streams)
     }
 
     fn tty(&self, workspace: &str, exec: &Exec) -> Result<Tty, VimsError> {
-        let not_run = |reason: &str| VimsError::NotRun {
-            command: "vims exec --tty".into(),
-            reason: reason.into(),
-        };
-        let token = match self.secrets.get(secrets::VIMS) {
-            Ok(Some(token)) if !token.trim().is_empty() => token,
-            Ok(_) => return Err(not_run("this machine holds no Vims token")),
-            Err(_) => return Err(not_run("this machine's Vims token could not be read")),
-        };
-        VimsCli::new(token, self.clock.clone())
-            .with_program(&self.program)
+        self.signed("vims exec --tty".into(), "this machine holds no Vims token")?
             .tty(workspace, exec)
     }
 }
@@ -842,6 +855,50 @@ mod tests {
         let logs = vims.operation_logs("op_1").unwrap();
         assert!(!logs.contains(TOKEN), "{logs}");
         assert!(logs.contains("out ***"), "{logs}");
+    }
+
+    mod streamed_logs {
+        use super::*;
+
+        const STREAMED: &str = "out=$(printf 'out %s\\n' \"$FOUNDRY_VIMS_TOKEN\" | base64 | tr -d '\\n')\nerr=$(printf 'err %s\\n' \"$FOUNDRY_VIMS_TOKEN\" | base64 | tr -d '\\n')\necho '{\"version\":\"cv.cli.event/v0.1\",\"type\":\"stdout\",\"dataBase64\":\"'\"$out\"'\"}'\necho '{\"version\":\"cv.cli.event/v0.1\",\"type\":\"stderr\",\"dataBase64\":\"'\"$err\"'\"}'\necho '{\"version\":\"cv.cli.event/v0.1\",\"type\":\"exit\",\"exitCode\":0}'";
+
+        fn assert_hidden(vims: &dyn Vims) {
+            let logs = vims.operation_logs("op_1").unwrap();
+            assert!(!logs.contains(TOKEN), "{logs}");
+            assert_eq!(logs, "out ***\nerr ***\n");
+            let stdout = vims.operation_stdout("op_1").unwrap();
+            assert!(!stdout.contains(TOKEN), "{stdout}");
+            assert_eq!(stdout, "out ***\n");
+        }
+
+        #[test]
+        fn operation_logs_that_vims_streamed_in_base64_have_the_token_hidden_once_decoded() {
+            let dir = tempfile::tempdir().unwrap();
+            let program = fake_vims(dir.path(), STREAMED);
+            let vims = vims_at(&program, Arc::new(SystemClock));
+            assert_hidden(&vims);
+        }
+
+        #[test]
+        fn a_signed_in_client_hides_the_token_in_streamed_operation_logs() {
+            let dir = tempfile::tempdir().unwrap();
+            let program = fake_vims(dir.path(), STREAMED);
+            let secrets = Arc::new(crate::secrets::MemorySecrets::default());
+            secrets.set(crate::secrets::VIMS, TOKEN).unwrap();
+            let vims = SignedIn::new(secrets, Arc::new(SystemClock)).with_program(&program);
+            assert_hidden(&vims);
+        }
+
+        #[test]
+        fn a_signed_in_client_with_no_token_reads_no_logs() {
+            let secrets = Arc::new(crate::secrets::MemorySecrets::default());
+            let vims = SignedIn::new(secrets, Arc::new(SystemClock));
+            let error = vims.operation_logs("op_1").unwrap_err();
+            let VimsError::NotRun { reason, .. } = &error else {
+                panic!("{error:?}");
+            };
+            assert!(reason.contains("foundryd secret set vims"), "{reason}");
+        }
     }
 
     #[test]

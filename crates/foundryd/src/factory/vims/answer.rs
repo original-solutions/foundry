@@ -34,7 +34,6 @@ pub enum OpState {
 }
 
 impl OpState {
-    // Guessed spellings: P2c names none of these states.
     pub(super) fn read(status: &str) -> Self {
         let status = status.to_ascii_lowercase();
         match status.as_str() {
@@ -55,12 +54,12 @@ impl Operation {
     /// The operation in `value`, at the top or under `operation`.
     fn from_value(value: &Value) -> Option<Self> {
         let value = inner(value, "operation");
-        // Guessed: `id`; `exitCode` beside the state or in its `result`; `error.code`.
         let id = text(value, &[&["id"], &["operationId"], &["operation_id"]])?;
         let state = OpState::read(&text(value, &[&["status"], &["state"]]).unwrap_or_default());
         let exit_code = first(
             value,
             &[
+                &["result", "hostResult", "exitCode"],
                 &["exitCode"],
                 &["exit_code"],
                 &["result", "exitCode"],
@@ -88,18 +87,25 @@ impl Operation {
                 &["result", "error", "message"],
             ],
         );
-        let workspace = text(
-            value,
-            &[
-                &["workspaceId"],
-                &["workspace_id"],
-                &["workspace", "id"],
-                &["workspace"],
-                &["resourceId"],
-                &["result", "workspaceId"],
-                &["result", "workspace", "id"],
-            ],
-        );
+        let target = value.get("target").filter(|target| {
+            text(target, &[&["kind"]]).is_some_and(|kind| kind.eq_ignore_ascii_case("workspace"))
+        });
+        let workspace = target
+            .and_then(|target| text(target, &[&["id"]]))
+            .or_else(|| {
+                text(
+                    value,
+                    &[
+                        &["workspaceId"],
+                        &["workspace_id"],
+                        &["workspace", "id"],
+                        &["workspace"],
+                        &["resourceId"],
+                        &["result", "workspaceId"],
+                        &["result", "workspace", "id"],
+                    ],
+                )
+            });
         Some(Operation {
             id,
             state,
@@ -112,7 +118,15 @@ impl Operation {
 
     /// The operation `stdout` answers.
     pub(super) fn read(stdout: &str) -> Option<Self> {
-        Self::from_value(&json(stdout)?)
+        match json(stdout) {
+            Some(value) => Self::from_value(&value),
+            None => stdout
+                .lines()
+                .rev()
+                .filter_map(json)
+                .find(|line| text(line, &[&["type"]]).as_deref() == Some("operation"))
+                .and_then(|line| Self::from_value(line.get("data")?)),
+        }
     }
 
     /// The operations `operation list` answers: an array, or one under `operations`.
@@ -153,6 +167,17 @@ impl Change {
     /// answer cannot be read. Guessed: P2c records no grant's answer.
     pub(super) fn read_made(stdout: &str, grant: Grant) -> Option<Self> {
         Self::read_or(stdout, Some(grant))
+    }
+
+    pub(super) fn read_removed(stdout: &str) -> Option<Self> {
+        let deleted = json(stdout).is_some_and(|value| {
+            value.get("error").is_none_or(Value::is_null)
+                && text(&value, &[&["state"]]).is_some_and(|state| state == "deleted")
+        });
+        if deleted {
+            return Some(Change::Done);
+        }
+        Self::read(stdout)
     }
 
     /// The change `stdout` answers, or, for a grant, [`Change::Done`] for an answer that is no
@@ -252,8 +277,16 @@ impl Named {
     }
 }
 
-/// The output `operation logs` answers: the text, or the text under `logs` or `output`.
-pub(super) fn read_logs(stdout: &str) -> String {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Streams {
+    Both,
+    Stdout,
+}
+
+pub(super) fn read_logs(stdout: &str, streams: Streams) -> String {
+    if let Some(output) = streamed(stdout, streams) {
+        return output;
+    }
     // Guessed: plain text, a JSON string, or a string under `logs`, `output` or `text`.
     match json(stdout) {
         Some(Value::String(text)) => text,
@@ -262,6 +295,24 @@ pub(super) fn read_logs(stdout: &str) -> String {
         }
         None => stdout.to_owned(),
     }
+}
+
+fn streamed(stdout: &str, streams: Streams) -> Option<String> {
+    let kept = |kind: &str| kind == "stdout" || (streams == Streams::Both && kind == "stderr");
+    let mut output = Vec::new();
+    let mut events = 0;
+    for line in stdout.lines().filter(|line| !line.trim().is_empty()) {
+        let event = json(line)?;
+        if !text(&event, &[&["version"]])?.starts_with("cv.cli.event/") {
+            return None;
+        }
+        if text(&event, &[&["type"]]).is_some_and(|kind| kept(&kind)) {
+            let data = text(&event, &[&["dataBase64"]]).unwrap_or_default();
+            output.extend(crate::base64::decode(&data)?);
+        }
+        events += 1;
+    }
+    (events > 0).then(|| String::from_utf8_lossy(&output).into_owned())
 }
 
 /// One workspace, as `vims show` gives it.

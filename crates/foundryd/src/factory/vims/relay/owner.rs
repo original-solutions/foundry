@@ -26,7 +26,7 @@ use crate::factory::ledger::Hide;
 use crate::factory::text::{for_comment, sanitize, tail};
 use crate::factory::vims::admission::{Admitted, AskKind, Asker, RoomAsk};
 use crate::factory::vims::{
-    Exec, LOG_READS, OpState, Operation, PRECONDITION_FAILED, Refusal, Vims, VimsError,
+    Exec, LOG_READS, OpState, Operation, PRECONDITION_FAILED, Refusal, Streams, Vims, VimsError,
 };
 use crate::sessions::state::Hook;
 use crate::store::{Applied, Store};
@@ -1413,7 +1413,7 @@ impl Owner {
             None => return true,
             Some(Unrecorded::Output(failure)) => failure,
             Some(Unrecorded::Operation { step, operation }) => {
-                let Some((output, _)) = self.output(ctx, &step, &operation) else {
+                let Some((output, _)) = self.output(ctx, &step, &operation, Streams::Both) else {
                     return false;
                 };
                 self.waiting = None;
@@ -1572,7 +1572,7 @@ impl Owner {
             return;
         }
         match operation.exit_code {
-            Some(0) => match ctx.vims.operation_logs(&operation.id) {
+            Some(0) => match ctx.vims.operation_stdout(&operation.id) {
                 Ok(logs) => self.apply(ctx, &logs),
                 Err(_) => self.schedule.read(ctx.now, Outcome::Unreadable),
             },
@@ -1871,7 +1871,12 @@ impl Owner {
         match self.follow_keyed(ctx, step, exec, key.clone()) {
             Keyed::Running => Ran::Waiting,
             Keyed::Exited { code, operation } => {
-                let Some((output, read)) = self.output(ctx, step, &operation) else {
+                let streams = if code == 0 {
+                    Streams::Stdout
+                } else {
+                    Streams::Both
+                };
+                let Some((output, read)) = self.output(ctx, step, &operation, streams) else {
                     self.inflight.insert(key, Some(operation));
                     return Ran::Waiting;
                 };
@@ -1956,8 +1961,14 @@ impl Owner {
         }
     }
 
-    fn output(&mut self, ctx: &Ctx, step: &SessionStep, operation: &str) -> Option<(String, bool)> {
-        let error = match ctx.vims.operation_logs(operation) {
+    fn output(
+        &mut self,
+        ctx: &Ctx,
+        step: &SessionStep,
+        operation: &str,
+        streams: Streams,
+    ) -> Option<(String, bool)> {
+        let error = match ctx.vims.operation_streams(operation, streams) {
             Ok(output) => {
                 self.unread.remove(operation);
                 return Some((output, true));

@@ -3180,6 +3180,34 @@ mod review_three {
         assert_eq!(shows(&rig, "op_read"), 2);
         assert_eq!(rig.record(session).unwrap().state, SessionState::Idle);
     }
+
+    #[test]
+    fn a_read_s_journal_is_only_what_it_printed_on_stdout() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = working(&rig, session);
+        let before = rig.record(session).unwrap().offset;
+        let stop = json!({"hook_event_name": "Stop", "last_assistant_message": "done"}).to_string();
+        rig.vims
+            .when("exec", "foundry-relay-read", running("op_read"));
+        rig.vims
+            .when("operation show", "op_read", ended_ok("op_read"));
+        rig.vims.when(
+            "operation logs",
+            "op_read",
+            Reply::ok(crate::factory::vims::fake::real::streamed(
+                "pane 9\n",
+                &format!("pane 5\n{stop}\n"),
+                0,
+            )),
+        );
+
+        rig.ticks(&mut owner, a(), 3);
+
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.state, SessionState::Idle);
+        assert_eq!(record.offset, before + format!("{stop}\n").len() as u64);
+    }
 }
 
 mod lifecycle {
@@ -6065,6 +6093,64 @@ mod log_reads {
         assert!(
             !owner.screen(&rig.ctx(a())).exists(),
             "the fallback text is not kept as the screen"
+        );
+    }
+
+    #[test]
+    fn a_capture_that_exits_0_keeps_only_what_it_printed_on_stdout_as_the_screen() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = started(&rig, session, 1);
+        rig.append(session, START);
+        rig.ticks(&mut owner, a(), 2);
+        exits(&rig, "foundry-relay-capture", "op_capture", 0);
+        rig.vims.when(
+            "operation logs",
+            "op_capture",
+            Reply::ok(crate::factory::vims::fake::real::streamed(
+                "bash: warning: setlocale: LC_ALL: cannot change locale\n",
+                "$ claude\n> done\n",
+                0,
+            )),
+        );
+
+        owner.end();
+        rig.ticks(&mut owner, a(), 3);
+
+        assert!(owner.ready_to_end());
+        let screen = std::fs::read_to_string(owner.screen(&rig.ctx(a()))).unwrap();
+        assert_eq!(screen, "$ claude\n> done\n");
+    }
+
+    #[test]
+    fn a_launch_that_exits_1_fails_with_what_it_printed_on_stderr() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        exits(&rig, "foundry-relay-fence", "op_fence", 0);
+        rig.vims
+            .when("operation logs", "op_fence", Reply::ok(String::new()));
+        exits(&rig, "foundry-relay-launch", "op_launch", 1);
+        rig.vims.when(
+            "operation logs",
+            "op_launch",
+            Reply::ok(crate::factory::vims::fake::real::streamed(
+                "bash: claude: command not found\n",
+                "",
+                1,
+            )),
+        );
+        let mut owner = Owner::new(plan(session, 1));
+
+        rig.ticks(&mut owner, a(), 10);
+
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.state, SessionState::Failed, "{record:?}");
+        assert!(
+            record
+                .failure
+                .as_deref()
+                .is_some_and(|failure| failure.contains("claude: command not found")),
+            "{record:?}"
         );
     }
 

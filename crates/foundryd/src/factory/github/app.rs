@@ -669,7 +669,7 @@ struct Repository {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::io::{BufRead, BufReader, Write as _};
+    use std::io::{BufRead, BufReader, Read as _, Write as _};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
@@ -1865,8 +1865,8 @@ mod tests {
         assert!(format!("{token:?}").contains("original-solutions-foundry[bot]"));
     }
 
-    /// One HTTP request read off a socket: its request line and headers, lower-cased names.
-    fn read_request(stream: &std::net::TcpStream) -> (String, Vec<(String, String)>) {
+    /// One HTTP request read off a socket: its request line, lower-cased headers and its body.
+    fn read_request(stream: &std::net::TcpStream) -> (String, Vec<(String, String)>, String) {
         let mut reader = BufReader::new(stream);
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
@@ -1881,7 +1881,17 @@ mod tests {
             let (name, value) = header.split_once(':').unwrap();
             headers.push((name.to_ascii_lowercase(), value.trim().to_owned()));
         }
-        (line.trim_end().to_owned(), headers)
+        let length = headers
+            .iter()
+            .find(|(name, _)| name == "content-length")
+            .map_or(0, |(_, value)| value.parse().unwrap());
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        (
+            line.trim_end().to_owned(),
+            headers,
+            String::from_utf8(body).unwrap(),
+        )
     }
 
     #[test]
@@ -1931,7 +1941,9 @@ mod tests {
             "POST /app/installations/11/access_tokens HTTP/1.1"
         );
         assert_eq!(seen[1].0, "GET /app HTTP/1.1");
-        for ((_, headers), bearer) in seen.iter().zip(["the-jwt", "the-token"]) {
+        assert_eq!(seen[0].2, r#"{"repositories":["foundry"]}"#);
+        assert_eq!(seen[1].2, "");
+        for ((_, headers, _), bearer) in seen.iter().zip(["the-jwt", "the-token"]) {
             let header = |name: &str| {
                 headers
                     .iter()

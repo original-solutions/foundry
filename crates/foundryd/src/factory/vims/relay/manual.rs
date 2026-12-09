@@ -1450,7 +1450,7 @@ impl Manual {
                 self.relay.failure(&Self::ended_text(&operation))
             )));
         };
-        let text = match vims.operation_logs(&operation.id) {
+        let text = match vims.operation_stdout(&operation.id) {
             Ok(text) => text,
             Err(error) => return self.config_trouble("config logs", &error.to_string()),
         };
@@ -2567,6 +2567,35 @@ mod tests {
                 status("op_cfg", "succeeded", json!({"exitCode": 0})),
             );
             rig.vims.when("operation logs", "op_cfg", Reply::ok(CONFIG));
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.finish(&mut manual);
+            assert_eq!(rig.execs("manual-provision").len(), 1);
+            assert!(!rig.records()[0].setup_failed);
+        }
+
+        #[test]
+        fn a_config_read_takes_only_what_it_printed_on_stdout() {
+            let rig = Rig::new();
+            rig.vims.when(
+                "exec",
+                "foundry-manual-config",
+                status("op_cfg", "provisioning", json!({})),
+            );
+            rig.vims.when(
+                "operation show",
+                "op_cfg",
+                status("op_cfg", "succeeded", json!({"exitCode": 0})),
+            );
+            rig.vims.when(
+                "operation logs",
+                "op_cfg",
+                Reply::ok(crate::factory::vims::fake::real::streamed(
+                    "bash: line 1: warning: setlocale: LC_ALL: cannot change locale\n",
+                    CONFIG,
+                    0,
+                )),
+            );
             rig.script("", 0);
             let (_, mut manual) = rig.begin(start()).unwrap();
             rig.finish(&mut manual);

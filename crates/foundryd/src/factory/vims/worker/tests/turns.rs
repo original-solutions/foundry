@@ -1960,6 +1960,21 @@ fn ending_the_sessions_lists_the_supervisor_s_descendants_before_the_workspace_i
     assert!(said.contains("removed"), "{said}");
 }
 
+#[test]
+fn a_probe_reads_only_what_it_printed_on_stdout() {
+    let rig = Rig::new();
+    launched(&rig);
+    let logs = real::streamed("alive\n", "gone none\n", 0);
+    let view = read(
+        &rig,
+        &rig.state,
+        TURN1_DONE,
+        RUNNING,
+        Some(("op_probe1", &logs)),
+    );
+    assert_eq!(seen(&view).0, Some(SessionState::Failed));
+}
+
 /// P2c, "Keys": a call is tried again under the next attempt only where the spec says so, and
 /// it names no retry for a turn's end. An end that ran and failed, or that Vims refused, is not
 /// sent again: the workspace's one stop is owed at once, which ends what the end could not.
