@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::answer::{self, OpState};
+use super::answer::{self, OpState, Streams};
 use super::{Call, Exec, Refusal, Tty, Vims, VimsError, one_line, tty_args};
 use crate::clock::Clock;
 use crate::process;
@@ -145,7 +145,7 @@ fn unwrapped(stdout: String) -> String {
         .keys()
         .all(|name| ["version", "ok", "command", "error"].contains(&name.as_str()));
     match (enveloped, fields.get("ok").and_then(Value::as_bool)) {
-        (true, Some(true)) => match fields.get("data") {
+        (true, Some(true)) => match fields.get("data").map(opened) {
             None | Some(Value::Null) => String::new(),
             Some(data) => data.to_string(),
         },
@@ -153,6 +153,17 @@ fn unwrapped(stdout: String) -> String {
             serde_json::json!({ "error": field("error") }).to_string()
         }
         _ => stdout,
+    }
+}
+
+fn opened(data: &Value) -> &Value {
+    let workspaces = data
+        .get("apiVersion")
+        .and_then(Value::as_str)
+        .is_some_and(|version| version.starts_with("cv.workspaces/"));
+    match data.get("data") {
+        Some(inner) if workspaces => inner,
+        _ => data,
     }
 }
 
@@ -338,9 +349,9 @@ impl Vims for VimsCli {
         finish(call, self.run(call))
     }
 
-    fn operation_logs(&self, operation: &str) -> Result<String, VimsError> {
+    fn operation_streams(&self, operation: &str, streams: Streams) -> Result<String, VimsError> {
         let call = Call::new("operation logs").arg(operation);
-        Ok(self.hidden(answer::read_logs(&self.call(&call)?).as_bytes()))
+        Ok(self.hidden(answer::read_logs(&self.call(&call)?, streams).as_bytes()))
     }
 
     fn tty(&self, workspace: &str, exec: &Exec) -> Result<Tty, VimsError> {
@@ -417,10 +428,10 @@ impl Vims for SignedIn {
         self.signed(call.text(), NO_TOKEN)?.call(call)
     }
 
-    fn operation_logs(&self, operation: &str) -> Result<String, VimsError> {
+    fn operation_streams(&self, operation: &str, streams: Streams) -> Result<String, VimsError> {
         let call = Call::new("operation logs").arg(operation);
         self.signed(call.text(), NO_TOKEN)?
-            .operation_logs(operation)
+            .operation_streams(operation, streams)
     }
 
     fn tty(&self, workspace: &str, exec: &Exec) -> Result<Tty, VimsError> {
@@ -849,11 +860,15 @@ mod tests {
     mod streamed_logs {
         use super::*;
 
-        const STREAMED: &str = "data=$(printf 'out %s\\n' \"$FOUNDRY_VIMS_TOKEN\" | base64 | tr -d '\\n')\necho '{\"version\":\"cv.cli.event/v0.1\",\"type\":\"stdout\",\"dataBase64\":\"'\"$data\"'\"}'\necho '{\"version\":\"cv.cli.event/v0.1\",\"type\":\"exit\",\"exitCode\":0}'";
+        const STREAMED: &str = "out=$(printf 'out %s\\n' \"$FOUNDRY_VIMS_TOKEN\" | base64 | tr -d '\\n')\nerr=$(printf 'err %s\\n' \"$FOUNDRY_VIMS_TOKEN\" | base64 | tr -d '\\n')\necho '{\"version\":\"cv.cli.event/v0.1\",\"type\":\"stdout\",\"dataBase64\":\"'\"$out\"'\"}'\necho '{\"version\":\"cv.cli.event/v0.1\",\"type\":\"stderr\",\"dataBase64\":\"'\"$err\"'\"}'\necho '{\"version\":\"cv.cli.event/v0.1\",\"type\":\"exit\",\"exitCode\":0}'";
 
-        fn assert_hidden(logs: &str) {
+        fn assert_hidden(vims: &dyn Vims) {
+            let logs = vims.operation_logs("op_1").unwrap();
             assert!(!logs.contains(TOKEN), "{logs}");
-            assert_eq!(logs, "out ***\n");
+            assert_eq!(logs, "out ***\nerr ***\n");
+            let stdout = vims.operation_stdout("op_1").unwrap();
+            assert!(!stdout.contains(TOKEN), "{stdout}");
+            assert_eq!(stdout, "out ***\n");
         }
 
         #[test]
@@ -861,7 +876,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let program = fake_vims(dir.path(), STREAMED);
             let vims = vims_at(&program, Arc::new(SystemClock));
-            assert_hidden(&vims.operation_logs("op_1").unwrap());
+            assert_hidden(&vims);
         }
 
         #[test]
@@ -871,7 +886,7 @@ mod tests {
             let secrets = Arc::new(crate::secrets::MemorySecrets::default());
             secrets.set(crate::secrets::VIMS, TOKEN).unwrap();
             let vims = SignedIn::new(secrets, Arc::new(SystemClock)).with_program(&program);
-            assert_hidden(&vims.operation_logs("op_1").unwrap());
+            assert_hidden(&vims);
         }
 
         #[test]

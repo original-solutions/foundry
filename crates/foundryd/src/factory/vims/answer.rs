@@ -34,7 +34,6 @@ pub enum OpState {
 }
 
 impl OpState {
-    // Seen in vims 0.1.0: `pending` and `succeeded`. The other spellings are guessed.
     pub(super) fn read(status: &str) -> Self {
         let status = status.to_ascii_lowercase();
         match status.as_str() {
@@ -52,14 +51,9 @@ impl OpState {
 }
 
 impl Operation {
-    /// The operation in `value`: at the top, under `operation`, or one level under `data`.
+    /// The operation in `value`, at the top or under `operation`.
     fn from_value(value: &Value) -> Option<Self> {
         let value = inner(value, "operation");
-        let value = match value.get("id") {
-            Some(_) => value,
-            None => inner(value, "data"),
-        };
-        // Seen in vims 0.1.0: id, state, target, result.hostResult.exitCode. The rest is guessed.
         let id = text(value, &[&["id"], &["operationId"], &["operation_id"]])?;
         let state = OpState::read(&text(value, &[&["status"], &["state"]]).unwrap_or_default());
         let exit_code = first(
@@ -131,7 +125,7 @@ impl Operation {
                 .rev()
                 .filter_map(json)
                 .find(|line| text(line, &[&["type"]]).as_deref() == Some("operation"))
-                .and_then(|line| Self::from_value(&line)),
+                .and_then(|line| Self::from_value(line.get("data")?)),
         }
     }
 
@@ -283,9 +277,14 @@ impl Named {
     }
 }
 
-/// The stdout events vims streamed, decoded; else the text `operation logs` answers.
-pub(super) fn read_logs(stdout: &str) -> String {
-    if let Some(output) = streamed(stdout) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Streams {
+    Both,
+    Stdout,
+}
+
+pub(super) fn read_logs(stdout: &str, streams: Streams) -> String {
+    if let Some(output) = streamed(stdout, streams) {
         return output;
     }
     // Guessed: plain text, a JSON string, or a string under `logs`, `output` or `text`.
@@ -298,7 +297,8 @@ pub(super) fn read_logs(stdout: &str) -> String {
     }
 }
 
-fn streamed(stdout: &str) -> Option<String> {
+fn streamed(stdout: &str, streams: Streams) -> Option<String> {
+    let kept = |kind: &str| kind == "stdout" || (streams == Streams::Both && kind == "stderr");
     let mut output = Vec::new();
     let mut events = 0;
     for line in stdout.lines().filter(|line| !line.trim().is_empty()) {
@@ -306,7 +306,7 @@ fn streamed(stdout: &str) -> Option<String> {
         if !text(&event, &[&["version"]])?.starts_with("cv.cli.event/") {
             return None;
         }
-        if text(&event, &[&["type"]]).as_deref() == Some("stdout") {
+        if text(&event, &[&["type"]]).is_some_and(|kind| kept(&kind)) {
             let data = text(&event, &[&["dataBase64"]]).unwrap_or_default();
             output.extend(crate::base64::decode(&data)?);
         }

@@ -29,7 +29,7 @@ pub mod worker;
 use std::fmt;
 
 pub use answer::{
-    Change, Connection, GithubLink, GithubLinks, Listed, OpState, Operation, Template,
+    Change, Connection, GithubLink, GithubLinks, Listed, OpState, Operation, Streams, Template,
     TemplateSource, Workspace, WorkspaceState,
 };
 pub use cli::{LIMIT, Outcome, SignedIn, TOKEN_REF, TOKEN_VAR, VimsCli};
@@ -437,8 +437,16 @@ pub trait Vims: Send + Sync {
 
     /// `vims operation logs <operation>`: its output.
     fn operation_logs(&self, operation: &str) -> Result<String, VimsError> {
+        self.operation_streams(operation, Streams::Both)
+    }
+
+    fn operation_stdout(&self, operation: &str) -> Result<String, VimsError> {
+        self.operation_streams(operation, Streams::Stdout)
+    }
+
+    fn operation_streams(&self, operation: &str, streams: Streams) -> Result<String, VimsError> {
         let call = Call::new("operation logs").arg(operation);
-        Ok(answer::read_logs(&self.call(&call)?))
+        Ok(answer::read_logs(&self.call(&call)?, streams))
     }
 
     /// `vims operation cancel <operation>`.
@@ -2414,14 +2422,21 @@ mod tests {
         }
 
         #[test]
-        fn operation_logs_are_what_the_command_printed_on_stdout() {
+        fn operation_logs_are_what_the_command_printed_on_stdout_and_stderr_in_order() {
             let fake = FakeVims::new();
             fake.on("operation logs", Reply::ok(real::LOGS));
-            assert_eq!(fake.operation_logs(EXEC_OP).unwrap(), "hello\n");
+            assert_eq!(fake.operation_logs(EXEC_OP).unwrap(), "hello\nerr\n");
         }
 
         #[test]
-        fn operation_logs_leave_out_what_the_command_printed_on_stderr_before_its_stdout() {
+        fn operation_stdout_is_what_the_command_printed_on_stdout() {
+            let fake = FakeVims::new();
+            fake.on("operation logs", Reply::ok(real::LOGS));
+            assert_eq!(fake.operation_stdout(EXEC_OP).unwrap(), "hello\n");
+        }
+
+        #[test]
+        fn operation_stdout_leaves_out_what_the_command_printed_on_stderr_before_its_stdout() {
             let event = |kind: &str, data: &str| {
                 format!(
                     r#"{{"version":"cv.cli.event/v0.1","type":"{kind}","dataBase64":"{data}"}}"#
@@ -2436,11 +2451,83 @@ mod tests {
             ]
             .join("\n");
             let fake = FakeVims::new();
-            fake.on("operation logs", Reply::ok(logs));
+            fake.on("operation logs", Reply::ok(logs.clone()))
+                .on("operation logs", Reply::ok(logs));
             assert_eq!(
-                fake.operation_logs(EXEC_OP).unwrap(),
+                fake.operation_stdout(EXEC_OP).unwrap(),
                 "{\"t\":1}\n{\"t\":2}\n"
             );
+            assert_eq!(
+                fake.operation_logs(EXEC_OP).unwrap(),
+                "setlocale: LC_ALL\n{\"t\":1}\nwarning\n{\"t\":2}\n"
+            );
+        }
+
+        fn workspaces_answer(command: &str, api_version: &str, data: serde_json::Value) -> String {
+            serde_json::json!({
+                "version": "cv.cli/v0.1",
+                "ok": true,
+                "command": command,
+                "data": {"apiVersion": api_version, "requestId": "req_1", "data": data},
+            })
+            .to_string()
+        }
+
+        #[test]
+        fn a_change_vims_answers_inside_its_workspaces_api_envelope_is_read_inside_it() {
+            let shown: serde_json::Value = serde_json::from_str(real::OPERATION_CREATE).unwrap();
+            let op = shown["data"]["data"].clone();
+            let fake = FakeVims::new();
+            fake.on(
+                "start",
+                Reply::ok(workspaces_answer("start", "cv.workspaces/v0.1", op)),
+            );
+            assert_eq!(
+                fake.start(WORKSPACE, "foundry:test:k1").unwrap(),
+                Change::Operation(operation(CREATE_OP, OpState::Finished, None))
+            );
+        }
+
+        #[test]
+        fn a_workspace_vims_answers_inside_its_workspaces_api_envelope_is_read_inside_it() {
+            let fake = FakeVims::new();
+            fake.on(
+                "show",
+                Reply::ok(workspaces_answer(
+                    "show",
+                    "cv.workspaces/v0.1",
+                    serde_json::json!({"id": WORKSPACE, "state": "ready"}),
+                )),
+            );
+            let shown = fake.show(WORKSPACE).unwrap();
+            assert_eq!(shown.id, WORKSPACE);
+            assert_eq!(shown.state, WorkspaceState::Running);
+        }
+
+        #[test]
+        fn data_under_another_api_version_is_not_stepped_into() {
+            let fake = FakeVims::new();
+            fake.on(
+                "operation show",
+                Reply::ok(workspaces_answer(
+                    "operation",
+                    "cv.other/v0.1",
+                    serde_json::json!({"id": CREATE_OP, "state": "pending"}),
+                )),
+            );
+            assert!(fake.operation(CREATE_OP).is_err());
+        }
+
+        #[test]
+        fn an_operation_with_no_id_of_its_own_is_not_looked_for_under_its_data() {
+            let fake = FakeVims::new();
+            fake.on(
+                "operation show",
+                Reply::ok(
+                    serde_json::json!({"data": {"id": CREATE_OP, "state": "pending"}}).to_string(),
+                ),
+            );
+            assert!(fake.operation(CREATE_OP).is_err());
         }
 
         #[test]

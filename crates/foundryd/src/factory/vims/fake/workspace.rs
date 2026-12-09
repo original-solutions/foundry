@@ -1042,12 +1042,7 @@ mod tests {
             let made = answer(&host, &exec_call(WS, &fence_exec(&me)).keyed(host.key()));
             assert_eq!(made["kind"], "workspace.execute-interactive");
             assert_eq!(made["target"], json!({"kind": "Workspace", "id": WS}));
-            let printed: Value = real::EXEC_ATTACHED
-                .lines()
-                .map(|line| serde_json::from_str::<Value>(line).unwrap())
-                .find(|event| event["type"] == "operation")
-                .unwrap()["data"]
-                .clone();
+            let printed = real::attached_operation();
             let keys = |value: &Value| {
                 let mut keys: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
                 keys.sort();
@@ -1056,7 +1051,7 @@ mod tests {
             assert_eq!(keys(&made), keys(&printed));
             assert_eq!(made["result"]["hostResult"]["exitCode"], 0);
             let id = made["id"].as_str().unwrap();
-            let shown = answer(&host, &Call::new("operation show").arg(id))["data"].clone();
+            let shown = answer(&host, &Call::new("operation show").arg(id));
             assert_eq!(shown["id"], id);
             assert_eq!(shown["state"], "succeeded");
             assert_eq!(shown["target"]["id"], WS);

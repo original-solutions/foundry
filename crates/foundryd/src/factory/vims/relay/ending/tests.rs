@@ -11,6 +11,7 @@ use uuid::Uuid;
 use super::*;
 use crate::clock::FakeClock;
 use crate::factory::vims::admission::{AskKind, Asker, Carry, RoomAsk};
+use crate::factory::vims::fake::real;
 use crate::factory::vims::relay::keys::{self, SessionStep, WorkspaceStep};
 use crate::factory::vims::relay::owner::Plan;
 use crate::factory::vims::relay::schedule::READ_EVERY;
@@ -933,6 +934,60 @@ mod archive {
         assert!(!reason.contains("SEKRET123"), "{reason}");
         assert!(reason.contains("***"), "{reason}");
         assert!(rig.calls_of("remove").is_empty());
+    }
+
+    #[test]
+    fn a_check_that_exits_with_an_error_names_what_it_printed_on_stderr() {
+        let rig = Rig::new();
+        let (relay, plan) = launched(&rig);
+        rig.vims.when(
+            "exec",
+            "foundry-relay-check",
+            Reply::ok(json!({"id": "op_check", "status": "succeeded", "exitCode": 1}).to_string()),
+        );
+        rig.vims.on(
+            "operation logs",
+            Reply::ok(real::streamed("fatal: not a git repository\n", "", 1)),
+        );
+
+        let refused = relay.archive(plan.workspace, false);
+
+        let Err(Refusal::Anyway { reason, .. }) = refused else {
+            panic!("{refused:?}");
+        };
+        assert!(reason.contains("fatal: not a git repository"), "{reason}");
+    }
+
+    #[test]
+    fn work_found_is_read_only_from_what_the_check_printed_on_stdout() {
+        let rig = Rig::new();
+        let (relay, plan) = launched(&rig);
+        rig.vims.when(
+            "exec",
+            "foundry-relay-check",
+            Reply::ok(json!({"id": "op_check", "status": "succeeded", "exitCode": 6}).to_string()),
+        );
+        rig.vims.on(
+            "operation logs",
+            Reply::ok(real::streamed(
+                "uncommitted from-stderr.rs\n",
+                "unpushed abc123 wip\n",
+                6,
+            )),
+        );
+
+        let refused = relay.archive(plan.workspace, false);
+
+        let Err(Refusal::Anyway { found, .. }) = refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(
+            found,
+            Found {
+                unpushed: vec!["abc123 wip".into()],
+                ..Found::default()
+            }
+        );
     }
 
     #[test]

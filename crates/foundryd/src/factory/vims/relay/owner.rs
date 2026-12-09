@@ -1572,7 +1572,7 @@ impl Owner {
             return;
         }
         match operation.exit_code {
-            Some(0) => match ctx.vims.operation_logs(&operation.id) {
+            Some(0) => match ctx.vims.operation_stdout(&operation.id) {
                 Ok(logs) => self.apply(ctx, &logs),
                 Err(_) => self.schedule.read(ctx.now, Outcome::Unreadable),
             },

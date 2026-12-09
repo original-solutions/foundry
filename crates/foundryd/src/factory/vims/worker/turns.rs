@@ -342,7 +342,7 @@ fn poll_exec(
         OpState::Running | OpState::Other(_) => Ok(Polled::Pending),
         OpState::Finished if shown.exit_code == Some(0) => {
             state.set_op(workspace, n, slot, None);
-            Ok(Polled::Done(vims.operation_logs(&op)?))
+            Ok(Polled::Done(vims.operation_stdout(&op)?))
         }
         _ => {
             state.set_op(workspace, n, slot, None);

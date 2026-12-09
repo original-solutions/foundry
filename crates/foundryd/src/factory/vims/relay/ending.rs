@@ -10,7 +10,7 @@ use super::owner::{Ctx, Owner, Plan, REFUSED_WAIT};
 use super::scripts::{self, Caller, EXIT_NOT_OWNER, EXIT_WORK_FOUND};
 use super::{POLL, Relay, UNSIZED_VCPU, lock};
 use crate::clock::Clock;
-use crate::factory::vims::{Change, OpState, Operation, VimsError};
+use crate::factory::vims::{Change, OpState, Operation, Streams, VimsError};
 use crate::store::{Applied, Store};
 
 #[cfg(test)]
@@ -298,22 +298,22 @@ impl Relay {
             .exec(&vims_id, &exec, &key)
             .and_then(|operation| ended(&ctx, &*self.clock, operation))
             .map_err(|error| Refusal::anyway((self.hide)(&error.to_string())))?;
-        let logs = || {
+        let logs = |streams| {
             ctx.vims
-                .operation_logs(&operation.id)
+                .operation_streams(&operation.id, streams)
                 .map_err(|error| Refusal::anyway((self.hide)(&error.to_string())))
         };
         match (operation.state, operation.exit_code) {
             (OpState::Finished, Some(0)) => Ok(session),
             (OpState::Finished, Some(EXIT_WORK_FOUND)) => Err(Refusal::Anyway {
                 reason: "the workspace has work that is not pushed".to_owned(),
-                found: Found::read(&logs()?),
+                found: Found::read(&logs(Streams::Stdout)?),
             }),
             (OpState::Finished, Some(EXIT_NOT_OWNER)) => Err(Refusal::anyway(
                 "the workspace's session is not this machine's, so its work cannot be checked",
             )),
             (OpState::Finished, _) => {
-                let said = logs()?;
+                let said = logs(Streams::Both)?;
                 let said = said.lines().next().unwrap_or("").trim();
                 Err(Refusal::anyway((self.hide)(&format!(
                     "the check of the workspace failed: {said}"

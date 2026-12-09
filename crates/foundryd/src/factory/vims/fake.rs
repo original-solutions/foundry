@@ -398,6 +398,8 @@ impl Vims for FakeVims {
 }
 
 pub mod real {
+    use std::sync::LazyLock;
+
     use serde_json::{Value, json};
 
     pub const GITHUB: &str = include_str!("../../fixtures/vims/github.json");
@@ -510,13 +512,22 @@ pub mod real {
         edited(EXEC, |data| operation(data, id, workspace, "pending", None))
     }
 
-    pub fn exec_finished_at_once(id: &str, workspace: &str, exit_code: i32) -> String {
-        let ended: Value = EXEC_ATTACHED
+    pub fn attached_operation() -> Value {
+        EXEC_ATTACHED
             .lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
             .find(|event| event["type"] == "operation")
             .expect("the sample ends with its operation")["data"]
-            .clone();
+            .clone()
+    }
+
+    static EXEC_RESULT: LazyLock<Value> = LazyLock::new(|| {
+        let shown: Value = serde_json::from_str(OPERATION_EXEC).expect("fixture is JSON");
+        shown["data"]["data"]["result"].clone()
+    });
+
+    pub fn exec_finished_at_once(id: &str, workspace: &str, exit_code: i32) -> String {
+        let ended = attached_operation();
         edited(EXEC, |data| {
             *data = ended;
             operation(data, id, workspace, "succeeded", Some(exit_code))
@@ -535,6 +546,10 @@ pub mod real {
     }
 
     pub fn logs(output: &str, exit_code: i32) -> String {
+        streamed("", output, exit_code)
+    }
+
+    pub fn streamed(stderr: &str, stdout: &str, exit_code: i32) -> String {
         let events: Vec<Value> = LOGS
             .lines()
             .map(|line| serde_json::from_str(line).expect("an event is JSON"))
@@ -547,10 +562,12 @@ pub mod real {
                 .clone()
         };
         let mut kept = vec![event("started")];
-        if !output.is_empty() {
-            let mut stdout = event("stdout");
-            stdout["dataBase64"] = json!(standard_base64(output.as_bytes()));
-            kept.push(stdout);
+        for (kind, printed) in [("stderr", stderr), ("stdout", stdout)] {
+            if !printed.is_empty() {
+                let mut printed_event = event(kind);
+                printed_event["dataBase64"] = json!(standard_base64(printed.as_bytes()));
+                kept.push(printed_event);
+            }
         }
         let mut exit = event("exit");
         exit["code"] = json!(exit_code);
@@ -566,11 +583,7 @@ pub mod real {
         let fields = data.as_object_mut().expect("data is an object");
         match exit_code {
             Some(code) => {
-                let mut result = result.unwrap_or_else(|| {
-                    let shown: Value =
-                        serde_json::from_str(OPERATION_EXEC).expect("fixture is JSON");
-                    shown["data"]["data"]["result"].clone()
-                });
+                let mut result = result.unwrap_or_else(|| EXEC_RESULT.clone());
                 result["hostResult"]["exitCode"] = json!(code);
                 result["workspaceId"] = json!(workspace);
                 fields.insert("result".into(), result);

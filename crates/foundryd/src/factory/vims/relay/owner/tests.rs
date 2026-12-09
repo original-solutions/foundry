@@ -3180,6 +3180,34 @@ mod review_three {
         assert_eq!(shows(&rig, "op_read"), 2);
         assert_eq!(rig.record(session).unwrap().state, SessionState::Idle);
     }
+
+    #[test]
+    fn a_read_s_journal_is_only_what_it_printed_on_stdout() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = working(&rig, session);
+        let before = rig.record(session).unwrap().offset;
+        let stop = json!({"hook_event_name": "Stop", "last_assistant_message": "done"}).to_string();
+        rig.vims
+            .when("exec", "foundry-relay-read", running("op_read"));
+        rig.vims
+            .when("operation show", "op_read", ended_ok("op_read"));
+        rig.vims.when(
+            "operation logs",
+            "op_read",
+            Reply::ok(crate::factory::vims::fake::real::streamed(
+                "pane 9\n",
+                &format!("pane 5\n{stop}\n"),
+                0,
+            )),
+        );
+
+        rig.ticks(&mut owner, a(), 3);
+
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.state, SessionState::Idle);
+        assert_eq!(record.offset, before + format!("{stop}\n").len() as u64);
+    }
 }
 
 mod lifecycle {
