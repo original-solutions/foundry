@@ -295,9 +295,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
     let turn = ctx.view.session_turn(session).cloned();
     let read = seen.turn_read;
     let waiting = |turn: &Option<SessionTurn>| turn.as_ref().is_some_and(|turn| turn.question);
-    let owed = seen
-        .sending
-        .filter(|sending| !seen.sent_back_attempts.contains(&sending.attempt));
+    let owed = seen.owed_send();
     let taken_while_owed =
         |turn: &SessionTurn| owed.is_some_and(|owed| turn.turn > u64::from(owed.run_ordinal));
     let step = Step {

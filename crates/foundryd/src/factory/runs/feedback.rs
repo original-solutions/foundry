@@ -455,10 +455,7 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     }
     // The gate infers that a send-back reached the session from what the session did after it,
     // so a message waits until the gate has sent the failure and recorded it.
-    if seen
-        .sending
-        .is_some_and(|sending| !seen.sent_back_attempts.contains(&sending.attempt))
-    {
+    if seen.owed_send().is_some() {
         return skip(Skip::GateSendPending);
     }
     // Only a run that would read the issue's activity asks whether the issue is closed. A run
