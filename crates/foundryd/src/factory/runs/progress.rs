@@ -985,6 +985,19 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     // An attempt gated in CI waits for its checks: the time is the factory's.
                     worked.hold(ms);
                 }
+                match &typed {
+                    Step::GateSessionStarted { .. } => {
+                        if worked.since.is_none() {
+                            worked.since = Some(ms);
+                        }
+                    }
+                    Step::GateReceiptPassed { .. }
+                    | Step::GateReceiptFailed { .. }
+                    | Step::GateArchiving { .. }
+                    | Step::GateLeft { .. }
+                    | Step::GateCouldNotRun { .. } => worked.hold(ms),
+                    _ => {}
+                }
                 if let Some((sha, count)) = passed_of(&typed) {
                     // The wait for the required checks begins: it is the factory's.
                     worked.hold(ms);

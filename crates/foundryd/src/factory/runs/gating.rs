@@ -490,7 +490,9 @@ pub fn gate_running(events: &[RunEvent]) -> bool {
 }
 
 pub fn gate_session_running(events: &[RunEvent]) -> bool {
-    Log::read(events).in_flight().any(|(_, req)| req.session)
+    Log::read(events)
+        .in_flight()
+        .any(|(_, req)| req.session && req.receipt.is_none())
 }
 
 pub fn review_running(events: &[RunEvent]) -> bool {

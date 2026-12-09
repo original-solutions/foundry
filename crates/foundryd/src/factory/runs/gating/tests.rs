@@ -11401,6 +11401,20 @@ mod gate_session_in_ci {
     }
 
     #[test]
+    fn a_gate_session_is_running_until_its_receipt_is_decided() {
+        let (mut rig, run, hub) = on();
+        placed(&mut rig, &run, 1);
+        assert!(gate_session_running(&rig.events(&run)));
+        green(&hub);
+        idle(&mut rig, &run, 1);
+        rig.worker.on_factory_file(Ok(receipt(PASSING)));
+        go(&rig, &run);
+        assert!(has_step(&rig, &run, "gate-receipt-passed"));
+        assert!(!gate_session_running(&rig.events(&run)));
+        assert!(gate_holds_slot(&rig.events(&run)));
+    }
+
+    #[test]
     fn with_no_free_gate_slot_the_attempt_is_queued_and_places_nothing() {
         let (rig, run, _hub) = on();
         let mut none = Slots {
