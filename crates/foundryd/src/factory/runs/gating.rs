@@ -347,9 +347,10 @@ use super::progress::{
 };
 use super::resume::ResumeStep;
 use super::{
-    ActionPayload, Closing, Ending, Progress, RunContext, RunError, STUCK_RESUMED, Stop, StuckEnd,
-    abandon, apply_actions, closed_issue, end_own_merge, end_run, go_stuck_after, issue_detail,
-    post_once, progress_from, recorded_decision, recorded_reason, session_id, workspace_id,
+    ActionPayload, Closing, Ending, Issue, Progress, RunContext, RunError, STUCK_RESUMED, Stop,
+    StuckEnd, abandon, apply_actions, closed_issue, end_own_merge, end_run, go_stuck_after,
+    issue_detail, post_once, progress_from, recorded_decision, recorded_reason, session_id,
+    workspace_id,
 };
 use crate::factory::gate::{self, CommandResult, GateResult};
 use crate::factory::gate_spend::{self, Open, Tally};
@@ -459,12 +460,12 @@ pub fn advance(
         pr: last.pr,
         url: last.url,
         session: session_id(&thread)?,
-        body: None,
+        read: None,
     };
     // A closed issue is a person's move, or the run's own merged pull request, which ends the
     // run here unless a recorded pass has the gate finish it.
     let (closing, read) = closed_issue(ctx, run, &seen)?;
-    gate.body = read.map(|issue| issue.detail.body);
+    gate.read = read;
     match closing {
         Closing::PersonsMove => {
             gate.archive_all()?;
@@ -1551,7 +1552,7 @@ struct Gate<'a, 'c> {
     pr: u64,
     url: String,
     session: SessionId,
-    body: Option<String>,
+    read: Option<Issue>,
 }
 
 impl<'a, 'c> Gate<'a, 'c> {
@@ -1571,7 +1572,7 @@ impl<'a, 'c> Gate<'a, 'c> {
             pr: last.pr,
             url: last.url,
             session: session_id(thread)?,
-            body: None,
+            read: None,
         }))
     }
 }
@@ -1924,7 +1925,7 @@ impl Gate<'_, '_> {
         if !pull.open {
             return self.pr_ended(seen, &pull);
         }
-        if self.ctx.config.review_gate && receipt::criteria(&self.body()?).is_empty() {
+        if self.ctx.config.review_gate && self.has_no_criteria()? {
             return self.no_criteria();
         }
         if log.tally(attempt).gate_retries > self.retries() {
@@ -2001,11 +2002,15 @@ impl Gate<'_, '_> {
         self.read_gate(req, slots, true)
     }
 
-    fn body(&self) -> Result<String, RunError> {
-        match &self.body {
-            Some(body) => Ok(body.clone()),
-            None => Ok(issue_detail(self.ctx, self.issue)?.detail.body),
+    fn has_no_criteria(&self) -> Result<bool, RunError> {
+        let issue = match &self.read {
+            Some(issue) => issue.clone(),
+            None => issue_detail(self.ctx, self.issue)?,
+        };
+        if !receipt::criteria(&issue.read().body).is_empty() {
+            return Ok(false);
         }
+        Ok(receipt::criteria(&issue.live(self.ctx)?.body).is_empty())
     }
 
     fn no_criteria(&self) -> Result<GateStep, RunError> {

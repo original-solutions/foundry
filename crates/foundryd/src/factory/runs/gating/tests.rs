@@ -6231,7 +6231,7 @@ mod a_gate_that_waits_on_its_host {
             pr: seen.last_pr.clone().unwrap().pr,
             url: seen.last_pr.unwrap().url,
             session: session_id(&seen.thread_id.unwrap()).unwrap(),
-            body: None,
+            read: None,
         };
         let req = Log::read(&events).gates.reqs.last().cloned().unwrap();
         let mut slots = Slots {
@@ -6262,7 +6262,7 @@ mod a_gate_that_waits_on_its_host {
             pr: seen.last_pr.clone().unwrap().pr,
             url: seen.last_pr.unwrap().url,
             session: session_id(&seen.thread_id.unwrap()).unwrap(),
-            body: None,
+            read: None,
         };
         let req = Log::read(&events).gates.reqs.last().cloned().unwrap();
         let mut slots = Slots {
@@ -11021,8 +11021,20 @@ mod gate_session {
     }
 
     #[test]
-    fn a_snapshot_body_with_no_criteria_asks_for_them_and_places_no_gate() {
+    fn a_snapshot_body_with_no_criteria_is_read_live_before_the_run_stops() {
         let (rig, run, _hub) = snapped_with("Do the thing.", AC);
+        rig.worker.on_create(Ok(gate_ws(1)));
+
+        assert_eq!(go(&rig, &run), GateStep::Running);
+
+        assert_eq!(asked(&rig), 0);
+        assert_eq!(creates(&rig), 1);
+        assert_eq!(issue_views(&rig), 1);
+    }
+
+    #[test]
+    fn with_no_criteria_in_the_snapshot_or_live_the_run_asks_for_them_and_places_no_gate() {
+        let (rig, run, _hub) = snapped_with("Do the thing.", "Do the thing.");
 
         assert_eq!(go(&rig, &run), GateStep::NeedsInfo);
 
