@@ -3226,6 +3226,106 @@ fn a_create_whose_template_cannot_be_read_waits_on_the_reason() {
 }
 
 #[test]
+fn a_create_whose_base_cannot_be_read_waits_on_the_reason() {
+    let rig = Rig::new();
+    rig.on("templates show", &template());
+    rig.hub.tips.lock().unwrap().insert(
+        "main".into(),
+        Err(TrackerError::Timeout {
+            command: "gh api".into(),
+            seconds: 30,
+        }),
+    );
+    let Err(error) = rig.create_build() else {
+        panic!("a base the hub does not answer stops the create");
+    };
+    let said = error.into_reason();
+    assert!(rig.record().is_empty());
+    assert_eq!(
+        rig.place(&rig.worker()).waits_on.as_deref(),
+        Some(said.as_str())
+    );
+}
+
+#[test]
+fn a_create_whose_gate_template_cannot_be_read_waits_on_the_reason() {
+    let rig = Rig::new();
+    rig.on("templates show", &template());
+    rig.fake.on("templates show", Reply::timeout());
+    let mut scope = Rig::scope();
+    scope.options.gate_template = "gates".into();
+    let worker = VimsWorker::read(
+        Some(rig.spy.clone()),
+        rig.state.clone(),
+        &rig.store,
+        &AlwaysHeld(3),
+        &rig.hub,
+        scope,
+    )
+    .unwrap()
+    .with_wall(rig.wall());
+    let Err(error) = worker.create(VIMS, new_branch("fac/7-1", "main")) else {
+        panic!("a gate template Vims does not show stops the create");
+    };
+    let said = error.into_reason();
+    assert_eq!(rig.calls_of("templates show").len(), 2);
+    assert_eq!(rig.calls_of("new").len(), 0);
+    assert_eq!(
+        rig.place(&rig.worker()).waits_on.as_deref(),
+        Some(said.as_str())
+    );
+}
+
+#[test]
+fn a_create_found_taken_after_its_lookup_was_refused_no_longer_waits() {
+    let rig = Rig::new();
+    lookup_refused(&rig);
+    rig.create_build().unwrap_err();
+    assert_eq!(
+        rig.place(&rig.worker()).waits_on.as_deref(),
+        Some(LOOKUP_REFUSED)
+    );
+    rig.on(
+        "operation list",
+        r#"[{"id":"op_new","status":"running","workspaceId":"wsp_1"}]"#,
+    );
+    rig.on("operation show", NEW_OP);
+    rig.on("templates show", &template());
+    rig.on(
+        "show",
+        r#"{"id":"wsp_1","status":"running","versions":{"base":{"variantDigest":"sha256:abc123"}}}"#,
+    );
+    assert_eq!(rig.create_build().unwrap(), build_id());
+    assert_eq!(rig.calls_of("new").len(), 0);
+    assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_1"));
+    assert_eq!(rig.place(&rig.worker()).waits_on, None);
+}
+
+#[test]
+fn a_recorded_create_vims_no_longer_lists_waits_on_the_reason_when_asked_again() {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.fake.on("show", Reply::timeout());
+    let _ = rig.create_build();
+    assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_1"));
+    assert_eq!(rig.entry().commit, "");
+    let news = rig.calls_of("new").len();
+    rig.fake.when(
+        "operation list",
+        &format!("{KEY}:create:1"),
+        Reply::ok("[]"),
+    );
+    let worker = rig.worker_with(Arc::default());
+    let Err(error) = worker.create(VIMS, new_branch("fac/7-1", "main")) else {
+        panic!("a create whose workspace is known is never sent again");
+    };
+    let said = error.into_reason();
+    assert!(said.contains("no longer shows"), "{said}");
+    assert_eq!(rig.calls_of("new").len(), news);
+    assert_eq!(rig.place(&worker).waits_on.as_deref(), Some(said.as_str()));
+}
+
+#[test]
 fn a_create_that_cannot_go_ahead_counts_toward_the_run_s_minutes() {
     let rig = Rig::new();
     rig.running(8);
