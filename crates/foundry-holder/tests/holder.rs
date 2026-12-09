@@ -1026,3 +1026,146 @@ fn rss_kb(pid: i32) -> Option<u64> {
         .ok()?;
     String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
+
+mod socket_gone {
+    use super::*;
+
+    const GONE_WITHIN: Duration = Duration::from_secs(5);
+
+    struct Process {
+        pid: i32,
+        ppid: i32,
+        pgid: i32,
+        args: String,
+    }
+
+    fn running() -> Vec<Process> {
+        let out = Command::new("ps")
+            .args(["-axo", "pid=,ppid=,pgid=,stat=,args="])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace();
+                let pid = fields.next()?.parse().ok()?;
+                let ppid = fields.next()?.parse().ok()?;
+                let pgid = fields.next()?.parse().ok()?;
+                if fields.next()?.starts_with('Z') {
+                    return None;
+                }
+                let args = fields.collect::<Vec<_>>().join(" ");
+                Some(Process {
+                    pid,
+                    ppid,
+                    pgid,
+                    args,
+                })
+            })
+            .collect()
+    }
+
+    fn terminal(socket: &Path, last: &str) -> Vec<i32> {
+        let holder = holder_pid(socket);
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let table = running();
+            if let Some(child) = table.iter().find(|p| p.ppid == holder) {
+                let group: Vec<&Process> = table.iter().filter(|p| p.pgid == child.pid).collect();
+                if group.iter().any(|p| p.args == last) {
+                    return std::iter::once(holder)
+                        .chain(group.iter().map(|p| p.pid))
+                        .collect();
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the holder never ran {last:?} in its terminal"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    async fn still_running(pids: &[i32], within: Duration) -> Vec<String> {
+        let deadline = Instant::now() + within;
+        loop {
+            let left: Vec<String> = running()
+                .into_iter()
+                .filter(|p| pids.contains(&p.pid))
+                .map(|p| format!("{} {}", p.pid, p.args))
+                .collect();
+            if left.is_empty() || Instant::now() >= deadline {
+                for pid in pids {
+                    let _ = nix::sys::signal::kill(
+                        nix::unistd::Pid::from_raw(*pid),
+                        nix::sys::signal::Signal::SIGKILL,
+                    );
+                }
+                return left;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_holder_whose_socket_is_removed_ends_its_child_and_exits() {
+        let holder = Holder::start(&["sh", "-c", "sleep 300"], &[]);
+        let pids = terminal(&holder.socket, "sleep 300");
+
+        std::fs::remove_file(&holder.socket).unwrap();
+
+        let left = still_running(&pids, GONE_WITHIN).await;
+        assert!(left.is_empty(), "still running: {left:?}");
+        assert!(
+            !lock_file(&holder.socket).exists(),
+            "the lock file is left behind"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_holder_whose_socket_is_replaced_ends_its_child_and_leaves_the_new_file() {
+        let holder = Holder::start(&["sh", "-c", "sleep 300"], &[]);
+        let pids = terminal(&holder.socket, "sleep 300");
+
+        std::fs::remove_file(&holder.socket).unwrap();
+        let _other = std::os::unix::net::UnixListener::bind(&holder.socket).unwrap();
+
+        let left = still_running(&pids, GONE_WITHIN).await;
+        assert!(left.is_empty(), "still running: {left:?}");
+        assert!(
+            holder.socket.exists(),
+            "the holder removed the file that replaced its socket"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_holder_whose_socket_stays_runs_on_and_answers() {
+        let holder = Holder::start(&["sh", "-c", "sleep 300"], &[]);
+        let pids = terminal(&holder.socket, "sleep 300");
+
+        tokio::time::sleep(GONE_WITHIN + Duration::from_secs(1)).await;
+
+        assert_eq!(holder.status().await, ChildStatus::Running);
+        let alive: Vec<i32> = running()
+            .into_iter()
+            .map(|p| p.pid)
+            .filter(|pid| pids.contains(pid))
+            .collect();
+        assert_eq!(alive, pids, "part of the terminal ended");
+    }
+
+    #[tokio::test]
+    async fn a_holder_whose_child_exited_keeps_the_code_until_its_socket_goes() {
+        let holder = Holder::start(&["sh", "-c", "exit 3"], &[]);
+        let pid = holder_pid(&holder.socket);
+        assert_eq!(holder.wait_for_exit(WAIT).await, 3);
+
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(holder.status().await, ChildStatus::Exited(3));
+
+        std::fs::remove_file(&holder.socket).unwrap();
+
+        let left = still_running(&[pid], GONE_WITHIN).await;
+        assert!(left.is_empty(), "still running: {left:?}");
+    }
+}
