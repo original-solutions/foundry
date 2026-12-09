@@ -6,12 +6,10 @@ use foundry_proto::state::SessionState;
 
 use super::{
     Archive, CHECKS_TIMED_OUT, CI_UNREAD_CHECKS, CI_UNREAD_PULL, ChecksSay, GATE_SESSION_WAITED,
-    GATE_SESSION_WROTE, Gate, GateStep, HEAD_KEPT_MOVING, Kind, Log, Mode, Req, ReqKind,
-    check_command, checks_read, checks_say, checks_timed_out, end_live_in, end_session_in,
-    failed_names, gone,
+    GATE_SESSION_WROTE, Gate, GateStep, Kind, Log, Mode, Req, ReqKind, check_command, checks_read,
+    checks_say, checks_timed_out, end_live_in, end_session_in, failed_names, gone,
 };
 use crate::factory::gate;
-use crate::factory::gate_spend;
 use crate::factory::github::{CheckState, CheckStatus, Mergeable, PullRequest, TrackerError};
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::Event;
@@ -183,7 +181,7 @@ impl Gate<'_, '_> {
         if self.ctx.config.review_gate {
             return self.ci_head_moved(seen, log, wait, pull).map(Some);
         }
-        Ok(Some(self.head_moved(wait.attempt, pull, log)?))
+        Ok(Some(self.head_moved(wait.attempt, pull, log, false)?))
     }
 
     fn ci_head_moved(
@@ -199,8 +197,11 @@ impl Gate<'_, '_> {
                 .checks_failed
                 .as_ref()
                 .is_some_and(|failed| failed.attempt == Some(attempt));
-        if decided || log.moved.contains(&attempt) && !log.free_moves.contains(&attempt) {
-            return self.head_moved(attempt, pull, log);
+        if log.free_moves.contains(&attempt) {
+            return self.head_moved(attempt, pull, log, true);
+        }
+        if decided || log.moved.contains(&attempt) {
+            return self.head_moved(attempt, pull, log, false);
         }
         let required = &self.ctx.config.required_checks;
         let checks = match self
@@ -211,39 +212,8 @@ impl Gate<'_, '_> {
             Ok(checks) => checks,
             Err(error) => return self.ci_unread(log, attempt, CI_UNREAD_CHECKS, error),
         };
-        let red = checks
-            .iter()
-            .any(|check| check.state == CheckState::Failed && check.conclusion != "cancelled");
-        let green = checks.iter().all(|check| check.state == CheckState::Passed);
-        if red || green {
-            return self.head_moved(attempt, pull, log);
-        }
-        if !pull.is_draft
-            && let Some(step) = self.back_to_draft(pull)?
-        {
-            return Ok(step);
-        }
-        if let Some(step) = self.drop_session(attempt, log)? {
-            return Ok(step);
-        }
-        if !log.moved.contains(&attempt) {
-            self.write(
-                &Step::GateMovedWhilePending {
-                    attempt,
-                    head: pull.head_sha.to_lowercase(),
-                },
-                "gate-moved-while-pending",
-                Some(attempt),
-            )?;
-        }
-        let spend = log.tally(attempt).spend(
-            gate_spend::Event::MovedWhileChecksPending,
-            &self.ctx.config.limits,
-        );
-        if spend.stuck.is_some() {
-            return self.stuck("head-kept-moving", Stop::new(HEAD_KEPT_MOVING));
-        }
-        Ok(GateStep::NotReady)
+        let pending = checks_pending_after_move(&checks);
+        self.head_moved(attempt, pull, log, pending)
     }
 
     pub(super) fn head_moved(
@@ -251,7 +221,12 @@ impl Gate<'_, '_> {
         attempt: u32,
         pull: &PullRequest,
         log: &Log,
+        pending: bool,
     ) -> Result<GateStep, RunError> {
+        let head = pull.head_sha.to_lowercase();
+        if pending {
+            self.moved(attempt, &head, log, true)?;
+        }
         if !pull.is_draft
             && let Some(step) = self.back_to_draft(pull)?
         {
@@ -260,8 +235,10 @@ impl Gate<'_, '_> {
         if let Some(step) = self.drop_session(attempt, log)? {
             return Ok(step);
         }
-        self.moved(attempt, &pull.head_sha.to_lowercase(), log)?;
-        self.after_moved(attempt, log)
+        if !pending {
+            self.moved(attempt, &head, log, false)?;
+        }
+        self.after_moved(attempt, log, pending)
     }
 
     pub(super) fn ci_reread(
@@ -735,7 +712,7 @@ impl Gate<'_, '_> {
             .could_not_run_count(ReqKind::Gate, req.attempt)
             .saturating_add(1);
         if gate::backoff(failures).is_none() {
-            return self.session_lost(req, reason);
+            return self.could_not_run(&log, req.attempt, req.k, reason);
         }
         self.write(
             &Step::GateSessionRetried {
@@ -802,6 +779,14 @@ impl Gate<'_, '_> {
         }
         Ok(None)
     }
+}
+
+fn checks_pending_after_move(checks: &[CheckStatus]) -> bool {
+    let red = checks
+        .iter()
+        .any(|check| check.state == CheckState::Failed && check.conclusion != "cancelled");
+    let green = checks.iter().all(|check| check.state == CheckState::Passed);
+    !red && !green
 }
 
 pub(super) fn held_issue_body(criteria: &[String]) -> String {

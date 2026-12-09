@@ -1870,11 +1870,7 @@ impl Gate<'_, '_> {
     /// The stuck path, with the build session ended first and once.
     fn stuck(&self, code: &str, stop: Stop) -> Result<GateStep, RunError> {
         self.end_session(true)?;
-        if matches!(code, "gate-session-wrote" | "gate-session-waited") {
-            self.archive_all_but_sessions()?;
-        } else {
-            self.archive_all()?;
-        }
+        self.archive_all_but_sessions()?;
         let (seen, _) = self.fresh()?;
         let mut at = self.at(&seen);
         // Ended above, so the stuck path stops nothing. It keeps the build workspace, unless
@@ -1892,6 +1888,7 @@ impl Gate<'_, '_> {
             None,
             Ending::Ended { keep },
         )?;
+        self.end_gate_sessions()?;
         Ok(stuck_step(end, reason))
     }
 
@@ -1899,13 +1896,24 @@ impl Gate<'_, '_> {
         let (_, log) = self.fresh()?;
         for (kind, req) in log
             .all_reqs()
+            .filter(|(kind, req)| !(*kind == ReqKind::Gate && req.session))
             .filter(|(_, req)| !req.archived && req.left.is_none())
         {
-            if kind == ReqKind::Gate && req.session && req.receipt.is_none() {
-                end_session_in(self.ctx, req)?;
-            } else {
-                self.archive_gate(kind, req, Mode::Exit)?;
-            }
+            self.archive_gate(kind, req, Mode::Exit)?;
+        }
+        Ok(())
+    }
+
+    fn end_gate_sessions(&self) -> Result<(), RunError> {
+        let (_, log) = self.fresh()?;
+        for req in log
+            .gates
+            .reqs
+            .iter()
+            .filter(|req| req.session && req.receipt.is_none())
+            .filter(|req| !req.archived && req.left.is_none())
+        {
+            end_session_in(self.ctx, req)?;
         }
         Ok(())
     }
@@ -2056,6 +2064,7 @@ impl Gate<'_, '_> {
             seen.sent_back_attempts.contains(&attempt)
                 || seen.passed_attempts.contains(&attempt)
                 || log.moved.contains(&attempt)
+                    && !(log.free_moves.contains(&attempt) && Self::session_open(log, attempt))
         };
         match log.gates.reqs.last() {
             Some(req) if !req.session && !req.cnr && req.ended.is_none() => {
@@ -2797,7 +2806,7 @@ impl Gate<'_, '_> {
         let pull = pull.ok_or_else(gone)?;
         let head = pull.head_sha.to_lowercase();
         if log.moved.contains(&attempt) {
-            return self.after_moved(attempt, &log);
+            return self.after_moved(attempt, &log, log.free_moves.contains(&attempt));
         }
         if !pull.open {
             if code == 0 && pull.merged && head == req.sha {
@@ -2821,7 +2830,7 @@ impl Gate<'_, '_> {
                 return Ok(GateStep::Ended);
             }
             if pull.merged && head != req.sha {
-                self.moved(attempt, &head, &log)?;
+                self.moved(attempt, &head, &log, false)?;
                 return Ok(GateStep::NotReady);
             }
             let mut at = self.at(&seen);
@@ -2832,7 +2841,7 @@ impl Gate<'_, '_> {
             return Ok(GateStep::Ended);
         }
         if head != req.sha {
-            return self.head_moved(attempt, &pull, &log);
+            return self.head_moved(attempt, &pull, &log, false);
         }
         if code == 0 {
             if !pull.is_draft && !seen.ready_outside {
@@ -2872,26 +2881,35 @@ impl Gate<'_, '_> {
         )
     }
 
-    fn moved(&self, attempt: u32, head: &str, log: &Log) -> Result<(), RunError> {
+    fn moved(&self, attempt: u32, head: &str, log: &Log, pending: bool) -> Result<(), RunError> {
         if log.moved.contains(&attempt) {
             return Ok(());
         }
-        self.write(
-            &Step::GateHeadMoved {
-                attempt,
-                head: head.to_string(),
-            },
-            "gate-head-moved",
-            Some(attempt),
-        )
+        let head = head.to_string();
+        if pending {
+            self.write(
+                &Step::GateMovedWhilePending { attempt, head },
+                "gate-moved-while-pending",
+                Some(attempt),
+            )
+        } else {
+            self.write(
+                &Step::GateHeadMoved { attempt, head },
+                "gate-head-moved",
+                Some(attempt),
+            )
+        }
     }
 
     /// A head that moved is gated again as the next attempt, which spends a retry: with none
     /// left the run is stuck.
-    fn after_moved(&self, attempt: u32, log: &Log) -> Result<GateStep, RunError> {
-        let spend = log
-            .tally(attempt)
-            .spend(gate_spend::Event::HeadMoved, &self.ctx.config.limits);
+    fn after_moved(&self, attempt: u32, log: &Log, pending: bool) -> Result<GateStep, RunError> {
+        let event = if pending {
+            gate_spend::Event::MovedWhileChecksPending
+        } else {
+            gate_spend::Event::HeadMoved
+        };
+        let spend = log.tally(attempt).spend(event, &self.ctx.config.limits);
         if spend.stuck.is_some() {
             return self.stuck("head-kept-moving", Stop::new(HEAD_KEPT_MOVING));
         }
@@ -3014,7 +3032,7 @@ impl Gate<'_, '_> {
             if let Some(step) = self.drop_reviews(pass, &head, log)? {
                 return Ok(step);
             }
-            return self.head_moved(pass.attempt, &pull, log);
+            return self.head_moved(pass.attempt, &pull, log, false);
         }
         if !wanted {
             return self.reviewed_or_finished(pass, turn, slots);
