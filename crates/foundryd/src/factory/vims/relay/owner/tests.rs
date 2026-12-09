@@ -3097,10 +3097,10 @@ mod review_three {
                 .waiting()
                 .is_some_and(|waiting| waiting.contains("the connection was reset"))
         );
-        rig.ticks(&mut owner, a(), 12);
+        rig.ticks(&mut owner, a(), 13);
         assert_eq!(rig.execs("launch").len(), 1, "no send within 30 s");
 
-        rig.ticks(&mut owner, a(), 4);
+        rig.ticks(&mut owner, a(), 2);
 
         let launches = rig.execs("launch");
         assert_eq!(launches.len(), 2);

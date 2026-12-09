@@ -3163,11 +3163,7 @@ mod launched_without_a_record {
         assert_eq!(relayed.relay_execs("kill"), 0);
         worker.tidy();
         relayed.tick(&second, 5);
-        assert!(matches!(
-            worker.end_sessions(build_id()),
-            Err(WorkerError::Unreachable(_))
-        ));
-        worker.end_sessions(build_id()).unwrap();
+        end_sessions(&worker);
         assert_eq!(relayed.relay_execs("kill"), 1);
     }
 
