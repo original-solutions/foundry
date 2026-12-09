@@ -795,7 +795,6 @@ mod tests {
             strings(&[
                 "exec",
                 "wsp_1",
-                "--no-wait",
                 "--cwd",
                 "workspace/tc-supplier-portal-v2",
                 "--timeout",
@@ -2683,6 +2682,149 @@ mod tests {
                         Ok(Change::Operation(ref op)) if op.id == "op_rm"
                     ),
                     "{state}"
+                );
+            }
+        }
+    }
+
+    mod stdin_reaches_the_command {
+        use foundry_proto::ids::{MachineId, SessionId};
+        use uuid::Uuid;
+
+        use super::*;
+        use crate::factory::vims::fake::real;
+        use crate::factory::vims::relay::scripts::{
+            Caller, Kind, Launch, Owner, fence_exec, launch_exec, prompt_exec, send_exec,
+        };
+        use crate::factory::vims::turns;
+        use crate::skills::deliver::vims_exec;
+
+        const WS: &str = "wsp_1";
+        const KEY: &str = "foundry:test:k1";
+
+        fn caller() -> Caller {
+            Caller::new(
+                SessionId(Uuid::from_u128(1)),
+                Owner {
+                    generation: 1,
+                    machine: MachineId(Uuid::from_u128(3)),
+                },
+            )
+        }
+
+        fn carrying_stdin() -> Vec<(&'static str, Exec)> {
+            let me = caller();
+            let launch = Launch {
+                checkout: "/workspace/repo".into(),
+                model: "opus".into(),
+                resume: None,
+                kind: Kind::Manual,
+                hooks: r#"{"hooks":{}}"#.into(),
+            };
+            let dir = "/workspace/.foundry/s";
+            vec![
+                ("the relay launch", launch_exec(&me, &launch)),
+                ("the relay prompt", prompt_exec(&me, "go")),
+                (
+                    "the relay send",
+                    send_exec(&me, 1, 1, "next", Some("the body")),
+                ),
+                ("the turn body", turns::body_exec(dir, 1, "the body")),
+                (
+                    "the turn launch",
+                    turns::launch_exec(
+                        dir,
+                        1,
+                        "/workspace/repo",
+                        "opus",
+                        "high",
+                        None,
+                        "/factory-build acme/widgets#7",
+                    ),
+                ),
+                (
+                    "the skills delivery",
+                    vims_exec("/workspace/.foundry/skills", "skills-1", b"tar".to_vec()),
+                ),
+            ]
+        }
+
+        #[test]
+        fn an_exec_that_carries_stdin_is_sent_without_no_wait_and_keeps_its_timeout_and_key() {
+            for (what, exec) in carrying_stdin() {
+                assert!(!exec.stdin.is_empty(), "{what}");
+                let call = exec_call(WS, &exec).keyed(KEY);
+                let argv = call.argv();
+                assert!(
+                    !argv.iter().any(|arg| arg == "--no-wait"),
+                    "{what}: {argv:?}"
+                );
+                let seconds = exec.timeout_seconds.expect("a timeout").to_string();
+                assert!(
+                    argv.windows(2)
+                        .any(|pair| pair == ["--timeout", seconds.as_str()]),
+                    "{what}: {argv:?}"
+                );
+                assert!(
+                    argv.windows(2)
+                        .any(|pair| pair == ["--idempotency-key", KEY]),
+                    "{what}: {argv:?}"
+                );
+                assert_eq!(call.stdin(), exec.stdin.as_slice(), "{what}");
+            }
+        }
+
+        #[test]
+        fn an_exec_with_no_stdin_that_asks_not_to_wait_is_still_sent_with_no_wait() {
+            let exec = fence_exec(&caller());
+            assert!(exec.stdin.is_empty() && exec.no_wait);
+            let argv = exec_call(WS, &exec).argv();
+            assert!(argv.iter().any(|arg| arg == "--no-wait"), "{argv:?}");
+        }
+
+        #[test]
+        fn every_exec_that_carries_stdin_reaches_its_command_and_is_read_as_the_operation_it_streams()
+         {
+            for (what, exec) in carrying_stdin() {
+                for code in [0, 3] {
+                    let fake = FakeVims::new();
+                    let streamed = real::exec_streamed("op_waited", WS, "out\n", code);
+                    fake.on("exec", Reply::exit(code, streamed, ""));
+                    let operation = fake.exec(WS, &exec, KEY).unwrap_or_else(|error| {
+                        panic!("{what} exiting {code}: {error}");
+                    });
+                    assert_eq!(operation.id, "op_waited", "{what} exiting {code}");
+                    assert_eq!(operation.state, OpState::Finished, "{what} exiting {code}");
+                    assert_eq!(operation.exit_code, Some(code), "{what} exiting {code}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_refusal_of_an_exec_that_carries_stdin_is_still_vims_s_refusal() {
+            for (what, exec) in carrying_stdin() {
+                let fake = FakeVims::new();
+                fake.on(
+                    "exec",
+                    Reply::refused(PRECONDITION_FAILED, "workspace is paused"),
+                );
+                let refused = fake.exec(WS, &exec, KEY);
+                assert!(
+                    matches!(&refused, Err(VimsError::Refused { refusal, .. }) if refusal.code == PRECONDITION_FAILED),
+                    "{what}: {refused:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn an_exec_that_carries_stdin_and_fails_with_no_operation_is_no_answer() {
+            for (what, exec) in carrying_stdin() {
+                let fake = FakeVims::new();
+                fake.on("exec", Reply::exit(1, "", "connection reset"));
+                let failed = fake.exec(WS, &exec, KEY);
+                assert!(
+                    matches!(&failed, Err(VimsError::Unknown { .. })),
+                    "{what}: {failed:?}"
                 );
             }
         }

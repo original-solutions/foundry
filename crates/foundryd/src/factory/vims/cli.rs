@@ -542,7 +542,7 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&seen).unwrap(),
             format!(
-                "{TOKEN}\n--token-ref\nenv:FOUNDRY_VIMS_TOKEN\nexec\nwsp_1\n--no-wait\n--cwd\nworkspace/repo\n--timeout\n1800\n--idempotency-key\nk1\n--json\n--\nbash\n-lc\ncat > /tmp/x\nthe body\nline two"
+                "{TOKEN}\n--token-ref\nenv:FOUNDRY_VIMS_TOKEN\nexec\nwsp_1\n--cwd\nworkspace/repo\n--timeout\n1800\n--idempotency-key\nk1\n--json\n--\nbash\n-lc\ncat > /tmp/x\nthe body\nline two"
             )
         );
     }

@@ -184,11 +184,6 @@ impl FakeVims {
         self
     }
 
-    pub fn stdin_stays_open(&self) -> &Self {
-        self.lock().kept.stdin_stays_open = true;
-        self
-    }
-
     pub fn fail_tty(&self) -> &Self {
         self.lock().tty_fails = true;
         self
@@ -226,12 +221,23 @@ impl FakeVims {
 
 impl State {
     fn next(&mut self, call: &Call) -> Option<Reply> {
-        let reply = self.needled(call).or_else(|| self.kept_or_scripted(call))?;
+        let reply = self
+            .unstarted(call)
+            .or_else(|| self.needled(call))
+            .or_else(|| self.kept_or_scripted(call))?;
         Some(if self.is_lost(call) {
             reply.dropped()
         } else {
             reply
         })
+    }
+
+    fn unstarted(&mut self, call: &Call) -> Option<Reply> {
+        let no_wait = call.args.iter().any(|arg| arg == "--no-wait");
+        if call.command() != "exec" || !no_wait || call.stdin().is_empty() {
+            return None;
+        }
+        Some(self.kept.unstarted(call.args.first()?))
     }
 
     fn holds(call: &Call, needle: &str) -> bool {
@@ -521,6 +527,31 @@ pub mod real {
 
     pub fn exec_op(id: &str, workspace: &str) -> String {
         edited(EXEC, |data| operation(data, id, workspace, "pending", None))
+    }
+
+    pub fn exec_streamed(id: &str, workspace: &str, output: &str, exit_code: i32) -> String {
+        let mut events = Vec::new();
+        for line in EXEC_ATTACHED.lines() {
+            let mut event: Value = serde_json::from_str(line).expect("an event is JSON");
+            match event["type"].as_str() {
+                Some("started") => event["operationId"] = json!(id),
+                Some("stdout") if output.is_empty() => continue,
+                Some("stdout") => event["dataBase64"] = json!(standard_base64(output.as_bytes())),
+                Some("exit") => event["code"] = json!(exit_code),
+                Some("operation") => {
+                    operation(
+                        &mut event["data"],
+                        id,
+                        workspace,
+                        "succeeded",
+                        Some(exit_code),
+                    );
+                }
+                _ => {}
+            }
+            events.push(event);
+        }
+        events.iter().map(|event| format!("{event}\n")).collect()
     }
 
     static EXEC_RESULT: LazyLock<Value> = LazyLock::new(|| {
