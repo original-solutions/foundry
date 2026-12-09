@@ -383,7 +383,10 @@ if [ "$state" != idle ] || [ "$count" != "$want" ]; then
   echo "the session is $state with $count prompts, not idle with $want, so message $n was not sent"
   exit 5
 fi
-IFS= read -r -d '' line
+if ! IFS= read -r -d '' line; then
+  echo "standard input ended before the line of message $n did"
+  exit 1
+fi
 if [ -z "$line" ]; then
   echo "message $n has no line"
   exit 2
@@ -397,6 +400,10 @@ esac
 rest=$((len - $(printf '%s' "$line" | wc -c) - 1))
 if [ "$rest" -lt 0 ]; then
   echo "standard input is shorter than the line of message $n"
+  exit 2
+fi
+if [ "$body" != body ] && [ "$rest" -ne 0 ]; then
+  echo "standard input holds $rest bytes after the line of message $n, which has no body"
   exit 2
 fi
 claim "$dir/sent-$n" "message $n"
