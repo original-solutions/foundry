@@ -13,7 +13,7 @@ crates/foundryd/src/api/assets.rs 18
 crates/foundryd/src/api/briefs.rs 3
 crates/foundryd/src/api/carry.rs 116
 crates/foundryd/src/api/changes.rs 7
-crates/foundryd/src/api/factory.rs 341
+crates/foundryd/src/api/factory.rs 333
 crates/foundryd/src/api/files.rs 28
 crates/foundryd/src/api/machine.rs 2
 crates/foundryd/src/api/machine_add.rs 68
@@ -107,7 +107,7 @@ crates/foundryd/src/secrets.rs 426
 crates/foundryd/src/service.rs 38
 crates/foundryd/src/sessions/brief.rs 53
 crates/foundryd/src/sessions/claude.rs 137
-crates/foundryd/src/sessions/factory.rs 370
+crates/foundryd/src/sessions/factory.rs 367
 crates/foundryd/src/sessions/hooks.rs 30
 crates/foundryd/src/sessions/mod.rs 257
 crates/foundryd/src/sessions/state.rs 62

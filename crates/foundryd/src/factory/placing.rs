@@ -243,10 +243,10 @@ pub fn place_claim(
     Ok(Target::Machine(machine))
 }
 
-/// The machine a gate goes to: as [`place_run`], but with no session limit, since a gate has no
-/// session, so a paused machine (a session limit of 0) still takes gates, as #600 asks. Asked
-/// with `review_gate`, as no gating pass is yet, the gate is a session: the session limit holds
-/// and a paused machine is refused. Reserves nothing. The answer is a [`Target::Machine`].
+/// The machine a gate goes to: as [`place_run`], but with no session limit, since a gate has
+/// no session. The load and disk limits still hold. A paused machine (a session limit of 0)
+/// still takes gates, as #600 asks. Reserves nothing. The answer is always a
+/// [`Target::Machine`].
 pub fn place_gate(
     view: &dyn FleetView,
     settings: &SharedSettings,

@@ -2,20 +2,17 @@
 //!
 //! A factory session is a P1 session started with factory options ([`Inner::start`] does both):
 //! Claude Code runs with `--dangerously-skip-permissions` and an `--effort`, its settings file
-//! holds `skipDangerousModePermissionPrompt`, and its environment holds the project login's token
-//! as `GH_TOKEN` and as the answer of a `GIT_ASKPASS`, read from the secret store at the start,
-//! blank in a gate session. The token passes through the terminal's private, short-lived env
-//! file, as the gateway key does; it is in no argument, log line, error or other file.
+//! holds `skipDangerousModePermissionPrompt`.
 //!
 //! A message to a factory session is a line typed into its terminal and, when it has a body, a
 //! file in the session's folder that the line names ([`Sessions::send_factory`]). The first
 //! message of a start goes the same way. The folder is under the data dir, so a body is never in
 //! the worktree. A session's turns are written by [`turns`].
 //!
-//! A file `factory` in the session's folder, `<data dir>/sessions/<session>/`, marks a factory
-//! session and holds its project; a file `gate`, written before it, marks a gate session.
-//! [`Sessions::adopt`] reads both again after a restart. The sweeper removes the folder once the
-//! session has ended and its workspace is archived.
+//! A file `factory` in the session's own folder, `<data dir>/sessions/<session>/`, marks the
+//! session as a factory session and holds its project. [`Sessions::adopt`] reads the marks
+//! again, so a daemon that starts again still knows its factory sessions. The sweeper removes
+//! the folder, mark included, once the session has ended and its workspace is archived.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -6047,6 +6044,41 @@ exec "$agent" "$@""#;
                 model: MODEL.into(),
                 effort: EFFORT.into(),
             }
+        }
+
+        #[tokio::test]
+        async fn a_gate_start_with_a_netrc_entry_for_github_com_is_refused_and_leaves_nothing() {
+            let logged = Logged::everywhere();
+            let f = Fx::new(GATE_SCRIPT).await;
+            let project = ProjectId::random();
+            std::fs::write(
+                f.git_home.path().join(".netrc"),
+                format!("machine github.com login x password {SECRET}\n"),
+            )
+            .unwrap();
+
+            let error = f
+                .sessions
+                .start_gate_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    gate(project),
+                    f.line(),
+                )
+                .await
+                .unwrap_err();
+
+            assert!(matches!(error, SessionError::GitSetup(_)), "{error}");
+            let said = format!("{error} {error:?}");
+            assert!(said.contains(".netrc"), "{said}");
+            assert!(!said.contains(SECRET), "{said}");
+            assert!(!logged.text().contains(SECRET));
+            f.assert_nothing_left(&f.sessions, project);
+            assert!(
+                crate::sessions::lock(&f.sessions.inner.factory)
+                    .gate
+                    .is_empty()
+            );
         }
 
         #[tokio::test]

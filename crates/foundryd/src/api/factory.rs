@@ -17,14 +17,6 @@
 //!   [`Workspaces::create_with`](crate::workspaces::Workspaces::create_with), `201 {id}`. A
 //!   second create with the same `tag` and `name` answers with the first workspace. A workspace
 //!   made whose setup could not be started is still `201`, with an `error` beside the `id`.
-//! - `POST /api/workspaces/{id}/factory/session` `{project, login, model, effort, message}`:
-//!   starts a factory session in the workspace on `message`, `201 {id}`; with no `login`, a gate
-//!   session with no GitHub token. A factory session of the project started the same way that
-//!   runs in the workspace is `200 {id}` and nothing starts, so a resend starts no second one; one
-//!   started the other way is `409`. A login this machine holds no token for is `422`.
-//! - `POST /api/workspaces/{id}/factory/file` `{path, commit}`: `.factory/ac-receipt.txt` or
-//!   `.factory/review-result.txt` and the worktree read at `commit`, `200 {text, head, status,
-//!   blobs, texts, too_large}` with the known secrets hidden; `422`, `404` or `503` otherwise.
 //! - `POST /api/workspaces/{id}/factory/end`: ends each factory session of the workspace,
 //!   `204`. A forced archive is P1's carried archive route.
 //! - `POST /api/sessions/{id}/factory/message` `{message, only_if_prompts}`: sends `message` to
