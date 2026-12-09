@@ -12560,7 +12560,60 @@ mod which_step_acts {
                 SessionId(uuid::Uuid::from_u128(0x6e1))
             ),
         );
+        gate_session_shown(rig, SessionState::Working);
         run
+    }
+
+    fn gate_session_shown(rig: &mut Rig, state: SessionState) {
+        let workspace = WorkspaceId(uuid::Uuid::from_u128(0x55));
+        let session = SessionId(uuid::Uuid::from_u128(0x56));
+        let gate = WorkspaceId(uuid::Uuid::from_u128(0x6a7));
+        rig.view = StoreView::builder()
+            .online(me())
+            .online(builder_machine())
+            .sample(sample(builder_machine(), 1))
+            .held(
+                builder_machine(),
+                MachineHeld {
+                    logins: vec![LOGIN.into()],
+                    skill: true,
+                    ..Default::default()
+                },
+            )
+            .workspace(workspace_record(builder_machine(), workspace, "fac/5-1"))
+            .workspace(workspace_record(me(), gate, "fac/5-1-g1"))
+            .session(
+                session_record(builder_machine(), session, workspace, SessionState::Idle).at(2),
+            )
+            .session(session_record(
+                me(),
+                SessionId(uuid::Uuid::from_u128(0x6e1)),
+                gate,
+                state,
+            ))
+            .turn(SessionTurn {
+                session,
+                workspace,
+                project: project_id(),
+                turn: 1,
+                prompts: 1,
+                question: false,
+            })
+            .build();
+    }
+
+    fn gate_session_ends(rig: &Rig) -> usize {
+        rig.worker
+            .inner
+            .calls()
+            .iter()
+            .filter(|call| {
+                **call
+                    == Call::EndSessions {
+                        workspace: WorkspaceId(uuid::Uuid::from_u128(0x6a7)),
+                    }
+            })
+            .count()
     }
 
     #[test]
@@ -12582,9 +12635,28 @@ mod which_step_acts {
                 .all(|call| !matches!(call, Call::Archive { workspace } if *workspace == WorkspaceId(uuid::Uuid::from_u128(0x6a7)))),
             "{archived:?}"
         );
-        assert!(rig.worker.inner.calls().contains(&Call::EndSessions {
-            workspace: WorkspaceId(uuid::Uuid::from_u128(0x6a7))
-        }));
+        assert_eq!(gate_session_ends(&rig), 1);
+    }
+
+    #[test]
+    fn a_gate_session_end_that_fails_at_the_time_limit_is_asked_again_before_the_run_is_stuck() {
+        let mut rig = Rig::new();
+        let run = two_hours_ago(&mut rig, gate_session_open);
+        rig.worker
+            .inner
+            .on_end_sessions(Err(WorkerError::Unreachable("away".into())));
+        let report = rig.pass();
+        assert_eq!(gate_session_ends(&rig), 1);
+        assert!(
+            rig.ledger
+                .read(&run)
+                .unwrap()
+                .iter()
+                .all(|event| event.event != "finished"),
+            "{report:?}"
+        );
+        acts(&mut rig, &run, &format!("stuck: {TIME_LIMIT}"), &STUCK_PATH);
+        assert_eq!(gate_session_ends(&rig), 2);
     }
 
     #[test]

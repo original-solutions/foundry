@@ -6,7 +6,7 @@ use foundry_proto::state::SessionState;
 
 use super::{
     Archive, CHECKS_TIMED_OUT, CI_UNREAD_CHECKS, CI_UNREAD_PULL, ChecksSay, Gate, GateStep, Kind,
-    Log, Mode, Req, ReqKind, check_command, checks_read, checks_say, checks_timed_out,
+    Log, Mode, Req, ReqKind, check_command, checks_read, checks_say, checks_timed_out, end_live_in,
     end_session_in, failed_names, gone,
 };
 use crate::factory::gate;
@@ -344,7 +344,7 @@ impl Gate<'_, '_> {
         };
         match req.receipt {
             Some(true) => {
-                self.end_live_session(&req)?;
+                end_live_in(self.ctx, &req)?;
                 return Ok(None);
             }
             Some(false) => {
@@ -616,7 +616,7 @@ impl Gate<'_, '_> {
                     "gate-receipt-passed",
                     Some(req.attempt),
                 )?;
-                self.end_gate_session(req)?;
+                end_session_in(self.ctx, req)?;
                 Ok(None)
             }
         }
@@ -657,20 +657,6 @@ impl Gate<'_, '_> {
         self.could_not_run(&log, req.attempt, req.k, reason)
     }
 
-    fn end_gate_session(&self, req: &Req) -> Result<(), RunError> {
-        end_session_in(self.ctx, req)
-    }
-
-    pub(super) fn end_live_session(&self, req: &Req) -> Result<(), RunError> {
-        let Some(started) = req.session_id.as_deref() else {
-            return Ok(());
-        };
-        match self.ctx.view.session_state(session_id(started)?) {
-            Some(state) if !state.is_ended() => self.end_gate_session(req),
-            _ => Ok(()),
-        }
-    }
-
     fn open_sessions(log: &Log, attempt: u32) -> impl Iterator<Item = &Req> {
         log.gates
             .reqs
@@ -693,7 +679,7 @@ impl Gate<'_, '_> {
         }
         for req in Self::open_sessions(log, attempt) {
             if req.receipt.is_none() {
-                self.end_gate_session(req)?;
+                end_session_in(self.ctx, req)?;
             }
             if self.archive_gate(ReqKind::Gate, req, Mode::Place)? != Archive::Done {
                 return Ok(Some(GateStep::NotReady));

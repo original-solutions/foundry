@@ -1507,13 +1507,12 @@ impl<'a, 'w> Pass<'a, 'w> {
         let resume_has_it = gate_holds && resume::takes_from_the_gate(&ctx, &k.events);
         if gating::gate_running(&k.events) && !resume_has_it {
             let unmade = !gating::gate_holds_slot(&k.events);
-            // A gate at a host not yet made waits on its build workspace's pause, on room or on
-            // a gate slot, with the run's clock running: `limits.minutes` ends a wait that never
-            // ends, as it does a build.
+            // An unmade gate's wait and an open gate session's turn run on the run's clock:
+            // `limits.minutes` ends them as it does a build, and the time limit ends the gate
+            // session before the run goes stuck.
             if (unmade || gating::gate_session_running(&k.events))
                 && let Some(said) = self.time_limit(&ctx, k)?
             {
-                gating::end_gate_sessions(&ctx, &k.events)?;
                 return Ok(said);
             }
             // Its slot is already counted: a gate in flight is polled, not placed. A gate at a

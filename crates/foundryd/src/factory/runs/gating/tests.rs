@@ -11108,24 +11108,42 @@ mod gate_session_in_ci {
         SessionId(uuid::Uuid::from_u128(0x6e0 + u128::from(k)))
     }
 
+    fn gate_machine() -> MachineHeld {
+        MachineHeld {
+            logins: vec![LOGIN.into()],
+            skill: true,
+            review: true,
+            ..Default::default()
+        }
+    }
+
     fn session_machine(view: FleetViewBuilder, online: bool) -> FleetViewBuilder {
+        machine_as(
+            view,
+            online,
+            gate_machine(),
+            foundry_proto::messages::GATE_SESSION_SINCE,
+        )
+    }
+
+    fn machine_as(
+        view: FleetViewBuilder,
+        online: bool,
+        held: MachineHeld,
+        protocol: u16,
+    ) -> FleetViewBuilder {
         let view = view.online(builder()).sample(sample(machine(), 0));
         let view = if online { view.online(machine()) } else { view };
-        view.held(
-            machine(),
-            MachineHeld {
-                logins: vec![LOGIN.into()],
-                skill: true,
-                review: true,
-                ..Default::default()
-            },
-        )
-        .speaks(machine(), foundry_proto::messages::GATE_SESSION_SINCE)
+        view.held(machine(), held).speaks(machine(), protocol)
     }
 
     fn on() -> (Rig, RunId, Arc<Hub>) {
+        on_with(gate_machine(), foundry_proto::messages::GATE_SESSION_SINCE)
+    }
+
+    fn on_with(held: MachineHeld, protocol: u16) -> (Rig, RunId, Arc<Hub>) {
         let (mut rig, run, hub) = built();
-        rig.view = session_machine(StoreView::builder(), true)
+        rig.view = machine_as(StoreView::builder(), true, held, protocol)
             .session(session_record(
                 builder(),
                 session(),
@@ -11894,6 +11912,40 @@ mod gate_session_in_ci {
         assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 1);
         assert!(archived(&rig).contains(&gate_ws(1)));
         assert!(!has_step(&rig, &run, "gate-receipt-failed"));
+    }
+
+    fn no_machine_takes_the_session(rig: &Rig, run: &RunId) {
+        assert!(matches!(go(rig, run), GateStep::BackingOff { .. }));
+        assert_eq!(step_count(rig, run, "gate-could-not-run "), 1);
+        assert!(
+            rig.steps(run)
+                .iter()
+                .any(|step| step.contains("no machine can take the gate"))
+        );
+        assert!(!has_step(rig, run, "gate-session-requested"));
+        assert_eq!(creates(rig), 0);
+        assert!(starts(rig).is_empty());
+    }
+
+    #[test]
+    fn a_session_is_not_placed_on_a_machine_without_review_gate() {
+        let (rig, run, _hub) = on_with(
+            MachineHeld {
+                review: false,
+                ..gate_machine()
+            },
+            foundry_proto::messages::GATE_SESSION_SINCE,
+        );
+        no_machine_takes_the_session(&rig, &run);
+    }
+
+    #[test]
+    fn a_session_is_not_placed_on_a_machine_older_than_gate_sessions() {
+        let (rig, run, _hub) = on_with(
+            gate_machine(),
+            foundry_proto::messages::GATE_SESSION_SINCE - 1,
+        );
+        no_machine_takes_the_session(&rig, &run);
     }
 
     #[test]

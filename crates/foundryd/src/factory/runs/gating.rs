@@ -500,9 +500,31 @@ pub fn end_gate_sessions(ctx: &RunContext<'_>, events: &[RunEvent]) -> Result<()
         .in_flight()
         .filter(|(_, req)| req.session && req.receipt.is_none())
     {
-        end_session_in(ctx, req)?;
+        if let Some(created) = req.created.as_deref()
+            && session_live(ctx, req)?
+        {
+            ctx.end_sessions(workspace_id(created)?)?;
+        }
     }
     Ok(())
+}
+
+fn session_live(ctx: &RunContext<'_>, req: &Req) -> Result<bool, RunError> {
+    let Some(started) = req.session_id.as_deref() else {
+        return Ok(false);
+    };
+    Ok(ctx
+        .view
+        .session_state(session_id(started)?)
+        .is_some_and(|state| !state.is_ended()))
+}
+
+fn end_live_in(ctx: &RunContext<'_>, req: &Req) -> Result<(), RunError> {
+    if session_live(ctx, req)? {
+        end_session_in(ctx, req)
+    } else {
+        Ok(())
+    }
 }
 
 fn end_session_in(ctx: &RunContext<'_>, req: &Req) -> Result<(), RunError> {
