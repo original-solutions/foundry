@@ -11415,6 +11415,23 @@ mod gate_session_in_ci {
     }
 
     #[test]
+    fn a_merge_conflict_after_a_passing_receipt_sends_back_and_frees_the_gate() {
+        let (mut rig, run, hub) = on();
+        placed(&mut rig, &run, 1);
+        idle(&mut rig, &run, 1);
+        rig.worker.on_factory_file(Ok(receipt(PASSING)));
+        go(&rig, &run);
+        assert!(has_step(&rig, &run, "gate-receipt-passed"));
+        assert!(gate_holds_slot(&rig.events(&run)));
+        hub.set_mergeable("CONFLICTING");
+        let step = go(&rig, &run);
+        assert_eq!(step, GateStep::SentBack { attempt: 1 });
+        assert!(has_step(&rig, &run, "gate-failing 1 conflict"));
+        assert!(archived(&rig).contains(&gate_ws(1)));
+        assert!(!gate_holds_slot(&rig.events(&run)));
+    }
+
+    #[test]
     fn with_no_free_gate_slot_the_attempt_is_queued_and_places_nothing() {
         let (rig, run, _hub) = on();
         let mut none = Slots {
