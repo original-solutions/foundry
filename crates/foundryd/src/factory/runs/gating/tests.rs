@@ -9011,6 +9011,10 @@ mod typed_end_step {
         match variant {
             "GateCreated" => log.gates.reqs.iter().any(|req| req.created.is_some()),
             "GateEnded" => log.gates.reqs.iter().any(|req| req.ended.is_some()),
+            "GateSessionRequested" => log.gates.reqs.iter().any(|req| req.session),
+            "GateSessionStarted" => log.gates.reqs.iter().any(|req| req.session_id.is_some()),
+            "GateReceiptPassed" => log.gates.reqs.iter().any(|req| req.receipt == Some(true)),
+            "GateReceiptFailed" => log.gates.reqs.iter().any(|req| req.receipt == Some(false)),
             "GateUnseen" => log.gates.reqs.iter().any(|req| req.unseen == 1),
             "GateArchiving" => log.gates.reqs.iter().any(|req| req.archiving),
             "GateArchived" => log.gates.reqs.iter().any(|req| req.archived),
@@ -11096,8 +11100,39 @@ mod gate_session_in_ci {
         SessionId(uuid::Uuid::from_u128(0x6e0 + u128::from(k)))
     }
 
+    fn session_machine(view: FleetViewBuilder, online: bool) -> FleetViewBuilder {
+        let view = view.online(builder()).sample(sample(machine(), 0));
+        let view = if online { view.online(machine()) } else { view };
+        view.held(
+            machine(),
+            MachineHeld {
+                logins: vec![LOGIN.into()],
+                skill: true,
+                review: true,
+                ..Default::default()
+            },
+        )
+        .speaks(machine(), foundry_proto::messages::GATE_SESSION_SINCE)
+    }
+
     fn on() -> (Rig, RunId, Arc<Hub>) {
         let (mut rig, run, hub) = built();
+        rig.view = session_machine(StoreView::builder(), true)
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
+            .turn(SessionTurn {
+                session: session(),
+                workspace: workspace(),
+                project: project_id(),
+                turn: 1,
+                prompts: 1,
+                question: false,
+            })
+            .build();
         rig.config.review_gate = true;
         rig.config.gate_in_ci = true;
         rig.config.required_checks = vec!["lint".into(), "test".into()];
@@ -11113,14 +11148,25 @@ mod gate_session_in_ci {
         gate: Option<(u32, SessionState)>,
         gone: Option<Duration>,
     ) {
-        let mut view = gate_machine(StoreView::builder())
+        view_at(rig, run, build, gate, gone, 1);
+    }
+
+    fn view_at(
+        rig: &mut Rig,
+        run: &RunId,
+        build: SessionState,
+        gate: Option<(u32, SessionState)>,
+        gone: Option<Duration>,
+        turn: u64,
+    ) {
+        let mut view = session_machine(StoreView::builder(), gone.is_none())
             .session(session_record(builder(), session(), workspace(), build))
             .turn(SessionTurn {
                 session: session(),
                 workspace: workspace(),
                 project: project_id(),
-                turn: 1,
-                prompts: 1,
+                turn,
+                prompts: turn,
                 question: false,
             });
         if let Some((k, state)) = gate {
@@ -11340,7 +11386,7 @@ mod gate_session_in_ci {
         for _ in 0..3 {
             assert_eq!(go(&rig, &run), GateStep::Running);
         }
-        assert_eq!(issue_reads(), before);
+        assert_eq!(issue_reads(), before + 3);
         assert_eq!(reads(&rig), 0);
         assert!(sent_lines(&rig).is_empty());
         assert!(!has_step(&rig, &run, "gate-failing"));
@@ -11378,15 +11424,15 @@ mod gate_session_in_ci {
         assert!(!gate_holds_slot(&rig.events(&run)));
         assert_eq!(reviews(&rig), 0);
         let events = rig.events(&run);
-        let spent = Log::read(&events).tally(1);
+        let spent = Log::read(&events).tally(2);
         assert_eq!(spent.review_rounds, 1);
         assert_eq!(spent.gate_retries, 0);
         view(&mut rig, &run, SessionState::Working, None, None);
         assert_ne!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
         assert_eq!(sent_lines(&rig).len(), 1);
         let events = rig.events(&run);
-        assert_eq!(Log::read(&events).tally(1).gate_retries, 0);
-        assert_eq!(Log::read(&events).tally(1).review_rounds, 1);
+        assert_eq!(Log::read(&events).tally(2).gate_retries, 0);
+        assert_eq!(Log::read(&events).tally(2).review_rounds, 1);
     }
 
     #[test]
@@ -11407,26 +11453,27 @@ mod gate_session_in_ci {
 
     #[test]
     fn the_fifth_rejected_receipt_sticks_review_rounds_spent_without_a_review_url() {
-        let (mut rig, run, _hub) = on();
+        let (mut rig, run, hub) = on();
         let mut last = GateStep::NotReady;
         for round in 1..=5u32 {
+            let turn = u64::from(round);
+            rig.worker.on_create(Ok(gate_ws(round)));
+            rig.worker.on_start_session(Ok(gsession(round)));
             if round > 1 {
-                view(&mut rig, &run, SessionState::Idle, None, None);
-                assert_eq!(go(&rig, &run), GateStep::Running);
-                rig.worker.on_create(Ok(gate_ws(round)));
-                rig.worker.on_start_session(Ok(gsession(round)));
-                assert_eq!(go(&rig, &run), GateStep::Running);
-                view(
-                    &mut rig,
-                    &run,
-                    SessionState::Idle,
-                    Some((round, SessionState::Working)),
-                    None,
-                );
-            } else {
-                placed(&mut rig, &run, 1);
+                reported_again(&mut rig, &run, &hub, turn);
             }
-            last = reject(&mut rig, &run, round);
+            view_at(&mut rig, &run, SessionState::Idle, None, None, turn);
+            assert_eq!(go(&rig, &run), GateStep::Running, "round {round}");
+            view_at(
+                &mut rig,
+                &run,
+                SessionState::Idle,
+                Some((round, SessionState::Idle)),
+                None,
+                turn,
+            );
+            rig.worker.on_factory_file(Ok(receipt(FAILING)));
+            last = go(&rig, &run);
         }
         assert!(matches!(last, GateStep::Stuck { .. }), "{last:?}");
         let finish = rig.events(&run).pop().unwrap();
@@ -11459,7 +11506,7 @@ mod gate_session_in_ci {
         assert!(line.starts_with("The factory gate failed."), "{line}");
         assert!(body.as_deref().unwrap().contains("test"), "{body:?}");
         let events = rig.events(&run);
-        let spent = Log::read(&events).tally(1);
+        let spent = Log::read(&events).tally(2);
         assert_eq!(spent.gate_retries, 1);
         assert_eq!(spent.review_rounds, 0);
         assert_eq!(reviews(&rig), 0);
@@ -11558,7 +11605,7 @@ mod gate_session_in_ci {
             workspace: gate_ws(1)
         }));
         let events = rig.events(&run);
-        assert_eq!(Log::read(&events).tally(1).gate_retries, 1);
+        assert_eq!(Log::read(&events).tally(2).gate_retries, 1);
         assert_eq!(reviews(&rig), 0);
     }
 

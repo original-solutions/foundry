@@ -489,6 +489,10 @@ pub fn gate_running(events: &[RunEvent]) -> bool {
     Log::read(events).in_flight().next().is_some()
 }
 
+pub fn gate_session_running(events: &[RunEvent]) -> bool {
+    Log::read(events).in_flight().any(|(_, req)| req.session)
+}
+
 pub fn review_running(events: &[RunEvent]) -> bool {
     Log::read(events)
         .in_flight()
@@ -692,6 +696,9 @@ struct Req {
     archive_waiting: Option<(u64, u64)>,
     /// Passes that found the created gate's workspace or terminal missing from the fleet.
     unseen: u32,
+    session: bool,
+    session_id: Option<String>,
+    receipt: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1011,7 +1018,9 @@ impl Log {
         let review_rounds = self
             .failing
             .iter()
-            .filter(|(failed, kind)| **failed < attempt && Kind::of(kind) == Some(Kind::Review))
+            .filter(|(failed, kind)| {
+                **failed < attempt && matches!(Kind::of(kind), Some(Kind::Review | Kind::Receipt))
+            })
             .count();
         let review_rounds = u64::try_from(review_rounds).unwrap_or(u64::MAX);
         let attempts = u64::from(attempt.saturating_sub(self.base_attempt));
@@ -1076,6 +1085,40 @@ impl Log {
                     machine: target,
                     ..Req::default()
                 });
+            }
+            Step::GateSessionRequested {
+                attempt,
+                k,
+                head,
+                base,
+                target,
+            } => {
+                self.note(attempt, k);
+                self.lines.clear();
+                self.gates.reqs.push(Req {
+                    attempt,
+                    k,
+                    sha: head,
+                    base,
+                    machine: target,
+                    session: true,
+                    ..Req::default()
+                });
+            }
+            Step::GateSessionStarted { k, session } => {
+                if let Some(req) = self.req(Some(k)) {
+                    req.session_id = Some(session);
+                }
+            }
+            Step::GateReceiptPassed { k } => {
+                if let Some(req) = self.req(Some(k)) {
+                    req.receipt = Some(true);
+                }
+            }
+            Step::GateReceiptFailed { k } => {
+                if let Some(req) = self.req(Some(k)) {
+                    req.receipt = Some(false);
+                }
             }
             Step::GateCouldNotRun {
                 attempt,
@@ -1309,7 +1352,11 @@ impl Log {
     fn ci_wait(&self) -> Option<&CiWaiting> {
         self.ci
             .last()
-            .filter(|(_, reqs_at)| *reqs_at == self.gates.reqs.len())
+            .filter(|(_, reqs_at)| {
+                self.gates.reqs[(*reqs_at).min(self.gates.reqs.len())..]
+                    .iter()
+                    .all(|req| req.session)
+            })
             .map(|(wait, _)| wait)
     }
 
@@ -1322,7 +1369,7 @@ impl Log {
                 wait.attempt == attempt
                     && !self.gates.reqs[(*reqs_at).min(self.gates.reqs.len())..]
                         .iter()
-                        .any(|req| req.attempt == attempt)
+                        .any(|req| req.attempt == attempt && !req.session)
             })
             .map(|(wait, _)| wait)
     }
@@ -1354,6 +1401,7 @@ enum Kind {
     /// A required check failed.
     Checks,
     Review,
+    Receipt,
 }
 
 impl Kind {
@@ -1363,13 +1411,20 @@ impl Kind {
             Kind::Conflict => "conflict",
             Kind::Checks => "checks",
             Kind::Review => "review",
+            Kind::Receipt => "receipt",
         }
     }
 
     fn of(name: &str) -> Option<Kind> {
-        [Kind::Command, Kind::Conflict, Kind::Checks, Kind::Review]
-            .into_iter()
-            .find(|kind| kind.name() == name)
+        [
+            Kind::Command,
+            Kind::Conflict,
+            Kind::Checks,
+            Kind::Review,
+            Kind::Receipt,
+        ]
+        .into_iter()
+        .find(|kind| kind.name() == name)
     }
 }
 
@@ -1885,10 +1940,10 @@ impl Gate<'_, '_> {
                 || log.moved.contains(&attempt)
         };
         match log.gates.reqs.last() {
-            Some(req) if !req.cnr && req.ended.is_none() => {
+            Some(req) if !req.session && !req.cnr && req.ended.is_none() => {
                 return self.read_gate(req.clone(), slots, false);
             }
-            Some(req) if req.ended.is_some() && !closed(req.attempt) => {
+            Some(req) if !req.session && req.ended.is_some() && !closed(req.attempt) => {
                 return self.settle(req.clone(), turn, slots);
             }
             _ => {}
@@ -2896,6 +2951,8 @@ impl Gate<'_, '_> {
         if !state.is_ended() && (!can_take_a_message(state) || turn.is_none()) {
             return Ok(GateStep::NotReady);
         }
+        let (_, held) = self.fresh()?;
+        self.drop_session(attempt, &held)?;
         if let Some(read) = read {
             self.record(read, "required-checks-failed", attempt)?;
         }

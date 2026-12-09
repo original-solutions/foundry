@@ -40,10 +40,11 @@ impl Gate<'_, '_> {
             return Ok(step);
         }
         let mut tally = log.tally(attempt);
-        let spend = tally.spend(
-            gate_spend::Event::SuiteRed(gate_spend::Suite::Setup),
-            &self.ctx.config.limits,
-        );
+        let event = match kind {
+            Kind::Receipt => gate_spend::Event::ReceiptFailed,
+            _ => gate_spend::Event::SuiteRed(gate_spend::Suite::Setup),
+        };
+        let spend = tally.spend(event, &self.ctx.config.limits);
         if spend.stuck.is_some() {
             let since = u32::try_from(tally.gate_retries).unwrap_or(u32::MAX);
             let note = self.config_note(&seen, &log, attempt, kind, &pull)?;
@@ -115,7 +116,32 @@ impl Gate<'_, '_> {
             Kind::Review => Err(RunError::Invalid(
                 "a review round spends no gate retry".into(),
             )),
+            Kind::Receipt => {
+                let text = self.receipt_text(log, attempt)?;
+                let prepared = prepare_output_tail(&text);
+                Ok((
+                    "review-rounds-spent",
+                    Stop {
+                        reason:
+                            "the acceptance receipt was rejected and the review rounds are spent"
+                                .to_owned(),
+                        session_text: (!prepared.is_empty()).then_some(prepared),
+                        ..Stop::default()
+                    },
+                ))
+            }
         }
+    }
+
+    pub(super) fn receipt_text(&self, log: &Log, attempt: u32) -> Result<String, RunError> {
+        log.gates
+            .reqs
+            .iter()
+            .rev()
+            .find(|req| req.session && req.attempt == attempt)
+            .and_then(|req| log.tail_of(req.k))
+            .cloned()
+            .ok_or_else(|| RunError::Invalid("the rejected receipt is not on record".into()))
     }
 
     fn command_failure(
@@ -226,7 +252,7 @@ impl Gate<'_, '_> {
                 .as_ref()
                 .map_or_else(|| pull.head_sha.to_lowercase(), |failed| failed.sha.clone()),
             Kind::Conflict => pull.head_sha.to_lowercase(),
-            Kind::Review => return Ok(false),
+            Kind::Review | Kind::Receipt => return Ok(false),
         };
         let tracker = self.ctx.tracker()?;
         let repo = self.ctx.repo();
@@ -277,6 +303,7 @@ impl Gate<'_, '_> {
                 messages::check_failed(&failed.sha, &list, BODY_PATH)
             }
             Kind::Review => self.review_found(log, attempt, room)?,
+            Kind::Receipt => messages::receipt_failed(&self.receipt_text(log, attempt)?, BODY_PATH),
         };
         if note {
             return Ok(Message::new(

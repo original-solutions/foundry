@@ -1510,7 +1510,9 @@ impl<'a, 'w> Pass<'a, 'w> {
             // A gate at a host not yet made waits on its build workspace's pause, on room or on
             // a gate slot, with the run's clock running: `limits.minutes` ends a wait that never
             // ends, as it does a build.
-            if unmade && let Some(said) = self.time_limit(&ctx, k)? {
+            if (unmade || gating::gate_session_running(&k.events))
+                && let Some(said) = self.time_limit(&ctx, k)?
+            {
                 return Ok(said);
             }
             // Its slot is already counted: a gate in flight is polled, not placed. A gate at a

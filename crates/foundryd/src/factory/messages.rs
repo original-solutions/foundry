@@ -24,6 +24,7 @@
 
 use super::lifecycle::State;
 use super::lifecycle::approval::{Refusal, unapproved_comment};
+use super::receipt::{Reason, Rejection};
 use super::review::Saved;
 use super::text::{command_line, sanitize, short_sha, tail};
 use super::worker::Target;
@@ -1151,6 +1152,73 @@ pub fn check_failed(sha: &str, failed: &[FailedCheck], body_path: &str) -> Messa
     Message::new(
         failure_line(body_path),
         format!("{END_WITH_DONE}\n\n{}", checks_failure_text(sha, failed)),
+    )
+}
+
+pub const RECEIPT_PATH: &str = ".factory/ac-receipt.txt";
+
+pub fn gate_session_first(body_path: &str) -> Message {
+    Message::new(
+        format!("Read {}", on_the_line(body_path)),
+        format!(
+            "Write the acceptance receipt to {RECEIPT_PATH}, one block per acceptance criterion of the issue, blocks separated by a blank line, then stop. Do not edit anything else.\n\n\
+             criterion: <the checkbox text, trimmed>\n\
+             test: <path in the git tree at this commit>\n\
+             implementation: <path in the git tree at this commit>\n\
+             result: pass\n\n\
+             A criterion the issue does not ask the suite to run uses `test: verified <path>`. A failure uses `result: fail` and a `reason:` line."
+        ),
+    )
+}
+
+fn rejection_reason(reason: &Reason) -> String {
+    match reason {
+        Reason::Missing => "no block names this criterion".to_owned(),
+        Reason::Duplicate => "more than one block names this criterion".to_owned(),
+        Reason::NotACriterion => "the block names no criterion of the issue".to_owned(),
+        Reason::Malformed(what) => format!("the block is malformed: {}", check_field(what)),
+        Reason::Failed(why) => format!("the block says the criterion fails: {}", check_field(why)),
+        Reason::NotABlob(path) => format!("{} is not a file in the git tree", check_field(path)),
+        Reason::NoTestText(path) => {
+            format!("{} is not a test the suite has", check_field(path))
+        }
+        Reason::Ignored(path) => format!("{} is ignored or skipped", check_field(path)),
+        Reason::NotExecuted(path) => format!("{} was not executed by the suite", check_field(path)),
+    }
+}
+
+pub fn receipt_failure_text(rejections: &[Rejection], too_large: &[String]) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for path in too_large {
+        lines.push(format!("{} is too large to read", check_field(path)));
+    }
+    for rejection in rejections.iter().take(MAX_LISTED_CHECKS) {
+        let mut entry = String::new();
+        if let Some(criterion) = &rejection.criterion {
+            entry.push_str(&format!("criterion: {}\n", check_field(criterion)));
+        }
+        entry.push_str(&format!(
+            "rejected: {}",
+            rejection_reason(&rejection.reason)
+        ));
+        if let Some(block) = &rejection.block {
+            entry.push_str("\nblock:");
+            for line in block.lines() {
+                entry.push_str(&format!("\n  {}", check_field(line)));
+            }
+        }
+        lines.push(entry);
+    }
+    if rejections.len() > MAX_LISTED_CHECKS {
+        lines.push(format!("and {} more", rejections.len() - MAX_LISTED_CHECKS));
+    }
+    lines.join("\n\n")
+}
+
+pub fn receipt_failed(text: &str, body_path: &str) -> Message {
+    Message::new(
+        failure_line(body_path),
+        format!("The acceptance receipt failed. {END_WITH_DONE}\n\n{text}"),
     )
 }
 

@@ -65,6 +65,15 @@ impl Gate<'_, '_> {
         if log.passed_review(pass.attempt, &pass.sha).is_some() {
             return self.finish_pass(pass, true);
         }
+        if log.is_ci(pass.attempt)
+            && log
+                .gates
+                .reqs
+                .iter()
+                .any(|req| req.session && req.attempt == pass.attempt)
+        {
+            return Ok(GateStep::NotReady);
+        }
         let attempt = pass.attempt;
         if let Some(req) = log
             .reviews
