@@ -386,6 +386,17 @@ fn the_coordinator_killed_mid_build_on_a_relay_session_is_carried_on_by_the_next
             let held = kept(&fake, session);
             assert_eq!(held.launches, 1, "the next holder does not launch again");
             assert_eq!(execs_named(&fake, "launch").len(), 1);
+            assert_eq!(
+                execs_named(&fake, "send").len(),
+                1,
+                "the brief is sent once across the takeover"
+            );
+            assert_eq!(
+                held.sent,
+                [1].into(),
+                "the next holder sends no second brief"
+            );
+            assert_eq!(held.bodies.keys().copied().collect::<Vec<_>>(), [1]);
             let fences = execs_named(&fake, "fence");
             let keys: std::collections::BTreeSet<_> =
                 fences.iter().map(|c| c.key().map(str::to_owned)).collect();
