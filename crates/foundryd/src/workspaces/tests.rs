@@ -7743,6 +7743,16 @@ mod fetch_ahead {
             std::fs::write(&wrapper, script).unwrap();
         }
 
+        fn hold_downloads(&self, on_start: &str) -> PathBuf {
+            let release = self.setup.data.path().join("release");
+            self.wrap(&format!(
+                "case \"$(pwd -P)\" in */fetches/*) case \" $* \" in *\" fetch \"*\"+refs/heads/\"*) {on_start}; \
+                 while [ ! -e '{}' ]; do sleep 0.1; done;; esac;; esac",
+                release.display()
+            ));
+            release
+        }
+
         fn pause_after_download(&self) -> (PathBuf, PathBuf) {
             let blocked = self.setup.data.path().join("blocked");
             let release = self.setup.data.path().join("release");
@@ -7936,13 +7946,7 @@ mod fetch_ahead {
         t.setup.create(&t.remote, "main", "first").await;
         t.clock.advance(LONG_AGO);
         let blocked = t.setup.data.path().join("blocked");
-        let release = t.setup.data.path().join("release");
-        t.wrap(&format!(
-            "case \"$(pwd -P)\" in */fetches/*) case \" $* \" in *\" fetch \"*\"+refs/heads/\"*) touch '{}'; \
-             while [ ! -e '{}' ]; do sleep 0.1; done;; esac;; esac",
-            blocked.display(),
-            release.display()
-        ));
+        let release = t.hold_downloads(&format!("touch '{}'", blocked.display()));
         let tasks = t.setup.workspaces.inner.fetch_ahead_round().await;
         let deadline = Instant::now() + WAIT;
         while !blocked.exists() {
@@ -7980,12 +7984,9 @@ mod fetch_ahead {
         }
         let started = t.setup.data.path().join("started");
         std::fs::create_dir_all(&started).unwrap();
-        let release = t.setup.data.path().join("release");
-        t.wrap(&format!(
-            "case \"$(pwd -P)\" in */fetches/*) case \" $* \" in *\" fetch \"*\"+refs/heads/\"*) mktemp '{}/f.XXXXXX' >/dev/null; \
-             while [ ! -e '{}' ]; do sleep 0.1; done;; esac;; esac",
-            started.display(),
-            release.display()
+        let release = t.hold_downloads(&format!(
+            "mktemp '{}/f.XXXXXX' >/dev/null",
+            started.display()
         ));
         let running = || std::fs::read_dir(&started).unwrap().count();
 
@@ -8092,13 +8093,7 @@ mod fetch_ahead {
         let t = Ahead::new();
         t.setup.create(&t.remote, "main", "first").await;
         let blocked = t.setup.data.path().join("blocked");
-        let release = t.setup.data.path().join("release");
-        t.wrap(&format!(
-            "case \"$(pwd -P)\" in */fetches/*) case \" $* \" in *\" fetch \"*\"+refs/heads/\"*) touch '{}'; \
-             while [ ! -e '{}' ]; do sleep 0.1; done;; esac;; esac",
-            blocked.display(),
-            release.display()
-        ));
+        let release = t.hold_downloads(&format!("touch '{}'", blocked.display()));
         let first = t.setup.workspaces.inner.fetch_ahead_round().await;
         assert_eq!(first.len(), 1);
         let deadline = Instant::now() + WAIT;
@@ -8442,6 +8437,46 @@ mod fetch_ahead {
         assert!(seen.contains("refs/remotes/origin/main"), "{seen}");
         assert!(!seen.contains("objects"), "{seen}");
         assert!(!seen.contains("planted"), "{seen}");
+        assert_eq!(t.origin("main"), t.setup.remote_at(&t.remote, "main"));
+    }
+
+    #[tokio::test]
+    async fn kept_objects_that_are_a_link_or_hold_one_are_dropped_before_the_token_fetch() {
+        let t = Ahead::with(Some(secrets_with_token()));
+        t.setup.factory_on(t.remote.project, "rawphp");
+        t.setup.create(&t.remote, "main", "first").await;
+        let clone = t.setup.clone_of(t.remote.project);
+        let kept = t
+            .setup
+            .data
+            .path()
+            .join("fetches")
+            .join(format!("{}-ahead.objects", t.remote.project));
+        let is_link = |path: &Path| {
+            std::fs::symlink_metadata(path)
+                .map(|meta| meta.file_type().is_symlink())
+                .unwrap_or(false)
+        };
+        t.clock.advance(LONG_AGO);
+        t.round().await;
+        std::fs::remove_dir_all(&kept).unwrap();
+        std::os::unix::fs::symlink(clone.join("objects"), &kept).unwrap();
+        t.remote.push("main", &[("A.md", "a\n")]);
+        t.clock.advance(LONG_AGO);
+
+        t.round().await;
+
+        assert!(!is_link(&kept));
+        assert!(clone.join("objects/info").is_dir());
+        assert_eq!(t.origin("main"), t.setup.remote_at(&t.remote, "main"));
+        let planted = kept.join("pack/planted.pack");
+        std::os::unix::fs::symlink(clone.join("HEAD"), &planted).unwrap();
+        t.remote.push("main", &[("B.md", "b\n")]);
+        t.clock.advance(LONG_AGO);
+
+        t.round().await;
+
+        assert!(!is_link(&planted));
         assert_eq!(t.origin("main"), t.setup.remote_at(&t.remote, "main"));
     }
 

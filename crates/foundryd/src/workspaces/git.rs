@@ -69,12 +69,9 @@ impl Inner {
         kept: &Path,
         refs: &BTreeMap<String, String>,
     ) -> Result<(), WorkspaceError> {
-        match tokio::fs::symlink_metadata(kept).await {
-            Ok(meta) if meta.is_dir() => {}
-            _ => {
-                remove_any(kept).await?;
-                return Ok(());
-            }
+        if !plain_objects(kept).await {
+            remove_any(kept).await?;
+            return Ok(());
         }
         let objects = staging.join("objects");
         remove_any(&objects).await?;
@@ -500,4 +497,52 @@ fn head_branch(listed: &str) -> Option<String> {
                 .strip_suffix("\tHEAD")
         })
         .map(str::to_owned)
+}
+
+async fn plain_objects(kept: &Path) -> bool {
+    if !plain_dir(kept).await {
+        return false;
+    }
+    let Ok(mut entries) = tokio::fs::read_dir(kept).await else {
+        return false;
+    };
+    loop {
+        let entry = match entries.next_entry().await {
+            Ok(Some(entry)) => entry,
+            Ok(None) => return true,
+            Err(_) => return false,
+        };
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            return false;
+        };
+        let loose = name.len() == 2 && name.bytes().all(|b| b.is_ascii_hexdigit());
+        if !(loose || name == "pack" || name == "info") || !only_files(&entry.path()).await {
+            return false;
+        }
+    }
+}
+
+async fn plain_dir(path: &Path) -> bool {
+    matches!(tokio::fs::symlink_metadata(path).await, Ok(meta) if meta.is_dir())
+}
+
+async fn only_files(dir: &Path) -> bool {
+    if !plain_dir(dir).await {
+        return false;
+    }
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return false;
+    };
+    loop {
+        match entries.next_entry().await {
+            Ok(Some(entry)) => {
+                if !matches!(entry.file_type().await, Ok(kind) if kind.is_file()) {
+                    return false;
+                }
+            }
+            Ok(None) => return true,
+            Err(_) => return false,
+        }
+    }
 }
