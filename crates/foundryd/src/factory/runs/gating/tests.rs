@@ -11364,6 +11364,40 @@ mod gate_session_in_ci {
     }
 
     #[test]
+    fn the_first_message_to_the_gate_session_carries_every_criterion_verbatim() {
+        let (rig, run, _hub) = on();
+        rig.sim.set_body(
+            "## Acceptance criteria\n\n- [ ] It works.\n- [x] It also `ships` fast.\n\n## Other\n- [ ] not one\n",
+        );
+        rig.worker.on_create(Ok(gate_ws(1)));
+        rig.worker.on_start_session(Ok(gsession(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        let [Call::StartGateSession { first, .. }] = &starts(&rig)[..] else {
+            panic!("expected one gate session in {:?}", calls(&rig));
+        };
+        let body = first.body.as_deref().unwrap();
+        assert!(body.contains("It works."), "{body}");
+        assert!(body.contains("It also `ships` fast."), "{body}");
+        assert!(!body.contains("not one"), "{body}");
+    }
+
+    #[test]
+    fn the_receipt_is_checked_against_the_criteria_read_at_placement_with_no_second_issue_read() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        rig.sim
+            .set_body("## Acceptance criteria\n\n- [ ] Something else entirely.\n");
+        idle(&mut rig, &run, 1);
+        rig.worker.on_factory_file(Ok(receipt(PASSING)));
+        let before = issue_views(&rig.sim.calls(), ISSUE);
+        let step = go(&rig, &run);
+        assert_ne!(step, GateStep::SentBack { attempt: 1 });
+        assert!(has_step(&rig, &run, "gate-receipt-passed"));
+        assert!(!has_step(&rig, &run, "gate-receipt-failed"));
+        assert_eq!(issue_views(&rig.sim.calls(), ISSUE), before);
+    }
+
+    #[test]
     fn with_no_free_gate_slot_the_attempt_is_queued_and_places_nothing() {
         let (rig, run, _hub) = on();
         let mut none = Slots {
