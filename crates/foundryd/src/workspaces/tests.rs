@@ -17,6 +17,7 @@ use crate::api::files::blocking;
 use crate::secrets::{MemorySecrets, Secrets};
 use crate::store::Store;
 use crate::terminals::Terminals;
+use crate::test_holder::HolderStopped;
 use crate::test_log::Logged;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -1855,31 +1856,6 @@ mod bounded_children {
     }
 }
 
-struct HolderPaused(nix::unistd::Pid);
-
-impl HolderPaused {
-    fn of(id: TerminalId) -> HolderPaused {
-        let out = Command::new("pgrep")
-            .args(["-f", &format!("{id}.sock")])
-            .output()
-            .unwrap();
-        let pids: Vec<i32> = String::from_utf8_lossy(&out.stdout)
-            .split_whitespace()
-            .map(|pid| pid.parse().unwrap())
-            .collect();
-        assert_eq!(pids.len(), 1, "one holder serves {id}: {pids:?}");
-        let pid = nix::unistd::Pid::from_raw(pids[0]);
-        nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGSTOP).unwrap();
-        HolderPaused(pid)
-    }
-}
-
-impl Drop for HolderPaused {
-    fn drop(&mut self) {
-        let _ = nix::sys::signal::kill(self.0, nix::sys::signal::Signal::SIGCONT);
-    }
-}
-
 /// Stands in front of terminal `id`'s holder: the next request to it writes `late.txt` into
 /// `worktree`, as a child would while it is hung up, then the connection ends as the holder's
 /// does on close. The real holder is paused under another name in the same folder until the
@@ -1888,11 +1864,11 @@ fn writes_on_close(
     setup: &Setup,
     id: TerminalId,
     worktree: &Path,
-) -> (std::thread::JoinHandle<()>, HolderPaused) {
+) -> (std::thread::JoinHandle<()>, HolderStopped) {
     use std::io::Read as _;
     let dir = setup.data.path().join("terminals");
     let socket = dir.join(format!("{id}.sock"));
-    let paused = HolderPaused::of(id);
+    let paused = HolderStopped::of(id);
     std::fs::rename(&socket, dir.join(format!("{id}-real.sock"))).unwrap();
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     let late = worktree.join("late.txt");
@@ -2567,7 +2543,7 @@ async fn an_archive_stopped_by_a_terminal_that_will_not_close_keeps_the_workspac
     let dir = setup.data.path().join("terminals");
     let socket = dir.join(format!("{second}.sock"));
     let real = dir.join(format!("{second}-real.sock"));
-    let paused = HolderPaused::of(second);
+    let paused = HolderStopped::of(second);
     std::fs::rename(&socket, &real).unwrap();
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     let stand_in = std::thread::spawn(move || {
