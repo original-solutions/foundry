@@ -131,6 +131,7 @@ mod pr;
 mod sweep;
 #[cfg(test)]
 mod tests;
+pub mod tidy;
 
 pub use changes::{Changes, Commit, FileChange, FileStatus};
 pub use pr::{Checks, PrState, PullRequest, Review, Shipping};

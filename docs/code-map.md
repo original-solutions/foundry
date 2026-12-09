@@ -48,7 +48,7 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/terminals.rs` | Starts holders, reattaches to them after a restart, relays their bytes. |
 | `crates/foundryd/src/update.rs` | Readies newer releases to install and rolls back a trial that does not stay up. |
 | `crates/foundryd/src/usage.rs` | This machine's CPU and memory use, one row a minute, kept 90 days. |
-| `crates/foundryd/src/workspaces/mod.rs` | Bare clones, worktrees, setup commands, pull requests and archiving. |
+| `crates/foundryd/src/workspaces/mod.rs` | Bare clones, worktrees, setup commands, pull requests and archiving. `crates/foundryd/src/workspaces/tidy.rs` archives a quiet workspace whose pull request merged and deletes the build caches of one quiet for 12 hours. |
 
 ## Web areas
 

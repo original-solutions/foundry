@@ -239,7 +239,7 @@ impl Inner {
         Ok(())
     }
 
-    async fn ignored(&self, worktree: &Path) -> Result<Vec<String>, WorkspaceError> {
+    pub(super) async fn ignored(&self, worktree: &Path) -> Result<Vec<String>, WorkspaceError> {
         if !tokio::fs::try_exists(worktree).await? {
             return Ok(Vec::new());
         }

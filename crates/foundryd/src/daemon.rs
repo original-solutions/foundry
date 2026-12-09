@@ -601,8 +601,12 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 me,
                 sessions.clone(),
                 freshness,
-                clock,
+                clock.clone(),
             )),
+        ),
+        (
+            "workspace tidying",
+            Box::pin(crate::workspaces::tidy::Tidy::new(workspaces.clone(), clock).run()),
         ),
     ];
     Ok(Node {
@@ -1329,6 +1333,7 @@ mod tests {
                     "the factory",
                     "the relay",
                     "the cut-off",
+                    "workspace tidying",
                 ]
             );
         }
