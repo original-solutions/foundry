@@ -69,25 +69,28 @@ impl Inner {
         let mut checkout = checkout;
         if let (Some(recent), Checkout::NewBranch { base, .. }) = (&recent, &mut checkout)
             && base.trim().is_empty()
-            && let Some(default) = self.fresh_default(recent)
         {
-            *base = default;
+            *base = match self.fresh_default(recent) {
+                Some(default) => default,
+                None => {
+                    self.asked_default(project, &repo, &clone, auth.as_ref())
+                        .await?
+                }
+            };
         }
         let fetched = match (&recent, needed_ref(&checkout)) {
             (Some(_), Some(reference)) => self.has_ref(&clone, &reference).await?,
             _ => false,
         };
         if !fetched {
-            let started = self.clock.now();
             self.fetch(project, &repo, &clone, auth.as_ref()).await?;
-            self.record_fetch(project, &repo, started, None);
+            self.record_fetch(project, &repo, None);
         }
         let checkout = match checkout {
             Checkout::NewBranch { base, branch } if base.trim().is_empty() => {
                 let base = self
-                    .default_branch(project, &repo, &clone, auth.as_ref())
+                    .asked_default(project, &repo, &clone, auth.as_ref())
                     .await?;
-                self.record_default(project, &repo, &base);
                 Checkout::NewBranch { base, branch }
             }
             checkout => checkout,

@@ -119,7 +119,7 @@ use foundry_proto::record::{AnyRecord, Record, Workspace};
 use serde::{Deserialize, Serialize};
 
 use crate::clock::Clock;
-use crate::git_auth::NoToken;
+use crate::git_auth::{GitAuth, NoToken};
 use crate::secrets::Secrets;
 use crate::store::{SharedStore, Store, StoreError};
 use crate::terminals::{TerminalError, Terminals};
@@ -1171,8 +1171,10 @@ impl Inner {
             Some(logins) => Some(self.auth(logins).await?),
             None => None,
         };
+        if self.origin_url(clone).await? != repo {
+            return Ok(());
+        }
         let generation = self.fetch_generation(project);
-        let started = self.clock.now();
         self.in_fetch_repo(&format!("{project}-ahead"), async |staging: &Path| {
             let before = self.stage_from(staging, clone).await?;
             let (after, default) = self.download_ahead(staging, repo, auth.as_ref()).await?;
@@ -1186,7 +1188,7 @@ impl Inner {
             if let Some(branch) = &default {
                 self.point_origin_head(clone, branch).await?;
             }
-            self.record_fetch(project, repo, started, default);
+            self.record_fetch(project, repo, default);
             Ok(())
         })
         .await
@@ -1204,38 +1206,41 @@ impl Inner {
         lock(&self.fetched).get(&project).map(|f| f.generation)
     }
 
-    fn record_fetch(
-        &self,
-        project: ProjectId,
-        repo: &str,
-        started: Duration,
-        default: Option<String>,
-    ) {
+    fn record_fetch(&self, project: ProjectId, repo: &str, default: Option<String>) {
+        let now = self.clock.now();
         let mut fetched = lock(&self.fetched);
         let old = fetched.remove(&project);
         let generation = old.as_ref().map_or(1, |f| f.generation + 1);
         let default = match default {
-            Some(branch) => Some((branch, started)),
+            Some(branch) => Some((branch, now)),
             None => old.filter(|f| f.repo == repo).and_then(|f| f.default),
         };
         fetched.insert(
             project,
             Fetched {
                 repo: repo.to_owned(),
-                at: started,
+                at: now,
                 default,
                 generation,
             },
         );
     }
 
-    fn record_default(&self, project: ProjectId, repo: &str, branch: &str) {
+    async fn asked_default(
+        &self,
+        project: ProjectId,
+        repo: &str,
+        clone: &Path,
+        auth: Option<&GitAuth>,
+    ) -> Result<String, WorkspaceError> {
+        let branch = self.default_branch(project, repo, clone, auth).await?;
         let now = self.clock.now();
         if let Some(f) = lock(&self.fetched).get_mut(&project)
             && f.repo == repo
         {
-            f.default = Some((branch.to_owned(), now));
+            f.default = Some((branch.clone(), now));
         }
+        Ok(branch)
     }
 
     fn fresh_default(&self, fetched: &Fetched) -> Option<String> {
