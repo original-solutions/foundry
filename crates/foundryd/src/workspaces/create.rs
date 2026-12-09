@@ -83,8 +83,9 @@ impl Inner {
             _ => false,
         };
         if !fetched {
+            let started = self.clock.now();
             self.fetch(project, &repo, &clone, auth.as_ref()).await?;
-            self.record_fetch(project, &repo, None);
+            self.record_fetch(project, &repo, started, None);
         }
         let checkout = match checkout {
             Checkout::NewBranch { base, branch } if base.trim().is_empty() => {

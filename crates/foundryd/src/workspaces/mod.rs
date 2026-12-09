@@ -1177,6 +1177,7 @@ impl Inner {
         let generation = self.fetch_generation(project);
         self.in_fetch_repo(&format!("{project}-ahead"), async |staging: &Path| {
             let before = self.stage_from(staging, clone).await?;
+            let started = self.clock.now();
             let (after, default) = self.download_ahead(staging, repo, auth.as_ref()).await?;
             let lock = self.lock(project);
             let _held = lock.lock().await;
@@ -1188,7 +1189,7 @@ impl Inner {
             if let Some(branch) = &default {
                 self.point_origin_head(clone, branch).await?;
             }
-            self.record_fetch(project, repo, default);
+            self.record_fetch(project, repo, started, default);
             Ok(())
         })
         .await
@@ -1206,20 +1207,19 @@ impl Inner {
         lock(&self.fetched).get(&project).map(|f| f.generation)
     }
 
-    fn record_fetch(&self, project: ProjectId, repo: &str, default: Option<String>) {
-        let now = self.clock.now();
+    fn record_fetch(&self, project: ProjectId, repo: &str, at: Duration, default: Option<String>) {
         let mut fetched = lock(&self.fetched);
         let old = fetched.remove(&project);
         let generation = old.as_ref().map_or(1, |f| f.generation + 1);
         let default = match default {
-            Some(branch) => Some((branch, now)),
+            Some(branch) => Some((branch, at)),
             None => old.filter(|f| f.repo == repo).and_then(|f| f.default),
         };
         fetched.insert(
             project,
             Fetched {
                 repo: repo.to_owned(),
-                at: now,
+                at,
                 default,
                 generation,
             },
