@@ -3105,6 +3105,30 @@ mod launched_without_a_record {
     }
 
     #[test]
+    fn a_launched_session_with_no_record_whose_workspace_has_no_vims_id_is_not_retried() {
+        let relayed = Relayed::new();
+        let id = relayed.started();
+        let second = taken_over(&relayed);
+        let worker = relayed.worker_at(4, &second);
+        worker
+            .write_entry(&run(), Role::Build, |entry| entry.vims_id = None)
+            .unwrap();
+        let asked = worker.send(
+            id,
+            Message::new(format!("Fix the gate. Read {BODY_PATH}"), "details".into()),
+            Some(1),
+        );
+        assert!(
+            matches!(asked, Err(SendRefused::NoSuchSession)),
+            "{asked:?}"
+        );
+        worker.end_sessions(build_id()).unwrap();
+        worker.tidy();
+        assert!(!second.owns(session()));
+        assert_eq!(relayed.relay_execs("kill"), 0);
+    }
+
+    #[test]
     fn a_launched_session_whose_ledger_cannot_be_read_is_listed_and_owned_once_the_read_succeeds() {
         let relayed = Relayed::new();
         launched(&relayed);
