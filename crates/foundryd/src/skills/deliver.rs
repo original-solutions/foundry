@@ -129,21 +129,14 @@ pub fn tar_folder(dir: &Path) -> io::Result<Vec<u8>> {
 }
 
 pub fn vims_exec(dir: &str, key: &str, tar: Vec<u8>) -> Exec {
-    Exec {
-        cwd: None,
-        timeout_seconds: Some(LIMIT.as_secs()),
-        no_wait: true,
-        argv: vec![
-            "bash".to_owned(),
-            "-lc".to_owned(),
-            SCRIPT.to_owned(),
-            "foundry-skills".to_owned(),
-            dir.to_owned(),
-            key.to_owned(),
-            tar.len().to_string(),
-        ],
-        stdin: tar,
-    }
+    Exec::script_with_stdin(
+        SCRIPT,
+        "foundry-skills",
+        [dir.to_owned(), key.to_owned()],
+        tar,
+        [],
+    )
+    .timeout(Some(LIMIT.as_secs()))
 }
 
 fn append_children(builder: &mut tar::Builder<Vec<u8>>, dir: &Path, at: &Path) -> io::Result<()> {

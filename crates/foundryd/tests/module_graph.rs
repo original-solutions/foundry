@@ -170,6 +170,95 @@ fn only_git_auth_reads_a_github_token_from_the_store() {
     assert_eq!(found, listed);
 }
 
+mod exec_owner {
+    use super::*;
+
+    const OWNER: &str = "factory/vims/mod.rs";
+
+    pub(super) fn builds_an_exec(code: &str) -> Vec<String> {
+        let tokens = tokens(&strip_test_items(code));
+        let mut found = Vec::new();
+        for (k, token) in tokens.iter().enumerate() {
+            let before = k.checked_sub(1).map(|b| tokens[b].as_str());
+            let returned = before == Some(">") && k >= 2 && tokens[k - 2] == "-";
+            let after = tokens.get(k + 1).map(String::as_str);
+            let after_that = tokens.get(k + 2).map(String::as_str);
+            match token.as_str() {
+                "Exec"
+                    if after == Some("{")
+                        && !returned
+                        && !matches!(before, Some("struct" | "impl" | "for")) =>
+                {
+                    found.push("an Exec literal".to_owned())
+                }
+                "argv" | "stdin" if before == Some(".") && after != Some("(") => {
+                    found.push(format!("the {token} field"))
+                }
+                "argv" | "stdin" if after == Some(":") && after_that != Some("&") => {
+                    found.push(format!("the {token} field"))
+                }
+                _ => {}
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn only_the_vims_module_builds_an_exec_or_touches_its_argv_and_stdin() {
+        let files = production_files();
+        assert!(files.contains_key(OWNER));
+        let mut found = BTreeMap::new();
+        for path in files.keys().filter(|path| *path != OWNER) {
+            let source = fs::read_to_string(src().join(path)).unwrap();
+            if !tokens(&strip_test_items(&code_only(&source)))
+                .iter()
+                .any(|token| token == "Exec")
+            {
+                continue;
+            }
+            let hits = builds_an_exec(&code_only(&source));
+            if !hits.is_empty() {
+                found.insert(path.clone(), hits);
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "build each exec with Exec::script, Exec::script_with_stdin or Exec::shell, so the stdin's length always travels with it: {found:?}"
+        );
+        assert!(
+            !builds_an_exec(&code_only(&fs::read_to_string(src().join(OWNER)).unwrap())).is_empty()
+        );
+    }
+
+    #[test]
+    fn every_shape_of_building_an_exec_is_seen() {
+        let seen = |source: &str| !builds_an_exec(&code_only(source)).is_empty();
+        for source in [
+            "fn f() -> Exec { Exec { cwd: None, argv: vec![], stdin: tar } }",
+            "fn f(e: Exec) -> Exec { Exec { no_wait: false, ..e } }",
+            "let e = vims::Exec{ argv };",
+            "let e = match x { A => Exec { no_wait: false, ..e }, B => e };",
+            "let e = match x { _ => Exec { argv, stdin, cwd, timeout_seconds, no_wait } };",
+            "fn f(mut e: Exec) { e.stdin = body; }",
+            "fn f(mut e: Exec) { e.argv.push(len); }",
+            "fn f(e: &Exec) -> usize { e . stdin.len() }",
+            "let e = Exec { stdin, ..Exec::shell(\"true\") };",
+        ] {
+            assert!(seen(source), "{source}");
+        }
+        for source in [
+            "fn f() -> Exec { Exec::script(SCRIPT, \"name\", args) }",
+            "fn f(call: &Call) { call.argv(); child.stdin(Stdio::piped()); }",
+            "fn f(stdin: &[u8], argv: &[&str]) {}",
+            "let s = \"Exec { argv: x }\";",
+            "// Exec { stdin: x }\nfn g() {}",
+            "#[cfg(test)]\nmod tests {\n    fn f() -> Exec { Exec { stdin: vec![], ..x } }\n}\n",
+        ] {
+            assert!(!seen(source), "{source}");
+        }
+    }
+}
+
 fn names(path: &str, name: &str) -> bool {
     let source = fs::read_to_string(src().join(path)).unwrap();
     tokens(&strip_test_items(&code_only(&source)))

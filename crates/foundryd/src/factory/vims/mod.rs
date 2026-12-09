@@ -382,6 +382,64 @@ pub struct Exec {
     pub stdin: Vec<u8>,
 }
 
+impl Exec {
+    pub fn shell(command: &str) -> Exec {
+        Exec::of(vec![
+            "bash".to_owned(),
+            "-lc".to_owned(),
+            command.to_owned(),
+        ])
+    }
+
+    pub fn script(script: &str, name: &str, args: impl IntoIterator<Item = String>) -> Exec {
+        let mut exec = Exec::shell(script);
+        exec.argv.push(name.to_owned());
+        exec.argv.extend(args);
+        exec
+    }
+
+    pub fn script_with_stdin(
+        script: &str,
+        name: &str,
+        lead: impl IntoIterator<Item = String>,
+        stdin: Vec<u8>,
+        rest: impl IntoIterator<Item = String>,
+    ) -> Exec {
+        let length = stdin.len().to_string();
+        let mut exec = Exec::script(script, name, lead.into_iter().chain([length]).chain(rest));
+        exec.stdin = stdin;
+        exec
+    }
+
+    pub fn cwd(self, cwd: impl Into<String>) -> Exec {
+        Exec {
+            cwd: Some(cwd.into()),
+            ..self
+        }
+    }
+
+    pub fn timeout(self, seconds: Option<u64>) -> Exec {
+        Exec {
+            timeout_seconds: seconds,
+            ..self
+        }
+    }
+
+    pub fn no_wait(self, no_wait: bool) -> Exec {
+        Exec { no_wait, ..self }
+    }
+
+    fn of(argv: Vec<String>) -> Exec {
+        Exec {
+            cwd: None,
+            timeout_seconds: None,
+            no_wait: true,
+            argv,
+            stdin: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Tty {
     pub program: std::path::PathBuf,
@@ -775,6 +833,80 @@ mod tests {
                 "--json"
             ])
         );
+    }
+
+    mod exec_constructors {
+        use super::*;
+
+        #[test]
+        fn a_shell_exec_runs_its_command_in_a_login_bash_without_waiting_or_input() {
+            assert_eq!(
+                Exec::shell("make check"),
+                Exec {
+                    cwd: None,
+                    timeout_seconds: None,
+                    no_wait: true,
+                    argv: strings(&["bash", "-lc", "make check"]),
+                    stdin: Vec::new(),
+                }
+            );
+        }
+
+        #[test]
+        fn a_script_exec_names_its_script_then_passes_its_args() {
+            let exec = Exec::script("echo $1", "foundry-x", strings(&["a", "b"]));
+            assert_eq!(
+                exec.argv,
+                strings(&["bash", "-lc", "echo $1", "foundry-x", "a", "b"])
+            );
+            assert!(exec.stdin.is_empty());
+        }
+
+        #[test]
+        fn a_script_with_stdin_carries_its_length_between_the_lead_and_the_rest() {
+            let exec = Exec::script_with_stdin(
+                "s",
+                "foundry-x",
+                strings(&["dir", "7"]),
+                "café".as_bytes().to_vec(),
+                strings(&["--model", "m"]),
+            );
+            assert_eq!(
+                exec.argv,
+                strings(&[
+                    "bash",
+                    "-lc",
+                    "s",
+                    "foundry-x",
+                    "dir",
+                    "7",
+                    "5",
+                    "--model",
+                    "m"
+                ])
+            );
+            assert_eq!(exec.stdin, "café".as_bytes());
+            let empty = Exec::script_with_stdin("s", "n", Vec::new(), Vec::new(), Vec::new());
+            assert_eq!(empty.argv, strings(&["bash", "-lc", "s", "n", "0"]));
+        }
+
+        #[test]
+        fn the_setters_change_only_their_own_field() {
+            let exec = Exec::shell("true")
+                .cwd("/workspace/r")
+                .timeout(Some(60))
+                .no_wait(false);
+            assert_eq!(
+                exec,
+                Exec {
+                    cwd: Some("/workspace/r".into()),
+                    timeout_seconds: Some(60),
+                    no_wait: false,
+                    ..Exec::shell("true")
+                }
+            );
+            assert_eq!(exec.timeout(None).timeout_seconds, None);
+        }
     }
 
     #[test]
