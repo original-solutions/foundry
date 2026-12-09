@@ -3185,7 +3185,6 @@ fn a_create_held_back_for_room_sends_nothing_records_nothing_and_waits_with_the_
 const LOOKUP_REFUSED: &str = "looking up the create of the build workspace: \
      Vims refused it: INVALID_ARGUMENT: idempotencyKey is invalid";
 
-/// Vims refuses the lookup of the build workspace's create, as it did keys it took to be invalid.
 fn lookup_refused(rig: &Rig) {
     rig.fake.on(
         "operation list",
@@ -3229,7 +3228,9 @@ fn a_create_whose_template_cannot_be_read_waits_on_the_reason() {
 #[test]
 fn a_create_that_cannot_go_ahead_counts_toward_the_run_s_minutes() {
     let rig = Rig::new();
-    lookup_refused(&rig);
+    rig.running(8);
+    rig.running(9);
+    rig.on("templates show", &template());
     rig.paced(8, 100)
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap_err();
@@ -3238,10 +3239,10 @@ fn a_create_that_cannot_go_ahead_counts_toward_the_run_s_minutes() {
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap_err();
     assert_eq!(
-        rig.place(&rig.paced(8, 160)).waits_on.as_deref(),
+        rig.place(&rig.paced(8, 400)).waits_on.as_deref(),
         Some(LOOKUP_REFUSED)
     );
-    assert_eq!(rig.state.excused(&run(), 400_000), []);
+    assert_eq!(rig.state.excused(&run(), 400_000), [(100_000, 160_000)]);
 }
 
 #[test]
