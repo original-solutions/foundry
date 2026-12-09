@@ -944,7 +944,7 @@ mod power {
         );
         assert_eq!(rig.record(session).unwrap().steps.capture, 1);
 
-        owner.kill(&rig.ctx(a()));
+        assert_eq!(owner.kill(&rig.ctx(a())), Progress::Waiting);
         assert_eq!(owner.kill(&rig.ctx(a())), Progress::Done);
         let kills = rig.execs("kill");
         assert_eq!(kills.len(), 1);
@@ -1248,7 +1248,7 @@ mod review_one {
         }
         assert_eq!(newer.standing(), Standing::Owned);
 
-        older.kill(&rig.ctx(a()));
+        assert_eq!(older.kill(&rig.ctx(a())), Progress::Waiting);
         assert_eq!(older.kill(&rig.ctx(a())), Progress::Overtaken);
 
         assert_eq!(rig.execs("kill").len(), 1);
@@ -1279,7 +1279,7 @@ mod review_one {
         old.end();
         rig.ticks(&mut old, a(), 4);
         assert_eq!(rig.execs("capture").len(), 1);
-        old.kill(&rig.ctx(a()));
+        assert_eq!(old.kill(&rig.ctx(a())), Progress::Waiting);
         assert_eq!(old.kill(&rig.ctx(a())), Progress::Done);
 
         let blank = Arc::new(Mutex::new(
@@ -2422,7 +2422,7 @@ mod review_three {
         assert_eq!(rig.execs("kill").len(), 1, "no send within 30 s");
 
         rig.clock.advance(Duration::from_secs(1));
-        owner.kill(&rig.ctx(a()));
+        assert_eq!(owner.kill(&rig.ctx(a())), Progress::Waiting);
         assert_eq!(owner.kill(&rig.ctx(a())), Progress::Done);
 
         let kills = rig.execs("kill");
@@ -2462,7 +2462,7 @@ mod review_three {
         assert_eq!(rig.execs("kill").len(), 1, "no send within 30 s");
 
         rig.clock.advance(Duration::from_secs(1));
-        owner.kill(&rig.ctx(a()));
+        assert_eq!(owner.kill(&rig.ctx(a())), Progress::Waiting);
         assert_eq!(owner.kill(&rig.ctx(a())), Progress::Done);
 
         let kills = rig.execs("kill");
@@ -5442,7 +5442,7 @@ mod refused_attempts {
         let writes = rig.writes(a());
         rig.clock.advance(Duration::from_secs(30));
 
-        owner.kill(&rig.ctx(a()));
+        assert_eq!(owner.kill(&rig.ctx(a())), Progress::Waiting);
         assert_eq!(owner.kill(&rig.ctx(a())), Progress::Done);
 
         let kills = rig.execs("kill");
