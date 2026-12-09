@@ -7296,3 +7296,41 @@ mod split_fleet_takeover {
         assert_eq!(rig.execs("launch").len(), 1, "settled as if no record");
     }
 }
+
+mod relaunch_reads {
+    use super::*;
+
+    #[test]
+    fn a_relaunch_drops_the_read_sent_before_it_so_the_new_session_is_launched_once() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = Owner::new(Plan {
+            prompt: Some("fix the flaky test".into()),
+            ..factory_plan(session, 1)
+        });
+        rig.ticks(&mut owner, a(), 4);
+        rig.append(session, START);
+        rig.ticks(&mut owner, a(), 4);
+        rig.vims
+            .exec(WS, &kill_exec(&caller(session, 1, a())), "test:gone")
+            .unwrap();
+        for _ in 0..20 {
+            if owner.gone() && owner.reading.is_some() {
+                break;
+            }
+            rig.tick(&mut owner, a());
+        }
+        assert!(owner.gone() && owner.reading.is_some());
+
+        assert!(owner.relaunch(launch(Kind::Factory {
+            effort: "high".into(),
+            extra: Vec::new(),
+        })));
+        rig.ticks(&mut owner, a(), 6);
+
+        assert!(!owner.gone());
+        let launches = rig.execs("launch");
+        assert_eq!(launches.len(), 2, "{launches:?}");
+        assert_eq!(rig.kept(session).launches, 2);
+    }
+}
