@@ -3021,6 +3021,33 @@ mod tests {
             plus(&plus(&building_to_pr(), waiting), extra)
         }
 
+        mod gate_session_turn_only {
+            use super::*;
+
+            #[test]
+            fn keeps_running_through_a_retried_turn() {
+                let seen = seen_of(&in_a_gate_session(vec![
+                    step(
+                        20 * MINUTE,
+                        "gate-session-retried 1 1 1 the gate session failed",
+                    ),
+                    step(21 * MINUTE, "gate-session-started 1 session-2"),
+                ]));
+                assert_eq!(seen.worked_ms, 12 * MINUTE);
+                assert_eq!(seen.working_since, Some(14 * MINUTE));
+            }
+
+            #[test]
+            fn holds_from_the_stored_receipt_across_the_suite_wait() {
+                let seen = seen_of(&in_a_gate_session(vec![
+                    step(20 * MINUTE, "gate-receipt-passed 1"),
+                    step(40 * MINUTE, "checks-waiting 1 40000"),
+                ]));
+                assert_eq!(seen.worked_ms, 18 * MINUTE);
+                assert_eq!(seen.working_since, None);
+            }
+        }
+
         #[test]
         fn counts_the_time_a_gate_session_is_open() {
             let seen = seen_of(&in_a_gate_session(vec![]));
