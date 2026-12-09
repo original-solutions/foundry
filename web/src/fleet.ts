@@ -1,7 +1,7 @@
 import type { AnyRecord, Capabilities, FactoryStatus, HeldUp, HostSession, MachineStatus, ManualWorkspace, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
 import { STUCK_AFTER_SECONDS } from "./generated/limits";
-import { issueUrl, runParts } from "./factory";
-import { busy, needsYou, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, type Glyph } from "./labels";
+import { gateWorkspace, issueUrl, runParts, runWorkspace } from "./factory";
+import { busy, needsYou, sessionEnded, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, type Glyph } from "./labels";
 
 export interface FleetState {
   records: AnyRecord[];
@@ -72,7 +72,7 @@ export function terminalRunning(state: FleetState, id: string): boolean | undefi
     return state.records.some((r) => r.kind === "terminal" && r.body.id === id && !r.deleted && r.body.state === "running");
   }
   const relay = newestHostSession(state.hostSessions, id);
-  if (relay) return relay.state !== "finished" && relay.state !== "failed";
+  if (relay) return !sessionEnded(relay.state);
   return false;
 }
 
@@ -331,20 +331,18 @@ export function factoryRuns(statuses: Record<string, FactoryStatus> | undefined)
     for (const { workspaces, parts, stands } of runs) {
       const mark: FactoryRun = { ...stands, ...(parts && { issue: parts.issue, url: issueUrl(parts) }) };
       for (const workspace of workspaces) named.set(`${status.project}/${workspace}`, mark);
-      if (parts && !stands.held) gates.set(`${status.project}/fac/${parts.issue}-${parts.attempt}`, { ...mark, gate: true });
+      if (parts && !stands.held) gates.set(`${status.project}/${runWorkspace(parts)}`, { ...mark, gate: true });
     }
   }
   return (workspace) => {
     const listed = named.get(`${workspace.projectId}/${workspace.id}`);
     if (listed) return listed;
-    const run = GATE_NAME.exec(workspace.name)?.[1];
+    const run = gateWorkspace(workspace.name)?.run;
     return run === undefined ? undefined : gates.get(`${workspace.projectId}/${run}`);
   };
 }
 
-const GATE_NAME = /^(fac\/\d+-\d+)-g\d+$/;
-
-const shellWord = (workspace: string): string => (GATE_NAME.test(workspace) ? "gate" : "shell");
+const shellWord = (workspace: string): string => (gateWorkspace(workspace) ? "gate" : "shell");
 
 const gateUnsaid = (run: FactoryRun): boolean => run.step === "building" && !run.gating && run.prUrl === undefined;
 
@@ -368,7 +366,7 @@ export function withFactory(machines: MachineView[], statuses: Record<string, Fa
     }),
   }));
   const reachable = marked.filter((m) => m.status !== "offline").flatMap((m) => m.workspaces);
-  const gated = new Set(reachable.flatMap((w) => (w.factory && GATE_NAME.test(w.name) && gateUnsaid(w.factory) ? [w.factory.run] : [])));
+  const gated = new Set(reachable.flatMap((w) => (w.factory && gateWorkspace(w.name) && gateUnsaid(w.factory) ? [w.factory.run] : [])));
   if (gated.size === 0) return marked;
   const atGate = (run: FactoryRun) => (gateUnsaid(run) && gated.has(run.run) ? { ...run, gating: true } : run);
   return marked.map((machine) => ({ ...machine, workspaces: machine.workspaces.map((w) => (w.factory ? { ...w, factory: atGate(w.factory) } : w)) }));

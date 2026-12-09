@@ -1,0 +1,101 @@
+import { ESLint, RuleTester, type Rule } from "eslint";
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import tseslint from "typescript-eslint";
+import { describe, expect, it } from "vitest";
+import oneRuleOwners, { OWNERS } from "./one-rule-owners.js";
+
+RuleTester.describe = describe;
+RuleTester.it = it;
+
+const tester = new RuleTester({
+  languageOptions: {
+    parser: tseslint.parser,
+    parserOptions: { ecmaFeatures: { jsx: true } },
+  },
+});
+
+const rule = oneRuleOwners as unknown as Rule.RuleModule;
+const elsewhere = "/repo/web/src/fleet.ts";
+const ended = [{ messageId: "ended" }];
+
+tester.run("one-rule-owners: session ended", rule, {
+  valid: [
+    { code: "const done = s === 'finished';", filename: elsewhere },
+    { code: "const bad = s === 'failed' || s === 'stuck';", filename: elsewhere },
+    { code: "const glyphs = ['done', 'failed'];", filename: elsewhere },
+    { code: "const at = glyph === 'done' || glyph === 'failed';", filename: elsewhere },
+    { code: "const label = { finished: 'Ended', failed: 'Failed' };", filename: elsewhere },
+    { code: "switch (s) { case 'finished': a(); break; case 'failed': b(); break; }", filename: elsewhere },
+    { code: "type Over = 'finished' | 'failed';", filename: elsewhere },
+    { code: "const x = s === 'finished'; const y = t === 'failed';", filename: elsewhere },
+    { code: "const x = run.step === 'failed' || session.state === 'finished';", filename: elsewhere },
+    { code: "const x = a === 'failed' ? 1 : b === 'finished' ? 2 : 3;", filename: elsewhere },
+    { code: "export const sessionEnded = (s: string) => s === 'finished' || s === 'failed';", filename: "/repo/web/src/labels.ts" },
+  ],
+  invalid: [
+    { code: "if (relay) return relay.state !== \"finished\" && relay.state !== \"failed\";", filename: elsewhere, errors: ended },
+    { code: "const gone = state === undefined ? x : state === \"failed\" || state === \"finished\";", filename: elsewhere, errors: ended },
+    { code: "const e = session.state === 'failed' || session.state === 'finished';", filename: elsewhere, errors: ended },
+    { code: "const e = s == 'finished' || s == 'failed';", filename: elsewhere, errors: ended },
+    { code: "const e = 'finished' === s || 'failed' === s;", filename: elsewhere, errors: ended },
+    { code: "const e = s === `finished` || s === `failed`;", filename: elsewhere, errors: ended },
+    { code: "const e = ok && (s === 'finished' || s === 'failed');", filename: elsewhere, errors: ended },
+    { code: "const e = a || s === 'finished' || b || s === 'failed';", filename: elsewhere, errors: ended },
+    { code: "const e = ['finished', 'failed'].includes(s);", filename: elsewhere, errors: ended },
+    { code: "const e = new Set([\"failed\", \"stuck\", \"finished\"]);", filename: elsewhere, errors: ended },
+    { code: "switch (s) { case 'finished': case 'failed': return true; }", filename: elsewhere, errors: ended },
+    { code: "const e = s === 'finished' ? true : s === 'failed' ? true : false;", filename: elsewhere, errors: ended },
+    { code: "const e = s === 'finished' || s === 'failed';", filename: "/repo/web/src/labels.test.ts", errors: ended },
+    { code: "const e = s === 'finished' || s === 'failed';", filename: "/repo/web/src/other/labels.ts", errors: ended },
+  ],
+});
+
+const workspaceName = [{ messageId: "workspaceName" }];
+
+tester.run("one-rule-owners: factory workspace names", rule, {
+  valid: [
+    { code: "const name = runWorkspace(parts);", filename: elsewhere },
+    { code: "const f = 'facts/1'; const g = 'face/2'; const h = /^fact\\//;", filename: elsewhere },
+    { code: "const name = `fac/${issue}-${attempt}`; const gate = /^(fac\\/\\d+-\\d+)-g(\\d+)$/;", filename: "/repo/web/src/factory.ts" },
+  ],
+  invalid: [
+    { code: "gates.set(`${status.project}/fac/${parts.issue}-${parts.attempt}`, mark);", filename: elsewhere, errors: workspaceName },
+    { code: "const GATE_NAME = /^(fac\\/\\d+-\\d+)-g\\d+$/;", filename: elsewhere, errors: workspaceName },
+    { code: "const name = new RegExp(`^fac/${parts.issue}-${parts.attempt}-g(\\\\d+)$`);", filename: elsewhere, errors: workspaceName },
+    { code: "const name = new RegExp('^fac\\\\/\\\\d+');", filename: elsewhere, errors: workspaceName },
+    { code: "const isRun = name.startsWith('fac/');", filename: elsewhere, errors: workspaceName },
+    { code: "const name = 'fac/' + issue + '-' + attempt;", filename: elsewhere, errors: workspaceName },
+    { code: "const el = <span title='fac/12-1' />;", filename: "/repo/web/src/Board.tsx", errors: workspaceName },
+    { code: "const el = <span>fac/12-1</span>;", filename: "/repo/web/src/Board.tsx", errors: workspaceName },
+    { code: "const name = `fac/${issue}-${attempt}`;", filename: "/repo/web/src/factory.test.ts", errors: workspaceName },
+  ],
+});
+
+const web = join(import.meta.dirname, "..");
+const sources = (dir: string): string[] =>
+  readdirSync(join(web, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? sources(`${dir}${e.name}/`) : /\.tsx?$/.test(e.name) ? [`${dir}${e.name}`] : []));
+
+describe("one-rule-owners in web/eslint.config.js", () => {
+  it("names owner files that exist", () => {
+    expect(Object.values(OWNERS).length).toBeGreaterThan(0);
+    for (const owner of Object.values(OWNERS)) expect(existsSync(join(web, owner)), owner).toBe(true);
+  });
+
+  it.each(["src/x.ts", "src/x.tsx", "src/placement/x.tsx"])("runs on %s", async (filePath) => {
+    const [result] = await new ESLint({ cwd: web }).lintText("export const e = (s: string) => s === 'finished' || s === 'failed';\n", { filePath });
+    expect(result.messages.map((m) => m.ruleId)).toContain("foundry/one-rule-owners");
+  });
+
+  it("is on for every web source file but tests and generated types", async () => {
+    const eslint = new ESLint({ cwd: web });
+    const files = sources("src/");
+    expect(files.length).toBeGreaterThan(100);
+    const on = async (file: string) => (await eslint.calculateConfigForFile(file))?.rules?.["foundry/one-rule-owners"]?.[0] === 2;
+    const expected = (file: string) => !/\.test\.tsx?$/.test(file) && !file.startsWith("src/generated/");
+    const wrong: string[] = [];
+    for (const file of files) if ((await on(file)) !== expected(file)) wrong.push(file);
+    expect(wrong).toEqual([]);
+    expect(files.filter(expected)).toEqual(expect.arrayContaining(Object.values(OWNERS)));
+  });
+});

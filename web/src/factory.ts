@@ -69,6 +69,17 @@ export function parseRun(id: string): RunParts | undefined {
   return { owner, repo, issue: Number(issue), attempt: Number(attempt) };
 }
 
+export function runWorkspace(run: { issue: number; attempt: number }): string {
+  return `fac/${run.issue}-${run.attempt}`;
+}
+
+const GATE_WORKSPACE = /^(fac\/\d+-\d+)-g(\d+)$/;
+
+export function gateWorkspace(name: string): { run: string; gate: number } | undefined {
+  const parts = GATE_WORKSPACE.exec(name);
+  return parts ? { run: parts[1], gate: Number(parts[2]) } : undefined;
+}
+
 export function issueUrl(of: Repo & { issue: number }): string {
   return `https://github.com/${of.owner}/${of.repo}/issues/${of.issue}`;
 }
