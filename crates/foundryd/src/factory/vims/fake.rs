@@ -344,7 +344,13 @@ impl State {
             .and_then(|key| self.taken.get(key).map(|taken| (key, taken)))
             .and_then(
                 |(key, (first, outcome))| match finish(first, outcome.clone()) {
-                    Ok(stdout) => serde_json::from_str(&stdout).ok(),
+                    Ok(stdout) => {
+                        let now = super::Operation::read(&stdout)
+                            .and_then(|operation| self.kept.shown(&operation.id))
+                            .and_then(|shown| finish(first, Reply::ok(shown).outcome).ok())
+                            .unwrap_or(stdout);
+                        serde_json::from_str(&now).ok()
+                    }
                     Err(VimsError::Refused { refusal, .. }) => Some(json!({
                         "id": format!("op_refused:{key}"),
                         "status": "refused",

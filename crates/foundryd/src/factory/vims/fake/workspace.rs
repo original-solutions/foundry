@@ -122,6 +122,12 @@ impl Kept {
         Reply::ok(real::list(&items))
     }
 
+    pub(super) fn shown(&self, operation: &str) -> Option<String> {
+        self.operations
+            .get(operation)
+            .map(|(shown, _)| shown.clone())
+    }
+
     fn operation(&self, call: &Call) -> Option<Reply> {
         let (shown, logs) = self.operations.get(call.args.first()?)?;
         Some(Reply::ok(if call.command() == "operation show" {
