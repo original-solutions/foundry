@@ -329,7 +329,7 @@ if [ "$state" != idle ]; then
   echo "the session is $state, not idle, so the first prompt was not typed"
   exit 5
 fi
-part="$dir/.prompt-$$.part"
+part="$dir/.prompt.part"
 trap 'rm -f "$part"' EXIT
 if ! take "$len" "$part" 2>&1; then
   echo "the prompt could not be read"
@@ -396,7 +396,7 @@ if [ "$body" != body ] && [ "$rest" -ne 0 ]; then
   exit 2
 fi
 if [ "$body" = body ]; then
-  part="$dir/.body-$n-$$.part"
+  part="$dir/.body-$n.part"
   trap 'rm -f "$part"' EXIT
   if ! take "$rest" "$part" 2>&1; then
     echo "the body of message $n could not be read"

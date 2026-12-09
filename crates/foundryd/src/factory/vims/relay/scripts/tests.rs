@@ -2223,6 +2223,7 @@ mod stdin_length {
         assert!(!rig.dir().join("prompted").exists());
         passed(&run_open(&rig, &prompt_exec(&rig.caller(me), "the prompt")));
         assert_eq!(read(&rig.state("typed")), "the prompt<Enter>");
+        assert!(parts(&rig).is_empty(), "{:?}", parts(&rig));
     }
 
     #[test]
@@ -2238,6 +2239,7 @@ mod stdin_length {
         passed(&run_open(&rig, &exec));
         assert_eq!(read(&rig.dir().join("body-3")), "the body");
         assert_eq!(read(&rig.state("typed")), "the line<Enter>");
+        assert!(parts(&rig).is_empty(), "{:?}", parts(&rig));
     }
 
     #[test]

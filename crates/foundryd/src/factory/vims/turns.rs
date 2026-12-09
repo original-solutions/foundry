@@ -118,7 +118,7 @@ if [ "$n" -gt 1 ]; then
     fi
   fi
 fi
-part="$dir/.line-$n-$$.part"
+part="$dir/.line-$n.part"
 trap 'rm -f "$part"' EXIT
 take "$len" "$part" || exit 6
 t="$dir/turn-$n"

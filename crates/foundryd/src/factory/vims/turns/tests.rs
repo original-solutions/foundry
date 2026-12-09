@@ -1458,6 +1458,7 @@ echo "the end exited $?"
             assert!(again.status.success(), "{again:?}");
             rig.wait_gone(1);
             assert_eq!(read(&rig.turn(1).join("line")), format!("{LINE}\n"));
+            assert!(!rig.dir().join(".line-1.part").exists());
         }
 
         #[test]
