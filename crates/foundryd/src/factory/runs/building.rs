@@ -295,6 +295,11 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
     let turn = ctx.view.session_turn(session).cloned();
     let read = seen.turn_read;
     let waiting = |turn: &Option<SessionTurn>| turn.as_ref().is_some_and(|turn| turn.question);
+    let owed = seen
+        .sending
+        .filter(|sending| !seen.sent_back_attempts.contains(&sending.attempt));
+    let taken_while_owed =
+        |turn: &SessionTurn| owed.is_some_and(|owed| turn.turn > u64::from(owed.run_ordinal));
     let step = Step {
         ctx,
         run,
@@ -322,6 +327,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
                 return step.waiting(&mut at, turn.as_ref());
             }
             match turn_to_act_on(ctx, read, session) {
+                Some(turn) if taken_while_owed(&turn) => Ok(step.read_already()),
                 Some(turn) => step.act(&mut at, &turn),
                 // The newest turn was read already.
                 None if turn.as_ref().is_some_and(|turn| turn.turn > 0) => Ok(step.read_already()),
@@ -345,6 +351,9 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
             let Some(turn) = turn.filter(|turn| unread(turn, read)) else {
                 return Ok(step.read_already_or(BuildStep::Interrupted));
             };
+            if taken_while_owed(&turn) {
+                return Ok(step.read_already());
+            }
             // The session's process ended, which `resume` decides, unless its last words are
             // the result: a done message wins over the way the session ended.
             let message = read_turn(ctx, session, turn.turn)?.message;
@@ -2413,6 +2422,119 @@ mod tests {
                 pass(&rig, &run),
                 BuildStep::ReadyForGate { pr: 12, .. }
             ));
+        }
+    }
+
+    mod advance_while_a_gate_failure_is_owed_to_the_session {
+        use super::*;
+
+        fn sent_back_unrecorded() -> (Rig, RunId) {
+            let (mut rig, run) = built();
+            end_turn(&mut rig, 1, DONE_MESSAGE);
+            pass(&rig, &run);
+            rig.step(&run, "gate-failing 1 command");
+            rig.step(&run, "gate-sending 1 1");
+            (rig, run)
+        }
+
+        fn ready() -> BuildStep {
+            BuildStep::ReadyForGate {
+                pr: 12,
+                url: URL12.into(),
+            }
+        }
+
+        #[test]
+        fn an_idle_sessions_newer_turn_is_left_unread_for_the_gate() {
+            let (mut rig, run) = sent_back_unrecorded();
+            end_turn(&mut rig, 2, DONE_MESSAGE);
+            let before = rig.events(&run).len();
+            let reads = turn_reads(&rig);
+            assert_eq!(pass(&rig, &run), ready());
+            assert_eq!(rig.events(&run).len(), before);
+            assert_eq!(turn_reads(&rig), reads);
+            no_writes(&rig);
+        }
+
+        #[test]
+        fn an_ended_sessions_newer_turn_is_left_unread_for_the_gate() {
+            for state in [SessionState::Finished, SessionState::Failed] {
+                let (mut rig, run) = sent_back_unrecorded();
+                show(&mut rig, state, 2, 2);
+                say(&rig, DONE_MESSAGE);
+                let before = rig.events(&run).len();
+                let reads = turn_reads(&rig);
+                assert_eq!(pass(&rig, &run), ready(), "{state:?}");
+                assert_eq!(rig.events(&run).len(), before, "{state:?}");
+                assert_eq!(turn_reads(&rig), reads, "{state:?}");
+                no_writes(&rig);
+            }
+        }
+
+        #[test]
+        fn an_ended_sessions_unfinished_turn_goes_to_resume_once_the_send_back_is_recorded() {
+            for state in [SessionState::Finished, SessionState::Failed] {
+                let (mut rig, run) = sent_back_unrecorded();
+                show(&mut rig, state, 2, 2);
+                say(&rig, "Still working on the failing test.");
+                let before = rig.events(&run).len();
+                assert_eq!(pass(&rig, &run), ready(), "{state:?}");
+                assert_eq!(rig.events(&run).len(), before, "{state:?}");
+                rig.write(
+                    &run,
+                    Event::GateSentBack {
+                        attempt: 1,
+                        run_ordinal: 1,
+                    },
+                );
+                let before = rig.events(&run).len();
+                assert_eq!(pass(&rig, &run), BuildStep::Interrupted, "{state:?}");
+                assert_eq!(rig.events(&run).len(), before, "{state:?}");
+                no_writes(&rig);
+            }
+        }
+
+        #[test]
+        fn an_idle_session_asking_a_question_still_goes_stuck() {
+            let (mut rig, run) = sent_back_unrecorded();
+            show_with(&mut rig, SessionState::Idle, 2, 2, true);
+            rig.worker.on_turn(Ok(TurnText {
+                message: String::new(),
+                question: Some("Which one?".into()),
+                api_error: None,
+            }));
+            let step = pass(&rig, &run);
+            assert!(matches!(step, BuildStep::Stuck { .. }), "{step:?}");
+        }
+
+        #[test]
+        fn the_turn_is_read_once_the_send_back_is_recorded() {
+            let (mut rig, run) = sent_back_unrecorded();
+            end_turn(&mut rig, 2, DONE_MESSAGE);
+            pass(&rig, &run);
+            rig.write(
+                &run,
+                Event::GateSentBack {
+                    attempt: 1,
+                    run_ordinal: 1,
+                },
+            );
+            let before = rig.events(&run).len();
+            assert_eq!(pass(&rig, &run), ready());
+            assert_eq!(
+                names_after(&rig, &run, before),
+                ["pr_opened", "step_changed"]
+            );
+            assert_eq!(steps_after(&rig, &run, before), ["turn-read 2"]);
+        }
+
+        #[test]
+        fn a_session_at_work_is_still_running() {
+            let (mut rig, run) = sent_back_unrecorded();
+            show(&mut rig, SessionState::Working, 2, 2);
+            let before = rig.events(&run).len();
+            assert_eq!(pass(&rig, &run), BuildStep::Running);
+            assert_eq!(rig.events(&run).len(), before);
         }
     }
 
