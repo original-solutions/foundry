@@ -2513,5 +2513,33 @@ mod tests {
                 Ok(Change::Done)
             ));
         }
+
+        #[test]
+        fn remove_answered_deleted_with_a_null_error_is_done() {
+            let fake = FakeVims::new();
+            let answered =
+                real::REMOVE.replace(r#""state":"deleted""#, r#""state":"deleted","error":null"#);
+            assert_ne!(answered, real::REMOVE);
+            fake.on("remove", Reply::ok(&answered));
+            assert_eq!(
+                fake.remove(WORKSPACE, "foundry:test:k1").unwrap(),
+                Change::Done
+            );
+        }
+
+        #[test]
+        fn remove_answered_with_an_operation_in_any_other_state_is_that_operation() {
+            for state in ["pending", "failed"] {
+                let fake = FakeVims::new();
+                fake.on("remove", Reply::ok(real::new_op("op_rm", WORKSPACE, state)));
+                assert!(
+                    matches!(
+                        fake.remove(WORKSPACE, "foundry:test:k1"),
+                        Ok(Change::Operation(ref op)) if op.id == "op_rm"
+                    ),
+                    "{state}"
+                );
+            }
+        }
     }
 }
