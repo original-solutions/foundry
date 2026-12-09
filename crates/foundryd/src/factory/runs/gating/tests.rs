@@ -12121,6 +12121,7 @@ mod gate_session_retries_writes_and_waits {
     use super::gate_session_in_ci::{
         PASSING, creates_of, green, gsession, idle, on, placed, reads, receipt, red, starts, view,
     };
+    use super::gate_session_stuck_ends_before_finishing::no_receipt;
     use super::*;
     use crate::factory::github::read::ACTIONS_APP_ID;
     use crate::factory::ledger::steps::SessionStuck;
@@ -12132,9 +12133,7 @@ mod gate_session_retries_writes_and_waits {
     }
 
     pub(super) fn ended(rig: &Rig, k: u32) -> bool {
-        calls(rig).contains(&Call::EndSessions {
-            workspace: gate_ws(k),
-        })
+        ends_of(rig, k) > 0
     }
 
     use super::says_reason as says;
@@ -12160,7 +12159,7 @@ mod gate_session_retries_writes_and_waits {
         assert!(end < second);
     }
 
-    fn crash(rig: &mut Rig, run: &RunId, k: u32) {
+    pub(super) fn crash(rig: &mut Rig, run: &RunId, k: u32) {
         view(
             rig,
             run,
@@ -12253,10 +12252,7 @@ mod gate_session_retries_writes_and_waits {
         let (mut rig, run, _hub) = on();
         placed(&mut rig, &run, 1);
         idle(&mut rig, &run, 1);
-        rig.worker.on_factory_file(Ok(FileRead {
-            head: HEAD.into(),
-            ..FileRead::default()
-        }));
+        rig.worker.on_factory_file(Ok(no_receipt()));
         rig.worker.on_start_session(Ok(gsession(1)));
         assert_eq!(go(&rig, &run), GateStep::Running);
         assert_eq!(step_count(&rig, &run, "gate-session-retried 1 1 1 "), 1);
@@ -12302,10 +12298,7 @@ mod gate_session_retries_writes_and_waits {
             assert_eq!(go(&rig, &run), GateStep::Running);
         }
         idle(&mut rig, &run, 1);
-        rig.worker.on_factory_file(Ok(FileRead {
-            head: HEAD.into(),
-            ..FileRead::default()
-        }));
+        rig.worker.on_factory_file(Ok(no_receipt()));
         assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
         assert_eq!(stuck_code(&rig, &run), "gate-could-not-run");
         let all = calls(&rig);
@@ -12499,10 +12492,7 @@ mod gate_session_retries_writes_and_waits {
             "gate-session-stuck 1 2 gate-session-waited"
         ));
         idle(&mut rig, &run, 2);
-        rig.worker.on_factory_file(Ok(FileRead {
-            head: HEAD.into(),
-            ..FileRead::default()
-        }));
+        rig.worker.on_factory_file(Ok(no_receipt()));
         rig.worker.on_start_session(Ok(gsession(2)));
         assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
         assert_eq!(stuck_code(&rig, &run), "gate-session-waited");
@@ -12933,33 +12923,44 @@ mod gate_session_retries_writes_and_waits {
         assert_eq!(ends_of(&rig, 1), before + 1);
     }
 
+    fn waiting_for_you(rig: &mut Rig, run: &RunId) {
+        placed(rig, run, 1);
+        view(
+            rig,
+            run,
+            SessionState::Idle,
+            Some((1, SessionState::WaitingForYou)),
+            None,
+        );
+        rig.worker.on_end_sessions(Ok(()));
+    }
+
     #[test]
-    fn a_waited_session_whose_end_is_refused_still_sticks_gate_session_waited() {
-        for refusal in [
-            WorkerError::Failed("the worker refused".into()),
-            WorkerError::Unreachable("asleep".into()),
-        ] {
-            let (mut rig, run, _hub) = on();
-            placed(&mut rig, &run, 1);
-            view(
-                &mut rig,
-                &run,
-                SessionState::Idle,
-                Some((1, SessionState::WaitingForYou)),
-                None,
-            );
-            rig.worker.on_end_sessions(Ok(()));
-            for _ in 0..10 {
-                rig.worker.on_end_sessions(Err(refusal.clone()));
-            }
-            assert!(
-                matches!(go(&rig, &run), GateStep::Stuck { .. }),
-                "{refusal:?}"
-            );
-            assert_eq!(stuck_code(&rig, &run), "gate-session-waited");
-            assert!(ended(&rig, 1), "{refusal:?}");
-            assert!(rig.finished(&run));
+    fn a_waited_session_whose_end_is_unreachable_still_sticks_gate_session_waited() {
+        let (mut rig, run, _hub) = on();
+        waiting_for_you(&mut rig, &run);
+        for _ in 0..10 {
+            rig.worker
+                .on_end_sessions(Err(WorkerError::Unreachable("asleep".into())));
         }
+        assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+        assert_eq!(stuck_code(&rig, &run), "gate-session-waited");
+        assert!(ended(&rig, 1));
+        assert!(rig.finished(&run));
+    }
+
+    #[test]
+    fn a_waited_session_whose_end_is_refused_is_ended_next_pass_before_the_run_sticks() {
+        let (mut rig, run, _hub) = on();
+        waiting_for_you(&mut rig, &run);
+        rig.worker
+            .on_end_sessions(Err(WorkerError::Failed("the worker refused".into())));
+        assert!(matches!(try_go(&rig, &run), Err(RunError::Worker(_))));
+        assert!(!rig.finished(&run));
+        assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+        assert_eq!(stuck_code(&rig, &run), "gate-session-waited");
+        assert_eq!(ends_of(&rig, 1), 2);
+        assert!(rig.finished(&run));
     }
 
     #[test]
@@ -12996,12 +12997,12 @@ mod gate_session_stuck_ends_before_finishing {
     use super::gate_session_in_ci::{
         PASSING, gsession, idle, on, placed, receipt, starts, view, view_at,
     };
-    use super::gate_session_retries_writes_and_waits::{ended, stuck_code};
+    use super::gate_session_retries_writes_and_waits::{crash, ended, stuck_code};
     use super::*;
     use crate::factory::runs::stop;
     use crate::factory::worker::FileRead;
 
-    fn no_receipt() -> FileRead {
+    pub(super) fn no_receipt() -> FileRead {
         FileRead {
             head: HEAD.into(),
             ..FileRead::default()
@@ -13147,22 +13148,10 @@ mod gate_session_stuck_ends_before_finishing {
             rig.worker.on_start_session(Ok(gsession(1)));
         }
         for _ in 0..4 {
-            view(
-                &mut rig,
-                &run,
-                SessionState::Idle,
-                Some((1, SessionState::Failed)),
-                None,
-            );
+            crash(&mut rig, &run, 1);
             assert_eq!(go(&rig, &run), GateStep::Running);
         }
-        view(
-            &mut rig,
-            &run,
-            SessionState::Idle,
-            Some((1, SessionState::Failed)),
-            None,
-        );
+        crash(&mut rig, &run, 1);
         rig.worker
             .on_keep(Err(WorkerError::Failed("keep refused".into())));
         assert!(try_go(&rig, &run).is_err());
@@ -13186,22 +13175,10 @@ mod gate_session_stuck_ends_before_finishing {
             rig.worker.on_start_session(Ok(gsession(1)));
         }
         for _ in 0..4 {
-            view(
-                &mut rig,
-                &run,
-                SessionState::Idle,
-                Some((1, SessionState::Failed)),
-                None,
-            );
+            crash(&mut rig, &run, 1);
             assert_eq!(go(&rig, &run), GateStep::Running);
         }
-        view(
-            &mut rig,
-            &run,
-            SessionState::Idle,
-            Some((1, SessionState::Failed)),
-            None,
-        );
+        crash(&mut rig, &run, 1);
         rig.worker
             .on_keep(Err(WorkerError::Failed("keep refused".into())));
         assert!(try_go(&rig, &run).is_err());

@@ -6,11 +6,10 @@ use foundry_proto::state::SessionState;
 
 use super::{
     Archive, CHECKS_TIMED_OUT, CI_UNREAD_CHECKS, CI_UNREAD_PULL, ChecksSay, Gate, GateStep, Kind,
-    Log, Mode, Req, ReqKind, check_command, checks_read, checks_say, checks_timed_out, end_live_in,
-    end_session_in, exhausted, failed_names, gone,
+    Log, Mode, Move, Req, ReqKind, check_command, checks_read, checks_say, checks_timed_out,
+    end_live_in, end_session_in, exhausted, failed_names, gone,
 };
 use crate::factory::gate;
-use crate::factory::gate_spend;
 use crate::factory::github::{CheckState, CheckStatus, Mergeable, PullRequest, TrackerError};
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::Event;
@@ -192,7 +191,7 @@ impl Gate<'_, '_> {
             wait.attempt,
             pull,
             log,
-            gate_spend::Event::HeadMoved,
+            Move::Spent,
         )?))
     }
 
@@ -210,15 +209,10 @@ impl Gate<'_, '_> {
                 .as_ref()
                 .is_some_and(|failed| failed.attempt == Some(attempt));
         if log.free_moves.contains(&attempt) {
-            return self.head_moved(
-                attempt,
-                pull,
-                log,
-                gate_spend::Event::MovedWhileChecksPending,
-            );
+            return self.head_moved(attempt, pull, log, Move::Free);
         }
         if decided || log.moved.contains(&attempt) {
-            return self.head_moved(attempt, pull, log, gate_spend::Event::HeadMoved);
+            return self.head_moved(attempt, pull, log, Move::Spent);
         }
         let required = &self.ctx.config.required_checks;
         let checks = match self
@@ -229,12 +223,12 @@ impl Gate<'_, '_> {
             Ok(checks) => checks,
             Err(error) => return self.ci_unread(log, attempt, CI_UNREAD_CHECKS, error),
         };
-        let event = if checks_pending_after_move(&checks) {
-            gate_spend::Event::MovedWhileChecksPending
+        let kind = if checks_pending_after_move(&checks) {
+            Move::Free
         } else {
-            gate_spend::Event::HeadMoved
+            Move::Spent
         };
-        self.head_moved(attempt, pull, log, event)
+        self.head_moved(attempt, pull, log, kind)
     }
 
     pub(super) fn head_moved(
@@ -242,25 +236,25 @@ impl Gate<'_, '_> {
         attempt: u32,
         pull: &PullRequest,
         log: &Log,
-        event: gate_spend::Event,
+        kind: Move,
     ) -> Result<GateStep, RunError> {
         let head = pull.head_sha.to_lowercase();
-        let free = event == gate_spend::Event::MovedWhileChecksPending;
+        let free = kind == Move::Free;
         if !pull.is_draft
             && let Some(step) = self.back_to_draft(pull)?
         {
             return Ok(step);
         }
         if free {
-            self.moved(attempt, &head, log, event)?;
+            self.moved(attempt, &head, log, kind)?;
         }
         if let Some(step) = self.drop_session(attempt, log)? {
             return Ok(step);
         }
         if !free {
-            self.moved(attempt, &head, log, event)?;
+            self.moved(attempt, &head, log, kind)?;
         }
-        self.after_moved(attempt, log, event)
+        self.after_moved(attempt, log, kind)
     }
 
     pub(super) fn ci_reread(

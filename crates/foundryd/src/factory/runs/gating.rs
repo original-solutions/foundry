@@ -133,8 +133,8 @@
 //!      pass is finished only on the head it gated, with no exception: on every path the open pull
 //!      request's head is compared with the gated commit first, and a head that moved is put back
 //!      to draft when it is out of draft (by `building`'s rule), recorded, and gated again,
-//!      spending a retry (stuck when none is left). So nothing ungated is marked ready, nor is
-//!      anything left ready on a head that was not gated.
+//!      spending a retry unless free (CI, below; stuck when none is left). So nothing ungated is
+//!      marked ready, nor is anything left ready on a head that was not gated.
 //! 7. **Finish a pass.** The pull request is marked ready first. Only then is the build
 //!    session ended (`end_sessions`, recorded as `build-session-ended`), so a session is never
 //!    ended while the pass can still be undone; a failure that must go back to a session
@@ -190,7 +190,8 @@
 //! checks on the recorded head (`Tracker::actions_checks`) and takes the first that holds: merged
 //! or closed ends the run with no pass; a head or base that moved is `gate-head-moved` and the next
 //! attempt is chosen again (a base off the run's goes through the binding check first), before any
-//! check is read, so the old head's cancelled runs spend no retry; a decision on record stands;
+//! check is read, so the old head's cancelled runs spend no retry; with `review_gate` on, a move
+//! over pending checks is free (`gate-moved-while-pending`); a decision on record stands;
 //! GitHub's conflict fails the attempt with the conflict message; a failed check is sent back as a
 //! check failure; pending or missing waits up to `checks_minutes` from the wait's start, on the
 //! clock the checks wait uses (a takeover restarts it with a `checks-waiting` step), then is stuck
@@ -224,9 +225,8 @@
 //!   the setup's own line), nothing is invented: the failure is the gate's commands as a
 //!   whole, written `provision and gate commands joined with " && "`, and the output is the
 //!   whole tail, as `gate::result` gives it.
-//! - A head that moved is gated again and spends a retry (spec); the runner's gate left it for
-//!   the next call under the same attempt, and its checks wait made it stuck
-//!   (`checks-head-moved`). [`HEAD_KEPT_MOVING`] is the stop when none is left.
+//! - A head that moved is gated again, spending a retry unless free (CI, above); the runner's gate
+//!   left it or stuck it (`checks-head-moved`). [`HEAD_KEPT_MOVING`] is the stop when none is left.
 //! - A gate that could not run backs off by passes and never counts as an attempt; the runner
 //!   had no such failure of its own.
 //! - A failure sent back, and a stuck comment, say [`CONFIG_DIFFERS`] when `.dw/config.yml` at
@@ -237,7 +237,7 @@
 //!   pass, with the label already moved, by the rule of 5 (left when its machine is gone,
 //!   stuck after `ARCHIVE_TRIES` refusals). Every gate workspace of the run is archived by
 //!   force as well, and a run that ends, is abandoned or goes stuck archives its gate in
-//!   flight (recorded first).
+//!   flight (recorded first), but a stuck run keeps a gate session's workspace, its session ended.
 //! - A turn number stands where the runner's run ordinal did, as in `building`: a failure is
 //!   sent under the prompt count the turn raised (the shared `send_once` key and count).
 //! - The pull request is bound by its branch and base through `binding::check`, the check
@@ -524,7 +524,8 @@ fn end_sessions_where(
         }
         match ctx.end_sessions(workspace_id(created)?) {
             Ok(()) => {}
-            Err(RunError::Worker(_)) if exit || !live(state) => {}
+            Err(RunError::Worker(WorkerError::Unreachable(_))) if exit => {}
+            Err(RunError::Worker(_)) if !live(state) => {}
             Err(error) => return Err(error),
         }
     }
@@ -542,6 +543,21 @@ fn exhausted(failures: u32) -> bool {
 
 fn kept_when_stuck(kind: ReqKind, req: &Req) -> bool {
     kind == ReqKind::Gate && req.session
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Move {
+    Free,
+    Spent,
+}
+
+impl Move {
+    fn event(self) -> gate_spend::Event {
+        match self {
+            Self::Free => gate_spend::Event::MovedWhileChecksPending,
+            Self::Spent => gate_spend::Event::HeadMoved,
+        }
+    }
 }
 
 fn live(state: Option<SessionState>) -> bool {
@@ -1098,11 +1114,11 @@ impl Log {
         }
     }
 
-    fn move_event(&self, attempt: u32) -> gate_spend::Event {
+    fn move_kind(&self, attempt: u32) -> Move {
         if self.free_moves.contains(&attempt) {
-            gate_spend::Event::MovedWhileChecksPending
+            Move::Free
         } else {
-            gate_spend::Event::HeadMoved
+            Move::Spent
         }
     }
 
@@ -2826,7 +2842,7 @@ impl Gate<'_, '_> {
         let pull = pull.ok_or_else(gone)?;
         let head = pull.head_sha.to_lowercase();
         if log.moved.contains(&attempt) {
-            return self.after_moved(attempt, &log, log.move_event(attempt));
+            return self.after_moved(attempt, &log, log.move_kind(attempt));
         }
         if !pull.open {
             if code == 0 && pull.merged && head == req.sha {
@@ -2850,7 +2866,7 @@ impl Gate<'_, '_> {
                 return Ok(GateStep::Ended);
             }
             if pull.merged && head != req.sha {
-                self.moved(attempt, &head, &log, gate_spend::Event::HeadMoved)?;
+                self.moved(attempt, &head, &log, Move::Spent)?;
                 return Ok(GateStep::NotReady);
             }
             let mut at = self.at(&seen);
@@ -2861,7 +2877,7 @@ impl Gate<'_, '_> {
             return Ok(GateStep::Ended);
         }
         if head != req.sha {
-            return self.head_moved(attempt, &pull, &log, gate_spend::Event::HeadMoved);
+            return self.head_moved(attempt, &pull, &log, Move::Spent);
         }
         if code == 0 {
             if !pull.is_draft && !seen.ready_outside {
@@ -2901,24 +2917,18 @@ impl Gate<'_, '_> {
         )
     }
 
-    fn moved(
-        &self,
-        attempt: u32,
-        head: &str,
-        log: &Log,
-        event: gate_spend::Event,
-    ) -> Result<(), RunError> {
+    fn moved(&self, attempt: u32, head: &str, log: &Log, kind: Move) -> Result<(), RunError> {
         if log.moved.contains(&attempt) {
             return Ok(());
         }
         let head = head.to_string();
-        match event {
-            gate_spend::Event::MovedWhileChecksPending => self.write(
+        match kind {
+            Move::Free => self.write(
                 &Step::GateMovedWhilePending { attempt, head },
                 "gate-moved-while-pending",
                 Some(attempt),
             ),
-            _ => self.write(
+            Move::Spent => self.write(
                 &Step::GateHeadMoved { attempt, head },
                 "gate-head-moved",
                 Some(attempt),
@@ -2926,13 +2936,10 @@ impl Gate<'_, '_> {
         }
     }
 
-    fn after_moved(
-        &self,
-        attempt: u32,
-        log: &Log,
-        event: gate_spend::Event,
-    ) -> Result<GateStep, RunError> {
-        let spend = log.tally(attempt).spend(event, &self.ctx.config.limits);
+    fn after_moved(&self, attempt: u32, log: &Log, kind: Move) -> Result<GateStep, RunError> {
+        let spend = log
+            .tally(attempt)
+            .spend(kind.event(), &self.ctx.config.limits);
         if spend.stuck.is_some() {
             return self.stuck("head-kept-moving", Stop::new(HEAD_KEPT_MOVING));
         }
@@ -3055,7 +3062,7 @@ impl Gate<'_, '_> {
             if let Some(step) = self.drop_reviews(pass, &head, log)? {
                 return Ok(step);
             }
-            return self.head_moved(pass.attempt, &pull, log, gate_spend::Event::HeadMoved);
+            return self.head_moved(pass.attempt, &pull, log, Move::Spent);
         }
         if !wanted {
             return self.reviewed_or_finished(pass, turn, slots);
