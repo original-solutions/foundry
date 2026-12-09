@@ -2988,6 +2988,37 @@ mod tests {
             assert_eq!(seen.working_since, None);
         }
 
+        fn in_a_gate_session(extra: Vec<Line>) -> Vec<Line> {
+            let waiting = vec![
+                step(12 * MINUTE, &format!("ci-waiting 1 {HEAD} 1 0 main")),
+                step(
+                    13 * MINUTE,
+                    &format!("gate-session-requested 1 1 {HEAD} {HEAD} target"),
+                ),
+                step(14 * MINUTE, "gate-session-started 1 session"),
+            ];
+            plus(&plus(&building_to_pr(), waiting), extra)
+        }
+
+        #[test]
+        fn counts_the_time_a_gate_session_is_open() {
+            let seen = seen_of(&in_a_gate_session(vec![]));
+            assert_eq!(seen.worked_ms, 12 * MINUTE);
+            assert_eq!(seen.working_since, Some(14 * MINUTE));
+            let decided = seen_of(&in_a_gate_session(vec![step(
+                20 * MINUTE,
+                "gate-receipt-passed 1",
+            )]));
+            assert_eq!(decided.worked_ms, 18 * MINUTE);
+            assert_eq!(decided.working_since, None);
+            let failed = seen_of(&in_a_gate_session(vec![step(
+                21 * MINUTE,
+                "gate-receipt-failed 1",
+            )]));
+            assert_eq!(failed.worked_ms, 19 * MINUTE);
+            assert_eq!(failed.working_since, None);
+        }
+
         #[test]
         fn a_ci_wait_step_that_breaks_the_rules_holds_nothing() {
             for text in [

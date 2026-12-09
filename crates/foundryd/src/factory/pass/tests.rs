@@ -12538,10 +12538,19 @@ mod which_step_acts {
                 url: format!("https://github.com/{REPO}/pull/12"),
             },
         );
+        step(rig, &run, &format!("ci-waiting 1 {sha} 1 0 main"));
         step(
             rig,
             &run,
             &format!("gate-session-requested 1 1 {sha} {sha} {}", me()),
+        );
+        step(
+            rig,
+            &run,
+            &format!(
+                "gate-created 1 {}",
+                WorkspaceId(uuid::Uuid::from_u128(0x6a7)).0
+            ),
         );
         step(
             rig,
