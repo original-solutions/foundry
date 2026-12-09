@@ -17,12 +17,14 @@ publish = false
 foundry-proto = { path = "crates/foundry-proto" }
 foundry-holder = { path = "crates/foundry-holder" }
 
+alacritty_terminal = { version = "0.26.0", default-features = false }
 axum = { version = "0.8.9", features = ["ws", "multipart"] }
 bytes = "1.12.1"
 clap = { version = "4.6.8", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 futures = "0.3.34"
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 jiff = { version = "0.2.46", default-features = false, features = ["std", "tzdb-bundle-always"] }
+miniz_oxide = "0.8.9"
 nix = { version = "0.32.0", features = ["term", "process", "signal", "fs", "user", "time"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 ring = "0.17.14"
