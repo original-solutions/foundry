@@ -1341,6 +1341,7 @@ mod tests {
                     "the factory",
                     "the relay",
                     "the cut-off",
+                    "background fetches",
                     "workspace tidying",
                 ]
             );
