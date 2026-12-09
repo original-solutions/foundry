@@ -2,11 +2,12 @@ use std::sync::Arc;
 
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{self, CloseFrame, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use bytes::Bytes;
 use foundry_proto::ids::TerminalId;
+use foundry_proto::messages::TerminalSize;
 use futures::StreamExt as _;
 use serde::Deserialize;
 
@@ -19,6 +20,21 @@ use crate::terminals::{Output, Snapshot, TerminalError, Terminals, Typed};
 const REASON_AT_MOST: usize = 123;
 
 #[derive(Deserialize)]
+pub(super) struct Viewer {
+    cols: Option<u16>,
+    rows: Option<u16>,
+}
+
+impl Viewer {
+    fn size(&self) -> Option<TerminalSize> {
+        Some(TerminalSize {
+            cols: self.cols?,
+            rows: self.rows?,
+        })
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Control {
     Resize { cols: u16, rows: u16 },
@@ -27,21 +43,26 @@ enum Control {
 pub(super) async fn socket(
     State(api): State<Api>,
     Path(id): Path<String>,
+    Query(viewer): Query<Viewer>,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Result<Response, ApiError> {
     let upgrade = upgrade?;
     let id = parse_id(&id, "terminal", TerminalId)?;
+    let size = viewer.size();
     let relay = api
         .relay
         .clone()
         .map(|relay| relay as Arc<dyn RelaySessions>);
     let (snapshot, end) = match api.terminals.open(relay, id).await {
-        Ok(open) => (open.snapshot, End::Here(open.output, open.typed)),
+        Ok(open) => {
+            let open = open.redrawn(size).await;
+            (open.snapshot, End::Here(open.output, open.typed))
+        }
         Err(TerminalError::Unknown(_)) => {
             let Some(owner) = api.peers.owner_of(id).await? else {
                 return Err(TerminalError::Unknown(id).into());
             };
-            match api.peers.open_terminal(owner, id).await {
+            match api.peers.open_terminal(owner, id, size).await {
                 Ok((snapshot, remote)) => (snapshot, End::There(remote)),
                 Err(refused) => return Ok(not_opened(&refused)),
             }

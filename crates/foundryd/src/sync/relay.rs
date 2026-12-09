@@ -17,8 +17,10 @@
 
 use bytes::Bytes;
 use foundry_proto::ids::{MachineId, SessionId, TerminalId};
-use foundry_proto::messages::{PROTOCOL, PeerMessage};
+use foundry_proto::messages::{PROTOCOL, PeerMessage, TerminalSize};
 use futures::StreamExt as _;
+use miniz_oxide::deflate::compress_to_vec;
+use miniz_oxide::inflate::decompress_to_vec_with_limit;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
 use tokio::time::{Instant, timeout, timeout_at};
@@ -43,6 +45,8 @@ const CHUNK: usize = 1024 * 1024;
 /// limit, which nothing larger could pass.
 const MOST: usize = foundry_holder::protocol::MAX_FRAME;
 
+const DEFLATE_LEVEL: u8 = 6;
+
 /// One message on a relay link.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -52,6 +56,8 @@ enum Frame {
         start: u64,
         bytes: String,
         last: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        deflated: bool,
     },
     /// Owner to opener: live output.
     Output { bytes: String },
@@ -158,6 +164,7 @@ impl Peers {
         &self,
         owner: MachineId,
         id: TerminalId,
+        size: Option<TerminalSize>,
     ) -> Result<(Snapshot, Remote), RelayError> {
         let settings = on_store(&self.inner.store, |store| store.settings())
             .await
@@ -172,6 +179,7 @@ impl Peers {
             protocol: PROTOCOL,
             machine: self.inner.me,
             terminal: id,
+            size,
         };
         let Conn { send, mut recv } = match self.inner.open_link(&peer, &open).await {
             Ok(conn) => conn,
@@ -201,15 +209,27 @@ impl Peers {
             answered = true;
             deadline = Instant::now() + OFFLINE_AFTER;
             match serde_json::from_str(&text) {
-                Ok(Frame::Snapshot { start, bytes, last }) => {
-                    let Some(bytes) = unhex(&bytes).filter(|b| kept.len() + b.len() <= MOST) else {
-                        return Err(RelayError::Refused(format!(
+                Ok(Frame::Snapshot {
+                    start,
+                    bytes,
+                    last,
+                    deflated,
+                }) => {
+                    let unreadable = || {
+                        RelayError::Refused(format!(
                             "{} sent a snapshot that cannot be read",
                             peer.name
-                        )));
+                        ))
                     };
+                    let bytes = unhex(&bytes)
+                        .filter(|b| kept.len() + b.len() <= MOST)
+                        .ok_or_else(unreadable)?;
                     kept.extend_from_slice(&bytes);
                     if last {
+                        if deflated {
+                            kept = decompress_to_vec_with_limit(&kept, MOST)
+                                .map_err(|_| unreadable())?;
+                        }
                         break Snapshot {
                             start,
                             bytes: Bytes::from(kept),
@@ -299,7 +319,13 @@ impl Remote {
 /// is not a peer, a `Peers` serving no terminals, and a terminal this machine does not hold
 /// are each answered with a close that says why. The machine list is read again every
 /// [`TICK`], as the record link does, and a relay whose machine has left it closes the same way.
-pub(super) async fn serve(inner: &Inner, machine: MachineId, terminal: TerminalId, conn: Conn) {
+pub(super) async fn serve(
+    inner: &Inner,
+    machine: MachineId,
+    terminal: TerminalId,
+    size: Option<TerminalSize>,
+    conn: Conn,
+) {
     let Conn { send, mut recv } = conn;
     let failed = |reason: String| Closed {
         code: FAILED,
@@ -320,14 +346,26 @@ pub(super) async fn serve(inner: &Inner, machine: MachineId, terminal: TerminalI
         mut output,
         typed: relayed,
     } = match terminals.open(relay, terminal).await {
-        Ok(open) => open,
+        Ok(open) => open.redrawn(size).await,
         Err(error) => return finish(&send, &mut recv, Closed::of(&error)).await,
     };
-    for (piece, last) in pieces(&snapshot.bytes) {
+    let deflated = size.is_some();
+    let sent = if deflated {
+        let deflating =
+            tokio::task::spawn_blocking(move || compress_to_vec(&snapshot.bytes, DEFLATE_LEVEL));
+        match deflating.await {
+            Ok(bytes) => Bytes::from(bytes),
+            Err(error) => return finish(&send, &mut recv, failed(error.to_string())).await,
+        }
+    } else {
+        snapshot.bytes
+    };
+    for (piece, last) in pieces(&sent) {
         let frame = Frame::Snapshot {
             start: snapshot.start,
             bytes: hex(piece),
             last,
+            deflated,
         };
         if !send_message(&send, &frame).await {
             return;
@@ -525,6 +563,7 @@ mod tests {
                 start: 7,
                 bytes: hex(piece),
                 last,
+                deflated: false,
             };
             let text = serde_json::to_string(&frame).unwrap();
             assert!(
@@ -761,10 +800,16 @@ mod relay_terminal {
         let inner = rig.peers.inner.clone();
         let peer = rig.peer;
         let served = tokio::spawn(async move {
-            serve(&inner, peer, TerminalId(session.0), ours).await;
+            serve(&inner, peer, TerminalId(session.0), None, ours).await;
         });
 
-        let Frame::Snapshot { start, bytes, last } = frame(&mut theirs).await else {
+        let Frame::Snapshot {
+            start,
+            bytes,
+            last,
+            deflated: false,
+        } = frame(&mut theirs).await
+        else {
             panic!("the snapshot comes first");
         };
         assert_eq!(
@@ -806,7 +851,14 @@ mod relay_terminal {
         let inner = rig.peers.inner.clone();
         let peer = rig.peer;
         tokio::spawn(async move {
-            serve(&inner, peer, TerminalId(uuid::Uuid::from_u128(22)), ours).await;
+            serve(
+                &inner,
+                peer,
+                TerminalId(uuid::Uuid::from_u128(22)),
+                None,
+                ours,
+            )
+            .await;
         });
         assert!(matches!(
             frame(&mut theirs).await,
