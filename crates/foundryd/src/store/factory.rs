@@ -253,6 +253,14 @@ const HAS_EVENT: &str = "SELECT EXISTS (SELECT 1 FROM factory_records WHERE kind
      AND id >= ?1 AND id < ?2 \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3)";
 
+const HAS_EVENT_OF: &str = "SELECT CASE WHEN EXISTS (SELECT 1 FROM factory_records \
+     WHERE kind = 'run_event' AND id >= ?1 AND id < ?2 \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.data.thread_id') END IS ?4) \
+     THEN 1 WHEN EXISTS (SELECT 1 FROM factory_records \
+     WHERE kind = 'run_event' AND id >= ?1 AND id < ?2 AND NOT json_valid(record)) \
+     THEN NULL ELSE 0 END";
+
 /// The highest version held from owner `?1`, of any kind of record, or NULL with none: one seek
 /// of the owner's index.
 const HIGHEST_VERSION: &str = "SELECT MAX(version) FROM factory_records WHERE owner = ?1";
@@ -530,6 +538,25 @@ impl Store {
         let (from, to) = range(&run.to_string());
         let mut query = self.conn.prepare_cached(HAS_EVENT)?;
         Ok(query.query_row(params![from, to, event], |row| row.get(0))?)
+    }
+
+    pub fn run_has_event_of(
+        &self,
+        run: &RunId,
+        event: &str,
+        thread: &str,
+    ) -> Result<bool, StoreError> {
+        let (from, to) = range(&run.to_string());
+        let mut query = self.conn.prepare_cached(HAS_EVENT_OF)?;
+        let found: Option<bool> =
+            query.query_row(params![from, to, event, thread], |row| row.get(0))?;
+        found.ok_or_else(|| {
+            StoreError::Sqlite(rusqlite::Error::FromSqlConversionFailure(
+                0,
+                Type::Text,
+                format!("a run_event row of {run} is not JSON").into(),
+            ))
+        })
     }
 
     /// The highest version of any factory record held from `owner`, or `None` with none. A
@@ -1216,7 +1243,8 @@ mod run_read_tests {
     use tempfile::TempDir;
 
     use super::{
-        EVENTS_OF_WRITER, EVENTS_OF_WRITER_ABOVE, HAS_EVENT, HIGHEST_VERSION, WRITER_PROBE,
+        EVENTS_OF_WRITER, EVENTS_OF_WRITER_ABOVE, HAS_EVENT, HAS_EVENT_OF, HIGHEST_VERSION,
+        WRITER_PROBE,
     };
     use crate::store::Store;
 
@@ -1323,6 +1351,79 @@ mod run_read_tests {
             put(&mut store, writer, issue, &run, 1, "finished", json!({}));
             assert!(store.run_has_event(&run, "finished").unwrap(), "{run}");
         }
+    }
+
+    #[test]
+    fn a_run_has_an_event_of_a_thread_only_when_one_so_named_carries_that_thread_id() {
+        let (_dir, mut store) = open();
+        let a = MachineId::random();
+        let eight = run("rawphp/softfac", 8, 1);
+        let launched = "session_launched";
+        let read = Store::run_rows_read();
+        assert!(!store.run_has_event_of(&eight, launched, "t1").unwrap());
+        put(
+            &mut store,
+            a,
+            1,
+            &eight,
+            1,
+            launched,
+            json!({"thread_id": "t2"}),
+        );
+        put(
+            &mut store,
+            a,
+            2,
+            &eight,
+            1,
+            "finished",
+            json!({"thread_id": "t1"}),
+        );
+        assert!(!store.run_has_event_of(&eight, launched, "t1").unwrap());
+        let eighty = run("rawphp/softfac", 80, 1);
+        put(
+            &mut store,
+            a,
+            3,
+            &eighty,
+            1,
+            launched,
+            json!({"thread_id": "t1"}),
+        );
+        assert!(!store.run_has_event_of(&eight, launched, "t1").unwrap());
+        put(
+            &mut store,
+            a,
+            4,
+            &eight,
+            1,
+            launched,
+            json!({"thread_id": "t1", "later": [1]}),
+        );
+        assert!(store.run_has_event_of(&eight, launched, "t1").unwrap());
+        assert_eq!(Store::run_rows_read(), read);
+    }
+
+    #[test]
+    fn a_row_another_build_wrote_is_read_by_its_json_and_one_that_is_not_json_is_an_error() {
+        let (dir, mut store) = open();
+        let eight = run("rawphp/softfac", 8, 1);
+        let launched = "session_launched";
+        put_raw(&dir, &eight, r#"{"kind":"run_event","later":true}"#);
+        assert!(!store.run_has_event_of(&eight, launched, "t1").unwrap());
+        let nine = run("rawphp/softfac", 9, 1);
+        put_raw(&dir, &nine, "not json");
+        assert!(store.run_has_event_of(&nine, launched, "t1").is_err());
+        put(
+            &mut store,
+            MachineId::random(),
+            1,
+            &nine,
+            1,
+            launched,
+            json!({"thread_id": "t1"}),
+        );
+        assert!(store.run_has_event_of(&nine, launched, "t1").unwrap());
     }
 
     #[test]
@@ -1504,6 +1605,7 @@ mod run_read_tests {
             EVENTS_OF_WRITER,
             EVENTS_OF_WRITER_ABOVE,
             HAS_EVENT,
+            HAS_EVENT_OF,
             HIGHEST_VERSION,
         ] {
             let steps = plan(&store, sql);
