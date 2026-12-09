@@ -672,7 +672,7 @@ mod journal {
         assert_eq!(
             rig.execs("read").len(),
             reads + 5,
-            "an idle session with a task at work is read each tick"
+            "an idle session with a task at work is read again as soon as its last read is shown"
         );
 
         rig.append(session, &stopped_with(&["completed", "failed"]));
