@@ -201,9 +201,17 @@ impl Gate<'_, '_> {
     }
 
     pub(super) fn archive_all(&self) -> Result<(), RunError> {
+        self.archive_all_except(|_, _| false)
+    }
+
+    pub(super) fn archive_all_except(
+        &self,
+        kept: impl Fn(ReqKind, &Req) -> bool,
+    ) -> Result<(), RunError> {
         let (_, log) = self.fresh()?;
         for (kind, req) in log
             .all_reqs()
+            .filter(|(kind, req)| !kept(*kind, req))
             .filter(|(_, req)| !req.archived && req.left.is_none())
         {
             self.archive_gate(kind, req, Mode::Exit)?;

@@ -6,14 +6,14 @@ use foundry_proto::state::SessionState;
 
 use super::{
     Archive, CHECKS_TIMED_OUT, CI_UNREAD_CHECKS, CI_UNREAD_PULL, ChecksSay, Gate, GateStep, Kind,
-    Log, Mode, Req, ReqKind, check_command, checks_read, checks_say, checks_timed_out, end_live_in,
-    end_session_in, failed_names, gone,
+    Log, Mode, Move, Req, ReqKind, check_command, checks_read, checks_say, checks_timed_out,
+    end_live_in, end_session_in, exhausted, failed_names, gone,
 };
 use crate::factory::gate;
 use crate::factory::github::{CheckState, CheckStatus, Mergeable, PullRequest, TrackerError};
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::Event;
-use crate::factory::ledger::steps::Step;
+use crate::factory::ledger::steps::{SessionStuck, Step};
 use crate::factory::messages;
 use crate::factory::placing::{self, Slots};
 use crate::factory::receipt::{self, Verdict};
@@ -63,6 +63,9 @@ impl Gate<'_, '_> {
         slots: &mut Slots,
     ) -> Result<GateStep, RunError> {
         let attempt = wait.attempt;
+        if let Some(step) = self.resume_session_stuck(log, wait)? {
+            return Ok(step);
+        }
         let pull = match pull {
             Some(pull) => Some(pull),
             None => match self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr) {
@@ -78,6 +81,9 @@ impl Gate<'_, '_> {
         };
         if !pull.open {
             return self.pr_ended(seen, &pull);
+        }
+        if let Some(step) = self.finish_exhausted_session_could_not_run(log, wait)? {
+            return Ok(step);
         }
         if let Some(step) = self.ci_moved(seen, log, wait, &pull)? {
             return Ok(step);
@@ -178,7 +184,51 @@ impl Gate<'_, '_> {
         {
             return Ok(Some(step));
         }
-        Ok(Some(self.head_moved(wait.attempt, pull, log)?))
+        if self.ctx.config.review_gate {
+            return self.ci_head_moved(seen, log, wait, pull).map(Some);
+        }
+        Ok(Some(self.head_moved(
+            wait.attempt,
+            pull,
+            log,
+            Move::Spent,
+        )?))
+    }
+
+    fn ci_head_moved(
+        &self,
+        seen: &Seen,
+        log: &Log,
+        wait: &CiWaiting,
+        pull: &PullRequest,
+    ) -> Result<GateStep, RunError> {
+        let attempt = wait.attempt;
+        let decided = seen.passed_attempts.contains(&attempt)
+            || seen
+                .checks_failed
+                .as_ref()
+                .is_some_and(|failed| failed.attempt == Some(attempt));
+        if log.free_moves.contains(&attempt) {
+            return self.head_moved(attempt, pull, log, Move::Free);
+        }
+        if decided || log.moved.contains(&attempt) {
+            return self.head_moved(attempt, pull, log, Move::Spent);
+        }
+        let required = &self.ctx.config.required_checks;
+        let checks = match self
+            .ctx
+            .tracker()?
+            .actions_checks(self.ctx.repo(), &wait.sha, required)
+        {
+            Ok(checks) => checks,
+            Err(error) => return self.ci_unread(log, attempt, CI_UNREAD_CHECKS, error),
+        };
+        let kind = if checks_pending_after_move(&checks) {
+            Move::Free
+        } else {
+            Move::Spent
+        };
+        self.head_moved(attempt, pull, log, kind)
     }
 
     pub(super) fn head_moved(
@@ -186,17 +236,30 @@ impl Gate<'_, '_> {
         attempt: u32,
         pull: &PullRequest,
         log: &Log,
+        kind: Move,
     ) -> Result<GateStep, RunError> {
+        let head = pull.head_sha.to_lowercase();
+        let kind = if log.moved.contains(&attempt) {
+            log.move_kind(attempt)
+        } else {
+            kind
+        };
+        let free = kind == Move::Free;
         if !pull.is_draft
             && let Some(step) = self.back_to_draft(pull)?
         {
             return Ok(step);
         }
+        if free {
+            self.moved(attempt, &head, log, kind)?;
+        }
         if let Some(step) = self.drop_session(attempt, log)? {
             return Ok(step);
         }
-        self.moved(attempt, &pull.head_sha.to_lowercase(), log)?;
-        self.after_moved(attempt, log)
+        if !free {
+            self.moved(attempt, &head, log, kind)?;
+        }
+        self.after_moved(attempt, log, kind)
     }
 
     pub(super) fn ci_reread(
@@ -338,7 +401,7 @@ impl Gate<'_, '_> {
             return Ok(None);
         }
         let attempt = wait.attempt;
-        let held = log.session_req(attempt).filter(|req| !req.cnr).cloned();
+        let held = self.held_session(log, attempt).cloned();
         let Some(req) = held else {
             return self.place_session(log, wait, slots).map(Some);
         };
@@ -360,6 +423,55 @@ impl Gate<'_, '_> {
                 .map(Some);
         }
         self.read_session(&req, wait, pull, turn)
+    }
+
+    fn finish_exhausted_session_could_not_run(
+        &self,
+        log: &Log,
+        wait: &CiWaiting,
+    ) -> Result<Option<GateStep>, RunError> {
+        let spent = log
+            .gates
+            .active_cnr()
+            .is_some_and(|cnr| cnr.attempt == wait.attempt && exhausted(cnr.failures));
+        if !spent {
+            return Ok(None);
+        }
+        self.wait_out_could_not_run(ReqKind::Gate, log, wait.attempt)
+    }
+
+    fn held_session<'l>(&self, log: &'l Log, attempt: u32) -> Option<&'l Req> {
+        log.session_req(attempt).filter(|req| !req.cnr)
+    }
+
+    pub(super) fn resume_session_stuck(
+        &self,
+        log: &Log,
+        wait: &CiWaiting,
+    ) -> Result<Option<GateStep>, RunError> {
+        let Some(req) = self.held_session(log, wait.attempt) else {
+            return Ok(None);
+        };
+        match log.session_stuck.get(&req.k) {
+            Some(&verdict) => self.session_stuck(req, verdict).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    fn session_stuck(&self, req: &Req, verdict: SessionStuck) -> Result<GateStep, RunError> {
+        let (_, log) = self.fresh()?;
+        if !log.session_stuck.contains_key(&req.k) {
+            self.write(
+                &Step::GateSessionStuck {
+                    attempt: req.attempt,
+                    k: req.k,
+                    verdict,
+                },
+                "gate-session-stuck",
+                Some(req.attempt),
+            )?;
+        }
+        self.stuck(verdict.reason(), Stop::new(verdict.text()))
     }
 
     fn place_session(
@@ -461,6 +573,7 @@ impl Gate<'_, '_> {
         };
         if req.session_id.is_none()
             && let Some(found) = ctx.view.session_of(workspace)
+            && !req.retired.contains(&found.body.id.0.to_string())
             && ctx.view.session_turn(found.body.id).is_some()
         {
             self.write(
@@ -538,9 +651,10 @@ impl Gate<'_, '_> {
         };
         match ctx.view.session_state(session_id(started)?) {
             None => self.unseen(req, machine, None).map(Some),
-            Some(SessionState::Failed) => {
-                self.session_lost(req, "the gate session failed").map(Some)
+            Some(SessionState::WaitingForYou) => {
+                self.session_stuck(req, SessionStuck::Waited).map(Some)
             }
+            Some(SessionState::Failed) => self.retry_turn(req, "the gate session failed").map(Some),
             Some(SessionState::Finished) => self.check_receipt(req, wait, pull, turn),
             Some(SessionState::Idle)
                 if ctx
@@ -578,13 +692,25 @@ impl Gate<'_, '_> {
                     .map(Some);
             }
         };
+        let committed = !read.head.eq_ignore_ascii_case(&req.sha);
+        let status: Vec<receipt::StatusPath> = read
+            .status
+            .iter()
+            .map(|path| receipt::StatusPath {
+                path: path.clone(),
+                gitignored: false,
+            })
+            .collect();
+        if receipt::gate_session_wrote(committed, &status) {
+            return self.session_stuck(req, SessionStuck::Wrote).map(Some);
+        }
         if !read.too_large.is_empty() {
             let text = messages::receipt_failure_text(&[], &read.too_large);
             return self.reject(req, pull, turn, &text).map(Some);
         }
         let Some(text) = read.text.as_deref() else {
             return self
-                .session_lost(req, "the gate session wrote no receipt")
+                .retry_turn(req, "the gate session wrote no receipt")
                 .map(Some);
         };
         let body = if req.criteria.is_empty() {
@@ -648,6 +774,36 @@ impl Gate<'_, '_> {
         self.fail_attempt(req.attempt, Kind::Receipt, Some(pull.clone()), turn)
     }
 
+    fn retry_turn(&self, req: &Req, reason: &str) -> Result<GateStep, RunError> {
+        let (_, log) = self.fresh()?;
+        let failures = log
+            .could_not_run_count(ReqKind::Gate, req.attempt)
+            .saturating_add(1);
+        if exhausted(failures) {
+            return self.could_not_run(&log, req.attempt, req.k, reason);
+        }
+        self.write(
+            &Step::GateSessionRetried {
+                attempt: req.attempt,
+                k: req.k,
+                failures,
+                reason: reason.replace('\n', " "),
+            },
+            "gate-session-retried",
+            Some(req.attempt),
+        )?;
+        end_session_in(self.ctx, req)?;
+        let (_, log) = self.fresh()?;
+        let fresh = log
+            .gates
+            .reqs
+            .iter()
+            .find(|held| held.k == req.k)
+            .cloned()
+            .unwrap_or_else(|| req.clone());
+        self.open_session(&fresh)
+    }
+
     fn session_lost(&self, req: &Req, reason: &str) -> Result<GateStep, RunError> {
         let (_, log) = self.fresh()?;
         if let Some(step) = self.drop_session(req.attempt, &log)? {
@@ -691,6 +847,20 @@ impl Gate<'_, '_> {
         }
         Ok(None)
     }
+}
+
+fn checks_pending_after_move(checks: &[CheckStatus]) -> bool {
+    let uncancelled: Vec<CheckStatus> = checks
+        .iter()
+        .cloned()
+        .map(|mut check| {
+            if check.state == CheckState::Failed && check.conclusion == "cancelled" {
+                check.state = CheckState::Pending;
+            }
+            check
+        })
+        .collect();
+    !checks.is_empty() && checks_say(&uncancelled) == ChecksSay::Waiting
 }
 
 pub(super) fn held_issue_body(criteria: &[String]) -> String {
