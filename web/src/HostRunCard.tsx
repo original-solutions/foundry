@@ -85,7 +85,7 @@ function shown(lane: Lane, { tail, requested, latest, spent }: GateOutputs): Gat
   return failed(tail) ? tail : undefined;
 }
 
-const asksEvents = (run: HostRunItem) => run.lane === "gate" || (run.lane === "building" && (run.mark.gateTries ?? 0) > 0);
+const asksEvents = (run: HostRunItem) => run.lane === "gate" || (run.lane === "building" && ((run.mark.gateTries ?? 0) > 0 || run.mark.prUrl !== undefined));
 
 function useGateTail(run: HostRunItem): GateTail | undefined {
   const asks = asksEvents(run);
