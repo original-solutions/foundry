@@ -11450,6 +11450,18 @@ mod gate_session_in_ci {
     }
 
     #[test]
+    fn an_unreachable_machine_at_the_gate_session_start_waits_and_does_not_spend_a_try() {
+        let (mut rig, run, _hub) = on();
+        rig.worker.on_create(Ok(gate_ws(1)));
+        rig.worker
+            .on_start_session(Err(WorkerError::Unreachable("no route".into())));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert!(!has_step(&rig, &run, "gate-session-lost"));
+        assert!(!has_step(&rig, &run, "gate-could-not-run"));
+        assert!(!archived(&rig).contains(&gate_ws(1)));
+    }
+
+    #[test]
     fn a_gate_session_idle_before_its_first_prompt_has_not_finished_a_turn() {
         let (mut rig, run, _hub) = on();
         placed(&mut rig, &run, 1);
