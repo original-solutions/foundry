@@ -185,7 +185,7 @@ impl Workspace {
         }
         let operation = format!("op_relay_{}", operations.len() + 1);
         let shown = real::operation_exec(&operation, id, "succeeded", Some(code));
-        let made = real::exec_ended(&operation, id, code);
+        let made = real::exec_finished_at_once(&operation, id, code);
         operations.insert(operation, (shown, real::logs(&output, code)));
         Some(Reply::ok(made))
     }
@@ -1036,7 +1036,7 @@ mod tests {
         }
 
         #[test]
-        fn a_relay_step_sent_with_no_wait_is_answered_in_the_shapes_vims_0_1_prints() {
+        fn a_relay_step_is_finished_at_once_in_the_attached_exec_s_operation_shape() {
             let host = Host::new();
             let me = caller(1, MACHINE);
             let made = answer(&host, &exec_call(WS, &fence_exec(&me)).keyed(host.key()));

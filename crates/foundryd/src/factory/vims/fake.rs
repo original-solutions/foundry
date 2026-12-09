@@ -510,7 +510,7 @@ pub mod real {
         edited(EXEC, |data| operation(data, id, workspace, "pending", None))
     }
 
-    pub fn exec_ended(id: &str, workspace: &str, exit_code: i32) -> String {
+    pub fn exec_finished_at_once(id: &str, workspace: &str, exit_code: i32) -> String {
         let ended: Value = EXEC_ATTACHED
             .lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
