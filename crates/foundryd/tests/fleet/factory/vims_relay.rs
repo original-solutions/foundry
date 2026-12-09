@@ -1,6 +1,6 @@
+use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
-use std::time::Duration;
 
 use foundry_proto::factory::{HostKind, HostSettings, Power, RunId, SessionTask, VimsSettings};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
@@ -8,9 +8,12 @@ use foundryd::clock::FakeClock;
 use foundryd::factory::vims::fake::{KeptSession, real};
 use foundryd::factory::vims::ids::session_id;
 use foundryd::factory::vims::relay::Relay;
+use foundryd::factory::vims::relay::keys::{SessionStep, session_key};
 use foundryd::factory::vims::relay::owner::{Plan, Standing};
 use foundryd::factory::vims::relay::schedule::READ_EVERY;
-use foundryd::factory::vims::relay::scripts::{Kind, Launch, Owner};
+use foundryd::factory::vims::relay::scripts::{
+    Caller, EXIT_NOT_OWNER, Kind, Launch, Owner, fence_exec,
+};
 use foundryd::factory::vims::{FakeVims, Reply, Role, Vims};
 use serde_json::json;
 use tokio::task::JoinHandle;
@@ -83,18 +86,18 @@ fn relay_vims(gate_one_fails: bool, log: &str) -> Arc<FakeVims> {
             if done { "succeeded" } else { "running" }
         ))
     };
-    fake.when("new", "/build/create/", made(WS, "op_bnew", false));
+    fake.when("new", ":build:create:", made(WS, "op_bnew", false));
     often("operation show", "op_bnew", made(WS, "op_bnew", true));
     for step in ["fetch", "checkout"] {
         let op = format!("op_b_{step}");
-        fake.when("exec", &format!("/build/{step}/"), running(&op));
+        fake.when("exec", &format!(":build:{step}:"), running(&op));
         often("operation show", &op, ended(&op, 0));
     }
     for k in 1..=2 {
         let (workspace, new) = (format!("wsp_g{k}"), format!("op_g{k}new"));
         fake.when(
             "new",
-            &format!("/g{k}/create/"),
+            &format!(":g{k}:create:"),
             made(&workspace, &new, false),
         );
         often("operation show", &new, made(&workspace, &new, true));
@@ -102,12 +105,12 @@ fn relay_vims(gate_one_fails: bool, log: &str) -> Arc<FakeVims> {
             ("workspace turn-grant put", "grant"),
             ("workspace turn-grant rm", "ungrant"),
         ] {
-            fake.when(command, &format!("/g{k}/{step}/"), Reply::ok("{}"));
+            fake.when(command, &format!(":g{k}:{step}:"), Reply::ok("{}"));
         }
         for step in ["fetch", "checkout", "gate:1"] {
             let op = format!("op_g{k}_{}", step.replace(':', ""));
             let code = i32::from(gate_one_fails && k == 1 && step == "gate:1");
-            fake.when("exec", &format!("/g{k}/{step}/"), running(&op));
+            fake.when("exec", &format!(":g{k}:{step}:"), running(&op));
             often("operation show", &op, ended(&op, code));
         }
     }
@@ -275,6 +278,17 @@ fn a_failed_gate_is_sent_back_as_a_relay_message_and_passes_on_the_retry() {
     );
 }
 
+fn unlinked(fleet: &Fleet, machine: MachineId) -> bool {
+    fleet.daemons.iter().all(|daemon| {
+        let linked = daemon.peers.linked();
+        if daemon.id == machine {
+            linked.is_empty()
+        } else {
+            !linked.contains(&machine)
+        }
+    })
+}
+
 fn lease(h: &Harness) -> Option<(String, u64)> {
     let out = Command::new("git")
         .args(["log", "-1", "--format=%B", "refs/factory/lease"])
@@ -334,7 +348,11 @@ fn the_coordinator_killed_mid_build_on_a_relay_session_is_carried_on_by_the_next
             for server in &h._machines[0].servers {
                 server.abort();
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            until(WAIT, "machine 0's servers end and its links close", || {
+                h._machines[0].servers.iter().all(JoinHandle::is_finished)
+                    && unlinked(&h.fleet, first)
+            })
+            .await;
             fake.append(WS, session, &marked(1));
             fake.append(WS, session, &stopped(DONE));
             until(
@@ -417,13 +435,19 @@ fn plan(session: SessionId, generation: u64) -> Plan {
     }
 }
 
-fn relay_of(fleet: &Fleet, i: usize, fake: &Arc<FakeVims>, clock: &Arc<FakeClock>) -> Arc<Relay> {
+fn relay_of(
+    fleet: &Fleet,
+    i: usize,
+    fake: &Arc<FakeVims>,
+    clock: &Arc<FakeClock>,
+    dir: &Path,
+) -> Arc<Relay> {
     let daemon = &fleet.daemons[i];
     let client: Arc<dyn Vims> = fake.clone();
     Arc::new(Relay::new(
         daemon.id,
         daemon.store.clone(),
-        tempfile::tempdir().unwrap().keep().join("relay"),
+        dir.join(daemon.id.to_string()),
         clock.clone(),
         Box::new(move || Some(client.clone())),
         None,
@@ -438,18 +462,37 @@ fn ticks(relay: &Arc<Relay>, clock: &FakeClock, n: usize) {
     }
 }
 
+fn fence_key(session: SessionId, owner: Owner) -> String {
+    let step = SessionStep::Fence {
+        generation: owner.generation,
+        machine: owner.machine,
+    };
+    session_key(session, &step, 1)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn two_lease_holders_on_one_generation_leave_one_owner_and_one_launch() {
+async fn two_lease_holders_on_one_generation_in_a_split_fleet_leave_one_owner_and_one_launch() {
     let fleet = Fleet::start_coordinated(2);
+    let dir = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeVims::new());
     fake.workspace(WS);
     let clock = Arc::new(FakeClock::new());
     let (first, second) = (
-        relay_of(&fleet, 0, &fake, &clock),
-        relay_of(&fleet, 1, &fake, &clock),
+        relay_of(&fleet, 0, &fake, &clock, dir.path()),
+        relay_of(&fleet, 1, &fake, &clock, dir.path()),
     );
     let session = build_session();
-    let (a, b): (MachineId, MachineId) = (fleet.daemons[0].id, fleet.daemons[1].id);
+    let [a, b] = [0, 1].map(|i| Owner {
+        generation: 7,
+        machine: fleet.daemons[i].id,
+    });
+    until(WAIT, "the two machines link", || {
+        fleet.daemons[0].peers.linked().contains(&b.machine)
+            && fleet.daemons[1].peers.linked().contains(&a.machine)
+    })
+    .await;
+    fleet.cut(0);
+    until(WAIT, "the fleet is split", || unlinked(&fleet, a.machine)).await;
 
     first.own(plan(session, 7));
     ticks(&first, &clock, 2);
@@ -458,21 +501,44 @@ async fn two_lease_holders_on_one_generation_leave_one_owner_and_one_launch() {
     ticks(&second, &clock, 2);
 
     assert_eq!(second.standing(session), Some(Standing::Elsewhere));
-    assert_eq!(first.standing(session), Some(Standing::Owned));
-    let held = kept(&fake, session);
-    assert_eq!(held.launches, 1, "one launch");
+    assert!(!second.owns(session), "the second shows it owned elsewhere");
     assert_eq!(
-        held.owner,
-        Some(Owner {
-            generation: 7,
-            machine: a
-        })
+        second.record_of(session).unwrap(),
+        None,
+        "the second writes no record, and the first's cannot reach it"
     );
-    let fences = execs_named(&fake, "fence");
-    assert_eq!(fences.len(), 2, "{fences:?}");
-    assert_ne!(fences[0].key(), fences[1].key(), "{a} and {b} fence apart");
+    let record = first
+        .record_of(session)
+        .unwrap()
+        .expect("the first's record");
+    assert_eq!((record.generation, record.owner), (7, a.machine));
+    let keys: Vec<_> = execs_named(&fake, "fence")
+        .iter()
+        .map(|call| call.key().map(str::to_owned))
+        .collect();
+    assert_eq!(
+        keys,
+        [a, b].map(|owner| Some(fence_key(session, owner))),
+        "each fences once, under its own key"
+    );
+
+    for (owner, code) in [(a, 0), (b, EXIT_NOT_OWNER)] {
+        let again = fake
+            .exec(
+                WS,
+                &fence_exec(&Caller::new(session, owner)),
+                &fence_key(session, owner),
+            )
+            .unwrap();
+        assert_eq!(again.exit_code, Some(code), "{owner:?} keeps its outcome");
+    }
+
     ticks(&first, &clock, 2);
     ticks(&second, &clock, 2);
-    assert_eq!(kept(&fake, session).launches, 1);
+    assert_eq!(first.standing(session), Some(Standing::Owned));
     assert_eq!(second.standing(session), Some(Standing::Elsewhere));
+    assert_eq!(second.record_of(session).unwrap(), None);
+    let held = kept(&fake, session);
+    assert_eq!(held.owner, Some(a));
+    assert_eq!(held.launches, 1, "one launch");
 }
