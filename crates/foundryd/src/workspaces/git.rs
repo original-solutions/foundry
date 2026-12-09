@@ -53,39 +53,131 @@ impl Inner {
                 .await?;
             return Ok(());
         };
-        self.in_fetch_repo(project, async |fetches: &Path| {
-            self.git_with(
-                fetches,
-                auth,
-                repo,
-                "fetch",
-                [
-                    "--quiet",
-                    "--no-prune",
-                    "--no-tags",
-                    "--",
-                    repo,
-                    "+refs/heads/*:refs/remotes/origin/*",
-                    "+refs/tags/*:refs/tags/*",
-                ],
-            )
-            .await?;
-            self.git(
-                clone,
-                "fetch",
-                [
-                    OsStr::new("--quiet"),
-                    OsStr::new("--no-prune"),
-                    OsStr::new("--"),
-                    fetches.as_os_str(),
-                    OsStr::new("+refs/remotes/origin/*:refs/remotes/origin/*"),
-                    OsStr::new("+refs/tags/*:refs/tags/*"),
-                ],
-            )
-            .await
+        self.in_fetch_repo(&project.to_string(), async |fetches: &Path| {
+            self.download(fetches, repo, Some(auth)).await?;
+            self.land(clone, fetches).await
         })
         .await
+    }
+
+    pub(super) async fn fetch_ahead_of(
+        &self,
+        project: ProjectId,
+        repo: &str,
+        clone: &Path,
+        logins: Option<Vec<String>>,
+    ) -> Result<(), WorkspaceError> {
+        let auth = match logins {
+            Some(logins) => Some(self.auth(logins).await?),
+            None => None,
+        };
+        let generation = self.fetch_generation(project);
+        self.in_fetch_repo(&format!("{project}-ahead"), async |staging: &Path| {
+            if auth.is_none() {
+                let info = staging.join("objects").join("info");
+                tokio::fs::create_dir_all(&info).await?;
+                let objects = clone.join("objects");
+                tokio::fs::write(info.join("alternates"), format!("{}\n", objects.display()))
+                    .await?;
+            }
+            self.download(staging, repo, auth.as_ref()).await?;
+            let listed = self
+                .remote_git(
+                    staging,
+                    auth.as_ref(),
+                    repo,
+                    "ls-remote",
+                    ["--symref", "--", repo, "HEAD"],
+                )
+                .await?;
+            let default = head_branch(&listed);
+            let lock = self.lock(project);
+            let _held = lock.lock().await;
+            if self.fetch_generation(project) != generation {
+                return Ok(());
+            }
+            let origin = self
+                .git(clone, "config", ["--get", "remote.origin.url"])
+                .await?;
+            if origin.trim_end_matches('\n') != repo {
+                return Ok(());
+            }
+            self.land(clone, staging).await?;
+            if let Some(branch) = &default {
+                self.git(
+                    clone,
+                    "symbolic-ref",
+                    [
+                        "refs/remotes/origin/HEAD".to_owned(),
+                        format!("refs/remotes/origin/{branch}"),
+                    ],
+                )
+                .await?;
+            }
+            self.record_fetch(project, repo, default);
+            Ok(())
+        })
+        .await
+    }
+
+    async fn download(
+        &self,
+        into: &Path,
+        repo: &str,
+        auth: Option<&GitAuth>,
+    ) -> Result<(), WorkspaceError> {
+        self.remote_git(
+            into,
+            auth,
+            repo,
+            "fetch",
+            [
+                "--quiet",
+                "--no-prune",
+                "--no-tags",
+                "--",
+                repo,
+                "+refs/heads/*:refs/remotes/origin/*",
+                "+refs/tags/*:refs/tags/*",
+            ],
+        )
+        .await
         .map(|_| ())
+    }
+
+    async fn land(&self, clone: &Path, fetched: &Path) -> Result<(), WorkspaceError> {
+        self.git(
+            clone,
+            "fetch",
+            [
+                OsStr::new("--quiet"),
+                OsStr::new("--no-prune"),
+                OsStr::new("--"),
+                fetched.as_os_str(),
+                OsStr::new("+refs/remotes/origin/*:refs/remotes/origin/*"),
+                OsStr::new("+refs/tags/*:refs/tags/*"),
+            ],
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn remote_git<I, S>(
+        &self,
+        dir: &Path,
+        auth: Option<&GitAuth>,
+        repo: &str,
+        command: &'static str,
+        args: I,
+    ) -> Result<String, WorkspaceError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        match auth {
+            Some(auth) => self.git_with(dir, auth, repo, command, args).await,
+            None => self.git(dir, command, args).await,
+        }
     }
 
     pub(super) async fn default_branch(
@@ -101,7 +193,7 @@ impl Inner {
                     .await?
             }
             Some(auth) => {
-                self.in_fetch_repo(project, async |fetches: &Path| {
+                self.in_fetch_repo(&project.to_string(), async |fetches: &Path| {
                     self.git_with(
                         fetches,
                         auth,
@@ -114,22 +206,15 @@ impl Inner {
                 .await?
             }
         };
-        listed
-            .lines()
-            .find_map(|line| {
-                line.strip_prefix("ref: refs/heads/")?
-                    .strip_suffix("\tHEAD")
-            })
-            .map(str::to_owned)
-            .ok_or(WorkspaceError::NoDefaultBase)
+        head_branch(&listed).ok_or(WorkspaceError::NoDefaultBase)
     }
 
     async fn in_fetch_repo<T>(
         &self,
-        project: ProjectId,
+        stem: &str,
         body: impl AsyncFnOnce(&Path) -> Result<T, WorkspaceError>,
     ) -> Result<T, WorkspaceError> {
-        let fetches = self.fetch_repo(project).await?;
+        let fetches = self.fetch_repo(stem).await?;
         let done = body(&fetches).await;
         if let Err(e) = remove_any(&fetches).await {
             tracing::warn!(
@@ -141,11 +226,11 @@ impl Inner {
         done
     }
 
-    async fn fetch_repo(&self, project: ProjectId) -> Result<PathBuf, WorkspaceError> {
+    async fn fetch_repo(&self, stem: &str) -> Result<PathBuf, WorkspaceError> {
         let parent = self.data.join("fetches");
-        let bare = parent.join(format!("{project}.git"));
+        let bare = parent.join(format!("{stem}.git"));
         remove_any(&bare).await?;
-        let partial = self.partial_bare(&parent, project, false).await?;
+        let partial = self.partial_bare(&parent, stem, false).await?;
         tokio::fs::rename(&partial, &bare).await?;
         Ok(bare)
     }
@@ -295,7 +380,9 @@ impl Inner {
             }
             return Ok(bare);
         }
-        let partial = self.partial_bare(&parent, project, true).await?;
+        let partial = self
+            .partial_bare(&parent, &project.to_string(), true)
+            .await?;
         self.git(&partial, "remote", ["add", "--", "origin", repo])
             .await?;
         tokio::fs::rename(&partial, &bare).await?;
@@ -305,11 +392,11 @@ impl Inner {
     async fn partial_bare(
         &self,
         parent: &Path,
-        project: ProjectId,
+        stem: &str,
         template: bool,
     ) -> Result<PathBuf, WorkspaceError> {
         tokio::fs::create_dir_all(parent).await?;
-        let partial = parent.join(format!("{project}.partial"));
+        let partial = parent.join(format!("{stem}.partial"));
         remove_any(&partial).await?;
         let mut args = vec![OsStr::new("--quiet"), OsStr::new("--bare")];
         if !template {
@@ -319,4 +406,14 @@ impl Inner {
         self.git(parent, "init", args).await?;
         Ok(partial)
     }
+}
+
+fn head_branch(listed: &str) -> Option<String> {
+    listed
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("ref: refs/heads/")?
+                .strip_suffix("\tHEAD")
+        })
+        .map(str::to_owned)
 }

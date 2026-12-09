@@ -152,6 +152,7 @@ struct Setup {
     store: Arc<Mutex<Store>>,
     terminals: Arc<Terminals>,
     workspaces: Workspaces,
+    clock: Arc<crate::clock::FakeClock>,
 }
 
 impl Setup {
@@ -192,13 +193,15 @@ impl Setup {
             Store::open(data.path().join("foundry.db")).unwrap(),
         ));
         let terminals = Arc::new(Terminals::new(me, store.clone(), data.path(), holder));
+        let clock = Arc::new(crate::clock::FakeClock::new());
         let workspaces = Workspaces::with_git_within(
             me,
             store.clone(),
             data.path(),
             terminals.clone(),
             git_within,
-        );
+        )
+        .with_clock(clock.clone());
         let workspaces = match secrets {
             Some(secrets) => workspaces.with_secrets(secrets),
             None => workspaces,
@@ -215,7 +218,12 @@ impl Setup {
             store,
             terminals,
             workspaces,
+            clock,
         }
+    }
+
+    fn past_the_last_fetch(&self) {
+        self.clock.advance(FETCHED_FRESH_FOR);
     }
 
     /// Every git call a [`Setup::with_git_log`] setup made, oldest first: whether it held the
@@ -4658,6 +4666,7 @@ async fn a_branch_checkout_moves_a_stale_local_branch_to_origins_once_the_first_
     remote.push("feature", &[("F.md", "two\n")]);
     let tip = setup.remote_at(&remote, "refs/heads/feature");
     assert_ne!(stale.trim(), tip);
+    setup.past_the_last_fetch();
 
     let again = setup
         .make(&remote, "again", existing("feature"), Provision::Own, None)
@@ -5406,6 +5415,7 @@ async fn the_token_fetch_reads_no_config_a_worktree_can_write() {
         &["config", &key, remote.bare.to_str().unwrap()],
     );
     remote.push("main", &[("README.md", "real again\n")]);
+    setup.past_the_last_fetch();
 
     let id = setup.create(&remote, "main", "second").await;
 
@@ -5490,6 +5500,7 @@ async fn the_token_fetch_reads_nothing_planted_in_the_fetch_repo_and_leaves_none
         &["config", "include.path", included.to_str().unwrap()],
     );
     remote.push("main", &[("README.md", "real again\n")]);
+    setup.past_the_last_fetch();
     let id = setup.create(&remote, "main", "second").await;
     assert_eq!(
         readme(&setup.workspaces.worktree(id).await.unwrap()),
@@ -5508,6 +5519,7 @@ async fn the_token_fetch_reads_nothing_planted_in_the_fetch_repo_and_leaves_none
     let fetches = plant_fetch_repo(&setup, remote.project);
     std::fs::write(fetches.join("commondir"), common.to_str().unwrap()).unwrap();
     remote.push("main", &[("README.md", "real a third time\n")]);
+    setup.past_the_last_fetch();
     let id = setup.create(&remote, "main", "third").await;
     assert_eq!(
         readme(&setup.workspaces.worktree(id).await.unwrap()),
@@ -5518,6 +5530,7 @@ async fn the_token_fetch_reads_nothing_planted_in_the_fetch_repo_and_leaves_none
     // A file, or a link, where the repo goes.
     std::fs::write(&fetches, "not a repo").unwrap();
     remote.push("main", &[("README.md", "fourth\n")]);
+    setup.past_the_last_fetch();
     let id = setup.create(&remote, "main", "fourth").await;
     assert_eq!(
         readme(&setup.workspaces.worktree(id).await.unwrap()),
@@ -5526,6 +5539,7 @@ async fn the_token_fetch_reads_nothing_planted_in_the_fetch_repo_and_leaves_none
     assert!(!fetches.exists());
     std::os::unix::fs::symlink(&other, &fetches).unwrap();
     remote.push("main", &[("README.md", "fifth\n")]);
+    setup.past_the_last_fetch();
     let id = setup.create(&remote, "main", "fifth").await;
     assert_eq!(
         readme(&setup.workspaces.worktree(id).await.unwrap()),
@@ -5867,6 +5881,7 @@ async fn a_branch_checkout_that_moves_a_local_branch_logs_the_commits_no_remote_
     );
     setup.workspaces.archive(first, true).await.unwrap();
     remote.push("feature", &[("F.md", "two\n")]);
+    setup.past_the_last_fetch();
 
     let logs = Logged::default();
     let _guard = logs.capture();
@@ -7664,7 +7679,7 @@ mod fetch_ahead {
 
         fn with(secrets: Option<Arc<dyn Secrets>>) -> Self {
             let mut setup = Setup::with_git_log(secrets.clone());
-            let clock = Arc::new(FakeClock::new());
+            let clock = setup.clock.clone();
             let workspaces = Workspaces::with_git_within(
                 setup.me,
                 setup.store.clone(),

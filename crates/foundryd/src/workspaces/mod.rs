@@ -118,6 +118,7 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceI
 use foundry_proto::record::{AnyRecord, Record, Workspace};
 use serde::{Deserialize, Serialize};
 
+use crate::clock::Clock;
 use crate::git_auth::NoToken;
 use crate::secrets::Secrets;
 use crate::store::{SharedStore, Store, StoreError};
@@ -158,6 +159,17 @@ const READS: &str = "reads";
 /// How long the sweep at start may run in all, so a git call that hangs cannot hold the daemon's
 /// start for [`GIT_WITHIN`] per worktree.
 const SWEEP_WITHIN: Duration = Duration::from_secs(60);
+
+const FETCH_AHEAD_EVERY: Duration = Duration::from_secs(60);
+const FETCHED_FRESH_FOR: Duration = Duration::from_secs(120);
+
+#[derive(Clone)]
+struct Fetched {
+    repo: String,
+    at: Duration,
+    default: Option<(String, Duration)>,
+    generation: u64,
+}
 
 /// Runs each command given after it in turn, says which one failed and exits with its code.
 const SETUP: &str = r#"for command do
@@ -642,6 +654,10 @@ struct Inner {
     gateway_url: Option<String>,
     review_link: Option<PathBuf>,
     review_program: PathBuf,
+    clock: Arc<dyn Clock>,
+    fetched: Mutex<HashMap<ProjectId, Fetched>>,
+    failing: Mutex<HashSet<ProjectId>>,
+    ahead: Mutex<HashSet<ProjectId>>,
 }
 
 impl Workspaces {
@@ -688,6 +704,10 @@ impl Workspaces {
                 gateway_url: None,
                 review_link: None,
                 review_program: std::env::current_exe().unwrap_or_else(|_| "foundryd".into()),
+                clock: crate::clock::system(),
+                fetched: Mutex::default(),
+                failing: Mutex::default(),
+                ahead: Mutex::default(),
             }),
         }
     }
@@ -757,6 +777,13 @@ impl Workspaces {
         self
     }
 
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("set before the workspaces are shared")
+            .clock = clock;
+        self
+    }
+
     /// Makes a workspace of `project` named `name`, on a new branch from `base` on the
     /// project's remote, and starts its setup. Returns once the setup has started, not
     /// finished. [`WorkspaceError::SetupNotStarted`] and [`WorkspaceError::SetupNotRecorded`]
@@ -804,6 +831,15 @@ impl Workspaces {
                 .await
         })
         .await?
+    }
+
+    pub async fn fetch_ahead(&self) {
+        let mut every = tokio::time::interval(FETCH_AHEAD_EVERY);
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            every.tick().await;
+            drop(self.inner.fetch_ahead_round().await);
+        }
     }
 
     /// Closes the workspace's terminals, removes its worktree and its files folder
@@ -1061,6 +1097,113 @@ impl Inner {
 
     fn lock(&self, project: ProjectId) -> Arc<tokio::sync::Mutex<()>> {
         lock(&self.projects).entry(project).or_default().clone()
+    }
+
+    async fn fetch_ahead_round(self: &Arc<Self>) -> Vec<tokio::task::JoinHandle<()>> {
+        let projects = match self
+            .with_store(|store| {
+                let settings = store.settings()?;
+                Ok(settings
+                    .projects
+                    .into_iter()
+                    .map(|p| {
+                        let logins = settings
+                            .project_factory
+                            .get(&p.id)
+                            .filter(|f| f.on)
+                            .map(|f| f.logins.clone());
+                        (p.id, p.repo, logins)
+                    })
+                    .collect::<Vec<_>>())
+            })
+            .await
+        {
+            Ok(projects) => projects,
+            Err(e) => {
+                tracing::warn!(error = %e, "the projects to fetch could not be read");
+                return Vec::new();
+            }
+        };
+        let mut tasks = Vec::new();
+        for (project, repo, logins) in projects {
+            let clone = self.data.join("clones").join(format!("{project}.git"));
+            if !matches!(tokio::fs::try_exists(&clone).await, Ok(true)) {
+                continue;
+            }
+            if !lock(&self.ahead).insert(project) {
+                continue;
+            }
+            let inner = self.clone();
+            tasks.push(tokio::spawn(async move {
+                let fetched = inner.fetch_ahead_of(project, &repo, &clone, logins).await;
+                match fetched {
+                    Ok(()) => {
+                        lock(&inner.failing).remove(&project);
+                    }
+                    Err(e) => {
+                        if lock(&inner.failing).insert(project) {
+                            tracing::warn!(
+                                %project,
+                                error = %e,
+                                "a background fetch failed; creates fetch for themselves until one succeeds"
+                            );
+                        }
+                    }
+                }
+                lock(&inner.ahead).remove(&project);
+            }));
+        }
+        tasks
+    }
+
+    fn fetched_recently(&self, project: ProjectId, repo: &str) -> Option<Fetched> {
+        let now = self.clock.now();
+        lock(&self.fetched)
+            .get(&project)
+            .filter(|f| f.repo == repo && now.saturating_sub(f.at) < FETCHED_FRESH_FOR)
+            .cloned()
+    }
+
+    fn fetch_generation(&self, project: ProjectId) -> Option<u64> {
+        lock(&self.fetched).get(&project).map(|f| f.generation)
+    }
+
+    fn record_fetch(&self, project: ProjectId, repo: &str, default: Option<String>) {
+        let now = self.clock.now();
+        let mut fetched = lock(&self.fetched);
+        let old = fetched.remove(&project);
+        let generation = old.as_ref().map_or(1, |f| f.generation + 1);
+        let default = match default {
+            Some(branch) => Some((branch, now)),
+            None => old.filter(|f| f.repo == repo).and_then(|f| f.default),
+        };
+        fetched.insert(
+            project,
+            Fetched {
+                repo: repo.to_owned(),
+                at: now,
+                default,
+                generation,
+            },
+        );
+    }
+
+    fn record_default(&self, project: ProjectId, repo: &str, branch: &str) {
+        let now = self.clock.now();
+        if let Some(f) = lock(&self.fetched).get_mut(&project)
+            && f.repo == repo
+        {
+            f.default = Some((branch.to_owned(), now));
+        }
+    }
+
+    fn fresh_default(&self, fetched: &Fetched) -> Option<String> {
+        let now = self.clock.now();
+        fetched
+            .default
+            .as_ref()
+            .filter(|(_, at)| now.saturating_sub(*at) < FETCHED_FRESH_FOR)
+            .map(|(branch, _)| branch.clone())
     }
 
     /// The body of workspace `id` when it is one of this machine's and not archived.

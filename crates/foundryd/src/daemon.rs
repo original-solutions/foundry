@@ -364,7 +364,8 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         Workspaces::new(me, store.clone(), &home, terminals.clone())
             .with_secrets(secrets.clone())
             .with_gateway_url(gateway_url.clone())
-            .with_review_link(crate::factory::held::review_link(std::env::var_os("HOME"))),
+            .with_review_link(crate::factory::held::review_link(std::env::var_os("HOME")))
+            .with_clock(clock.clone()),
     );
     workspaces.sweep().await?;
 
@@ -604,6 +605,10 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 clock.clone(),
             )),
         ),
+        ("background fetches", {
+            let workspaces = workspaces.clone();
+            Box::pin(async move { workspaces.fetch_ahead().await })
+        }),
         (
             "workspace tidying",
             Box::pin(

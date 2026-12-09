@@ -66,12 +66,31 @@ impl Inner {
             None => None,
         };
         let clone = self.clone_for(project, &repo).await?;
-        self.fetch(project, &repo, &clone, auth.as_ref()).await?;
+        let recent = factory
+            .is_none()
+            .then(|| self.fetched_recently(project, &repo))
+            .flatten();
+        let mut checkout = checkout;
+        if let (Some(recent), Checkout::NewBranch { base, .. }) = (&recent, &mut checkout)
+            && base.trim().is_empty()
+            && let Some(default) = self.fresh_default(recent)
+        {
+            *base = default;
+        }
+        let fetched = match (&recent, needed_ref(&checkout)) {
+            (Some(_), Some(reference)) => self.has_ref(&clone, &reference).await?,
+            _ => false,
+        };
+        if !fetched {
+            self.fetch(project, &repo, &clone, auth.as_ref()).await?;
+            self.record_fetch(project, &repo, None);
+        }
         let checkout = match checkout {
             Checkout::NewBranch { base, branch } if base.trim().is_empty() => {
                 let base = self
                     .default_branch(project, &repo, &clone, auth.as_ref())
                     .await?;
+                self.record_default(project, &repo, &base);
                 Checkout::NewBranch { base, branch }
             }
             checkout => checkout,
@@ -669,4 +688,13 @@ fn write_request(
         .open(&path)?
         .write_all(&json)?;
     Ok(())
+}
+
+fn needed_ref(checkout: &Checkout) -> Option<String> {
+    match checkout {
+        Checkout::NewBranch { base, .. } if base.trim().is_empty() => None,
+        Checkout::NewBranch { base, .. } => Some(format!("refs/remotes/origin/{base}^{{commit}}")),
+        Checkout::Branch { name } => Some(format!("refs/remotes/origin/{name}^{{commit}}")),
+        Checkout::Commit { sha } => Some(format!("{sha}^{{commit}}")),
+    }
 }
