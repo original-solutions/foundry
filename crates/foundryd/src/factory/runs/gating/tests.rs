@@ -10992,6 +10992,45 @@ mod gate_session {
         assert_eq!(reads, 1);
     }
 
+    fn snapped_with(body: &str, live: &str) -> (Rig, RunId, Arc<Hub>) {
+        let (mut rig, run, hub) = on(live);
+        let mut snapshot = (*snapshot_holding(&["factory:building"], &[LOGIN], UPDATED)).clone();
+        snapshot.issues[0].body = body.into();
+        rig.snapshot = Some(Arc::new(snapshot));
+        (rig, run, hub)
+    }
+
+    fn issue_views(rig: &Rig) -> usize {
+        rig.sim
+            .calls()
+            .iter()
+            .filter(|call| call.join(" ").contains("issue view"))
+            .count()
+    }
+
+    #[test]
+    fn criteria_the_snapshot_holds_place_the_gate_with_no_live_issue_read() {
+        let (rig, run, _hub) = snapped_with(AC, "Do the thing.");
+        rig.worker.on_create(Ok(gate_ws(1)));
+
+        assert_eq!(go(&rig, &run), GateStep::Running);
+
+        assert_eq!(creates(&rig), 1);
+        assert_eq!(asked(&rig), 0);
+        assert_eq!(issue_views(&rig), 0);
+    }
+
+    #[test]
+    fn a_snapshot_body_with_no_criteria_asks_for_them_and_places_no_gate() {
+        let (rig, run, _hub) = snapped_with("Do the thing.", AC);
+
+        assert_eq!(go(&rig, &run), GateStep::NeedsInfo);
+
+        assert_eq!(asked(&rig), 1);
+        assert_eq!(creates(&rig), 0);
+        assert_eq!(rig.sim.labels(), ["factory:needs-info"]);
+    }
+
     #[test]
     fn with_the_key_off_an_issue_with_no_criteria_is_gated_as_before() {
         let (rig, run, _hub) = built();

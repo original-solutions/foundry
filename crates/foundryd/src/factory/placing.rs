@@ -5,7 +5,7 @@
 //!
 //! A machine qualifies for the factory only when it is online, has published a
 //! [`MachineHeld`] (a machine on protocol 4 never does, so the factory places nothing there),
-//! holds a token for the project's login and has the `factory-build` skill. A gate goes to the
+//! and holds a token for the project's login. A gate goes to the
 //! machine P1's [`placement::place`] picks among those: the lowest load per core under every
 //! limit, then the fewest sessions. A run goes to the narrowest machine first: of the machines
 //! that pass every limit, the one that lists the fewest distinct logins of projects whose
