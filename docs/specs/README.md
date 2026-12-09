@@ -16,6 +16,7 @@ A status is one of:
 | [P2c: Hosts, and the Vims host](P2c-vims-host.md) | built | none | `crates/foundryd/src/factory/vims/` |
 | [P2d: Coordinator issue snapshot](P2d-issue-cache.md) | built | none | `crates/foundryd/src/factory/pass.rs`, `crates/foundryd/src/factory/github/` |
 | [P2e: Vims in the pool](P2e-vims-pool.md) | building | [P2e-vims-pool-plan.md](P2e-vims-pool-plan.md) | `crates/foundryd/src/factory/vims/relay/` |
+| [P2f: Overflow](P2f-overflow.md) | draft | none | `crates/foundryd/src/factory/pass.rs`, `crates/foundryd/src/factory/runs/start.rs`, `crates/foundryd/src/coordinator.rs`, `crates/foundry-proto/src/factory.rs`, `crates/foundryd/src/factory/mod.rs`, `web/src/SettingsProjects.tsx`, `web/src/FactoryView.tsx` |
 | [P3: Settings](P3-settings.md) | built | [P3-settings-plan.md](P3-settings-plan.md) | `crates/foundryd/src/coordinator.rs`, `crates/foundryd/src/join.rs`, `crates/foundry-proto/src/settings.rs`, `web/src/SettingsPage.tsx` |
 | [P4: Scheduled tasks](P4-schedules.md) | built | none | `crates/foundryd/src/schedule.rs`, `crates/foundryd/src/api/schedules.rs`, `web/src/SettingsSchedules.tsx` |
 | [P5: Skill library and delivery](P5-skills.md) | building | [skills-plan.md](skills-plan.md) | `crates/foundryd/src/skills/`, `crates/foundryd/src/api/skills.rs`, `web/src/SettingsSkills.tsx` |

@@ -305,6 +305,8 @@ Each phase ships on its own and is useful alone.
 
 ## Later: overflow
 
+Overflow is specified in [P2f: Overflow](P2f-overflow.md). Its entry condition below, that the Factory view has shown a project waiting for machine room while a run slot was free, was dropped on 2026-12-08, when the supplier portal sat idle on Vims with machines free. The rules below are kept in P2f as O1, O4, O5 and O6.
+
 Overflow lets one project build on machines or on Vims, whichever has room. It gets its own short spec when both hold: a project has a template, works on both hosts and acts as the same GitHub login on each; and the Factory view has shown that project waiting for machine room while a run slot was free. That spec keeps these rules:
 
 - A project's factory on/off and pause stay as they are. Overflow adds a choice of host beside them, with no "off" of its own, at a new protocol.
