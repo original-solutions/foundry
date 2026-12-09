@@ -306,7 +306,7 @@ impl VimsWorker<'_> {
         Ok(launched(&events, session))
     }
 
-    fn unlaunched(&self, run: &RunId, entry: &VimsWorkspace) -> bool {
+    fn not_the_runs(&self, run: &RunId, entry: &VimsWorkspace) -> bool {
         let session = session_id(run, entry.role);
         let record = self
             .store
@@ -646,7 +646,7 @@ impl VimsWorker<'_> {
             return Err(SendRefused::NoSuchSession);
         }
         if !relay.owns(session) {
-            if self.unlaunched(run, entry) {
+            if self.not_the_runs(run, entry) {
                 return Err(SendRefused::NoSuchSession);
             }
             return Err(SendRefused::Failed {
@@ -803,7 +803,7 @@ impl VimsWorker<'_> {
             return end(sent);
         }
         match relay.with(session, |owner, ctx| (owner.kill(ctx), owner.sent())) {
-            None if self.unlaunched(run, entry) => Ok(()),
+            None if self.not_the_runs(run, entry) => Ok(()),
             None => Err(WorkerError::Unreachable(
                 "the relay holds no owner for the session yet, so it is not killed yet".into(),
             )),
