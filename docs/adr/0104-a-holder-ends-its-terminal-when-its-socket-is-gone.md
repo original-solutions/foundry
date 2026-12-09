@@ -20,4 +20,4 @@ A holder ends its terminal when its socket is gone, because nothing can reach it
 
 ## Code
 
-- `crates/foundry-holder/src/server.rs`: `run`, `serve`, `socket_is_gone`, `remove_own`, `FileId`, `Terminal::end`, `WATCH_EVERY`
+- `crates/foundry-holder/src/server.rs`: `run`, `serve`, `check_socket`, `socket_is_gone`, `remove_own`, `FileId`, `Terminal::end`, `WATCH_EVERY`

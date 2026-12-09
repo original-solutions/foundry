@@ -84,6 +84,16 @@ fn socket_is_gone(socket: &Path, bound: Option<FileId>) -> bool {
     }
 }
 
+fn check_socket(socket: &Path, bound: &mut Option<FileId>) -> bool {
+    if socket_is_gone(socket, *bound) {
+        return true;
+    }
+    if bound.is_none() {
+        *bound = FileId::of(socket).ok();
+    }
+    false
+}
+
 fn remove_own(path: &Path, own: Option<FileId>) {
     if own.is_some() && FileId::of(path).ok() == own {
         let _ = std::fs::remove_file(path);
@@ -298,12 +308,9 @@ async fn serve(
                 }
             },
             _ = watch.tick() => {
-                if socket_is_gone(socket, *bound) {
+                if check_socket(socket, bound) {
                     term.end(group);
                     return Ok(());
-                }
-                if bound.is_none() {
-                    *bound = FileId::of(socket).ok();
                 }
             }
         }
@@ -490,5 +497,59 @@ mod socket_gone {
         std::fs::write(&socket, b"").unwrap();
 
         assert!(socket_is_gone(&socket, noted));
+    }
+
+    #[test]
+    fn a_holder_that_noted_no_socket_takes_the_first_file_and_then_sees_it_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("h.sock");
+        std::fs::write(&socket, b"").unwrap();
+        let mut bound = None;
+
+        assert!(!check_socket(&socket, &mut bound));
+        assert!(bound == FileId::of(&socket).ok());
+
+        std::fs::hard_link(&socket, dir.path().join("kept")).unwrap();
+        std::fs::remove_file(&socket).unwrap();
+        std::fs::write(&socket, b"").unwrap();
+
+        assert!(check_socket(&socket, &mut bound));
+    }
+
+    #[test]
+    fn a_holder_that_cannot_look_keeps_the_socket_it_noted() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("terminals");
+        std::fs::create_dir(&folder).unwrap();
+        let socket = folder.join("h.sock");
+        std::fs::write(&socket, b"").unwrap();
+        let noted = FileId::of(&socket).ok();
+        let mut bound = noted;
+
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let gone = check_socket(&socket, &mut bound);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert!(!gone);
+        assert!(bound == noted);
+    }
+
+    #[test]
+    fn a_holder_that_cannot_look_notes_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("terminals");
+        std::fs::create_dir(&folder).unwrap();
+        let socket = folder.join("h.sock");
+        std::fs::write(&socket, b"").unwrap();
+        let mut bound = None;
+
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let gone = check_socket(&socket, &mut bound);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert!(!gone);
+        assert!(bound.is_none());
     }
 }
