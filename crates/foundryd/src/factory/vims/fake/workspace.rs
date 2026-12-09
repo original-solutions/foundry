@@ -252,11 +252,26 @@ impl KeptSession {
         stdin: &[u8],
         open: bool,
     ) -> Option<Exit> {
-        let to_the_end = matches!(step, "launch" | "prompt")
-            || (step == "send" && args.get(2).map(String::as_str) == Some("body"));
-        if open && to_the_end {
-            return None;
-        }
+        let (args, stdin) = if matches!(step, "launch" | "prompt" | "send") {
+            let len: usize = match number(
+                args.first().map_or("", String::as_str),
+                "the length of standard input",
+            ) {
+                Ok(len) => len,
+                Err(exit) => return Some(exit),
+            };
+            if stdin.len() < len {
+                return (!open).then(|| {
+                    stopped(
+                        1,
+                        &format!("standard input ended after {} of {len} bytes", stdin.len()),
+                    )
+                });
+            }
+            (&args[1..], &stdin[..len])
+        } else {
+            (args, stdin)
+        };
         let done = match step {
             "fence" => self.fence(who),
             "launch" => self.launch(dir, who, args, stdin),

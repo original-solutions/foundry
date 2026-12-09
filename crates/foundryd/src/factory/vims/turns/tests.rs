@@ -59,7 +59,8 @@ fn the_body_goes_on_standard_input_and_in_no_argument() {
             BODY_SCRIPT,
             "foundry-body",
             "/workspace/.foundry/s",
-            "1"
+            "1",
+            "16"
         ]
     );
     assert_eq!(exec.stdin, b"secret body text");
@@ -87,6 +88,7 @@ fn the_launch_carries_the_model_and_effort_and_resume_only_from_turn_2_and_the_l
             "foundry-turn",
             "/workspace/.foundry/s",
             "1",
+            "62",
             "--model",
             "opus",
             "--effort",
@@ -116,6 +118,7 @@ fn the_launch_carries_the_model_and_effort_and_resume_only_from_turn_2_and_the_l
         [
             "/workspace/.foundry/s",
             "2",
+            "14",
             "--model",
             "opus",
             "--effort",
@@ -364,15 +367,11 @@ exec /bin/sleep "$1"
         fn launch(&self, n: u32, extra: &[&str], line: &str, mode: &str) -> Output {
             let dir = self.dir_text();
             let n = n.to_string();
-            let mut args = vec![dir.as_str(), n.as_str()];
+            let stdin = format!("{line}\n");
+            let len = stdin.len().to_string();
+            let mut args = vec![dir.as_str(), n.as_str(), len.as_str()];
             args.extend_from_slice(extra);
-            let out = self.run(
-                LAUNCH_SCRIPT,
-                "foundry-turn",
-                &args,
-                format!("{line}\n").as_bytes(),
-                mode,
-            );
+            let out = self.run(LAUNCH_SCRIPT, "foundry-turn", &args, stdin.as_bytes(), mode);
             self.note_pid(&self.turn(n.parse().unwrap()).join("pid"));
             out
         }
@@ -1075,7 +1074,7 @@ exec /bin/sleep "$1"
         let out = rig.run(
             BODY_SCRIPT,
             "foundry-body",
-            &[&dir, "1"],
+            &[&dir, "1", "20"],
             b"the body\nsecond line",
             "ok",
         );
@@ -1096,7 +1095,7 @@ exec /bin/sleep "$1"
             .collect();
         assert_eq!(left, ["body-1.md"]);
         // A second body is a second file.
-        rig.run(BODY_SCRIPT, "foundry-body", &[&dir, "2"], b"two", "ok");
+        rig.run(BODY_SCRIPT, "foundry-body", &[&dir, "2", "3"], b"two", "ok");
         assert_eq!(read(&rig.dir().join("body-2.md")), "two");
     }
 

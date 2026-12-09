@@ -199,7 +199,10 @@ fn start_session_writes_the_body_by_stdin_then_launches_turn_1_with_the_model_ef
     assert_eq!(id, session());
     let body = &execs(&rig, "foundry:body")[0];
     assert_eq!(body.key(), Some(&format!("{KEY}:body:1:1")[..]));
-    assert_eq!(script_args(body), [dir(), "1".to_owned()]);
+    assert_eq!(
+        script_args(body),
+        [dir(), "1".to_owned(), body.stdin().len().to_string()]
+    );
     let text = String::from_utf8(body.stdin().to_vec()).unwrap();
     // The body keeps the sentence that skips the skill's account step, and says whose token it is.
     assert!(
@@ -226,6 +229,7 @@ fn start_session_writes_the_body_by_stdin_then_launches_turn_1_with_the_model_ef
         [
             dir(),
             "1".into(),
+            turn.stdin().len().to_string(),
             "--model".into(),
             "opus".into(),
             "--effort".into(),
@@ -318,6 +322,7 @@ fn a_turn_2_after_a_failed_gate_carries_the_model_effort_and_resume_with_turn_1_
         [
             dir(),
             "2".into(),
+            turn.stdin().len().to_string(),
             "--model".into(),
             "opus".into(),
             "--effort".into(),
@@ -567,6 +572,7 @@ mod skills {
             [
                 dir(),
                 "1".into(),
+                turn.stdin().len().to_string(),
                 "--model".into(),
                 "opus".into(),
                 "--effort".into(),
@@ -1709,7 +1715,7 @@ fn a_takeover_reads_the_same_turns_and_a_record_without_claude_s_session_id_take
     assert_eq!(worker.send(session(), gate_failed(), Some(1)), Ok(1));
     let turn = &execs(&rig, "foundry:turn")[1];
     assert_eq!(
-        script_args(turn)[9..],
+        script_args(turn)[10..],
         ["--resume".to_owned(), "claude-sess-1".to_owned()]
     );
     assert_eq!(rig.entry().session.as_deref(), Some("claude-sess-1"));

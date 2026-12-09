@@ -66,18 +66,41 @@ starttime() {
     };
 }
 
-/// Writes the body of a turn: `<dir> <n>`, the body's bytes on standard input. The file is made
+macro_rules! take {
+    () => {
+        r#"digits() {
+  case "$1" in '' | *[!0123456789]*) echo "the length of standard input is not a number"; exit 2 ;; esac
+}
+take() {
+  local got
+  head -c "$1" > "$2" || return 1
+  got=$(wc -c < "$2") || return 1
+  if [ "$((got))" -ne "$1" ]; then
+    echo "standard input ended after $((got)) of $1 bytes"
+    return 1
+  fi
+}
+"#
+    };
+}
+
+/// Writes the body of a turn: `<dir> <n> <length>`, that many bytes of standard input. It is made
 /// by a move, so a reader never sees half a body, and only its user can read it.
-pub const BODY_SCRIPT: &str = r#"# foundry:body
-umask 077
+pub const BODY_SCRIPT: &str = concat!(
+    "# foundry:body\n",
+    take!(),
+    r#"umask 077
 dir=$1
 n=$2
+len=$3
+digits "$len"
 mkdir -p "$dir" && chmod 700 "$dir" || exit 5
-cat > "$dir/.body-$n.part" || exit 6
+take "$len" "$dir/.body-$n.part" || { rm -f "$dir/.body-$n.part"; exit 6; }
 mv -f "$dir/.body-$n.part" "$dir/body-$n.md" || exit 7
-"#;
+"#
+);
 
-/// Launches a turn: `<dir> <n> <Claude Code's flags…>`, the line on standard input.
+/// Launches a turn: `<dir> <n> <length> <Claude Code's flags…>`, the line on standard input.
 ///
 /// A turn after the first fails (exit 3, its reason on standard output) unless the turn before
 /// has a published result and no process. It makes the folder `turn-<n>`, failing (exit 4) when
@@ -89,10 +112,13 @@ mv -f "$dir/.body-$n.part" "$dir/body-$n.md" || exit 7
 pub const LAUNCH_SCRIPT: &str = concat!(
     "# foundry:turn\n",
     proc_helpers!(),
+    take!(),
     r#"umask 077
 dir=$1
 n=$2
-shift 2
+len=$3
+shift 3
+digits "$len"
 mkdir -p "$dir" && chmod 700 "$dir" || { echo "the session folder could not be made"; exit 5; }
 if [ "$n" -gt 1 ]; then
   before="$dir/turn-$((n - 1))"
@@ -115,7 +141,7 @@ if ! mkdir "$t" 2> /dev/null; then
   echo "turn $n was launched already"
   exit 4
 fi
-cat > "$t/line" || exit 6
+take "$len" "$t/line" || { rm -f "$t/line"; rmdir "$t"; exit 6; }
 if [ "$n" -eq 1 ] && [ -d "$dir/skills/foundry" ]; then
   : > "$t/plugin"
 fi
@@ -397,10 +423,12 @@ fn dir_and_turn(dir: &str, n: u32) -> Vec<String> {
 /// The exec that writes the body of turn `n` to `<dir>/body-<n>.md`, the body on standard
 /// input and in no argument.
 pub fn body_exec(dir: &str, n: u32, body: &str) -> Exec {
+    let mut args = dir_and_turn(dir, n);
+    args.push(body.len().to_string());
     exec_of(
         BODY_SCRIPT,
         "foundry-body",
-        &dir_and_turn(dir, n),
+        &args,
         body.as_bytes().to_vec(),
         60,
     )
@@ -417,19 +445,15 @@ pub fn launch_exec(
     resume: Option<&str>,
     line: &str,
 ) -> Exec {
+    let stdin = format!("{line}\n").into_bytes();
     let mut args = dir_and_turn(dir, n);
+    args.push(stdin.len().to_string());
     args.extend(["--model", model, "--effort", effort].map(str::to_owned));
     args.extend(claude::factory_context_args());
     if let Some(id) = resume {
         args.extend(["--resume".to_owned(), id.to_owned()]);
     }
-    let mut exec = exec_of(
-        LAUNCH_SCRIPT,
-        "foundry-turn",
-        &args,
-        format!("{line}\n").into_bytes(),
-        120,
-    );
+    let mut exec = exec_of(LAUNCH_SCRIPT, "foundry-turn", &args, stdin, 120);
     exec.cwd = Some(checkout.to_owned());
     exec
 }

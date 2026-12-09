@@ -143,6 +143,15 @@ claim() {
   echo "$2 could not be claimed: $said"
   exit 1
 }
+take() {
+  local got
+  head -c "$1" > "$2" || return 1
+  got=$(wc -c < "$2") || return 1
+  if [ "$((got))" -ne "$1" ]; then
+    echo "standard input ended after $((got)) of $1 bytes"
+    return 1
+  fi
+}
 "#
     };
 }
@@ -193,8 +202,10 @@ echo "fenced for generation $gen on machine $machine"
 pub const LAUNCH_SCRIPT: &str = concat!(
     "# foundry:relay-launch\n",
     prelude!(),
-    r#"checkout=$1
-shift
+    r#"len=$1
+checkout=$2
+shift 2
+digits "$len" "the length of standard input"
 owned
 exec 8>> "$dir/launch.lock" || { echo "the launch lock could not be opened"; exit 1; }
 flock -x 8 || { echo "the launch lock could not be taken"; exit 1; }
@@ -202,7 +213,7 @@ if t has-session -t "$name" 2> /dev/null; then
   echo "the session is running already, so nothing was launched"
   exit 4
 fi
-if ! { cat > "$dir/.hooks.part" && put "$dir/.hooks.part" "$dir/hooks.json"; } 2>&1; then
+if ! { take "$len" "$dir/.hooks.part" && put "$dir/.hooks.part" "$dir/hooks.json"; } 2>&1; then
   rm -f "$dir/.hooks.part"
   echo "the hooks file could not be written"
   exit 1
@@ -318,7 +329,9 @@ pub const PROMPT_SCRIPT: &str = concat!(
     "# foundry:relay-prompt\n",
     prelude!(),
     guard!(),
-    r#"owned
+    r#"len=$1
+digits "$len" "the length of standard input"
+owned
 claimed "$dir/prompted" "the first prompt"
 running
 journal_state
@@ -327,11 +340,19 @@ if [ "$state" != idle ]; then
   exit 5
 fi
 claim "$dir/prompted" "the first prompt"
-t load-buffer -b "$name" - 2>&1 || {
+if ! take "$len" "$dir/.prompt.part" 2>&1; then
+  rm -f "$dir/.prompt.part"
+  rmdir "$dir/prompted"
+  echo "the prompt could not be read"
+  exit 1
+fi
+t load-buffer -b "$name" - < "$dir/.prompt.part" 2>&1 || {
+  rm -f "$dir/.prompt.part"
   rmdir "$dir/prompted"
   echo "the prompt could not be loaded"
   exit 1
 }
+rm -f "$dir/.prompt.part"
 t paste-buffer -p -d -b "$name" -t "$name" 2>&1 || {
   t delete-buffer -b "$name" > /dev/null 2>&1
   rmdir "$dir/prompted"
@@ -347,9 +368,11 @@ pub const SEND_SCRIPT: &str = concat!(
     "# foundry:relay-send\n",
     prelude!(),
     guard!(),
-    r#"n=$1
-want=$2
-body=$3
+    r#"len=$1
+n=$2
+want=$3
+body=$4
+digits "$len" "the length of standard input"
 digits "$n" "the message"
 digits "$want" "the prompt count"
 owned
@@ -371,9 +394,14 @@ case "$line" in
     exit 2
     ;;
 esac
+rest=$((len - $(printf '%s' "$line" | wc -c) - 1))
+if [ "$rest" -lt 0 ]; then
+  echo "standard input is shorter than the line of message $n"
+  exit 2
+fi
 claim "$dir/sent-$n" "message $n"
 if [ "$body" = body ]; then
-  if ! { cat > "$dir/.body-$n.part" && put "$dir/.body-$n.part" "$dir/body-$n"; } 2>&1; then
+  if ! { take "$rest" "$dir/.body-$n.part" && put "$dir/.body-$n.part" "$dir/body-$n"; } 2>&1; then
     rm -f "$dir/.body-$n.part"
     rmdir "$dir/sent-$n"
     echo "the body of message $n could not be written"
@@ -604,6 +632,7 @@ pub fn fence_exec(caller: &Caller) -> Exec {
 
 pub fn launch_exec(caller: &Caller, launch: &Launch) -> Exec {
     let mut args = vec![
+        launch.hooks.len().to_string(),
         launch.checkout.clone(),
         "--model".to_owned(),
         launch.model.clone(),
@@ -629,7 +658,7 @@ pub fn prompt_exec(caller: &Caller, prompt: &str) -> Exec {
         PROMPT_SCRIPT,
         "foundry-relay-prompt",
         caller,
-        Vec::new(),
+        vec![prompt.len().to_string()],
         prompt.as_bytes().to_vec(),
     )
 }
@@ -642,7 +671,12 @@ pub fn send_exec(caller: &Caller, n: u32, prompts: u64, line: &str, body: Option
         SEND_SCRIPT,
         "foundry-relay-send",
         caller,
-        vec![n.to_string(), prompts.to_string(), has_body.to_owned()],
+        vec![
+            stdin.len().to_string(),
+            n.to_string(),
+            prompts.to_string(),
+            has_body.to_owned(),
+        ],
         stdin,
     )
 }
