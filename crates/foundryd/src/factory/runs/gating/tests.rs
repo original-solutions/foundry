@@ -11384,9 +11384,8 @@ mod gate_session_in_ci {
     #[test]
     fn the_first_message_to_the_gate_session_carries_every_criterion_verbatim() {
         let (rig, run, _hub) = on();
-        rig.sim.set_body(
-            "## Acceptance criteria\n\n- [ ] It works.\n- [x] It also `ships` fast.\n\n## Other\n- [ ] not one\n",
-        );
+        let issue = "## Acceptance criteria\n\n- [ ] It works.\n- [x] It also `ships` fast.\n\n## Other\n- [ ] not one\n";
+        rig.sim.set_body(issue);
         rig.worker.on_create(Ok(gate_ws(1)));
         rig.worker.on_start_session(Ok(gsession(1)));
         assert_eq!(go(&rig, &run), GateStep::Running);
@@ -11397,6 +11396,27 @@ mod gate_session_in_ci {
         assert!(body.contains("It works."), "{body}");
         assert!(body.contains("It also `ships` fast."), "{body}");
         assert!(!body.contains("not one"), "{body}");
+        let blocks: Vec<String> = body
+            .lines()
+            .filter(|line| line.starts_with("criterion: "))
+            .map(|line| {
+                format!("{line}\ntest: src/it.rs\nimplementation: src/lib.rs\nresult: pass\n")
+            })
+            .collect();
+        assert_eq!(blocks.len(), 2, "{body}");
+        let read = receipt(&blocks.join("\n"));
+        let verdict = crate::factory::receipt::check(&crate::factory::receipt::Attempt {
+            issue_body: issue,
+            receipt: read.text.as_deref().unwrap(),
+            blobs: &read.blobs,
+            test_texts: &read.texts,
+            not_executed: &std::collections::BTreeSet::new(),
+        });
+        assert_eq!(
+            verdict,
+            crate::factory::receipt::Verdict::Accepted,
+            "{body}"
+        );
     }
 
     #[test]
@@ -11836,5 +11856,152 @@ mod gate_session_in_ci {
                 .iter()
                 .any(|call| matches!(call, Call::FactoryFile { .. }))
         );
+    }
+
+    fn end_calls(rig: &Rig) -> usize {
+        calls(rig)
+            .iter()
+            .filter(
+                |call| matches!(call, Call::EndSessions { workspace } if *workspace == gate_ws(1)),
+            )
+            .count()
+    }
+
+    #[test]
+    fn a_start_whose_answer_was_lost_is_adopted_and_not_started_again() {
+        let (mut rig, run, _hub) = on();
+        rig.worker.on_create(Ok(gate_ws(1)));
+        rig.worker
+            .on_start_session(Err(WorkerError::Unreachable("the answer was lost".into())));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        idle(&mut rig, &run, 1);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert_eq!(starts(&rig).len(), 1);
+        assert!(has_step(
+            &rig,
+            &run,
+            &format!("gate-session-started 1 {}", gsession(1).0)
+        ));
+    }
+
+    #[test]
+    fn a_start_the_machine_refuses_could_not_run_and_archives_the_gate() {
+        let (rig, run, _hub) = on();
+        rig.worker.on_create(Ok(gate_ws(1)));
+        rig.worker
+            .on_start_session(Err(WorkerError::Failed("refused".into())));
+        assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
+        assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 1);
+        assert!(archived(&rig).contains(&gate_ws(1)));
+        assert!(!has_step(&rig, &run, "gate-receipt-failed"));
+    }
+
+    #[test]
+    fn a_receipt_read_the_machine_refuses_could_not_run_and_spends_no_round() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        idle(&mut rig, &run, 1);
+        rig.worker
+            .on_factory_file(Err(WorkerError::Failed("read refused".into())));
+        assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
+        assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 1);
+        assert!(archived(&rig).contains(&gate_ws(1)));
+        assert!(!has_step(&rig, &run, "gate-receipt-failed"));
+        assert!(!has_step(&rig, &run, "gate-failing"));
+        let events = rig.events(&run);
+        assert_eq!(Log::read(&events).tally(2).review_rounds, 0);
+    }
+
+    #[test]
+    fn a_started_session_the_fleet_does_not_show_is_unseen_not_lost() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        view(&mut rig, &run, SessionState::Idle, None, None);
+        go(&rig, &run);
+        assert!(has_step(&rig, &run, "gate-unseen 1"));
+        assert!(!has_step(&rig, &run, "gate-could-not-run "));
+        assert_eq!(reads(&rig), 0);
+    }
+
+    #[test]
+    fn a_finished_gate_session_has_its_receipt_read_once_and_decided() {
+        let (mut rig, run, hub) = on();
+        green(&hub);
+        placed(&mut rig, &run, 1);
+        view(
+            &mut rig,
+            &run,
+            SessionState::Idle,
+            Some((1, SessionState::Finished)),
+            None,
+        );
+        rig.worker.on_factory_file(Ok(receipt(PASSING)));
+        go(&rig, &run);
+        assert!(has_step(&rig, &run, "gate-receipt-passed 1"));
+        assert_eq!(reads(&rig), 1);
+        go(&rig, &run);
+        assert_eq!(reads(&rig), 1);
+    }
+
+    #[test]
+    fn an_end_that_failed_after_the_pass_is_asked_again_until_the_session_has_ended() {
+        let (mut rig, run, hub) = on();
+        green(&hub);
+        placed(&mut rig, &run, 1);
+        idle(&mut rig, &run, 1);
+        rig.worker.on_factory_file(Ok(receipt(PASSING)));
+        rig.worker
+            .on_end_sessions(Err(WorkerError::Unreachable("no route".into())));
+        go(&rig, &run);
+        assert!(has_step(&rig, &run, "gate-passed"));
+        let after_the_pass = end_calls(&rig);
+        assert!(after_the_pass >= 1);
+        go(&rig, &run);
+        let asked_again = end_calls(&rig);
+        assert!(asked_again > after_the_pass);
+        view(
+            &mut rig,
+            &run,
+            SessionState::Idle,
+            Some((1, SessionState::Finished)),
+            None,
+        );
+        go(&rig, &run);
+        assert_eq!(end_calls(&rig), asked_again);
+        assert!(!archived(&rig).contains(&gate_ws(1)));
+        assert!(gate_holds_slot(&rig.events(&run)));
+    }
+
+    #[test]
+    fn a_rejected_receipt_whose_archive_is_unreachable_waits_and_archives_on_the_next_pass() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        idle(&mut rig, &run, 1);
+        rig.worker.on_factory_file(Ok(receipt(FAILING)));
+        rig.worker
+            .on_archive(Err(WorkerError::Unreachable("a blip".into())));
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert!(!has_step(&rig, &run, "gate-left "));
+        assert!(sent_lines(&rig).is_empty());
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        assert!(has_step(&rig, &run, "gate-archived 1"));
+        assert!(!has_step(&rig, &run, "gate-left "));
+        assert_eq!(sent_lines(&rig).len(), 1);
+        assert_eq!(step_count(&rig, &run, "gate-failing 1 receipt"), 1);
+    }
+
+    #[test]
+    fn the_criteria_held_at_placement_read_back_as_the_same_criteria() {
+        let criteria: Vec<String> = [
+            "It works.",
+            "It also `ships` fast.",
+            "## Not a heading",
+            "- [ ] nested",
+            "criterion: written like a receipt",
+        ]
+        .map(String::from)
+        .into();
+        let body = super::super::ci::held_issue_body(&criteria);
+        assert_eq!(crate::factory::receipt::criteria(&body), criteria);
     }
 }

@@ -366,7 +366,7 @@ use crate::factory::placing::{self, Slots};
 use crate::factory::receipt;
 use crate::factory::review;
 use crate::factory::text::{self, is_commit_id};
-use crate::factory::worker::{Target, WorkerError, fleet_machine};
+use crate::factory::worker::{CreateWorkspace, Target, WorkerError, fleet_machine};
 
 /// How many such failures make a gate workspace one that can never be archived.
 pub const ARCHIVE_TRIES: u32 = 3;
@@ -2449,27 +2449,12 @@ impl Gate<'_, '_> {
                         slots.gates_free -= 1;
                     }
                 }
-                return match ctx.create(target, request) {
+                return match self.create_gate(&req, target, request)? {
                     Ok(id) => {
                         self.created(kind, &req, id)?;
                         Ok(GateStep::Running)
                     }
-                    Err(RunError::Worker(error)) => {
-                        let reason = gate::could_not_run(Some(&error), Duration::ZERO, None)
-                            .unwrap_or_else(|| error.to_string());
-                        let (_, log) = self.fresh()?;
-                        // A refusal made nothing (P1 answers a workspace it made with its id):
-                        // nothing waits to be found, so the gate is left at once.
-                        let refused = matches!(error, WorkerError::Failed(_));
-                        self.could_not_run_left(
-                            &log,
-                            req.attempt,
-                            req.k,
-                            &reason,
-                            refused.then_some(LEFT_CREATE_REFUSED),
-                        )
-                    }
-                    Err(error) => Err(error),
+                    Err(step) => Ok(step),
                 };
             }
             None => {
@@ -2577,6 +2562,34 @@ impl Gate<'_, '_> {
                 let (_, log) = self.fresh()?;
                 self.could_not_run(&log, req.attempt, req.k, &reason)
             }
+        }
+    }
+
+    fn create_gate(
+        &self,
+        req: &Req,
+        target: Target,
+        request: CreateWorkspace,
+    ) -> Result<Result<WorkspaceId, GateStep>, RunError> {
+        match self.ctx.create(target, request) {
+            Ok(id) => Ok(Ok(id)),
+            Err(RunError::Worker(error)) => {
+                let reason = gate::could_not_run(Some(&error), Duration::ZERO, None)
+                    .unwrap_or_else(|| error.to_string());
+                let (_, log) = self.fresh()?;
+                // A refusal made nothing (P1 answers a workspace it made with its id):
+                // nothing waits to be found, so the gate is left at once.
+                let refused = matches!(error, WorkerError::Failed(_));
+                self.could_not_run_left(
+                    &log,
+                    req.attempt,
+                    req.k,
+                    &reason,
+                    refused.then_some(LEFT_CREATE_REFUSED),
+                )
+                .map(Err)
+            }
+            Err(error) => Err(error),
         }
     }
 
@@ -2961,8 +2974,12 @@ impl Gate<'_, '_> {
         if !state.is_ended() && (!can_take_a_message(state) || turn.is_none()) {
             return Ok(GateStep::NotReady);
         }
-        let (_, held) = self.fresh()?;
-        self.drop_session(attempt, &held)?;
+        if self.ctx.config.review_gate {
+            let (_, held) = self.fresh()?;
+            if let Some(step) = self.drop_session(attempt, &held)? {
+                return Ok(step);
+            }
+        }
         if let Some(read) = read {
             self.record(read, "required-checks-failed", attempt)?;
         }

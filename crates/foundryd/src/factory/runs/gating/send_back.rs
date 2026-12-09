@@ -27,9 +27,13 @@ impl Gate<'_, '_> {
         pull: Option<PullRequest>,
         turn: Option<u64>,
     ) -> Result<GateStep, RunError> {
-        let (_, held) = self.fresh()?;
-        self.drop_session(attempt, &held)?;
-        let (seen, log) = self.fresh()?;
+        let (mut seen, mut log) = self.fresh()?;
+        if Self::session_open(&log, attempt) {
+            if let Some(step) = self.drop_session(attempt, &log)? {
+                return Ok(step);
+            }
+            (seen, log) = self.fresh()?;
+        }
         let pull = match pull {
             Some(pull) => pull,
             None => self

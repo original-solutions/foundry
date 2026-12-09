@@ -66,12 +66,14 @@ impl Gate<'_, '_> {
             return self.finish_pass(pass, true);
         }
         if log.is_ci(pass.attempt)
-            && log
+            && let Some(req) = log
                 .gates
                 .reqs
                 .iter()
-                .any(|req| req.session && req.attempt == pass.attempt)
+                .rev()
+                .find(|req| req.session && req.attempt == pass.attempt)
         {
+            self.end_live_session(req)?;
             return Ok(GateStep::NotReady);
         }
         let attempt = pass.attempt;

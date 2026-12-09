@@ -5,9 +5,9 @@ use std::collections::BTreeSet;
 use foundry_proto::state::SessionState;
 
 use super::{
-    CHECKS_TIMED_OUT, CI_UNREAD_CHECKS, CI_UNREAD_PULL, ChecksSay, Gate, GateStep, Kind,
-    LEFT_CREATE_REFUSED, Log, Mode, Req, ReqKind, check_command, checks_read, checks_say,
-    checks_timed_out, failed_names, gone,
+    Archive, CHECKS_TIMED_OUT, CI_UNREAD_CHECKS, CI_UNREAD_PULL, ChecksSay, Gate, GateStep, Kind,
+    Log, Mode, Req, ReqKind, check_command, checks_read, checks_say, checks_timed_out,
+    failed_names, gone,
 };
 use crate::factory::gate;
 use crate::factory::github::{CheckState, CheckStatus, Mergeable, PullRequest, TrackerError};
@@ -192,7 +192,9 @@ impl Gate<'_, '_> {
         {
             return Ok(step);
         }
-        self.drop_session(attempt, log)?;
+        if let Some(step) = self.drop_session(attempt, log)? {
+            return Ok(step);
+        }
         self.moved(attempt, &pull.head_sha.to_lowercase(), log)?;
         self.after_moved(attempt, log)
     }
@@ -348,8 +350,15 @@ impl Gate<'_, '_> {
             return self.place_session(log, wait, slots).map(Some);
         };
         match req.receipt {
-            Some(true) => return Ok(None),
-            Some(false) => return self.rejected(&req, pull, turn).map(Some),
+            Some(true) => {
+                self.end_live_session(&req)?;
+                return Ok(None);
+            }
+            Some(false) => {
+                return self
+                    .fail_attempt(req.attempt, Kind::Receipt, Some(pull.clone()), turn)
+                    .map(Some);
+            }
             None => {}
         }
         if req.archived || req.left.is_some() {
@@ -440,26 +449,9 @@ impl Gate<'_, '_> {
                             },
                             turn_mode: Default::default(),
                         };
-                        match ctx.create(target, request) {
+                        match self.create_gate(req, target, request)? {
                             Ok(id) => id,
-                            Err(RunError::Worker(error)) => {
-                                let reason = gate::could_not_run(
-                                    Some(&error),
-                                    std::time::Duration::ZERO,
-                                    None,
-                                )
-                                .unwrap_or_else(|| error.to_string());
-                                let (_, log) = self.fresh()?;
-                                let refused = matches!(error, WorkerError::Failed(_));
-                                return self.could_not_run_left(
-                                    &log,
-                                    req.attempt,
-                                    req.k,
-                                    &reason,
-                                    refused.then_some(LEFT_CREATE_REFUSED),
-                                );
-                            }
-                            Err(error) => return Err(error),
+                            Err(step) => return Ok(step),
                         }
                     }
                 };
@@ -474,6 +466,20 @@ impl Gate<'_, '_> {
                 id
             }
         };
+        if req.session_id.is_none()
+            && let Some(found) = ctx.view.session_of(workspace)
+            && ctx.view.session_turn(found.body.id).is_some()
+        {
+            self.write(
+                &Step::GateSessionStarted {
+                    k: req.k,
+                    session: found.body.id.0.to_string(),
+                },
+                "gate-session-started",
+                Some(req.attempt),
+            )?;
+            return Ok(GateStep::Running);
+        }
         if req.session_id.is_none() {
             let start = GateStart {
                 project: ctx.project.id,
@@ -591,11 +597,7 @@ impl Gate<'_, '_> {
         let body = if req.criteria.is_empty() {
             issue_detail(ctx, self.issue)?.live(ctx)?.body
         } else {
-            let mut held = String::from("## Acceptance criteria\n\n");
-            for criterion in &req.criteria {
-                held.push_str(&format!("- [ ] {criterion}\n"));
-            }
-            held
+            held_issue_body(&req.criteria)
         };
         let verdict = receipt::check(&receipt::Attempt {
             issue_body: &body,
@@ -606,7 +608,9 @@ impl Gate<'_, '_> {
         });
         match verdict {
             Verdict::Absent => {
-                self.drop_session(wait.attempt, &self.fresh()?.1)?;
+                if let Some(step) = self.drop_session(wait.attempt, &self.fresh()?.1)? {
+                    return Ok(Some(step));
+                }
                 self.no_criteria().map(Some)
             }
             Verdict::Rejected(rejections) => {
@@ -648,23 +652,14 @@ impl Gate<'_, '_> {
             "gate-receipt-failed",
             Some(req.attempt),
         )?;
-        self.rejected(req, pull, turn)
-    }
-
-    fn rejected(
-        &self,
-        req: &Req,
-        pull: &PullRequest,
-        turn: Option<u64>,
-    ) -> Result<GateStep, RunError> {
-        let (_, log) = self.fresh()?;
-        self.drop_session(req.attempt, &log)?;
         self.fail_attempt(req.attempt, Kind::Receipt, Some(pull.clone()), turn)
     }
 
     fn session_lost(&self, req: &Req, reason: &str) -> Result<GateStep, RunError> {
         let (_, log) = self.fresh()?;
-        self.drop_session(req.attempt, &log)?;
+        if let Some(step) = self.drop_session(req.attempt, &log)? {
+            return Ok(step);
+        }
         let (_, log) = self.fresh()?;
         self.could_not_run(&log, req.attempt, req.k, reason)
     }
@@ -679,19 +674,56 @@ impl Gate<'_, '_> {
         }
     }
 
-    pub(super) fn drop_session(&self, attempt: u32, log: &Log) -> Result<(), RunError> {
-        for req in log
-            .gates
+    pub(super) fn end_live_session(&self, req: &Req) -> Result<(), RunError> {
+        let Some(started) = req.session_id.as_deref() else {
+            return Ok(());
+        };
+        match self.ctx.view.session_state(session_id(started)?) {
+            Some(state) if !state.is_ended() => self.end_gate_session(req),
+            _ => Ok(()),
+        }
+    }
+
+    fn open_sessions(log: &Log, attempt: u32) -> impl Iterator<Item = &Req> {
+        log.gates
             .reqs
             .iter()
-            .filter(|req| req.session && req.attempt == attempt)
+            .filter(move |req| req.session && req.attempt == attempt)
             .filter(|req| !req.archived && req.left.is_none())
-        {
+    }
+
+    pub(super) fn session_open(log: &Log, attempt: u32) -> bool {
+        Self::open_sessions(log, attempt).next().is_some()
+    }
+
+    pub(super) fn drop_session(
+        &self,
+        attempt: u32,
+        log: &Log,
+    ) -> Result<Option<GateStep>, RunError> {
+        if !Self::session_open(log, attempt) {
+            return Ok(None);
+        }
+        for req in Self::open_sessions(log, attempt) {
             if req.receipt.is_none() {
                 self.end_gate_session(req)?;
             }
-            self.archive_gate(ReqKind::Gate, req, Mode::Exit)?;
+            if self.archive_gate(ReqKind::Gate, req, Mode::Place)? != Archive::Done {
+                return Ok(Some(GateStep::NotReady));
+            }
         }
-        Ok(())
+        let (_, now) = self.fresh()?;
+        if Self::session_open(&now, attempt) {
+            return Ok(Some(GateStep::NotReady));
+        }
+        Ok(None)
     }
+}
+
+pub(super) fn held_issue_body(criteria: &[String]) -> String {
+    let mut held = String::from("## Acceptance criteria\n\n");
+    for criterion in criteria {
+        held.push_str(&format!("- [ ] {criterion}\n"));
+    }
+    held
 }
