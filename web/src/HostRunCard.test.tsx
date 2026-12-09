@@ -369,6 +369,23 @@ describe("gateTail", () => {
       expect(tail.textContent).not.toContain("Exit code");
     });
 
+    it("shows a rejected receipt's blocks in the building lane for a sent-back run whose gate retries are unspent", async () => {
+      answer = events(...rejected);
+      show(item("building", { power: "running" }, {}, { prUrl: "https://github.com/o/r/pull/12" }));
+      const tail = await within(card()).findByRole("region", { name: "Gate output" });
+      expect(tail.textContent).toContain("cargo test: exit 101");
+      expect(tail.textContent).toContain("gate 1");
+    });
+
+    it("marks only the gate whose receipt was rejected", async () => {
+      const later = [...rejected, placed(4, 2, 2), output(5, "fac/162-1-g2", "all checks passed"), step(6, "gate-receipt-passed 2")];
+      expect(gateTail(RUN, later)).toEqual({ tail: { gate: 2, attempt: 2, text: "all checks passed" }, requested: 2, latest: 2 });
+      answer = events(...later, sentBack(7, 2));
+      show(item("building", { power: "running" }, {}, { gateTries: 1, prUrl: "https://github.com/o/r/pull/12" }));
+      await settle();
+      expect(within(card()).queryByRole("region", { name: "Gate output" })).toBeNull();
+    });
+
     it("shows no tail in the building lane for a receipt that passed", async () => {
       answer = events(...passed);
       show(item("building", { power: "running" }, {}, { gateTries: 1 }));
