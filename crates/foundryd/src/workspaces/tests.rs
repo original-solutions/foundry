@@ -6889,3 +6889,108 @@ mod review_setup {
         assert_eq!(bare, Provision::Review(ReviewSetup::default()));
     }
 }
+
+mod checkout_workers {
+    use super::*;
+
+    fn made_by_each_plan(setup: &Setup, remote: &Remote) -> [(&'static str, Checkout); 3] {
+        remote.push("feature", &[("FEATURE.md", "feature\n")]);
+        let sha = setup.remote_at(remote, "main");
+        [
+            ("new", new_branch("main", "new")),
+            ("existing", existing("feature")),
+            ("detached", commit_of(&sha)),
+        ]
+    }
+
+    #[tokio::test]
+    async fn each_plans_worktree_add_checks_out_with_one_worker_per_core() {
+        let setup = Setup::with_git_log(None);
+        let remote = setup.project(&[("README.md", "hello\n")]);
+
+        for (name, checkout) in made_by_each_plan(&setup, &remote) {
+            let id = setup
+                .make(&remote, name, checkout, Provision::None, None)
+                .await
+                .unwrap();
+            assert!(
+                setup
+                    .folder_of(remote.project, id)
+                    .join("README.md")
+                    .exists(),
+                "{name}"
+            );
+        }
+
+        let adds: Vec<String> = setup
+            .git_calls()
+            .into_iter()
+            .map(|(_, _, args, ..)| args)
+            .filter(|args| args.contains("worktree add "))
+            .collect();
+        assert_eq!(adds.len(), 3, "{adds:#?}");
+        assert!(
+            adds.iter()
+                .all(|args| args.starts_with("-c checkout.workers=0 worktree add ")),
+            "{adds:#?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_other_git_call_a_create_makes_carries_the_setting() {
+        let setup = Setup::with_git_log(None);
+        let remote = setup.project(&[("README.md", "hello\n")]);
+
+        for (name, checkout) in made_by_each_plan(&setup, &remote) {
+            setup
+                .make(&remote, name, checkout, Provision::None, None)
+                .await
+                .unwrap();
+        }
+
+        let calls = setup.git_calls();
+        let others: Vec<&String> = calls
+            .iter()
+            .map(|(_, _, args, ..)| args)
+            .filter(|args| !args.contains("worktree add "))
+            .collect();
+        assert!(!others.is_empty());
+        assert!(
+            others.iter().all(|args| !args.contains("checkout.workers")),
+            "{others:#?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_worktree_add_git_refuses_is_still_reported_as_a_worktree_failure() {
+        let setup = Setup::with_git_log(None);
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let wrapper = setup.data.path().join("git-wrapper.sh");
+        let script = std::fs::read_to_string(&wrapper).unwrap().replacen(
+            "#!/bin/sh\n",
+            "#!/bin/sh\ncase \" $* \" in *\" worktree add \"*) echo 'fatal: refused' >&2; exit 128;; esac\n",
+            1,
+        );
+        std::fs::write(&wrapper, script).unwrap();
+
+        let err = setup
+            .make(
+                &remote,
+                "refused",
+                new_branch("main", "refused"),
+                Provision::None,
+                None,
+            )
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(
+                &err,
+                WorkspaceError::Git { command: "worktree", stderr } if stderr == "fatal: refused"
+            ),
+            "{err}"
+        );
+        assert!(setup.folders(remote.project).is_empty());
+    }
+}
