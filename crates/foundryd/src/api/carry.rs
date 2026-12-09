@@ -838,6 +838,32 @@ mod tests {
         );
     }
 
+    mod factory_config {
+        use super::*;
+
+        #[test]
+        fn a_project_config_read_and_proposal_are_taken_from_a_peer_and_carried_by_their_handler()
+        {
+            let project = uuid::Uuid::new_v4();
+            for path in [
+                format!("/api/projects/{project}/factory-config"),
+                format!("/api/projects/{project}/factory-config/read"),
+            ] {
+                assert!(carries(&path), "{path} is taken from a peer");
+                assert!(matches!(target(&path), Some(Target::View)), "{path}");
+                assert!(worker(&path).is_none(), "{path}");
+            }
+            for path in [
+                "/api/projects/not-an-id/factory-config".to_owned(),
+                "/api/projects/not-an-id/factory-config/read".to_owned(),
+                format!("/api/projects/{project}/factory-config/more"),
+                format!("/api/projects/{project}/factory-config/read/more"),
+            ] {
+                assert!(!carries(&path), "{path}");
+            }
+        }
+    }
+
     mod relay {
         use std::collections::BTreeMap;
         use std::net::SocketAddr;

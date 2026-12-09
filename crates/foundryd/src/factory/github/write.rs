@@ -2307,3 +2307,262 @@ mod as_posted_body_form {
         );
     }
 }
+
+#[cfg(test)]
+mod proposing_a_file {
+    use std::sync::Arc;
+
+    use crate::factory::github::{
+        Answer, FakeTracker, Hiding, OtherKind, Tracker, TrackerError,
+    };
+
+    const REPO: &str = "rawphp/softfac";
+    const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+    const BLOB: &str = "89abcdef0123456789abcdef0123456789abcdef";
+    const BRANCH: &str = "foundry/config-1765324800";
+    const TEXT: &str = "factory:\n  gate: []\n";
+    const ENCODED: &str = "ZmFjdG9yeToKICBnYXRlOiBbXQo=";
+    const MESSAGE: &str = "chore: update the factory config";
+
+    fn args(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|part| part.to_string()).collect()
+    }
+
+    fn read_call() -> Vec<String> {
+        args(&[
+            "api",
+            "repos/rawphp/softfac/contents/.dw/config.yml?ref=0123456789abcdef0123456789abcdef01234567",
+        ])
+    }
+
+    fn branch_call() -> Vec<String> {
+        args(&[
+            "api",
+            "-X",
+            "POST",
+            "repos/rawphp/softfac/git/refs",
+            "-f",
+            "ref=refs/heads/foundry/config-1765324800",
+            "-f",
+            "sha=0123456789abcdef0123456789abcdef01234567",
+        ])
+    }
+
+    fn commit_call(content: &str, blob: Option<&str>) -> Vec<String> {
+        let mut call = args(&[
+            "api",
+            "-X",
+            "PUT",
+            "repos/rawphp/softfac/contents/.dw/config.yml",
+            "-f",
+            "message=chore: update the factory config",
+            "-f",
+        ]);
+        call.push(format!("content={content}"));
+        call.extend(args(&["-f", "branch=foundry/config-1765324800"]));
+        if let Some(blob) = blob {
+            call.extend(args(&["-f", &format!("sha={blob}")]));
+        }
+        call
+    }
+
+    fn file_reply() -> String {
+        format!("{{\"type\":\"file\",\"sha\":\"{BLOB}\",\"size\":3,\"encoding\":\"base64\",\"content\":\"YWJj\"}}")
+    }
+
+    fn not_found() -> Answer {
+        Answer::fail(1, "gh: Not Found (HTTP 404)\n")
+    }
+
+    fn kind_of(error: &TrackerError) -> Option<OtherKind> {
+        match error {
+            TrackerError::Other { kind, .. } => Some(*kind),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn put_file_replaces_a_file_on_a_new_branch_made_at_the_sha_naming_the_blob_it_replaces() {
+        let fake = FakeTracker::new();
+        fake.on(read_call(), Answer::ok(file_reply()))
+            .on(branch_call(), Answer::ok("{}"))
+            .on(commit_call(ENCODED, Some(BLOB)), Answer::ok("{}"));
+        fake.put_file(REPO, HEAD, BRANCH, ".dw/config.yml", TEXT, MESSAGE)
+            .unwrap();
+        assert_eq!(
+            fake.calls(),
+            vec![
+                read_call(),
+                branch_call(),
+                commit_call(ENCODED, Some(BLOB))
+            ]
+        );
+    }
+
+    #[test]
+    fn put_file_creates_a_file_the_sha_does_not_hold_without_naming_a_blob() {
+        let fake = FakeTracker::new();
+        fake.on(read_call(), not_found())
+            .on(branch_call(), Answer::ok("{}"))
+            .on(commit_call(ENCODED, None), Answer::ok("{}"));
+        fake.put_file(REPO, HEAD, BRANCH, ".dw/config.yml", TEXT, MESSAGE)
+            .unwrap();
+        assert_eq!(
+            fake.calls(),
+            vec![read_call(), branch_call(), commit_call(ENCODED, None)]
+        );
+    }
+
+    #[test]
+    fn put_file_sends_the_text_as_padded_standard_base64() {
+        let fake = FakeTracker::new();
+        fake.on(read_call(), not_found())
+            .on(branch_call(), Answer::ok("{}"))
+            .on(commit_call("76+/eA==", None), Answer::ok("{}"));
+        fake.put_file(REPO, HEAD, BRANCH, ".dw/config.yml", "\u{fbff}x", MESSAGE)
+            .unwrap();
+        assert_eq!(fake.calls()[2], commit_call("76+/eA==", None));
+    }
+
+    #[test]
+    fn put_file_that_cannot_read_the_file_it_replaces_makes_no_branch() {
+        let fake = FakeTracker::answering([Answer::fail(1, "HTTP 500: boom\n")]);
+        let error = fake
+            .put_file(REPO, HEAD, BRANCH, ".dw/config.yml", TEXT, MESSAGE)
+            .unwrap_err();
+        assert_eq!(kind_of(&error), Some(OtherKind::Failed), "{error}");
+        assert_eq!(fake.calls(), vec![read_call()]);
+    }
+
+    #[test]
+    fn put_file_whose_branch_is_refused_commits_nothing() {
+        let fake = FakeTracker::new();
+        fake.on(read_call(), Answer::ok(file_reply())).on(
+            branch_call(),
+            Answer::fail(1, "Reference already exists (HTTP 422)\n"),
+        );
+        let error = fake
+            .put_file(REPO, HEAD, BRANCH, ".dw/config.yml", TEXT, MESSAGE)
+            .unwrap_err();
+        assert_eq!(kind_of(&error), Some(OtherKind::Failed), "{error}");
+        assert_eq!(fake.calls(), vec![read_call(), branch_call()]);
+    }
+
+    #[test]
+    fn put_file_refuses_a_path_a_sha_or_a_branch_that_could_leave_its_place_before_any_call() {
+        let fake = FakeTracker::new();
+        for (sha, branch, path) in [
+            (HEAD, BRANCH, "../config.yml"),
+            (HEAD, BRANCH, ".dw/con fig.yml"),
+            ("main", BRANCH, ".dw/config.yml"),
+            (HEAD, "foundry/../main", ".dw/config.yml"),
+            (HEAD, "-foundry", ".dw/config.yml"),
+            (HEAD, "foundry//config", ".dw/config.yml"),
+            (HEAD, "foundry/con fig", ".dw/config.yml"),
+            (HEAD, "", ".dw/config.yml"),
+        ] {
+            let error = fake
+                .put_file(REPO, sha, branch, path, TEXT, MESSAGE)
+                .unwrap_err();
+            assert_eq!(
+                kind_of(&error),
+                Some(OtherKind::InvalidArgument),
+                "{sha} {branch} {path}: {error}"
+            );
+        }
+        assert!(fake.calls().is_empty());
+    }
+
+    fn pull_call() -> Vec<String> {
+        args(&[
+            "api",
+            "-X",
+            "POST",
+            "repos/rawphp/softfac/pulls",
+            "-f",
+            "title=chore: update the factory config",
+            "-f",
+            "head=foundry/config-1765324800",
+            "-f",
+            "base=main",
+            "-f",
+            "body=Proposed\nthrough Foundry.",
+        ])
+    }
+
+    #[test]
+    fn open_pull_request_answers_the_number_and_url_github_gives() {
+        let fake = FakeTracker::new();
+        fake.on(
+            pull_call(),
+            Answer::ok(
+                "{\"number\":42,\"html_url\":\"https://github.com/rawphp/softfac/pull/42\",\"state\":\"open\"}",
+            ),
+        );
+        let opened = fake
+            .open_pull_request(
+                REPO,
+                BRANCH,
+                "main",
+                MESSAGE,
+                "Proposed\nthrough Foundry.",
+            )
+            .unwrap();
+        assert_eq!(
+            opened,
+            (42, "https://github.com/rawphp/softfac/pull/42".to_owned())
+        );
+        assert_eq!(fake.calls(), vec![pull_call()]);
+    }
+
+    #[test]
+    fn open_pull_request_with_an_answer_that_names_no_pull_request_is_a_parse_error() {
+        let fake = FakeTracker::answering([Answer::ok("{\"message\":\"ok\"}")]);
+        let error = fake
+            .open_pull_request(REPO, BRANCH, "main", MESSAGE, "b")
+            .unwrap_err();
+        assert_eq!(kind_of(&error), Some(OtherKind::Parse), "{error}");
+    }
+
+    #[test]
+    fn open_pull_request_refuses_a_branch_name_that_is_an_option_before_any_call() {
+        let fake = FakeTracker::new();
+        for (head, base) in [("-x", "main"), (BRANCH, ""), (BRANCH, "ma in")] {
+            let error = fake
+                .open_pull_request(REPO, head, base, MESSAGE, "b")
+                .unwrap_err();
+            assert_eq!(
+                kind_of(&error),
+                Some(OtherKind::InvalidArgument),
+                "{head} {base}: {error}"
+            );
+        }
+        assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn a_hiding_tracker_puts_a_file_and_opens_a_pull_request_through_the_tracker_it_wraps() {
+        let fake = FakeTracker::new();
+        fake.on(read_call(), not_found())
+            .on(branch_call(), Answer::ok("{}"))
+            .on(commit_call(ENCODED, None), Answer::ok("{}"))
+            .on(
+                pull_call(),
+                Answer::ok("{\"number\":7,\"html_url\":\"https://github.com/rawphp/softfac/pull/7\"}"),
+            );
+        let hiding = Hiding::new(Arc::new(fake), Arc::new(|text: &str| text.to_owned()));
+        hiding
+            .put_file(REPO, HEAD, BRANCH, ".dw/config.yml", TEXT, MESSAGE)
+            .unwrap();
+        let opened = hiding
+            .open_pull_request(
+                REPO,
+                BRANCH,
+                "main",
+                MESSAGE,
+                "Proposed\nthrough Foundry.",
+            )
+            .unwrap();
+        assert_eq!(opened.0, 7);
+    }
+}
