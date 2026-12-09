@@ -412,6 +412,24 @@ impl Worker for Recording {
         started
     }
 
+    fn start_gate_session(
+        &self,
+        w: WorkspaceId,
+        s: foundryd::sessions::factory::GateStart,
+        f: Message,
+    ) -> Result<SessionId, WorkerError> {
+        self.inner.start_gate_session(w, s, f)
+    }
+
+    fn factory_file(
+        &self,
+        w: WorkspaceId,
+        f: foundryd::factory::worker::FactoryFile,
+        c: &str,
+    ) -> Result<foundryd::factory::worker::FileRead, WorkerError> {
+        self.inner.factory_file(w, f, c)
+    }
+
     fn send(
         &self,
         session: SessionId,

@@ -176,25 +176,17 @@ pub trait Worker: Send + Sync {
 
     fn start_gate_session(
         &self,
-        _workspace: WorkspaceId,
-        _start: GateStart,
-        _first: Message,
-    ) -> Result<SessionId, WorkerError> {
-        Err(WorkerError::Failed(
-            "this worker does not start a gate session".into(),
-        ))
-    }
+        workspace: WorkspaceId,
+        start: GateStart,
+        first: Message,
+    ) -> Result<SessionId, WorkerError>;
 
     fn factory_file(
         &self,
-        _workspace: WorkspaceId,
-        _file: FactoryFile,
-        _commit: &str,
-    ) -> Result<FileRead, WorkerError> {
-        Err(WorkerError::Failed(
-            "this worker does not read a factory file".into(),
-        ))
-    }
+        workspace: WorkspaceId,
+        file: FactoryFile,
+        commit: &str,
+    ) -> Result<FileRead, WorkerError>;
 
     /// Sends `message` to `session`, only if it has had no more than `only_if_prompts` prompts
     /// when one is given. Answers the count of prompts before the send. A call that could not
@@ -3089,6 +3081,22 @@ mod tests {
         ) -> Result<SessionId, WorkerError> {
             self.worker.start_session(w, s, m)
         }
+        fn start_gate_session(
+            &self,
+            w: WorkspaceId,
+            s: crate::sessions::factory::GateStart,
+            f: Message,
+        ) -> Result<SessionId, WorkerError> {
+            self.worker.start_gate_session(w, s, f)
+        }
+        fn factory_file(
+            &self,
+            w: WorkspaceId,
+            f: crate::factory::worker::FactoryFile,
+            c: &str,
+        ) -> Result<crate::factory::worker::FileRead, WorkerError> {
+            self.worker.factory_file(w, f, c)
+        }
         fn send(&self, s: SessionId, m: Message, o: Option<u64>) -> Result<u64, SendRefused> {
             self.worker.send(s, m, o)
         }
@@ -3659,6 +3667,22 @@ mod tests {
             ) -> Result<SessionId, WorkerError> {
                 Err(bare())
             }
+            fn start_gate_session(
+                &self,
+                _: WorkspaceId,
+                _: crate::sessions::factory::GateStart,
+                _: Message,
+            ) -> Result<SessionId, WorkerError> {
+                Err(bare())
+            }
+            fn factory_file(
+                &self,
+                _: WorkspaceId,
+                _: crate::factory::worker::FactoryFile,
+                _: &str,
+            ) -> Result<crate::factory::worker::FileRead, WorkerError> {
+                Err(bare())
+            }
             fn send(&self, _: SessionId, _: Message, _: Option<u64>) -> Result<u64, SendRefused> {
                 Err(SendRefused::NoSuchSession)
             }
@@ -3745,64 +3769,6 @@ mod tests {
                 }]
             );
             assert_eq!(fake.send(session, msg("hi"), None), Ok(1));
-        }
-
-        #[test]
-        fn a_worker_that_does_not_start_a_gate_session_fails() {
-            struct Plain;
-            impl Worker for Plain {
-                fn create(
-                    &self,
-                    _: Target,
-                    _: CreateWorkspace,
-                ) -> Result<WorkspaceId, WorkerError> {
-                    unreachable!()
-                }
-                fn start_session(
-                    &self,
-                    _: WorkspaceId,
-                    _: FactoryStart,
-                    _: Message,
-                ) -> Result<SessionId, WorkerError> {
-                    unreachable!()
-                }
-                fn send(
-                    &self,
-                    _: SessionId,
-                    _: Message,
-                    _: Option<u64>,
-                ) -> Result<u64, SendRefused> {
-                    unreachable!()
-                }
-                fn turn(&self, _: SessionId, _: u64) -> Result<TurnText, WorkerError> {
-                    unreachable!()
-                }
-                fn tail(&self, _: TerminalId) -> Result<String, WorkerError> {
-                    unreachable!()
-                }
-                fn end_sessions(&self, _: WorkspaceId) -> Result<(), WorkerError> {
-                    unreachable!()
-                }
-                fn archive(&self, _: WorkspaceId) -> Result<(), WorkerError> {
-                    unreachable!()
-                }
-                fn advance(&self, _: WorkspaceId) -> Result<(), WorkerError> {
-                    unreachable!()
-                }
-                fn rest(&self, _: WorkspaceId) -> Result<(), WorkerError> {
-                    unreachable!()
-                }
-                fn wake(&self, _: WorkspaceId) -> Result<(), WorkerError> {
-                    unreachable!()
-                }
-                fn keep(&self, _: WorkspaceId) -> Result<(), WorkerError> {
-                    unreachable!()
-                }
-            }
-
-            let answer = Plain.start_gate_session(WorkspaceId(id(5)), gate(), msg("go"));
-
-            assert!(matches!(answer, Err(WorkerError::Failed(_))), "{answer:?}");
         }
     }
 
