@@ -8117,7 +8117,8 @@ mod fetch_ahead {
         let latest = t.setup.remote_at(&t.remote, "main");
         let clone = t.setup.clone_of(t.remote.project);
         let release = t.hold_downloads(&format!(
-            "(unset GIT_DIR GIT_COMMON_DIR; planted=$(git --git-dir='{0}' commit-tree '{1}^{{tree}}' -p '{1}' -m planted) && \
+            "(unset GIT_DIR GIT_COMMON_DIR; planted=$(git -c 'user.name=Foundry Test' -c user.email=test@foundry.invalid \
+             -c commit.gpgsign=false --git-dir='{0}' commit-tree '{1}^{{tree}}' -p '{1}' -m planted) && \
              git --git-dir='{0}' update-ref refs/remotes/origin/main \"$planted\")",
             clone.display(),
             before
