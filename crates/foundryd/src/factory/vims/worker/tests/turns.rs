@@ -655,7 +655,14 @@ mod skills {
         skilled.start();
         assert_eq!(skilled.sent(), [key(1)]);
         let call = &execs(rig, MARKER)[0];
-        assert_eq!(script_args(call), [format!("{}/skills", dir()), key(1)]);
+        assert_eq!(
+            script_args(call),
+            [
+                format!("{}/skills", dir()),
+                key(1),
+                call.stdin().len().to_string()
+            ]
+        );
         let paths = entries(call.stdin());
         assert!(
             paths

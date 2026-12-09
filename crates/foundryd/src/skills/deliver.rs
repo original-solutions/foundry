@@ -17,13 +17,23 @@ pub const WAIT: Duration = Duration::from_secs(30);
 pub const PLUGIN: &str = "foundry";
 
 pub const SCRIPT: &str = r#"# foundry:skills
-dir=$1; tag=$(printf %s "$2" | tr / -)
+dir=$1; tag=$(printf %s "$2" | tr / -); len=$3
 umask 077
 [ -d "$dir/foundry" ] && exit 0
+case $len in
+  ''|*[!0-9]*) echo "the length of standard input is not a number"; exit 2 ;;
+esac
 p="$dir.part.$tag"
-rm -rf "$p"
-mkdir -p "$p" && tar -x -f - -C "$p" && mv "$p" "$dir"
-rm -rf "$p" "$dir/${p##*/}"
+rm -rf "$p" "$p.tar"
+mkdir -p "$p" && head -c "$len" > "$p.tar" || { rm -rf "$p" "$p.tar"; exit 1; }
+got=$(wc -c < "$p.tar")
+if [ "$((got))" -ne "$len" ]; then
+  echo "standard input ended after $((got)) of $len bytes"
+  rm -rf "$p" "$p.tar"
+  exit 1
+fi
+tar -x -f "$p.tar" -C "$p" && mv "$p" "$dir"
+rm -rf "$p" "$p.tar" "$dir/${p##*/}"
 [ -d "$dir/foundry" ]
 "#;
 
@@ -134,6 +144,7 @@ pub fn vims_exec(dir: &str, key: &str, tar: Vec<u8>) -> Exec {
             "foundry-skills".to_owned(),
             dir.to_owned(),
             key.to_owned(),
+            tar.len().to_string(),
         ],
         stdin: tar,
     }
@@ -1092,7 +1103,8 @@ exec "$REAL_TAR" "$@"
                 SCRIPT,
                 "foundry-skills",
                 "/workspace/.foundry/s/skills",
-                KEY
+                KEY,
+                "9"
             ]
         );
         assert_eq!(exec.stdin, b"tar bytes");
@@ -1306,8 +1318,7 @@ exec "$REAL_TAR" "$@"
             let out = rig.run_with_length(KEY, "12x", &tar);
             assert_eq!(out.status.code(), Some(2), "{out:?}");
             assert_eq!(rig.log(), "");
-            assert!(!rig.dir().exists());
-            assert_eq!(listed(&rig.session()), BTreeSet::new());
+            assert!(!rig.session().exists());
         }
     }
 }

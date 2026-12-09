@@ -586,11 +586,12 @@ exec /bin/sleep "$1"
                 .unwrap()
                 .expect("a delivery");
             let dir = format!("{}/skills", rig.dir_text());
+            let tar = tar_folder(&into).unwrap();
             rig.run(
                 crate::skills::deliver::SCRIPT,
                 "foundry-skills",
-                &[&dir, key],
-                &tar_folder(&into).unwrap(),
+                &[&dir, key, &tar.len().to_string()],
+                &tar,
                 "ok",
             )
         }
@@ -1356,7 +1357,12 @@ echo "the end exited $?"
 
         fn run_closed(rig: &Rig, exec: &Exec, mode: &str) -> Output {
             let mut child = command(rig, exec, mode).spawn().unwrap();
-            child.stdin.take().unwrap().write_all(&exec.stdin).unwrap();
+            match child.stdin.take().unwrap().write_all(&exec.stdin) {
+                Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => {
+                    panic!("stdin: {error}")
+                }
+                _ => {}
+            }
             child.wait_with_output().unwrap()
         }
 
