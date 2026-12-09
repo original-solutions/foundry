@@ -6962,9 +6962,10 @@ mod checkout_workers {
     }
 
     #[tokio::test]
-    async fn a_worktree_add_git_refuses_is_still_reported_as_a_worktree_failure() {
+    async fn a_worktree_add_git_refuses_is_still_reported_as_a_worktree_failure_for_each_plan() {
         let setup = Setup::with_git_log(None);
         let remote = setup.project(&[("README.md", "hello\n")]);
+        let plans = made_by_each_plan(&setup, &remote);
         let wrapper = setup.data.path().join("git-wrapper.sh");
         let script = std::fs::read_to_string(&wrapper).unwrap().replacen(
             "#!/bin/sh\n",
@@ -6973,24 +6974,20 @@ mod checkout_workers {
         );
         std::fs::write(&wrapper, script).unwrap();
 
-        let err = setup
-            .make(
-                &remote,
-                "refused",
-                new_branch("main", "refused"),
-                Provision::None,
-                None,
-            )
-            .await
-            .unwrap_err();
+        for (name, checkout) in plans {
+            let err = setup
+                .make(&remote, name, checkout, Provision::None, None)
+                .await
+                .unwrap_err();
 
-        assert!(
-            matches!(
-                &err,
-                WorkspaceError::Git { command: "worktree", stderr } if stderr == "fatal: refused"
-            ),
-            "{err}"
-        );
+            assert!(
+                matches!(
+                    &err,
+                    WorkspaceError::Git { command: "worktree", stderr } if stderr == "fatal: refused"
+                ),
+                "{name}: {err}"
+            );
+        }
         assert!(setup.folders(remote.project).is_empty());
     }
 }
