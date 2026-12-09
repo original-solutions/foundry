@@ -10913,6 +10913,37 @@ mod gate_session {
     }
 
     #[test]
+    fn a_gate_that_could_not_run_is_archived_or_left_before_the_run_asks_for_criteria() {
+        for (unreachable, ended) in [(1, "gate-archived 1"), (usize::MAX, "gate-left 1 ")] {
+            let (mut rig, run, _hub) = on(AC);
+            place(&mut rig, &run, 1, 1);
+            rig.step(&run, "gate-could-not-run 1 1 1 - disk full");
+            rig.sim.set_body("Do the thing.");
+            let mut step = GateStep::NotReady;
+            for pass in 0..12 {
+                if pass < unreachable {
+                    rig.worker
+                        .on_archive(Err(WorkerError::Unreachable("no route".into())));
+                }
+                step = go(&rig, &run);
+                if step == GateStep::NeedsInfo {
+                    break;
+                }
+                assert!(!has_step(&rig, &run, "questions-commenting"), "{ended}");
+                rig.clock.advance(Duration::from_secs(60));
+            }
+
+            assert_eq!(step, GateStep::NeedsInfo, "{ended}");
+            let steps = rig.steps(&run);
+            let at = |prefix: &str| steps.iter().position(|step| step.starts_with(prefix));
+            assert!(
+                at(ended).unwrap() < at("questions-commenting").unwrap(),
+                "{steps:?}"
+            );
+        }
+    }
+
+    #[test]
     fn with_acceptance_criteria_the_gate_goes_on_to_place() {
         let (rig, run, _hub) = on(AC);
         rig.worker.on_create(Ok(gate_ws(1)));
