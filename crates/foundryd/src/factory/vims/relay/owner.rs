@@ -620,6 +620,7 @@ impl Owner {
         self.reach(Stage::Unlaunched);
         self.need = Need::None;
         self.waiting = None;
+        self.reading = None;
         self.schedule.owe();
         Ok(())
     }
