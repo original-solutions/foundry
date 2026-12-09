@@ -434,6 +434,11 @@ impl Seen {
             launch_sent: self.launch_sent,
         })
     }
+
+    pub fn owed_send(&self) -> Option<Sending> {
+        self.sending
+            .filter(|owed| !self.sent_back_attempts.contains(&owed.attempt))
+    }
 }
 
 fn current_of(events: &[RunEvent], seen: &Seen) -> Option<Current> {
