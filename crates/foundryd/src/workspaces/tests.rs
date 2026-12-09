@@ -7507,4 +7507,36 @@ mod tidy_workspaces {
             );
         }
     }
+
+    #[tokio::test]
+    async fn a_shell_beside_an_idle_session_keeps_the_workspace_whichever_came_first() {
+        for shell_first in [true, false] {
+            let t = Tidying::new();
+            let (id, worktree, head) = t.pushed("both").await;
+            let first = t.setup.sleeper(id, &worktree).await;
+            let second = t.setup.sleeper(id, &worktree).await;
+            let (shell, agent) = if shell_first {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            t.session(id, agent, SessionState::Idle);
+            let target = cache(&worktree, "target", Some(CACHE_TAG));
+            let mut tidy = t.tidy("MERGED", &head);
+
+            tidy.pass().await;
+            t.clock.advance(BUILD_QUIET_FOR);
+            tidy.pass().await;
+            assert!(t.live(id), "shell first {shell_first}: archived");
+            assert!(t.setup.terminals_of(id).iter().all(|r| !r.deleted));
+            assert!(target.exists(), "shell first {shell_first}: cache gone");
+
+            t.setup.terminals.close(shell).await.unwrap();
+            tidy.pass().await;
+            assert!(t.live(id), "shell first {shell_first}: no new quiet hour");
+            t.clock.advance(MERGED_QUIET_FOR);
+            tidy.pass().await;
+            assert!(!t.live(id), "shell first {shell_first}: kept");
+        }
+    }
 }
