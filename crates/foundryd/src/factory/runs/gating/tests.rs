@@ -11173,6 +11173,16 @@ mod gate_session_in_ci {
             view = view
                 .session(session_record(machine(), gsession(k), gate_ws(k), state))
                 .workspace(workspace_record(machine(), gate_ws(k), &gate::name(run, k)));
+            if state != SessionState::Working {
+                view = view.turn(SessionTurn {
+                    session: gsession(k),
+                    workspace: gate_ws(k),
+                    project: project_id(),
+                    turn: 1,
+                    prompts: 1,
+                    question: false,
+                });
+            }
         }
         if let Some(span) = gone {
             view = view.unreachable(machine(), span);
@@ -11429,6 +11439,59 @@ mod gate_session_in_ci {
         assert!(has_step(&rig, &run, "gate-failing 1 conflict"));
         assert!(archived(&rig).contains(&gate_ws(1)));
         assert!(!gate_holds_slot(&rig.events(&run)));
+    }
+
+    #[test]
+    fn a_gate_session_idle_before_its_first_prompt_has_not_finished_a_turn() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        view(
+            &mut rig,
+            &run,
+            SessionState::Idle,
+            Some((1, SessionState::Idle)),
+            None,
+        );
+        let bare = session_machine(StoreView::builder(), true)
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
+            .turn(SessionTurn {
+                session: session(),
+                workspace: workspace(),
+                project: project_id(),
+                turn: 1,
+                prompts: 1,
+                question: false,
+            })
+            .session(session_record(
+                machine(),
+                gsession(1),
+                gate_ws(1),
+                SessionState::Idle,
+            ))
+            .workspace(workspace_record(
+                machine(),
+                gate_ws(1),
+                &gate::name(&run, 1),
+            ))
+            .turn(SessionTurn {
+                session: gsession(1),
+                workspace: gate_ws(1),
+                project: project_id(),
+                turn: 0,
+                prompts: 1,
+                question: false,
+            })
+            .build();
+        rig.view = bare;
+        rig.worker.on_factory_file(Ok(receipt(PASSING)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert_eq!(reads(&rig), 0);
+        assert!(!has_step(&rig, &run, "gate-could-not-run"));
     }
 
     #[test]
