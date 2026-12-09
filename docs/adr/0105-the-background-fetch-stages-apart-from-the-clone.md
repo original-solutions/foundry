@@ -12,13 +12,15 @@ The background fetch stages in a repo of its own and carries forward only what i
 
 - Each round stages in `<data dir>/fetches/<project>-ahead.git`, made with no template and run under the same token hardening as a create's fetch. It never names the clone's objects as an alternate and never copies the clone's refs.
 - After a round, the staging repo's objects move to `<project>-ahead.objects` and its refs stay in memory. The next round moves them back in, so it downloads only what changed.
-- Before moving them back, the round checks the kept folder: a real folder holding only two-hex loose-object folders, `pack` and `info`, each holding only regular files. Anything else, a link anywhere included, is removed and the round downloads in full, so the token-holding git never follows a link out of the folder.
+- Before moving them back, the round checks the kept folder: a real folder holding only two-hex loose-object folders, `pack` and `info`, each holding only regular files. Anything else, a link anywhere included, is removed and the round downloads in full, so the token-holding git never follows a link out of the folder. Plain object files that another process of the same user writes into the folder are out of scope: such a process can already write the clone and the daemon's own binaries, and the refs a round carries in come from memory, so a planted object cannot change what lands.
 - The round runs outside the project's lock. It takes the lock only to land the refs that moved since it read the clone, each with `update-ref` against the value it read, so a ref the clone moved meanwhile is left as it is. A round whose landing fails records no fetch, so the next manual create fetches for itself.
+- A manual create skips its fetch only while the clone's `origin/<base>` is still the commit the last fetch landed, background or its own. A ref any worktree moved since then makes the create fetch first.
 - A round starts at most `FETCH_AHEAD_AT_ONCE` (4) fetches at once.
 - A round removes the kept objects of every project not in settings or with no clone.
 - The cost is accepted: one extra object store per fetched project, and a full download on the first round after the daemon starts, because the kept refs live in memory.
 
 ## Code
 
-- `crates/foundryd/src/workspaces/mod.rs`: `fetch_ahead_round`, `fetch_ahead_of`, `drop_kept_except`, `record_fetch`, `Kept`, `FETCH_AHEAD_AT_ONCE`
+- `crates/foundryd/src/workspaces/mod.rs`: `fetch_ahead_round`, `fetch_ahead_of`, `drop_kept_except`, `record_fetch`, `Fetched`, `Kept`, `FETCH_AHEAD_AT_ONCE`
+- `crates/foundryd/src/workspaces/create.rs`: `needed_ref`
 - `crates/foundryd/src/workspaces/git.rs`: `download_ahead`, `carry_into`, `keep_from`, `land_moved`, `plain_objects`, `only_files`

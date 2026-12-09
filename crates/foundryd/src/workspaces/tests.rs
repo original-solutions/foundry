@@ -8089,6 +8089,26 @@ mod fetch_ahead {
     }
 
     #[tokio::test]
+    async fn a_base_ref_moved_in_the_clone_since_the_last_fetch_makes_the_create_fetch() {
+        let t = Ahead::new();
+        t.setup.create(&t.remote, "main", "first").await;
+        let before = t.setup.remote_at(&t.remote, "main");
+        t.remote.push("main", &[("A.md", "a\n")]);
+        let latest = t.setup.remote_at(&t.remote, "main");
+        t.clock.advance(LONG_AGO);
+        t.round().await;
+        let clone = t.setup.clone_of(t.remote.project);
+        git(&clone, &["update-ref", "refs/remotes/origin/main", &before]);
+        t.clock.advance(FRESH);
+
+        let mark = t.mark();
+        let id = t.setup.create(&t.remote, "main", "after-move").await;
+
+        assert!(!t.calls_since(mark, "fetch").is_empty());
+        assert_eq!(t.head(id).await, latest);
+    }
+
+    #[tokio::test]
     async fn a_background_fetch_still_running_is_not_started_again() {
         let t = Ahead::new();
         t.setup.create(&t.remote, "main", "first").await;

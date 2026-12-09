@@ -79,13 +79,19 @@ impl Inner {
             };
         }
         let fetched = match (&recent, needed_ref(&checkout)) {
-            (Some(_), Some(reference)) => self.has_ref(&clone, &reference).await?,
+            (Some(recent), Some(reference)) => match recent.landed.get(&reference) {
+                Some(landed) => {
+                    self.rev(&clone, &reference).await?.as_deref() == Some(landed.as_str())
+                }
+                None => false,
+            },
             _ => false,
         };
         if !fetched {
             let started = self.clock.now();
             self.fetch(project, &repo, &clone, auth.as_ref()).await?;
-            self.record_fetch(project, &repo, started, None);
+            let landed = self.tracked(&clone).await?;
+            self.record_fetch(project, &repo, started, None, landed);
         }
         let checkout = match checkout {
             Checkout::NewBranch { base, branch } if base.trim().is_empty() => {
@@ -694,7 +700,7 @@ fn write_request(
 fn needed_ref(checkout: &Checkout) -> Option<String> {
     match checkout {
         Checkout::NewBranch { base, .. } if base.trim().is_empty() => None,
-        Checkout::NewBranch { base, .. } => Some(format!("refs/remotes/origin/{base}^{{commit}}")),
+        Checkout::NewBranch { base, .. } => Some(format!("refs/remotes/origin/{base}")),
         Checkout::Branch { .. } | Checkout::Commit { .. } => None,
     }
 }

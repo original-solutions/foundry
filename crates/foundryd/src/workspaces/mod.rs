@@ -138,8 +138,8 @@ pub use pr::{Checks, PrState, PullRequest, Review, Shipping};
 const BRANCH_AT_MOST: usize = 100;
 
 /// How long any one git call may run before it is killed and fails. A first fetch downloads the
-/// whole repo, and a token fetch downloads the repo's branches whole every time, so this is
-/// generous; it is there so a remote that stops answering cannot hold a project's lock for
+/// whole repo, and a create's token fetch downloads the repo's branches whole every time, so this
+/// is generous; it is there so a remote that stops answering cannot hold a project's lock for
 /// good.
 const GIT_WITHIN: Duration = Duration::from_secs(10 * 60);
 
@@ -172,6 +172,7 @@ struct Fetched {
     at: Duration,
     default: Option<(String, Duration)>,
     generation: u64,
+    landed: BTreeMap<String, String>,
 }
 
 fn factory_logins(
@@ -1229,7 +1230,8 @@ impl Inner {
                 if let Some(branch) = &default {
                     self.point_origin_head(clone, branch).await?;
                 }
-                self.record_fetch(project, repo, started, default);
+                let landed = self.tracked(clone).await?;
+                self.record_fetch(project, repo, started, default, landed);
             }
             drop(held);
             self.keep_from(staging, &kept).await?;
@@ -1257,7 +1259,14 @@ impl Inner {
         lock(&self.fetched).get(&project).map(|f| f.generation)
     }
 
-    fn record_fetch(&self, project: ProjectId, repo: &str, at: Duration, default: Option<String>) {
+    fn record_fetch(
+        &self,
+        project: ProjectId,
+        repo: &str,
+        at: Duration,
+        default: Option<String>,
+        landed: BTreeMap<String, String>,
+    ) {
         let mut fetched = lock(&self.fetched);
         let old = fetched.remove(&project);
         let generation = old.as_ref().map_or(1, |f| f.generation + 1);
@@ -1272,6 +1281,7 @@ impl Inner {
                 at,
                 default,
                 generation,
+                landed,
             },
         );
     }
