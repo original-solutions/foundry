@@ -293,22 +293,27 @@ A removal that fails is logged.
 - **Before turn 1's launch,** while `Step::Skills` is in the attempts, `carry_launch` first looks the step's key up (`op_by_key`).
   - Only when Vims holds no operation for it, and the workspace runs (`Ready::Run`), does the worker build anything. A workspace asleep or not ready is handled as the body step handles it, and nothing is built.
   - It reads the settings, releases the store lock, and runs `skills::deliver` with `Wait::No` into `<data_dir>/skills/tmp/<session>.<uuid>/`. No store lock is held across a Vims call.
-  - It sends one `vims exec` built by `skills::vims_exec(dir, key, tar) -> Exec`, with `dir` `<session_dir>/skills`, the step's key, and the tar bytes as stdin. The script reads `$dir` from `$1` and the key from `$2`, and the exec's timeout is `cli::LIMIT`'s 30 seconds. Stdin is a tar, written by the `tar` crate, of the temp folder's children, so its paths start at `foundry/` with no extra top folder. The script is shown below. `$dir` is `<session_dir>/skills`, and `$tag` is the exec's key with each `/` replaced by `-`, so each exec stages into its own flat folder. It uses plain POSIX `mv`, since the script tests also run on the macOS CI job, where `mv -T` does not exist.
+  - It sends one `vims exec` built by `skills::vims_exec(dir, key, tar) -> Exec`, with `dir` `<session_dir>/skills`, the step's key, and the tar bytes as stdin. The script reads `$dir` from `$1`, the key from `$2` and the tar's length in bytes from `$3`, and the exec's timeout is `cli::LIMIT`'s 30 seconds. It reads exactly that many bytes of standard input with `head -c` into `$p.tar`, never up to end of file, because vims 0.1.0 never closes an `exec --no-wait`'s standard input. A length that is not a number exits 2, and fewer bytes than the length exit 1 after removing the staging folder and the partial tar. Stdin is a tar, written by the `tar` crate, of the temp folder's children, so its paths start at `foundry/` with no extra top folder. The script is shown below. `$dir` is `<session_dir>/skills`, and `$tag` is the exec's key with each `/` replaced by `-`, so each exec stages into its own flat folder. It uses plain POSIX `mv`, since the script tests also run on the macOS CI job, where `mv -T` does not exist.
 
 - When `$dir` is absent, `mv` is one atomic rename, so the folder appears complete or not at all.
 - When an overlapping exec published first, `mv` puts the staging folder inside `$dir` under its own unique name, and the next line removes it. Claude loads only `$dir/foundry`, so that brief extra folder is never read.
 - The script exits 0 when `$dir/foundry` is there at the end, whoever published it.
 
     ```sh
-    dir=$1; tag=$(printf %s "$2" | tr / -)
+    dir=$1; tag=$(printf %s "$2" | tr / -); len=$3
     umask 077
     [ -d "$dir/foundry" ] && exit 0
+    stdin_length "$len"
     p="$dir.part.$tag"
-    rm -rf "$p"
-    mkdir -p "$p" && tar -x -f - -C "$p" && mv "$p" "$dir"
-    rm -rf "$p" "$dir/${p##*/}"
+    rm -rf "$p" "$p.tar"
+    mkdir -p "$p" || exit 1
+    take "$len" "$p.tar" || { rm -rf "$p" "$p.tar"; exit 1; }
+    tar -x -f "$p.tar" -C "$p" && mv "$p" "$dir"
+    rm -rf "$p" "$p.tar" "$dir/${p##*/}"
     [ -d "$dir/foundry" ]
     ```
+
+    `stdin_length` and `take` are the shared helpers of `factory::vims::stdin_take!`, which the relay and turn scripts use too.
 
   - The host temp folder is deleted when the exec call returns, whatever its outcome. `cleanup` takes any left by a crash.
   - If `deliver` returns `None`, the step is dropped and nothing is sent.
