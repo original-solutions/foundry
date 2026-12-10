@@ -192,7 +192,7 @@ pub enum StoreError {
     TooLarge { what: &'static str, value: u64 },
 }
 
-const USAGE_ROLLUP_STEP: i64 = 900;
+pub const USAGE_ROLLUP_STEP: i64 = 900;
 
 struct UsageRollup {
     data_version: i64,

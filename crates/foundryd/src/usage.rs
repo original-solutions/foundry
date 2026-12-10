@@ -636,6 +636,17 @@ mod tests {
     }
 
     #[test]
+    fn every_bucket_size_is_whole_rollup_steps() {
+        let sizes: Vec<i64> = (0..=u32::from(u16::MAX))
+            .filter_map(bucket_seconds)
+            .collect();
+        assert_eq!(sizes.len(), 4);
+        for size in sizes {
+            assert_eq!(size % crate::store::USAGE_ROLLUP_STEP, 0, "{size}");
+        }
+    }
+
+    #[test]
     fn a_range_with_no_bucket_size_has_no_buckets() {
         assert_eq!(buckets(8, &[], TEN), None);
     }

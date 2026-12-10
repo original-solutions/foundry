@@ -167,37 +167,7 @@ fn pooled(value: Option<Value>, pool: Option<PoolMode>) -> Option<Value> {
     }
 }
 
-fn is_canonical(settings: &SharedSettings) -> bool {
-    !settings.stamps.values().any(Stamp::is_none)
-        && settings.machines.windows(2).all(|w| w[0].id < w[1].id)
-        && settings.projects.windows(2).all(|w| w[0].id < w[1].id)
-        && settings
-            .host
-            .iter()
-            .all(|(kind, host)| host.kind() == *kind)
-        && settings.schedules.iter().all(|(id, item)| item.id == *id)
-        && settings.skills.iter().all(|(id, item)| item.id == *id)
-        && settings.lessons.iter().all(|(id, item)| item.id == *id)
-}
-
 pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings {
-    if first == second && is_canonical(first) {
-        let mut out = first.clone();
-        let before_numbered = out.numbered.len();
-        forget_old(&mut out.numbered);
-        for family in Family::ALL {
-            *out.seen_mut(family) = family_seen(first, family);
-        }
-        if out.numbered.len() != before_numbered {
-            out.seq = out.seq.saturating_add(1);
-        }
-        debug_assert_eq!(out, by_rule(first, second));
-        return out;
-    }
-    by_rule(first, second)
-}
-
-pub(super) fn by_rule(first: &SharedSettings, second: &SharedSettings) -> SharedSettings {
     let pool_stamp = first.pool_stamp.max(second.pool_stamp);
     let pool = if second.pool_stamp > first.pool_stamp {
         pool_of(second)
