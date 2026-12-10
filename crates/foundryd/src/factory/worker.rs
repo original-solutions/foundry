@@ -3956,4 +3956,31 @@ mod tests {
             .unwrap();
         assert_eq!(read(&store).held(Target::Machine(other)), Some(&held));
     }
+
+    #[test]
+    fn a_kept_view_takes_the_online_and_unreachable_machines_of_each_read() {
+        let (_dir, store) = open();
+        let (me, m) = (machine(0), machine(1));
+        let mut kept = KeptView::default();
+        let first =
+            StoreView::read_kept(&mut kept, &store, me, BTreeSet::from([m]), BTreeMap::new())
+                .unwrap();
+        assert!(first.online(Target::Machine(m)));
+        assert_eq!(first.unreachable_for(Target::Machine(m)), Duration::ZERO);
+
+        let away = Duration::from_secs(90);
+        let revision = store.fleet_revision().unwrap();
+        let second = StoreView::read_kept(
+            &mut kept,
+            &store,
+            me,
+            BTreeSet::new(),
+            BTreeMap::from([(m, away)]),
+        )
+        .unwrap();
+        assert_eq!(store.fleet_revision().unwrap(), revision);
+        assert!(kept.0.as_ref().is_some_and(|(at, _, _)| *at == revision));
+        assert!(!second.online(Target::Machine(m)));
+        assert_eq!(second.unreachable_for(Target::Machine(m)), away);
+    }
 }

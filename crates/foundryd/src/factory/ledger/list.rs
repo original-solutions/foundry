@@ -255,7 +255,7 @@ pub fn runs_in(store: &Store, repo: &str) -> Result<Vec<RunInfo>, StoreError> {
 }
 
 fn not_finished(store: &Store, ids: Vec<RunId>, repo: &str) -> Result<Vec<RunId>, StoreError> {
-    let finished = store.finished_runs_of(repo)?;
+    let finished = store.runs_with_event(repo, names::FINISHED)?;
     Ok(ids
         .into_iter()
         .filter(|id| !finished.contains(id))

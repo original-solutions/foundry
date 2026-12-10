@@ -259,6 +259,11 @@ pub(super) const HAS_EVENT: &str = "SELECT EXISTS (SELECT 1 FROM factory_records
      AND id >= ?1 AND id < ?2 \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3)";
 
+const RUNS_WITH_EVENT: &str = "SELECT id FROM factory_records \
+     INDEXED BY factory_records_run_event_name WHERE kind = 'run_event' \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
+     AND id >= ?1 AND id < ?2";
+
 const HAS_EVENT_OF: &str = "SELECT CASE WHEN EXISTS (SELECT 1 FROM factory_records \
      WHERE kind = 'run_event' AND id >= ?1 AND id < ?2 \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
@@ -449,17 +454,12 @@ impl Store {
         })
     }
 
-    pub fn finished_runs_of(&self, repo: &str) -> Result<BTreeSet<RunId>, StoreError> {
+    pub fn runs_with_event(&self, repo: &str, event: &str) -> Result<BTreeSet<RunId>, StoreError> {
         let Some((repo, from, to)) = run_key_range(repo) else {
             return Ok(BTreeSet::new());
         };
-        let mut query = self.db.read(
-            "SELECT id FROM factory_records INDEXED BY factory_records_run_event_name
-             WHERE kind = 'run_event'
-               AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS 'finished'
-               AND id >= ?1 AND id < ?2",
-        )?;
-        let rows = query.query_map(params![from, to], |row| row.get::<_, String>(0))?;
+        let mut query = self.db.read(RUNS_WITH_EVENT)?;
+        let rows = query.query_map(params![from, to, event], |row| row.get::<_, String>(0))?;
         let mut finished = BTreeSet::new();
         for row in rows {
             let id = row?;
@@ -2249,7 +2249,7 @@ mod perf_factory_batch {
     }
 
     #[test]
-    fn write_own_factory_and_finished_runs_of_work_in_single_tx_and_query() {
+    fn write_own_factory_and_runs_with_event_work_in_single_tx_and_query() {
         let (_dir, mut store) = open();
         let owner = MachineId::random();
         let run1 = RunId::new("acme/fast", 1, 1).unwrap();
@@ -2284,7 +2284,7 @@ mod perf_factory_batch {
                 crate::store::Applied::Stored
             )
         );
-        let finished = store.finished_runs_of("acme/fast").unwrap();
+        let finished = store.runs_with_event("acme/fast", "finished").unwrap();
         assert_eq!(finished, std::collections::BTreeSet::from([run1]));
     }
 }
