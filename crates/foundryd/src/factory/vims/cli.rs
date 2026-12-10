@@ -92,11 +92,15 @@ pub fn finish(call: &Call, outcome: Outcome) -> Result<String, VimsError> {
             stderr,
         } => {
             // Stdout can carry the command's own output, so only its JSON answer, whole or on
-            // its last line, is read for a code there; stderr is read for any JSON line, and for
-            // a code in plain text when it holds none. The code is Vims's refusal only when both
-            // streams hold nothing but the failure: any other JSON, or JSON the reader cannot
-            // read, may name work Vims took. An `exec` that waits can print its command's
-            // output on either, so its code is never a refusal: the command ran.
+            // its last line, is read for a code there; stderr for any JSON line, or a plain code.
+            // The code is Vims's refusal only when both streams hold nothing but the failure: any
+            // other JSON, or JSON the reader cannot read, may name work Vims took. An `exec` that
+            // waits and carries stdin is read first as the operation it streams; one with no
+            // stdin can print its command's output, so its code is never a refusal: it ran.
+            let streamed = call.runs_attached() && !call.stdin().is_empty();
+            if streamed && super::Operation::read(&stdout).is_some() {
+                return Ok(stdout);
+            }
             let out = json_answer(&stdout, false);
             let err = json_answer(&stderr, true);
             let only_failure = only_failure(&stdout) && only_failure(&stderr);
@@ -104,7 +108,7 @@ pub fn finish(call: &Call, outcome: Outcome) -> Result<String, VimsError> {
                 Some(err) => json_code(err),
                 None => plain_code(&stderr),
             });
-            if !call.runs_attached()
+            if (streamed || !call.runs_attached())
                 && only_failure
                 && let Some(refusal) = coded.as_ref()
                 && refusal.is_vims_s()

@@ -164,7 +164,7 @@ impl Relayed {
             .unwrap();
         self.ticks(4);
         self.append(START);
-        self.ticks(6);
+        self.ticks(7);
         session
     }
 }

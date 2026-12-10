@@ -5,7 +5,7 @@ fn idle(rig: &Rig, session: SessionId) -> Owner {
     let mut owner = Owner::new(factory_plan(session, 1));
     rig.ticks(&mut owner, a(), 2);
     rig.append(session, START);
-    rig.ticks(&mut owner, a(), 2);
+    rig.ticks(&mut owner, a(), 3);
     assert_eq!(
         rig.record(session).unwrap().state,
         SessionState::Idle,

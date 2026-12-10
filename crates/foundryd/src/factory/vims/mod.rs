@@ -678,7 +678,7 @@ pub fn tty_args(workspace: &str, exec: &Exec) -> Vec<String> {
 /// The `exec` call for `exec` in `workspace`, with no key.
 fn exec_call(workspace: &str, exec: &Exec) -> Call {
     let mut call = Call::new("exec").arg(workspace);
-    if exec.no_wait {
+    if exec.no_wait && exec.stdin.is_empty() {
         call = call.arg("--no-wait");
     }
     if let Some(cwd) = &exec.cwd {
