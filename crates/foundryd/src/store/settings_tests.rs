@@ -31,7 +31,8 @@ fn open() -> (TempDir, Store) {
 
 fn hold(store: &Store, seq: u64, json: &str) {
     store
-        .conn
+        .db
+        .conn()
         .execute(
             "INSERT INTO settings (only, seq, settings) VALUES (1, ?1, ?2)",
             params![i64::try_from(seq).unwrap(), json],
@@ -95,7 +96,8 @@ fn a_lenient_read_leaves_the_held_row_as_it_was() {
     hold(&store, 3, &json);
     store.settings().unwrap();
     let held: String = store
-        .conn
+        .db
+        .conn()
         .query_row("SELECT settings FROM settings", [], |row| row.get(0))
         .unwrap();
     assert_eq!(held, json);
@@ -171,7 +173,8 @@ async fn a_peer_copy_taken_onto_a_leniently_read_row_stores_it_without_what_this
         .unwrap();
 
     let held: String = lock(&store)
-        .conn
+        .db
+        .conn()
         .query_row("SELECT settings FROM settings", [], |row| row.get(0))
         .unwrap();
     assert!(!held.contains("later"), "{held}");

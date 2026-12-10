@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -366,12 +366,59 @@ pub fn github_default(secrets: &dyn Secrets) -> Option<String> {
 /// Only the span from the value's first character to its last becomes `***`; every other line
 /// and character of `text` stays as it was, and [`redact`] then reads the lines as they came.
 pub fn hide_known(text: &str, secrets: &dyn Secrets) -> String {
-    match secrets.hidden() {
-        Ok(values) => redact(&hide_values(text, &values, &mut 0)),
+    match Hider::from_secrets(secrets) {
+        Ok(hider) => hider.hide(text),
         Err(error) => {
             tracing::warn!(%error, "text hidden: the secret store could not be read");
             HIDDEN_UNREADABLE.to_owned()
         }
+    }
+}
+
+#[derive(Clone)]
+pub struct Hider {
+    whole: Vec<Pattern>,
+    split: Vec<Pattern>,
+    min_bytes: usize,
+}
+
+impl Hider {
+    pub fn from_secrets(secrets: &dyn Secrets) -> Result<Self, SecretsError> {
+        let values = secrets.hidden()?;
+        Ok(Self::from_values(&values))
+    }
+
+    pub fn from_values(values: &[String]) -> Self {
+        let whole: Vec<Pattern> = values
+            .iter()
+            .filter(|value| !value.is_empty())
+            .map(|value| Pattern::new(value))
+            .collect();
+        let split: Vec<Pattern> = values
+            .iter()
+            .filter(|value| value.chars().count() >= SPLIT_MIN)
+            .map(|value| value.chars().filter(|c| !is_gap(*c)).collect::<String>())
+            .filter(|kept| !kept.is_empty())
+            .map(|kept| Pattern::new(&kept))
+            .collect();
+        let min_bytes = whole
+            .iter()
+            .chain(split.iter())
+            .map(|pattern| pattern.bytes)
+            .min()
+            .unwrap_or(usize::MAX);
+        Self {
+            whole,
+            split,
+            min_bytes,
+        }
+    }
+
+    pub fn hide(&self, text: &str) -> String {
+        if text.len() < self.min_bytes {
+            return redact(text);
+        }
+        redact(&hide_with_patterns(text, &self.whole, &self.split, &mut 0))
     }
 }
 
@@ -383,22 +430,18 @@ const SPLIT_MIN: usize = 16;
 /// The most characters one gap inside a held value may hold.
 const GAP_MAX: usize = 32;
 
-/// `text` with each span that holds one of `values` as `***`, read in one pass. Every value is
+/// `text` with each span that holds one of the held values as `***`, read in one pass. Every value is
 /// looked for whole. One of at least [`SPLIT_MIN`] characters is looked for also as its
 /// characters that are no gap, with gaps between them ([`Split`]). Spans that overlap are hidden
 /// as one. `work` counts the characters read and the matchers' steps, so a test can bound them.
-fn hide_values(text: &str, values: &[String], work: &mut usize) -> String {
-    let values = values.iter().filter(|value| !value.is_empty());
-    let mut whole: Vec<(Pattern, usize)> = values
-        .clone()
-        .map(|value| (Pattern::new(value), 0))
-        .collect();
-    let mut split: Vec<Split> = values
-        .filter(|value| value.chars().count() >= SPLIT_MIN)
-        .map(|value| value.chars().filter(|c| !is_gap(*c)).collect::<String>())
-        .filter(|kept| !kept.is_empty())
-        .map(|kept| Split::new(&kept))
-        .collect();
+fn hide_with_patterns(
+    text: &str,
+    whole_patterns: &[Pattern],
+    split_patterns: &[Pattern],
+    work: &mut usize,
+) -> String {
+    let mut whole: Vec<(&Pattern, usize)> = whole_patterns.iter().map(|p| (p, 0)).collect();
+    let mut split: Vec<Split<'_>> = split_patterns.iter().map(Split::from_pattern).collect();
     let mut spans: Vec<(usize, usize)> = Vec::new();
     for (at, c) in text.char_indices() {
         *work += 1;
@@ -445,8 +488,8 @@ fn hide_values(text: &str, values: &[String], work: &mut usize) -> String {
 /// is read once. Each holds the places of the characters it has matched and no others, so
 /// what a `Split` holds is bounded by its value, never by the text. Each character costs a
 /// step for each partial match, and a fork also copies the places each one holds.
-struct Split {
-    pattern: Pattern,
+struct Split<'a> {
+    pattern: &'a Pattern,
     /// The partial matches at the character being read.
     states: Vec<State>,
     /// For each length from none to the whole value, where in `states` the partial match of
@@ -467,9 +510,8 @@ struct State {
     gap: usize,
 }
 
-impl Split {
-    fn new(value: &str) -> Self {
-        let pattern = Pattern::new(value);
+impl<'a> Split<'a> {
+    fn from_pattern(pattern: &'a Pattern) -> Self {
         let mut at_length = vec![None; pattern.value.len() + 1];
         at_length[0] = Some(0);
         Self {
@@ -517,14 +559,15 @@ impl Split {
                 }
                 state = gapped(state, 1);
             } else {
-                let matched = self.pattern.next(state.kept.len(), c, work);
+                let pattern = self.pattern;
+                let matched = pattern.next(state.kept.len(), c, work);
                 state.gap = 0;
                 state.kept.push_back(at);
                 while state.kept.len() > matched {
                     *work += 1;
                     state.kept.pop_front();
                 }
-                if matched == self.pattern.value.len() {
+                if matched == pattern.value.len() {
                     spans.push((state.kept[0], at + c.len_utf8()));
                 }
             }
@@ -634,6 +677,7 @@ fn escape(rest: &str, work: &mut usize) -> Option<(usize, usize)> {
 
 /// One value to find in a stream of characters, each read once (Knuth, Morris and Pratt): a
 /// match never goes back in the text, only along the value.
+#[derive(Clone)]
 struct Pattern {
     value: Vec<char>,
     /// The value's length in bytes.
@@ -684,16 +728,20 @@ impl Pattern {
     }
 }
 
+fn known_values_from_entries(entries: &BTreeMap<String, String>) -> Vec<String> {
+    let mut values = Vec::new();
+    for (name, value) in entries {
+        if !value.is_empty() && is_hidden_name(name) {
+            values.extend(hidden_forms(name, value.clone()));
+        }
+    }
+    values
+}
+
 /// The values of the secrets `hide_known` hides, none of them empty, from one read of the
 /// store.
 fn known_values<S: Secrets + ?Sized>(secrets: &S) -> Result<Vec<String>, SecretsError> {
-    let mut values = Vec::new();
-    for (name, value) in secrets.entries()? {
-        if !value.is_empty() && is_hidden_name(&name) {
-            values.extend(hidden_forms(&name, value));
-        }
-    }
-    Ok(values)
+    Ok(known_values_from_entries(&secrets.entries()?))
 }
 
 /// Whether the secret called `name` is one [`hide_known`] hides.
@@ -721,7 +769,7 @@ fn hidden_forms(name: &str, value: String) -> Vec<String> {
 /// the key from its first line to its last, the key with its line breaks written as `\n`, its
 /// base64 body with nothing between its runs, and each run of the body, and each 64 characters
 /// of it (a PEM line), of at least [`SPLIT_MIN`] characters. Whatever sits around the key's
-/// characters as gaps (other line breaks, spaces, controls) is matched by [`hide_values`]
+/// characters as gaps (other line breaks, spaces, controls) is matched by [`Hider::hide`]
 /// already.
 ///
 /// The body is read from the base64 itself, never from the shape of the armour: the key is cut
@@ -1251,6 +1299,52 @@ fn set_app_from(secrets: &dyn Secrets, name: &str, mut input: impl Read) -> Resu
     Ok(secrets.set(name, &app.held())?)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime_sec: i64,
+    mtime_nsec: i64,
+    ctime_sec: i64,
+    ctime_nsec: i64,
+    mode: u32,
+}
+
+impl FileStamp {
+    fn of(meta: &fs::Metadata) -> Self {
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            len: meta.len(),
+            mtime_sec: meta.mtime(),
+            mtime_nsec: meta.mtime_nsec(),
+            ctime_sec: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+            mode: meta.permissions().mode() & 0o777,
+        }
+    }
+
+    fn settled(&self) -> bool {
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let changed = self.mtime_sec.max(self.ctime_sec);
+        i64::try_from(now).is_ok_and(|now| now - changed >= STAMP_SETTLES_AFTER_SECS)
+    }
+}
+
+const STAMP_SETTLES_AFTER_SECS: i64 = 2;
+
+type Entries = BTreeMap<String, String>;
+
+#[derive(Clone)]
+struct CachedFile {
+    stamp: FileStamp,
+    entries: Arc<BTreeMap<String, String>>,
+    hidden: Arc<Vec<String>>,
+}
+
 /// Secrets in one JSON file that only its owner may read or write. The file is created 0600,
 /// and one that others can read or write is refused, at read and before a write.
 ///
@@ -1259,11 +1353,35 @@ fn set_app_from(secrets: &dyn Secrets, name: &str, mut input: impl Read) -> Resu
 /// never lose each other's secrets.
 pub struct FileSecrets {
     path: PathBuf,
+    cache: Mutex<Option<CachedFile>>,
 }
 
 impl FileSecrets {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            cache: Mutex::new(None),
+        }
+    }
+
+    fn read_cached(&self) -> Result<Option<CachedFile>, SecretsError> {
+        let stamp = match fs::metadata(&self.path) {
+            Ok(meta) => Some(FileStamp::of(&meta)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(self.io(error)),
+        };
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(cached) = cache.as_ref().filter(|cached| Some(cached.stamp) == stamp) {
+            return Ok(Some(cached.clone()));
+        }
+        *cache = None;
+        let read = self.read_stamped()?.map(|(entries, stamp)| CachedFile {
+            stamp,
+            hidden: Arc::new(known_values_from_entries(&entries)),
+            entries: Arc::new(entries),
+        });
+        *cache = read.clone().filter(|cached| cached.stamp.settled());
+        Ok(read)
     }
 
     /// `<path><suffix>`, beside the secrets file.
@@ -1281,30 +1399,33 @@ impl FileSecrets {
 
     /// Every secret in the file, or none when there is no file yet.
     fn read(&self) -> Result<BTreeMap<String, String>, SecretsError> {
+        Ok(self
+            .read_stamped()?
+            .map(|(entries, _)| entries)
+            .unwrap_or_default())
+    }
+
+    fn read_stamped(&self) -> Result<Option<(Entries, FileStamp)>, SecretsError> {
         let mut file = match File::open(&self.path) {
             Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(self.io(error)),
         };
         // The mode of the file opened, not of whatever the path names a moment later.
-        let mode = file
-            .metadata()
-            .map_err(|e| self.io(e))?
-            .permissions()
-            .mode()
-            & 0o777;
-        if mode & 0o077 != 0 {
+        let stamp = FileStamp::of(&file.metadata().map_err(|e| self.io(e))?);
+        if stamp.mode & 0o077 != 0 {
             return Err(SecretsError::TooOpen {
                 path: self.path.clone(),
-                mode,
+                mode: stamp.mode,
             });
         }
         let mut text = String::new();
         file.read_to_string(&mut text).map_err(|e| self.io(e))?;
         // A parse error can quote what it could not parse, so it is not passed on.
-        serde_json::from_str(&text).map_err(|_| SecretsError::Unreadable {
+        let entries = serde_json::from_str(&text).map_err(|_| SecretsError::Unreadable {
             path: self.path.clone(),
-        })
+        })?;
+        Ok(Some((entries, stamp)))
     }
 
     /// Writes `secrets` to a new 0600 file beside the old one, then moves it into place, so
@@ -1335,6 +1456,7 @@ impl FileSecrets {
                 .and_then(|dir| dir.sync_all())
                 .map_err(|e| self.io(e))?;
         }
+        *self.cache.lock().unwrap_or_else(PoisonError::into_inner) = None;
         Ok(())
     }
 
@@ -1348,7 +1470,9 @@ impl FileSecrets {
 
 impl Secrets for FileSecrets {
     fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
-        Ok(self.read()?.remove(name))
+        Ok(self
+            .read_cached()?
+            .and_then(|cached| cached.entries.get(name).cloned()))
     }
 
     fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
@@ -1367,11 +1491,24 @@ impl Secrets for FileSecrets {
     }
 
     fn names(&self) -> Result<Vec<String>, SecretsError> {
-        Ok(self.read()?.into_keys().collect())
+        Ok(self
+            .read_cached()?
+            .map(|cached| cached.entries.keys().cloned().collect())
+            .unwrap_or_default())
     }
 
     fn entries(&self) -> Result<BTreeMap<String, String>, SecretsError> {
-        self.read()
+        Ok(self
+            .read_cached()?
+            .map(|cached| cached.entries.as_ref().clone())
+            .unwrap_or_default())
+    }
+
+    fn hidden(&self) -> Result<Vec<String>, SecretsError> {
+        Ok(self
+            .read_cached()?
+            .map(|cached| cached.hidden.as_ref().clone())
+            .unwrap_or_default())
     }
 }
 
@@ -1529,6 +1666,11 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    fn hide_values(text: &str, values: &[String], work: &mut usize) -> String {
+        let hider = Hider::from_values(values);
+        hide_with_patterns(text, &hider.whole, &hider.split, work)
+    }
 
     fn file() -> (tempfile::TempDir, FileSecrets) {
         let dir = tempfile::tempdir().unwrap();
@@ -3154,7 +3296,8 @@ mod tests {
                 text.push_str(&filler);
             }
             text.push_str(&format!("\nT={}\n{}\n", &TOKEN[..20], &TOKEN[20..]));
-            let mut split = Split::new(TOKEN);
+            let pattern = Pattern::new(TOKEN);
+            let mut split = Split::from_pattern(&pattern);
             let (mut spans, mut work, mut most) = (Vec::new(), 0, 0);
             for (at, c) in text.char_indices() {
                 let escape = if is_gap(c) {
@@ -3361,7 +3504,8 @@ mod tests {
         hide_values(text, values, &mut work);
         let mut held = 0;
         for value in values {
-            let mut split = Split::new(value);
+            let pattern = Pattern::new(value);
+            let mut split = Split::from_pattern(&pattern);
             let (mut spans, mut steps, mut most) = (Vec::new(), 0, 0);
             for (at, c) in text.char_indices() {
                 let escape = if is_gap(c) {
@@ -3429,7 +3573,8 @@ mod tests {
     fn a_character_costs_work_in_proportion_to_the_partial_matches_held_not_their_square() {
         // Forks at `ESC a` keep a partial match of nearly every length of `a`s alive. One more
         // `a` moves each of them on once, and finds each its place among the others in a step.
-        let mut split = Split::new(&"a".repeat(64));
+        let pattern = Pattern::new(&"a".repeat(64));
+        let mut split = Split::from_pattern(&pattern);
         let text = "\u{1b}a".repeat(100);
         let (mut spans, mut work) = (Vec::new(), 0);
         for (at, c) in text.char_indices() {
@@ -4043,5 +4188,145 @@ mod tests {
             hide_known(&format!("body {body} done"), &kept),
             "body *** done"
         );
+    }
+}
+
+#[cfg(test)]
+mod perf_secrets_cache {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    fn kept_as_settled(secrets: &FileSecrets) {
+        let read = secrets.read_cached().unwrap().unwrap();
+        *secrets.cache.lock().unwrap() = Some(read.clone());
+        let again = secrets.read_cached().unwrap().unwrap();
+        assert!(Arc::ptr_eq(&again.entries, &read.entries));
+    }
+
+    #[test]
+    fn file_secrets_cache_invalidates_on_change_mode_and_removal_and_hider_matches_hide_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.json");
+        let secrets = FileSecrets::new(&path);
+        let tok = "ghp_cache0test0token0value0123456789";
+        let gw = "gw-secret-key-9876543210abcdef";
+        secrets.set("github:acme", tok).unwrap();
+        secrets.set(GATEWAY, gw).unwrap();
+        secrets
+            .set("github-app:acme", &format!("42\n{}", test_app_pem()))
+            .unwrap();
+
+        let hider = Hider::from_secrets(&secrets).unwrap();
+        let samples = [
+            "ok".to_owned(),
+            format!("https://user:pass@example.com/repo and {tok}"),
+            format!("wrapped {} {}", &tok[..12], &tok[12..]),
+            format!("gateway={gw}"),
+            format!("pem {}", test_app_key_lines()[0]),
+        ];
+        for sample in &samples {
+            assert_eq!(hider.hide(sample), hide_known(sample, &secrets));
+        }
+
+        kept_as_settled(&secrets);
+        let updated = "ghp_replaced0externally0123456789abc";
+        let tmp = dir.path().join("ext.json");
+        fs::write(
+            &tmp,
+            serde_json::to_string(&BTreeMap::from([("github:acme", updated)])).unwrap(),
+        )
+        .unwrap();
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::rename(&tmp, &path).unwrap();
+        assert_eq!(
+            secrets.get("github:acme").unwrap().as_deref(),
+            Some(updated)
+        );
+        assert_eq!(hide_known(&format!("new {updated}"), &secrets), "new ***");
+
+        kept_as_settled(&secrets);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(
+            secrets.hidden(),
+            Err(SecretsError::TooOpen { .. })
+        ));
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        kept_as_settled(&secrets);
+        fs::remove_file(&path).unwrap();
+        assert!(secrets.hidden().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_later_rewrite_in_place_to_a_value_as_long_is_read_and_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.json");
+        let secrets = FileSecrets::new(&path);
+        let old = "ghp_rotate0in0place0old0value0123456";
+        let new = "ghp_rotate0in0place0new0value0654321";
+        secrets.set("github:acme", old).unwrap();
+        assert_eq!(secrets.get("github:acme").unwrap().as_deref(), Some(old));
+        assert_eq!(hide_known(&format!("t {old}"), &secrets), "t ***");
+        kept_as_settled(&secrets);
+        let ino = fs::metadata(&path).unwrap().ino();
+        let len = fs::metadata(&path).unwrap().len();
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let rewritten = fs::read_to_string(&path).unwrap().replace(old, new);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        std::io::Write::write_all(&mut file, rewritten.as_bytes()).unwrap();
+        drop(file);
+        assert_eq!(fs::metadata(&path).unwrap().ino(), ino);
+        assert_eq!(fs::metadata(&path).unwrap().len(), len);
+
+        assert_eq!(secrets.get("github:acme").unwrap().as_deref(), Some(new));
+        assert_eq!(hide_known(&format!("t {new}"), &secrets), "t ***");
+    }
+
+    #[test]
+    fn a_file_changed_too_recently_for_its_stamp_to_tell_a_rewrite_is_read_again_each_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.json");
+        let secrets = FileSecrets::new(&path);
+        secrets
+            .set("github:acme", "ghp_settle0old0value0123456789")
+            .unwrap();
+        assert!(secrets.get("github:acme").unwrap().is_some());
+        assert!(secrets.cache.lock().unwrap().is_none());
+
+        let stamp = FileStamp::of(&fs::metadata(&path).unwrap());
+        assert!(!stamp.settled());
+        let earlier = FileStamp {
+            mtime_sec: stamp.mtime_sec - 60,
+            ctime_sec: stamp.ctime_sec - 60,
+            ..stamp
+        };
+        assert!(earlier.settled());
+    }
+
+    #[test]
+    fn hider_hides_a_text_exactly_as_long_as_a_held_value_and_redacts_a_shorter_one() {
+        let values = vec![
+            "ghp_cache0test0token0value0123456789".to_owned(),
+            "a b c d e f g h i j k l m n o p".to_owned(),
+        ];
+        let hider = Hider::from_values(&values);
+        for value in &values {
+            assert_eq!(hider.hide(value), "***", "{value}");
+            let kept: String = value.chars().filter(|c| !is_gap(*c)).collect();
+            if value.chars().count() >= SPLIT_MIN {
+                assert_eq!(hider.hide(&kept), "***", "{kept}");
+            }
+        }
+        let url = "a://u:p@h";
+        assert!(url.len() < hider.min_bytes);
+        assert_ne!(hider.hide(url), url);
+        assert_eq!(hider.hide(url), redact(url));
     }
 }

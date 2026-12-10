@@ -664,9 +664,14 @@ async fn file(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiE
 
 fn hidden(mut value: Value, secrets: Option<&dyn Secrets>) -> Result<Value, ApiError> {
     secrets
-        .map_or(Err(Unreadable), |secrets| {
-            hide_answer(&mut value, &|text| secrets::hide_known(text, secrets))
+        .ok_or(Unreadable)
+        .and_then(|secrets| {
+            secrets::Hider::from_secrets(secrets).map_err(|error| {
+                tracing::warn!(%error, "answer hidden: the secret store could not be read");
+                Unreadable
+            })
         })
+        .and_then(|hider| hide_answer(&mut value, &|text| hider.hide(text)))
         .map(|()| value)
         .map_err(|Unreadable| {
             ApiError::Rejected(
@@ -1021,8 +1026,12 @@ impl View {
     /// when the secret store cannot be read, so nothing of it is shown.
     async fn hidden(&self, mut value: Value) -> Result<Value, ApiError> {
         let secrets = self.secrets.clone();
-        blocking(move || {
-            hide_strings(&mut value, &|text| secrets::hide_known(text, &*secrets)).map(|()| value)
+        blocking(move || match secrets::Hider::from_secrets(&*secrets) {
+            Ok(hider) => hide_strings(&mut value, &|text| hider.hide(text)).map(|()| value),
+            Err(error) => {
+                tracing::warn!(%error, "text hidden: the secret store could not be read");
+                Err(Unreadable)
+            }
         })
         .await?
         .map_err(|Unreadable| {
@@ -2164,10 +2173,13 @@ mod tests {
         #[test]
         fn the_route_hides_a_held_secret_in_every_string_and_drops_a_key_it_changes() {
             let store = holding_the_secret();
+            let before = store.reads();
 
             let Ok(shown) = hidden(answer(), Some(&store)) else {
                 panic!("a readable store refused the answer");
             };
+
+            assert_eq!(store.reads() - before, 1);
 
             assert!(!shown.to_string().contains(SECRET), "{shown}");
             assert_eq!(

@@ -3,8 +3,8 @@
 //! An item is not stored. It is read from what holds now, so it is raised as soon as its rule
 //! holds and cleared as soon as it no longer does. The UI polls the list, so a read loads only
 //! the records written since the read before it, never the whole store again. The factory
-//! statuses are the exception: each read takes in full the ones held of each project whose
-//! factory is on, one row per project and writing machine:
+//! statuses are the exception: a read after a store write takes in full the ones held of each
+//! project whose factory is on, one row per project and writing machine:
 //!
 //! | Item | Raised while | Read from |
 //! |---|---|---|
@@ -98,7 +98,7 @@ use crate::secrets::redact;
 use crate::sessions::STUCK_AFTER;
 use crate::store::factory::relay_read;
 use crate::store::{Store, StoreError};
-use crate::sync::{OFFLINE_AFTER, Peers, as_seen, lock, on_store};
+use crate::sync::{OFFLINE_AFTER, Peers, as_seen, at_one_revision, lock, on_store, store_revision};
 
 /// What an item is about, one per row of the spec's table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -334,11 +334,10 @@ impl Quiet {
 }
 
 /// What the factory's rows read beside the [`Fleet`].
-#[derive(Default)]
 pub struct FactoryFleet<'a> {
     /// Every status held of each project whose factory is on, from every writer, online or
     /// not. A project left out has none.
-    pub statuses: BTreeMap<ProjectId, Vec<(MachineId, FactoryStatus)>>,
+    pub statuses: &'a BTreeMap<ProjectId, Vec<(MachineId, FactoryStatus)>>,
     /// This machine's quiet, when it keeps one. Without it "factory idle" is raised only for a
     /// reason a status gives.
     pub quiet: Option<&'a Quiet>,
@@ -1140,6 +1139,15 @@ struct Held {
     /// The newest copy of each owner's records, deleted ones too: a closed terminal is what
     /// clears a "session failed" item.
     records: BTreeMap<MachineId, BTreeMap<Key, AnyRecord>>,
+    snap: Option<AttentionSnap>,
+}
+
+struct AttentionSnap {
+    revision: (u64, i64),
+    settings: SharedSettings,
+    statuses: Arc<BTreeMap<ProjectId, Vec<(MachineId, FactoryStatus)>>>,
+    relay: Arc<(Vec<HostSession>, Vec<ManualWorkspace>)>,
+    fleet: Option<(BTreeSet<MachineId>, Arc<Fleet>)>,
 }
 
 impl Held {
@@ -1244,42 +1252,108 @@ impl Attention {
         self
     }
 
+    fn cached(
+        &self,
+        held: &mut Held,
+        revision: (u64, i64),
+        online: &BTreeSet<MachineId>,
+    ) -> Option<Hit> {
+        let snap = held.snap.as_ref().filter(|s| s.revision == revision)?;
+        let (statuses, relay) = (Arc::clone(&snap.statuses), Arc::clone(&snap.relay));
+        let cached = snap
+            .fleet
+            .as_ref()
+            .filter(|(o, _)| o == online)
+            .map(|(_, fleet)| Arc::clone(fleet));
+        let fleet = match cached {
+            Some(fleet) => fleet,
+            None => {
+                let settings = snap.settings.clone();
+                let fleet = Arc::new(Fleet {
+                    me: self.me,
+                    records: held.as_seen(online),
+                    settings,
+                    online: online.clone(),
+                });
+                if let Some(snap) = held.snap.as_mut() {
+                    snap.fleet = Some((online.clone(), Arc::clone(&fleet)));
+                }
+                fleet
+            }
+        };
+        Some(Hit {
+            fleet,
+            statuses,
+            relay,
+        })
+    }
+
     /// Every item that stands now, ordered by kind and then id. Only the records written since
-    /// the last read are loaded, but the factory statuses of each project whose factory is on
-    /// are read in full on every call. Records are shown as [`Peers::state`] shows them, so an offline
+    /// the last read are loaded, and the factory statuses of each project whose factory is on are
+    /// read in full only when the store was written since. Records are shown as [`Peers::state`] shows them, so an offline
     /// machine's sessions and terminals are unreachable and raise nothing but its "machine
     /// offline" item.
     pub async fn items(&self) -> Result<Vec<Item>, StoreError> {
         let online = self.peers.online();
-        let (records, settings, statuses, relay) = on_store(&self.store, {
-            let (held, online) = (Arc::clone(&self.held), online.clone());
-            move |store| {
-                let mut held = lock(&held);
-                held.load(store)?;
-                let settings = store.settings()?;
-                let mut statuses = BTreeMap::new();
-                for project in factory_on(&settings) {
-                    statuses.insert(project.id, store.statuses(project.id)?);
+        let revision = store_revision(&self.store).await?;
+        let hit = self.cached(&mut lock(&self.held), revision, &online);
+
+        let (fleet, statuses, relay) = match hit {
+            Some(Hit {
+                fleet,
+                statuses,
+                relay,
+            }) => (fleet, statuses, relay),
+            None => {
+                let load = on_store(&self.store, {
+                    let (held, online) = (Arc::clone(&self.held), online.clone());
+                    move |store| {
+                        let mut held = lock(&held);
+                        held.load(store)?;
+                        let settings = store.settings()?;
+                        let mut statuses = BTreeMap::new();
+                        for project in factory_on(&settings) {
+                            statuses.insert(project.id, store.statuses(project.id)?);
+                        }
+                        let relay = match (
+                            relay_read("attention", store.host_sessions())?,
+                            relay_read("attention", store.manual_workspaces())?,
+                        ) {
+                            (Some(sessions), Some(workspaces)) => (sessions, workspaces),
+                            _ => Default::default(),
+                        };
+                        Ok::<_, StoreError>((
+                            held.as_seen(&online),
+                            settings,
+                            Arc::new(statuses),
+                            Arc::new(relay),
+                        ))
+                    }
+                });
+                let ((records, settings, statuses, relay), save_rev) =
+                    at_one_revision(&self.store, revision, load).await?;
+                let fleet = Arc::new(Fleet {
+                    me: self.me,
+                    records,
+                    settings: settings.clone(),
+                    online: online.clone(),
+                });
+                if let Some(revision) = save_rev {
+                    let mut held = lock(&self.held);
+                    held.snap = Some(AttentionSnap {
+                        revision,
+                        settings,
+                        statuses: Arc::clone(&statuses),
+                        relay: Arc::clone(&relay),
+                        fleet: Some((online.clone(), Arc::clone(&fleet))),
+                    });
                 }
-                let relay = match (
-                    relay_read("attention", store.host_sessions())?,
-                    relay_read("attention", store.manual_workspaces())?,
-                ) {
-                    (Some(sessions), Some(workspaces)) => (sessions, workspaces),
-                    _ => Default::default(),
-                };
-                Ok::<_, StoreError>((held.as_seen(&online), settings, statuses, relay))
+                (fleet, statuses, relay)
             }
-        })
-        .await?;
-        let fleet = Fleet {
-            me: self.me,
-            records,
-            settings,
-            online,
         };
+
         let factory = FactoryFleet {
-            statuses,
+            statuses: &statuses,
             quiet: self.quiet.as_deref(),
             marks: self.marks.as_deref(),
         };
@@ -1291,6 +1365,12 @@ impl Attention {
         items.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
         Ok(items)
     }
+}
+
+struct Hit {
+    fleet: Arc<Fleet>,
+    statuses: Arc<BTreeMap<ProjectId, Vec<(MachineId, FactoryStatus)>>>,
+    relay: Arc<(Vec<HostSession>, Vec<ManualWorkspace>)>,
 }
 
 #[derive(Debug)]
@@ -1750,7 +1830,7 @@ mod tests {
                 online: self.online.clone(),
             };
             let factory = FactoryFleet {
-                statuses: self.statuses.clone(),
+                statuses: &self.statuses,
                 quiet: self.quiet.as_ref().map(|(_, q)| q),
                 marks: Some(&self.marked),
             };
@@ -4662,8 +4742,16 @@ mod tests {
         let kinds = |items: Vec<Item>| items.into_iter().map(|i| i.kind).collect::<Vec<_>>();
 
         assert_eq!(kinds(attention.items().await.unwrap()), []);
+        let read_at = store.lock().unwrap().revision().unwrap();
         clock.advance(10 * MINUTE);
         assert_eq!(kinds(attention.items().await.unwrap()), [Kind::FactoryIdle]);
+        assert_eq!(store.lock().unwrap().revision().unwrap(), read_at);
+        assert!(
+            lock(&attention.held)
+                .snap
+                .as_ref()
+                .is_some_and(|snap| snap.revision == read_at)
+        );
         freshness.held(project);
         assert_eq!(kinds(attention.items().await.unwrap()), []);
     }
@@ -4699,6 +4787,26 @@ mod tests {
             !kinds.contains(&("machine_offline".to_owned(), peer)),
             "{kinds:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_peer_heard_with_no_store_write_drops_its_offline_item_and_keeps_the_sources() {
+        let world = World::new();
+        let (peer, machines) = (world.peer, world.settings.machines.clone());
+        let served = Served::new(|_, settings| settings.machines = machines).await;
+        let offline = ("machine_offline".to_owned(), peer.to_string());
+        let sourced = ("gateway_unhealthy".to_owned(), served.me.to_string());
+        for _ in 0..2 {
+            let kinds = served.kinds().await;
+            assert!(kinds.contains(&offline), "{kinds:?}");
+            assert!(kinds.contains(&sourced), "{kinds:?}");
+        }
+        served.hear(peer).await;
+        for _ in 0..2 {
+            let kinds = served.kinds().await;
+            assert!(!kinds.contains(&offline), "{kinds:?}");
+            assert!(kinds.contains(&sourced), "{kinds:?}");
+        }
     }
 
     #[test]
