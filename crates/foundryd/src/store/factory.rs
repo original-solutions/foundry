@@ -299,17 +299,55 @@ impl Store {
         record: &FactoryRecord,
         from: MachineId,
     ) -> Result<Applied, StoreError> {
-        if record.owner != from {
-            return Ok(Applied::NotOwner);
+        let applied = std::cell::Cell::new(Applied::Stale);
+        self.apply_factory_batch(
+            std::slice::from_ref(record),
+            from,
+            |_| applied.set(Applied::Stored),
+            |_| applied.set(Applied::NotOwner),
+        )?;
+        Ok(applied.get())
+    }
+
+    pub fn apply_factory_batch(
+        &mut self,
+        records: &[FactoryRecord],
+        from: MachineId,
+        mut on_stored: impl FnMut(&FactoryRecord),
+        mut on_not_owner: impl FnMut(&FactoryRecord),
+    ) -> Result<(), StoreError> {
+        if records.is_empty() {
+            return Ok(());
         }
         #[cfg(test)]
-        self.fault(super::Op::ApplyFactory)?;
+        let faults = &self.faults;
+        let from_str = from.to_string();
         let tx = self.conn.transaction()?;
-        let applied = apply_factory_in_tx(&tx, record)?;
-        if applied == Applied::Stored {
+        let mut stored = Vec::new();
+        let mut buf = Vec::with_capacity(512);
+        let outcome: Result<(), StoreError> = (|| {
+            for (idx, record) in records.iter().enumerate() {
+                if record.owner != from {
+                    on_not_owner(record);
+                    continue;
+                }
+                #[cfg(test)]
+                super::fault_on(faults, super::Op::ApplyFactory)?;
+                match apply_factory_in_tx(&tx, record, &from_str, &mut buf)? {
+                    Applied::Stored => stored.push(idx),
+                    Applied::Stale => {}
+                    Applied::NotOwner => on_not_owner(record),
+                }
+            }
+            Ok(())
+        })();
+        if !stored.is_empty() {
             tx.commit()?;
+            for i in stored {
+                on_stored(&records[i]);
+            }
         }
-        Ok(applied)
+        outcome
     }
 
     /// Where this machine stands with `peer` in asking it for its factory records from zero:
@@ -1190,6 +1228,8 @@ fn warn_unreadable_host_run(conn: &Connection, id: &str, version: i64, error: &S
 fn apply_factory_in_tx(
     tx: &Transaction<'_>,
     record: &FactoryRecord,
+    owner: &str,
+    buf: &mut Vec<u8>,
 ) -> Result<Applied, StoreError> {
     let version = to_sql("version", record.version)?;
     // A generation is read back from the stored JSON as a whole number SQLite holds (by
@@ -1215,7 +1255,6 @@ fn apply_factory_in_tx(
         _ => {}
     }
     let key = record.key();
-    let owner = record.owner.to_string();
 
     let held: Option<(String, i64)> = tx
         .prepare_cached("SELECT owner, version FROM factory_records WHERE kind = ?1 AND id = ?2")?
@@ -1228,7 +1267,9 @@ fn apply_factory_in_tx(
         Some((_, held_version)) if version <= held_version => return Ok(Applied::Stale),
         _ => {}
     }
-    let json = serde_json::to_string(record)?;
+    buf.clear();
+    serde_json::to_writer(&mut *buf, record)?;
+    let json = std::str::from_utf8(buf).expect("serde_json emits valid utf-8");
     tx.prepare_cached(
         "INSERT INTO factory_records (kind, id, owner, version, record)
          VALUES (?1, ?2, ?3, ?4, ?5)
@@ -2046,5 +2087,90 @@ mod host_sessions {
             store.apply_factory(&workspace(owner, 1), owner).unwrap(),
             Applied::Stored
         );
+    }
+}
+
+#[cfg(test)]
+mod perf_factory_batch {
+    use foundry_proto::factory::{FactoryBody, FactoryRecord, RunEvent, RunId};
+    use foundry_proto::ids::MachineId;
+    use tempfile::TempDir;
+
+    use crate::store::{Op, Store};
+
+    fn open() -> (TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        (dir, store)
+    }
+
+    fn event(owner: MachineId, version: u64) -> FactoryRecord {
+        FactoryRecord {
+            owner,
+            version,
+            body: FactoryBody::RunEvent(RunEvent {
+                run: RunId::new("acme/batch", 1, 1).unwrap(),
+                generation: 1,
+                ts: "2026-12-10T00:00:00Z".into(),
+                ms: version,
+                event: "step".into(),
+                data: serde_json::json!({"v": version}),
+                cause: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn apply_factory_batch_stores_filters_and_commits_prefix_on_fault() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let other = MachineId::random();
+        let batch = vec![
+            event(owner, 1),
+            event(other, 2),
+            event(owner, 1),
+            event(owner, 3),
+        ];
+        let mut stored_versions = Vec::new();
+        let mut refused_versions = Vec::new();
+        store
+            .apply_factory_batch(
+                &batch,
+                owner,
+                |r| stored_versions.push(r.version),
+                |r| refused_versions.push(r.version),
+            )
+            .unwrap();
+        assert_eq!(stored_versions, vec![1, 3]);
+        assert_eq!(refused_versions, vec![2]);
+        assert_eq!(store.factory_versions().unwrap().get(&owner), Some(&3));
+
+        let next = vec![event(owner, 4), event(owner, 5)];
+        store.fail(Op::ApplyFactory, 1);
+        let mut prefix_stored = Vec::new();
+        let err =
+            store.apply_factory_batch(&next, owner, |r| prefix_stored.push(r.version), |_| {});
+        assert!(err.is_err());
+        assert!(prefix_stored.is_empty());
+
+        let too_large = vec![
+            event(owner, 4),
+            FactoryRecord {
+                owner,
+                version: u64::MAX,
+                ..event(owner, 5)
+            },
+            event(owner, 6),
+        ];
+        let mut partial_stored = Vec::new();
+        let err = store.apply_factory_batch(
+            &too_large,
+            owner,
+            |r| partial_stored.push(r.version),
+            |_| {},
+        );
+        assert!(err.is_err());
+        assert_eq!(partial_stored, vec![4]);
+        assert_eq!(store.factory_versions().unwrap().get(&owner), Some(&4));
     }
 }
