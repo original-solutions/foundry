@@ -2505,6 +2505,27 @@ fn a_create_whose_setup_cannot_start_is_201_with_the_workspace_and_its_error_hid
 }
 
 #[test]
+fn a_create_carrying_a_login_that_is_none_of_the_projects_is_422_and_makes_nothing() {
+    isolated(
+        "a_create_carrying_a_login_that_is_none_of_the_projects_is_422_and_makes_nothing",
+        || async {
+            let pair = Pair::start().await;
+            let mut create = pair.create("fac/12-1", json!({"kind": "none"}));
+            create["login"] = json!("stranger");
+            let (status, text) = pair.call("/api/factory/workspaces", Some(create)).await;
+            assert_eq!(status, 422, "{text}");
+            assert!(text.contains("stranger"), "{text}");
+            assert!(
+                pair.b()
+                    .held(|r| matches!(r, AnyRecord::Workspace(w) if w.body.branch == "fac/12-1"))
+                    .is_none(),
+                "nothing was made on B"
+            );
+        },
+    );
+}
+
+#[test]
 fn two_starts_sent_at_once_start_one_session_and_both_answer_with_it() {
     isolated(
         "two_starts_sent_at_once_start_one_session_and_both_answer_with_it",
