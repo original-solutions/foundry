@@ -1,7 +1,7 @@
 //! A machine that is cut off ends its factory sessions (G10).
 //!
 //! Every [`TICK`] this machine looks at the factory sessions it runs, by project, and ends
-//! them through [`Sessions::end_factory`] when, for [`CUT_OFF_AFTER`], it has neither held the
+//! them through [`Sessions::cut_off_factory`] when, for [`CUT_OFF_AFTER`], it has neither held the
 //! project's lease nor heard from its holder: [`Freshness::since_holding`] says how long that
 //! is, and only the lease pushed here or a holding status at the highest generation seen
 //! counts there, so a not-holding status, from this machine's own coordinator or any other,
@@ -129,7 +129,7 @@ impl Cutoff {
                 continue;
             }
             for workspace in workspaces {
-                match self.sessions.end_factory(workspace).await {
+                match self.sessions.cut_off_factory(workspace).await {
                     Ok(()) => {
                         tracing::warn!(
                             %project,
@@ -660,6 +660,20 @@ mod tests {
         assert_eq!(cutoff.tick().await, [cut_in]);
         f.until_ended(cut_session).await;
         f.assert_runs(held_session).await;
+    }
+
+    #[tokio::test]
+    async fn a_factory_session_the_cut_off_ends_reads_failed() {
+        let f = Fx::new().await;
+        let (project, workspace) = (ProjectId::random(), WorkspaceId::random());
+        let session = f.start_factory(workspace, project).await;
+        let mut cutoff = f.cutoff();
+        assert_eq!(cutoff.tick().await, []);
+
+        f.clock.advance(CUT_OFF_AFTER);
+        assert_eq!(cutoff.tick().await, [workspace]);
+        f.until_ended(session).await;
+        assert_eq!(f.state(session), Some(SessionState::Failed));
     }
 
     #[tokio::test]
