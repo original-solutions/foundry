@@ -659,24 +659,7 @@ pub fn put_file<G: Gh + ?Sized>(
         commit.push("-f".to_string());
         commit.push(format!("sha={blob}"));
     }
-    call(gh, &commit).inspect_err(|_| {
-        let _ = delete_branch(gh, repo, branch);
-    })
-}
-
-pub fn delete_branch<G: Gh + ?Sized>(gh: &G, repo: &str, branch: &str) -> Result<(), TrackerError> {
-    if !is_plain_branch(branch) {
-        return Err(invalid_argument(branch, "a plain branch name"));
-    }
-    call(
-        gh,
-        &[
-            "api".to_string(),
-            "-X".to_string(),
-            "DELETE".to_string(),
-            format!("repos/{repo}/git/refs/heads/{branch}"),
-        ],
-    )
+    call(gh, &commit)
 }
 
 pub fn open_pull_request<G: Gh + ?Sized>(
@@ -2570,77 +2553,23 @@ mod proposing_a_file {
         assert_eq!(fake.calls(), vec![read_call(), branch_call()]);
     }
 
-    fn delete_call() -> Vec<String> {
-        args(&[
-            "api",
-            "-X",
-            "DELETE",
-            "repos/rawphp/softfac/git/refs/heads/foundry/config-1765324800",
-        ])
-    }
-
     #[test]
-    fn put_file_whose_commit_fails_deletes_the_branch_it_made_and_answers_the_commit_error() {
+    fn put_file_whose_commit_fails_answers_the_commit_error_and_calls_nothing_more() {
         let fake = FakeTracker::new();
         fake.on(read_call(), Answer::ok(file_reply()))
             .on(branch_call(), Answer::ok("{}"))
             .on(
                 commit_call(ENCODED, Some(BLOB)),
                 Answer::fail(1, "sha does not match (HTTP 409)\n"),
-            )
-            .on(delete_call(), Answer::ok(""));
+            );
         let error = fake
             .put_file(REPO, HEAD, BRANCH, ".dw/config.yml", TEXT, MESSAGE)
             .unwrap_err();
         assert!(error.to_string().contains("sha does not match"), "{error}");
         assert_eq!(
             fake.calls(),
-            vec![
-                read_call(),
-                branch_call(),
-                commit_call(ENCODED, Some(BLOB)),
-                delete_call()
-            ]
+            vec![read_call(), branch_call(), commit_call(ENCODED, Some(BLOB))]
         );
-    }
-
-    #[test]
-    fn put_file_whose_commit_and_cleanup_both_fail_answers_the_commit_error() {
-        let fake = FakeTracker::new();
-        fake.on(read_call(), not_found())
-            .on(branch_call(), Answer::ok("{}"))
-            .on(
-                commit_call(ENCODED, None),
-                Answer::fail(1, "sha does not match (HTTP 409)\n"),
-            )
-            .on(delete_call(), Answer::fail(1, "HTTP 422: gone\n"));
-        let error = fake
-            .put_file(REPO, HEAD, BRANCH, ".dw/config.yml", TEXT, MESSAGE)
-            .unwrap_err();
-        assert!(error.to_string().contains("sha does not match"), "{error}");
-        assert!(!error.to_string().contains("gone"), "{error}");
-    }
-
-    #[test]
-    fn delete_branch_deletes_the_branch_ref() {
-        let fake = FakeTracker::new();
-        fake.on(delete_call(), Answer::ok(""));
-        fake.delete_branch(REPO, BRANCH).unwrap();
-        assert_eq!(fake.calls(), vec![delete_call()]);
-    }
-
-    #[test]
-    fn delete_branch_refuses_a_name_that_could_leave_its_place_before_any_call() {
-        let fake = FakeTracker::new();
-        for branch in ["-x", "", "foundry/../main", "foundry//config"] {
-            let error = fake.delete_branch(REPO, branch).unwrap_err();
-            assert_eq!(
-                kind_of(&error),
-                Some(OtherKind::InvalidArgument),
-                "{branch}: {error}"
-            );
-        }
-        assert!(fake.calls().is_empty());
     }
 
     #[test]
@@ -2746,8 +2675,7 @@ mod proposing_a_file {
     }
 
     #[test]
-    fn a_hiding_tracker_puts_a_file_opens_a_pull_request_and_deletes_a_branch_through_the_tracker_it_wraps()
-     {
+    fn a_hiding_tracker_puts_a_file_and_opens_a_pull_request_through_the_tracker_it_wraps() {
         let fake = Arc::new(FakeTracker::new());
         fake.on(read_call(), not_found())
             .on(branch_call(), Answer::ok("{}"))
@@ -2757,8 +2685,7 @@ mod proposing_a_file {
                 Answer::ok(
                     "{\"number\":7,\"html_url\":\"https://github.com/rawphp/softfac/pull/7\"}",
                 ),
-            )
-            .on(delete_call(), Answer::ok(""));
+            );
         let hiding = Hiding::new(fake.clone(), Arc::new(|text: &str| text.to_owned()));
         hiding
             .put_file(REPO, HEAD, BRANCH, ".dw/config.yml", TEXT, MESSAGE)
@@ -2766,7 +2693,6 @@ mod proposing_a_file {
         let opened = hiding
             .open_pull_request(REPO, BRANCH, "main", MESSAGE, "Proposed\nthrough Foundry.")
             .unwrap();
-        hiding.delete_branch(REPO, BRANCH).unwrap();
         assert_eq!(opened.0, 7);
         assert_eq!(
             fake.calls(),
@@ -2774,8 +2700,7 @@ mod proposing_a_file {
                 read_call(),
                 branch_call(),
                 commit_call(ENCODED, None),
-                pull_call(),
-                delete_call()
+                pull_call()
             ]
         );
     }
