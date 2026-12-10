@@ -315,9 +315,9 @@ impl Inner {
         }
         let mut env: Vec<(String, String)> = crate::git_auth::helpers_off_env()
             .into_iter()
-            .filter(|(key, _)| key != "GITHUB_TOKEN")
+            .filter(|(key, _)| key != super::REVIEW_TOKEN_VAR)
             .collect();
-        env.push(("GITHUB_TOKEN".into(), review.token.clone()));
+        env.push((super::REVIEW_TOKEN_VAR.into(), review.token.clone()));
         let Some(url) = crate::sessions::gateway_url(self.gateway_url.clone()) else {
             return Ok(env);
         };

@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use foundryd::clock::{self, Clock};
 use foundryd::process::{drain, kill_group};
+use foundryd::workspaces::REVIEW_TOKEN_VAR;
 use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::libc;
@@ -30,7 +31,6 @@ const RESULT: &str = ".factory/review-result.txt";
 const STATE: &str = ".factory/review-state.json";
 const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
 const REVIEW_FILE: &str = ".review.md";
-const TOKEN_VAR: &str = "GITHUB_TOKEN";
 const HIDDEN: &str = "[hidden]";
 
 const DONE: u8 = 0;
@@ -64,7 +64,7 @@ impl Tools {
             git: PathBuf::from(GIT),
             limit: LIMIT,
             clock: clock::system(),
-            token: std::env::var(TOKEN_VAR)
+            token: std::env::var(REVIEW_TOKEN_VAR)
                 .ok()
                 .filter(|token| !token.is_empty()),
         }

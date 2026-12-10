@@ -1299,6 +1299,31 @@ mod session_credentials {
         );
     }
 
+    const REVIEW_TOKEN_NAMERS: &[(&str, &str)] = &[
+        (
+            "factory/github/gh.rs",
+            "gh runs with the variable removed from its environment",
+        ),
+        (
+            "git_auth.rs",
+            "helpers_off_env blanks the variable a terminal could inherit",
+        ),
+        (
+            "workspaces/mod.rs",
+            "REVIEW_TOKEN_VAR names the review terminal's token, which create sets and the review round reads",
+        ),
+    ];
+
+    #[test]
+    fn only_review_token_var_names_the_review_terminals_token() {
+        assert_eq!(
+            files_with_string("GITHUB_TOKEN"),
+            listed(REVIEW_TOKEN_NAMERS)
+        );
+        assert!(names("workspaces/review.rs", "REVIEW_TOKEN_VAR"));
+        assert!(names("workspaces/create.rs", "REVIEW_TOKEN_VAR"));
+    }
+
     fn listed(pins: &[(&str, &str)]) -> BTreeSet<String> {
         pins.iter().map(|(path, _)| path.to_string()).collect()
     }
