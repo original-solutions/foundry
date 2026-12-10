@@ -4923,7 +4923,7 @@ mod perf_store_changes {
         rx.borrow_and_update();
 
         let tx = store.conn.transaction().unwrap();
-        tx.execute("DELETE FROM usage", []).unwrap();
+        tx.execute("DELETE FROM usage WHERE at >= 0", []).unwrap();
         tx.commit().unwrap();
         let after_two = store.revision().unwrap();
         assert_ne!(after_two, after_one);
@@ -4939,6 +4939,33 @@ mod perf_store_changes {
         drop(tx);
         store.settings().unwrap();
         assert_eq!(store.revision().unwrap(), after_two);
+        assert!(!rx.has_changed().unwrap());
+    }
+
+    #[test]
+    fn reads_that_note_warnings_in_temp_tables_leave_the_revision_alone() {
+        let (_dir, store) = open();
+        let owner = MachineId::random();
+        let mut body = serde_json::to_value(held_body(&["a"])).unwrap();
+        body["logins"] = serde_json::json!("from a newer build");
+        insert_unreadable_factory(&store, owner, 1, "machine_held", &owner.to_string(), body);
+        store
+            .conn
+            .execute(
+                "INSERT INTO factory_records (kind, id, owner, version, record)
+                 VALUES ('run_event', 'x/unreadable/1', 'not a machine', 1, '{}')",
+                [],
+            )
+            .unwrap();
+        let mut rx = store.changes();
+        rx.borrow_and_update();
+        let before = store.revision().unwrap();
+        for _ in 0..2 {
+            store.helds().unwrap();
+            store.factory_versions().unwrap();
+            store.host_sessions().unwrap();
+        }
+        assert_eq!(store.revision().unwrap(), before);
         assert!(!rx.has_changed().unwrap());
     }
 }
