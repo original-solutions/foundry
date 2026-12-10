@@ -209,6 +209,7 @@ fn empty(send: &Sender<String>) -> bool {
 /// a [`TICK`], and says whether it did.
 async fn drained(send: &Sender<String>) -> bool {
     let start = Instant::now();
+    let mut step = 0u32;
     loop {
         if send.is_closed() {
             return false;
@@ -219,7 +220,18 @@ async fn drained(send: &Sender<String>) -> bool {
         if start.elapsed() >= TICK {
             return false;
         }
-        tokio::time::sleep(DRAIN_POLL).await;
+        if step < 4 {
+            tokio::task::yield_now().await;
+        } else {
+            let delay = match step {
+                4 => Duration::from_micros(200),
+                5 => Duration::from_millis(1),
+                6 => Duration::from_millis(4),
+                _ => DRAIN_POLL,
+            };
+            tokio::time::sleep(delay).await;
+        }
+        step = step.saturating_add(1);
     }
 }
 
@@ -1276,5 +1288,30 @@ mod tests {
         assert!(recv.try_recv().is_err(), "the heartbeat took a slot");
         drop(recv);
         assert!(!beat(&send, &open), "a closed queue did not end the link");
+    }
+}
+
+#[cfg(test)]
+mod perf_drain {
+    use tokio::time::Instant;
+
+    use super::{DRAIN_POLL, drained};
+
+    #[tokio::test]
+    async fn drained_wakes_immediately_when_receiver_pops_without_waiting_a_poll_interval() {
+        let (send, mut recv) = tokio::sync::mpsc::channel::<String>(4);
+        send.send("batch".to_owned()).await.unwrap();
+        let popper = tokio::spawn(async move {
+            let _ = recv.recv().await;
+            recv
+        });
+        let start = Instant::now();
+        assert!(drained(&send).await);
+        let elapsed = start.elapsed();
+        let _recv = popper.await.unwrap();
+        assert!(
+            elapsed < DRAIN_POLL / 2,
+            "drained took {elapsed:?}, expected well below {DRAIN_POLL:?}"
+        );
     }
 }
