@@ -191,6 +191,7 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         if out.numbered.len() != before_numbered {
             out.seq = out.seq.saturating_add(1);
         }
+        debug_assert_eq!(out, by_rule(first, second));
         return out;
     }
     by_rule(first, second)

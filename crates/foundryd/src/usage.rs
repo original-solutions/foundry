@@ -18,7 +18,7 @@ use serde::Serialize;
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 use tokio::time::MissedTickBehavior;
 
-use crate::store::{Store, UsageRow};
+use crate::store::{Store, Sums, UsageRow};
 
 /// How often this machine records its utilisation.
 pub const USAGE_EVERY: Duration = Duration::from_secs(60);
@@ -228,47 +228,6 @@ pub fn range_from(days: u32, now: i64) -> Option<i64> {
     )
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Sums {
-    pub minutes: u32,
-    pub cpu: f64,
-    pub cpu_max: f64,
-    pub memory: f64,
-    pub memory_max: f64,
-}
-
-impl Sums {
-    pub fn minute(cpu: f64, memory: f64) -> Self {
-        Self {
-            minutes: 1,
-            cpu,
-            cpu_max: cpu,
-            memory,
-            memory_max: memory,
-        }
-    }
-
-    pub fn add(&mut self, other: Sums) {
-        self.minutes += other.minutes;
-        self.cpu += other.cpu;
-        self.cpu_max = self.cpu_max.max(other.cpu_max);
-        self.memory += other.memory;
-        self.memory_max = self.memory_max.max(other.memory_max);
-    }
-
-    fn point(self, at: i64) -> Point {
-        let minutes = f64::from(self.minutes);
-        Point {
-            at,
-            minutes: self.minutes,
-            cpu_mean: self.cpu / minutes,
-            cpu_max: self.cpu_max,
-            memory_mean: self.memory / minutes,
-            memory_max: self.memory_max,
-        }
-    }
-}
-
 /// `rows` from the range of `days` ending `now`, in that range's buckets. Rows outside the
 /// range are left out. `None` for a range with no bucket size.
 pub fn buckets(days: u32, rows: &[UsageRow], now: i64) -> Option<Usage> {
@@ -302,9 +261,21 @@ fn in_buckets(days: u32, sums: impl IntoIterator<Item = (i64, Sums)>, now: i64) 
         to: now,
         points: buckets
             .into_iter()
-            .map(|(at, sums)| sums.point(at))
+            .map(|(at, sums)| point(at, sums))
             .collect(),
     })
+}
+
+fn point(at: i64, sums: Sums) -> Point {
+    let minutes = f64::from(sums.minutes);
+    Point {
+        at,
+        minutes: sums.minutes,
+        cpu_mean: sums.cpu / minutes,
+        cpu_max: sums.cpu_max,
+        memory_mean: sums.memory / minutes,
+        memory_max: sums.memory_max,
+    }
 }
 
 #[cfg(test)]

@@ -532,8 +532,8 @@ impl Store {
     }
 
     /// Whether any writer has stored an event of `run` named `event`, whatever its data. The
-    /// store answers yes or no and hands back no row of the run, though it reads the run's rows
-    /// up to the first one so named ([`HAS_EVENT`]). A row this build cannot read as a run
+    /// store answers yes or no and hands back no row of the run; it seeks the run's rows so
+    /// named and reads no other ([`HAS_EVENT`]). A row this build cannot read as a run
     /// event, JSON or not, names no event.
     pub fn run_has_event(&self, run: &RunId, event: &str) -> Result<bool, StoreError> {
         let (from, to) = range(&run.to_string());

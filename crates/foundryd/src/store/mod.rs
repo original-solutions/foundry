@@ -16,8 +16,6 @@ use foundry_proto::settings::SharedSettings;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use crate::usage::Sums;
-
 pub mod factory;
 #[cfg(test)]
 mod settings_tests;
@@ -114,11 +112,7 @@ const MIGRATIONS: &[&str] = &[
      CREATE INDEX records_live_workspaces
          ON records (version)
          WHERE kind = 'workspace'
-             AND CASE WHEN json_valid(record) THEN json_extract(record, '$.deleted') END IS NOT 1;
-     CREATE INDEX records_live_sessions_by_owner
-         ON records (owner)
-         WHERE kind = 'session' AND json_valid(record) AND json_extract(record, '$.deleted') = 0
-             AND json_extract(record, '$.body.state') NOT IN ('finished', 'failed');",
+             AND CASE WHEN json_valid(record) THEN json_extract(record, '$.deleted') END IS NOT 1;",
 ];
 
 /// The session row with an id, by the records table's key.
@@ -142,6 +136,35 @@ pub struct UsageRow {
     pub cpu: f64,
     /// Memory in use at the minute's end, 0 to 100.
     pub memory: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sums {
+    pub minutes: u32,
+    pub cpu: f64,
+    pub cpu_max: f64,
+    pub memory: f64,
+    pub memory_max: f64,
+}
+
+impl Sums {
+    pub fn minute(cpu: f64, memory: f64) -> Self {
+        Self {
+            minutes: 1,
+            cpu,
+            cpu_max: cpu,
+            memory,
+            memory_max: memory,
+        }
+    }
+
+    pub fn add(&mut self, other: Sums) {
+        self.minutes += other.minutes;
+        self.cpu += other.cpu;
+        self.cpu_max = self.cpu_max.max(other.cpu_max);
+        self.memory += other.memory;
+        self.memory_max = self.memory_max.max(other.memory_max);
+    }
 }
 
 /// What [`Store::apply`] did with a record.
@@ -499,14 +522,12 @@ impl Store {
         Ok(records)
     }
 
-    /// Live sessions owned by `owner`, as [`Record::is_live`] decides. Only the rows
-    /// `records_live_sessions_by_owner` holds for `owner` are read.
+    /// Live sessions owned by `owner`, as [`Record::is_live`] decides. Only the session rows
+    /// of `owner` are read, by `records_by_owner_kind`.
     pub fn live_session_count(&self, owner: MachineId) -> Result<u32, StoreError> {
         let mut query = self.conn.prepare_cached(
-            "SELECT record FROM records INDEXED BY records_live_sessions_by_owner \
-             WHERE kind = 'session' AND owner = ?1 \
-             AND json_valid(record) AND json_extract(record, '$.deleted') = 0 \
-             AND json_extract(record, '$.body.state') NOT IN ('finished', 'failed')",
+            "SELECT record FROM records INDEXED BY records_by_owner_kind \
+             WHERE owner = ?1 AND kind = 'session'",
         )?;
         let rows = query.query_map(params![owner.to_string()], |row| row.get::<_, String>(0))?;
         let mut live: usize = 0;

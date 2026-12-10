@@ -617,6 +617,99 @@ fn migrations_run_on_an_empty_file() {
 }
 
 #[test]
+fn the_index_step_runs_over_rows_an_older_build_left_and_that_build_still_opens_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("foundry.db");
+    let owner = MachineId::random();
+    let run = run_id("rawphp/softfac", 2, 1);
+    let raw_factory = |conn: &rusqlite::Connection,
+                       kind: &str,
+                       id: &str,
+                       version: i64,
+                       record: &str| {
+        conn.execute(
+            "INSERT INTO factory_records (kind, id, owner, version, record) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![kind, id, owner.to_string(), version, record],
+        )
+        .unwrap();
+    };
+    {
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
+        migrate(&mut conn, 5).unwrap();
+        let mut old = Store {
+            conn,
+            usage_rollup: RefCell::new(None),
+            faults: Default::default(),
+        };
+        old.apply(&workspace(owner, 1), owner).unwrap();
+        let AnyRecord::Workspace(mut gone) = workspace(owner, 2) else {
+            unreachable!()
+        };
+        gone.deleted = true;
+        gone.body.id = WorkspaceId(uuid::Uuid::from_u128(9));
+        old.apply(&AnyRecord::Workspace(gone), owner).unwrap();
+        old.apply(&session(owner, 3), owner).unwrap();
+        insert_unreadable(&old, owner, 4, "printer", "not json");
+        old.apply_factory(&run_event(owner, 1, &run, 1, 1), owner)
+            .unwrap();
+        raw_factory(&old.conn, "run_event", "zz/not-json", 2, "not json");
+        raw_factory(&old.conn, "host_session", "h", 7, "{}");
+        raw_factory(&old.conn, "host_workspace", "w", 5, "not json");
+    }
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
+    let live: Vec<_> = store
+        .live_workspaces()
+        .unwrap()
+        .into_iter()
+        .map(|r| r.body.id)
+        .collect();
+    assert_eq!(live, [WorkspaceId(uuid::Uuid::from_u128(1))]);
+    assert_eq!(store.live_session_count(owner).unwrap(), 1);
+    assert_eq!(store.relay_versions().unwrap(), [(owner, 7)].into());
+    assert_eq!(
+        store.runs_of("rawphp/softfac").unwrap(),
+        std::slice::from_ref(&run)
+    );
+    assert!(store.run_has_event(&run, "step_changed").unwrap());
+    drop(store);
+
+    let mut conn = rusqlite::Connection::open(&path).unwrap();
+    migrate(&mut conn, 5).unwrap();
+    assert_eq!(user_version(&conn).unwrap(), MIGRATIONS.len());
+    let mut older = Store {
+        conn,
+        usage_rollup: RefCell::new(None),
+        faults: Default::default(),
+    };
+    let AnyRecord::Workspace(mut gone) = workspace(owner, 10) else {
+        unreachable!()
+    };
+    gone.deleted = true;
+    assert_eq!(
+        older.apply(&AnyRecord::Workspace(gone), owner).unwrap(),
+        Applied::Stored
+    );
+    let workspaces: i64 = older
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM records WHERE kind = 'workspace' AND owner = ?1",
+            [owner.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(workspaces, 2);
+    drop(older);
+    assert!(
+        Store::open(&path)
+            .unwrap()
+            .live_workspaces()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn migrations_run_on_every_earlier_schema_and_keep_what_it_held() {
     for earlier in 0..MIGRATIONS.len() {
         let dir = tempfile::tempdir().unwrap();
@@ -4574,13 +4667,11 @@ mod perf_indexes {
 
         let live_sess = plan(
             &store,
-            "SELECT COUNT(*) FROM records INDEXED BY records_live_sessions_by_owner \
-             WHERE kind = 'session' AND owner = 'x' \
-             AND json_valid(record) AND json_extract(record, '$.deleted') = 0 \
-             AND json_extract(record, '$.body.state') NOT IN ('finished', 'failed')",
+            "SELECT record FROM records INDEXED BY records_by_owner_kind \
+             WHERE owner = 'x' AND kind = 'session'",
         );
         assert!(
-            live_sess.contains("records_live_sessions_by_owner"),
+            live_sess.contains("records_by_owner_kind"),
             "live_session_count plan: {live_sess}"
         );
     }
