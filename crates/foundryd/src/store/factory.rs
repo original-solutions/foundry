@@ -342,7 +342,7 @@ impl Store {
             Ok(())
         })();
         if !stored.is_empty() {
-            self.writes.commit(tx)?;
+            tx.commit()?;
             if stored
                 .iter()
                 .any(|&i| matches!(records[i].body, FactoryBody::Turn(_) | FactoryBody::Held(_)))
@@ -397,7 +397,6 @@ impl Store {
                  ON CONFLICT (peer) DO UPDATE SET spoke = excluded.spoke",
             )?
             .execute(params![peer.to_string(), protocol])?;
-        self.writes.wrote();
         self.note_store_view_write();
         Ok(())
     }
@@ -413,7 +412,6 @@ impl Store {
                      done = MAX(COALESCE(done, 0), excluded.done)",
             )?
             .execute(params![peer.to_string(), protocol])?;
-        self.writes.wrote();
         self.note_store_view_write();
         Ok(())
     }
@@ -426,8 +424,6 @@ impl Store {
              ON CONFLICT (only) DO UPDATE SET version = version + 1 RETURNING version",
         )?;
         let version: i64 = stmt.query_row([], |row| row.get(0))?;
-        drop(stmt);
-        self.writes.wrote();
         Ok(from_sql(version))
     }
 
@@ -454,7 +450,7 @@ impl Store {
         };
         let affects_view = matches!(record.body, FactoryBody::Turn(_) | FactoryBody::Held(_));
         let applied = apply_factory_in_tx(&tx, &record, &owner.to_string(), &mut Vec::new())?;
-        self.writes.commit(tx)?;
+        tx.commit()?;
         if applied == Applied::Stored && affects_view {
             self.note_store_view_write();
         }
