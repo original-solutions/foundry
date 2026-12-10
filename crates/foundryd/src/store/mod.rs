@@ -193,6 +193,21 @@ struct UsageRollup {
     buckets: Vec<(i64, RollupBucket)>,
 }
 
+#[cfg(test)]
+fn fault_on(faults: &std::cell::RefCell<BTreeMap<Op, usize>>, op: Op) -> Result<(), StoreError> {
+    let mut faults = faults.borrow_mut();
+    match faults.get_mut(&op) {
+        Some(left) if *left > 0 => {
+            *left -= 1;
+            Err(StoreError::Sqlite(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                None,
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// One machine's SQLite database.
 pub struct Store {
     conn: Connection,
@@ -296,17 +311,7 @@ impl Store {
 
     #[cfg(test)]
     fn fault(&self, op: Op) -> Result<(), StoreError> {
-        let mut faults = self.faults.borrow_mut();
-        match faults.get_mut(&op) {
-            Some(left) if *left > 0 => {
-                *left -= 1;
-                Err(StoreError::Sqlite(rusqlite::Error::SqliteFailure(
-                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
-                    None,
-                )))
-            }
-            _ => Ok(()),
-        }
+        fault_on(&self.faults, op)
     }
 
     /// While `on`, every write fails and reads still work: how a test makes the store refuse

@@ -42,15 +42,17 @@ use std::collections::BTreeMap;
 
 use foundry_proto::factory::{FactoryBody, FactoryRecord};
 use foundry_proto::ids::MachineId;
-use foundry_proto::messages::{
-    FACTORY_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
-};
+#[cfg(test)]
+use foundry_proto::messages::PeerMessage;
+use foundry_proto::messages::{FACTORY_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, PROTOCOL};
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
 
-use super::link::send_message;
+use super::link::send_text;
 use super::{BATCH, Inner, TICK, WARN_EVERY, lock, on_store};
-use crate::store::{Applied, Store, StoreError};
+#[cfg(test)]
+use crate::store::Applied;
+use crate::store::{Store, StoreError};
 
 /// The most bytes of records, as JSON, one factory message carries, past its first record. A
 /// record larger than this goes in a message of its own.
@@ -317,9 +319,18 @@ pub(super) async fn send_own(
     // A record the link's protocol does not carry is held back before the cut, so a message is
     // never cut short by records it does not hold; the cursor still moves past them.
     cursor.pending.retain(|record| record.body.since() <= speak);
-    let rest = cursor
-        .pending
-        .split_off(fitting(&cursor.pending, FACTORY_BATCH_BYTES));
+    let (count, text) = if cursor.pending.is_empty() {
+        (0, String::new())
+    } else {
+        match encode_fitting(speak, &cursor.pending, FACTORY_BATCH_BYTES) {
+            Ok(encoded) => encoded,
+            Err(error) => {
+                tracing::warn!("sync: a message could not be encoded: {error}");
+                return Sent::Done;
+            }
+        }
+    };
+    let rest = cursor.pending.split_off(count);
     let records = std::mem::replace(&mut cursor.pending, rest);
     // With the rest of the batch still to send, the cursor stops at the last record sent;
     // with none left, at the last record read, held back or not.
@@ -327,14 +338,8 @@ pub(super) async fn send_own(
         Some(record) if !cursor.pending.is_empty() => record.version,
         _ => cursor.read,
     };
-    if !records.is_empty() {
-        let message = PeerMessage::FactoryRecords {
-            protocol: speak,
-            records,
-        };
-        if !send_message(send, &message).await {
-            return Sent::Closed;
-        }
+    if !records.is_empty() && !send_text(send, text).await {
+        return Sent::Closed;
     }
     cursor.sent = cursor.sent.max(newest);
     if cursor.more || !cursor.pending.is_empty() {
@@ -346,11 +351,64 @@ pub(super) async fn send_own(
 
 /// How many of `records`, from the first, go in one message: as many as fit in `budget` bytes
 /// of JSON, and never fewer than one while any are left.
-fn fitting(records: &[FactoryRecord], budget: usize) -> usize {
-    let mut used = 0;
+fn encode_fitting(
+    protocol: u16,
+    records: &[FactoryRecord],
+    budget: usize,
+) -> serde_json::Result<(usize, String)> {
+    use std::io::Write as _;
+
+    let mut buf = Vec::with_capacity((records.len() * 384).min(budget + 1024));
+    let _ = write!(
+        buf,
+        r#"{{"type":"factory_records","protocol":{protocol},"records":["#
+    );
+    let mut used = 0usize;
+    let mut count = 0usize;
     for (i, record) in records.iter().enumerate() {
-        used += serde_json::to_vec(record).map_or(0, |json| json.len());
+        let mark = buf.len();
+        if i > 0 {
+            buf.push(b',');
+        }
+        let start = buf.len();
+        serde_json::to_writer(&mut buf, record)?;
+        let len = buf.len() - start;
+        used += len;
+        if used > budget && i > 0 {
+            buf.truncate(mark);
+            break;
+        }
+        count = i + 1;
         if used > budget {
+            break;
+        }
+    }
+    buf.extend_from_slice(b"]}");
+    let text = String::from_utf8(buf).expect("serde_json emits valid utf-8");
+    Ok((count, text))
+}
+
+#[cfg(test)]
+struct ByteCounter(usize);
+
+#[cfg(test)]
+impl std::io::Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+fn fitting(records: &[FactoryRecord], budget: usize) -> usize {
+    let mut counter = ByteCounter(0);
+    for (i, record) in records.iter().enumerate() {
+        let _ = serde_json::to_writer(&mut counter, record);
+        if counter.0 > budget {
             return i.max(1);
         }
     }
@@ -389,6 +447,7 @@ pub(super) async fn take(
         tracing::debug!("sync: {peer} sent factory records on a protocol {speak} link; dropped");
         return Ok(());
     }
+    let mut kept = Vec::with_capacity(records.len());
     for record in records {
         if record.body.since() > speak {
             tracing::debug!(
@@ -397,34 +456,57 @@ pub(super) async fn take(
             );
             continue;
         }
+        kept.push(record);
+    }
+    if kept.is_empty() {
+        return Ok(());
+    }
+    const TAKE_CHUNK: usize = 250;
+    let mut remaining = kept;
+    while !remaining.is_empty() {
+        let rest = if remaining.len() > TAKE_CHUNK {
+            remaining.split_off(TAKE_CHUNK)
+        } else {
+            Vec::new()
+        };
+        let chunk = std::mem::replace(&mut remaining, rest);
         let changed = inner.factory_changed.clone();
         let freshness = lock(&inner.freshness).clone();
-        let (applied, record) = on_store(&inner.store, move |store| {
-            let applied = store.apply_factory(&record, peer);
-            if matches!(applied, Ok(Applied::Stored)) {
+        let applied = on_store(&inner.store, move |store| {
+            let mut any_stored = false;
+            let result = store.apply_factory_batch(
+                &chunk,
+                peer,
+                |record| {
+                    any_stored = true;
+                    if let (Some(freshness), FactoryBody::Status(status)) =
+                        (&freshness, &record.body)
+                    {
+                        freshness.received(status);
+                    }
+                },
+                |record| {
+                    if record.owner == peer {
+                        tracing::warn!(
+                            "sync: {peer} sent a {} factory record whose key another machine holds; refused",
+                            record.body.kind()
+                        );
+                    } else {
+                        tracing::warn!(
+                            "sync: {peer} sent a {} factory record owned by {}; refused",
+                            record.body.kind(),
+                            record.owner
+                        );
+                    }
+                },
+            );
+            if any_stored {
                 super::tell(&changed);
-                // Told here, not after the await: a take a closing link drops still ends this
-                // closure, and a resend of a stored status comes back stale.
-                if let (Some(freshness), FactoryBody::Status(status)) = (&freshness, &record.body) {
-                    freshness.received(status);
-                }
             }
-            (applied, record)
+            result
         })
         .await;
-        match applied {
-            Ok(Applied::Stored | Applied::Stale) => {}
-            Ok(Applied::NotOwner) if record.owner == peer => tracing::warn!(
-                "sync: {peer} sent a {} factory record whose key another machine holds; refused",
-                record.body.kind()
-            ),
-            Ok(Applied::NotOwner) => tracing::warn!(
-                "sync: {peer} sent a {} factory record owned by {}; refused",
-                record.body.kind(),
-                record.owner
-            ),
-            Err(error) => return Err(format!("a factory record from {peer} not stored: {error}")),
-        }
+        applied.map_err(|error| format!("a factory record from {peer} not stored: {error}"))?;
     }
     Ok(())
 }
