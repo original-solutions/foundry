@@ -9080,6 +9080,58 @@ mod perf_workspace_create {
     }
 
     #[tokio::test]
+    async fn a_clone_ref_planted_while_the_remote_stayed_still_makes_the_token_create_fetch() {
+        let setup = Setup::with_git_log(Some(secrets_with_token()));
+        let remote = setup.project(&[("FILE.txt", "v1\n")]);
+        setup.factory_on(remote.project, "rawphp");
+        factory_create(&setup.workspaces, remote.project, "run-1")
+            .await
+            .unwrap();
+        let main = setup.remote_at(&remote, "refs/heads/main");
+        let clone = setup.clone_of(remote.project);
+        let planted = git(
+            &clone,
+            &[
+                "-c",
+                "user.name=Foundry Test",
+                "-c",
+                "user.email=test@foundry.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit-tree",
+                &format!("{main}^{{tree}}"),
+                "-p",
+                &main,
+                "-m",
+                "planted",
+            ],
+        );
+        git(
+            &clone,
+            &["update-ref", "refs/remotes/origin/main", planted.trim()],
+        );
+        let mark = setup.git_calls().len();
+
+        let id = factory_create(&setup.workspaces, remote.project, "run-2")
+            .await
+            .unwrap();
+
+        let calls = &setup.git_calls()[mark..];
+        assert!(
+            calls
+                .iter()
+                .any(|(_, _, args, _, _)| args.split_whitespace().any(|a| a == "fetch")),
+            "{calls:?}"
+        );
+        let worktree = setup.workspaces.worktree(id).await.unwrap();
+        assert_eq!(git(&worktree, &["rev-parse", "HEAD"]).trim(), main);
+        assert_eq!(
+            git(&clone, &["rev-parse", "refs/remotes/origin/main"]).trim(),
+            main
+        );
+    }
+
+    #[tokio::test]
     async fn a_remote_where_only_a_tag_moved_lands_the_tag_on_the_next_create() {
         let setup = Setup::with_secrets(secrets_with_token());
         let remote = setup.project(&[("FILE.txt", "v1\n")]);
