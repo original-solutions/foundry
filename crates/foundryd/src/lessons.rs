@@ -62,7 +62,7 @@ pub fn delivered_copy(folder: &Path, skill: &str) -> PathBuf {
 }
 
 pub const PREPARE: Prepare = Prepare {
-    run: prepare,
+    run: prepare_counted,
     held: held_in_order,
 };
 
@@ -77,21 +77,31 @@ pub fn prepare(
     skills: &[(String, String)],
     settings: &SharedSettings,
 ) -> io::Result<()> {
+    prepare_counted(folder, skills, settings).map(drop)
+}
+
+fn prepare_counted(
+    folder: &Path,
+    skills: &[(String, String)],
+    settings: &SharedSettings,
+) -> io::Result<bool> {
     if skills.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
     let grouped = held_by_skill(settings);
     let delivered_dir = folder.join(DELIVERED);
     let lessons_dir = folder.join(LESSONS);
     let _ = make_dir(&delivered_dir);
     let _ = make_dir(&lessons_dir);
+    let mut every = true;
     for (name, _) in skills {
         let lessons = grouped.get(name.as_str()).map(Vec::as_slice).unwrap_or(&[]);
         if let Err(e) = prepare_one(folder, name, lessons) {
             tracing::warn!("lessons: {name} gets no lessons file: {e}");
+            every = false;
         }
     }
-    Ok(())
+    Ok(every)
 }
 
 fn prepare_one(folder: &Path, name: &str, lessons: &[&str]) -> io::Result<()> {
