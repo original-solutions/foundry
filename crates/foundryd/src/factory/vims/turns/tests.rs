@@ -64,7 +64,7 @@ fn the_body_goes_on_standard_input_and_in_no_argument() {
         ]
     );
     assert_eq!(exec.stdin, b"secret body text");
-    assert!(!exec.sends_no_wait());
+    assert!(!exec.no_wait);
     assert!(exec.argv.iter().all(|arg| !arg.contains("secret body")));
 }
 
@@ -99,7 +99,7 @@ fn the_launch_carries_the_model_and_effort_and_resume_only_from_turn_2_and_the_l
         ]
     );
     assert_eq!(one.cwd.as_deref(), Some("/workspace/widgets"));
-    assert!(!one.sends_no_wait());
+    assert!(!one.no_wait);
     assert_eq!(
         one.stdin,
         b"/factory-build acme/widgets#7 /workspace/.foundry/s/body-1.md\n"

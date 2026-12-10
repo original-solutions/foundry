@@ -406,9 +406,11 @@ impl Exec {
         rest: impl IntoIterator<Item = String>,
     ) -> Exec {
         let length = stdin.len().to_string();
-        let mut exec = Exec::script(script, name, lead.into_iter().chain([length]).chain(rest));
-        exec.stdin = stdin;
-        exec
+        Exec {
+            no_wait: false,
+            stdin,
+            ..Exec::script(script, name, lead.into_iter().chain([length]).chain(rest))
+        }
     }
 
     pub fn cwd(self, cwd: impl Into<String>) -> Exec {
@@ -2889,7 +2891,7 @@ mod tests {
         fn an_exec_that_carries_stdin_is_sent_without_no_wait_and_keeps_its_timeout_and_key() {
             for (what, exec) in carrying_stdin() {
                 assert!(!exec.stdin.is_empty(), "{what}");
-                assert!(!exec.sends_no_wait(), "{what}");
+                assert!(!exec.no_wait, "{what}");
                 let call = exec_call(WS, &exec).keyed(KEY);
                 let argv = call.argv();
                 assert!(
@@ -2922,7 +2924,6 @@ mod tests {
             };
             let chained = Exec::script_with_stdin("s", "n", Vec::new(), b"x".to_vec(), Vec::new())
                 .no_wait(true);
-            assert!(!chained.sends_no_wait());
             for exec in [literal, chained] {
                 let argv = exec_call(WS, &exec).keyed(KEY).argv();
                 assert!(!argv.iter().any(|arg| arg == "--no-wait"), "{argv:?}");
@@ -2932,7 +2933,7 @@ mod tests {
         #[test]
         fn an_exec_with_no_stdin_that_asks_not_to_wait_is_still_sent_with_no_wait() {
             let exec = fence_exec(&caller());
-            assert!(exec.stdin.is_empty() && exec.sends_no_wait());
+            assert!(exec.stdin.is_empty() && exec.no_wait);
             let argv = exec_call(WS, &exec).argv();
             assert!(argv.iter().any(|arg| arg == "--no-wait"), "{argv:?}");
         }

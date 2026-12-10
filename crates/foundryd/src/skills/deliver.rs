@@ -1098,7 +1098,7 @@ exec "$REAL_TAR" "$@"
         );
         assert_eq!(exec.stdin, b"tar bytes");
         assert_eq!(exec.timeout_seconds, Some(LIMIT.as_secs()));
-        assert!(!exec.sends_no_wait());
+        assert!(!exec.no_wait);
         assert_eq!(exec.cwd, None);
         assert_eq!(SCRIPT.lines().next(), Some("# foundry:skills"));
     }

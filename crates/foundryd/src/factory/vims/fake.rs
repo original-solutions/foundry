@@ -230,7 +230,7 @@ impl State {
     }
 
     fn unstarted(&mut self, call: &Call) -> Option<Reply> {
-        if call.command() != "exec" || call.runs_attached() || call.stdin().is_empty() {
+        if call.command() != "exec" || call.stdin().is_empty() || call.streams_stdin() {
             return None;
         }
         Some(self.kept.unstarted(call.args.first()?))
