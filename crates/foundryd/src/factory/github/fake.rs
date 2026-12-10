@@ -182,7 +182,7 @@ impl TextChecked {
 }
 
 impl Tracker for TextChecked {
-    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft);
+    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
 
     fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
         Ok("main".into())
@@ -259,6 +259,8 @@ pub enum Op {
     EnsureLabels,
     MarkPrReady,
     MarkPrDraft,
+    PutFile,
+    OpenPullRequest,
     PostComment,
     CommentOnPr,
     UpsertStatusComment,
@@ -280,6 +282,8 @@ impl Op {
             | Op::EnsureLabels
             | Op::MarkPrReady
             | Op::MarkPrDraft
+            | Op::PutFile
+            | Op::OpenPullRequest
             | Op::PostComment
             | Op::CommentOnPr
             | Op::UpsertStatusComment
@@ -1358,6 +1362,52 @@ impl Tracker for FakeGitHub {
         })
     }
 
+    fn put_file(
+        &self,
+        repo: &str,
+        from_sha: &str,
+        branch: &str,
+        path: &str,
+        _: &str,
+        _: &str,
+    ) -> Result<(), TrackerError> {
+        self.write(
+            Op::PutFile,
+            format!("{branch} {path} {from_sha}"),
+            repo,
+            |at| {
+                at.tips.insert(branch.to_owned(), from_sha.to_owned());
+                Ok(())
+            },
+        )
+    }
+
+    fn open_pull_request(
+        &self,
+        repo: &str,
+        head: &str,
+        base: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<(u64, String), TrackerError> {
+        self.write(Op::OpenPullRequest, format!("{head} {base}"), repo, |at| {
+            let number = at
+                .issues
+                .keys()
+                .chain(at.pulls.keys())
+                .max()
+                .map_or(1, |last| last + 1);
+            let head_sha = at.tips.get(head).cloned().unwrap_or_default();
+            let mut opened = FakePull::new(number, head, &head_sha);
+            opened.pull.is_draft = false;
+            opened.pull.base_ref = base.to_owned();
+            opened.title = title.to_owned();
+            opened.body = body.to_owned();
+            at.pulls.insert(number, opened);
+            Ok((number, format!("https://github.com/{repo}/pull/{number}")))
+        })
+    }
+
     fn create_issue_comment(
         &self,
         repo: &str,
@@ -1650,7 +1700,7 @@ mod fake_tracker_as_gh {
     }
 
     impl Tracker for Labelled {
-        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft);
+        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
 
         fn label_names(&self, _: &str) -> Result<Vec<String>, TrackerError> {
             Ok(State::ALL
@@ -2116,6 +2166,44 @@ mod fake_github {
     }
 
     #[test]
+    fn a_pull_request_it_opens_is_listed_on_its_head_and_the_next_one_gets_a_new_number() {
+        let hub = hub();
+        hub.put_pull(REPO, FakePull::new(7, "fac/6-1", HEAD));
+        Tracker::put_file(
+            &hub,
+            REPO,
+            TIP,
+            "foundry/config-1",
+            ".dw/config.yml",
+            "a",
+            "m",
+        )
+        .unwrap();
+        let (first, url) = hub
+            .open_pull_request(REPO, "foundry/config-1", "main", "title", "body")
+            .unwrap();
+        assert_eq!(first, 8);
+        assert_eq!(url, "https://github.com/o/r/pull/8");
+        let (second, _) = hub
+            .open_pull_request(REPO, "foundry/config-1", "main", "title", "body")
+            .unwrap();
+        assert_eq!(second, 9);
+        let opened = hub.pull_request(REPO, 8).unwrap().unwrap();
+        assert_eq!(opened.head_ref, "foundry/config-1");
+        assert_eq!(opened.base_ref, "main");
+        assert_eq!(opened.head_sha, TIP);
+        assert!(opened.open && !opened.is_draft);
+        assert_eq!(
+            hub.pull_request_text(REPO, 8).unwrap(),
+            ("title".to_owned(), "body".to_owned())
+        );
+        let on_head = hub
+            .open_pull_requests_on_head(REPO, "foundry/config-1")
+            .unwrap();
+        assert_eq!(on_head.iter().map(|p| p.number).collect::<Vec<_>>(), [8, 9]);
+    }
+
+    #[test]
     fn a_pull_request_onto_another_base_is_not_read_as_closing_the_issue() {
         let hub = hub();
         let mut release = FakePull::new(7, "fac/6-1", HEAD);
@@ -2436,8 +2524,8 @@ mod fake_github_typed_calls {
         let misfiled: Vec<Op> = sorted!(
             writes:
                 SetState, RetryStuck, Assign, Unassign, CreateIssueComment, CreatePrComment,
-                EditIssueComment, CreateLabel, EnsureLabels, MarkPrReady, MarkPrDraft, PostComment,
-                CommentOnPr, UpsertStatusComment, PostClaim;
+                EditIssueComment, CreateLabel, EnsureLabels, MarkPrReady, MarkPrDraft, PutFile,
+                OpenPullRequest, PostComment, CommentOnPr, UpsertStatusComment, PostClaim;
             reads:
                 Snapshot, ListIssues, Issue, IssueLabels, Approval, ClaimedApproval, TextCheck,
                 TextEditedSince, OpenBlockers, TextBlockers, ActivitySince, PrFeedback, PullRequest,

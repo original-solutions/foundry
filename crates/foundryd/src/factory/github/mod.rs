@@ -164,7 +164,7 @@ impl Commenting for Hiding {
 
 macro_rules! forward_tracker {
     ($to:ident => ALL) => {
-        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft);
+        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
     };
     ($to:ident => $($method:ident),+ $(,)?) => {
         $($crate::factory::github::forward_tracker!(@ $to $method);)+
@@ -347,6 +347,16 @@ macro_rules! forward_tracker {
     (@ $to:ident mark_pr_draft) => {
         fn mark_pr_draft(&self, repo: &str, pr: u64) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
             $crate::factory::github::Tracker::mark_pr_draft(self.$to(), repo, pr)
+        }
+    };
+    (@ $to:ident put_file) => {
+        fn put_file(&self, repo: &str, from_sha: &str, branch: &str, path: &str, text: &str, message: &str) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::put_file(self.$to(), repo, from_sha, branch, path, text, message)
+        }
+    };
+    (@ $to:ident open_pull_request) => {
+        fn open_pull_request(&self, repo: &str, head: &str, base: &str, title: &str, body: &str) -> ::std::result::Result<(u64, String), $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::open_pull_request(self.$to(), repo, head, base, title, body)
         }
     };
 }
@@ -598,6 +608,25 @@ pub trait Tracker: Send + Sync {
     /// Puts pull request `pr` back to draft. One already a draft, or no longer open, counts as
     /// done.
     fn mark_pr_draft(&self, repo: &str, pr: u64) -> Result<(), TrackerError>;
+
+    fn put_file(
+        &self,
+        repo: &str,
+        from_sha: &str,
+        branch: &str,
+        path: &str,
+        text: &str,
+        message: &str,
+    ) -> Result<(), TrackerError>;
+
+    fn open_pull_request(
+        &self,
+        repo: &str,
+        head: &str,
+        base: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<(u64, String), TrackerError>;
 
     fn open_pull_requests_closing(
         &self,
@@ -855,6 +884,29 @@ impl<T: Gh> Tracker for T {
 
     fn mark_pr_draft(&self, repo: &str, pr: u64) -> Result<(), TrackerError> {
         write::mark_pr_draft(self, repo, pr)
+    }
+
+    fn put_file(
+        &self,
+        repo: &str,
+        from_sha: &str,
+        branch: &str,
+        path: &str,
+        text: &str,
+        message: &str,
+    ) -> Result<(), TrackerError> {
+        write::put_file(self, repo, from_sha, branch, path, text, message)
+    }
+
+    fn open_pull_request(
+        &self,
+        repo: &str,
+        head: &str,
+        base: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<(u64, String), TrackerError> {
+        write::open_pull_request(self, repo, head, base, title, body)
     }
 }
 
