@@ -643,7 +643,7 @@ async fn send_state(api: &Api, socket: &mut WebSocket) -> Result<Option<Sent>, S
         &cached.held_at,
         cached.seq,
         &online,
-        None,
+        cached.revision,
     )
     .await?
         == Factory::Closed

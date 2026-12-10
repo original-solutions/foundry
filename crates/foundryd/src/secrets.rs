@@ -1324,7 +1324,17 @@ impl FileStamp {
             mode: meta.permissions().mode() & 0o777,
         }
     }
+
+    fn settled(&self) -> bool {
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let changed = self.mtime_sec.max(self.ctime_sec);
+        i64::try_from(now).is_ok_and(|now| now - changed >= STAMP_SETTLES_AFTER_SECS)
+    }
 }
+
+const STAMP_SETTLES_AFTER_SECS: i64 = 2;
 
 type Entries = BTreeMap<String, String>;
 
@@ -1365,12 +1375,13 @@ impl FileSecrets {
             return Ok(Some(cached.clone()));
         }
         *cache = None;
-        *cache = self.read_stamped()?.map(|(entries, stamp)| CachedFile {
+        let read = self.read_stamped()?.map(|(entries, stamp)| CachedFile {
             stamp,
             hidden: Arc::new(known_values_from_entries(&entries)),
             entries: Arc::new(entries),
         });
-        Ok(cache.clone())
+        *cache = read.clone().filter(|cached| cached.stamp.settled());
+        Ok(read)
     }
 
     /// `<path><suffix>`, beside the secrets file.
@@ -4264,6 +4275,27 @@ mod perf_secrets_cache {
 
         assert_eq!(secrets.get("github:acme").unwrap().as_deref(), Some(new));
         assert_eq!(hide_known(&format!("t {new}"), &secrets), "t ***");
+    }
+
+    #[test]
+    fn a_file_changed_too_recently_for_its_stamp_to_tell_a_rewrite_is_read_again_each_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.json");
+        let secrets = FileSecrets::new(&path);
+        secrets
+            .set("github:acme", "ghp_settle0old0value0123456789")
+            .unwrap();
+        assert!(secrets.get("github:acme").unwrap().is_some());
+        assert!(secrets.cache.lock().unwrap().is_none());
+
+        let stamp = FileStamp::of(&fs::metadata(&path).unwrap());
+        assert!(!stamp.settled());
+        let earlier = FileStamp {
+            mtime_sec: stamp.mtime_sec - 60,
+            ctime_sec: stamp.ctime_sec - 60,
+            ..stamp
+        };
+        assert!(earlier.settled());
     }
 
     #[test]
