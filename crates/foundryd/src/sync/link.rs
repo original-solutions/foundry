@@ -235,7 +235,7 @@ async fn drained(send: &Sender<String>) -> bool {
     }
 }
 
-/// How often [`drained`] looks at a link's queue.
+/// The longest [`drained`] waits between looks at a link's queue, after it yields and backs off.
 const DRAIN_POLL: Duration = Duration::from_millis(10);
 
 /// Sends the shared settings this machine holds when a coordinator is set, the link speaks

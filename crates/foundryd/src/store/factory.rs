@@ -305,7 +305,7 @@ impl Store {
         #[cfg(test)]
         self.fault(super::Op::ApplyFactory)?;
         let tx = self.conn.transaction()?;
-        let applied = apply_factory_in_tx(&tx, record)?;
+        let applied = apply_factory_in_tx(&tx, record, &from.to_string(), &mut Vec::new())?;
         if applied == Applied::Stored {
             tx.commit()?;
         }
@@ -329,14 +329,6 @@ impl Store {
         let mut stored = Vec::new();
         let mut buf = Vec::with_capacity(512);
         let outcome: Result<(), StoreError> = (|| {
-            let mut select_stmt = tx.prepare_cached(
-                "SELECT owner, version FROM factory_records WHERE kind = ?1 AND id = ?2",
-            )?;
-            let mut insert_stmt = tx.prepare_cached(
-                "INSERT INTO factory_records (kind, id, owner, version, record)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT (kind, id) DO UPDATE SET version = excluded.version, record = excluded.record",
-            )?;
             for (idx, record) in records.iter().enumerate() {
                 if record.owner != from {
                     on_not_owner(record);
@@ -344,13 +336,7 @@ impl Store {
                 }
                 #[cfg(test)]
                 super::fault_on(faults, super::Op::ApplyFactory)?;
-                match apply_factory_with_stmts(
-                    &mut select_stmt,
-                    &mut insert_stmt,
-                    &from_str,
-                    &mut buf,
-                    record,
-                )? {
+                match apply_factory_in_tx(&tx, record, &from_str, &mut buf)? {
                     Applied::Stored => stored.push(idx),
                     Applied::Stale => {}
                     Applied::NotOwner => on_not_owner(record),
@@ -1242,54 +1228,11 @@ fn warn_unreadable_host_run(conn: &Connection, id: &str, version: i64, error: &S
     }
 }
 
-fn apply_factory_with_stmts(
-    select_stmt: &mut rusqlite::CachedStatement<'_>,
-    insert_stmt: &mut rusqlite::CachedStatement<'_>,
-    owner: &str,
-    buf: &mut Vec<u8>,
-    record: &FactoryRecord,
-) -> Result<Applied, StoreError> {
-    let version = to_sql("version", record.version)?;
-    match &record.body {
-        FactoryBody::RunEvent(RunEvent { generation, .. })
-        | FactoryBody::Status(FactoryStatus { generation, .. })
-        | FactoryBody::HostRun(HostRun { generation, .. })
-        | FactoryBody::HostSession(HostSession { generation, .. }) => {
-            to_sql("generation", *generation)?;
-        }
-        FactoryBody::Held(_) | FactoryBody::Turn(_) | FactoryBody::ManualWorkspace(_) => {}
-    }
-    match &record.body {
-        FactoryBody::HostSession(HostSession { owner, .. })
-        | FactoryBody::ManualWorkspace(ManualWorkspace { owner, .. })
-            if *owner != record.owner =>
-        {
-            return Ok(Applied::NotOwner);
-        }
-        _ => {}
-    }
-    let key = record.key();
-
-    let held: Option<(String, i64)> = select_stmt
-        .query_row(params![key.kind, key.id], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
-        .optional()?;
-    match held {
-        Some((held_owner, _)) if held_owner != owner => return Ok(Applied::NotOwner),
-        Some((_, held_version)) if version <= held_version => return Ok(Applied::Stale),
-        _ => {}
-    }
-    buf.clear();
-    serde_json::to_writer(&mut *buf, record)?;
-    let json = std::str::from_utf8(buf).expect("serde_json emits valid utf-8");
-    insert_stmt.execute(params![key.kind, key.id, owner, version, json])?;
-    Ok(Applied::Stored)
-}
-
 fn apply_factory_in_tx(
     tx: &Transaction<'_>,
     record: &FactoryRecord,
+    owner: &str,
+    buf: &mut Vec<u8>,
 ) -> Result<Applied, StoreError> {
     let version = to_sql("version", record.version)?;
     // A generation is read back from the stored JSON as a whole number SQLite holds (by
@@ -1315,7 +1258,6 @@ fn apply_factory_in_tx(
         _ => {}
     }
     let key = record.key();
-    let owner = record.owner.to_string();
 
     let held: Option<(String, i64)> = tx
         .prepare_cached("SELECT owner, version FROM factory_records WHERE kind = ?1 AND id = ?2")?
@@ -1328,7 +1270,9 @@ fn apply_factory_in_tx(
         Some((_, held_version)) if version <= held_version => return Ok(Applied::Stale),
         _ => {}
     }
-    let json = serde_json::to_string(record)?;
+    buf.clear();
+    serde_json::to_writer(&mut *buf, record)?;
+    let json = std::str::from_utf8(buf).expect("serde_json emits valid utf-8");
     tx.prepare_cached(
         "INSERT INTO factory_records (kind, id, owner, version, record)
          VALUES (?1, ?2, ?3, ?4, ?5)

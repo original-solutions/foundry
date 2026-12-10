@@ -5,7 +5,7 @@
 //! it holds per owner (`factory_versions`), of its own the newest the link carries. Past the hellos
 //! each end sends the factory records it owns above the version the other holds, then keeps sending
 //! its own as they are written. A machine sends only factory records it owns, and takes one only
-//! from its owner and only when newer ([`Store::apply_factory`]), so one relayed by anyone else is
+//! from its owner and only when newer ([`Store::apply_factory_batch`]), so one relayed by anyone else is
 //! refused. A link in an older protocol carries no factory record either way: nothing is sent on it
 //! and anything that arrives on it is dropped. A machine that updates later says hello on 5 holding
 //! none, and is sent every one.
@@ -35,7 +35,7 @@
 //! machine wrote, which [`watch_own`] looks for while [`Peers::run`](super::Peers::run) runs.
 //!
 //! [`Freshness`]: crate::factory::status::Freshness
-//! [`Store::apply_factory`]: crate::store::Store::apply_factory
+//! [`Store::apply_factory_batch`]: crate::store::Store::apply_factory_batch
 //! [`Store::own_next_factory_version`]: crate::store::Store::own_next_factory_version
 
 use std::collections::BTreeMap;
@@ -349,8 +349,8 @@ pub(super) async fn send_own(
     }
 }
 
-/// How many of `records`, from the first, go in one message: as many as fit in `budget` bytes
-/// of JSON, and never fewer than one while any are left.
+/// How many of `records` fit in `budget` bytes of JSON, never fewer than one while any are left,
+/// and the `FactoryRecords` message in `protocol` that carries them. An error moves no cursor.
 fn encode_fitting(
     protocol: u16,
     records: &[FactoryRecord],
@@ -388,32 +388,7 @@ fn encode_fitting(
     Ok((count, text))
 }
 
-#[cfg(test)]
-struct ByteCounter(usize);
-
-#[cfg(test)]
-impl std::io::Write for ByteCounter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0 += buf.len();
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-fn fitting(records: &[FactoryRecord], budget: usize) -> usize {
-    let mut counter = ByteCounter(0);
-    for (i, record) in records.iter().enumerate() {
-        let _ = serde_json::to_writer(&mut counter, record);
-        if counter.0 > budget {
-            return i.max(1);
-        }
-    }
-    records.len()
-}
+const TAKE_CHUNK: usize = 250;
 
 /// Takes the factory records in a message from `peer`, which sent it on a link in protocol
 /// `speak`, each only if `peer` owns it and it is newer, and tells
@@ -429,10 +404,10 @@ fn fitting(records: &[FactoryRecord], budget: usize) -> usize {
 /// closing link drops still tells of every status it stored. A status refused or stale tells
 /// it nothing, so only a status that is stored counts as word from its holder.
 ///
-/// Each record is stored under the store's lock taken for it alone, since each commits on its
-/// own, so a catch-up never holds the store from its other users for a whole message. Each is
-/// told where it is stored, so a take that a closing link drops part way still tells of every
-/// record it stored.
+/// Records are stored in transactions of up to [`TAKE_CHUNK`], each under the store's lock taken
+/// for it alone, so a catch-up never holds the store from its other users for a whole message.
+/// Each chunk's records are told once they commit, so a take that a closing link drops part way
+/// still tells of every record it stored.
 ///
 /// A link in a protocol before [`FACTORY_SINCE`] carries no factory record, so one that
 /// arrives on it is dropped, and a record of a kind the link's protocol does not carry
@@ -461,7 +436,6 @@ pub(super) async fn take(
     if kept.is_empty() {
         return Ok(());
     }
-    const TAKE_CHUNK: usize = 250;
     let mut remaining = kept;
     while !remaining.is_empty() {
         let rest = if remaining.len() > TAKE_CHUNK {
@@ -647,6 +621,90 @@ mod tests {
         assert!(
             changes.has_changed().unwrap(),
             "records stored before the cancel were never told"
+        );
+    }
+
+    fn taking_peer() -> (tempfile::TempDir, Peers, MachineId) {
+        let data = tempfile::tempdir().unwrap();
+        let store = Store::open(data.path().join("foundry.db")).unwrap();
+        let peers = Peers::new(
+            MachineId::random(),
+            Arc::new(Mutex::new(store)),
+            Arc::new(NoDial),
+        );
+        (data, peers, MachineId::random())
+    }
+
+    fn versions_held(peers: &Peers, peer: MachineId) -> Vec<u64> {
+        let store = lock(&peers.inner.store);
+        let mut versions = Vec::new();
+        let mut above = 0;
+        loop {
+            let batch = store.factory_since(peer, above, BATCH).unwrap();
+            let Some(last) = batch.last() else {
+                return versions;
+            };
+            above = last.version;
+            versions.extend(batch.iter().map(|record| record.version));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_take_across_several_chunks_stores_every_record_and_tells_factory_changes() {
+        let (_data, peers, peer) = taking_peer();
+        let last = u64::try_from(2 * TAKE_CHUNK + 1).unwrap();
+        let records: Vec<FactoryRecord> = (1..=last)
+            .map(|version| FactoryRecord {
+                owner: peer,
+                ..event(version, 10)
+            })
+            .collect();
+        let mut changes = peers.factory_changes();
+        changes.borrow_and_update();
+
+        take(&peers.inner, peer, FACTORY_SINCE, records)
+            .await
+            .unwrap();
+
+        assert_eq!(versions_held(&peers, peer), (1..=last).collect::<Vec<_>>());
+        assert!(changes.has_changed().unwrap(), "the take was never told");
+    }
+
+    #[tokio::test]
+    async fn a_take_that_fails_in_a_later_chunk_keeps_what_it_stored_before_and_errs() {
+        let (_data, peers, peer) = taking_peer();
+        let bad = TAKE_CHUNK + 50;
+        let records: Vec<FactoryRecord> = (1..=u64::try_from(2 * TAKE_CHUNK + 1).unwrap())
+            .map(|version| FactoryRecord {
+                owner: peer,
+                ..event(version, 10)
+            })
+            .enumerate()
+            .map(|(i, record)| {
+                if i == bad {
+                    FactoryRecord {
+                        version: u64::MAX,
+                        ..record
+                    }
+                } else {
+                    record
+                }
+            })
+            .collect();
+        let mut changes = peers.factory_changes();
+        changes.borrow_and_update();
+
+        let taken = take(&peers.inner, peer, FACTORY_SINCE, records).await;
+
+        assert!(taken.is_err(), "a record that cannot be stored was taken");
+        let stored = u64::try_from(bad).unwrap();
+        assert_eq!(
+            versions_held(&peers, peer),
+            (1..=stored).collect::<Vec<_>>()
+        );
+        assert!(
+            changes.has_changed().unwrap(),
+            "the stored prefix was never told"
         );
     }
 
@@ -864,6 +922,30 @@ mod tests {
             Duration::ZERO,
             "a stored status was never told to freshness"
         );
+    }
+
+    fn fitting(records: &[FactoryRecord], budget: usize) -> usize {
+        let (count, text) = encode_fitting(FACTORY_SINCE, records, budget).unwrap();
+        let expected = PeerMessage::FactoryRecords {
+            protocol: FACTORY_SINCE,
+            records: records[..count].to_vec(),
+        };
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+            serde_json::to_value(&expected).unwrap(),
+            "the encoded message is not the one serde makes of the same records"
+        );
+        match serde_json::from_str::<PeerMessage>(&text).unwrap() {
+            PeerMessage::FactoryRecords {
+                protocol,
+                records: sent,
+            } => {
+                assert_eq!(protocol, FACTORY_SINCE);
+                assert_eq!(sent, records[..count]);
+            }
+            other => panic!("encoded as {other:?}"),
+        }
+        count
     }
 
     fn event(version: u64, output: usize) -> FactoryRecord {
