@@ -194,6 +194,14 @@ pub enum StoreError {
 
 pub const USAGE_ROLLUP_STEP: i64 = 900;
 
+const LIVE_WORKSPACES: &str = "SELECT record FROM records INDEXED BY records_live_workspaces \
+     WHERE kind = 'workspace' \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.deleted') END IS NOT 1 \
+     ORDER BY version";
+
+const LIVE_SESSION_COUNT: &str = "SELECT record FROM records INDEXED BY records_by_owner_kind \
+     WHERE owner = ?1 AND kind = 'session'";
+
 struct UsageRollup {
     data_version: i64,
     sums: Vec<(i64, Sums)>,
@@ -461,12 +469,7 @@ impl Store {
     /// workspace rows are parsed, so a row of another kind this build cannot read does not stop
     /// it.
     pub fn live_workspaces(&self) -> Result<Vec<Record<Workspace>>, StoreError> {
-        let mut query = self.conn.prepare_cached(
-            "SELECT record FROM records INDEXED BY records_live_workspaces \
-             WHERE kind = 'workspace' \
-             AND CASE WHEN json_valid(record) THEN json_extract(record, '$.deleted') END IS NOT 1 \
-             ORDER BY version",
-        )?;
+        let mut query = self.conn.prepare_cached(LIVE_WORKSPACES)?;
         let rows = query.query_map([], |row| row.get::<_, String>(0))?;
         let mut records = Vec::new();
         for json in rows {
@@ -525,10 +528,7 @@ impl Store {
     /// Live sessions owned by `owner`, as [`Record::is_live`] decides. Only the session rows
     /// of `owner` are read, by `records_by_owner_kind`.
     pub fn live_session_count(&self, owner: MachineId) -> Result<u32, StoreError> {
-        let mut query = self.conn.prepare_cached(
-            "SELECT record FROM records INDEXED BY records_by_owner_kind \
-             WHERE owner = ?1 AND kind = 'session'",
-        )?;
+        let mut query = self.conn.prepare_cached(LIVE_SESSION_COUNT)?;
         let rows = query.query_map(params![owner.to_string()], |row| row.get::<_, String>(0))?;
         let mut live: usize = 0;
         for json in rows {

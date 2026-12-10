@@ -4619,8 +4619,11 @@ mod perf_indexes {
             .conn
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
             .unwrap();
+        let unbound = vec![rusqlite::types::Null; stmt.parameter_count()];
         let rows = stmt
-            .query_map([], |row| row.get::<_, String>(3))
+            .query_map(rusqlite::params_from_iter(unbound), |row| {
+                row.get::<_, String>(3)
+            })
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
@@ -4631,45 +4634,25 @@ mod perf_indexes {
     fn hot_store_queries_use_dedicated_indexes() {
         let (_dir, store) = open();
 
-        let relay = plan(
-            &store,
-            "SELECT owner, MAX(version) FROM factory_records \
-             INDEXED BY factory_records_relay_by_owner \
-             WHERE kind IN ('host_session', 'host_workspace') GROUP BY owner ORDER BY owner",
-        );
+        let relay = plan(&store, factory::RELAY_VERSIONS);
         assert!(
             relay.contains("factory_records_relay_by_owner") && !relay.contains("TEMP B-TREE"),
             "relay_versions plan: {relay}"
         );
 
-        let has_event = plan(
-            &store,
-            "SELECT EXISTS (SELECT 1 FROM factory_records WHERE kind = 'run_event' \
-             AND id >= 'a/' AND id < 'a0' \
-             AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS 'finished')",
-        );
+        let has_event = plan(&store, factory::HAS_EVENT);
         assert!(
             has_event.contains("factory_records_run_event_name"),
             "HAS_EVENT plan: {has_event}"
         );
 
-        let live_ws = plan(
-            &store,
-            "SELECT record FROM records INDEXED BY records_live_workspaces \
-             WHERE kind = 'workspace' \
-             AND CASE WHEN json_valid(record) THEN json_extract(record, '$.deleted') END IS NOT 1 \
-             ORDER BY version",
-        );
+        let live_ws = plan(&store, LIVE_WORKSPACES);
         assert!(
             live_ws.contains("records_live_workspaces") && !live_ws.contains("TEMP B-TREE"),
             "live_workspaces plan: {live_ws}"
         );
 
-        let live_sess = plan(
-            &store,
-            "SELECT record FROM records INDEXED BY records_by_owner_kind \
-             WHERE owner = 'x' AND kind = 'session'",
-        );
+        let live_sess = plan(&store, LIVE_SESSION_COUNT);
         assert!(
             live_sess.contains("records_by_owner_kind"),
             "live_session_count plan: {live_sess}"
