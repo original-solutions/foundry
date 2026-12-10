@@ -247,7 +247,7 @@ fn caller(session: SessionId, generation: u64, machine: MachineId) -> Caller {
 
 fn started(rig: &Rig, session: SessionId, generation: u64) -> Owner {
     let mut owner = Owner::new(plan(session, generation));
-    rig.ticks(&mut owner, a(), 4);
+    rig.ticks(&mut owner, a(), 3);
     assert_eq!(owner.standing(), Standing::Owned);
     assert_eq!(rig.kept(session).launches, 1);
     owner
@@ -614,7 +614,7 @@ mod launch {
             prompt: Some("fix the flaky test".into()),
             ..plan(session, 1)
         });
-        rig.ticks(&mut owner, a(), 4);
+        rig.ticks(&mut owner, a(), 3);
         assert!(
             rig.execs("prompt").is_empty(),
             "no prompt before SessionStart"
@@ -691,7 +691,7 @@ mod journal {
         let rig = Rig::new();
         let session = SessionId::random();
         let mut owner = Owner::new(factory_plan(session, 1));
-        rig.ticks(&mut owner, a(), 2);
+        rig.ticks(&mut owner, a(), 1);
         let turns = rig
             .disk
             .join(a().to_string())
@@ -1267,10 +1267,10 @@ mod review_one {
         });
         rig.ticks(&mut old, a(), 2);
         rig.append(session, START);
-        rig.ticks(&mut old, a(), 3);
+        rig.ticks(&mut old, a(), 4);
         assert_eq!(rig.execs("prompt").len(), 1);
         rig.append(session, PROMPT);
-        rig.ticks(&mut old, a(), 2);
+        rig.ticks(&mut old, a(), 3);
         assert_eq!(rig.record(session).unwrap().state, SessionState::Working);
         rig.vims.sleep(WS);
         old.set_power(Power::Asleep, &rig.ctx(a()));
@@ -1336,7 +1336,7 @@ mod review_one {
         let rig = Rig::new();
         let session = SessionId::random();
         let mut old = Owner::new(factory_plan(session, 1));
-        rig.ticks(&mut old, a(), 2);
+        rig.ticks(&mut old, a(), 1);
         rig.append(session, START);
         rig.append(session, &marked(1));
         rig.ticks(&mut old, a(), 2);
@@ -2153,15 +2153,22 @@ mod review_three {
     }
 
     fn exits(rig: &Rig, step: &str, code: i32, logs: &str) {
-        rig.vims.when(
-            "exec",
-            &format!("foundry-relay-{step}"),
-            Reply::ok(
-                json!({"id": format!("op_{step}"), "status": "succeeded", "exitCode": code})
-                    .to_string(),
-            ),
-        );
+        rig.vims
+            .when("exec", &format!("foundry-relay-{step}"), ended(step, code));
         rig.vims.on("operation logs", Reply::ok(logs.to_owned()));
+    }
+
+    fn ended(step: &str, code: i32) -> Reply {
+        let id = format!("op_{step}");
+        if ["launch", "prompt", "send"].contains(&step) {
+            Reply::exit(
+                code,
+                crate::factory::vims::fake::real::exec_streamed(&id, WS, "", code),
+                "",
+            )
+        } else {
+            Reply::ok(json!({"id": id, "status": "succeeded", "exitCode": code}).to_string())
+        }
     }
 
     fn restarted(plan: Plan) -> Owner {
@@ -2351,7 +2358,7 @@ mod review_three {
         rig.append(session, START);
         exits(&rig, "prompt", EXIT_NOT_READY, "not idle\n");
 
-        rig.ticks(&mut owner, a(), 3);
+        rig.ticks(&mut owner, a(), 4);
         assert_eq!(rig.execs("prompt").len(), 1);
         rig.ticks(&mut owner, a(), 2);
 
@@ -2480,7 +2487,7 @@ mod review_three {
             prompt: Some("build #791".into()),
             ..factory_plan(session, 1)
         });
-        rig.ticks(&mut owner, a(), 2);
+        rig.ticks(&mut owner, a(), 1);
         rig.append(session, START);
         exits(&rig, "prompt", 1, "tmux: can't find session\n");
         rig.ticks(&mut owner, a(), 3);
@@ -2613,7 +2620,7 @@ mod review_three {
             ..factory_plan(session, generation)
         };
         let mut old = Owner::new(factory(1));
-        rig.ticks(&mut old, a(), 2);
+        rig.ticks(&mut old, a(), 1);
         rig.append(session, START);
         exits(&rig, "prompt", 1, "tmux: can't find session\n");
         rig.ticks(&mut old, a(), 3);
@@ -2773,7 +2780,7 @@ mod review_three {
             ..factory_plan(session, generation)
         };
         let mut old = Owner::new(factory(1));
-        rig.ticks(&mut old, a(), 2);
+        rig.ticks(&mut old, a(), 1);
         rig.append(session, START);
         exits(&rig, "prompt", 1, "tmux: can't find session\n");
         rig.ticks(&mut old, a(), 3);
@@ -2876,7 +2883,7 @@ mod review_three {
             ..factory_plan(session, generation)
         };
         let mut old = Owner::new(factory(1));
-        rig.ticks(&mut old, a(), 2);
+        rig.ticks(&mut old, a(), 1);
         rig.append(session, START);
         exits(&rig, "prompt", 1, "tmux: can't find session\n");
         rig.ticks(&mut old, a(), 3);
@@ -3045,7 +3052,7 @@ mod review_three {
             Reply::ok("tmux: send-keys failed\n".to_owned()),
         );
         let mut old = Owner::new(factory(1));
-        rig.ticks(&mut old, a(), 2);
+        rig.ticks(&mut old, a(), 1);
         rig.append(session, START);
         rig.ticks(&mut old, a(), 3);
         let stuck = rig.record(session).unwrap();
@@ -3538,7 +3545,7 @@ mod lifecycle {
             prompt: Some("build #791".into()),
             ..factory_plan(session, 1)
         });
-        rig.ticks(&mut owner, a(), 2);
+        rig.ticks(&mut owner, a(), 1);
         rig.append(session, START);
         rig.vims.when(
             "exec",
@@ -3664,10 +3671,10 @@ mod lifecycle {
         let mut owner = Owner::new(prompted(session));
         rig.ticks(&mut owner, a(), 2);
         rig.append(session, START);
-        rig.ticks(&mut owner, a(), 3);
+        rig.ticks(&mut owner, a(), 4);
         assert_eq!(rig.kept(session).typed, ["fix the flaky test"]);
         rig.append(session, END);
-        rig.ticks(&mut owner, a(), 2);
+        rig.ticks(&mut owner, a(), 3);
         assert_eq!(rig.record(session).unwrap().state, SessionState::Finished);
 
         rig.clock
@@ -5207,7 +5214,7 @@ mod refused_attempts {
             prompt: Some("fix the flaky test".into()),
             ..plan(session, 1)
         });
-        rig.ticks(&mut owner, a(), 4);
+        rig.ticks(&mut owner, a(), 3);
         rig.append(session, START);
         owner
     }
@@ -5474,6 +5481,67 @@ mod refused_attempts {
         let record = rig.record(session).unwrap();
         assert!(record.attempts.is_empty(), "{record:?}");
     }
+
+    fn streamed_a_failure(rig: &Rig, step: &str) {
+        rig.vims.when(
+            "exec",
+            &format!("foundry-relay-{step}"),
+            Reply::exit(
+                1,
+                crate::factory::vims::fake::real::exec_streamed_failed(
+                    &format!("op_{step}"),
+                    WS,
+                    "HOST_COMMAND_TIMEOUT",
+                ),
+                "",
+            ),
+        );
+    }
+
+    #[test]
+    fn a_launch_whose_stream_ends_in_a_failed_operation_goes_again_under_its_next_key() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        streamed_a_failure(&rig, "launch");
+        let mut owner = Owner::new(plan(session, 1));
+        rig.ticks(&mut owner, a(), 4);
+        assert_eq!(rig.execs("launch").len(), 1);
+        rig.clock.advance(Duration::from_secs(30));
+
+        rig.ticks(&mut owner, a(), 4);
+
+        let launches = rig.execs("launch");
+        assert_eq!(launches.len(), 2);
+        let next = keys::session_key(session, &SessionStep::Launch(1), 2);
+        assert_eq!(launches[1].key(), Some(next.as_str()));
+        assert_ne!(rig.record(session).unwrap().state, SessionState::Failed);
+    }
+
+    #[test]
+    fn a_prompt_whose_stream_ends_in_a_failed_operation_is_typed_once_under_its_next_key() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = Owner::new(Plan {
+            prompt: Some("fix the flaky test".into()),
+            ..plan(session, 1)
+        });
+        rig.ticks(&mut owner, a(), 2);
+        rig.append(session, START);
+        streamed_a_failure(&rig, "prompt");
+        rig.ticks(&mut owner, a(), 4);
+        assert_eq!(rig.execs("prompt").len(), 1);
+        assert!(rig.kept(session).typed.is_empty());
+        rig.clock.advance(Duration::from_secs(30));
+
+        rig.ticks(&mut owner, a(), 4);
+
+        let prompts = rig.execs("prompt");
+        assert_eq!(prompts.len(), 2);
+        let next = keys::session_key(session, &SessionStep::Prompt, 2);
+        assert_eq!(prompts[1].key(), Some(next.as_str()));
+        assert_eq!(rig.kept(session).typed, ["fix the flaky test"]);
+        assert_ne!(rig.record(session).unwrap().state, SessionState::Failed);
+    }
 }
 
 mod ending {
@@ -5662,7 +5730,7 @@ mod ending {
         });
         rig.ticks(&mut owner, a(), 2);
         rig.append(session, START);
-        rig.ticks(&mut owner, a(), 3);
+        rig.ticks(&mut owner, a(), 4);
         assert_eq!(rig.execs("prompt").len(), 1);
         owner.stop(&rig.ctx(a())).unwrap();
         rig.ticks(&mut owner, a(), 6);
@@ -5986,7 +6054,19 @@ mod log_reads {
 
     fn exits(rig: &Rig, step: &str, operation: &str, code: i32) {
         let ended = json!({"id": operation, "status": "succeeded", "exitCode": code}).to_string();
-        rig.vims.when("exec", step, Reply::ok(ended.clone()));
+        let streams = ["launch", "prompt", "send"]
+            .iter()
+            .any(|kind| step.ends_with(&format!("-{kind}")));
+        let answer = if streams {
+            Reply::exit(
+                code,
+                crate::factory::vims::fake::real::exec_streamed(operation, WS, "", code),
+                "",
+            )
+        } else {
+            Reply::ok(ended.clone())
+        };
+        rig.vims.when("exec", step, answer);
         for _ in 0..4 {
             rig.vims
                 .when("operation show", operation, Reply::ok(ended.clone()));

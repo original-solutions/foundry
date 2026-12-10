@@ -178,7 +178,7 @@ fn idle_as(rig: &Rig, task: SessionTask) -> SessionId {
     rig.relay.own(plan(session, task));
     rig.ticks(2);
     rig.vims.append(WS, session, START);
-    rig.ticks(2);
+    rig.ticks(3);
     assert_eq!(rig.record(session).state, SessionState::Idle);
     session
 }

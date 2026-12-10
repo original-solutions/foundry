@@ -756,7 +756,7 @@ mod session_ending {
                 plan.session,
                 r#"{"hook_event_name":"SessionStart","session_id":"cc-1"}"#,
             );
-            self.ticks(2);
+            self.ticks(3);
             plan
         }
 

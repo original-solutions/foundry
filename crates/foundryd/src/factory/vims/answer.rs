@@ -116,11 +116,10 @@ impl Operation {
         })
     }
 
-    /// The operation `stdout` answers.
     pub(super) fn read(stdout: &str) -> Option<Self> {
         match json(stdout) {
-            Some(value) => Self::from_value(&value),
-            None => stdout
+            Some(value) if text(&value, &[&["type"]]).is_none() => Self::from_value(&value),
+            _ => stdout
                 .lines()
                 .rev()
                 .filter_map(json)

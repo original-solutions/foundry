@@ -4988,7 +4988,7 @@ mod view_tests {
                 });
                 self.ticks(2);
                 self.vims.append(WS, session, START);
-                self.ticks(2);
+                self.ticks(3);
                 session
             }
 

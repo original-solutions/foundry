@@ -183,11 +183,12 @@ impl Call {
         argv
     }
 
-    /// Whether what `vims` prints can hold the output of the command it runs: an `exec` that
-    /// waits for its command. A code in that output may be the command's, so it is never read
-    /// as Vims's refusal.
     pub fn runs_attached(&self) -> bool {
         self.command == "exec" && !self.args.iter().any(|arg| arg == "--no-wait")
+    }
+
+    pub fn streams_stdin(&self) -> bool {
+        self.runs_attached() && !self.input.is_empty()
     }
 
     /// Whether `other` asks for the same thing, whatever key either carries.
@@ -374,7 +375,6 @@ pub struct Exec {
     pub cwd: Option<String>,
     /// How long it may run, in seconds.
     pub timeout_seconds: Option<u64>,
-    /// `--no-wait`: answer with the operation at once.
     pub no_wait: bool,
     /// The argv, run with no shell.
     pub argv: Vec<String>,
@@ -406,9 +406,11 @@ impl Exec {
         rest: impl IntoIterator<Item = String>,
     ) -> Exec {
         let length = stdin.len().to_string();
-        let mut exec = Exec::script(script, name, lead.into_iter().chain([length]).chain(rest));
-        exec.stdin = stdin;
-        exec
+        Exec {
+            no_wait: false,
+            stdin,
+            ..Exec::script(script, name, lead.into_iter().chain([length]).chain(rest))
+        }
     }
 
     pub fn cwd(self, cwd: impl Into<String>) -> Exec {
@@ -427,6 +429,10 @@ impl Exec {
 
     pub fn no_wait(self, no_wait: bool) -> Exec {
         Exec { no_wait, ..self }
+    }
+
+    pub fn sends_no_wait(&self) -> bool {
+        self.no_wait && self.stdin.is_empty()
     }
 
     fn of(argv: Vec<String>) -> Exec {
@@ -736,7 +742,7 @@ pub fn tty_args(workspace: &str, exec: &Exec) -> Vec<String> {
 /// The `exec` call for `exec` in `workspace`, with no key.
 fn exec_call(workspace: &str, exec: &Exec) -> Call {
     let mut call = Call::new("exec").arg(workspace);
-    if exec.no_wait {
+    if exec.sends_no_wait() {
         call = call.arg("--no-wait");
     }
     if let Some(cwd) = &exec.cwd {
@@ -927,7 +933,6 @@ mod tests {
             strings(&[
                 "exec",
                 "wsp_1",
-                "--no-wait",
                 "--cwd",
                 "workspace/tc-supplier-portal-v2",
                 "--timeout",
@@ -2815,6 +2820,214 @@ mod tests {
                         Ok(Change::Operation(ref op)) if op.id == "op_rm"
                     ),
                     "{state}"
+                );
+            }
+        }
+    }
+
+    mod stdin_reaches_the_command {
+        use foundry_proto::ids::{MachineId, SessionId};
+        use uuid::Uuid;
+
+        use super::*;
+        use crate::factory::vims::fake::real;
+        use crate::factory::vims::relay::scripts::{
+            Caller, Kind, Launch, Owner, fence_exec, launch_exec, prompt_exec, send_exec,
+        };
+        use crate::factory::vims::turns;
+        use crate::skills::deliver::vims_exec;
+
+        const WS: &str = "wsp_1";
+        const KEY: &str = "foundry:test:k1";
+
+        fn caller() -> Caller {
+            Caller::new(
+                SessionId(Uuid::from_u128(1)),
+                Owner {
+                    generation: 1,
+                    machine: MachineId(Uuid::from_u128(3)),
+                },
+            )
+        }
+
+        fn carrying_stdin() -> Vec<(&'static str, Exec)> {
+            let me = caller();
+            let launch = Launch {
+                checkout: "/workspace/repo".into(),
+                model: "opus".into(),
+                resume: None,
+                kind: Kind::Manual,
+                hooks: r#"{"hooks":{}}"#.into(),
+            };
+            let dir = "/workspace/.foundry/s";
+            vec![
+                ("the relay launch", launch_exec(&me, &launch)),
+                ("the relay prompt", prompt_exec(&me, "go")),
+                (
+                    "the relay send",
+                    send_exec(&me, 1, 1, "next", Some("the body")),
+                ),
+                ("the turn body", turns::body_exec(dir, 1, "the body")),
+                (
+                    "the turn launch",
+                    turns::launch_exec(
+                        dir,
+                        1,
+                        "/workspace/repo",
+                        "opus",
+                        "high",
+                        None,
+                        "/factory-build acme/widgets#7",
+                    ),
+                ),
+                (
+                    "the skills delivery",
+                    vims_exec("/workspace/.foundry/skills", "skills-1", b"tar".to_vec()),
+                ),
+            ]
+        }
+
+        #[test]
+        fn an_exec_that_carries_stdin_is_sent_without_no_wait_and_keeps_its_timeout_and_key() {
+            for (what, exec) in carrying_stdin() {
+                assert!(!exec.stdin.is_empty(), "{what}");
+                assert!(!exec.no_wait, "{what}");
+                let call = exec_call(WS, &exec).keyed(KEY);
+                let argv = call.argv();
+                assert!(
+                    !argv.iter().any(|arg| arg == "--no-wait"),
+                    "{what}: {argv:?}"
+                );
+                let seconds = exec.timeout_seconds.expect("a timeout").to_string();
+                assert!(
+                    argv.windows(2)
+                        .any(|pair| pair == ["--timeout", seconds.as_str()]),
+                    "{what}: {argv:?}"
+                );
+                assert!(
+                    argv.windows(2)
+                        .any(|pair| pair == ["--idempotency-key", KEY]),
+                    "{what}: {argv:?}"
+                );
+                assert_eq!(call.stdin(), exec.stdin.as_slice(), "{what}");
+            }
+        }
+
+        #[test]
+        fn an_exec_with_stdin_is_never_sent_with_no_wait_however_it_was_built() {
+            let literal = Exec {
+                cwd: None,
+                timeout_seconds: Some(30),
+                no_wait: true,
+                argv: vec!["cat".to_owned()],
+                stdin: b"x".to_vec(),
+            };
+            let chained = Exec::script_with_stdin("s", "n", Vec::new(), b"x".to_vec(), Vec::new())
+                .no_wait(true);
+            for exec in [literal, chained] {
+                let argv = exec_call(WS, &exec).keyed(KEY).argv();
+                assert!(!argv.iter().any(|arg| arg == "--no-wait"), "{argv:?}");
+            }
+        }
+
+        #[test]
+        fn an_exec_with_no_stdin_that_asks_not_to_wait_is_still_sent_with_no_wait() {
+            let exec = fence_exec(&caller());
+            assert!(exec.stdin.is_empty() && exec.no_wait);
+            let argv = exec_call(WS, &exec).argv();
+            assert!(argv.iter().any(|arg| arg == "--no-wait"), "{argv:?}");
+        }
+
+        #[test]
+        fn every_exec_that_carries_stdin_reaches_its_command_and_is_read_as_the_operation_it_streams()
+         {
+            for (what, exec) in carrying_stdin() {
+                for code in [0, 3] {
+                    let fake = FakeVims::new();
+                    let streamed = real::exec_streamed("op_waited", WS, "out\n", code);
+                    fake.on("exec", Reply::exit(code, streamed, ""));
+                    let operation = fake.exec(WS, &exec, KEY).unwrap_or_else(|error| {
+                        panic!("{what} exiting {code}: {error}");
+                    });
+                    assert_eq!(operation.id, "op_waited", "{what} exiting {code}");
+                    assert_eq!(operation.state, OpState::Finished, "{what} exiting {code}");
+                    assert_eq!(operation.exit_code, Some(code), "{what} exiting {code}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_refusal_of_an_exec_that_carries_stdin_is_still_vims_s_refusal() {
+            for (what, exec) in carrying_stdin() {
+                let fake = FakeVims::new();
+                fake.on(
+                    "exec",
+                    Reply::refused(PRECONDITION_FAILED, "workspace is paused"),
+                );
+                let refused = fake.exec(WS, &exec, KEY);
+                assert!(
+                    matches!(&refused, Err(VimsError::Refused { refusal, .. }) if refusal.code == PRECONDITION_FAILED),
+                    "{what}: {refused:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn an_exec_that_carries_stdin_and_streams_only_its_start_is_no_answer() {
+            let streamed = real::exec_streamed("op_started", WS, "out\n", 0);
+            let started = streamed.lines().next().expect("a started event");
+            for (what, exec) in carrying_stdin() {
+                for code in [0, 1] {
+                    let fake = FakeVims::new();
+                    fake.on("exec", Reply::exit(code, format!("{started}\n"), ""));
+                    let failed = fake.exec(WS, &exec, KEY);
+                    assert!(
+                        matches!(&failed, Err(VimsError::Unknown { .. })),
+                        "{what} exiting {code}: {failed:?}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn an_exec_that_carries_stdin_and_streams_a_timed_out_operation_is_read_as_that_failure() {
+            for (what, exec) in carrying_stdin() {
+                let fake = FakeVims::new();
+                let streamed = real::exec_streamed_failed("op_late", WS, "HOST_COMMAND_TIMEOUT");
+                fake.on("exec", Reply::exit(1, streamed, ""));
+                let operation = fake
+                    .exec(WS, &exec, KEY)
+                    .unwrap_or_else(|error| panic!("{what}: {error}"));
+                assert_eq!(operation.id, "op_late", "{what}");
+                assert_eq!(operation.state, OpState::Failed, "{what}");
+                assert_eq!(
+                    operation.error.as_deref(),
+                    Some("HOST_COMMAND_TIMEOUT"),
+                    "{what}"
+                );
+                assert_eq!(operation.exit_code, None, "{what}");
+            }
+        }
+
+        #[test]
+        fn a_stream_of_only_its_operation_event_is_read_as_that_operation() {
+            let streamed = real::exec_streamed("op_waited", WS, "out\n", 3);
+            let event = streamed.lines().last().expect("an operation event");
+            let operation = Operation::read(event).expect("the operation");
+            assert_eq!(operation.id, "op_waited");
+            assert_eq!(operation.state, OpState::Finished);
+            assert_eq!(operation.exit_code, Some(3));
+        }
+
+        #[test]
+        fn an_exec_that_carries_stdin_and_fails_with_no_operation_is_no_answer() {
+            for (what, exec) in carrying_stdin() {
+                let fake = FakeVims::new();
+                fake.on("exec", Reply::exit(1, "", "connection reset"));
+                let failed = fake.exec(WS, &exec, KEY);
+                assert!(
+                    matches!(&failed, Err(VimsError::Unknown { .. })),
+                    "{what}: {failed:?}"
                 );
             }
         }
