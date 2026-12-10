@@ -636,7 +636,7 @@ fn the_index_step_runs_over_rows_an_older_build_left_and_that_build_still_opens_
     {
         let mut conn = rusqlite::Connection::open(&path).unwrap();
         migrate(&mut conn, 5).unwrap();
-        let writes = Writes::watch(&mut conn).unwrap();
+        let writes = Writes::watch(&mut conn, true).unwrap();
         let mut old = Store {
             conn,
             usage_rollup: RefCell::new(None),
@@ -679,7 +679,7 @@ fn the_index_step_runs_over_rows_an_older_build_left_and_that_build_still_opens_
     let mut conn = rusqlite::Connection::open(&path).unwrap();
     migrate(&mut conn, 5).unwrap();
     assert_eq!(user_version(&conn).unwrap(), MIGRATIONS.len());
-    let writes = Writes::watch(&mut conn).unwrap();
+    let writes = Writes::watch(&mut conn, true).unwrap();
     let mut older = Store {
         conn,
         usage_rollup: RefCell::new(None),
@@ -777,7 +777,7 @@ fn a_store_in_the_rollback_journal_keeps_its_records_and_moves_to_the_write_ahea
         conn.execute_batch("PRAGMA journal_mode = DELETE; PRAGMA temp_store = MEMORY;")
             .unwrap();
         migrate(&mut conn, MIGRATIONS.len()).unwrap();
-        let writes = Writes::watch(&mut conn).unwrap();
+        let writes = Writes::watch(&mut conn, true).unwrap();
         let mut old = Store {
             conn,
             usage_rollup: RefCell::new(None),
@@ -2809,7 +2809,7 @@ fn the_factory_migration_runs_on_a_p1_database_and_leaves_records_untouched() {
     {
         let mut conn = rusqlite::Connection::open(&path).unwrap();
         migrate(&mut conn, 1).unwrap();
-        let writes = Writes::watch(&mut conn).unwrap();
+        let writes = Writes::watch(&mut conn, true).unwrap();
         let mut p1 = Store {
             conn,
             usage_rollup: RefCell::new(None),
@@ -4910,6 +4910,7 @@ mod perf_store_changes {
         let (_dir, mut store) = open();
         let mut rx = store.changes();
         let before = store.revision().unwrap();
+        assert!(before.is_some());
         store
             .conn
             .execute(
@@ -4923,7 +4924,7 @@ mod perf_store_changes {
         rx.borrow_and_update();
 
         let tx = store.conn.transaction().unwrap();
-        tx.execute("DELETE FROM usage WHERE at >= 0", []).unwrap();
+        tx.execute("DELETE FROM usage", []).unwrap();
         tx.commit().unwrap();
         let after_two = store.revision().unwrap();
         assert_ne!(after_two, after_one);
@@ -4943,6 +4944,34 @@ mod perf_store_changes {
     }
 
     #[test]
+    fn a_store_outside_the_write_ahead_log_has_no_revision_so_nothing_is_cached() {
+        let store = Store::open(":memory:").unwrap();
+        assert_eq!(store.revision().unwrap(), None);
+    }
+
+    #[test]
+    fn the_write_ahead_log_is_still_checkpointed_once_it_grows() {
+        let (_dir, store) = open();
+        store
+            .conn
+            .execute_batch("CREATE TABLE big (b BLOB)")
+            .unwrap();
+        store
+            .conn
+            .execute("INSERT INTO big (b) VALUES (zeroblob(8000000))", [])
+            .unwrap();
+        store
+            .conn
+            .execute("INSERT INTO big (b) VALUES (zeroblob(10))", [])
+            .unwrap();
+        let log: i64 = store
+            .conn
+            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| row.get(1))
+            .unwrap();
+        assert!(log < 100, "{log} frames left in the log");
+    }
+
+    #[test]
     fn reads_that_note_warnings_in_temp_tables_leave_the_revision_alone() {
         let (_dir, store) = open();
         let owner = MachineId::random();
@@ -4957,13 +4986,24 @@ mod perf_store_changes {
                 [],
             )
             .unwrap();
+        let bad = foundry_proto::factory::HostRun {
+            run: run_id("acme/gadgets", 8, 1),
+            generation: 1,
+            body: foundry_proto::factory::HostRunBody::Vims(Default::default()),
+        };
+        let mut run = serde_json::to_value(&bad).unwrap();
+        run["generation"] = serde_json::json!("from a newer build");
+        let key = format!("{}/{}", bad.run, bad.generation);
+        insert_unreadable_factory(&store, owner, 2, "host_run", &key, run);
         let mut rx = store.changes();
         rx.borrow_and_update();
         let before = store.revision().unwrap();
+        assert!(before.is_some());
         for _ in 0..2 {
             store.helds().unwrap();
             store.factory_versions().unwrap();
             store.host_sessions().unwrap();
+            store.host_runs_beside("acme/widgets").unwrap();
         }
         assert_eq!(store.revision().unwrap(), before);
         assert!(!rx.has_changed().unwrap());

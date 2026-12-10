@@ -8,14 +8,14 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::watch;
 
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session, Terminal, Workspace};
 use foundry_proto::settings::SharedSettings;
-use rusqlite::hooks::Action;
+use rusqlite::hooks::Wal;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -242,34 +242,29 @@ pub struct Store {
 struct Writes {
     count: AtomicU64,
     changed: watch::Sender<u64>,
-    main_touched: AtomicBool,
+    counted: bool,
 }
 
+const WAL_CHECKPOINT_PAGES: i32 = 1000;
+
 impl Writes {
-    fn watch(conn: &mut Connection) -> Result<Arc<Self>, StoreError> {
+    fn watch(conn: &mut Connection, wal: bool) -> Result<Arc<Self>, StoreError> {
         let writes = Arc::new(Self {
             count: AtomicU64::new(1),
             changed: watch::Sender::new(1),
-            main_touched: AtomicBool::new(false),
+            counted: wal,
         });
-        let touched = Arc::clone(&writes);
-        conn.update_hook(Some(move |_: Action, db: &str, _: &str, _: i64| {
-            if db == "main" {
-                touched.main_touched.store(true, Ordering::Release);
-            }
-        }))?;
-        let committed = Arc::clone(&writes);
-        conn.commit_hook(Some(move || {
-            if committed.main_touched.swap(false, Ordering::AcqRel) {
+        if wal {
+            let committed = Arc::clone(&writes);
+            conn.wal_hook(Some(move |log: &mut Wal, pages: i32| {
                 let next = committed.count.fetch_add(1, Ordering::AcqRel) + 1;
                 let _ = committed.changed.send(next);
-            }
-            false
-        }))?;
-        let rolled_back = Arc::clone(&writes);
-        conn.rollback_hook(Some(move || {
-            rolled_back.main_touched.store(false, Ordering::Release);
-        }))?;
+                if pages >= WAL_CHECKPOINT_PAGES {
+                    let _ = log.checkpoint();
+                }
+                Ok(())
+            }))?;
+        }
         Ok(writes)
     }
 }
@@ -330,7 +325,8 @@ impl Store {
         // already hold.
         let journal: String =
             conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
-        if !journal.eq_ignore_ascii_case("wal") {
+        let wal = journal.eq_ignore_ascii_case("wal");
+        if !wal {
             // The store still opens, in the journal SQLite kept.
             tracing::warn!(journal, "the store could not move to the write-ahead log");
         }
@@ -339,7 +335,7 @@ impl Store {
             "PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -32768;",
         )?;
         migrate(&mut conn, MIGRATIONS.len())?;
-        let writes = Writes::watch(&mut conn)?;
+        let writes = Writes::watch(&mut conn, wal)?;
         Ok(Self {
             conn,
             usage_rollup: RefCell::new(None),
@@ -353,11 +349,17 @@ impl Store {
         self.writes.changed.subscribe()
     }
 
-    pub fn revision(&self) -> Result<(u64, i64), StoreError> {
+    pub fn revision(&self) -> Result<Option<(u64, i64)>, StoreError> {
+        if !self.writes.counted {
+            return Ok(None);
+        }
         let data_version: i64 = self
             .conn
             .pragma_query_value(None, "data_version", |row| row.get(0))?;
-        Ok((self.writes.count.load(Ordering::Acquire), data_version))
+        Ok(Some((
+            self.writes.count.load(Ordering::Acquire),
+            data_version,
+        )))
     }
 
     pub(crate) fn has_faults(&self) -> bool {
