@@ -1540,6 +1540,7 @@ mod the_launch {
                             run: run.to_string(),
                         },
                         turn_mode: Default::default(),
+                        login: None,
                     },
                 }]
             );

@@ -23,13 +23,15 @@ use foundryd::factory::vims::relay::scripts::{
 };
 use foundryd::factory::vims::{
     Egress, Exec, LIMIT, OpState, Operation, Role, Step, TOKEN_REF, TOKEN_VAR, Template, Vims,
-    VimsCli, key,
+    VimsCli, VimsError, key,
 };
 
 /// How long a create or a command may take to finish.
 const WAIT: Duration = Duration::from_secs(600);
 /// How often an operation is read while it runs.
 const POLL: Duration = Duration::from_secs(3);
+const TRANSPORT_FAILED: &str = "TRANSPORT_FAILED";
+const ASKS: usize = 5;
 
 const REPO: &str = "original-solutions/foundry";
 const MODEL: &str = "haiku";
@@ -79,11 +81,91 @@ impl Drop for Removal<'_> {
     }
 }
 
+#[test]
+fn a_read_the_control_plane_dropped_is_asked_again_and_any_other_failure_is_not() {
+    let dropped = || VimsError::Unknown {
+        command: "vims operation show op_1 --json".into(),
+        reason: "UND_ERR_CONNECT_TIMEOUT".into(),
+        code: Some(TRANSPORT_FAILED.into()),
+        status: Some(7),
+    };
+    let mut asked = 0;
+    let read = again(Duration::ZERO, || {
+        asked += 1;
+        if asked < 3 { Err(dropped()) } else { Ok(asked) }
+    });
+    assert_eq!(read.unwrap(), 3);
+
+    let mut asked = 0;
+    let read = again(Duration::ZERO, || {
+        asked += 1;
+        if asked < 2 {
+            Err(VimsError::Timeout {
+                command: "vims operation show op_1 --json".into(),
+                seconds: 30,
+            })
+        } else {
+            Ok(asked)
+        }
+    });
+    assert_eq!(
+        read.unwrap(),
+        2,
+        "a read with no answer in time is asked again"
+    );
+
+    let mut asked = 0;
+    let read: Result<(), _> = again(Duration::ZERO, || {
+        asked += 1;
+        Err(VimsError::NotRun {
+            command: "vims".into(),
+            reason: "not found".into(),
+        })
+    });
+    assert!(read.is_err());
+    assert_eq!(
+        asked, 1,
+        "a failure that is not a dropped call is not asked again"
+    );
+
+    let mut asked = 0;
+    let read: Result<(), _> = again(Duration::ZERO, || {
+        asked += 1;
+        Err(dropped())
+    });
+    assert!(read.is_err());
+    assert_eq!(
+        asked, ASKS,
+        "a control plane that stays away fails the read"
+    );
+}
+
+fn again<T>(
+    pause: Duration,
+    mut read: impl FnMut() -> Result<T, VimsError>,
+) -> Result<T, VimsError> {
+    let mut asked = 1;
+    loop {
+        match read() {
+            Err(error) if unanswered(&error) && asked < ASKS => {
+                eprintln!("vims_contract: asking again: {error}");
+                asked += 1;
+                thread::sleep(pause);
+            }
+            answer => return answer,
+        }
+    }
+}
+
+fn unanswered(error: &VimsError) -> bool {
+    matches!(error, VimsError::Timeout { .. }) || error.code() == Some(TRANSPORT_FAILED)
+}
+
 /// The operation `id` once it has ended.
 fn ended(vims: &VimsCli, id: &str) -> Operation {
     let begun = Instant::now();
     loop {
-        let operation = vims.operation(id).expect("operation show");
+        let operation = again(POLL, || vims.operation(id)).expect("operation show");
         if operation.state != OpState::Running {
             return operation;
         }
@@ -139,7 +221,7 @@ fn made<'a>(
         .workspace
         .clone()
         .unwrap_or_else(|| panic!("the create names no workspace: {made:?}"));
-    let shown = vims.show(&workspace).expect("show");
+    let shown = again(POLL, || vims.show(&workspace)).expect("show");
     eprintln!("vims_contract: {workspace} is {:?}", shown.state);
     (removal, workspace)
 }
@@ -161,7 +243,7 @@ fn a_workspace_runs_a_command_read_by_operation_and_is_removed() {
     .unwrap();
     let key_of = |step: Step| key(&run, Role::Build, &step, 1);
 
-    let template = vims.template(&template).expect("templates show");
+    let template = again(POLL, || vims.template(&template)).expect("templates show");
     let (_removal, workspace) = made(
         &vims,
         &template,
@@ -200,7 +282,7 @@ fn twenty_five_megabytes_on_exec_stdin_arrive_whole_within_the_cli_limit() {
     .unwrap();
     let key_of = |step: Step| key(&run, Role::Build, &step, 1);
 
-    let template = vims.template(&template).expect("templates show");
+    let template = again(POLL, || vims.template(&template)).expect("templates show");
     let (_removal, workspace) = made(
         &vims,
         &template,
@@ -269,7 +351,7 @@ fn checkout(template: &Template) -> String {
 
 fn script_ran(vims: &VimsCli, operation: Operation, what: &str) -> String {
     let operation = ended(vims, &operation.id);
-    let logs = vims.operation_logs(&operation.id).expect("operation logs");
+    let logs = again(POLL, || vims.operation_logs(&operation.id)).expect("operation logs");
     assert_eq!(
         operation.state,
         OpState::Finished,
@@ -292,9 +374,10 @@ struct Journal {
 
 impl Journal {
     fn read(&mut self, vims: &VimsCli, workspace: &str, caller: &Caller) {
-        let read = vims
-            .run(workspace, &read_exec(caller, self.offset))
-            .expect("read");
+        let read = again(POLL, || {
+            vims.run(workspace, &read_exec(caller, self.offset))
+        })
+        .expect("read");
         let logs = script_ran(vims, read, "read");
         let reading = Reading::read(&logs).unwrap_or_else(|| panic!("no pane line in {logs:?}"));
         self.pane = reading.pane;
@@ -446,7 +529,7 @@ fn claude_code_launched_in_tmux_is_attached_and_its_hook_line_read() {
         machine: owner.machine,
     };
 
-    let template = vims.template(&template).expect("templates show");
+    let template = again(POLL, || vims.template(&template)).expect("templates show");
     let checkout = checkout(&template);
     let (_removal, workspace) = made(
         &vims,

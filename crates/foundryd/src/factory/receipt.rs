@@ -279,6 +279,38 @@ pub fn named_paths(receipt: &str) -> NamedPaths {
     named
 }
 
+pub fn not_executed(receipt: &str, output: &str) -> BTreeSet<String> {
+    let unrun: Vec<&str> = output
+        .lines()
+        .filter(|line| {
+            let line = line.to_lowercase();
+            ["skipped", "ignored", "not run"]
+                .iter()
+                .any(|word| line.contains(word))
+        })
+        .collect();
+    named_paths(receipt)
+        .tests
+        .into_iter()
+        .filter(|test| unrun.iter().any(|line| names_path(line, test)))
+        .collect()
+}
+
+fn names_path(line: &str, path: &str) -> bool {
+    let joined = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/');
+    line.match_indices(path).any(|(at, _)| {
+        let before = line[..at].chars().next_back();
+        let mut after = line[at + path.len()..].chars();
+        let next = after.next();
+        let continues = match next {
+            Some('.') => after.next().is_some_and(char::is_alphanumeric),
+            Some(c) => joined(c),
+            None => false,
+        };
+        !before.is_some_and(joined) && !continues
+    })
+}
+
 fn blob_reason(path: &str, attempt: &Attempt) -> Option<Reason> {
     if path.is_empty() {
         Some(Reason::Malformed("a path is empty".to_string()))
@@ -1153,6 +1185,74 @@ mod tests {
         fn a_receipt_with_no_blocks_names_nothing() {
             assert_eq!(named_paths(""), NamedPaths::default());
             assert_eq!(named_paths("\n\n"), NamedPaths::default());
+        }
+    }
+
+    mod setup_skipped {
+        use super::*;
+
+        const RECEIPT: &str = "criterion: One.\n\
+            test: crates/a/tests/one.rs\n\
+            test: verified docs/spec.md\n\
+            implementation: crates/a/src/lib.rs\n\
+            result: pass\n\
+            \n\
+            criterion: Two.\n\
+            test: web/src/Two.test.tsx\n\
+            implementation: web/src/Two.tsx\n\
+            result: pass\n";
+
+        fn set(items: &[&str]) -> BTreeSet<String> {
+            items.iter().map(|item| (*item).to_owned()).collect()
+        }
+
+        #[test]
+        fn a_test_path_on_a_skipped_ignored_or_not_run_line_is_not_executed() {
+            let output = "$ cargo test\n\
+                test crates/a/tests/one.rs::one ... ignored\n\
+                web/src/Two.test.tsx (1 test | 1 SKIPPED)\n";
+
+            assert_eq!(
+                not_executed(RECEIPT, output),
+                set(&["crates/a/tests/one.rs", "web/src/Two.test.tsx"])
+            );
+            assert_eq!(
+                not_executed(RECEIPT, "crates/a/tests/one.rs: Not Run\n"),
+                set(&["crates/a/tests/one.rs"])
+            );
+        }
+
+        #[test]
+        fn a_test_path_on_a_line_that_ran_is_executed() {
+            let output = "test crates/a/tests/one.rs::one ... ok\n\
+                web/src/Two.test.tsx passed\n\
+                3 tests skipped elsewhere\n";
+
+            assert!(not_executed(RECEIPT, output).is_empty());
+        }
+
+        #[test]
+        fn a_verified_path_and_an_implementation_path_are_never_not_executed() {
+            let output =
+                "docs/spec.md skipped\ncrates/a/src/lib.rs ignored\nweb/src/Two.tsx not run\n";
+
+            assert!(not_executed(RECEIPT, output).is_empty());
+        }
+
+        #[test]
+        fn a_test_path_inside_a_longer_path_on_a_skipped_line_is_executed() {
+            let output = "test xcrates/a/tests/one.rs::one ... ignored\n\
+                other/crates/a/tests/one.rs skipped\n\
+                crates/a/tests/one.rs.orig not run\n\
+                apps/web/src/Two.test.tsx (1 test | 1 skipped)\n";
+
+            assert!(not_executed(RECEIPT, output).is_empty());
+        }
+
+        #[test]
+        fn no_setup_output_marks_nothing() {
+            assert!(not_executed(RECEIPT, "").is_empty());
+            assert!(not_executed("", "crates/a/tests/one.rs skipped\n").is_empty());
         }
     }
 }

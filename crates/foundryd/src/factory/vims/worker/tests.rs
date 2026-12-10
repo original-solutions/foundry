@@ -349,6 +349,7 @@ fn request(name: &str, checkout: Checkout) -> CreateWorkspace {
             run: run().to_string(),
         },
         turn_mode: Default::default(),
+        login: None,
     }
 }
 
@@ -3123,6 +3124,7 @@ fn new_branch_for(run: &RunId, name: &str) -> CreateWorkspace {
             run: run.to_string(),
         },
         turn_mode: Default::default(),
+        login: None,
     }
 }
 

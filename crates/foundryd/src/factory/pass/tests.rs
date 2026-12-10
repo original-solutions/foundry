@@ -7524,6 +7524,7 @@ mod a_project_on_a_host_that_waits {
                         run: run.to_string(),
                     },
                     turn_mode: Default::default(),
+                    login: None,
                 };
                 let created = calls.then(|| worker.create(Target::Host(HostKind::Vims), request));
                 (created, HostWorker::host_place(&worker, run))

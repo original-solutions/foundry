@@ -3904,6 +3904,7 @@ mod tests {
                 run: "run".into(),
             },
             turn_mode: Default::default(),
+            login: None,
         };
         let start = crate::sessions::factory::FactoryStart {
             project: project_id(),
