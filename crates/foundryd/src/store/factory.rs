@@ -245,14 +245,14 @@ const EVENTS_OF_WRITER_ABOVE: &str = "SELECT version, record FROM factory_record
      WHERE owner = ?3 AND version > ?4 AND kind = 'run_event' AND id >= ?1 AND id < ?2 \
      ORDER BY version";
 
-/// Whether a run event in [`?1`, `?2`) is named `?3`. `factory_records_run_event_name` holds
-/// each run event's name, so SQLite seeks the rows of the range named `?3` and reads no other;
-/// only the yes or no comes back. A row that is not JSON names no event, so the answer does not
-/// depend on whether such a row comes before the one named `?3`.
 pub(super) const RELAY_VERSIONS: &str = "SELECT owner, MAX(version) FROM factory_records \
      INDEXED BY factory_records_relay_by_owner \
      WHERE kind IN ('host_session', 'host_workspace') GROUP BY owner ORDER BY owner";
 
+/// Whether a run event in [`?1`, `?2`) is named `?3`. `factory_records_run_event_name` holds
+/// each run event's name, so SQLite seeks the rows of the range named `?3` and reads no other;
+/// only the yes or no comes back. A row that is not JSON names no event, so the answer does not
+/// depend on whether such a row comes before the one named `?3`.
 pub(super) const HAS_EVENT: &str = "SELECT EXISTS (SELECT 1 FROM factory_records WHERE kind = 'run_event' \
      AND id >= ?1 AND id < ?2 \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3)";

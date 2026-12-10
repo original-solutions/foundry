@@ -128,6 +128,7 @@ const SESSION_IN_WORKSPACE: &str = "SELECT version, record FROM records WHERE ki
      AND json_extract(record, '$.body.workspace') = ?1 ORDER BY version DESC";
 
 /// One minute of this machine's utilisation, as [`Store::usage_since`] reads it.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UsageRow {
     /// Unix seconds from this machine's clock, floored to the minute.
@@ -193,6 +194,10 @@ pub enum StoreError {
 }
 
 pub const USAGE_ROLLUP_STEP: i64 = 900;
+
+fn rollup_slot(at: i64) -> i64 {
+    at.div_euclid(USAGE_ROLLUP_STEP) * USAGE_ROLLUP_STEP
+}
 
 const LIVE_WORKSPACES: &str = "SELECT record FROM records INDEXED BY records_live_workspaces \
      WHERE kind = 'workspace' \
@@ -277,7 +282,7 @@ impl Store {
         }
         conn.set_prepared_statement_cache_capacity(128);
         conn.execute_batch(
-            "PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -32768; PRAGMA mmap_size = 268435456;",
+            "PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -32768;",
         )?;
         migrate(&mut conn, MIGRATIONS.len())?;
         Ok(Self {
@@ -694,7 +699,7 @@ impl Store {
         if changed > 0
             && let Some(rollup) = slot
         {
-            let key = at.div_euclid(USAGE_ROLLUP_STEP) * USAGE_ROLLUP_STEP;
+            let key = rollup_slot(at);
             let minute = Sums::minute(cpu, memory);
             match rollup.sums.last_mut() {
                 Some((last, sums)) if *last == key => sums.add(minute),
@@ -706,6 +711,7 @@ impl Store {
     }
 
     /// This machine's utilisation rows at or after `from`, lowest `at` first.
+    #[cfg(test)]
     pub fn usage_since(&self, from: i64) -> Result<Vec<UsageRow>, StoreError> {
         let mut query = self
             .conn
@@ -741,7 +747,7 @@ impl Store {
             });
         }
         let sums = slot.as_ref().map_or(&[][..], |rollup| &rollup.sums[..]);
-        let tail = to.div_euclid(USAGE_ROLLUP_STEP) * USAGE_ROLLUP_STEP;
+        let tail = rollup_slot(to);
         let start = sums.partition_point(|(at, _)| *at < from);
         let end = sums.partition_point(|(at, _)| *at < tail);
         let mut out = sums[start..end].to_vec();
@@ -759,7 +765,7 @@ impl Store {
         while let Some(row) = rows.next()? {
             let at: i64 = row.get(0)?;
             let minute = Sums::minute(row.get(1)?, row.get(2)?);
-            let key = at.div_euclid(USAGE_ROLLUP_STEP) * USAGE_ROLLUP_STEP;
+            let key = rollup_slot(at);
             match out.last_mut() {
                 Some((last, sums)) if *last == key => sums.add(minute),
                 _ => out.push((key, minute)),
@@ -777,7 +783,7 @@ impl Store {
         if changed == 0 || self.usage_rollup.get_mut().is_none() {
             return Ok(());
         }
-        let step = before.div_euclid(USAGE_ROLLUP_STEP) * USAGE_ROLLUP_STEP;
+        let step = rollup_slot(before);
         let split = if step < before {
             self.usage_sums(before, step + USAGE_ROLLUP_STEP - 1)
         } else {

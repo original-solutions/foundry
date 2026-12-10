@@ -7,8 +7,8 @@
 //! it. Rows older than [`KEEP`] are deleted on the first tick and every [`FORGET_EVERY`]th.
 //!
 //! Each machine keeps only its own history. The rows are not records and never sync: a peer
-//! asks for them with `POST /api/machines/{id}/usage`, which [`from_rollup`] answers the way
-//! [`buckets`] does from the rows. Their `at` is this machine's wall clock, which orders no record.
+//! asks for them with `POST /api/machines/{id}/usage`, which [`from_rollup`] answers from the
+//! store's 15-minute sums. Their `at` is this machine's wall clock, which orders no record.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -18,7 +18,7 @@ use serde::Serialize;
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 use tokio::time::MissedTickBehavior;
 
-use crate::store::{Store, Sums, UsageRow};
+use crate::store::{Store, Sums};
 
 /// How often this machine records its utilisation.
 pub const USAGE_EVERY: Duration = Duration::from_secs(60);
@@ -230,7 +230,8 @@ pub fn range_from(days: u32, now: i64) -> Option<i64> {
 
 /// `rows` from the range of `days` ending `now`, in that range's buckets. Rows outside the
 /// range are left out. `None` for a range with no bucket size.
-pub fn buckets(days: u32, rows: &[UsageRow], now: i64) -> Option<Usage> {
+#[cfg(test)]
+pub fn buckets(days: u32, rows: &[crate::store::UsageRow], now: i64) -> Option<Usage> {
     let from = range_from(days, now)?;
     in_buckets(
         days,
