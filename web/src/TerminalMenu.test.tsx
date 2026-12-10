@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord } from "./api";
 import { fleet, locate, type MachineView } from "./fleet";
-import { TerminalActions, TerminalMenu, TerminalMenuButton, WorkspaceMenu } from "./TerminalMenu";
+import { TerminalActions, TerminalMenu, TerminalMenuButton, useTerminalActions, WorkspaceMenu, type Context } from "./TerminalMenu";
 import { ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { fakeDaemon, json, renderApp } from "./test-utils";
 
@@ -179,6 +179,37 @@ describe("TerminalMenu", () => {
     act(() => setRecords(ended));
     await new Promise((done) => setTimeout(done, 50));
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("keeps one Terminals context while the parent passes new handlers, and calls the newest ones", async () => {
+    daemon();
+    const machines = fleet(ended, settings(), {}, [ME]);
+    const seen: (Context | undefined)[] = [];
+    const finds: number[] = [];
+    let rerender: () => void = () => {};
+    function Spy() {
+      seen.push(useTerminalActions());
+      return null;
+    }
+    function Parent() {
+      const [tick, setTick] = useState(0);
+      useEffect(() => {
+        rerender = () => setTick((n) => n + 1);
+      }, []);
+      return (
+        <TerminalActions machines={machines} stale={false} onOpen={() => {}} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => finds.push(tick)} onNewSession={() => {}}>
+          <Spy />
+        </TerminalActions>
+      );
+    }
+    await renderApp(<Parent />, "/");
+    await waitFor(() => expect(seen.at(-1)?.here).toBe(ME));
+    const settled = seen.at(-1);
+    act(() => rerender());
+    act(() => rerender());
+    expect(seen.at(-1)).toBe(settled);
+    settled!.onFind();
+    expect(finds).toEqual([2]);
   });
 
   it("opens no menu on a touch screen when a press ends, moves or is cancelled before the hold", async () => {

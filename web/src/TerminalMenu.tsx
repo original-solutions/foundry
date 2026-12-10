@@ -82,11 +82,24 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
     onError: (error) => setFailed(couldNot("start a shell", error)),
   });
   const { data: here } = useQuery(machineQuery);
-  const { machines, stale, current, onOpen, onBeside, onSteps, onChanges, onFind, onNewSession } = actions;
+  const { machines, stale, current } = actions;
   const machinesRef = useRef(machines);
+  const latest = useRef(actions);
   useEffect(() => {
     machinesRef.current = machines;
+    latest.current = actions;
   });
+  const handlers = useMemo(
+    () => ({
+      onOpen: (id: string) => latest.current.onOpen(id),
+      onBeside: (id: string) => latest.current.onBeside(id),
+      onSteps: (id: string) => latest.current.onSteps(id),
+      onChanges: (workspace: string) => latest.current.onChanges(workspace),
+      onFind: () => latest.current.onFind(),
+      onNewSession: (workspace: string, name: string) => latest.current.onNewSession(workspace, name),
+    }),
+    [],
+  );
   const start = useCallback(
     ({ id, name, branch }: WorkspaceView, force: boolean) => {
       done(id);
@@ -104,12 +117,7 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
       machines,
       stale,
       current,
-      onOpen,
-      onBeside,
-      onSteps,
-      onChanges,
-      onFind,
-      onNewSession,
+      ...handlers,
       here,
       end: (id) => {
         const found = locate(machines, id);
@@ -126,12 +134,12 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
       },
       renaming,
       rename: (id, place) => {
-        if (!place && id !== current) onOpen(id);
+        if (!place && id !== current) handlers.onOpen(id);
         setRenaming({ terminal: id, place: place ?? "tab" });
       },
       stopRenaming: () => setRenaming(undefined),
     }),
-    [machines, stale, current, onOpen, onBeside, onSteps, onChanges, onFind, onNewSession, here, renaming, start, ask, archive, clearMutate, shellMutate],
+    [machines, stale, current, handlers, here, renaming, start, ask, archive, clearMutate, shellMutate],
   );
   const opener = useMemo<MenuOpener>(() => {
     const open = (next: OpenMenu, from: HTMLElement) => {
@@ -186,7 +194,7 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
               }}
             >
               {openMenu.kind === "terminal" && openFound ? (
-                <Entries kit={dropdownKit} id={openMenu.id} at={renamingAt(context, openMenu.place)} found={openFound} />
+                <Entries kit={dropdownKit} id={openMenu.id} at={context} place={openMenu.place} found={openFound} />
               ) : openWorkspace && openOwner ? (
                 <WorkspaceEntries workspace={openWorkspace} machine={openOwner} at={context} />
               ) : null}
@@ -326,8 +334,9 @@ export function workspaceActs(workspace: WorkspaceView, machine: MachineView, at
   return acts.filter((act): act is Act => !!act);
 }
 
-function Entries({ kit, id, at, found }: { kit: Kit; id: string; at: Context; found: Located }) {
+function Entries({ kit, id, at: context, place, found }: { kit: Kit; id: string; at: Context; place?: Place; found: Located }) {
   const { Label } = kit;
+  const at = renamingAt(context, place);
   return (
     <>
       <Label className="flex min-w-0 items-center gap-2 px-2 pt-1 pb-1.5 text-xs text-neutral-500">
