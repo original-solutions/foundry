@@ -1260,6 +1260,49 @@ impl Attention {
         self
     }
 
+    fn cached(
+        &self,
+        held: &mut Held,
+        revision: (u64, i64),
+        online: &BTreeSet<MachineId>,
+        pure_store: bool,
+    ) -> Option<Hit> {
+        let snap = held.snap.as_ref().filter(|s| s.revision == revision)?;
+        if pure_store && let Some(base) = snap.base_items.as_ref().filter(|b| b.online == *online) {
+            return Some(Hit::Base {
+                base: Arc::clone(&base.items),
+                fleet: Arc::clone(&base.fleet),
+            });
+        }
+        let (statuses, relay) = (Arc::clone(&snap.statuses), Arc::clone(&snap.relay));
+        let cached = snap
+            .fleet
+            .as_ref()
+            .filter(|(o, _)| o == online)
+            .map(|(_, fleet)| Arc::clone(fleet));
+        let fleet = match cached {
+            Some(fleet) => fleet,
+            None => {
+                let settings = snap.settings.clone();
+                let fleet = Arc::new(Fleet {
+                    me: self.me,
+                    records: held.as_seen(online),
+                    settings,
+                    online: online.clone(),
+                });
+                if let Some(snap) = held.snap.as_mut() {
+                    snap.fleet = Some((online.clone(), Arc::clone(&fleet)));
+                }
+                fleet
+            }
+        };
+        Some(Hit::Loaded {
+            fleet,
+            statuses,
+            relay,
+        })
+    }
+
     /// Every item that stands now, ordered by kind and then id. Only the records written since
     /// the last read are loaded, but the factory statuses of each project whose factory is on
     /// are read in full on every call. Records are shown as [`Peers::state`] shows them, so an offline
@@ -1270,55 +1313,8 @@ impl Attention {
         let rev = store_revision(&self.store).await?;
         let pure_store = self.quiet.is_none() && self.marks.is_none();
 
-        let hit = if let Some(revision) = rev {
-            let mut held = lock(&self.held);
-            if held.snap.as_ref().is_some_and(|s| s.revision == revision) {
-                if pure_store
-                    && let Some((fleet, base)) = held
-                        .snap
-                        .as_ref()
-                        .and_then(|s| s.base_items.as_ref())
-                        .filter(|b| b.online == online)
-                        .map(|b| (Arc::clone(&b.fleet), Arc::clone(&b.items)))
-                {
-                    Some(Hit::Base { base, fleet })
-                } else {
-                    let cached_fleet = held
-                        .snap
-                        .as_ref()
-                        .and_then(|s| s.fleet.as_ref())
-                        .filter(|(o, _)| *o == online)
-                        .map(|(_, f)| Arc::clone(f));
-                    let fleet = match cached_fleet {
-                        Some(fleet) => fleet,
-                        None => {
-                            let settings = held.snap.as_ref().unwrap().settings.clone();
-                            let records = held.as_seen(&online);
-                            let fleet = Arc::new(Fleet {
-                                me: self.me,
-                                records,
-                                settings,
-                                online: online.clone(),
-                            });
-                            if let Some(snap) = held.snap.as_mut() {
-                                snap.fleet = Some((online.clone(), Arc::clone(&fleet)));
-                            }
-                            fleet
-                        }
-                    };
-                    let snap = held.snap.as_ref().unwrap();
-                    Some(Hit::Loaded {
-                        fleet,
-                        statuses: Arc::clone(&snap.statuses),
-                        relay: Arc::clone(&snap.relay),
-                    })
-                }
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let hit = rev
+            .and_then(|revision| self.cached(&mut lock(&self.held), revision, &online, pure_store));
 
         let (fleet, statuses, relay, save_rev) = match hit {
             Some(Hit::Base { base, fleet }) => {

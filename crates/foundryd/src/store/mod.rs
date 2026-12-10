@@ -8,13 +8,14 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::watch;
 
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session, Terminal, Workspace};
 use foundry_proto::settings::SharedSettings;
+use rusqlite::hooks::Action;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -249,6 +250,7 @@ pub struct Store {
 struct Writes {
     count: AtomicU64,
     changed: watch::Sender<u64>,
+    main_touched: AtomicBool,
 }
 
 impl Writes {
@@ -256,12 +258,25 @@ impl Writes {
         let writes = Arc::new(Self {
             count: AtomicU64::new(1),
             changed: watch::Sender::new(1),
+            main_touched: AtomicBool::new(false),
         });
-        let hooked = Arc::clone(&writes);
+        let touched = Arc::clone(&writes);
+        conn.update_hook(Some(move |_: Action, db: &str, _: &str, _: i64| {
+            if db == "main" {
+                touched.main_touched.store(true, Ordering::Release);
+            }
+        }))?;
+        let committed = Arc::clone(&writes);
         conn.commit_hook(Some(move || {
-            let next = hooked.count.fetch_add(1, Ordering::AcqRel) + 1;
-            let _ = hooked.changed.send(next);
+            if committed.main_touched.swap(false, Ordering::AcqRel) {
+                let next = committed.count.fetch_add(1, Ordering::AcqRel) + 1;
+                let _ = committed.changed.send(next);
+            }
             false
+        }))?;
+        let rolled_back = Arc::clone(&writes);
+        conn.rollback_hook(Some(move || {
+            rolled_back.main_touched.store(false, Ordering::Release);
         }))?;
         Ok(writes)
     }
