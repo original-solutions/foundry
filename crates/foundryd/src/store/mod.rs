@@ -230,8 +230,6 @@ fn fault_on(faults: &std::cell::RefCell<BTreeMap<Op, usize>>, op: Op) -> Result<
     }
 }
 
-type CachedStoreView = ((u64, i64), MachineId, Box<dyn std::any::Any + Send>);
-
 type CachedSettings = ((u64, i64), Arc<SharedSettings>);
 
 /// One machine's SQLite database.
@@ -239,7 +237,6 @@ pub struct Store {
     conn: Connection,
     usage_rollup: RefCell<Option<UsageRollup>>,
     writes: Arc<Writes>,
-    store_view_cache: RefCell<Option<CachedStoreView>>,
     store_view_gen: AtomicU64,
     settings_cache: RefCell<Option<CachedSettings>>,
     settings_gen: AtomicU64,
@@ -348,7 +345,6 @@ impl Store {
             conn,
             usage_rollup: RefCell::new(None),
             writes,
-            store_view_cache: RefCell::new(None),
             store_view_gen: AtomicU64::new(1),
             settings_cache: RefCell::new(None),
             settings_gen: AtomicU64::new(1),
@@ -388,28 +384,6 @@ impl Store {
             .conn
             .pragma_query_value(None, "data_version", |row| row.get(0))?;
         Ok((self.store_view_gen.load(Ordering::Acquire), data_version))
-    }
-
-    pub(crate) fn cached_store_view<T: Clone + 'static>(
-        &self,
-        revision: (u64, i64),
-        me: MachineId,
-    ) -> Option<T> {
-        self.store_view_cache
-            .borrow()
-            .as_ref()
-            .filter(|(rev, owner, _)| *rev == revision && *owner == me)
-            .and_then(|(_, _, view)| view.downcast_ref::<T>())
-            .cloned()
-    }
-
-    pub(crate) fn set_cached_store_view<T: Send + 'static>(
-        &self,
-        revision: (u64, i64),
-        me: MachineId,
-        view: T,
-    ) {
-        *self.store_view_cache.borrow_mut() = Some((revision, me, Box::new(view)));
     }
 
     pub fn changes(&self) -> watch::Receiver<u64> {

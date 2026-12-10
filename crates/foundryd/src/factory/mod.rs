@@ -808,6 +808,7 @@ impl<H: Host> Factory<H> {
                 book: self.book.clone(),
                 clock: self.clock.clone(),
                 offline,
+                kept: Mutex::default(),
                 vims: self.vims.clone(),
                 skills: self.skills.clone(),
                 pool: self.pool.clone(),
@@ -865,6 +866,7 @@ struct Shared<H: Host> {
     book: Arc<pass::Book>,
     clock: Arc<dyn Clock>,
     offline: Arc<Mutex<Offline>>,
+    kept: Mutex<worker::KeptView>,
     vims: Arc<VimsState>,
     skills: Option<(PathBuf, Arc<Fetcher>)>,
     pool: Arc<dyn PoolView>,
@@ -1075,8 +1077,13 @@ fn one_pass<H: Host>(
         .map_or(default, |f| Duration::from_secs(u64::from(f.poll_seconds)));
     let online = shared.host.online();
     let unreachable = lock(&shared.offline).update(&settings, &online, shared.clock.now());
-    let fleet = match worker::StoreView::read(&lock(&shared.store), shared.me, online, unreachable)
-    {
+    let fleet = match worker::StoreView::read_kept(
+        &mut lock(&shared.kept),
+        &lock(&shared.store),
+        shared.me,
+        online,
+        unreachable,
+    ) {
         Ok(view) => view,
         Err(error) => return Err((poll, format!("the fleet could not be read: {error}"))),
     };
