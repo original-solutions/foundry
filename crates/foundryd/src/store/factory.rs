@@ -423,15 +423,7 @@ impl Store {
     /// The version for this machine's next write of a factory record. Each call gives a
     /// higher number than the last, across restarts too, and the count is not P1's.
     pub fn own_next_factory_version(&mut self) -> Result<u64, StoreError> {
-        let version: i64 = self.db.write(Touched::Local, |tx| {
-            Ok(tx
-                .prepare_cached(
-                    "INSERT INTO own_factory_version (only, version) VALUES (1, 1)
-                     ON CONFLICT (only) DO UPDATE SET version = version + 1 RETURNING version",
-                )?
-                .query_row([], |row| row.get(0))?)
-        })?;
-        Ok(from_sql(version))
+        self.db.write(Touched::Local, next_own_factory_version)
     }
 
     pub fn write_own_factory(
@@ -446,13 +438,7 @@ impl Store {
             _ => Touched::Fleet,
         };
         self.db.write(touched, |tx| {
-            let version: i64 = tx
-                .prepare_cached(
-                    "INSERT INTO own_factory_version (only, version) VALUES (1, 1)
-                     ON CONFLICT (only) DO UPDATE SET version = version + 1 RETURNING version",
-                )?
-                .query_row([], |row| row.get(0))?;
-            let version = from_sql(version);
+            let version = next_own_factory_version(tx)?;
             let record = FactoryRecord {
                 owner,
                 version,
@@ -1296,6 +1282,16 @@ fn warn_unreadable_host_run(db: &Db, id: &str, version: i64, error: &StoreError)
     if !matches!(changed, Ok(0)) {
         tracing::warn!(%id, %error, "a host_run record this build cannot read is left out of the count");
     }
+}
+
+fn next_own_factory_version(tx: &Transaction<'_>) -> Result<u64, StoreError> {
+    let version: i64 = tx
+        .prepare_cached(
+            "INSERT INTO own_factory_version (only, version) VALUES (1, 1)
+             ON CONFLICT (only) DO UPDATE SET version = version + 1 RETURNING version",
+        )?
+        .query_row([], |row| row.get(0))?;
+    Ok(from_sql(version))
 }
 
 fn apply_factory_in_tx(

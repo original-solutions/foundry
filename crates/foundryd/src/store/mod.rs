@@ -423,12 +423,7 @@ impl Store {
     /// The version for this machine's next write of one of its own records. Each call gives
     /// a higher number than the last, across restarts too.
     pub fn own_next_version(&mut self) -> Result<u64, StoreError> {
-        let version: i64 = self.db.write(Touched::Local, |tx| {
-            Ok(tx
-                .prepare_cached("UPDATE own_version SET version = version + 1 RETURNING version")?
-                .query_row([], |row| row.get(0))?)
-        })?;
-        Ok(from_sql(version))
+        self.db.write(Touched::Local, next_own_version)
     }
 
     pub fn write_own(
@@ -438,10 +433,7 @@ impl Store {
         #[cfg(test)]
         let faults = &self.faults;
         self.db.write(Touched::Fleet, |tx| {
-            let version: i64 = tx
-                .prepare_cached("UPDATE own_version SET version = version + 1 RETURNING version")?
-                .query_row([], |row| row.get(0))?;
-            let version = from_sql(version);
+            let version = next_own_version(tx)?;
             let record = make(version);
             #[cfg(test)]
             fault_on(faults, Op::Apply(key(&record).0))?;
@@ -861,6 +853,13 @@ impl Store {
         let version: i64 = self.db.pragma("user_version")?;
         Ok(usize::try_from(version).unwrap_or(0))
     }
+}
+
+fn next_own_version(tx: &Transaction<'_>) -> Result<u64, StoreError> {
+    let version: i64 = tx
+        .prepare_cached("UPDATE own_version SET version = version + 1 RETURNING version")?
+        .query_row([], |row| row.get(0))?;
+    Ok(from_sql(version))
 }
 
 fn apply_in_tx(
