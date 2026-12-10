@@ -443,9 +443,9 @@ function CardIdleSteps({ card, row, leaving, statesKey }: { card: Card; row: Car
 }
 
 const WorkspaceCard = memo(function WorkspaceCard({ card, showMachine, arrived = false, leaving, hereId, knownHere, onNavigate }: ShownProps) {
-  const id = useId();
   const [ref, onScreen] = useOnScreen<HTMLElement>();
   const { workspace, machine, rows, lead } = card;
+  const id = `ws-card-${workspace.id}`;
   const shown = rows.slice(0, ROWS_SHOWN);
   const commands = useCardCommands();
   const here = hereId === machine.id;
@@ -672,6 +672,17 @@ const sinceFormat = new Intl.DateTimeFormat(undefined, {
   minute: "2-digit",
   second: "2-digit",
 });
+const sinceText = new Map<number, string>();
+
+function formatSince(since: number): string {
+  let text = sinceText.get(since);
+  if (text === undefined) {
+    if (sinceText.size >= 2000) sinceText.clear();
+    text = `Since ${sinceFormat.format(since)}`;
+    sinceText.set(since, text);
+  }
+  return text;
+}
 
 function InState({ since, glyph }: { since: number; glyph: Glyph }) {
   const now = useNow(30_000);
@@ -680,7 +691,7 @@ function InState({ since, glyph }: { since: number; glyph: Glyph }) {
     <span
       data-in-state
       data-long={long || undefined}
-      title={`Since ${sinceFormat.format(since)}`}
+      title={formatSince(since)}
       className={`shrink-0 font-mono text-[11px] tabular-nums ${long ? `font-medium ${glyphText[glyph]}` : "text-neutral-500"}`}
     >
       {inState(since, now)}

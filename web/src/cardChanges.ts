@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { changesQuery } from "./changesRead";
 import type { PullRequest } from "./api";
 import type { Card } from "./lanes";
@@ -35,7 +35,7 @@ function sharedObserver(): SharedObserver {
 export function useOnScreen<T extends Element>() {
   const ref = useRef<T>(null);
   const [onScreen, setOnScreen] = useState(() => typeof IntersectionObserver === "undefined");
-  useLayoutEffect(() => {
+  useEffect(() => {
     const element = ref.current;
     if (!element || typeof IntersectionObserver === "undefined") return;
     const Ctor = IntersectionObserver;
