@@ -1133,15 +1133,6 @@ impl Key {
 
 /// The records read so far, kept from one read of the list to the next, so that a read loads
 /// only what was written since the last one.
-struct AttentionSnap {
-    revision: (u64, i64),
-    settings: SharedSettings,
-    statuses: Arc<BTreeMap<ProjectId, Vec<(MachineId, FactoryStatus)>>>,
-    relay: Arc<(Vec<HostSession>, Vec<ManualWorkspace>)>,
-    fleet: Option<(BTreeSet<MachineId>, Arc<Fleet>)>,
-    base_items: Option<(BTreeSet<MachineId>, Arc<Vec<Item>>)>,
-}
-
 #[derive(Default)]
 struct Held {
     /// The highest version read from each owner.
@@ -1150,6 +1141,21 @@ struct Held {
     /// clears a "session failed" item.
     records: BTreeMap<MachineId, BTreeMap<Key, AnyRecord>>,
     snap: Option<AttentionSnap>,
+}
+
+struct AttentionSnap {
+    revision: (u64, i64),
+    settings: SharedSettings,
+    statuses: Arc<BTreeMap<ProjectId, Vec<(MachineId, FactoryStatus)>>>,
+    relay: Arc<(Vec<HostSession>, Vec<ManualWorkspace>)>,
+    fleet: Option<(BTreeSet<MachineId>, Arc<Fleet>)>,
+    base_items: Option<BaseItems>,
+}
+
+struct BaseItems {
+    online: BTreeSet<MachineId>,
+    fleet: Arc<Fleet>,
+    items: Arc<Vec<Item>>,
 }
 
 impl Held {
@@ -1268,19 +1274,13 @@ impl Attention {
             let mut held = lock(&self.held);
             if held.snap.as_ref().is_some_and(|s| s.revision == revision) {
                 if pure_store
-                    && let Some(base) = held
+                    && let Some((fleet, base)) = held
                         .snap
                         .as_ref()
                         .and_then(|s| s.base_items.as_ref())
-                        .filter(|(o, _)| *o == online)
-                        .map(|(_, items)| Arc::clone(items))
+                        .filter(|b| b.online == online)
+                        .map(|b| (Arc::clone(&b.fleet), Arc::clone(&b.items)))
                 {
-                    let fleet = held
-                        .snap
-                        .as_ref()
-                        .and_then(|s| s.fleet.as_ref())
-                        .filter(|(o, _)| *o == online)
-                        .map(|(_, f)| Arc::clone(f));
                     Some(Hit::Base { base, fleet })
                 } else {
                     let cached_fleet = held
@@ -1326,12 +1326,10 @@ impl Attention {
                     return Ok(base.as_ref().clone());
                 }
                 let mut items = base.as_ref().clone();
-                if let Some(fleet) = fleet {
-                    for source in &self.sources {
-                        items.extend(source.items(&fleet));
-                    }
-                    items.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
+                for source in &self.sources {
+                    items.extend(source.items(&fleet));
                 }
+                items.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
                 return Ok(items);
             }
             Some(Hit::Loaded {
@@ -1404,7 +1402,11 @@ impl Attention {
             if let Some(revision) = save_rev {
                 let mut held = lock(&self.held);
                 if let Some(snap) = held.snap.as_mut().filter(|s| s.revision == revision) {
-                    snap.base_items = Some((online, Arc::new(items.clone())));
+                    snap.base_items = Some(BaseItems {
+                        online,
+                        fleet: Arc::clone(&fleet),
+                        items: Arc::new(items.clone()),
+                    });
                 }
             }
         }
@@ -1421,7 +1423,7 @@ impl Attention {
 enum Hit {
     Base {
         base: Arc<Vec<Item>>,
-        fleet: Option<Arc<Fleet>>,
+        fleet: Arc<Fleet>,
     },
     Loaded {
         fleet: Arc<Fleet>,
@@ -4852,6 +4854,26 @@ mod tests {
             !kinds.contains(&("machine_offline".to_owned(), peer)),
             "{kinds:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_peer_heard_with_no_store_write_drops_its_offline_item_and_keeps_the_sources() {
+        let world = World::new();
+        let (peer, machines) = (world.peer, world.settings.machines.clone());
+        let served = Served::new(|_, settings| settings.machines = machines).await;
+        let offline = ("machine_offline".to_owned(), peer.to_string());
+        let sourced = ("gateway_unhealthy".to_owned(), served.me.to_string());
+        for _ in 0..2 {
+            let kinds = served.kinds().await;
+            assert!(kinds.contains(&offline), "{kinds:?}");
+            assert!(kinds.contains(&sourced), "{kinds:?}");
+        }
+        served.hear(peer).await;
+        for _ in 0..2 {
+            let kinds = served.kinds().await;
+            assert!(!kinds.contains(&offline), "{kinds:?}");
+            assert!(kinds.contains(&sourced), "{kinds:?}");
+        }
     }
 
     #[test]

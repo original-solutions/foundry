@@ -639,8 +639,7 @@ fn the_index_step_runs_over_rows_an_older_build_left_and_that_build_still_opens_
         let mut old = Store {
             conn,
             usage_rollup: RefCell::new(None),
-            write_gen: Default::default(),
-            changed: tokio::sync::watch::Sender::new(1),
+            writes: Writes::new(),
             faults: Default::default(),
         };
         old.apply(&workspace(owner, 1), owner).unwrap();
@@ -682,8 +681,7 @@ fn the_index_step_runs_over_rows_an_older_build_left_and_that_build_still_opens_
     let mut older = Store {
         conn,
         usage_rollup: RefCell::new(None),
-        write_gen: Default::default(),
-        changed: tokio::sync::watch::Sender::new(1),
+        writes: Writes::new(),
         faults: Default::default(),
     };
     let AnyRecord::Workspace(mut gone) = workspace(owner, 10) else {
@@ -780,8 +778,7 @@ fn a_store_in_the_rollback_journal_keeps_its_records_and_moves_to_the_write_ahea
         let mut old = Store {
             conn,
             usage_rollup: RefCell::new(None),
-            write_gen: Arc::new(std::sync::atomic::AtomicU64::new(1)),
-            changed: tokio::sync::watch::Sender::new(1),
+            writes: Writes::new(),
             faults: Default::default(),
         };
         assert_eq!(
@@ -2812,8 +2809,7 @@ fn the_factory_migration_runs_on_a_p1_database_and_leaves_records_untouched() {
         let mut p1 = Store {
             conn,
             usage_rollup: RefCell::new(None),
-            write_gen: Arc::new(std::sync::atomic::AtomicU64::new(1)),
-            changed: tokio::sync::watch::Sender::new(1),
+            writes: Writes::new(),
             faults: Default::default(),
         };
         for record in every_kind(owner, 5) {

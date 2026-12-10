@@ -342,8 +342,7 @@ impl Store {
             Ok(())
         })();
         if !stored.is_empty() {
-            tx.commit()?;
-            self.note_write();
+            self.writes.commit(tx)?;
             for i in stored {
                 on_stored(&records[i]);
             }

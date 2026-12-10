@@ -430,16 +430,16 @@ const SPLIT_MIN: usize = 16;
 /// The most characters one gap inside a held value may hold.
 const GAP_MAX: usize = 32;
 
-/// `text` with each span that holds one of `values` as `***`, read in one pass. Every value is
-/// looked for whole. One of at least [`SPLIT_MIN`] characters is looked for also as its
-/// characters that are no gap, with gaps between them ([`Split`]). Spans that overlap are hidden
-/// as one. `work` counts the characters read and the matchers' steps, so a test can bound them.
 #[cfg(test)]
 fn hide_values(text: &str, values: &[String], work: &mut usize) -> String {
     let hider = Hider::from_values(values);
     hide_with_patterns(text, &hider.whole, &hider.split, work)
 }
 
+/// `text` with each span that holds one of the held values as `***`, read in one pass. Every value is
+/// looked for whole. One of at least [`SPLIT_MIN`] characters is looked for also as its
+/// characters that are no gap, with gaps between them ([`Split`]). Spans that overlap are hidden
+/// as one. `work` counts the characters read and the matchers' steps, so a test can bound them.
 fn hide_with_patterns(
     text: &str,
     whole_patterns: &[Pattern],
@@ -766,8 +766,6 @@ impl Pattern {
     }
 }
 
-/// The values of the secrets `hide_known` hides, none of them empty, from one read of the
-/// store.
 fn known_values_from_entries(entries: &BTreeMap<String, String>) -> Vec<String> {
     let mut values = Vec::new();
     for (name, value) in entries {
@@ -778,6 +776,8 @@ fn known_values_from_entries(entries: &BTreeMap<String, String>) -> Vec<String> 
     values
 }
 
+/// The values of the secrets `hide_known` hides, none of them empty, from one read of the
+/// store.
 fn known_values<S: Secrets + ?Sized>(secrets: &S) -> Result<Vec<String>, SecretsError> {
     Ok(known_values_from_entries(&secrets.entries()?))
 }
@@ -1337,12 +1337,6 @@ fn set_app_from(secrets: &dyn Secrets, name: &str, mut input: impl Read) -> Resu
     Ok(secrets.set(name, &app.held())?)
 }
 
-/// Secrets in one JSON file that only its owner may read or write. The file is created 0600,
-/// and one that others can read or write is refused, at read and before a write.
-///
-/// A set or an update holds an exclusive lock on the file `<path>.lock` from its read to its
-/// write, so two stores over one file, in one process or two (the daemon and `foundryd join`),
-/// never lose each other's secrets.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct FileStamp {
     dev: u64,
@@ -1377,6 +1371,12 @@ struct CachedFile {
     hidden: Arc<Vec<String>>,
 }
 
+/// Secrets in one JSON file that only its owner may read or write. The file is created 0600,
+/// and one that others can read or write is refused, at read and before a write.
+///
+/// A set or an update holds an exclusive lock on the file `<path>.lock` from its read to its
+/// write, so two stores over one file, in one process or two (the daemon and `foundryd join`),
+/// never lose each other's secrets.
 pub struct FileSecrets {
     path: PathBuf,
     cache: Mutex<Option<CachedFile>>,

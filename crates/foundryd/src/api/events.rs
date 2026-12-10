@@ -20,7 +20,7 @@ use crate::store::factory::relay_read;
 use crate::store::{Store, StoreError};
 use crate::sync::lock;
 
-use super::{Api, ApiError, EVENTS_EVERY, factory, on_store, shown};
+use super::{Api, ApiError, factory, on_store, shown};
 
 #[derive(Clone)]
 pub(super) struct CachedState {
@@ -535,7 +535,7 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
     let Some(mut sent) = send_state(api, &mut socket).await? else {
         return Ok(());
     };
-    let mut every = tokio::time::interval(EVENTS_EVERY);
+    let mut every = tokio::time::interval(api.events_every);
     loop {
         tokio::select! {
             _ = every.tick() => {}
@@ -704,7 +704,7 @@ mod factory_events {
 
     use super::*;
     use crate::api::test_secrets::Switch;
-    use crate::api::{bind, router};
+    use crate::api::{EVENTS_EVERY, bind, router};
     use crate::factory::ledger::Ledger;
     use crate::factory::ledger::events::{Cause, CauseStep, Event};
     use crate::secrets::Secrets;
@@ -737,6 +737,7 @@ mod factory_events {
         me: MachineId,
         secrets: Arc<Switch>,
         store: Arc<Mutex<Store>>,
+        peers: Peers,
         addr: SocketAddr,
         server: tokio::task::JoinHandle<()>,
         _dir: TempDir,
@@ -757,6 +758,10 @@ mod factory_events {
     }
 
     async fn serve() -> Served {
+        serve_every(EVENTS_EVERY).await
+    }
+
+    async fn serve_every(every: Duration) -> Served {
         let dir = tempfile::tempdir().unwrap();
         let me = MachineId::random();
         let store = Arc::new(Mutex::new(
@@ -801,7 +806,7 @@ mod factory_events {
         let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
         let mut api = Api::new(
             store.clone(),
-            peers,
+            peers.clone(),
             terminals,
             workspaces,
             sessions,
@@ -810,6 +815,7 @@ mod factory_events {
         let secrets = Arc::new(Switch::default());
         secrets.set("github:softfac-bot", TOKEN).unwrap();
         api.secrets = Some(secrets.clone());
+        api.events_every = every;
         let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -819,6 +825,7 @@ mod factory_events {
             me,
             secrets,
             store,
+            peers,
             addr,
             server,
             _dir: dir,
@@ -1403,45 +1410,168 @@ mod factory_events {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn events_socket_pushes_new_records_well_under_the_poll_interval() {
-        let served = serve().await;
-        let mut socket = served.events().await;
-        let start = tokio::time::Instant::now();
-        let wid = WorkspaceId::random();
-        {
-            let mut st = crate::sync::lock(&served.store);
-            let v = st.own_next_version().unwrap();
-            let rec = foundry_proto::record::AnyRecord::Workspace(foundry_proto::record::Record {
-                owner: served.me,
-                version: v,
-                deleted: false,
-                body: foundry_proto::record::Workspace {
-                    id: wid,
-                    project: ProjectId::random(),
-                    name: "push-fast".into(),
-                    base: "main".into(),
-                    branch: "main".into(),
-                    setup: None,
-                },
-            });
-            st.apply(&rec, served.me).unwrap();
-        }
+    fn write_workspace(served: &Served) -> WorkspaceId {
+        let id = WorkspaceId::random();
+        let mut store = crate::sync::lock(&served.store);
+        let version = store.own_next_version().unwrap();
+        let record = foundry_proto::record::AnyRecord::Workspace(foundry_proto::record::Record {
+            owner: served.me,
+            version,
+            deleted: false,
+            body: foundry_proto::record::Workspace {
+                id,
+                project: ProjectId::random(),
+                name: "pushed".into(),
+                base: "main".into(),
+                branch: "main".into(),
+                setup: None,
+            },
+        });
+        store.apply(&record, served.me).unwrap();
+        id
+    }
+
+    async fn next_workspace(socket: &mut Socket, id: WorkspaceId) {
         loop {
-            let text = next_text(&mut socket).await;
+            let text = next_text(socket).await;
             if let Ok(UiMessage::Record {
                 record: foundry_proto::record::AnyRecord::Workspace(w),
                 ..
             }) = serde_json::from_str(&text)
-                && w.body.id == wid
+                && w.body.id == id
             {
-                break;
+                return;
             }
         }
-        let elapsed = start.elapsed();
-        assert!(
-            elapsed < EVENTS_EVERY / 2,
-            "events push took {elapsed:?}, expected well below {EVENTS_EVERY:?}"
-        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_write_wakes_the_events_socket_with_no_poll_due() {
+        let served = serve_every(Duration::from_secs(3600)).await;
+        let mut socket = served.events().await;
+        let first = write_workspace(&served);
+        next_workspace(&mut socket, first).await;
+        let second = write_workspace(&served);
+        next_workspace(&mut socket, second).await;
+    }
+
+    mod heard_without_a_write {
+        use foundry_proto::messages::PeerMessage;
+
+        use super::*;
+
+        async fn get_state(served: &Served) -> serde_json::Value {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+            let mut stream = tokio::net::TcpStream::connect(served.addr).await.unwrap();
+            let request = format!(
+                "GET /api/state HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                served.addr
+            );
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut response = Vec::new();
+            tokio::time::timeout(WAIT, stream.read_to_end(&mut response))
+                .await
+                .expect("the state in time")
+                .unwrap();
+            let response = String::from_utf8(response).unwrap();
+            let (_, body) = response.split_once("\r\n\r\n").unwrap();
+            serde_json::from_str(body).unwrap()
+        }
+
+        async fn hear(served: &Served, peer: MachineId) -> Conn {
+            let (ours, theirs) = Conn::pair();
+            tokio::spawn({
+                let peers = served.peers.clone();
+                async move { peers.accept(ours).await }
+            });
+            let hello = PeerMessage::Hello {
+                protocol: PROTOCOL,
+                machine: peer,
+                versions: BTreeMap::new(),
+                factory_versions: BTreeMap::new(),
+            };
+            let nothing = PeerMessage::Records {
+                protocol: PROTOCOL,
+                records: Vec::new(),
+            };
+            for message in [hello, nothing] {
+                theirs
+                    .send
+                    .send(serde_json::to_string(&message).unwrap())
+                    .await
+                    .unwrap();
+            }
+            let deadline = tokio::time::Instant::now() + WAIT;
+            while !served.peers.online().contains(&peer)
+                || !served.peers.protocols().contains_key(&peer)
+            {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the peer was not heard"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            theirs
+        }
+
+        fn online(state: &serde_json::Value) -> Vec<String> {
+            state["online"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m.as_str().unwrap().to_owned())
+                .collect()
+        }
+
+        fn held_by(pass: u64, generation: u64) -> FactoryStatus {
+            FactoryStatus {
+                generation,
+                ..holding(pass, None)
+            }
+        }
+
+        async fn status_after_state(socket: &mut Socket) -> FactoryStatus {
+            loop {
+                let text = next_text(socket).await;
+                if let UiMessage::FactoryStatus { status, .. } =
+                    serde_json::from_str::<UiMessage>(&text).unwrap()
+                {
+                    return status;
+                }
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_state_shows_a_peer_heard_since_it_was_last_read() {
+            let served = serve().await;
+            let peer = MachineId::random();
+            let before = get_state(&served).await;
+            assert_eq!(online(&before), [served.me.to_string()]);
+            let _link = hear(&served, peer).await;
+            let after = get_state(&served).await;
+            assert!(online(&after).contains(&peer.to_string()), "{after}");
+            assert!(
+                after["protocols"].get(peer.to_string()).is_some(),
+                "{after}"
+            );
+            assert!(
+                after["capabilities"].get(peer.to_string()).is_some(),
+                "{after}"
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn each_socket_is_sent_the_status_believed_for_the_machines_it_knows_online() {
+            let served = serve().await;
+            let peer = MachineId::random();
+            served.write_status(served.me, held_by(1, 1));
+            served.write_status(peer, held_by(7, 2));
+            let mut alone = served.events().await;
+            assert_eq!(status_after_state(&mut alone).await.pass, 1);
+            let _link = hear(&served, peer).await;
+            while status_after_state(&mut alone).await.pass != 7 {}
+            let mut joined = served.events().await;
+            assert_eq!(status_after_state(&mut joined).await.pass, 7);
+        }
     }
 }

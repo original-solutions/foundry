@@ -233,10 +233,30 @@ fn fault_on(faults: &std::cell::RefCell<BTreeMap<Op, usize>>, op: Op) -> Result<
 pub struct Store {
     conn: Connection,
     usage_rollup: RefCell<Option<UsageRollup>>,
-    write_gen: Arc<AtomicU64>,
-    changed: watch::Sender<u64>,
+    writes: Writes,
     #[cfg(test)]
     faults: std::cell::RefCell<BTreeMap<Op, usize>>,
+}
+
+struct Writes {
+    count: AtomicU64,
+    changed: watch::Sender<u64>,
+}
+
+impl Writes {
+    fn new() -> Self {
+        Self {
+            count: AtomicU64::new(1),
+            changed: watch::Sender::new(1),
+        }
+    }
+
+    fn commit(&self, tx: rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+        tx.commit()?;
+        let next = self.count.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = self.changed.send(next);
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
@@ -307,27 +327,21 @@ impl Store {
         Ok(Self {
             conn,
             usage_rollup: RefCell::new(None),
-            write_gen: Arc::new(AtomicU64::new(1)),
-            changed: watch::Sender::new(1),
+            writes: Writes::new(),
             #[cfg(test)]
             faults: std::cell::RefCell::default(),
         })
     }
 
-    pub(crate) fn note_write(&self) {
-        let next = self.write_gen.fetch_add(1, Ordering::AcqRel) + 1;
-        let _ = self.changed.send(next);
-    }
-
     pub fn changes(&self) -> watch::Receiver<u64> {
-        self.changed.subscribe()
+        self.writes.changed.subscribe()
     }
 
     pub fn revision(&self) -> Result<(u64, i64), StoreError> {
         let data_version: i64 = self
             .conn
             .pragma_query_value(None, "data_version", |row| row.get(0))?;
-        Ok((self.write_gen.load(Ordering::Acquire), data_version))
+        Ok((self.writes.count.load(Ordering::Acquire), data_version))
     }
 
     pub(crate) fn has_faults(&self) -> bool {
@@ -386,8 +400,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         let applied = apply_in_tx(&tx, record, from)?;
         if applied == Applied::Stored {
-            tx.commit()?;
-            self.note_write();
+            self.writes.commit(tx)?;
         }
         Ok(applied)
     }
@@ -413,16 +426,14 @@ impl Store {
                 Ok(Applied::NotOwner) => on_not_owner(record),
                 Err(error) => {
                     if stored_any {
-                        tx.commit()?;
-                        self.note_write();
+                        self.writes.commit(tx)?;
                     }
                     return Err(error);
                 }
             }
         }
         if stored_any {
-            tx.commit()?;
-            self.note_write();
+            self.writes.commit(tx)?;
         }
         Ok(())
     }
@@ -725,8 +736,7 @@ impl Store {
              ON CONFLICT (only) DO UPDATE SET seq = excluded.seq, settings = excluded.settings",
         )?
         .execute(params![seq, json])?;
-        tx.commit()?;
-        self.note_write();
+        self.writes.commit(tx)?;
         Ok(true)
     }
 

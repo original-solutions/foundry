@@ -11,15 +11,15 @@
 //!   are sent; the store warns of each machine left out once, and again when its row is
 //!   written at another version ([`Store::helds`]). When a held record the UI was sent is gone
 //!   or can no longer be read, the whole state is sent again, so the UI drops it. The store is
-//!   read every [`EVENTS_EVERY`], so a record written several times between two reads is sent
-//!   once, at its newest version. A record this build
+//!   read on each write to it and every [`EVENTS_EVERY`], so a record written several times
+//!   between two reads is sent once, at its newest version. A record this build
 //!   cannot read, one a newer build wrote before a rollback, leaves out its owner's changes up
 //!   to it, with a warning, and the socket goes on.
 //!
 //!   After each state, a [`UiMessage::FactoryStatus`](foundry_proto::messages::UiMessage::FactoryStatus) for each project with a status believed
 //!   of it ([`factory`]'s `GET /api/factory` believes the same one), and another each time the
 //!   status believed of a project changes: the factory records, the machines heard from and
-//!   the settings are looked at every [`EVENTS_EVERY`], and only a change of one of them reads
+//!   the settings are looked at on each write and every [`EVENTS_EVERY`], and only a change of one of them reads
 //!   the statuses again. When a project that had a status has none believed any more, the
 //!   whole state is sent again, then the statuses still believed, so the UI drops what it
 //!   held. Its strings have the known secrets hidden ([`Api::secrets`]); a status is not sent
@@ -205,7 +205,7 @@ pub(crate) use guard::same_site;
 use guard::trusted_host;
 pub use guard::{BindError, allowed, bind};
 
-/// How often the events socket reads the store for changes.
+/// How often the events socket reads the store when no write to it wakes the socket.
 pub const EVENTS_EVERY: Duration = Duration::from_millis(200);
 
 /// What the API acts on: this machine's store, peers, terminals, workspaces and sessions.
@@ -228,6 +228,7 @@ pub struct Api {
     pub relay: Option<Arc<Relay>>,
     uploads: files::Uploads,
     store_changes: tokio::sync::watch::Receiver<u64>,
+    events_every: Duration,
     state_cache: Arc<Mutex<Option<events::CachedState>>>,
     events_cache: Arc<Mutex<Option<events::SharedEvents>>>,
 }
@@ -259,6 +260,7 @@ impl Api {
             relay: None,
             uploads,
             store_changes,
+            events_every: EVENTS_EVERY,
             state_cache: Arc::default(),
             events_cache: Arc::default(),
         }
