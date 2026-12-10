@@ -15,7 +15,7 @@ use futures::future::BoxFuture;
 use tokio::sync::mpsc;
 
 use crate::coordinator::{Coordinator, CoordinatorError, LESSON_ROLLOUT};
-use crate::skills::deliver::plugin;
+use crate::skills::deliver::{Prepare, plugin};
 
 pub const DELIVERED: &str = "lessons-delivered";
 pub const LESSONS: &str = "lessons";
@@ -59,6 +59,17 @@ pub fn write_prompt(folder: &Path, shown_as: &str) -> io::Result<()> {
 
 pub fn delivered_copy(folder: &Path, skill: &str) -> PathBuf {
     folder.join(DELIVERED).join(format!("{skill}.md"))
+}
+
+pub const PREPARE: Prepare = Prepare {
+    run: prepare,
+    held: held_in_order,
+};
+
+fn held_in_order(settings: &SharedSettings) -> Vec<(&str, Vec<&str>)> {
+    let mut held: Vec<(&str, Vec<&str>)> = held_by_skill(settings).into_iter().collect();
+    held.sort_unstable_by_key(|(skill, _)| *skill);
+    held
 }
 
 pub fn prepare(
@@ -140,41 +151,13 @@ fn held_by_skill<'a>(settings: &'a SharedSettings) -> HashMap<&'a str, Vec<&'a s
     out
 }
 
-fn record_appended(lesson: &str, entries: &mut HashSet<String>, blocks: &mut HashSet<String>) {
-    let normalized = lesson.replace("\r\n", "\n");
-    for piece in split(&normalized) {
-        entries.insert(piece);
-    }
-    blocks.insert(normalized.clone());
-    let lines: Vec<&str> = normalized.split('\n').collect();
-    let mut i = 0;
-    while i < lines.len() {
-        while i < lines.len() && is_blank(lines[i]) {
-            i += 1;
-        }
-        let start = i;
-        while i < lines.len() && !is_blank(lines[i]) {
-            i += 1;
-        }
-        if start < i {
-            blocks.insert(lines[start..i].join("\n"));
-        }
-    }
-}
-
 fn delivered(name: &str, uploaded: Option<&[u8]>, lessons: &[&str]) -> String {
     let mut text = uploaded.map_or_else(
         || format!("# {name} field lessons"),
         |bytes| String::from_utf8_lossy(bytes).into_owned(),
     );
-    let initial = LessonsFile::read(&text);
-    let mut appended_entries: HashSet<String> = HashSet::new();
-    let mut appended_blocks: HashSet<String> = HashSet::new();
     for lesson in lessons {
-        if initial.holds(lesson)
-            || appended_entries.contains(*lesson)
-            || appended_blocks.contains(*lesson)
-        {
+        if holds(&text, lesson) {
             continue;
         }
         if !text.ends_with('\n') {
@@ -182,7 +165,6 @@ fn delivered(name: &str, uploaded: Option<&[u8]>, lessons: &[&str]) -> String {
         }
         text.push('\n');
         text.push_str(lesson);
-        record_appended(lesson, &mut appended_entries, &mut appended_blocks);
     }
     if !text.ends_with('\n') {
         text.push('\n');
@@ -2144,7 +2126,7 @@ mod tests {
     }
 
     #[test]
-    fn delivered_fast_matches_reference_holds_across_duplicates_and_blocks() {
+    fn delivered_skips_a_lesson_the_text_already_holds_as_an_entry_or_a_block() {
         let uploaded = b"- uploaded one\n- uploaded two\n\nstandalone block\nsecond line\n";
         let lessons = [
             "- uploaded one",
@@ -2155,20 +2137,17 @@ mod tests {
             "paragraph",
             "- new two",
         ];
-        let mut expected = String::from_utf8_lossy(uploaded).into_owned();
-        for lesson in &lessons {
-            if holds(&expected, lesson) {
-                continue;
-            }
-            if !expected.ends_with('\n') {
-                expected.push('\n');
-            }
-            expected.push('\n');
-            expected.push_str(lesson);
-        }
-        if !expected.ends_with('\n') {
-            expected.push('\n');
-        }
+        let expected = "- uploaded one\n- uploaded two\n\nstandalone block\nsecond line\n\n- new one\n\nmulti line\n\nparagraph\n\n- new two\n";
         assert_eq!(delivered("demo", Some(uploaded), &lessons), expected);
+    }
+
+    #[test]
+    fn a_lesson_that_is_only_the_first_line_of_an_earlier_lesson_is_still_delivered() {
+        let lessons = ["Build tips\n- use nextest", "Build tips"];
+        let text = delivered("alpha", None, &lessons);
+        assert_eq!(
+            text,
+            "# alpha field lessons\n\nBuild tips\n- use nextest\n\nBuild tips\n"
+        );
     }
 }

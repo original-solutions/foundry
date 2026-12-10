@@ -1264,7 +1264,7 @@ impl Inner {
             settings,
             fetcher,
             wait_for,
-            crate::lessons::prepare,
+            crate::lessons::PREPARE,
         )
         .await
         .map_err(failed)
