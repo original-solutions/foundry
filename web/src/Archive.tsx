@@ -1,5 +1,5 @@
 import { MutationObserver, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Dialog } from "radix-ui";
 import { ApiError, archiveWorkspace, type Blockers, type FileChange } from "./api";
 import { changesQuery } from "./changesRead";
@@ -33,13 +33,16 @@ export const archiveOf = (workspace: string) => ({
 
 export function useArchive() {
   const client = useQueryClient();
-  return {
-    start: (workspace: string, force: boolean): Promise<Blockers | null> => {
-      const observer = new MutationObserver(client, archiveOf(workspace));
-      return observer.mutate(force).finally(() => observer.reset());
-    },
-    archiving: (workspace: string) => client.isMutating({ mutationKey: archiveOf(workspace).mutationKey }) > 0,
-  };
+  return useMemo(
+    () => ({
+      start: (workspace: string, force: boolean): Promise<Blockers | null> => {
+        const observer = new MutationObserver(client, archiveOf(workspace));
+        return observer.mutate(force).finally(() => observer.reset());
+      },
+      archiving: (workspace: string) => client.isMutating({ mutationKey: archiveOf(workspace).mutationKey }) > 0,
+    }),
+    [client],
+  );
 }
 
 export function useLeaving(workspace: string): boolean {
