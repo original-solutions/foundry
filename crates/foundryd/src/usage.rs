@@ -7,8 +7,8 @@
 //! it. Rows older than [`KEEP`] are deleted on the first tick and every [`FORGET_EVERY`]th.
 //!
 //! Each machine keeps only its own history. The rows are not records and never sync: a peer
-//! asks for them with `POST /api/machines/{id}/usage`, which [`buckets`] answers. Their `at`
-//! is this machine's wall clock, which a chart needs; nothing orders records by it.
+//! asks for them with `POST /api/machines/{id}/usage`, which [`from_rollup`] answers from the
+//! store's 15-minute sums. Their `at` is this machine's wall clock, which orders no record.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -18,7 +18,7 @@ use serde::Serialize;
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 use tokio::time::MissedTickBehavior;
 
-use crate::store::{Store, UsageRow};
+use crate::store::{Store, Sums};
 
 /// How often this machine records its utilisation.
 pub const USAGE_EVERY: Duration = Duration::from_secs(60);
@@ -230,46 +230,53 @@ pub fn range_from(days: u32, now: i64) -> Option<i64> {
 
 /// `rows` from the range of `days` ending `now`, in that range's buckets. Rows outside the
 /// range are left out. `None` for a range with no bucket size.
-pub fn buckets(days: u32, rows: &[UsageRow], now: i64) -> Option<Usage> {
+#[cfg(test)]
+pub fn buckets(days: u32, rows: &[crate::store::UsageRow], now: i64) -> Option<Usage> {
+    let from = range_from(days, now)?;
+    in_buckets(
+        days,
+        rows.iter()
+            .filter(|row| (from..=now).contains(&row.at))
+            .map(|row| (row.at, Sums::minute(row.cpu, row.memory))),
+        now,
+    )
+}
+
+pub fn from_rollup(days: u32, rollup: Vec<(i64, Sums)>, now: i64) -> Option<Usage> {
+    in_buckets(days, rollup, now)
+}
+
+fn in_buckets(days: u32, sums: impl IntoIterator<Item = (i64, Sums)>, now: i64) -> Option<Usage> {
     let size = bucket_seconds(days)?;
     let from = range_from(days, now)?;
-    #[derive(Default)]
-    struct Sums {
-        minutes: u32,
-        cpu: f64,
-        cpu_max: f64,
-        memory: f64,
-        memory_max: f64,
-    }
     let mut buckets: BTreeMap<i64, Sums> = BTreeMap::new();
-    for row in rows.iter().filter(|row| (from..=now).contains(&row.at)) {
-        let sums = buckets.entry(row.at.div_euclid(size) * size).or_default();
-        sums.minutes += 1;
-        sums.cpu += row.cpu;
-        sums.cpu_max = sums.cpu_max.max(row.cpu);
-        sums.memory += row.memory;
-        sums.memory_max = sums.memory_max.max(row.memory);
+    for (at, part) in sums {
+        buckets
+            .entry(at.div_euclid(size) * size)
+            .or_default()
+            .add(part);
     }
-    let points = buckets
-        .into_iter()
-        .map(|(at, sums)| {
-            let minutes = f64::from(sums.minutes);
-            Point {
-                at,
-                minutes: sums.minutes,
-                cpu_mean: sums.cpu / minutes,
-                cpu_max: sums.cpu_max,
-                memory_mean: sums.memory / minutes,
-                memory_max: sums.memory_max,
-            }
-        })
-        .collect();
     Some(Usage {
         bucket_seconds: size,
         from,
         to: now,
-        points,
+        points: buckets
+            .into_iter()
+            .map(|(at, sums)| point(at, sums))
+            .collect(),
     })
+}
+
+fn point(at: i64, sums: Sums) -> Point {
+    let minutes = f64::from(sums.minutes);
+    Point {
+        at,
+        minutes: sums.minutes,
+        cpu_mean: sums.cpu / minutes,
+        cpu_max: sums.cpu_max,
+        memory_mean: sums.memory / minutes,
+        memory_max: sums.memory_max,
+    }
 }
 
 #[cfg(test)]
@@ -627,6 +634,17 @@ mod tests {
         assert_eq!(usage.from, from);
         let at: Vec<i64> = usage.points.iter().map(|p| p.at).collect();
         assert_eq!(at, vec![TEN - 3 * 900, TEN - 900]);
+    }
+
+    #[test]
+    fn every_bucket_size_is_whole_rollup_steps() {
+        let sizes: Vec<i64> = (0..=u32::from(u16::MAX))
+            .filter_map(bucket_seconds)
+            .collect();
+        assert_eq!(sizes.len(), 4);
+        for size in sizes {
+            assert_eq!(size % crate::store::USAGE_ROLLUP_STEP, 0, "{size}");
+        }
     }
 
     #[test]

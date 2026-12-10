@@ -215,7 +215,7 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
             (false, true, _) => false,
             (_, _, std::cmp::Ordering::Greater) => true,
             (_, _, std::cmp::Ordering::Less) => false,
-            (_, _, std::cmp::Ordering::Equal) => rank(&va) >= rank(&vb),
+            (_, _, std::cmp::Ordering::Equal) => va == vb || rank(&va) >= rank(&vb),
         };
         let (held, lost, stamp, lost_stamp) = if a_holds {
             (va, vb, sa, sb)
@@ -235,12 +235,7 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
                 Some(Value::Setting(SettingValue::Schedule(other))),
             ) => {
                 kept.fired = kept.fired.max(other.fired);
-                let alike = kept
-                    == Schedule {
-                        fired: kept.fired,
-                        armed: kept.armed,
-                        ..other.clone()
-                    };
+                let alike = same_schedule_body(&kept, other);
                 (Some(Value::Setting(SettingValue::Schedule(kept))), alike)
             }
             (
@@ -297,25 +292,139 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         .into_iter()
         .enumerate()
         .filter(|(_, copy)| copy.seq == top)
-        .all(|(side, copy)| {
-            let mut counted = copy.clone();
-            for (family, seens) in &family_seens {
-                counted.seen_mut(*family).clone_from(&seens[side]);
-            }
-            same_settings(&counted, &out)
-        });
+        .all(|(side, copy)| same_settings_with_seens(copy, &out, &family_seens, side));
     out.seq = if is_top { top } else { top.saturating_add(1) };
     out
 }
 
-pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
-    SharedSettings {
-        seq: 0,
-        ..a.clone()
-    } == SharedSettings {
-        seq: 0,
-        ..b.clone()
+fn same_schedule_body(a: &Schedule, b: &Schedule) -> bool {
+    let Schedule {
+        id,
+        project,
+        base,
+        name,
+        model,
+        prompt,
+        when,
+        zone,
+        paused,
+        armed: _,
+        fired: _,
+    } = a;
+    id == &b.id
+        && project == &b.project
+        && base == &b.base
+        && name == &b.name
+        && model == &b.model
+        && prompt == &b.prompt
+        && when == &b.when
+        && zone == &b.zone
+        && paused == &b.paused
+}
+
+fn same_settings_with_seens(
+    a: &SharedSettings,
+    b: &SharedSettings,
+    family_seens: &BTreeMap<Family, [BTreeMap<MachineId, u64>; 2]>,
+    side: usize,
+) -> bool {
+    if Family::ALL
+        .into_iter()
+        .all(|family| a.seen_of(family) == &family_seens[&family][side])
+    {
+        return same_settings(a, b);
     }
+    let SharedSettings {
+        seq: _,
+        machines,
+        priority,
+        projects,
+        limits,
+        stamps,
+        seen,
+        overwritten,
+        numbered,
+        factory,
+        pool_stamp,
+        project_factory,
+        factory_seen: _,
+        host,
+        project_host,
+        host_seen: _,
+        schedules,
+        schedule_seen: _,
+        skills,
+        skill_seen: _,
+        lessons,
+        lesson_seen: _,
+    } = a;
+    machines == &b.machines
+        && priority == &b.priority
+        && projects == &b.projects
+        && limits == &b.limits
+        && stamps == &b.stamps
+        && seen == &b.seen
+        && overwritten == &b.overwritten
+        && numbered == &b.numbered
+        && factory == &b.factory
+        && pool_stamp == &b.pool_stamp
+        && project_factory == &b.project_factory
+        && host == &b.host
+        && project_host == &b.project_host
+        && schedules == &b.schedules
+        && skills == &b.skills
+        && lessons == &b.lessons
+        && Family::ALL
+            .into_iter()
+            .all(|family| &family_seens[&family][side] == b.seen_of(family))
+}
+
+pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
+    let SharedSettings {
+        seq: _,
+        machines,
+        priority,
+        projects,
+        limits,
+        stamps,
+        seen,
+        overwritten,
+        numbered,
+        factory,
+        pool_stamp,
+        project_factory,
+        factory_seen,
+        host,
+        project_host,
+        host_seen,
+        schedules,
+        schedule_seen,
+        skills,
+        skill_seen,
+        lessons,
+        lesson_seen,
+    } = a;
+    machines == &b.machines
+        && priority == &b.priority
+        && projects == &b.projects
+        && limits == &b.limits
+        && stamps == &b.stamps
+        && seen == &b.seen
+        && overwritten == &b.overwritten
+        && numbered == &b.numbered
+        && factory == &b.factory
+        && pool_stamp == &b.pool_stamp
+        && project_factory == &b.project_factory
+        && factory_seen == &b.factory_seen
+        && host == &b.host
+        && project_host == &b.project_host
+        && host_seen == &b.host_seen
+        && schedules == &b.schedules
+        && schedule_seen == &b.schedule_seen
+        && skills == &b.skills
+        && skill_seen == &b.skill_seen
+        && lessons == &b.lessons
+        && lesson_seen == &b.lesson_seen
 }
 
 fn higher_of_each(
@@ -608,5 +717,50 @@ pub(super) fn put(
         settings.stamps.remove(key);
     } else {
         settings.stamps.insert(key.clone(), stamp);
+    }
+}
+
+#[cfg(test)]
+mod perf_merge_tests {
+    use super::*;
+    use foundry_proto::settings::Machine;
+
+    #[test]
+    fn identical_unsorted_machines_still_canonicalize_and_bump_seq() {
+        let mut ids = [MachineId::random(), MachineId::random()];
+        ids.sort();
+        let [a, b] = ids;
+        let mut settings = SharedSettings {
+            seq: 1,
+            machines: vec![
+                Machine {
+                    id: b,
+                    name: "b".into(),
+                    address: "100.64.0.2:7000".into(),
+                    key: Default::default(),
+                },
+                Machine {
+                    id: a,
+                    name: "a".into(),
+                    address: "100.64.0.1:7000".into(),
+                    key: Default::default(),
+                },
+            ],
+            ..SharedSettings::default()
+        };
+        settings.stamps.insert(
+            StampKey::Setting(SettingKey::Machine(a)),
+            Stamp { seq: 1, by: a },
+        );
+        settings.stamps.insert(
+            StampKey::Setting(SettingKey::Machine(b)),
+            Stamp { seq: 1, by: b },
+        );
+        let merged = merge(&settings, &settings);
+        assert_eq!(
+            merged.machines.iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![a, b]
+        );
+        assert_eq!(merged.seq, 2);
     }
 }

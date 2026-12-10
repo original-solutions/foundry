@@ -5,6 +5,7 @@
 //! a record arriving late or twice changes nothing. Records are ordered by version, never by
 //! a time: two machines' clocks may disagree.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -97,6 +98,21 @@ const MIGRATIONS: &[&str] = &[
          cpu REAL NOT NULL,
          memory REAL NOT NULL
      );",
+    "CREATE INDEX factory_records_relay_by_owner
+         ON factory_records (owner, version)
+         WHERE kind IN ('host_session', 'host_workspace');
+     CREATE INDEX factory_records_run_event_name
+         ON factory_records (
+             CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END,
+             id
+         )
+         WHERE kind = 'run_event';
+     CREATE INDEX records_by_owner_kind
+         ON records (owner, kind, version);
+     CREATE INDEX records_live_workspaces
+         ON records (version)
+         WHERE kind = 'workspace'
+             AND CASE WHEN json_valid(record) THEN json_extract(record, '$.deleted') END IS NOT 1;",
 ];
 
 /// The session row with an id, by the records table's key.
@@ -112,6 +128,7 @@ const SESSION_IN_WORKSPACE: &str = "SELECT version, record FROM records WHERE ki
      AND json_extract(record, '$.body.workspace') = ?1 ORDER BY version DESC";
 
 /// One minute of this machine's utilisation, as [`Store::usage_since`] reads it.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UsageRow {
     /// Unix seconds from this machine's clock, floored to the minute.
@@ -120,6 +137,35 @@ pub struct UsageRow {
     pub cpu: f64,
     /// Memory in use at the minute's end, 0 to 100.
     pub memory: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sums {
+    pub minutes: u32,
+    pub cpu: f64,
+    pub cpu_max: f64,
+    pub memory: f64,
+    pub memory_max: f64,
+}
+
+impl Sums {
+    pub fn minute(cpu: f64, memory: f64) -> Self {
+        Self {
+            minutes: 1,
+            cpu,
+            cpu_max: cpu,
+            memory,
+            memory_max: memory,
+        }
+    }
+
+    pub fn add(&mut self, other: Sums) {
+        self.minutes += other.minutes;
+        self.cpu += other.cpu;
+        self.cpu_max = self.cpu_max.max(other.cpu_max);
+        self.memory += other.memory;
+        self.memory_max = self.memory_max.max(other.memory_max);
+    }
 }
 
 /// What [`Store::apply`] did with a record.
@@ -147,9 +193,29 @@ pub enum StoreError {
     TooLarge { what: &'static str, value: u64 },
 }
 
+pub const USAGE_ROLLUP_STEP: i64 = 900;
+
+fn rollup_slot(at: i64) -> i64 {
+    at.div_euclid(USAGE_ROLLUP_STEP) * USAGE_ROLLUP_STEP
+}
+
+const LIVE_WORKSPACES: &str = "SELECT record FROM records INDEXED BY records_live_workspaces \
+     WHERE kind = 'workspace' \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.deleted') END IS NOT 1 \
+     ORDER BY version";
+
+const LIVE_SESSION_COUNT: &str = "SELECT record FROM records INDEXED BY records_by_owner_kind \
+     WHERE owner = ?1 AND kind = 'session'";
+
+struct UsageRollup {
+    data_version: i64,
+    sums: Vec<(i64, Sums)>,
+}
+
 /// One machine's SQLite database.
 pub struct Store {
     conn: Connection,
+    usage_rollup: RefCell<Option<UsageRollup>>,
     #[cfg(test)]
     faults: std::cell::RefCell<BTreeMap<Op, usize>>,
 }
@@ -214,10 +280,14 @@ impl Store {
             // The store still opens, in the journal SQLite kept.
             tracing::warn!(journal, "the store could not move to the write-ahead log");
         }
-        conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY;")?;
+        conn.set_prepared_statement_cache_capacity(128);
+        conn.execute_batch(
+            "PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -32768;",
+        )?;
         migrate(&mut conn, MIGRATIONS.len())?;
         Ok(Self {
             conn,
+            usage_rollup: RefCell::new(None),
             #[cfg(test)]
             faults: std::cell::RefCell::default(),
         })
@@ -404,9 +474,7 @@ impl Store {
     /// workspace rows are parsed, so a row of another kind this build cannot read does not stop
     /// it.
     pub fn live_workspaces(&self) -> Result<Vec<Record<Workspace>>, StoreError> {
-        let mut query = self.conn.prepare_cached(
-            "SELECT record FROM records WHERE kind = 'workspace' ORDER BY version",
-        )?;
+        let mut query = self.conn.prepare_cached(LIVE_WORKSPACES)?;
         let rows = query.query_map([], |row| row.get::<_, String>(0))?;
         let mut records = Vec::new();
         for json in rows {
@@ -462,12 +530,10 @@ impl Store {
         Ok(records)
     }
 
-    /// Live sessions owned by `owner`: not deleted and neither finished nor failed. Only
-    /// session rows of `owner` are read.
+    /// Live sessions owned by `owner`, as [`Record::is_live`] decides. Only the session rows
+    /// of `owner` are read, by `records_by_owner_kind`.
     pub fn live_session_count(&self, owner: MachineId) -> Result<u32, StoreError> {
-        let mut query = self
-            .conn
-            .prepare_cached("SELECT record FROM records WHERE owner = ?1 AND kind = 'session'")?;
+        let mut query = self.conn.prepare_cached(LIVE_SESSION_COUNT)?;
         let rows = query.query_map(params![owner.to_string()], |row| row.get::<_, String>(0))?;
         let mut live: usize = 0;
         for json in rows {
@@ -625,13 +691,27 @@ impl Store {
     /// Stores this machine's utilisation for the minute `at`. A second row for the same
     /// minute is ignored.
     pub fn record_usage(&mut self, at: i64, cpu: f64, memory: f64) -> Result<(), StoreError> {
-        self.conn
+        let changed = self
+            .conn
             .prepare_cached("INSERT OR IGNORE INTO usage (at, cpu, memory) VALUES (?1, ?2, ?3)")?
             .execute(params![at, cpu, memory])?;
+        let slot = self.usage_rollup.get_mut();
+        if changed > 0
+            && let Some(rollup) = slot
+        {
+            let key = rollup_slot(at);
+            let minute = Sums::minute(cpu, memory);
+            match rollup.sums.last_mut() {
+                Some((last, sums)) if *last == key => sums.add(minute),
+                Some((last, _)) if *last > key => *slot = None,
+                _ => rollup.sums.push((key, minute)),
+            }
+        }
         Ok(())
     }
 
     /// This machine's utilisation rows at or after `from`, lowest `at` first.
+    #[cfg(test)]
     pub fn usage_since(&self, from: i64) -> Result<Vec<UsageRow>, StoreError> {
         let mut query = self
             .conn
@@ -646,11 +726,77 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    pub fn usage_rollup(&self, from: i64, to: i64) -> Result<Vec<(i64, Sums)>, StoreError> {
+        if from > to {
+            return Ok(Vec::new());
+        }
+        if from.rem_euclid(USAGE_ROLLUP_STEP) != 0 {
+            return self.usage_sums(from, to);
+        }
+        let data_version: i64 = self
+            .conn
+            .pragma_query_value(None, "data_version", |row| row.get(0))?;
+        let mut slot = self.usage_rollup.borrow_mut();
+        if slot
+            .as_ref()
+            .is_none_or(|rollup| rollup.data_version != data_version)
+        {
+            *slot = Some(UsageRollup {
+                data_version,
+                sums: self.usage_sums(i64::MIN, i64::MAX)?,
+            });
+        }
+        let sums = slot.as_ref().map_or(&[][..], |rollup| &rollup.sums[..]);
+        let tail = rollup_slot(to);
+        let start = sums.partition_point(|(at, _)| *at < from);
+        let end = sums.partition_point(|(at, _)| *at < tail);
+        let mut out = sums[start..end].to_vec();
+        drop(slot);
+        out.extend(self.usage_sums(tail.max(from), to)?);
+        Ok(out)
+    }
+
+    fn usage_sums(&self, from: i64, to: i64) -> Result<Vec<(i64, Sums)>, StoreError> {
+        let mut query = self.conn.prepare_cached(
+            "SELECT at, cpu, memory FROM usage WHERE at >= ?1 AND at <= ?2 ORDER BY at",
+        )?;
+        let mut rows = query.query(params![from, to])?;
+        let mut out: Vec<(i64, Sums)> = Vec::new();
+        while let Some(row) = rows.next()? {
+            let at: i64 = row.get(0)?;
+            let minute = Sums::minute(row.get(1)?, row.get(2)?);
+            let key = rollup_slot(at);
+            match out.last_mut() {
+                Some((last, sums)) if *last == key => sums.add(minute),
+                _ => out.push((key, minute)),
+            }
+        }
+        Ok(out)
+    }
+
     /// Deletes this machine's utilisation rows from before `before`.
     pub fn forget_usage_before(&mut self, before: i64) -> Result<(), StoreError> {
-        self.conn
+        let changed = self
+            .conn
             .prepare_cached("DELETE FROM usage WHERE at < ?1")?
             .execute(params![before])?;
+        if changed == 0 || self.usage_rollup.get_mut().is_none() {
+            return Ok(());
+        }
+        let step = rollup_slot(before);
+        let split = if step < before {
+            self.usage_sums(before, step + USAGE_ROLLUP_STEP - 1)
+        } else {
+            Ok(Vec::new())
+        };
+        let slot = self.usage_rollup.get_mut();
+        match (slot.as_mut(), split) {
+            (Some(rollup), Ok(split)) => {
+                let end = rollup.sums.partition_point(|(at, _)| *at < before);
+                rollup.sums.splice(..end, split);
+            }
+            _ => *slot = None,
+        }
         Ok(())
     }
 

@@ -245,11 +245,15 @@ const EVENTS_OF_WRITER_ABOVE: &str = "SELECT version, record FROM factory_record
      WHERE owner = ?3 AND version > ?4 AND kind = 'run_event' AND id >= ?1 AND id < ?2 \
      ORDER BY version";
 
-/// Whether a run event in [`?1`, `?2`) is named `?3`. No index holds the event name, so SQLite
-/// reads the rows of the range in key order until one is named `?3`, all of them when none is;
+pub(super) const RELAY_VERSIONS: &str = "SELECT owner, MAX(version) FROM factory_records \
+     INDEXED BY factory_records_relay_by_owner \
+     WHERE kind IN ('host_session', 'host_workspace') GROUP BY owner ORDER BY owner";
+
+/// Whether a run event in [`?1`, `?2`) is named `?3`. `factory_records_run_event_name` holds
+/// each run event's name, so SQLite seeks the rows of the range named `?3` and reads no other;
 /// only the yes or no comes back. A row that is not JSON names no event, so the answer does not
 /// depend on whether such a row comes before the one named `?3`.
-const HAS_EVENT: &str = "SELECT EXISTS (SELECT 1 FROM factory_records WHERE kind = 'run_event' \
+pub(super) const HAS_EVENT: &str = "SELECT EXISTS (SELECT 1 FROM factory_records WHERE kind = 'run_event' \
      AND id >= ?1 AND id < ?2 \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3)";
 
@@ -419,10 +423,7 @@ impl Store {
     }
 
     pub fn relay_versions(&self) -> Result<BTreeMap<MachineId, u64>, StoreError> {
-        self.highest_versions(
-            "SELECT owner, MAX(version) FROM factory_records \
-             WHERE kind IN ('host_session', 'host_workspace') GROUP BY owner ORDER BY owner",
-        )
+        self.highest_versions(RELAY_VERSIONS)
     }
 
     fn highest_versions(&self, sql: &str) -> Result<BTreeMap<MachineId, u64>, StoreError> {
@@ -531,8 +532,8 @@ impl Store {
     }
 
     /// Whether any writer has stored an event of `run` named `event`, whatever its data. The
-    /// store answers yes or no and hands back no row of the run, though it reads the run's rows
-    /// up to the first one so named ([`HAS_EVENT`]). A row this build cannot read as a run
+    /// store answers yes or no and hands back no row of the run; it seeks the run's rows so
+    /// named and reads no other ([`HAS_EVENT`]). A row this build cannot read as a run
     /// event, JSON or not, names no event.
     pub fn run_has_event(&self, run: &RunId, event: &str) -> Result<bool, StoreError> {
         let (from, to) = range(&run.to_string());
@@ -586,25 +587,27 @@ impl Store {
     /// Every run of `repo` (`owner/name`, in any case) that has an event, once each, in order.
     /// A repo that is not a legal one has no runs.
     pub fn runs_of(&self, repo: &str) -> Result<Vec<RunId>, StoreError> {
-        let Some((repo, from, to)) = run_key_range(repo) else {
+        let Some((repo, mut from, to)) = run_key_range(repo) else {
             return Ok(Vec::new());
         };
         let repo = repo.as_str();
-        let mut query = self.conn.prepare_cached(
-            "SELECT DISTINCT substr(id, 1, instr(id, '/') - 1) FROM factory_records
-             WHERE kind = 'run_event' AND id >= ?1 AND id < ?2",
-        )?;
-        let rows = query.query_map(params![from, to], |row| row.get::<_, String>(0))?;
+        let mut query = self.conn.prepare_cached(WRITER_PROBE)?;
         let mut runs = BTreeSet::new();
-        for text in rows {
-            let text = text?;
+        while let Some(id) =
+            query.query_row(params![from, to], |row| row.get::<_, Option<String>>(0))?
+        {
             counted::add(1);
+            let text = match id.find('/') {
+                Some(slash) => &id[..slash],
+                None => "",
+            };
             let run: RunId = text.parse().map_err(|e: String| {
                 rusqlite::Error::FromSqlConversionFailure(0, Type::Text, e.into())
             })?;
             if run.repo() == repo {
                 runs.insert(run);
             }
+            from = format!("{text}0");
         }
         Ok(runs.into_iter().collect())
     }
