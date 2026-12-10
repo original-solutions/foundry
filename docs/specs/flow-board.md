@@ -189,7 +189,7 @@ Otherwise it gets its own alert card. On a joined Vims relay card, `Open` opens 
 | `session_waiting` | terminal | — | the session's question | warn | `Open` (primary) |
 | `session_stuck`, `session_failed` | terminal | — | item detail | err | `Open` (primary), `Close terminal` when `closable` |
 | `run_stuck` | issue | — | the held run's reason | err | `Retry` (primary) when `retryable`; `Changes` |
-| `run_needs_info` | issue | — | the held run's reason | warn | `Changes`; the `#{issue}` link is where it is answered |
+| `run_needs_info` | issue | — | the held run's reason | warn | `Changes` (primary); the `#{issue}` link is where it is answered |
 | `setup_failed` | terminal | — | item detail | err | `Open` (primary), `Close terminal` when `closable` |
 | `keyboard_held` | terminal | — | item detail | warn | `Open` (primary) |
 | `factory_idle`, `gate_infra`, `foreign_claim` | own (project) | item title | item detail | err | `Open Settings` (primary) to Settings · Factory; `Dismiss` when dismissable |
