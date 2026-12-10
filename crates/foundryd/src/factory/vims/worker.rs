@@ -2095,13 +2095,7 @@ impl<'a> VimsWorker<'a> {
                 }
             }
         };
-        let exec = Exec {
-            cwd: Some(cwd),
-            timeout_seconds: Some(COMMAND_SECONDS),
-            no_wait: true,
-            argv: vec!["bash".into(), "-lc".into(), command.into()],
-            stdin: Vec::new(),
-        };
+        let exec = Exec::shell(command).cwd(cwd).timeout(Some(COMMAND_SECONDS));
         self.mark_sent(run, entry.role, &key)?;
         Ok(Sent::Answer(vims.exec(workspace, &exec, &key)))
     }
