@@ -61,7 +61,19 @@ function makeUuid(n) {
   return `00000000-0000-4000-8000-${hex}`;
 }
 
-const PROTOCOL = 50;
+function currentProtocol() {
+  const src = fs.readFileSync(
+    path.join(here, "..", "crates", "foundry-proto", "src", "messages.rs"),
+    "utf8",
+  );
+  const constant = (name) => src.match(new RegExp(`pub const ${name}: u16 = (\\w+);`))?.[1];
+  const alias = constant("PROTOCOL");
+  const value = /^\d+$/.test(alias ?? "") ? alias : constant(alias);
+  if (!/^\d+$/.test(value ?? "")) throw new Error("cannot read PROTOCOL from foundry-proto");
+  return Number(value);
+}
+
+const PROTOCOL = currentProtocol();
 
 function buildFleetFixture() {
   const machineCount = 4;
@@ -332,8 +344,9 @@ function startServer(fixture) {
     if (urlPath.startsWith("/api/")) return sendJson({});
 
     const rel = urlPath === "/" ? "index.html" : urlPath.replace(/^\/+/, "");
-    let filePath = path.join(distDir, rel);
-    if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    let filePath = path.resolve(distDir, rel);
+    const inDist = filePath.startsWith(distDir + path.sep);
+    if (!inDist || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
       filePath = path.join(distDir, "index.html");
     }
     const content = fs.readFileSync(filePath);
