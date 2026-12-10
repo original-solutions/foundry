@@ -163,6 +163,15 @@ pub struct Gateway {
     pub key: String,
 }
 
+impl Gateway {
+    pub(crate) fn env(&self) -> [(String, String); 2] {
+        [
+            ("ANTHROPIC_BASE_URL".to_string(), self.base_url.clone()),
+            ("ANTHROPIC_AUTH_TOKEN".to_string(), self.key.clone()),
+        ]
+    }
+}
+
 impl fmt::Debug for Gateway {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Gateway")
@@ -1124,15 +1133,7 @@ impl Inner {
         if let Some(prompt) = lessons_prompt {
             argv.extend(["--append-system-prompt".into(), prompt]);
         }
-        let mut env: Vec<(String, String)> = gateway
-            .into_iter()
-            .flat_map(|gateway| {
-                [
-                    ("ANTHROPIC_BASE_URL".to_string(), gateway.base_url.clone()),
-                    ("ANTHROPIC_AUTH_TOKEN".to_string(), gateway.key.clone()),
-                ]
-            })
-            .collect();
+        let mut env: Vec<(String, String)> = gateway.into_iter().flat_map(Gateway::env).collect();
         if let Some(factory) = factory {
             argv.extend(claude::local_factory_args(&factory.effort, skill_stage));
             env.extend(factory.env.iter().cloned());

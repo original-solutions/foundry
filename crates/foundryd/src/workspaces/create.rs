@@ -328,8 +328,7 @@ impl Inner {
         .await?
         {
             Ok(Some(gateway)) => {
-                env.push(("ANTHROPIC_BASE_URL".into(), gateway.base_url));
-                env.push(("ANTHROPIC_AUTH_TOKEN".into(), gateway.key));
+                env.extend(gateway.env());
                 Ok(env)
             }
             Ok(None) => Ok(env),

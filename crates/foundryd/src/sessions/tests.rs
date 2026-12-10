@@ -3519,6 +3519,24 @@ mod stored_gateway {
     }
 
     #[test]
+    fn a_gateway_gives_a_child_its_url_and_key() {
+        let gateway = Gateway {
+            base_url: "http://gw.test".into(),
+            key: KEY.into(),
+        };
+        assert_eq!(
+            gateway.env(),
+            [
+                (
+                    "ANTHROPIC_BASE_URL".to_string(),
+                    "http://gw.test".to_string()
+                ),
+                ("ANTHROPIC_AUTH_TOKEN".to_string(), KEY.to_string()),
+            ]
+        );
+    }
+
+    #[test]
     fn no_url_gives_no_gateway_and_leaves_the_store_unread() {
         for url in [None, Some(String::new())] {
             assert!(stored_gateway(url, Some(&Unread)).unwrap().is_none());

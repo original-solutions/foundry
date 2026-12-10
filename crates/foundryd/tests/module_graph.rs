@@ -1241,6 +1241,17 @@ fn production_strings(source: &str) -> Vec<String> {
         .collect()
 }
 
+fn files_with_string(needle: &str) -> BTreeSet<String> {
+    production_files()
+        .into_keys()
+        .filter(|path| {
+            production_strings(&fs::read_to_string(src().join(path)).unwrap())
+                .iter()
+                .any(|text| text.contains(needle))
+        })
+        .collect()
+}
+
 mod session_credentials {
     use super::*;
 
@@ -1259,6 +1270,34 @@ mod session_credentials {
             "stored_gateway reads the key each start uses, a session's and a review terminal's, and given_or_write fills an older session's given file",
         ),
     ];
+
+    const BASE_URL_NAMERS: &[(&str, &str)] = &[(
+        "sessions/mod.rs",
+        "Gateway::env gives a child the gateway's URL",
+    )];
+
+    const AUTH_TOKEN_NAMERS: &[(&str, &str)] = &[
+        (
+            "sessions/claude.rs",
+            "the given file and the inherited credentials name the variable",
+        ),
+        (
+            "sessions/mod.rs",
+            "Gateway::env gives a child the gateway's key",
+        ),
+    ];
+
+    #[test]
+    fn only_gateway_env_gives_a_child_the_gateway() {
+        assert_eq!(
+            files_with_string("ANTHROPIC_BASE_URL"),
+            listed(BASE_URL_NAMERS)
+        );
+        assert_eq!(
+            files_with_string("ANTHROPIC_AUTH_TOKEN"),
+            listed(AUTH_TOKEN_NAMERS)
+        );
+    }
 
     fn listed(pins: &[(&str, &str)]) -> BTreeSet<String> {
         pins.iter().map(|(path, _)| path.to_string()).collect()
