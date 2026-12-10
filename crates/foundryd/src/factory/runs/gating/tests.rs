@@ -13492,6 +13492,33 @@ mod local_gate_session {
     }
 
     #[test]
+    fn a_setup_exit_0_followed_by_another_attempts_session_is_no_local_pass() {
+        let step = |text: String| RunEvent {
+            run: crate::factory::ledger::testing::run(8),
+            generation: 1,
+            ts: String::new(),
+            ms: 0,
+            event: "step_changed".into(),
+            data: json!({ "step": text }),
+            cause: None,
+        };
+        let target = machine();
+        let session = |attempt: u32, k: u32| {
+            step(format!(
+                "gate-session-requested {attempt} {k} {HEAD} {HEAD} {target} [\"It works.\"]"
+            ))
+        };
+        let mut events = vec![
+            step(format!("gate-requested 1 1 {HEAD} {BASE_TIP} {target}")),
+            step("gate-ended 1 0".into()),
+            session(1, 2),
+        ];
+        assert_eq!(Log::read(&events).local_pass().map(|req| req.k), Some(1));
+        events.push(session(2, 3));
+        assert_eq!(Log::read(&events).local_pass().map(|req| req.k), None);
+    }
+
+    #[test]
     fn a_failing_setup_sends_back_spends_a_gate_retry_and_starts_no_session() {
         let (mut rig, run, _hub) = on();
         let step = setup_exits(&mut rig, &run, 101, FAIL_TAIL);
