@@ -1364,6 +1364,8 @@ impl FileStamp {
     }
 }
 
+type Entries = BTreeMap<String, String>;
+
 #[derive(Clone)]
 struct CachedFile {
     stamp: FileStamp,
@@ -1391,63 +1393,22 @@ impl FileSecrets {
     }
 
     fn read_cached(&self) -> Result<Option<CachedFile>, SecretsError> {
-        let meta = match fs::metadata(&self.path) {
-            Ok(meta) => meta,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                *self.cache.lock().unwrap_or_else(PoisonError::into_inner) = None;
-                return Ok(None);
-            }
+        let stamp = match fs::metadata(&self.path) {
+            Ok(meta) => Some(FileStamp::of(&meta)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(self.io(error)),
         };
-        let stamp = FileStamp::of(&meta);
-        if stamp.mode & 0o077 != 0 {
-            *self.cache.lock().unwrap_or_else(PoisonError::into_inner) = None;
-            return Err(SecretsError::TooOpen {
-                path: self.path.clone(),
-                mode: stamp.mode,
-            });
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(cached) = cache.as_ref().filter(|cached| Some(cached.stamp) == stamp) {
+            return Ok(Some(cached.clone()));
         }
-        if let Some(cached) = self
-            .cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .filter(|cached| cached.stamp == stamp)
-            .cloned()
-        {
-            return Ok(Some(cached));
-        }
-        let mut file = match File::open(&self.path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                *self.cache.lock().unwrap_or_else(PoisonError::into_inner) = None;
-                return Ok(None);
-            }
-            Err(error) => return Err(self.io(error)),
-        };
-        let opened_meta = file.metadata().map_err(|e| self.io(e))?;
-        let opened_stamp = FileStamp::of(&opened_meta);
-        if opened_stamp.mode & 0o077 != 0 {
-            *self.cache.lock().unwrap_or_else(PoisonError::into_inner) = None;
-            return Err(SecretsError::TooOpen {
-                path: self.path.clone(),
-                mode: opened_stamp.mode,
-            });
-        }
-        let mut text = String::new();
-        file.read_to_string(&mut text).map_err(|e| self.io(e))?;
-        let entries: BTreeMap<String, String> =
-            serde_json::from_str(&text).map_err(|_| SecretsError::Unreadable {
-                path: self.path.clone(),
-            })?;
-        let hidden = Arc::new(known_values_from_entries(&entries));
-        let cached = CachedFile {
-            stamp: opened_stamp,
+        *cache = None;
+        *cache = self.read_stamped()?.map(|(entries, stamp)| CachedFile {
+            stamp,
+            hidden: Arc::new(known_values_from_entries(&entries)),
             entries: Arc::new(entries),
-            hidden,
-        };
-        *self.cache.lock().unwrap_or_else(PoisonError::into_inner) = Some(cached.clone());
-        Ok(Some(cached))
+        });
+        Ok(cache.clone())
     }
 
     /// `<path><suffix>`, beside the secrets file.
@@ -1465,30 +1426,35 @@ impl FileSecrets {
 
     /// Every secret in the file, or none when there is no file yet.
     fn read(&self) -> Result<BTreeMap<String, String>, SecretsError> {
+        Ok(self
+            .read_stamped()?
+            .map(|(entries, _)| entries)
+            .unwrap_or_default())
+    }
+
+    /// Every secret in the file with the stamp of the file opened, or `None` when there is no
+    /// file yet.
+    fn read_stamped(&self) -> Result<Option<(Entries, FileStamp)>, SecretsError> {
         let mut file = match File::open(&self.path) {
             Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(self.io(error)),
         };
         // The mode of the file opened, not of whatever the path names a moment later.
-        let mode = file
-            .metadata()
-            .map_err(|e| self.io(e))?
-            .permissions()
-            .mode()
-            & 0o777;
-        if mode & 0o077 != 0 {
+        let stamp = FileStamp::of(&file.metadata().map_err(|e| self.io(e))?);
+        if stamp.mode & 0o077 != 0 {
             return Err(SecretsError::TooOpen {
                 path: self.path.clone(),
-                mode,
+                mode: stamp.mode,
             });
         }
         let mut text = String::new();
         file.read_to_string(&mut text).map_err(|e| self.io(e))?;
         // A parse error can quote what it could not parse, so it is not passed on.
-        serde_json::from_str(&text).map_err(|_| SecretsError::Unreadable {
+        let entries = serde_json::from_str(&text).map_err(|_| SecretsError::Unreadable {
             path: self.path.clone(),
-        })
+        })?;
+        Ok(Some((entries, stamp)))
     }
 
     /// Writes `secrets` to a new 0600 file beside the old one, then moves it into place, so

@@ -22,7 +22,6 @@ use crate::sync::{at_one_revision, lock, store_revision};
 
 use super::{Api, ApiError, factory, on_store, shown};
 
-#[derive(Clone)]
 pub(super) struct CachedState {
     revision: Option<(u64, i64)>,
     online: BTreeSet<MachineId>,
@@ -51,7 +50,7 @@ pub(super) struct SharedEvents {
 async fn cached_state_for(
     api: &Api,
     online: &BTreeSet<MachineId>,
-) -> Result<CachedState, StoreError> {
+) -> Result<Arc<CachedState>, StoreError> {
     let protocols = api.peers.protocols();
     let revision = store_revision(&api.store).await?;
     if let Some(cached) = lock(&api.state_cache)
@@ -73,7 +72,7 @@ async fn cached_state_for(
         _ => Default::default(),
     };
     let json = Bytes::from(serde_json::to_vec(&state)?);
-    let entry = CachedState {
+    let entry = Arc::new(CachedState {
         revision,
         online: online.clone(),
         protocols: state_protocols,
@@ -82,9 +81,9 @@ async fn cached_state_for(
         held_at,
         seq,
         held,
-    };
+    });
     if entry.revision.is_some() {
-        *lock(&api.state_cache) = Some(entry.clone());
+        *lock(&api.state_cache) = Some(Arc::clone(&entry));
     }
     Ok(entry)
 }
@@ -134,7 +133,7 @@ async fn full_state_for(
 pub(super) async fn state(State(api): State<Api>) -> Result<Response, ApiError> {
     let online = api.peers.online();
     let cached = cached_state_for(&api, &online).await?;
-    Ok(([(CONTENT_TYPE, "application/json")], cached.json).into_response())
+    Ok(([(CONTENT_TYPE, "application/json")], cached.json.clone()).into_response())
 }
 
 #[derive(Serialize)]
@@ -654,12 +653,12 @@ async fn send_state(api: &Api, socket: &mut WebSocket) -> Result<Option<Sent>, S
         return Ok(None);
     }
     Ok(Some(Sent {
-        versions: cached.versions,
+        versions: cached.versions.clone(),
         seq: cached.seq,
         online,
-        protocols: cached.protocols,
-        held: cached.held,
-        held_at: cached.held_at,
+        protocols: cached.protocols.clone(),
+        held: cached.held.clone(),
+        held_at: cached.held_at.clone(),
         factory,
         hosts: HostsSent::default(),
     }))
@@ -1515,6 +1514,19 @@ mod factory_events {
             .await
             .unwrap();
         assert!(Arc::ptr_eq(&again, &from_start));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_state_read_at_an_unchanged_revision_shares_the_cached_state() {
+        let served = serve().await;
+        write_workspace(&served);
+        let online = served.api.peers.online();
+        let first = cached_state_for(&served.api, &online).await.unwrap();
+        let again = cached_state_for(&served.api, &online).await.unwrap();
+        assert!(Arc::ptr_eq(&first, &again));
+        write_workspace(&served);
+        let after = cached_state_for(&served.api, &online).await.unwrap();
+        assert!(!Arc::ptr_eq(&first, &after));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
