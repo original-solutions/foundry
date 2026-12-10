@@ -230,7 +230,7 @@ fn launched(rig: &Rig) -> (Arc<Relay>, Plan) {
     rig.ticks(&relay, 2);
     assert_eq!(rig.kept(plan.session).launches, 1);
     rig.vims.append(WS, plan.session, START);
-    rig.ticks(&relay, 2);
+    rig.ticks(&relay, 3);
     (relay, plan)
 }
 
@@ -746,7 +746,7 @@ mod archive {
             plan.session,
             r#"{"hook_event_name":"UserPromptSubmit"}"#,
         );
-        rig.ticks(&relay, 2);
+        rig.ticks(&relay, 3);
         assert_eq!(rig.record(plan.session).state, SessionState::Working);
         rig.vims.on("remove", removed());
 

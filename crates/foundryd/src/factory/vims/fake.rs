@@ -42,9 +42,6 @@ impl Reply {
         Self::exit(0, stdout, "")
     }
 
-    /// Vims refused the call with `code`. A code Vims is not known to refuse with, or any code
-    /// to an `exec` that waits for its command, reads as no answer, as it would from the real
-    /// `vims`, and holds no key.
     pub fn refused(code: &str, message: &str) -> Self {
         let error = json!({"error": {"code": code, "message": message}});
         Self::exit(1, "", error.to_string())
@@ -184,11 +181,6 @@ impl FakeVims {
         self
     }
 
-    pub fn stdin_stays_open(&self) -> &Self {
-        self.lock().kept.stdin_stays_open = true;
-        self
-    }
-
     pub fn fail_tty(&self) -> &Self {
         self.lock().tty_fails = true;
         self
@@ -226,12 +218,22 @@ impl FakeVims {
 
 impl State {
     fn next(&mut self, call: &Call) -> Option<Reply> {
-        let reply = self.needled(call).or_else(|| self.kept_or_scripted(call))?;
+        let reply = self
+            .unstarted(call)
+            .or_else(|| self.needled(call))
+            .or_else(|| self.kept_or_scripted(call))?;
         Some(if self.is_lost(call) {
             reply.dropped()
         } else {
             reply
         })
+    }
+
+    fn unstarted(&mut self, call: &Call) -> Option<Reply> {
+        if call.command() != "exec" || call.stdin().is_empty() || call.streams_stdin() {
+            return None;
+        }
+        Some(self.kept.unstarted(call.args.first()?))
     }
 
     fn holds(call: &Call, needle: &str) -> bool {
@@ -354,7 +356,13 @@ impl State {
                             .and_then(|operation| self.kept.shown(&operation.id))
                             .and_then(|shown| finish(first, Reply::ok(shown).outcome).ok())
                             .unwrap_or(stdout);
-                        serde_json::from_str(&now).ok()
+                        serde_json::from_str(&now).ok().or_else(|| {
+                            now.lines()
+                                .rev()
+                                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                                .find(|event| event["type"] == "operation")
+                                .map(|event| event["data"].clone())
+                        })
                     }
                     Err(VimsError::Refused { refusal, .. }) => Some(json!({
                         "id": format!("op_refused:{key}"),
@@ -521,6 +529,48 @@ pub mod real {
 
     pub fn exec_op(id: &str, workspace: &str) -> String {
         edited(EXEC, |data| operation(data, id, workspace, "pending", None))
+    }
+
+    pub fn exec_streamed(id: &str, workspace: &str, output: &str, exit_code: i32) -> String {
+        let mut events = Vec::new();
+        for line in EXEC_ATTACHED.lines() {
+            let mut event: Value = serde_json::from_str(line).expect("an event is JSON");
+            match event["type"].as_str() {
+                Some("started") => event["operationId"] = json!(id),
+                Some("stdout") if output.is_empty() => continue,
+                Some("stdout") => event["dataBase64"] = json!(standard_base64(output.as_bytes())),
+                Some("exit") => event["code"] = json!(exit_code),
+                Some("operation") => {
+                    operation(
+                        &mut event["data"],
+                        id,
+                        workspace,
+                        "succeeded",
+                        Some(exit_code),
+                    );
+                }
+                _ => {}
+            }
+            events.push(event);
+        }
+        events.iter().map(|event| format!("{event}\n")).collect()
+    }
+
+    pub fn exec_streamed_failed(id: &str, workspace: &str, code: &str) -> String {
+        let mut events = Vec::new();
+        for line in EXEC_ATTACHED.lines() {
+            let mut event: Value = serde_json::from_str(line).expect("an event is JSON");
+            match event["type"].as_str() {
+                Some("started") => event["operationId"] = json!(id),
+                Some("operation") => {
+                    operation(&mut event["data"], id, workspace, "failed", None);
+                    event["data"]["error"] = json!({"code": code, "message": "timed out"});
+                }
+                _ => continue,
+            }
+            events.push(event);
+        }
+        events.iter().map(|event| format!("{event}\n")).collect()
     }
 
     static EXEC_RESULT: LazyLock<Value> = LazyLock::new(|| {
@@ -807,6 +857,29 @@ mod tests {
                 .id,
             "op_1"
         );
+    }
+
+    #[test]
+    fn a_dropped_stream_of_a_waited_stdin_exec_is_found_by_its_key() {
+        let fake = FakeVims::new();
+        fake.on(
+            "exec",
+            Reply::exit(3, real::exec_streamed("op_w", "wsp_1", "out\n", 3), "").dropped(),
+        );
+        let exec = exec(&["cat"], b"one");
+        let error = fake.exec("wsp_1", &exec, "foundry:test:k1").unwrap_err();
+        assert!(matches!(error, VimsError::Timeout { .. }), "{error:?}");
+        let found = fake.operations_by_key("foundry:test:k1").unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, "op_w");
+        assert_eq!(found[0].state, OpState::Finished);
+        assert_eq!(found[0].exit_code, Some(3));
+        let execs = fake
+            .calls()
+            .iter()
+            .filter(|call| call.command() == "exec")
+            .count();
+        assert_eq!(execs, 1);
     }
 
     #[test]

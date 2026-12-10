@@ -1167,6 +1167,41 @@ fn a_body_still_being_written_holds_back_the_turn_and_one_that_failed_launches_n
 }
 
 #[test]
+fn a_turn_launch_whose_stream_ends_in_a_failure_before_its_folder_is_refused_with_its_output() {
+    let rig = Rig::new();
+    set_up(&rig);
+    say(&rig, "exec", "foundry:body", OP_BODY1);
+    say(&rig, "operation show", "op_body1", BODY1_DONE);
+    rig.fake.when(
+        "exec",
+        "foundry:turn",
+        Reply::exit(
+            3,
+            crate::factory::vims::fake::real::exec_streamed("op_turn1", "wsp_1", "", 3),
+            "",
+        ),
+    );
+    rig.on("show", RUNNING);
+    rig.worker()
+        .start_session(build_id(), start(), first())
+        .expect("the session starts");
+    rig.fake.when(
+        "operation logs",
+        "op_turn1",
+        Reply::ok("turn 0 has no published result"),
+    );
+    let view = read(
+        &rig,
+        &rig.state,
+        r#"{"id":"op_turn1","status":"succeeded","exitCode":3}"#,
+        RUNNING,
+        Some(("op_probe1", "nofolder\n")),
+    );
+    let reason = HostSource::session_refused(&view, session()).expect("the run is stuck with it");
+    assert!(reason.contains("has no published result"), "{reason}");
+}
+
+#[test]
 fn a_turn_script_that_failed_before_its_folder_is_refused_with_its_output_and_sent_no_second_time()
 {
     let rig = Rig::new();

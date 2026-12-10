@@ -5,7 +5,7 @@ fn idle(rig: &Rig, session: SessionId) -> Owner {
     let mut owner = Owner::new(factory_plan(session, 1));
     rig.ticks(&mut owner, a(), 2);
     rig.append(session, START);
-    rig.ticks(&mut owner, a(), 2);
+    rig.ticks(&mut owner, a(), 3);
     assert_eq!(
         rig.record(session).unwrap().state,
         SessionState::Idle,
@@ -288,9 +288,15 @@ mod send_exits {
     use super::*;
 
     fn finished(code: i32) -> Reply {
-        Reply::ok(
-            json!({"id": format!("op_send_{code}"), "status": "succeeded", "exitCode": code})
-                .to_string(),
+        Reply::exit(
+            code,
+            crate::factory::vims::fake::real::exec_streamed(
+                &format!("op_send_{code}"),
+                WS,
+                "",
+                code,
+            ),
+            "",
         )
     }
 
@@ -374,6 +380,49 @@ mod send_exits {
             .iter()
             .filter_map(|call| call.key().map(str::to_owned))
             .collect();
+        assert!(keys[0].ends_with(":send:1:1"), "{keys:?}");
+        assert!(keys[1].ends_with(":send:1:2"), "{keys:?}");
+        assert_eq!(rig.kept(session).typed.len(), 1);
+        assert_eq!(owner.sent(), Some(1));
+        assert!(!owner.send_waiting());
+    }
+
+    #[test]
+    fn a_send_whose_stream_ends_in_a_failed_operation_is_typed_once_under_its_next_key() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = idle(&rig, session);
+        rig.vims.when(
+            "exec",
+            "foundry-relay-send",
+            Reply::exit(
+                1,
+                crate::factory::vims::fake::real::exec_streamed_failed(
+                    "op_send_late",
+                    WS,
+                    "HOST_COMMAND_TIMEOUT",
+                ),
+                "",
+            ),
+        );
+
+        owner.send(1, "[foundry message 1] go".into(), None);
+        rig.ticks(&mut owner, a(), 2);
+
+        assert_eq!(sends(&rig), 1);
+        assert!(owner.send_waiting());
+        assert_eq!(owner.sent(), None);
+        assert!(rig.kept(session).typed.is_empty());
+
+        rig.clock.advance(REFUSED_WAIT);
+        rig.ticks(&mut owner, a(), 4);
+
+        let keys: Vec<String> = rig
+            .execs("send")
+            .iter()
+            .filter_map(|call| call.key().map(str::to_owned))
+            .collect();
+        assert_eq!(keys.len(), 2, "{keys:?}");
         assert!(keys[0].ends_with(":send:1:1"), "{keys:?}");
         assert!(keys[1].ends_with(":send:1:2"), "{keys:?}");
         assert_eq!(rig.kept(session).typed.len(), 1);

@@ -91,12 +91,10 @@ pub fn finish(call: &Call, outcome: Outcome) -> Result<String, VimsError> {
             stdout,
             stderr,
         } => {
-            // Stdout can carry the command's own output, so only its JSON answer, whole or on
-            // its last line, is read for a code there; stderr is read for any JSON line, and for
-            // a code in plain text when it holds none. The code is Vims's refusal only when both
-            // streams hold nothing but the failure: any other JSON, or JSON the reader cannot
-            // read, may name work Vims took. An `exec` that waits can print its command's
-            // output on either, so its code is never a refusal: the command ran.
+            let streamed = call.streams_stdin();
+            if streamed && super::Operation::read(&stdout).is_some() {
+                return Ok(stdout);
+            }
             let out = json_answer(&stdout, false);
             let err = json_answer(&stderr, true);
             let only_failure = only_failure(&stdout) && only_failure(&stderr);
@@ -104,7 +102,7 @@ pub fn finish(call: &Call, outcome: Outcome) -> Result<String, VimsError> {
                 Some(err) => json_code(err),
                 None => plain_code(&stderr),
             });
-            if !call.runs_attached()
+            if (streamed || !call.runs_attached())
                 && only_failure
                 && let Some(refusal) = coded.as_ref()
                 && refusal.is_vims_s()
@@ -479,6 +477,27 @@ mod tests {
             .input(b"body".to_vec())
     }
 
+    fn waited_exec_call() -> Call {
+        Call::new("exec")
+            .arg("wsp_1")
+            .keyed("k1")
+            .after(["bash", "-lc", "true"])
+            .input(b"body".to_vec())
+    }
+
+    fn printing(dir: &Path, stdout: &str, stderr: &str, status: i32) -> PathBuf {
+        fs::write(dir.join("stdout"), stdout).unwrap();
+        fs::write(dir.join("stderr"), stderr).unwrap();
+        fake_vims(
+            dir,
+            &format!(
+                "cat '{}'\ncat '{}' >&2\nexit {status}",
+                dir.join("stdout").display(),
+                dir.join("stderr").display()
+            ),
+        )
+    }
+
     fn assert_no_token(error: &VimsError) {
         assert!(!error.to_string().contains(TOKEN), "{error}");
         assert!(!format!("{error:?}").contains(TOKEN), "{error:?}");
@@ -542,7 +561,7 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&seen).unwrap(),
             format!(
-                "{TOKEN}\n--token-ref\nenv:FOUNDRY_VIMS_TOKEN\nexec\nwsp_1\n--no-wait\n--cwd\nworkspace/repo\n--timeout\n1800\n--idempotency-key\nk1\n--json\n--\nbash\n-lc\ncat > /tmp/x\nthe body\nline two"
+                "{TOKEN}\n--token-ref\nenv:FOUNDRY_VIMS_TOKEN\nexec\nwsp_1\n--cwd\nworkspace/repo\n--timeout\n1800\n--idempotency-key\nk1\n--json\n--\nbash\n-lc\ncat > /tmp/x\nthe body\nline two"
             )
         );
     }
@@ -932,6 +951,91 @@ mod tests {
             error.refusal().map(|refusal| refusal.code.as_str()),
             Some("PRECONDITION_FAILED")
         );
+    }
+
+    mod waited_stdin {
+        use super::*;
+        use crate::factory::vims::fake::real;
+        use crate::factory::vims::{OpState, Operation};
+
+        fn called(stdout: &str, stderr: &str, status: i32) -> Result<String, VimsError> {
+            let dir = tempfile::tempdir().unwrap();
+            let program = printing(dir.path(), stdout, stderr, status);
+            vims_at(&program, Arc::new(SystemClock)).call(&waited_exec_call())
+        }
+
+        #[test]
+        fn the_call_waits_and_carries_its_stdin() {
+            let call = waited_exec_call();
+            assert!(call.streams_stdin());
+            assert_eq!(call.stdin(), b"body");
+        }
+
+        #[test]
+        fn a_stream_is_read_as_its_operation_whatever_vims_exits_with() {
+            for code in [0, 3] {
+                let stdout = real::exec_streamed("op_w", "wsp_1", "out\n", code);
+                let answered = called(&stdout, "", code).unwrap();
+                let operation = Operation::read(&answered).expect("the operation");
+                assert_eq!(operation.id, "op_w", "{code}");
+                assert_eq!(operation.state, OpState::Finished, "{code}");
+                assert_eq!(operation.exit_code, Some(code), "{code}");
+            }
+        }
+
+        #[test]
+        fn a_stream_that_ends_in_a_timed_out_operation_is_read_as_that_failure() {
+            let stdout = real::exec_streamed_failed("op_late", "wsp_1", "HOST_COMMAND_TIMEOUT");
+            let answered = called(&stdout, "", 1).unwrap();
+            let operation = Operation::read(&answered).expect("the operation");
+            assert_eq!(operation.state, OpState::Failed);
+            assert_eq!(operation.error.as_deref(), Some("HOST_COMMAND_TIMEOUT"));
+            assert_eq!(operation.exit_code, None);
+        }
+
+        #[test]
+        fn a_stream_that_ends_after_its_start_is_no_answer() {
+            let stdout = real::exec_streamed("op_s", "wsp_1", "out\n", 0);
+            let started = format!("{}\n", stdout.lines().next().unwrap());
+            let error = called(&started, "", 1).unwrap_err();
+            assert!(matches!(&error, VimsError::Unknown { .. }), "{error:?}");
+            assert_eq!(error.refusal(), None);
+        }
+
+        #[test]
+        fn a_code_vims_refuses_with_and_no_stream_is_a_refusal() {
+            for (stdout, stderr) in [
+                ("", "Error: PRECONDITION_FAILED: workspace is paused\n"),
+                ("{\"error\":{\"code\":\"PRECONDITION_FAILED\"}}\n", ""),
+                ("", "{\"error\":{\"code\":\"QUOTA_EXCEEDED\"}}\n"),
+            ] {
+                let error = called(stdout, stderr, 1).unwrap_err();
+                assert!(error.refusal().is_some(), "{stdout} / {stderr}: {error:?}");
+            }
+        }
+
+        #[test]
+        fn a_code_vims_is_not_known_to_refuse_with_and_no_stream_is_no_answer() {
+            let error = called("", "Error: HOST_COMMAND_TIMEOUT: past 30 s\n", 1).unwrap_err();
+            assert!(
+                matches!(&error, VimsError::Unknown { code: Some(code), .. } if code == "HOST_COMMAND_TIMEOUT"),
+                "{error:?}"
+            );
+        }
+
+        #[test]
+        fn an_operation_streamed_beside_a_refusal_code_is_that_operation() {
+            let stdout = real::exec_streamed("op_7", "wsp_1", "", 1);
+            let answered = called(
+                &stdout,
+                "Error: PRECONDITION_FAILED: stdin upload failed\n",
+                1,
+            )
+            .unwrap();
+            let operation = Operation::read(&answered).expect("the operation");
+            assert_eq!(operation.id, "op_7");
+            assert_eq!(operation.exit_code, Some(1));
+        }
     }
 
     #[test]
