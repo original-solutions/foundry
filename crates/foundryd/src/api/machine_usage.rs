@@ -2,7 +2,7 @@
 //!
 //! - `POST /api/machines/{id}/usage` `{"days": N}`, N one of 1, 7, 30 or 90: the rows
 //!   [`crate::usage`] recorded on machine `{id}` over the last N days, in buckets sized to the
-//!   range ([`usage::buckets`]):
+//!   range ([`usage::from_rollup`] over `Store::usage_rollup`):
 //!   `{bucket_seconds, from, to, points: [{at, minutes, cpu_mean, cpu_max, memory_mean,
 //!   memory_max}]}`.
 //!
@@ -50,17 +50,11 @@ pub(super) async fn usage(
         return refused();
     };
     let now = usage::unix_now();
-    let Some(size) = usage::bucket_seconds(days) else {
-        return refused();
-    };
     let Some(from) = usage::range_from(days, now) else {
         return refused();
     };
-    let buckets = on_store(&api.store, move |store| {
-        store.usage_buckets_since(from, now, size)
-    })
-    .await?;
-    match usage::from_buckets(days, buckets, now) {
+    let rollup = on_store(&api.store, move |store| store.usage_rollup(from, now)).await?;
+    match usage::from_rollup(days, rollup, now) {
         Some(usage) => Ok(Json(usage).into_response()),
         None => refused(),
     }

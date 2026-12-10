@@ -2564,6 +2564,13 @@ mod tests {
             "merging a side in again changes the result"
         );
         assert_eq!(merge(&ab, &ab), ab, "a merge with itself changes it");
+        for side in [a, b, &ab] {
+            assert_eq!(
+                merge(side, side),
+                merge::by_rule(side, side),
+                "a merge with itself differs from the rule"
+            );
+        }
         ab
     }
 

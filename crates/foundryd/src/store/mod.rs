@@ -16,6 +16,8 @@ use foundry_proto::settings::SharedSettings;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
+use crate::usage::Sums;
+
 pub mod factory;
 #[cfg(test)]
 mod settings_tests;
@@ -142,16 +144,6 @@ pub struct UsageRow {
     pub memory: f64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct UsageBucket {
-    pub at: i64,
-    pub minutes: u32,
-    pub cpu_mean: f64,
-    pub cpu_max: f64,
-    pub memory_mean: f64,
-    pub memory_max: f64,
-}
-
 /// What [`Store::apply`] did with a record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Applied {
@@ -179,18 +171,9 @@ pub enum StoreError {
 
 const USAGE_ROLLUP_STEP: i64 = 900;
 
-#[derive(Clone, Copy)]
-struct RollupBucket {
-    minutes: u32,
-    cpu_sum: f64,
-    cpu_max: f64,
-    mem_sum: f64,
-    mem_max: f64,
-}
-
 struct UsageRollup {
     data_version: i64,
-    buckets: Vec<(i64, RollupBucket)>,
+    sums: Vec<(i64, Sums)>,
 }
 
 /// One machine's SQLite database.
@@ -516,16 +499,24 @@ impl Store {
         Ok(records)
     }
 
-    /// Live sessions owned by `owner`: not deleted and neither finished nor failed. Only
-    /// session rows of `owner` are read.
+    /// Live sessions owned by `owner`, as [`Record::is_live`] decides. Only the rows
+    /// `records_live_sessions_by_owner` holds for `owner` are read.
     pub fn live_session_count(&self, owner: MachineId) -> Result<u32, StoreError> {
         let mut query = self.conn.prepare_cached(
-            "SELECT COUNT(*) FROM records INDEXED BY records_live_sessions_by_owner \
+            "SELECT record FROM records INDEXED BY records_live_sessions_by_owner \
              WHERE kind = 'session' AND owner = ?1 \
              AND json_valid(record) AND json_extract(record, '$.deleted') = 0 \
              AND json_extract(record, '$.body.state') NOT IN ('finished', 'failed')",
         )?;
-        let live: i64 = query.query_row(params![owner.to_string()], |row| row.get(0))?;
+        let rows = query.query_map(params![owner.to_string()], |row| row.get::<_, String>(0))?;
+        let mut live: usize = 0;
+        for json in rows {
+            if let AnyRecord::Session(r) = serde_json::from_str(&json?)?
+                && r.is_live()
+            {
+                live += 1;
+            }
+        }
         Ok(u32::try_from(live).unwrap_or(u32::MAX))
     }
 
@@ -678,45 +669,16 @@ impl Store {
             .conn
             .prepare_cached("INSERT OR IGNORE INTO usage (at, cpu, memory) VALUES (?1, ?2, ?3)")?
             .execute(params![at, cpu, memory])?;
+        let slot = self.usage_rollup.get_mut();
         if changed > 0
-            && let Some(rollup) = self.usage_rollup.get_mut()
+            && let Some(rollup) = slot
         {
             let key = at.div_euclid(USAGE_ROLLUP_STEP) * USAGE_ROLLUP_STEP;
-            match rollup.buckets.last_mut() {
-                Some((last_at, last)) if *last_at == key => {
-                    last.minutes += 1;
-                    last.cpu_sum += cpu;
-                    last.cpu_max = last.cpu_max.max(cpu);
-                    last.mem_sum += memory;
-                    last.mem_max = last.mem_max.max(memory);
-                }
-                Some((last_at, _)) if key > *last_at => {
-                    rollup.buckets.push((
-                        key,
-                        RollupBucket {
-                            minutes: 1,
-                            cpu_sum: cpu,
-                            cpu_max: cpu,
-                            mem_sum: memory,
-                            mem_max: memory,
-                        },
-                    ));
-                }
-                None => {
-                    rollup.buckets.push((
-                        key,
-                        RollupBucket {
-                            minutes: 1,
-                            cpu_sum: cpu,
-                            cpu_max: cpu,
-                            mem_sum: memory,
-                            mem_max: memory,
-                        },
-                    ));
-                }
-                _ => {
-                    *self.usage_rollup.get_mut() = None;
-                }
+            let minute = Sums::minute(cpu, memory);
+            match rollup.sums.last_mut() {
+                Some((last, sums)) if *last == key => sums.add(minute),
+                Some((last, _)) if *last > key => *slot = None,
+                _ => rollup.sums.push((key, minute)),
             }
         }
         Ok(())
@@ -737,243 +699,50 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    pub fn usage_buckets_since(
-        &self,
-        from: i64,
-        to: i64,
-        bucket_seconds: i64,
-    ) -> Result<Vec<UsageBucket>, StoreError> {
-        if bucket_seconds <= 0 || from > to {
+    pub fn usage_rollup(&self, from: i64, to: i64) -> Result<Vec<(i64, Sums)>, StoreError> {
+        if from > to {
             return Ok(Vec::new());
         }
-        if bucket_seconds % USAGE_ROLLUP_STEP != 0 || from % USAGE_ROLLUP_STEP != 0 {
-            return self.usage_buckets_scan(from, to, bucket_seconds);
+        if from.rem_euclid(USAGE_ROLLUP_STEP) != 0 {
+            return self.usage_sums(from, to);
         }
         let data_version: i64 = self
             .conn
             .pragma_query_value(None, "data_version", |row| row.get(0))?;
+        let mut slot = self.usage_rollup.borrow_mut();
+        if slot
+            .as_ref()
+            .is_none_or(|rollup| rollup.data_version != data_version)
         {
-            let mut slot = self.usage_rollup.borrow_mut();
-            let stale = slot
-                .as_ref()
-                .is_none_or(|cached| cached.data_version != data_version);
-            if stale {
-                let buckets = self.build_usage_rollup()?;
-                *slot = Some(UsageRollup {
-                    data_version,
-                    buckets,
-                });
-            }
-        }
-        let tail_start = to.div_euclid(USAGE_ROLLUP_STEP) * USAGE_ROLLUP_STEP;
-        let mut out = Vec::with_capacity(256);
-        let mut cur_at: i64 = 0;
-        let mut cur_end: i64 = i64::MIN;
-        let mut minutes: u32 = 0;
-        let mut cpu_sum: f64 = 0.0;
-        let mut cpu_max: f64 = 0.0;
-        let mut mem_sum: f64 = 0.0;
-        let mut mem_max: f64 = 0.0;
-
-        {
-            let slot = self.usage_rollup.borrow();
-            let rollup = slot.as_ref().expect("rollup populated");
-            let start_idx = rollup.buckets.partition_point(|(at, _)| *at < from);
-            for &(at, b) in &rollup.buckets[start_idx..] {
-                if at >= tail_start {
-                    break;
-                }
-                if minutes == 0 || at >= cur_end {
-                    if minutes > 0 {
-                        let m = f64::from(minutes);
-                        out.push(UsageBucket {
-                            at: cur_at,
-                            minutes,
-                            cpu_mean: cpu_sum / m,
-                            cpu_max,
-                            memory_mean: mem_sum / m,
-                            memory_max: mem_max,
-                        });
-                    }
-                    cur_at = at.div_euclid(bucket_seconds) * bucket_seconds;
-                    cur_end = cur_at.saturating_add(bucket_seconds);
-                    minutes = b.minutes;
-                    cpu_sum = b.cpu_sum;
-                    cpu_max = b.cpu_max;
-                    mem_sum = b.mem_sum;
-                    mem_max = b.mem_max;
-                } else {
-                    minutes += b.minutes;
-                    cpu_sum += b.cpu_sum;
-                    cpu_max = cpu_max.max(b.cpu_max);
-                    mem_sum += b.mem_sum;
-                    mem_max = mem_max.max(b.mem_max);
-                }
-            }
-        }
-
-        let tail_from = tail_start.max(from);
-        if tail_from <= to {
-            let mut query = self.conn.prepare_cached(
-                "SELECT at, cpu, memory FROM usage WHERE at >= ?1 AND at <= ?2 ORDER BY at",
-            )?;
-            let mut rows = query.query(params![tail_from, to])?;
-            while let Some(row) = rows.next()? {
-                let at: i64 = row.get(0)?;
-                let cpu: f64 = row.get(1)?;
-                let memory: f64 = row.get(2)?;
-                if minutes == 0 || at >= cur_end {
-                    if minutes > 0 {
-                        let m = f64::from(minutes);
-                        out.push(UsageBucket {
-                            at: cur_at,
-                            minutes,
-                            cpu_mean: cpu_sum / m,
-                            cpu_max,
-                            memory_mean: mem_sum / m,
-                            memory_max: mem_max,
-                        });
-                    }
-                    cur_at = at.div_euclid(bucket_seconds) * bucket_seconds;
-                    cur_end = cur_at.saturating_add(bucket_seconds);
-                    minutes = 1;
-                    cpu_sum = cpu;
-                    cpu_max = cpu;
-                    mem_sum = memory;
-                    mem_max = memory;
-                } else {
-                    minutes += 1;
-                    cpu_sum += cpu;
-                    cpu_max = cpu_max.max(cpu);
-                    mem_sum += memory;
-                    mem_max = mem_max.max(memory);
-                }
-            }
-        }
-
-        if minutes > 0 {
-            let m = f64::from(minutes);
-            out.push(UsageBucket {
-                at: cur_at,
-                minutes,
-                cpu_mean: cpu_sum / m,
-                cpu_max,
-                memory_mean: mem_sum / m,
-                memory_max: mem_max,
+            *slot = Some(UsageRollup {
+                data_version,
+                sums: self.usage_sums(i64::MIN, i64::MAX)?,
             });
         }
+        let sums = slot.as_ref().map_or(&[][..], |rollup| &rollup.sums[..]);
+        let tail = to.div_euclid(USAGE_ROLLUP_STEP) * USAGE_ROLLUP_STEP;
+        let start = sums.partition_point(|(at, _)| *at < from);
+        let end = sums.partition_point(|(at, _)| *at < tail);
+        let mut out = sums[start..end].to_vec();
+        drop(slot);
+        out.extend(self.usage_sums(tail.max(from), to)?);
         Ok(out)
     }
 
-    fn build_usage_rollup(&self) -> Result<Vec<(i64, RollupBucket)>, StoreError> {
-        let mut query = self
-            .conn
-            .prepare_cached("SELECT at, cpu, memory FROM usage ORDER BY at")?;
-        let mut rows = query.query([])?;
-        let mut out = Vec::with_capacity(256);
-        let mut cur_at: i64 = 0;
-        let mut cur_end: i64 = i64::MIN;
-        let mut cur = RollupBucket {
-            minutes: 0,
-            cpu_sum: 0.0,
-            cpu_max: 0.0,
-            mem_sum: 0.0,
-            mem_max: 0.0,
-        };
-        while let Some(row) = rows.next()? {
-            let at: i64 = row.get(0)?;
-            let cpu: f64 = row.get(1)?;
-            let memory: f64 = row.get(2)?;
-            if cur.minutes == 0 || at >= cur_end {
-                if cur.minutes > 0 {
-                    out.push((cur_at, cur));
-                }
-                cur_at = at.div_euclid(USAGE_ROLLUP_STEP) * USAGE_ROLLUP_STEP;
-                cur_end = cur_at.saturating_add(USAGE_ROLLUP_STEP);
-                cur = RollupBucket {
-                    minutes: 1,
-                    cpu_sum: cpu,
-                    cpu_max: cpu,
-                    mem_sum: memory,
-                    mem_max: memory,
-                };
-            } else {
-                cur.minutes += 1;
-                cur.cpu_sum += cpu;
-                cur.cpu_max = cur.cpu_max.max(cpu);
-                cur.mem_sum += memory;
-                cur.mem_max = cur.mem_max.max(memory);
-            }
-        }
-        if cur.minutes > 0 {
-            out.push((cur_at, cur));
-        }
-        Ok(out)
-    }
-
-    fn usage_buckets_scan(
-        &self,
-        from: i64,
-        to: i64,
-        bucket_seconds: i64,
-    ) -> Result<Vec<UsageBucket>, StoreError> {
+    fn usage_sums(&self, from: i64, to: i64) -> Result<Vec<(i64, Sums)>, StoreError> {
         let mut query = self.conn.prepare_cached(
             "SELECT at, cpu, memory FROM usage WHERE at >= ?1 AND at <= ?2 ORDER BY at",
         )?;
         let mut rows = query.query(params![from, to])?;
-        let mut out = Vec::with_capacity(256);
-        let mut cur_at: i64 = 0;
-        let mut cur_end: i64 = i64::MIN;
-        let mut minutes: u32 = 0;
-        let mut cpu_sum: f64 = 0.0;
-        let mut cpu_max: f64 = 0.0;
-        let mut mem_sum: f64 = 0.0;
-        let mut mem_max: f64 = 0.0;
+        let mut out: Vec<(i64, Sums)> = Vec::new();
         while let Some(row) = rows.next()? {
             let at: i64 = row.get(0)?;
-            let cpu: f64 = row.get(1)?;
-            let memory: f64 = row.get(2)?;
-            if minutes == 0 || at >= cur_end {
-                if minutes > 0 {
-                    let m = f64::from(minutes);
-                    out.push(UsageBucket {
-                        at: cur_at,
-                        minutes,
-                        cpu_mean: cpu_sum / m,
-                        cpu_max,
-                        memory_mean: mem_sum / m,
-                        memory_max: mem_max,
-                    });
-                }
-                cur_at = at.div_euclid(bucket_seconds) * bucket_seconds;
-                cur_end = cur_at.saturating_add(bucket_seconds);
-                minutes = 1;
-                cpu_sum = cpu;
-                cpu_max = cpu;
-                mem_sum = memory;
-                mem_max = memory;
-            } else {
-                minutes += 1;
-                cpu_sum += cpu;
-                if cpu > cpu_max {
-                    cpu_max = cpu;
-                }
-                mem_sum += memory;
-                if memory > mem_max {
-                    mem_max = memory;
-                }
+            let minute = Sums::minute(row.get(1)?, row.get(2)?);
+            let key = at.div_euclid(USAGE_ROLLUP_STEP) * USAGE_ROLLUP_STEP;
+            match out.last_mut() {
+                Some((last, sums)) if *last == key => sums.add(minute),
+                _ => out.push((key, minute)),
             }
-        }
-        if minutes > 0 {
-            let m = f64::from(minutes);
-            out.push(UsageBucket {
-                at: cur_at,
-                minutes,
-                cpu_mean: cpu_sum / m,
-                cpu_max,
-                memory_mean: mem_sum / m,
-                memory_max: mem_max,
-            });
         }
         Ok(out)
     }

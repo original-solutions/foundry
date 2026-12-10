@@ -193,6 +193,10 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         }
         return out;
     }
+    by_rule(first, second)
+}
+
+pub(super) fn by_rule(first: &SharedSettings, second: &SharedSettings) -> SharedSettings {
     let pool_stamp = first.pool_stamp.max(second.pool_stamp);
     let pool = if second.pool_stamp > first.pool_stamp {
         pool_of(second)

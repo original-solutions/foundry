@@ -7,8 +7,8 @@
 //! it. Rows older than [`KEEP`] are deleted on the first tick and every [`FORGET_EVERY`]th.
 //!
 //! Each machine keeps only its own history. The rows are not records and never sync: a peer
-//! asks for them with `POST /api/machines/{id}/usage`, which [`buckets`] answers. Their `at`
-//! is this machine's wall clock, which a chart needs; nothing orders records by it.
+//! asks for them with `POST /api/machines/{id}/usage`, which [`from_rollup`] answers the way
+//! [`buckets`] does from the rows. Their `at` is this machine's wall clock, which orders no record.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -18,7 +18,7 @@ use serde::Serialize;
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 use tokio::time::MissedTickBehavior;
 
-use crate::store::{Store, UsageBucket, UsageRow};
+use crate::store::{Store, UsageRow};
 
 /// How often this machine records its utilisation.
 pub const USAGE_EVERY: Duration = Duration::from_secs(60);
@@ -228,69 +228,82 @@ pub fn range_from(days: u32, now: i64) -> Option<i64> {
     )
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sums {
+    pub minutes: u32,
+    pub cpu: f64,
+    pub cpu_max: f64,
+    pub memory: f64,
+    pub memory_max: f64,
+}
+
+impl Sums {
+    pub fn minute(cpu: f64, memory: f64) -> Self {
+        Self {
+            minutes: 1,
+            cpu,
+            cpu_max: cpu,
+            memory,
+            memory_max: memory,
+        }
+    }
+
+    pub fn add(&mut self, other: Sums) {
+        self.minutes += other.minutes;
+        self.cpu += other.cpu;
+        self.cpu_max = self.cpu_max.max(other.cpu_max);
+        self.memory += other.memory;
+        self.memory_max = self.memory_max.max(other.memory_max);
+    }
+
+    fn point(self, at: i64) -> Point {
+        let minutes = f64::from(self.minutes);
+        Point {
+            at,
+            minutes: self.minutes,
+            cpu_mean: self.cpu / minutes,
+            cpu_max: self.cpu_max,
+            memory_mean: self.memory / minutes,
+            memory_max: self.memory_max,
+        }
+    }
+}
+
 /// `rows` from the range of `days` ending `now`, in that range's buckets. Rows outside the
 /// range are left out. `None` for a range with no bucket size.
 pub fn buckets(days: u32, rows: &[UsageRow], now: i64) -> Option<Usage> {
-    let size = bucket_seconds(days)?;
     let from = range_from(days, now)?;
-    #[derive(Default)]
-    struct Sums {
-        minutes: u32,
-        cpu: f64,
-        cpu_max: f64,
-        memory: f64,
-        memory_max: f64,
-    }
-    let mut buckets: BTreeMap<i64, Sums> = BTreeMap::new();
-    for row in rows.iter().filter(|row| (from..=now).contains(&row.at)) {
-        let sums = buckets.entry(row.at.div_euclid(size) * size).or_default();
-        sums.minutes += 1;
-        sums.cpu += row.cpu;
-        sums.cpu_max = sums.cpu_max.max(row.cpu);
-        sums.memory += row.memory;
-        sums.memory_max = sums.memory_max.max(row.memory);
-    }
-    let points = buckets
-        .into_iter()
-        .map(|(at, sums)| {
-            let minutes = f64::from(sums.minutes);
-            Point {
-                at,
-                minutes: sums.minutes,
-                cpu_mean: sums.cpu / minutes,
-                cpu_max: sums.cpu_max,
-                memory_mean: sums.memory / minutes,
-                memory_max: sums.memory_max,
-            }
-        })
-        .collect();
-    Some(Usage {
-        bucket_seconds: size,
-        from,
-        to: now,
-        points,
-    })
+    in_buckets(
+        days,
+        rows.iter()
+            .filter(|row| (from..=now).contains(&row.at))
+            .map(|row| (row.at, Sums::minute(row.cpu, row.memory))),
+        now,
+    )
 }
 
-pub fn from_buckets(days: u32, buckets: Vec<UsageBucket>, now: i64) -> Option<Usage> {
+pub fn from_rollup(days: u32, rollup: Vec<(i64, Sums)>, now: i64) -> Option<Usage> {
+    in_buckets(days, rollup, now)
+}
+
+fn in_buckets(days: u32, sums: impl IntoIterator<Item = (i64, Sums)>, now: i64) -> Option<Usage> {
     let size = bucket_seconds(days)?;
     let from = range_from(days, now)?;
-    let points = buckets
-        .into_iter()
-        .map(|b| Point {
-            at: b.at,
-            minutes: b.minutes,
-            cpu_mean: b.cpu_mean,
-            cpu_max: b.cpu_max,
-            memory_mean: b.memory_mean,
-            memory_max: b.memory_max,
-        })
-        .collect();
+    let mut buckets: BTreeMap<i64, Sums> = BTreeMap::new();
+    for (at, part) in sums {
+        buckets
+            .entry(at.div_euclid(size) * size)
+            .or_default()
+            .add(part);
+    }
     Some(Usage {
         bucket_seconds: size,
         from,
         to: now,
-        points,
+        points: buckets
+            .into_iter()
+            .map(|(at, sums)| sums.point(at))
+            .collect(),
     })
 }
 

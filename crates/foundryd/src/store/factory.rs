@@ -245,8 +245,8 @@ const EVENTS_OF_WRITER_ABOVE: &str = "SELECT version, record FROM factory_record
      WHERE owner = ?3 AND version > ?4 AND kind = 'run_event' AND id >= ?1 AND id < ?2 \
      ORDER BY version";
 
-/// Whether a run event in [`?1`, `?2`) is named `?3`. No index holds the event name, so SQLite
-/// reads the rows of the range in key order until one is named `?3`, all of them when none is;
+/// Whether a run event in [`?1`, `?2`) is named `?3`. `factory_records_run_event_name` holds
+/// each run event's name, so SQLite seeks the rows of the range named `?3` and reads no other;
 /// only the yes or no comes back. A row that is not JSON names no event, so the answer does not
 /// depend on whether such a row comes before the one named `?3`.
 const HAS_EVENT: &str = "SELECT EXISTS (SELECT 1 FROM factory_records WHERE kind = 'run_event' \

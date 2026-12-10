@@ -4585,63 +4585,132 @@ mod perf_indexes {
         );
     }
 
-    #[test]
-    fn usage_buckets_since_matches_in_memory_bucketing() {
-        let (_dir, mut store) = open();
-        let now = 1_730_000_000i64;
-        for i in 0..360 {
-            let at = now - (359 - i) * 60;
-            store
-                .record_usage(at, 10.0 + (i % 50) as f64, 30.0 + (i % 40) as f64)
-                .unwrap();
-        }
+    fn assert_answers_as_the_rows(store: &Store, now: i64) {
         for days in [1u32, 7, 30, 90] {
             let from = usage::range_from(days, now).unwrap();
-            let size = usage::bucket_seconds(days).unwrap();
-            let rows = store.usage_since(from).unwrap();
-            let expected = usage::buckets(days, &rows, now).unwrap();
-            let sql_buckets = store.usage_buckets_since(from, now, size).unwrap();
-            let got = usage::from_buckets(days, sql_buckets, now).unwrap();
-            assert_eq!(got.bucket_seconds, expected.bucket_seconds);
-            assert_eq!(got.from, expected.from);
-            assert_eq!(got.to, expected.to);
-            assert_eq!(got.points.len(), expected.points.len());
-            for (g, e) in got.points.iter().zip(expected.points.iter()) {
-                assert_eq!(g.at, e.at);
-                assert_eq!(g.minutes, e.minutes);
-                assert!((g.cpu_mean - e.cpu_mean).abs() < 1e-9);
-                assert!((g.cpu_max - e.cpu_max).abs() < 1e-9);
-                assert!((g.memory_mean - e.memory_mean).abs() < 1e-9);
-                assert!((g.memory_max - e.memory_max).abs() < 1e-9);
+            let want = usage::buckets(days, &store.usage_since(from).unwrap(), now).unwrap();
+            let got =
+                usage::from_rollup(days, store.usage_rollup(from, now).unwrap(), now).unwrap();
+            assert_eq!(
+                (got.bucket_seconds, got.from, got.to, got.points.len()),
+                (want.bucket_seconds, want.from, want.to, want.points.len()),
+                "{days} days"
+            );
+            for (g, w) in got.points.iter().zip(&want.points) {
+                assert_eq!((g.at, g.minutes), (w.at, w.minutes), "{days} days");
+                assert!((g.cpu_mean - w.cpu_mean).abs() < 1e-9, "{days} days");
+                assert_eq!(g.cpu_max, w.cpu_max, "{days} days");
+                assert!((g.memory_mean - w.memory_mean).abs() < 1e-9, "{days} days");
+                assert_eq!(g.memory_max, w.memory_max, "{days} days");
             }
         }
+    }
 
-        store.record_usage(now + 60, 95.0, 88.0).unwrap();
-        let after_now = now + 60;
-        let from = usage::range_from(1, after_now).unwrap();
-        let size = usage::bucket_seconds(1).unwrap();
-        let expected = usage::buckets(1, &store.usage_since(from).unwrap(), after_now).unwrap();
-        let got = usage::from_buckets(
-            1,
-            store.usage_buckets_since(from, after_now, size).unwrap(),
-            after_now,
-        )
-        .unwrap();
-        assert_eq!(got.points.len(), expected.points.len());
-        assert_eq!(got.points.last().unwrap().cpu_max, 95.0);
+    fn record_minutes(store: &mut Store, minutes: impl IntoIterator<Item = i64>) {
+        for at in minutes {
+            let n = at.div_euclid(60);
+            store
+                .record_usage(at, (n % 50) as f64, 30.0 + (n % 40) as f64)
+                .unwrap();
+        }
+    }
 
-        store.forget_usage_before(now - 3600).unwrap();
-        let expected = usage::buckets(1, &store.usage_since(from).unwrap(), after_now).unwrap();
-        let got = usage::from_buckets(
-            1,
-            store.usage_buckets_since(from, after_now, size).unwrap(),
-            after_now,
-        )
-        .unwrap();
-        assert_eq!(got.points.len(), expected.points.len());
-        assert_eq!(
-            got.points.first().unwrap().at,
-            expected.points.first().unwrap().at
-        );
+    const NOW: i64 = 1_730_000_040;
+
+    #[test]
+    fn the_usage_rollup_answers_as_the_rows_do() {
+        let (_dir, mut store) = open();
+        record_minutes(&mut store, (0..360).map(|i| NOW - i * 60));
+        assert_answers_as_the_rows(&store, NOW);
+        assert_answers_as_the_rows(&store, NOW + 3_600);
+        assert!(store.usage_rollup(NOW, NOW - 60).unwrap().is_empty());
+        let unaligned = store.usage_rollup(NOW - 7_170, NOW).unwrap();
+        assert_eq!(unaligned.iter().map(|(_, s)| s.minutes).sum::<u32>(), 120);
+    }
+
+    #[test]
+    fn the_usage_rollup_keeps_up_with_rows_this_store_writes() {
+        let (_dir, mut store) = open();
+        record_minutes(&mut store, (0..120).map(|i| NOW - 3_600 - i * 60));
+        assert_answers_as_the_rows(&store, NOW);
+        let open_bucket = (NOW - 3_600).div_euclid(900) * 900;
+        record_minutes(&mut store, (NOW - 3_540..open_bucket + 900).step_by(60));
+        record_minutes(&mut store, (0..20).map(|i| NOW - 1_800 + i * 60));
+        assert_answers_as_the_rows(&store, NOW + 1_800);
+        record_minutes(&mut store, [NOW - 3 * 3_600 - 120]);
+        assert_answers_as_the_rows(&store, NOW + 1_800);
+        record_minutes(&mut store, [NOW - 1_800]);
+        assert_answers_as_the_rows(&store, NOW + 1_800);
+        store.forget_usage_before(NOW - 2 * 3_600).unwrap();
+        assert_answers_as_the_rows(&store, NOW + 1_800);
+    }
+
+    #[test]
+    fn the_usage_rollup_reads_rows_another_connection_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("foundry.db");
+        let mut store = Store::open(&path).unwrap();
+        record_minutes(&mut store, (0..60).map(|i| NOW - 7_200 - i * 60));
+        assert_answers_as_the_rows(&store, NOW);
+        let mut other = Store::open(&path).unwrap();
+        record_minutes(&mut other, (0..30).map(|i| NOW - 5_400 - i * 60));
+        other.forget_usage_before(NOW - 9_000).unwrap();
+        assert_answers_as_the_rows(&store, NOW);
+    }
+
+    #[test]
+    fn live_session_count_agrees_with_is_live_for_every_state() {
+        let (_dir, mut store) = open();
+        let me = MachineId::random();
+        let states = [
+            SessionState::Starting,
+            SessionState::Working,
+            SessionState::WaitingForYou,
+            SessionState::Idle,
+            SessionState::Finished,
+            SessionState::Failed,
+            SessionState::Stuck,
+            SessionState::Unreachable,
+        ];
+        for state in states {
+            match state {
+                SessionState::Starting
+                | SessionState::Working
+                | SessionState::WaitingForYou
+                | SessionState::Idle
+                | SessionState::Finished
+                | SessionState::Failed
+                | SessionState::Stuck
+                | SessionState::Unreachable => {}
+            }
+        }
+        let mut version = 0;
+        let mut want = 0;
+        for state in states {
+            for deleted in [false, true] {
+                version += 1;
+                let record = Record {
+                    owner: me,
+                    version,
+                    deleted,
+                    body: Session {
+                        id: SessionId(uuid::Uuid::from_u128(u128::from(version))),
+                        workspace: WorkspaceId(uuid::Uuid::from_u128(1)),
+                        terminal: TerminalId(uuid::Uuid::from_u128(3)),
+                        model: "opus".into(),
+                        state,
+                        name: None,
+                        since: None,
+                    },
+                };
+                want += u32::from(record.is_live());
+                store.apply(&AnyRecord::Session(record), me).unwrap();
+                assert_eq!(
+                    store.live_session_count(me).unwrap(),
+                    want,
+                    "{state:?}, deleted {deleted}"
+                );
+            }
+        }
     }
 }
