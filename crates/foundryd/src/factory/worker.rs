@@ -3983,4 +3983,36 @@ mod tests {
         assert!(!second.online(Target::Machine(m)));
         assert_eq!(second.unreachable_for(Target::Machine(m)), away);
     }
+
+    #[test]
+    fn a_view_whose_link_protocols_failed_to_read_is_not_kept() {
+        let (dir, mut store) = open();
+        let (me, peer) = (machine(0), machine(2));
+        store.note_factory_link(peer, PROTOCOL - 1).unwrap();
+        let other = rusqlite::Connection::open(dir.path().join("foundry.db")).unwrap();
+        other
+            .execute("UPDATE factory_catch_up SET spoke = 'not a number'", [])
+            .unwrap();
+        let mut kept = KeptView::default();
+        let read = |kept: &mut KeptView| {
+            StoreView::read_kept(kept, &store, me, BTreeSet::new(), BTreeMap::new()).unwrap()
+        };
+
+        assert_eq!(read(&mut kept).protocol(Target::Machine(peer)), None);
+        assert!(kept.0.is_none());
+        assert_eq!(read(&mut kept).protocol(Target::Machine(peer)), None);
+        assert!(kept.0.is_none());
+
+        other
+            .execute(
+                "UPDATE factory_catch_up SET spoke = ?1",
+                [i64::from(PROTOCOL - 1)],
+            )
+            .unwrap();
+        assert_eq!(
+            read(&mut kept).protocol(Target::Machine(peer)),
+            Some(PROTOCOL - 1)
+        );
+        assert!(kept.0.is_some());
+    }
 }
