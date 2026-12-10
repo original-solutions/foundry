@@ -1432,8 +1432,6 @@ impl FileSecrets {
             .unwrap_or_default())
     }
 
-    /// Every secret in the file with the stamp of the file opened, or `None` when there is no
-    /// file yet.
     fn read_stamped(&self) -> Result<Option<(Entries, FileStamp)>, SecretsError> {
         let mut file = match File::open(&self.path) {
             Ok(file) => file,
