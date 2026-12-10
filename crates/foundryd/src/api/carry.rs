@@ -240,7 +240,8 @@ fn target(path: &str) -> Option<Target> {
             run.parse::<foundry_proto::factory::RunId>().ok()?;
             Some(Target::View)
         }
-        ["projects", id, "factory" | "host"] => {
+        ["projects", id, "factory" | "host" | "factory-config"]
+        | ["projects", id, "factory-config", "read"] => {
             id.parse::<uuid::Uuid>().ok()?;
             Some(Target::View)
         }
@@ -842,8 +843,7 @@ mod tests {
         use super::*;
 
         #[test]
-        fn a_project_config_read_and_proposal_are_taken_from_a_peer_and_carried_by_their_handler()
-        {
+        fn a_project_config_read_and_proposal_are_taken_from_a_peer_and_carried_by_their_handler() {
             let project = uuid::Uuid::new_v4();
             for path in [
                 format!("/api/projects/{project}/factory-config"),

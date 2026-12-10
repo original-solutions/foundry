@@ -12,7 +12,11 @@ use std::str::FromStr;
 use foundry_proto::factory::{RunId, TurnMode};
 use serde::Deserialize;
 
-use super::read::{FactoryIdentity, gh_json, gh_pages, pull_request};
+use super::gh::invalid_argument;
+use super::read::{
+    FactoryIdentity, gh_json, gh_pages, is_branch_path, is_plain_ref_name, is_safe_branch_name,
+    pull_request,
+};
 use super::{Commenting, Gh, OtherKind, TextCheck, Tracker, TrackerError};
 use crate::factory::lifecycle::State;
 use crate::factory::text;
@@ -582,6 +586,126 @@ pub fn mark_pr_draft<G: Gh + ?Sized>(gh: &G, repo: &str, pr: u64) -> Result<(), 
         Ok(Some(pull)) if !pull.open => Ok(()),
         _ => Err(original),
     }
+}
+
+#[derive(Deserialize)]
+struct Blob {
+    sha: String,
+}
+
+#[derive(Deserialize)]
+struct Opened {
+    number: u64,
+    html_url: String,
+}
+
+fn is_plain_path(path: &str) -> bool {
+    is_branch_path(path) && is_safe_branch_name(path)
+}
+
+fn standard_base64(bytes: &[u8]) -> String {
+    let mut out: String = crate::base64::encode_url(bytes)
+        .chars()
+        .map(|c| match c {
+            '-' => '+',
+            '_' => '/',
+            other => other,
+        })
+        .collect();
+    while !out.len().is_multiple_of(4) {
+        out.push('=');
+    }
+    out
+}
+
+pub fn put_file<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    from_sha: &str,
+    branch: &str,
+    path: &str,
+    text: &str,
+    message: &str,
+) -> Result<(), TrackerError> {
+    if !is_plain_path(path) {
+        return Err(invalid_argument(path, "a plain file path"));
+    }
+    if !text::is_commit_id(from_sha) {
+        return Err(invalid_argument(from_sha, "a full commit id"));
+    }
+    if !is_plain_path(branch) {
+        return Err(invalid_argument(branch, "a plain branch name"));
+    }
+    let read = vec![
+        "api".to_string(),
+        format!("repos/{repo}/contents/{path}?ref={from_sha}"),
+    ];
+    let replaced = match gh_json::<Blob, _>(gh, &read, "the file's blob sha") {
+        Ok(blob) => Some(blob.sha),
+        Err(TrackerError::NotFound { .. }) => None,
+        Err(error) => return Err(error),
+    };
+    call(
+        gh,
+        &[
+            "api".to_string(),
+            "-X".to_string(),
+            "POST".to_string(),
+            format!("repos/{repo}/git/refs"),
+            "-f".to_string(),
+            format!("ref=refs/heads/{branch}"),
+            "-f".to_string(),
+            format!("sha={from_sha}"),
+        ],
+    )?;
+    let mut commit = vec![
+        "api".to_string(),
+        "-X".to_string(),
+        "PUT".to_string(),
+        format!("repos/{repo}/contents/{path}"),
+        "-f".to_string(),
+        format!("message={message}"),
+        "-f".to_string(),
+        format!("content={}", standard_base64(text.as_bytes())),
+        "-f".to_string(),
+        format!("branch={branch}"),
+    ];
+    if let Some(blob) = replaced {
+        commit.push("-f".to_string());
+        commit.push(format!("sha={blob}"));
+    }
+    call(gh, &commit)
+}
+
+pub fn open_pull_request<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    head: &str,
+    base: &str,
+    title: &str,
+    body: &str,
+) -> Result<(u64, String), TrackerError> {
+    for name in [head, base] {
+        if !is_plain_ref_name(name) {
+            return Err(invalid_argument(name, "a plain branch name"));
+        }
+    }
+    let args = vec![
+        "api".to_string(),
+        "-X".to_string(),
+        "POST".to_string(),
+        format!("repos/{repo}/pulls"),
+        "-f".to_string(),
+        format!("title={title}"),
+        "-f".to_string(),
+        format!("head={head}"),
+        "-f".to_string(),
+        format!("base={base}"),
+        "-f".to_string(),
+        format!("body={body}"),
+    ];
+    let opened: Opened = gh_json(gh, &args, "the pull request's number and url")?;
+    Ok((opened.number, opened.html_url))
 }
 
 #[cfg(test)]
@@ -2312,9 +2436,7 @@ mod as_posted_body_form {
 mod proposing_a_file {
     use std::sync::Arc;
 
-    use crate::factory::github::{
-        Answer, FakeTracker, Hiding, OtherKind, Tracker, TrackerError,
-    };
+    use crate::factory::github::{Answer, FakeTracker, Hiding, OtherKind, Tracker, TrackerError};
 
     const REPO: &str = "rawphp/softfac";
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -2367,7 +2489,9 @@ mod proposing_a_file {
     }
 
     fn file_reply() -> String {
-        format!("{{\"type\":\"file\",\"sha\":\"{BLOB}\",\"size\":3,\"encoding\":\"base64\",\"content\":\"YWJj\"}}")
+        format!(
+            "{{\"type\":\"file\",\"sha\":\"{BLOB}\",\"size\":3,\"encoding\":\"base64\",\"content\":\"YWJj\"}}"
+        )
     }
 
     fn not_found() -> Answer {
@@ -2391,11 +2515,7 @@ mod proposing_a_file {
             .unwrap();
         assert_eq!(
             fake.calls(),
-            vec![
-                read_call(),
-                branch_call(),
-                commit_call(ENCODED, Some(BLOB))
-            ]
+            vec![read_call(), branch_call(), commit_call(ENCODED, Some(BLOB))]
         );
     }
 
@@ -2426,7 +2546,7 @@ mod proposing_a_file {
 
     #[test]
     fn put_file_that_cannot_read_the_file_it_replaces_makes_no_branch() {
-        let fake = FakeTracker::answering([Answer::fail(1, "HTTP 500: boom\n")]);
+        let fake = FakeTracker::answering([Answer::fail(1, "HTTP 422: boom\n")]);
         let error = fake
             .put_file(REPO, HEAD, BRANCH, ".dw/config.yml", TEXT, MESSAGE)
             .unwrap_err();
@@ -2500,13 +2620,7 @@ mod proposing_a_file {
             ),
         );
         let opened = fake
-            .open_pull_request(
-                REPO,
-                BRANCH,
-                "main",
-                MESSAGE,
-                "Proposed\nthrough Foundry.",
-            )
+            .open_pull_request(REPO, BRANCH, "main", MESSAGE, "Proposed\nthrough Foundry.")
             .unwrap();
         assert_eq!(
             opened,
@@ -2548,20 +2662,16 @@ mod proposing_a_file {
             .on(commit_call(ENCODED, None), Answer::ok("{}"))
             .on(
                 pull_call(),
-                Answer::ok("{\"number\":7,\"html_url\":\"https://github.com/rawphp/softfac/pull/7\"}"),
+                Answer::ok(
+                    "{\"number\":7,\"html_url\":\"https://github.com/rawphp/softfac/pull/7\"}",
+                ),
             );
         let hiding = Hiding::new(Arc::new(fake), Arc::new(|text: &str| text.to_owned()));
         hiding
             .put_file(REPO, HEAD, BRANCH, ".dw/config.yml", TEXT, MESSAGE)
             .unwrap();
         let opened = hiding
-            .open_pull_request(
-                REPO,
-                BRANCH,
-                "main",
-                MESSAGE,
-                "Proposed\nthrough Foundry.",
-            )
+            .open_pull_request(REPO, BRANCH, "main", MESSAGE, "Proposed\nthrough Foundry.")
             .unwrap();
         assert_eq!(opened.0, 7);
     }

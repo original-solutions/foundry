@@ -12,6 +12,12 @@ export type Chosen<T> = { machine: MachineId, } & T;
 
 export type Commit = { hash: string, subject: string, };
 
+export type ConfigProblem = { field?: string, message: string, };
+
+export type ConfigProposed = { url: string, number: number, };
+
+export type FactoryConfig = { text: string, head: string, branch: string, errors: Array<ConfigProblem>, };
+
 export type FactoryOverview = { settings: FactorySettings, projects: Array<FactoryProject>, };
 
 export type FactoryProject = { id: ProjectId, name: string, factory: ProjectFactory, writer: MachineId | null, status: FactoryStatus | null, };

@@ -28,18 +28,29 @@
 
 use std::sync::{Arc, Mutex};
 
-use axum::Router;
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use foundry_proto::ids::ProjectId;
 use foundry_proto::settings::{Edit, Project};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use super::{ApiError, Body, created, edit_status, on_store, parse_id, unprocessable};
+use super::{
+    ApiError, Body, answered, created, edit_status, not_carried, on_store, parse_id, unprocessable,
+};
+use crate::attention::Retrier;
 use crate::coordinator::{Coordinator, holding};
+use crate::factory::config::{self, ConfigErrors};
+use crate::factory::github::{Tracker, TrackerError};
+use crate::factory::github_repo;
+use crate::secrets::redact;
 use crate::store::Store;
+use crate::sync::Peers;
+use crate::sync::call::CARRIED;
 
 /// The most characters a project's name holds.
 pub const NAME_AT_MOST: usize = 100;
@@ -158,6 +169,301 @@ async fn edit(projects: &Projects, edit: Edit) -> Result<(), ApiError> {
 
 fn conflict(message: String) -> ApiError {
     ApiError::Rejected(StatusCode::CONFLICT, message)
+}
+
+#[derive(Clone)]
+struct Configs {
+    coordinator: Arc<Coordinator>,
+    store: Arc<Mutex<Store>>,
+    peers: Peers,
+    retrier: Arc<dyn Retrier>,
+}
+
+pub fn config_router(
+    coordinator: Arc<Coordinator>,
+    store: Arc<Mutex<Store>>,
+    peers: Peers,
+    retrier: Arc<dyn Retrier>,
+) -> Router {
+    Router::new()
+        .route(
+            "/api/projects/{id}/factory-config",
+            get(read_config).post(propose_config),
+        )
+        .route("/api/projects/{id}/factory-config/read", post(read_config))
+        .with_state(Configs {
+            coordinator,
+            store,
+            peers,
+            retrier,
+        })
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct FactoryConfig {
+    text: String,
+    head: String,
+    branch: String,
+    errors: Vec<ConfigProblem>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct ConfigProblem {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    field: Option<String>,
+    message: String,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct ConfigProposed {
+    url: String,
+    number: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Proposal {
+    text: String,
+    head: String,
+}
+
+const CONFIG_MESSAGE: &str = "chore: update the factory config";
+
+struct Target {
+    repo: String,
+    login: String,
+}
+
+enum Reached {
+    Here(Arc<dyn Tracker>),
+    Carried(Response),
+}
+
+async fn read_config(
+    State(configs): State<Configs>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let target = config_target(&configs, &id).await?;
+    let path = format!("/api/projects/{id}/factory-config/read");
+    let tracker = match reach(&configs, &headers, &target, &path, None).await? {
+        Reached::Here(tracker) => tracker,
+        Reached::Carried(answer) => return Ok(answer),
+    };
+    let repo = target.repo;
+    let read = tokio::task::spawn_blocking(move || read_at_tip(tracker.as_ref(), &repo))
+        .await
+        .map_err(|e| ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    match read {
+        Ok(config) => Ok(Json(config).into_response()),
+        Err(e) => Err(tracker_refused(configs.retrier.as_ref(), &e)),
+    }
+}
+
+async fn propose_config(
+    State(configs): State<Configs>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Body(proposal): Body<Proposal>,
+) -> Result<Response, ApiError> {
+    let target = config_target(&configs, &id).await?;
+    if let Err(refused) = config::parse(&proposal.text) {
+        return Ok(does_not_load(&refused));
+    }
+    let path = format!("/api/projects/{id}/factory-config");
+    let body = serde_json::to_vec(&proposal)
+        .map_err(|e| ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let tracker = match reach(&configs, &headers, &target, &path, Some(&body)).await? {
+        Reached::Here(tracker) => tracker,
+        Reached::Carried(answer) => return Ok(answer),
+    };
+    let repo = target.repo;
+    let proposed =
+        tokio::task::spawn_blocking(move || propose_at(tracker.as_ref(), &repo, &proposal))
+            .await
+            .map_err(|e| ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    match proposed {
+        Ok(Ok(proposed)) => Ok(Json(proposed).into_response()),
+        Ok(Err(refused)) => Err(refused),
+        Err(e) => Err(tracker_refused(configs.retrier.as_ref(), &e)),
+    }
+}
+
+async fn config_target(configs: &Configs, id: &str) -> Result<Target, ApiError> {
+    let id = parse_id(id, "project", ProjectId)?;
+    let settings = on_store(&configs.store, |store| store.settings()).await?;
+    let Some(project) = settings.projects.iter().find(|p| p.id == id) else {
+        return Err(ApiError::NotFound(format!("no project {id} here")));
+    };
+    let Some(repo) = github_repo(&project.repo) else {
+        return Err(unprocessable(format!(
+            "{} is not a GitHub repo, so it has no factory config to read or change",
+            project.name
+        )));
+    };
+    let login = settings
+        .project_factory
+        .get(&id)
+        .and_then(|factory| factory.logins.first())
+        .cloned();
+    let Some(login) = login else {
+        return Err(conflict(format!(
+            "{} has no factory login, so its factory config cannot be read or changed: add one \
+             in its factory settings",
+            project.name
+        )));
+    };
+    Ok(Target { repo, login })
+}
+
+async fn reach(
+    configs: &Configs,
+    headers: &HeaderMap,
+    target: &Target,
+    path: &str,
+    body: Option<&[u8]>,
+) -> Result<Reached, ApiError> {
+    let acting = configs.coordinator.acting().await?;
+    let me = configs.peers.me();
+    if acting != me {
+        if headers.contains_key(CARRIED) {
+            return Err(ApiError::Rejected(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "this machine no longer acts as coordinator, so nothing was read or changed; \
+                 send it again"
+                    .to_owned(),
+            ));
+        }
+        let content_type = body.map(|_| "application/json");
+        let answer = match configs
+            .peers
+            .call(acting, path, content_type, body.unwrap_or_default())
+            .await
+        {
+            Ok(answer) => answered(answer),
+            Err(refused) => not_carried(&refused),
+        };
+        return Ok(Reached::Carried(answer));
+    }
+    match configs.retrier.tracker(&target.login) {
+        Some(tracker) => Ok(Reached::Here(tracker)),
+        None => Err(conflict(format!(
+            "machine {me} holds no usable GitHub token for {login}, so nothing was read or \
+             changed; run `foundryd secret set github:{login}` there",
+            login = target.login
+        ))),
+    }
+}
+
+fn read_at_tip(tracker: &dyn Tracker, repo: &str) -> Result<FactoryConfig, TrackerError> {
+    let branch = tracker.default_branch(repo)?;
+    let head = tracker.branch_tip(repo, &branch)?;
+    let text = match tracker.file_at(repo, config::PATH, &head) {
+        Ok(text) => text,
+        Err(TrackerError::NotFound { .. }) => {
+            return Ok(FactoryConfig {
+                text: String::new(),
+                errors: vec![ConfigProblem {
+                    field: None,
+                    message: format!("the {} on {branch} is missing", config::PATH),
+                }],
+                head,
+                branch,
+            });
+        }
+        Err(e) => return Err(e),
+    };
+    let errors = match config::parse(&text) {
+        Ok(_) => Vec::new(),
+        Err(refused) => problems(&refused),
+    };
+    Ok(FactoryConfig {
+        text,
+        head,
+        branch,
+        errors,
+    })
+}
+
+fn propose_at(
+    tracker: &dyn Tracker,
+    repo: &str,
+    proposal: &Proposal,
+) -> Result<Result<ConfigProposed, ApiError>, TrackerError> {
+    let base = tracker.default_branch(repo)?;
+    let tip = tracker.branch_tip(repo, &base)?;
+    if tip != proposal.head {
+        return Ok(Err(conflict(
+            "the default branch moved since you read the config: look again".to_owned(),
+        )));
+    }
+    match tracker.file_at(repo, config::PATH, &tip) {
+        Ok(held) if held == proposal.text => {
+            return Ok(Err(unprocessable("nothing changed".to_owned())));
+        }
+        Ok(_) | Err(TrackerError::NotFound { .. }) => {}
+        Err(e) => return Err(e),
+    }
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|since| since.as_secs())
+        .unwrap_or_default();
+    let branch = format!("foundry/config-{seconds}");
+    tracker.put_file(
+        repo,
+        &tip,
+        &branch,
+        config::PATH,
+        &proposal.text,
+        CONFIG_MESSAGE,
+    )?;
+    let body = format!(
+        "Proposed from Foundry's settings: changes `{}` on `{base}`.",
+        config::PATH
+    );
+    let (number, url) = tracker.open_pull_request(repo, &branch, &base, CONFIG_MESSAGE, &body)?;
+    Ok(Ok(ConfigProposed { url, number }))
+}
+
+fn problems(refused: &ConfigErrors) -> Vec<ConfigProblem> {
+    refused
+        .errors
+        .iter()
+        .map(|e| ConfigProblem {
+            field: e.field.clone(),
+            message: e.message.clone(),
+        })
+        .collect()
+}
+
+fn does_not_load(refused: &ConfigErrors) -> Response {
+    let message = redact(&format!(
+        "the {} does not load: {}",
+        config::PATH,
+        refused
+            .errors
+            .iter()
+            .map(|e| e.message.as_str())
+            .collect::<Vec<_>>()
+            .join("; ")
+    ));
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(serde_json::json!({ "error": message, "errors": problems(refused) })),
+    )
+        .into_response()
+}
+
+fn tracker_refused(retrier: &dyn Retrier, e: &TrackerError) -> ApiError {
+    let status = match e {
+        TrackerError::Timeout { .. } => StatusCode::GATEWAY_TIMEOUT,
+        TrackerError::Auth { .. } => StatusCode::CONFLICT,
+        _ => StatusCode::BAD_GATEWAY,
+    };
+    ApiError::Rejected(status, retrier.hide(&e.to_string()))
 }
 
 #[cfg(test)]
@@ -778,9 +1084,10 @@ mod tests {
         const LOGIN: &str = "tomkaczocha";
         const TOKEN: &str = "hunter2hunter2hunter2";
         const TITLE: &str = "chore: update the factory config";
-        const CONFIG: &str = "factory:\n  instructors: [tomkaczocha]\n  base: main\n  gate:\n    - cargo test\n";
-        const CHANGED: &str = "factory:\n  instructors: [tomkaczocha]\n  base: main\n  gate:\n    - cargo fmt --check\n    - cargo test\n";
-        const BROKEN: &str = "factory:\n  instructors: [tomkaczocha]\n  gate: []\n  autonomy: merge\n";
+        const CONFIG: &str = "factory:\n  instructors: [tomkaczocha]\n  base: main\n  provision: []\n  gate:\n    - cargo test\n  limits: { minutes: 60, gate_retries: 1 }\n  autonomy: pr\n";
+        const CHANGED: &str = "factory:\n  instructors: [tomkaczocha]\n  base: main\n  provision: []\n  gate:\n    - cargo fmt --check\n    - cargo test\n  limits: { minutes: 60, gate_retries: 1 }\n  autonomy: pr\n";
+        const BROKEN: &str =
+            "factory:\n  instructors: [tomkaczocha]\n  gate: []\n  autonomy: merge\n";
 
         struct Tokens {
             trackers: BTreeMap<String, Arc<FakeTracker>>,
@@ -956,7 +1263,10 @@ mod tests {
                     .unwrap();
                 let response = String::from_utf8(response).unwrap();
                 let (head, body) = response.split_once("\r\n\r\n").unwrap();
-                let body = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+                let body = if head
+                    .to_ascii_lowercase()
+                    .contains("transfer-encoding: chunked")
+                {
                     unchunked(body)
                 } else {
                     body.to_owned()
@@ -1043,7 +1353,8 @@ mod tests {
                     ),
                     None => Answer::fail(1, "gh: Not Found (HTTP 404)\n"),
                 };
-                self.fake.on([String::from("api"), contents_at(HEAD)], answer);
+                self.fake
+                    .on([String::from("api"), contents_at(HEAD)], answer);
                 self
             }
 
@@ -1083,7 +1394,7 @@ mod tests {
                     c => c,
                 })
                 .collect();
-            while out.len() % 4 != 0 {
+            while !out.len().is_multiple_of(4) {
                 out.push('=');
             }
             out
@@ -1364,10 +1675,8 @@ mod tests {
             assert!(!body.contains(TOKEN), "{body}");
             assert!(body.contains("[hidden]"), "{body}");
             let read = Config::new(Setup::default()).await;
-            read.fake.on(
-                ["api", "repos/rawphp/softfac"],
-                Answer::fail(1, &refusal),
-            );
+            read.fake
+                .on(["api", "repos/rawphp/softfac"], Answer::fail(1, &refusal));
             let (status, body) = read.read().await;
             assert_eq!(status, 502, "{body}");
             assert!(!body.contains(TOKEN), "{body}");
