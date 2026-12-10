@@ -42,6 +42,8 @@ pub struct CreateWorkspace {
     pub tag: FactoryTag,
     #[serde(default, skip_serializing_if = "TurnMode::is_headless")]
     pub turn_mode: TurnMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
 }
 
 /// Why a call to a worker did not do its work. A reason never holds a secret.
@@ -916,6 +918,7 @@ impl FleetView for HostedView<'_> {
 
 /// One call to a [`FakeWorker`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Call {
     /// [`Worker::create`].
     Create {
@@ -1508,6 +1511,7 @@ mod tests {
                 run: run.into(),
             },
             turn_mode: Default::default(),
+            login: None,
         }
     }
 

@@ -2800,6 +2800,7 @@ mod tests {
                         run: world.run.to_string(),
                     },
                     turn_mode: Default::default(),
+                    login: None,
                 }
             );
             assert_eq!(

@@ -7,7 +7,7 @@ use foundry_proto::record::Workspace;
 
 use super::{
     Branched, Checkout, FactoryTag, Inner, Marker, Plan, ReviewSetup, SETUP_LIMITED, Setup,
-    WorkspaceError, branch_refused, factory_logins, fold, is_commit_id, legacy_able, lock,
+    WorkspaceError, branch_refused, carried_logins, fold, is_commit_id, legacy_able, lock,
     marker_of, safe_branch, setup, sh, worktrees_in,
 };
 
@@ -19,6 +19,7 @@ impl Inner {
         checkout: Checkout,
         provision: Setup,
         factory: Option<&FactoryTag>,
+        login: Option<String>,
     ) -> Result<WorkspaceId, WorkspaceError> {
         match &checkout {
             Checkout::NewBranch {
@@ -39,7 +40,7 @@ impl Inner {
         let (repo, logins) = self
             .with_store(move |store| {
                 let settings = store.settings()?;
-                let logins = factory_logins(&settings, project);
+                let logins = carried_logins(&settings, project, login);
                 Ok(settings
                     .projects
                     .into_iter()
@@ -48,6 +49,7 @@ impl Inner {
             })
             .await?
             .ok_or(WorkspaceError::UnknownProject(project))?;
+        let logins = logins?;
         let id = WorkspaceId::random();
         let folder = self.id_folder(project, id);
         let lock = self.lock(project);
