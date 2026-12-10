@@ -554,6 +554,23 @@ pub mod real {
         events.iter().map(|event| format!("{event}\n")).collect()
     }
 
+    pub fn exec_streamed_failed(id: &str, workspace: &str, code: &str) -> String {
+        let mut events = Vec::new();
+        for line in EXEC_ATTACHED.lines() {
+            let mut event: Value = serde_json::from_str(line).expect("an event is JSON");
+            match event["type"].as_str() {
+                Some("started") => event["operationId"] = json!(id),
+                Some("operation") => {
+                    operation(&mut event["data"], id, workspace, "failed", None);
+                    event["data"]["error"] = json!({"code": code, "message": "timed out"});
+                }
+                _ => continue,
+            }
+            events.push(event);
+        }
+        events.iter().map(|event| format!("{event}\n")).collect()
+    }
+
     static EXEC_RESULT: LazyLock<Value> = LazyLock::new(|| {
         let shown: Value = serde_json::from_str(OPERATION_EXEC).expect("fixture is JSON");
         shown["data"]["data"]["result"].clone()
@@ -664,7 +681,7 @@ mod tests {
         Exec {
             cwd: Some("/workspace/repo".into()),
             timeout_seconds: Some(1800),
-            no_wait: true,
+            no_wait: stdin.is_empty(),
             argv: argv.iter().map(|part| part.to_string()).collect(),
             stdin: stdin.to_vec(),
         }

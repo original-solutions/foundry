@@ -537,7 +537,7 @@ mod tests {
         let exec = Exec {
             cwd: Some("/workspace/repo".into()),
             timeout_seconds: Some(1800),
-            no_wait: true,
+            no_wait: false,
             argv: vec!["bash".into(), "-lc".into(), "cat > /tmp/x".into()],
             stdin: b"the body\nline two".to_vec(),
         };

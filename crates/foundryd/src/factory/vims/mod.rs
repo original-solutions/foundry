@@ -374,7 +374,7 @@ pub struct Exec {
     pub cwd: Option<String>,
     /// How long it may run, in seconds.
     pub timeout_seconds: Option<u64>,
-    /// `--no-wait`, unless it carries stdin: answer with the operation at once.
+    /// `--no-wait`: answer with the operation at once. An exec built with stdin waits.
     pub no_wait: bool,
     /// The argv, run with no shell.
     pub argv: Vec<String>,
@@ -406,9 +406,11 @@ impl Exec {
         rest: impl IntoIterator<Item = String>,
     ) -> Exec {
         let length = stdin.len().to_string();
-        let mut exec = Exec::script(script, name, lead.into_iter().chain([length]).chain(rest));
-        exec.stdin = stdin;
-        exec
+        Exec {
+            no_wait: stdin.is_empty(),
+            stdin,
+            ..Exec::script(script, name, lead.into_iter().chain([length]).chain(rest))
+        }
     }
 
     pub fn cwd(self, cwd: impl Into<String>) -> Exec {
@@ -736,7 +738,7 @@ pub fn tty_args(workspace: &str, exec: &Exec) -> Vec<String> {
 /// The `exec` call for `exec` in `workspace`, with no key.
 fn exec_call(workspace: &str, exec: &Exec) -> Call {
     let mut call = Call::new("exec").arg(workspace);
-    if exec.no_wait && exec.stdin.is_empty() {
+    if exec.no_wait {
         call = call.arg("--no-wait");
     }
     if let Some(cwd) = &exec.cwd {
@@ -917,7 +919,7 @@ mod tests {
         let exec = Exec {
             cwd: Some("/workspace/tc-supplier-portal-v2".into()),
             timeout_seconds: Some(1800),
-            no_wait: true,
+            no_wait: false,
             argv: strings(&["bash", "-lc", "composer install --no-interaction"]),
             stdin: b"the body".to_vec(),
         };
@@ -2885,6 +2887,7 @@ mod tests {
         fn an_exec_that_carries_stdin_is_sent_without_no_wait_and_keeps_its_timeout_and_key() {
             for (what, exec) in carrying_stdin() {
                 assert!(!exec.stdin.is_empty(), "{what}");
+                assert!(!exec.no_wait, "{what}");
                 let call = exec_call(WS, &exec).keyed(KEY);
                 let argv = call.argv();
                 assert!(
@@ -2962,6 +2965,26 @@ mod tests {
                         "{what} exiting {code}: {failed:?}"
                     );
                 }
+            }
+        }
+
+        #[test]
+        fn an_exec_that_carries_stdin_and_streams_a_timed_out_operation_is_read_as_that_failure() {
+            for (what, exec) in carrying_stdin() {
+                let fake = FakeVims::new();
+                let streamed = real::exec_streamed_failed("op_late", WS, "HOST_COMMAND_TIMEOUT");
+                fake.on("exec", Reply::exit(1, streamed, ""));
+                let operation = fake
+                    .exec(WS, &exec, KEY)
+                    .unwrap_or_else(|error| panic!("{what}: {error}"));
+                assert_eq!(operation.id, "op_late", "{what}");
+                assert_eq!(operation.state, OpState::Failed, "{what}");
+                assert_eq!(
+                    operation.error.as_deref(),
+                    Some("HOST_COMMAND_TIMEOUT"),
+                    "{what}"
+                );
+                assert_eq!(operation.exit_code, None, "{what}");
             }
         }
 
