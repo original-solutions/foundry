@@ -1301,20 +1301,10 @@ impl Manual {
         seconds: u64,
         no_wait: bool,
     ) -> Exec {
-        let mut argv = vec![
-            "bash".to_owned(),
-            "-lc".to_owned(),
-            script.to_owned(),
-            format!("foundry-manual-{name}"),
-        ];
-        argv.extend(args);
-        Exec {
-            cwd: Some(self.path.clone()),
-            timeout_seconds: Some(seconds),
-            no_wait,
-            argv,
-            stdin: Vec::new(),
-        }
+        Exec::script(script, &format!("foundry-manual-{name}"), args)
+            .cwd(self.path.clone())
+            .timeout(Some(seconds))
+            .no_wait(no_wait)
     }
 
     fn ran(&mut self, vims: &dyn Vims, step: &WorkspaceStep, exec: &Exec) -> Ran {

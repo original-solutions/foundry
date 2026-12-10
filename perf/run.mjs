@@ -54,9 +54,19 @@ function gitBranch() {
   return run("git", ["rev-parse", "--abbrev-ref", "HEAD"]).trim();
 }
 
+function gitBase() {
+  try {
+    return run("git", ["merge-base", "HEAD", "origin/main"]).trim().slice(0, 8);
+  } catch {
+    return null;
+  }
+}
+
 function loadById(filePath) {
-  if (!filePath || !fs.existsSync(filePath)) return null;
-  const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  if (!filePath) return null;
+  const resolved = path.resolve(root, filePath);
+  if (!fs.existsSync(resolved)) throw new Error(`comparison file not found: ${resolved}`);
+  const parsed = JSON.parse(fs.readFileSync(resolved, "utf8"));
   const list = Array.isArray(parsed) ? parsed : parsed.results ?? [];
   return new Map(list.map((r) => [r.id, r]));
 }
@@ -85,6 +95,7 @@ function main() {
         "foundry-holder",
         "-p",
         "foundry-fake-agent",
+        "--bins",
         "--example",
         "perf_bench",
       ],
@@ -106,6 +117,7 @@ function main() {
     generated_at: new Date().toISOString(),
     branch: gitBranch(),
     commit: gitSha(),
+    base_commit: gitBase(),
     scale: opts.scale,
     results,
   };

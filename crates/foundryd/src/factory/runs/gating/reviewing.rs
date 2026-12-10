@@ -65,9 +65,7 @@ impl Gate<'_, '_> {
         if log.passed_review(pass.attempt, &pass.sha).is_some() {
             return self.finish_pass(pass, true);
         }
-        if log.is_ci(pass.attempt)
-            && let Some(req) = log.session_req(pass.attempt)
-        {
+        if let Some(req) = log.session_req(pass.attempt) {
             end_live_in(self.ctx, req)?;
             return Ok(GateStep::NotReady);
         }
@@ -269,6 +267,7 @@ impl Gate<'_, '_> {
                 run: self.run.to_string(),
             },
             turn_mode: Default::default(),
+            login: None,
         }))
     }
 

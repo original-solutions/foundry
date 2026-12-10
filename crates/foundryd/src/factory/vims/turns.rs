@@ -383,22 +383,8 @@ echo {delivered_end}
 exit 0
 "#;
 
-/// A script as an exec: `bash -lc <script> <name> <args…>`.
 fn exec_of(script: &str, name: &str, args: &[String], seconds: u64) -> Exec {
-    let mut argv = vec![
-        "bash".to_owned(),
-        "-lc".to_owned(),
-        script.to_owned(),
-        name.to_owned(),
-    ];
-    argv.extend(args.iter().cloned());
-    Exec {
-        cwd: None,
-        timeout_seconds: Some(seconds),
-        no_wait: true,
-        argv,
-        stdin: Vec::new(),
-    }
+    Exec::script(script, name, args.iter().cloned()).timeout(Some(seconds))
 }
 
 fn stdin_exec_of(
@@ -406,16 +392,10 @@ fn stdin_exec_of(
     name: &str,
     (dir, n): (&str, u32),
     flags: Vec<String>,
-    stdin: Vec<u8>,
+    input: Vec<u8>,
     seconds: u64,
 ) -> Exec {
-    let mut args = dir_and_turn(dir, n);
-    args.push(stdin.len().to_string());
-    args.extend(flags);
-    Exec {
-        stdin,
-        ..exec_of(script, name, &args, seconds)
-    }
+    Exec::script_with_stdin(script, name, dir_and_turn(dir, n), input, flags).timeout(Some(seconds))
 }
 
 fn dir_and_turn(dir: &str, n: u32) -> Vec<String> {
@@ -454,9 +434,7 @@ pub fn launch_exec(
     if let Some(id) = resume {
         flags.extend(["--resume".to_owned(), id.to_owned()]);
     }
-    let mut exec = stdin_exec_of(LAUNCH_SCRIPT, "foundry-turn", (dir, n), flags, stdin, 120);
-    exec.cwd = Some(checkout.to_owned());
-    exec
+    stdin_exec_of(LAUNCH_SCRIPT, "foundry-turn", (dir, n), flags, stdin, 120).cwd(checkout)
 }
 
 /// The exec that says where turn `n` stands ([`PROBE_SCRIPT`]).

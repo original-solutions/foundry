@@ -605,21 +605,7 @@ echo clean
 );
 
 fn exec_of(script: &str, name: &str, caller: &Caller, args: Vec<String>) -> Exec {
-    let mut argv = vec![
-        "bash".to_owned(),
-        "-lc".to_owned(),
-        script.to_owned(),
-        name.to_owned(),
-    ];
-    argv.extend(caller.args());
-    argv.extend(args);
-    Exec {
-        cwd: None,
-        timeout_seconds: Some(120),
-        no_wait: true,
-        argv,
-        stdin: Vec::new(),
-    }
+    Exec::script(script, name, caller.args().into_iter().chain(args)).timeout(Some(120))
 }
 
 fn stdin_exec_of(
@@ -627,14 +613,9 @@ fn stdin_exec_of(
     name: &str,
     caller: &Caller,
     args: Vec<String>,
-    stdin: Vec<u8>,
+    input: Vec<u8>,
 ) -> Exec {
-    let mut lead = vec![stdin.len().to_string()];
-    lead.extend(args);
-    Exec {
-        stdin,
-        ..exec_of(script, name, caller, lead)
-    }
+    Exec::script_with_stdin(script, name, caller.args(), input, args).timeout(Some(120))
 }
 
 pub fn fence_exec(caller: &Caller) -> Exec {
@@ -691,16 +672,14 @@ pub fn attach_exec(caller: &Caller, access: Access) -> Exec {
         Access::ReadOnly => "read-only",
         Access::ReadWrite => "read-write",
     };
-    Exec {
-        timeout_seconds: None,
-        no_wait: false,
-        ..exec_of(
-            ATTACH_SCRIPT,
-            "foundry-relay-attach",
-            caller,
-            vec![access.to_owned()],
-        )
-    }
+    exec_of(
+        ATTACH_SCRIPT,
+        "foundry-relay-attach",
+        caller,
+        vec![access.to_owned()],
+    )
+    .timeout(None)
+    .no_wait(false)
 }
 
 pub fn capture_exec(caller: &Caller) -> Exec {
@@ -708,11 +687,9 @@ pub fn capture_exec(caller: &Caller) -> Exec {
 }
 
 pub fn seed_exec(caller: &Caller) -> Exec {
-    Exec {
-        timeout_seconds: None,
-        no_wait: false,
-        ..exec_of(SEED_SCRIPT, "foundry-relay-seed", caller, Vec::new())
-    }
+    exec_of(SEED_SCRIPT, "foundry-relay-seed", caller, Vec::new())
+        .timeout(None)
+        .no_wait(false)
 }
 
 pub fn kill_exec(caller: &Caller) -> Exec {

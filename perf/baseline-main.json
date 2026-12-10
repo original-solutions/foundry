@@ -2,6 +2,7 @@
   "generated_at": "2026-12-10T00:56:42.279Z",
   "branch": "perf/00-benchmark-harness",
   "commit": "b88b4e98",
+  "base_commit": "1aa80bd2",
   "scale": 1,
   "results": [
     {

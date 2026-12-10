@@ -61,6 +61,20 @@ function makeUuid(n) {
   return `00000000-0000-4000-8000-${hex}`;
 }
 
+function currentProtocol() {
+  const src = fs.readFileSync(
+    path.join(here, "..", "crates", "foundry-proto", "src", "messages.rs"),
+    "utf8",
+  );
+  const constant = (name) => src.match(new RegExp(`pub const ${name}: u16 = (\\w+);`))?.[1];
+  const alias = constant("PROTOCOL");
+  const value = /^\d+$/.test(alias ?? "") ? alias : constant(alias);
+  if (!/^\d+$/.test(value ?? "")) throw new Error("cannot read PROTOCOL from foundry-proto");
+  return Number(value);
+}
+
+const PROTOCOL = currentProtocol();
+
 function buildFleetFixture() {
   const machineCount = 4;
   const projectCount = 6;
@@ -90,7 +104,7 @@ function buildFleetFixture() {
       review: true,
     };
     capabilities[id] = { machine_settings: true, hosts: false };
-    protocols[id] = 50;
+    protocols[id] = PROTOCOL;
   }
 
   const projects = [];
@@ -266,7 +280,7 @@ function startServer(fixture) {
   const sockets = new Set();
   const stateMessage = () => ({
     type: "state",
-    protocol: 50,
+    protocol: PROTOCOL,
     records: fixture.records,
     settings: fixture.settings,
     online: fixture.online,
@@ -330,8 +344,9 @@ function startServer(fixture) {
     if (urlPath.startsWith("/api/")) return sendJson({});
 
     const rel = urlPath === "/" ? "index.html" : urlPath.replace(/^\/+/, "");
-    let filePath = path.join(distDir, rel);
-    if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    let filePath = path.resolve(distDir, rel);
+    const inDist = filePath.startsWith(distDir + path.sep);
+    if (!inDist || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
       filePath = path.join(distDir, "index.html");
     }
     const content = fs.readFileSync(filePath);
@@ -411,6 +426,18 @@ async function main() {
   try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
+    await page.addInitScript(() => {
+      const Native = window.WebSocket;
+      window.__burstStart = undefined;
+      window.WebSocket = class extends Native {
+        constructor(...args) {
+          super(...args);
+          this.addEventListener("message", () => {
+            if (window.__burstStart === null) window.__burstStart = performance.now();
+          });
+        }
+      };
+    });
     await page.goto(`http://127.0.0.1:${srv.port}/`, { waitUntil: "domcontentloaded" });
     await page.getByText("ws-0", { exact: true }).first().waitFor({ timeout: 30000 });
     await page.getByText("ws-99", { exact: true }).first().waitFor({ timeout: 30000 });
@@ -426,6 +453,9 @@ async function main() {
       const samples = [];
       for (let iter = 0; iter < total; iter += 1) {
         const sentinel = `burst-mark-${iter}`;
+        await page.evaluate(() => {
+          window.__burstStart = null;
+        });
         const waited = page.evaluate(
           (mark) =>
             new Promise((resolve, reject) => {
@@ -438,7 +468,7 @@ async function main() {
                 observer.disconnect();
                 clearTimeout(timeout);
                 void document.body.offsetHeight;
-                resolve(performance.now());
+                resolve(performance.now() - window.__burstStart);
               };
               const observer = new MutationObserver(finish);
               observer.observe(document.body, {
@@ -450,12 +480,11 @@ async function main() {
             }),
           sentinel,
         );
-        const start = performance.now();
         for (let k = 0; k < 40; k += 1) {
           const m = fixture.machines[k % fixture.machines.length];
           srv.broadcast({
             type: "record",
-            protocol: 50,
+            protocol: PROTOCOL,
             record: {
               kind: "machine_sample",
               owner: m.id,
@@ -479,7 +508,7 @@ async function main() {
             const isLast = round === 1 && s === fixture.targetSessions.length - 1;
             srv.broadcast({
               type: "record",
-              protocol: 50,
+              protocol: PROTOCOL,
               record: {
                 kind: "session",
                 owner: base.owner,
@@ -495,8 +524,7 @@ async function main() {
           }
         }
 
-        await waited;
-        const elapsed = performance.now() - start;
+        const elapsed = await waited;
         if (iter >= 2) samples.push(elapsed);
       }
       results.push(summarize("s1_web_ws_burst", "surface1_web_ui", samples));

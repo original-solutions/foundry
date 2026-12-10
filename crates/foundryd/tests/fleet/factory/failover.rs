@@ -603,6 +603,7 @@ impl Rig {
                 run: run.to_string(),
             },
             turn_mode: Default::default(),
+            login: None,
         };
         let worker = FleetWorker::new(self.parts[i].api.clone(), tokio::runtime::Handle::current());
         let on = self.id(on);
@@ -2056,6 +2057,7 @@ fn the_fleet_worker_refuses_a_host_and_does_nothing_for_the_four_host_calls() {
                     run: "rawphp__softfac__12__1".into(),
                 },
                 turn_mode: Default::default(),
+                login: None,
             };
             let workspace = WorkspaceId::random();
             let (created, advanced, rested, woke, kept) = tokio::task::spawn_blocking(move || {

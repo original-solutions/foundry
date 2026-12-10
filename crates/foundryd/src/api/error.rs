@@ -123,6 +123,7 @@ impl IntoResponse for ApiError {
                     | WorkspaceError::NoDefaultBase
                     | WorkspaceError::BranchRefused(_)
                     | WorkspaceError::NotACommitId(_)
+                    | WorkspaceError::LoginRefused(_)
                     | WorkspaceError::UnknownCommitId(_) => StatusCode::UNPROCESSABLE_ENTITY,
                     WorkspaceError::NoToken(crate::git_auth::NoToken::Unset { .. }) => {
                         StatusCode::UNPROCESSABLE_ENTITY
