@@ -233,7 +233,7 @@ fn fault_on(faults: &std::cell::RefCell<BTreeMap<Op, usize>>, op: Op) -> Result<
 pub struct Store {
     conn: Connection,
     usage_rollup: RefCell<Option<UsageRollup>>,
-    writes: Writes,
+    writes: Arc<Writes>,
     #[cfg(test)]
     faults: std::cell::RefCell<BTreeMap<Op, usize>>,
 }
@@ -244,22 +244,18 @@ struct Writes {
 }
 
 impl Writes {
-    fn new() -> Self {
-        Self {
+    fn watch(conn: &mut Connection) -> Result<Arc<Self>, StoreError> {
+        let writes = Arc::new(Self {
             count: AtomicU64::new(1),
             changed: watch::Sender::new(1),
-        }
-    }
-
-    fn commit(&self, tx: rusqlite::Transaction<'_>) -> Result<(), StoreError> {
-        tx.commit()?;
-        self.wrote();
-        Ok(())
-    }
-
-    fn wrote(&self) {
-        let next = self.count.fetch_add(1, Ordering::AcqRel) + 1;
-        let _ = self.changed.send(next);
+        });
+        let hooked = Arc::clone(&writes);
+        conn.commit_hook(Some(move || {
+            let next = hooked.count.fetch_add(1, Ordering::AcqRel) + 1;
+            let _ = hooked.changed.send(next);
+            false
+        }))?;
+        Ok(writes)
     }
 }
 
@@ -328,10 +324,11 @@ impl Store {
             "PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -32768;",
         )?;
         migrate(&mut conn, MIGRATIONS.len())?;
+        let writes = Writes::watch(&mut conn)?;
         Ok(Self {
             conn,
             usage_rollup: RefCell::new(None),
-            writes: Writes::new(),
+            writes,
             #[cfg(test)]
             faults: std::cell::RefCell::default(),
         })
@@ -404,7 +401,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         let applied = apply_in_tx(&tx, record, from)?;
         if applied == Applied::Stored {
-            self.writes.commit(tx)?;
+            tx.commit()?;
         }
         Ok(applied)
     }
@@ -430,14 +427,14 @@ impl Store {
                 Ok(Applied::NotOwner) => on_not_owner(record),
                 Err(error) => {
                     if stored_any {
-                        self.writes.commit(tx)?;
+                        tx.commit()?;
                     }
                     return Err(error);
                 }
             }
         }
         if stored_any {
-            self.writes.commit(tx)?;
+            tx.commit()?;
         }
         Ok(())
     }
@@ -449,8 +446,6 @@ impl Store {
             .conn
             .prepare_cached("UPDATE own_version SET version = version + 1 RETURNING version")?;
         let version: i64 = stmt.query_row([], |row| row.get(0))?;
-        drop(stmt);
-        self.writes.wrote();
         Ok(from_sql(version))
     }
 
@@ -742,7 +737,7 @@ impl Store {
              ON CONFLICT (only) DO UPDATE SET seq = excluded.seq, settings = excluded.settings",
         )?
         .execute(params![seq, json])?;
-        self.writes.commit(tx)?;
+        tx.commit()?;
         Ok(true)
     }
 
@@ -753,7 +748,6 @@ impl Store {
             .conn
             .prepare_cached("INSERT OR IGNORE INTO usage (at, cpu, memory) VALUES (?1, ?2, ?3)")?
             .execute(params![at, cpu, memory])?;
-        self.writes.wrote();
         let slot = self.usage_rollup.get_mut();
         if changed > 0
             && let Some(rollup) = slot
@@ -839,7 +833,6 @@ impl Store {
             .conn
             .prepare_cached("DELETE FROM usage WHERE at < ?1")?
             .execute(params![before])?;
-        self.writes.wrote();
         if changed == 0 || self.usage_rollup.get_mut().is_none() {
             return Ok(());
         }

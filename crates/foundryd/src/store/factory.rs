@@ -342,7 +342,7 @@ impl Store {
             Ok(())
         })();
         if !stored.is_empty() {
-            self.writes.commit(tx)?;
+            tx.commit()?;
             for i in stored {
                 on_stored(&records[i]);
             }
@@ -391,7 +391,6 @@ impl Store {
                  ON CONFLICT (peer) DO UPDATE SET spoke = excluded.spoke",
             )?
             .execute(params![peer.to_string(), protocol])?;
-        self.writes.wrote();
         Ok(())
     }
 
@@ -406,7 +405,6 @@ impl Store {
                      done = MAX(COALESCE(done, 0), excluded.done)",
             )?
             .execute(params![peer.to_string(), protocol])?;
-        self.writes.wrote();
         Ok(())
     }
 
@@ -418,8 +416,6 @@ impl Store {
              ON CONFLICT (only) DO UPDATE SET version = version + 1 RETURNING version",
         )?;
         let version: i64 = stmt.query_row([], |row| row.get(0))?;
-        drop(stmt);
-        self.writes.wrote();
         Ok(from_sql(version))
     }
 

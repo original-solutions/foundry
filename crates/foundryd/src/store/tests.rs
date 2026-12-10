@@ -636,10 +636,11 @@ fn the_index_step_runs_over_rows_an_older_build_left_and_that_build_still_opens_
     {
         let mut conn = rusqlite::Connection::open(&path).unwrap();
         migrate(&mut conn, 5).unwrap();
+        let writes = Writes::watch(&mut conn).unwrap();
         let mut old = Store {
             conn,
             usage_rollup: RefCell::new(None),
-            writes: Writes::new(),
+            writes,
             faults: Default::default(),
         };
         old.apply(&workspace(owner, 1), owner).unwrap();
@@ -678,10 +679,11 @@ fn the_index_step_runs_over_rows_an_older_build_left_and_that_build_still_opens_
     let mut conn = rusqlite::Connection::open(&path).unwrap();
     migrate(&mut conn, 5).unwrap();
     assert_eq!(user_version(&conn).unwrap(), MIGRATIONS.len());
+    let writes = Writes::watch(&mut conn).unwrap();
     let mut older = Store {
         conn,
         usage_rollup: RefCell::new(None),
-        writes: Writes::new(),
+        writes,
         faults: Default::default(),
     };
     let AnyRecord::Workspace(mut gone) = workspace(owner, 10) else {
@@ -775,10 +777,11 @@ fn a_store_in_the_rollback_journal_keeps_its_records_and_moves_to_the_write_ahea
         conn.execute_batch("PRAGMA journal_mode = DELETE; PRAGMA temp_store = MEMORY;")
             .unwrap();
         migrate(&mut conn, MIGRATIONS.len()).unwrap();
+        let writes = Writes::watch(&mut conn).unwrap();
         let mut old = Store {
             conn,
             usage_rollup: RefCell::new(None),
-            writes: Writes::new(),
+            writes,
             faults: Default::default(),
         };
         assert_eq!(
@@ -2806,10 +2809,11 @@ fn the_factory_migration_runs_on_a_p1_database_and_leaves_records_untouched() {
     {
         let mut conn = rusqlite::Connection::open(&path).unwrap();
         migrate(&mut conn, 1).unwrap();
+        let writes = Writes::watch(&mut conn).unwrap();
         let mut p1 = Store {
             conn,
             usage_rollup: RefCell::new(None),
-            writes: Writes::new(),
+            writes,
             faults: Default::default(),
         };
         for record in every_kind(owner, 5) {
@@ -4902,32 +4906,39 @@ mod perf_store_changes {
         assert_ne!(r2, r3);
     }
     #[test]
-    fn every_store_method_that_writes_rows_moves_the_revision_and_wakes_the_changes() {
+    fn any_commit_on_the_stores_connection_moves_the_revision_and_wakes_the_changes() {
         let (_dir, mut store) = open();
-        let peer = MachineId::random();
         let mut rx = store.changes();
-        let mut moved = |store: &Store, before: (u64, i64), name: &str| {
-            assert_ne!(store.revision().unwrap(), before, "{name}");
-            assert!(rx.has_changed().unwrap(), "{name}");
-            rx.borrow_and_update();
-        };
         let before = store.revision().unwrap();
-        store.own_next_version().unwrap();
-        moved(&store, before, "own_next_version");
-        let before = store.revision().unwrap();
-        store.own_next_factory_version().unwrap();
-        moved(&store, before, "own_next_factory_version");
-        let before = store.revision().unwrap();
-        store.note_factory_link(peer, 3).unwrap();
-        moved(&store, before, "note_factory_link");
-        let before = store.revision().unwrap();
-        store.factory_caught_up(peer, 3).unwrap();
-        moved(&store, before, "factory_caught_up");
-        let before = store.revision().unwrap();
-        store.record_usage(120, 0.5, 0.5).unwrap();
-        moved(&store, before, "record_usage");
-        let before = store.revision().unwrap();
-        store.forget_usage_before(180).unwrap();
-        moved(&store, before, "forget_usage_before");
+        store
+            .conn
+            .execute(
+                "INSERT INTO usage (at, cpu, memory) VALUES (60, 0.5, 0.5)",
+                [],
+            )
+            .unwrap();
+        let after_one = store.revision().unwrap();
+        assert_ne!(after_one, before);
+        assert!(rx.has_changed().unwrap());
+        rx.borrow_and_update();
+
+        let tx = store.conn.transaction().unwrap();
+        tx.execute("DELETE FROM usage", []).unwrap();
+        tx.commit().unwrap();
+        let after_two = store.revision().unwrap();
+        assert_ne!(after_two, after_one);
+        assert!(rx.has_changed().unwrap());
+        rx.borrow_and_update();
+
+        let tx = store.conn.transaction().unwrap();
+        tx.execute(
+            "INSERT INTO usage (at, cpu, memory) VALUES (120, 0.5, 0.5)",
+            [],
+        )
+        .unwrap();
+        drop(tx);
+        store.settings().unwrap();
+        assert_eq!(store.revision().unwrap(), after_two);
+        assert!(!rx.has_changed().unwrap());
     }
 }
