@@ -8903,6 +8903,7 @@ mod perf_workspace_create {
             .await
             .unwrap();
         let wt1 = setup.workspaces.worktree(w1).await.unwrap();
+        #[cfg(target_os = "macos")]
         let cache_dir = setup
             .data
             .path()
