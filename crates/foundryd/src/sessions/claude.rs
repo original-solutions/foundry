@@ -2,12 +2,15 @@
 //! a folder is marked trusted so the trust prompt does not stop a session, and the keys that
 //! type a session's first prompt.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::{self, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::{
+    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -361,6 +364,15 @@ fn create_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .create_new(true)
         .mode(0o600)
         .open(path)?;
+    file.write_all(bytes)
+}
+
+fn create_private_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
     file.write_all(bytes)?;
     file.sync_all()
 }
@@ -664,6 +676,56 @@ pub fn mark_trusted(claude_json: &Path, worktree: &Path) -> Result<(), SessionEr
 /// [`mark_trusted`], calling `before_rename` with the try's number (from 1) after the merged
 /// file is written and before it is read again: a test's stand-in for Claude Code writing the
 /// file at that moment.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TrustStamp {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime_sec: i64,
+    mtime_nsec: i64,
+    ctime_sec: i64,
+    ctime_nsec: i64,
+}
+
+impl TrustStamp {
+    fn of(meta: &std::fs::Metadata) -> Self {
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            len: meta.len(),
+            mtime_sec: meta.mtime(),
+            mtime_nsec: meta.mtime_nsec(),
+            ctime_sec: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+        }
+    }
+}
+
+struct TrustedCache {
+    target: PathBuf,
+    stamp: TrustStamp,
+    keys: HashSet<String>,
+}
+
+fn trust_cache() -> &'static Mutex<Option<TrustedCache>> {
+    static CACHE: OnceLock<Mutex<Option<TrustedCache>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn trusted_keys_of(state: &Value) -> HashSet<String> {
+    state
+        .get("projects")
+        .and_then(Value::as_object)
+        .map(|projects| {
+            projects
+                .iter()
+                .filter(|(_, entry)| entry["hasTrustDialogAccepted"] == Value::Bool(true))
+                .map(|(k, _)| k.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn mark_trusted_with(
     claude_json: &Path,
     worktree: &Path,
@@ -689,6 +751,19 @@ fn mark_trusted_with(
         Err(e) if e.kind() == io::ErrorKind::NotFound => claude_json.to_path_buf(),
         Err(e) => return Err(io(format!("{}: resolve", claude_json.display()))(e)),
     };
+    if let Ok(meta) = std::fs::metadata(&target) {
+        let stamp = TrustStamp::of(&meta);
+        if trust_cache()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|cached| {
+                cached.target == target && cached.stamp == stamp && cached.keys.contains(key)
+            })
+        {
+            return Ok(());
+        }
+    }
     let read = || match std::fs::read(&target) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -697,10 +772,20 @@ fn mark_trusted_with(
     let write_err = |step: &str| io(format!("{}: {step}", target.display()));
 
     for attempt in 1..=MERGE_TRIES {
+        let meta_before = std::fs::metadata(&target).ok().map(|m| TrustStamp::of(&m));
         let Some(bytes) = read()? else {
             let state = json!({"projects": {key: {"hasTrustDialogAccepted": true}}});
-            return create_private(&target, state.to_string().as_bytes())
-                .map_err(write_err("create"));
+            create_private_synced(&target, state.to_string().as_bytes())
+                .map_err(write_err("create"))?;
+            if let Ok(meta) = std::fs::metadata(&target) {
+                *trust_cache().lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some(TrustedCache {
+                        target,
+                        stamp: TrustStamp::of(&meta),
+                        keys: HashSet::from([key.to_owned()]),
+                    });
+            }
+            return Ok(());
         };
 
         let mut state: Value = serde_json::from_slice(&bytes).map_err(|e| {
@@ -711,6 +796,18 @@ fn mark_trusted_with(
             ))
         })?;
         if trusted(&state) {
+            if let Some(stamp) = meta_before
+                && std::fs::metadata(&target)
+                    .ok()
+                    .is_some_and(|m| TrustStamp::of(&m) == stamp)
+            {
+                *trust_cache().lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some(TrustedCache {
+                        target,
+                        stamp,
+                        keys: trusted_keys_of(&state),
+                    });
+            }
             return Ok(());
         }
         let root = state
@@ -756,7 +853,17 @@ fn mark_trusted_with(
             std::fs::rename(&temp, &target).map(|()| true)
         })();
         match written {
-            Ok(true) => return Ok(()),
+            Ok(true) => {
+                if let Ok(meta) = std::fs::metadata(&target) {
+                    *trust_cache().lock().unwrap_or_else(PoisonError::into_inner) =
+                        Some(TrustedCache {
+                            target,
+                            stamp: TrustStamp::of(&meta),
+                            keys: trusted_keys_of(&state),
+                        });
+                }
+                return Ok(());
+            }
             Ok(false) => {
                 let _ = std::fs::remove_file(&temp);
             }
@@ -2093,5 +2200,29 @@ mod claude_logged_out {
         assert!(earlier.await.unwrap().is_err());
 
         assert_eq!(login.logged_out(), None);
+    }
+
+    #[test]
+    fn mark_trusted_cache_invalidates_when_file_changes_externally() {
+        let dir = tempfile::tempdir().unwrap();
+        let worktree = dir.path().join("wt");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let claude_json = dir.path().join("claude.json");
+        mark_trusted(&claude_json, &worktree).unwrap();
+        mark_trusted(&claude_json, &worktree).unwrap();
+
+        let key = std::fs::canonicalize(&worktree)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let cleared = json!({"projects": {key.clone(): {"hasTrustDialogAccepted": false}}});
+        std::fs::write(&claude_json, cleared.to_string()).unwrap();
+
+        mark_trusted(&claude_json, &worktree).unwrap();
+        let after: Value = serde_json::from_slice(&std::fs::read(&claude_json).unwrap()).unwrap();
+        assert_eq!(
+            after["projects"][&key]["hasTrustDialogAccepted"],
+            Value::Bool(true)
+        );
     }
 }

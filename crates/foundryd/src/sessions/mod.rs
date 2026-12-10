@@ -490,16 +490,18 @@ impl Sessions {
                 if record.owner != me || record.deleted {
                     return Ok(false);
                 }
-                let record = Record {
-                    owner: me,
-                    version: store.own_next_version()?,
-                    deleted: false,
-                    body: Session {
-                        name,
-                        ..record.body
-                    },
+                let body = Session {
+                    name,
+                    ..record.body
                 };
-                store.apply(&AnyRecord::Session(record), me)?;
+                store.write_own(|version| {
+                    AnyRecord::Session(Record {
+                        owner: me,
+                        version,
+                        deleted: false,
+                        body,
+                    })
+                })?;
                 Ok(true)
             })
             .await
@@ -1220,13 +1222,14 @@ impl Inner {
     async fn write(&self, body: Session) -> Result<(), SessionError> {
         let me = self.me;
         self.on_store(move |store| {
-            let record = Record {
-                owner: me,
-                version: store.own_next_version()?,
-                deleted: false,
-                body,
-            };
-            store.apply(&AnyRecord::Session(record), me)?;
+            store.write_own(|version| {
+                AnyRecord::Session(Record {
+                    owner: me,
+                    version,
+                    deleted: false,
+                    body,
+                })
+            })?;
             Ok(())
         })
         .await
@@ -1247,42 +1250,24 @@ impl Inner {
     }
 
     async fn deliver(&self, id: SessionId, wait: bool) -> Result<Option<Delivery>, SessionError> {
-        let settings = self.on_store(|store| store.settings()).await?;
-        let held = settings.clone();
+        let settings = self.on_store(|store| store.settings_shared()).await?;
         let (data, into) = (self.data.clone(), crate::skills::folder(&self.data, id));
         let fetcher = self.skills.get().cloned();
         let failed = {
             let what = format!("{}: deliver the skills", into.display());
             move |source| SessionError::Io { what, source }
         };
-        let delivery = if wait {
-            crate::skills::deliver(
-                &data,
-                &into,
-                &settings,
-                fetcher.as_deref(),
-                crate::skills::deliver::WAIT,
-            )
-            .await
-        } else {
-            let into = into.clone();
-            blocking(move || {
-                crate::skills::deliver_now(&data, &into, &settings, fetcher.as_deref())
-            })
-            .await?
-        };
-        let Some(mut delivery) = delivery.map_err(failed.clone())? else {
-            return Ok(None);
-        };
-        let folder = delivery.folder.clone();
-        delivery.folder = blocking(move || std::fs::canonicalize(folder))
-            .await?
-            .map_err(failed.clone())?;
-        let (folder, skills) = (delivery.folder.clone(), delivery.skills.clone());
-        blocking(move || crate::lessons::prepare(&folder, &skills, &held))
-            .await?
-            .map_err(failed)?;
-        Ok(Some(delivery))
+        let wait_for = wait.then_some(crate::skills::deliver::WAIT);
+        crate::skills::deliver::deliver_prepared(
+            &data,
+            &into,
+            settings,
+            fetcher,
+            wait_for,
+            crate::lessons::prepare,
+        )
+        .await
+        .map_err(failed)
     }
 
     fn harvest(

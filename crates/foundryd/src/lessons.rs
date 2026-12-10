@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read as _};
 use std::ops::Range;
@@ -66,15 +66,24 @@ pub fn prepare(
     skills: &[(String, String)],
     settings: &SharedSettings,
 ) -> io::Result<()> {
+    if skills.is_empty() {
+        return Ok(());
+    }
+    let grouped = held_by_skill(settings);
+    let delivered_dir = folder.join(DELIVERED);
+    let lessons_dir = folder.join(LESSONS);
+    let _ = make_dir(&delivered_dir);
+    let _ = make_dir(&lessons_dir);
     for (name, _) in skills {
-        if let Err(e) = prepare_one(folder, name, settings) {
+        let lessons = grouped.get(name.as_str()).map(Vec::as_slice).unwrap_or(&[]);
+        if let Err(e) = prepare_one(folder, name, lessons) {
             tracing::warn!("lessons: {name} gets no lessons file: {e}");
         }
     }
     Ok(())
 }
 
-fn prepare_one(folder: &Path, name: &str, settings: &SharedSettings) -> io::Result<()> {
+fn prepare_one(folder: &Path, name: &str, lessons: &[&str]) -> io::Result<()> {
     let path = uploaded_file(folder, name);
     let uploaded = match fs::symlink_metadata(&path) {
         Ok(meta) if meta.is_file() => {
@@ -91,7 +100,7 @@ fn prepare_one(folder: &Path, name: &str, settings: &SharedSettings) -> io::Resu
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    let text = delivered(name, uploaded.as_deref(), &held(settings, name));
+    let text = delivered(name, uploaded.as_deref(), lessons);
     let copy = delivered_copy(folder, name);
     make_dir(&folder.join(DELIVERED))?;
     fs::write(&copy, &text)?;
@@ -103,23 +112,54 @@ fn prepare_one(folder: &Path, name: &str, settings: &SharedSettings) -> io::Resu
     written
 }
 
-fn held<'a>(settings: &'a SharedSettings, skill: &str) -> Vec<&'a str> {
-    let mut lessons: Vec<&Lesson> = settings
-        .lessons
-        .values()
-        .filter(|lesson| lesson.skill == skill)
-        .collect();
-    lessons.sort_by_key(|lesson| {
-        let seq = settings
-            .stamps
-            .get(&StampKey::Setting(SettingKey::Lesson(lesson.id)))
-            .map_or(0, |stamp| stamp.seq);
-        (seq, lesson.id)
-    });
-    lessons
-        .into_iter()
-        .map(|lesson| lesson.text.as_str())
-        .collect()
+fn held_by_skill<'a>(settings: &'a SharedSettings) -> HashMap<&'a str, Vec<&'a str>> {
+    let mut grouped: HashMap<&'a str, Vec<&'a Lesson>> = HashMap::new();
+    for lesson in settings.lessons.values() {
+        grouped
+            .entry(lesson.skill.as_str())
+            .or_default()
+            .push(lesson);
+    }
+    let mut out = HashMap::with_capacity(grouped.len());
+    for (skill, mut lessons) in grouped {
+        lessons.sort_by_key(|lesson| {
+            let seq = settings
+                .stamps
+                .get(&StampKey::Setting(SettingKey::Lesson(lesson.id)))
+                .map_or(0, |stamp| stamp.seq);
+            (seq, lesson.id)
+        });
+        out.insert(
+            skill,
+            lessons
+                .into_iter()
+                .map(|lesson| lesson.text.as_str())
+                .collect(),
+        );
+    }
+    out
+}
+
+fn record_appended(lesson: &str, entries: &mut HashSet<String>, blocks: &mut HashSet<String>) {
+    let normalized = lesson.replace("\r\n", "\n");
+    for piece in split(&normalized) {
+        entries.insert(piece);
+    }
+    blocks.insert(normalized.clone());
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    let mut i = 0;
+    while i < lines.len() {
+        while i < lines.len() && is_blank(lines[i]) {
+            i += 1;
+        }
+        let start = i;
+        while i < lines.len() && !is_blank(lines[i]) {
+            i += 1;
+        }
+        if start < i {
+            blocks.insert(lines[start..i].join("\n"));
+        }
+    }
 }
 
 fn delivered(name: &str, uploaded: Option<&[u8]>, lessons: &[&str]) -> String {
@@ -127,8 +167,14 @@ fn delivered(name: &str, uploaded: Option<&[u8]>, lessons: &[&str]) -> String {
         || format!("# {name} field lessons"),
         |bytes| String::from_utf8_lossy(bytes).into_owned(),
     );
+    let initial = LessonsFile::read(&text);
+    let mut appended_entries: HashSet<String> = HashSet::new();
+    let mut appended_blocks: HashSet<String> = HashSet::new();
     for lesson in lessons {
-        if holds(&text, lesson) {
+        if initial.holds(lesson)
+            || appended_entries.contains(*lesson)
+            || appended_blocks.contains(*lesson)
+        {
             continue;
         }
         if !text.ends_with('\n') {
@@ -136,6 +182,7 @@ fn delivered(name: &str, uploaded: Option<&[u8]>, lessons: &[&str]) -> String {
         }
         text.push('\n');
         text.push_str(lesson);
+        record_appended(lesson, &mut appended_entries, &mut appended_blocks);
     }
     if !text.ends_with('\n') {
         text.push('\n');
@@ -2094,5 +2141,34 @@ mod tests {
 
             assert_eq!(hide(HIDDEN_UNREADABLE).unwrap(), HIDDEN_UNREADABLE);
         }
+    }
+
+    #[test]
+    fn delivered_fast_matches_reference_holds_across_duplicates_and_blocks() {
+        let uploaded = b"- uploaded one\n- uploaded two\n\nstandalone block\nsecond line\n";
+        let lessons = [
+            "- uploaded one",
+            "standalone block\nsecond line",
+            "- new one",
+            "- new one",
+            "multi line\n\nparagraph",
+            "paragraph",
+            "- new two",
+        ];
+        let mut expected = String::from_utf8_lossy(uploaded).into_owned();
+        for lesson in &lessons {
+            if holds(&expected, lesson) {
+                continue;
+            }
+            if !expected.ends_with('\n') {
+                expected.push('\n');
+            }
+            expected.push('\n');
+            expected.push_str(lesson);
+        }
+        if !expected.ends_with('\n') {
+            expected.push('\n');
+        }
+        assert_eq!(delivered("demo", Some(uploaded), &lessons), expected);
     }
 }
