@@ -1022,7 +1022,9 @@ describe("App", () => {
     expect(screen.queryByRole("region", { name: "Working" })).toBeNull();
     expect(within(card).getByText("This machine")).toBeDefined();
     const events = sockets("/api/events").at(-1)!;
-    act(() => events.deliver(JSON.stringify({ type: "record", protocol: 1, record: sample(ME, 2, { load: 0.9 }) })));
+    act(() => events.deliver(JSON.stringify({ type: "record", protocol: 1, record: sample(ME, 2, { load: 0.9, sessions: 3 }) })));
+    expect(within(card).getByText("0.90")).toBeDefined();
+    expect(within(within(card).getByText("Sessions").parentElement!).getByText("3")).toBeDefined();
     expect(within(card).getByRole("img", { name: /load per core/i }).querySelector("polyline")?.getAttribute("points")?.split(" ")).toHaveLength(2);
     expect(within(card).getByText(/heard just now/)).toBeDefined();
 

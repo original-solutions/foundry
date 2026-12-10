@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { AnyRecord, MachineSample, UiMessage } from "./api";
-import { applyBatch, emptyState } from "./fleet";
+import { applyBatch, emptyState, sameFacts, sampleFacts, type SampleFacts } from "./fleet";
 import { reloadIfStale } from "./fresh";
 import { remember, type History } from "./samples";
 import { Backoff, socketUrl } from "./socket";
@@ -29,9 +29,7 @@ const BATCH_WINDOW_MS = 4;
 
 interface SampleMeta {
   version: number;
-  appVersion: string | null;
-  updateReady: string | null;
-  updateRefused: string | null;
+  facts: SampleFacts;
 }
 
 function createTelemetryStore() {
@@ -136,12 +134,7 @@ export function useFleetCore() {
               sampleRecords.push(r);
               const prev = knownMeta.get(r.owner);
               if (!prev || r.version > prev.version) {
-                knownMeta.set(r.owner, {
-                  version: r.version,
-                  appVersion: r.body.version,
-                  updateReady: r.body.update_ready,
-                  updateRefused: r.body.update_refused,
-                });
+                knownMeta.set(r.owner, { version: r.version, facts: sampleFacts(r.body) });
               }
             }
             commit([message], sampleRecords, true);
@@ -155,21 +148,12 @@ export function useFleetCore() {
             const prev = knownMeta.get(r.owner);
             if (prev && r.version <= prev.version) return;
             sampleRecord = r;
-            if (
-              prev &&
-              prev.appVersion === r.body.version &&
-              prev.updateReady === r.body.update_ready &&
-              prev.updateRefused === r.body.update_refused
-            ) {
+            const facts = sampleFacts(r.body);
+            if (prev && sameFacts(prev.facts, facts)) {
               prev.version = r.version;
               structural = undefined;
             } else {
-              knownMeta.set(r.owner, {
-                version: r.version,
-                appVersion: r.body.version,
-                updateReady: r.body.update_ready,
-                updateRefused: r.body.update_refused,
-              });
+              knownMeta.set(r.owner, { version: r.version, facts });
             }
           }
 

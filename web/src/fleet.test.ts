@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AnyRecord, FactoryStatus, HostSession, MachineHeld, ManualWorkspace, UiMessage } from "./api";
-import { apply, applyBatch, branchOf, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, machineName, needingRows, rows, runStage, terminalRunning, withFactory, type MachineView, type WorkspaceView } from "./fleet";
+import { apply, applyBatch, branchOf, liveMachines, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, machineName, needingRows, rows, runStage, terminalRunning, withFactory, type MachineView, type WorkspaceView } from "./fleet";
 import type { Glyph } from "./labels";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import shared from "./supersede_cases.json?raw";
@@ -310,8 +310,10 @@ describe("fleet", () => {
   });
 
   it("uses the newest sample by version", () => {
-    const machines = fleet([sample(ME, 5, { sessions: 5 }), sample(ME, 7, { sessions: 7 }), sample(ME, 6, { sessions: 6 })], settings());
-    expect(machines[0].sample?.sessions).toBe(7);
+    const records = [sample(ME, 5, { sessions: 5 }), sample(ME, 7, { sessions: 7 }), sample(ME, 6, { sessions: 6 })];
+    const machines = fleet(records, settings());
+    expect(machines[0].sample).toEqual({ version: null, update_ready: null, update_refused: null });
+    expect(liveMachines(machines, records)[0].sample?.sessions).toBe(7);
   });
 
   it("groups workspaces, sessions and shells, hiding what is deleted", () => {
@@ -950,10 +952,20 @@ describe("rows and locate caching", () => {
       one(workspace(ME, "w1", "alpha-2", { version: 6 })),
       one(workspace(ME, "w1", "stale", { version: 2 })),
       said(status("p1", 7)),
+      { type: "held", protocol: 1, machine: ME, held: { logins: ["octo"], skill: true, default: null, gateway: null, vims: null } },
+      { type: "settings", protocol: 1, settings: settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }] }), acting: OTHER },
+      { type: "settings", protocol: 1, settings: settings() },
+      { type: "host_records", protocol: 1, sessions: [], workspaces: [] },
+      one(workspace(ME, "w3", "before reset", { version: 8 })),
+      full([workspace(ME, "w9", "after reset", { version: 1 }), sample(OTHER, 1)]),
+      one(workspace(ME, "w9", "after reset 2", { version: 2 })),
+      one(sample(OTHER, 2)),
+      { type: "held", protocol: 1, machine: OTHER, held: { logins: [], skill: false, default: null, gateway: null, vims: null } },
+      one(workspace(ME, "w10", "last", { version: 3 })),
     ];
     const batched = applyBatch(initial, messages);
     const sequential = messages.reduce((acc, m) => apply(acc, m), initial);
     expect(batched).toEqual(sequential);
-    expect(applyBatch(batched, [one(workspace(ME, "w1", "stale", { version: 2 }))])).toBe(batched);
+    expect(applyBatch(batched, [one(workspace(ME, "w9", "stale", { version: 1 })), one(sample(OTHER, 1))])).toBe(batched);
   });
 });

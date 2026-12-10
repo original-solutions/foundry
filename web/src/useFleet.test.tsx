@@ -1,6 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { UiMessage } from "./api";
+import type { AnyRecord, MachineSample, UiMessage } from "./api";
 import { sample, settings, workspace, ME } from "./test-fixtures";
 import { FakeSocket } from "./test-utils";
 import { useFleet } from "./useFleet";
@@ -165,6 +165,60 @@ describe("useFleet", () => {
     act(() => vi.advanceTimersByTime(500));
 
     expect(FakeSocket.last()).not.toBe(socket);
+  });
+
+  it("puts a sample into state when it changes update_ready, version or update_refused, and keeps a load-only sample out", () => {
+    const seen: AnyRecord[][] = [];
+    function RecordsProbe() {
+      const { state } = useFleet();
+      seen.push(state.records);
+      return <p>{state.records.length} records</p>;
+    }
+    const withFacts = (version: number, facts: Partial<MachineSample>, extra: { load?: number } = {}): AnyRecord => {
+      const base = sample(ME, version, extra);
+      return { ...base, body: { ...(base.body as MachineSample), ...facts } } as AnyRecord;
+    };
+    const send = (record: AnyRecord) => JSON.stringify({ type: "record", protocol: 1, record } satisfies UiMessage);
+    const held = () => seen.at(-1)!.find((r) => r.kind === "machine_sample");
+    render(<RecordsProbe />);
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.deliver(stateMessage([sample(ME, 1, { load: 0.2 })])));
+    const afterState = seen.at(-1);
+
+    act(() => {
+      socket.deliver(send(sample(ME, 2, { load: 0.9 })));
+      vi.advanceTimersByTime(10);
+    });
+    expect(seen.at(-1)).toBe(afterState);
+
+    const ready = withFacts(3, { update_ready: "v0.9.1" });
+    act(() => {
+      socket.deliver(send(ready));
+      vi.advanceTimersByTime(10);
+    });
+    expect(held()).toEqual(ready);
+
+    const running = withFacts(4, { update_ready: "v0.9.1", version: "0.9.1" });
+    act(() => {
+      socket.deliver(send(running));
+      vi.advanceTimersByTime(10);
+    });
+    expect(held()).toEqual(running);
+
+    const refused = withFacts(5, { update_ready: "v0.9.1", version: "0.9.1", update_refused: "v0.9.2" });
+    act(() => {
+      socket.deliver(send(refused));
+      vi.advanceTimersByTime(10);
+    });
+    expect(held()).toEqual(refused);
+
+    const afterRefused = seen.at(-1);
+    act(() => {
+      socket.deliver(send(withFacts(6, { update_ready: "v0.9.1", version: "0.9.1", update_refused: "v0.9.2" }, { load: 0.7 })));
+      vi.advanceTimersByTime(10);
+    });
+    expect(seen.at(-1)).toBe(afterRefused);
   });
 
   it("keeps the link object stable across record updates and coalesces rapid record bursts", () => {

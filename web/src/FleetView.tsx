@@ -3,7 +3,6 @@ import { createContext, useContext, useMemo, useSyncExternalStore, type ReactNod
 import { machineQuery, type Briefs } from "./api";
 import { fleet, withFactory, type FleetState, type MachineView } from "./fleet";
 import { useMemory, type Remembered } from "./memory";
-import type { History } from "./samples";
 import { useBriefs } from "./useBriefs";
 import { useFleetCore, type Link, type TelemetrySnapshot, type TelemetryStore } from "./useFleet";
 
@@ -11,7 +10,6 @@ export interface FleetViewValue {
   sent: FleetState;
   state: FleetState;
   connected: boolean;
-  samples: History;
   link: Link;
   memory: Remembered | undefined;
   remembering: boolean;
@@ -23,8 +21,7 @@ export interface FleetViewValue {
 
 export const FleetViewContext = createContext<FleetViewValue | undefined>(undefined);
 const TelemetryContext = createContext<TelemetryStore | undefined>(undefined);
-const EMPTY_SAMPLES: History = {};
-const EMPTY_SNAPSHOT: TelemetrySnapshot = { samples: EMPTY_SAMPLES, latest: {} };
+const EMPTY_SNAPSHOT: TelemetrySnapshot = { samples: {}, latest: {} };
 const NOOP_SUBSCRIBE = () => () => {};
 const EMPTY_GET = () => EMPTY_SNAPSHOT;
 
@@ -42,7 +39,7 @@ export function useTelemetry(): TelemetrySnapshot | undefined {
 
 export function FleetViewProvider({ children }: { children: ReactNode }) {
   const { state: sent, connected, link, telemetry } = useFleetCore();
-  const memory = useMemory(sent, link.lostAt === undefined);
+  const memory = useMemory(sent, link.lostAt === undefined, telemetry);
   const remembering = !sent.synced && memory !== undefined;
   const state = useMemo<FleetState>(() => (remembering ? { records: memory.records, settings: memory.settings, synced: true, held: {}, capabilities: {} } : sent), [remembering, memory, sent]);
   const briefs = useBriefs(state.records);
@@ -53,7 +50,7 @@ export function FleetViewProvider({ children }: { children: ReactNode }) {
   );
   const stale = link.lostAt !== undefined || remembering;
   const value = useMemo(
-    () => ({ sent, state, connected, samples: EMPTY_SAMPLES, link, memory, remembering, stale, briefs, here, machines }),
+    () => ({ sent, state, connected, link, memory, remembering, stale, briefs, here, machines }),
     [sent, state, connected, link, memory, remembering, stale, briefs, here, machines],
   );
   return (

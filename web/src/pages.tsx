@@ -1,10 +1,12 @@
 import { createContext, useContext, useMemo } from "react";
 import { Board } from "./Board";
 import { FactoryView } from "./FactoryView";
+import { liveMachines } from "./fleet";
 import { useFleetView, useTelemetry } from "./FleetView";
 import { MachinesPage } from "./Machines";
 import { SettingsPage } from "./SettingsPage";
 import type { PageProps } from "./SettingsRow";
+import type { History } from "./samples";
 
 export interface ShellValue {
   openJump: () => void;
@@ -45,21 +47,17 @@ export function BoardRoute() {
   );
 }
 
+const NO_HISTORY: History = {};
+
 export function MachinesRoute() {
-  const { state, machines, samples, here, connected } = useFleetView();
+  const { state, machines, here, connected } = useFleetView();
   const telemetry = useTelemetry();
   const { openCreate } = useShell();
-  const liveMachines = useMemo(() => {
-    if (!telemetry) return machines;
-    return machines.map((m) => {
-      const latest = telemetry.latest[m.id];
-      return latest && latest.body !== m.sample ? { ...m, sample: latest.body } : m;
-    });
-  }, [machines, telemetry]);
+  const live = useMemo(() => liveMachines(machines, state.records, telemetry?.latest), [machines, state.records, telemetry]);
   return (
     <MachinesPage
-      machines={liveMachines}
-      history={telemetry ? telemetry.samples : samples}
+      machines={live}
+      history={telemetry?.samples ?? NO_HISTORY}
       here={here}
       connected={connected}
       onCreate={(machine) => openCreate("", machine)}

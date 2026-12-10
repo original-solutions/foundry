@@ -79,7 +79,7 @@ export function apply(state: FleetState, message: UiMessage): FleetState {
       if (!supersedes(next, state.records[at])) return state;
       const records = state.records.slice();
       records[at] = next;
-      recordIndexCache.set(records, new Map(index));
+      recordIndexCache.set(records, index);
       return { ...state, records };
     }
     default:
@@ -88,99 +88,36 @@ export function apply(state: FleetState, message: UiMessage): FleetState {
 }
 
 export function applyBatch(state: FleetState, messages: UiMessage[]): FleetState {
-  if (messages.length === 0) return state;
   if (messages.length === 1) return apply(state, messages[0]);
-
   let current = state;
-  let records: AnyRecord[] | undefined;
-  let index: Map<string, number> | undefined;
-  let held: Record<string, MachineHeld> | undefined;
-  let factory: Record<string, FactoryStatus> | undefined;
-  let settings = state.settings;
-  let acting = state.acting;
-  let hostSessions = state.hostSessions;
-  let hostWorkspaces = state.hostWorkspaces;
-  let changed = false;
-
-  const resetTo = (next: FleetState) => {
-    current = next;
-    records = undefined;
-    index = undefined;
-    held = undefined;
-    factory = undefined;
-    settings = next.settings;
-    acting = next.acting;
-    hostSessions = next.hostSessions;
-    hostWorkspaces = next.hostWorkspaces;
-    changed = true;
+  let draft: { records: AnyRecord[]; index: Map<string, number> } | undefined;
+  const settle = () => {
+    if (!draft) return;
+    recordIndexCache.set(draft.records, draft.index);
+    current = { ...current, records: draft.records };
+    draft = undefined;
   };
-
   for (const message of messages) {
-    switch (message.type) {
-      case "state":
-        resetTo(apply(current, message));
-        break;
-      case "held":
-        if (!held) held = { ...current.held };
-        held[message.machine] = message.held;
-        changed = true;
-        break;
-      case "factory_status":
-        if (!factory) factory = { ...current.factory };
-        factory[message.status.project] = message.status;
-        changed = true;
-        break;
-      case "host_records":
-        hostSessions = message.sessions;
-        hostWorkspaces = message.workspaces;
-        changed = true;
-        break;
-      case "settings":
-        settings = message.settings;
-        acting = message.acting ?? acting;
-        changed = true;
-        break;
-      case "record": {
-        const next = message.record;
-        const nextKey = key(next);
-        const activeRecords = records ?? current.records;
-        const activeIndex = index ?? recordIndex(activeRecords);
-        const at = activeIndex.get(nextKey);
-        if (at === undefined) {
-          if (!records) {
-            records = current.records.slice();
-            index = new Map(activeIndex);
-          }
-          index!.set(nextKey, records.length);
-          records.push(next);
-          changed = true;
-        } else if (supersedes(next, activeRecords[at])) {
-          if (!records) {
-            records = current.records.slice();
-            index = new Map(activeIndex);
-          }
-          records[at] = next;
-          changed = true;
-        }
-        break;
-      }
-      default:
-        break;
+    if (message.type !== "record") {
+      settle();
+      current = apply(current, message);
+      continue;
+    }
+    const next = message.record;
+    const nextKey = key(next);
+    const records = draft?.records ?? current.records;
+    const at = (draft?.index ?? recordIndex(records)).get(nextKey);
+    if (at !== undefined && !supersedes(next, records[at])) continue;
+    if (!draft) draft = { records: current.records.slice(), index: new Map(recordIndex(current.records)) };
+    if (at === undefined) {
+      draft.index.set(nextKey, draft.records.length);
+      draft.records.push(next);
+    } else {
+      draft.records[at] = next;
     }
   }
-
-  if (!changed) return state;
-  if (records && index) recordIndexCache.set(records, index);
-  return {
-    ...current,
-    records: records ?? current.records,
-    settings,
-    acting,
-    held: held ?? current.held,
-    factory: factory ?? current.factory,
-    hostSessions,
-    hostWorkspaces,
-  };
+  settle();
+  return current;
 }
 
 export function terminalRunning(state: FleetState, id: string): boolean | undefined {
@@ -255,8 +192,37 @@ export interface MachineView {
   rank?: number;
   acting?: boolean;
   status: MachineStatus;
-  sample: MachineSample | null;
+  sample: SampleFacts | null;
   workspaces: WorkspaceView[];
+}
+
+export type SampleFacts = Pick<MachineSample, "version" | "update_ready" | "update_refused">;
+
+export const sampleFacts = ({ version, update_ready, update_refused }: MachineSample): SampleFacts => ({ version, update_ready, update_refused });
+
+export const sameFacts = (a: SampleFacts, b: SampleFacts): boolean => a.version === b.version && a.update_ready === b.update_ready && a.update_refused === b.update_refused;
+
+export type LatestSamples = Record<string, { version: number; body: MachineSample }>;
+
+export type LiveMachine = Omit<MachineView, "sample"> & { sample: MachineSample | null };
+
+function newestSamples(records: AnyRecord[], latest: LatestSamples = {}): Map<string, { version: number; body: MachineSample }> {
+  const newest = new Map<string, { version: number; body: MachineSample }>();
+  for (const r of records) {
+    if (r.kind !== "machine_sample") continue;
+    const prev = newest.get(r.owner);
+    if (!prev || r.version > prev.version) newest.set(r.owner, r);
+  }
+  for (const [owner, s] of Object.entries(latest)) {
+    const prev = newest.get(owner);
+    if (!prev || s.version > prev.version) newest.set(owner, s);
+  }
+  return newest;
+}
+
+export function liveMachines(machines: MachineView[], records: AnyRecord[], latest: LatestSamples = {}): LiveMachine[] {
+  const newest = newestSamples(records, latest);
+  return machines.map((m) => ({ ...m, sample: newest.get(m.id)?.body ?? null }));
 }
 
 export const machineName =
@@ -381,6 +347,10 @@ export function fleet(
     [...list].sort((a, b) => (opened.get(terminal(a)) ?? Infinity) - (opened.get(terminal(b)) ?? Infinity));
 
   const onlineSet = online ? new Set(online) : undefined;
+  const sampleOf = (id: string): SampleFacts | null => {
+    const held = samplesByOwner.get(id);
+    return held ? sampleFacts(held.body) : null;
+  };
   const others = [...otherSet].sort();
   const ranks = new Map(coordinatorOrder(settings.priority, listed).map((id, i) => [id, i]));
   const acting = daemon.acting ?? (online ? actingMachine(settings.priority, online) : undefined);
@@ -393,7 +363,7 @@ export function fleet(
     rank: ranks.get(id),
     acting: acting === undefined ? undefined : id === acting,
     status: daemon.status?.[id] ?? (onlineSet ? (onlineSet.has(id) ? "online" : "offline") : "unknown"),
-    sample: samplesByOwner.get(id)?.body ?? null,
+    sample: sampleOf(id),
     workspaces: (settings.machines.length > 0 && !machineNames.has(id) && id !== here ? [] : (workspacesByOwner.get(id) ?? [])).map((w) => {
       const mine = byOpening(sessionsByWorkspace.get(w.id) ?? [], (s) => s.terminal);
       const sessionNames = numbered(mine.map((s) => s.model));
