@@ -220,7 +220,8 @@ impl Leading {
                 draw(&kept, size)
             });
             let (result, cacheable) = match drawing.await {
-                Ok(drawn) if drawn.len() < input => {
+                Ok(mut drawn) if drawn.len() < input => {
+                    drawn.shrink_to_fit();
                     (CachedRedraw::Smaller(Bytes::from(drawn)), true)
                 }
                 Ok(_) => (CachedRedraw::Original, true),
