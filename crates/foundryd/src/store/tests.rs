@@ -642,6 +642,8 @@ fn the_index_step_runs_over_rows_an_older_build_left_and_that_build_still_opens_
             writes: Writes::new(),
             store_view_cache: RefCell::new(None),
             store_view_gen: std::sync::atomic::AtomicU64::new(1),
+            settings_cache: RefCell::new(None),
+            settings_gen: std::sync::atomic::AtomicU64::new(1),
             faults: Default::default(),
         };
         old.apply(&workspace(owner, 1), owner).unwrap();
@@ -686,6 +688,8 @@ fn the_index_step_runs_over_rows_an_older_build_left_and_that_build_still_opens_
         writes: Writes::new(),
         store_view_cache: RefCell::new(None),
         store_view_gen: std::sync::atomic::AtomicU64::new(1),
+        settings_cache: RefCell::new(None),
+        settings_gen: std::sync::atomic::AtomicU64::new(1),
         faults: Default::default(),
     };
     let AnyRecord::Workspace(mut gone) = workspace(owner, 10) else {
@@ -785,6 +789,8 @@ fn a_store_in_the_rollback_journal_keeps_its_records_and_moves_to_the_write_ahea
             writes: Writes::new(),
             store_view_cache: RefCell::new(None),
             store_view_gen: std::sync::atomic::AtomicU64::new(1),
+            settings_cache: RefCell::new(None),
+            settings_gen: std::sync::atomic::AtomicU64::new(1),
             faults: Default::default(),
         };
         assert_eq!(
@@ -2818,6 +2824,8 @@ fn the_factory_migration_runs_on_a_p1_database_and_leaves_records_untouched() {
             writes: Writes::new(),
             store_view_cache: RefCell::new(None),
             store_view_gen: std::sync::atomic::AtomicU64::new(1),
+            settings_cache: RefCell::new(None),
+            settings_gen: std::sync::atomic::AtomicU64::new(1),
             faults: Default::default(),
         };
         for record in every_kind(owner, 5) {
@@ -4919,5 +4927,31 @@ mod perf_store_changes {
         assert_eq!((v1, a1), (1, Applied::Stored));
         assert_eq!((v2, a2), (2, Applied::Stored));
         assert_eq!(store.versions().unwrap().get(&owner), Some(&2));
+    }
+
+    #[test]
+    fn settings_shared_reuses_arc_until_local_or_external_change() {
+        let (dir, mut store) = open();
+        let s1 = store.settings_shared().unwrap();
+        let s2 = store.settings_shared().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&s1, &s2));
+
+        let mut next = s1.as_ref().clone();
+        next.seq += 1;
+        store.apply_settings(next.clone()).unwrap();
+        let s3 = store.settings_shared().unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&s1, &s3));
+        assert_eq!(s3.seq, next.seq);
+
+        let ext = rusqlite::Connection::open(dir.path().join("foundry.db")).unwrap();
+        next.seq += 1;
+        ext.execute(
+            "UPDATE settings SET seq = ?1, settings = ?2 WHERE only = 1",
+            params![next.seq as i64, serde_json::to_string(&next).unwrap()],
+        )
+        .unwrap();
+        let s4 = store.settings_shared().unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&s3, &s4));
+        assert_eq!(s4.seq, next.seq);
     }
 }

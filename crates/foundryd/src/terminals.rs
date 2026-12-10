@@ -947,13 +947,14 @@ impl Inner {
         let (store, me) = (self.store.clone(), self.me);
         SharedStore::from(store)
             .run(move |store| -> Result<(), StoreError> {
-                let record = Record {
-                    owner: me,
-                    version: store.own_next_version()?,
-                    deleted,
-                    body,
-                };
-                store.apply(&AnyRecord::Terminal(record), me)?;
+                store.write_own(|version| {
+                    AnyRecord::Terminal(Record {
+                        owner: me,
+                        version,
+                        deleted,
+                        body,
+                    })
+                })?;
                 Ok(())
             })
             .await?;

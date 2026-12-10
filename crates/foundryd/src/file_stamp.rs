@@ -1,0 +1,44 @@
+use std::fs::Metadata;
+use std::os::unix::fs::MetadataExt as _;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStamp {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime_sec: i64,
+    mtime_nsec: i64,
+    ctime_sec: i64,
+    ctime_nsec: i64,
+}
+
+impl FileStamp {
+    pub fn of(meta: &Metadata) -> Self {
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            len: meta.len(),
+            mtime_sec: meta.mtime(),
+            mtime_nsec: meta.mtime_nsec(),
+            ctime_sec: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+        }
+    }
+
+    pub fn bytes(&self) -> [u8; 56] {
+        let mut out = [0u8; 56];
+        let fields = [
+            self.dev.to_le_bytes(),
+            self.ino.to_le_bytes(),
+            self.len.to_le_bytes(),
+            self.mtime_sec.to_le_bytes(),
+            self.mtime_nsec.to_le_bytes(),
+            self.ctime_sec.to_le_bytes(),
+            self.ctime_nsec.to_le_bytes(),
+        ];
+        for (at, field) in fields.iter().enumerate() {
+            out[at * 8..at * 8 + 8].copy_from_slice(field);
+        }
+        out
+    }
+}

@@ -128,8 +128,7 @@ pub fn write_env_file(path: &Path, vars: &[(String, String)]) -> io::Result<()> 
         .create_new(true)
         .mode(0o600)
         .open(path)?;
-    file.write_all(&serde_json::to_vec(&vars).map_err(io::Error::other)?)?;
-    file.sync_all()
+    file.write_all(&serde_json::to_vec(&vars).map_err(io::Error::other)?)
 }
 
 fn winsize(cols: u16, rows: u16) -> Winsize {

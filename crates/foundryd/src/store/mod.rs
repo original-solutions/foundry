@@ -231,6 +231,8 @@ fn fault_on(faults: &std::cell::RefCell<BTreeMap<Op, usize>>, op: Op) -> Result<
 
 type CachedStoreView = ((u64, i64), MachineId, Box<dyn std::any::Any + Send>);
 
+type CachedSettings = ((u64, i64), Arc<SharedSettings>);
+
 /// One machine's SQLite database.
 pub struct Store {
     conn: Connection,
@@ -238,6 +240,8 @@ pub struct Store {
     writes: Writes,
     store_view_cache: RefCell<Option<CachedStoreView>>,
     store_view_gen: AtomicU64,
+    settings_cache: RefCell<Option<CachedSettings>>,
+    settings_gen: AtomicU64,
     #[cfg(test)]
     faults: std::cell::RefCell<BTreeMap<Op, usize>>,
 }
@@ -338,9 +342,33 @@ impl Store {
             writes: Writes::new(),
             store_view_cache: RefCell::new(None),
             store_view_gen: AtomicU64::new(1),
+            settings_cache: RefCell::new(None),
+            settings_gen: AtomicU64::new(1),
             #[cfg(test)]
             faults: std::cell::RefCell::default(),
         })
+    }
+
+    pub fn settings_shared(&self) -> Result<Arc<SharedSettings>, StoreError> {
+        if self.has_faults() {
+            return Ok(Arc::new(self.settings()?));
+        }
+        let data_version: i64 = self
+            .conn
+            .pragma_query_value(None, "data_version", |row| row.get(0))?;
+        let rev = (self.settings_gen.load(Ordering::Acquire), data_version);
+        if let Some(hit) = self
+            .settings_cache
+            .borrow()
+            .as_ref()
+            .filter(|(cached, _)| *cached == rev)
+            .map(|(_, s)| Arc::clone(s))
+        {
+            return Ok(hit);
+        }
+        let loaded = Arc::new(self.settings()?);
+        *self.settings_cache.borrow_mut() = Some((rev, Arc::clone(&loaded)));
+        Ok(loaded)
     }
 
     pub(crate) fn note_store_view_write(&self) {
@@ -813,6 +841,7 @@ impl Store {
         )?
         .execute(params![seq, json])?;
         self.writes.commit(tx)?;
+        self.settings_gen.fetch_add(1, Ordering::AcqRel);
         Ok(true)
     }
 

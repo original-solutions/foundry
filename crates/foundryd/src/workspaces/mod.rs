@@ -1392,16 +1392,22 @@ impl Inner {
         let project = body.project;
         let written = self
             .with_store(move |store| {
-                if !store.settings()?.projects.iter().any(|p| p.id == project) {
+                if !store
+                    .settings_shared()?
+                    .projects
+                    .iter()
+                    .any(|p| p.id == project)
+                {
                     return Ok(false);
                 }
-                let record = Record {
-                    owner: me,
-                    version: store.own_next_version()?,
-                    deleted: false,
-                    body,
-                };
-                store.apply(&AnyRecord::Workspace(record), me)?;
+                store.write_own(|version| {
+                    AnyRecord::Workspace(Record {
+                        owner: me,
+                        version,
+                        deleted: false,
+                        body,
+                    })
+                })?;
                 Ok(true)
             })
             .await?;
@@ -1415,13 +1421,14 @@ impl Inner {
     async fn write(&self, body: Workspace, deleted: bool) -> Result<(), WorkspaceError> {
         let me = self.me;
         self.with_store(move |store| {
-            let record = Record {
-                owner: me,
-                version: store.own_next_version()?,
-                deleted,
-                body,
-            };
-            store.apply(&AnyRecord::Workspace(record), me)?;
+            store.write_own(|version| {
+                AnyRecord::Workspace(Record {
+                    owner: me,
+                    version,
+                    deleted,
+                    body,
+                })
+            })?;
             Ok(())
         })
         .await
