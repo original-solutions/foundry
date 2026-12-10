@@ -299,17 +299,14 @@ impl Store {
         record: &FactoryRecord,
         from: MachineId,
     ) -> Result<Applied, StoreError> {
-        if record.owner != from {
-            return Ok(Applied::NotOwner);
-        }
-        #[cfg(test)]
-        self.fault(super::Op::ApplyFactory)?;
-        let tx = self.conn.transaction()?;
-        let applied = apply_factory_in_tx(&tx, record, &from.to_string(), &mut Vec::new())?;
-        if applied == Applied::Stored {
-            tx.commit()?;
-        }
-        Ok(applied)
+        let applied = std::cell::Cell::new(Applied::Stale);
+        self.apply_factory_batch(
+            std::slice::from_ref(record),
+            from,
+            |_| applied.set(Applied::Stored),
+            |_| applied.set(Applied::NotOwner),
+        )?;
+        Ok(applied.get())
     }
 
     pub fn apply_factory_batch(
