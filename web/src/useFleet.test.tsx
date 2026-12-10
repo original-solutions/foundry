@@ -267,6 +267,37 @@ describe("useFleet", () => {
     expect(screen.getByText("latest v3 load 0.6")).toBeDefined();
   });
 
+  it("starts the newest-sample memory again from a new full state, so a lower version after a daemon restart gets through", () => {
+    const records: AnyRecord[][] = [];
+    function Both() {
+      const { state, telemetry } = useFleet();
+      const { latest } = useSyncExternalStore(telemetry.subscribe, telemetry.getSnapshot);
+      records.push(state.records);
+      const last = latest[ME];
+      return <p>{last ? `latest v${last.version} load ${last.body.load_per_core}` : "no latest"}</p>;
+    }
+    const send = (record: AnyRecord) => JSON.stringify({ type: "record", protocol: 1, record } satisfies UiMessage);
+    render(<Both />);
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.deliver(stateMessage([sample(ME, 1)])));
+    act(() => {
+      socket.deliver(send(sample(ME, 9, { load: 0.9 })));
+      vi.advanceTimersByTime(10);
+    });
+    expect(screen.getByText("latest v9 load 0.9")).toBeDefined();
+    act(() => socket.deliver(stateMessage([sample(ME, 3, { load: 0.1 })])));
+    expect(screen.getByText("latest v3 load 0.1")).toBeDefined();
+    const base = sample(ME, 4, { load: 0.5 });
+    const ready = { ...base, body: { ...(base.body as MachineSample), update_ready: "v0.9.1" } } as AnyRecord;
+    act(() => {
+      socket.deliver(send(ready));
+      vi.advanceTimersByTime(10);
+    });
+    expect(screen.getByText("latest v4 load 0.5")).toBeDefined();
+    expect(records.at(-1)!.find((r) => r.kind === "machine_sample")).toEqual(ready);
+  });
+
   it("drops records still waiting in a burst when a full state arrives inside the window", () => {
     const records: AnyRecord[][] = [];
     function StateProbe() {
