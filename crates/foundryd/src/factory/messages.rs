@@ -3690,4 +3690,61 @@ mod tests {
             assert!(!text.contains("more"), "{text}");
         }
     }
+
+    mod gate_session_first_message {
+        use super::*;
+
+        fn first() -> Message {
+            gate_session_first(
+                ".factory/issue.md",
+                &["Tests first.".to_owned(), "The page says hello.".to_owned()],
+            )
+        }
+
+        fn body() -> String {
+            first().body.expect("the first message has a body")
+        }
+
+        #[test]
+        fn it_says_the_gate_already_passed_on_this_commit_so_nothing_is_run_again() {
+            let body = body();
+            assert!(
+                body.starts_with(
+                    "The factory has already run the project gate on this commit, and it passed. Do not run the gate, the test suite, or any build."
+                ),
+                "{body}"
+            );
+        }
+
+        #[test]
+        fn it_says_to_start_nothing_in_the_background_and_write_the_receipt_before_the_turn_ends() {
+            let body = body();
+            assert!(
+                body.contains(
+                    "Do not start any command or agent in the background. Write .factory/ac-receipt.txt before you end this turn."
+                ),
+                "{body}"
+            );
+        }
+
+        #[test]
+        fn the_criteria_the_receipt_path_and_the_block_format_are_unchanged() {
+            let message = first();
+            assert_eq!(message.line, "Read .factory/issue.md");
+            assert_eq!(
+                message.body.as_deref(),
+                Some(
+                    "The factory has already run the project gate on this commit, and it passed. Do not run the gate, the test suite, or any build. Do not start any command or agent in the background. Write .factory/ac-receipt.txt before you end this turn.\n\n\
+                     The acceptance criteria of the issue, each as the line its block starts with:\n\n\
+                     criterion: Tests first.\n\
+                     criterion: The page says hello.\n\n\
+                     Write the acceptance receipt to .factory/ac-receipt.txt, one block per acceptance criterion of the issue, blocks separated by a blank line, then stop. Do not edit anything else. Each block is one line above, copied exactly, then these lines:\n\n\
+                     test: <path in the git tree at this commit>\n\
+                     implementation: <path in the git tree at this commit>\n\
+                     result: pass\n\n\
+                     A criterion the issue does not ask the suite to run uses `test: verified <path>`. A failure uses `result: fail` and a `reason:` line."
+                )
+            );
+        }
+    }
 }
