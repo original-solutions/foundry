@@ -51,7 +51,7 @@ use crate::factory::github_repo;
 use crate::secrets::redact;
 use crate::store::Store;
 use crate::sync::Peers;
-use crate::sync::call::CARRIED;
+use crate::sync::call::{CARRIED, CallError};
 
 /// The most characters a project's name holds.
 pub const NAME_AT_MOST: usize = 100;
@@ -367,6 +367,15 @@ async fn reach(
             .await
         {
             Ok(answer) => answered(answer),
+            Err(CallError::Lost(name)) if body.is_some() => ApiError::Rejected(
+                StatusCode::GATEWAY_TIMEOUT,
+                redact(&format!(
+                    "the link to {name} went down before it answered, so the proposal may have \
+                     run there: a foundry/config-* branch and a pull request from it may be open; \
+                     look for both on GitHub before proposing again"
+                )),
+            )
+            .into_response(),
             Err(refused) => not_carried(&refused),
         };
         return Ok(Reached::Carried(answer));
@@ -1203,6 +1212,20 @@ mod tests {
             }
         }
 
+        struct HangsUp;
+
+        impl Dialer for HangsUp {
+            fn dial(&self, _: &Machine) -> BoxFuture<'static, std::io::Result<Conn>> {
+                let (near, far) = Conn::pair();
+                tokio::spawn(async move {
+                    let Conn { send, mut recv } = far;
+                    let _ = recv.recv().await;
+                    drop(send);
+                });
+                Box::pin(async { Ok(near) })
+            }
+        }
+
         struct Config {
             _data: tempfile::TempDir,
             peers: Peers,
@@ -1790,6 +1813,30 @@ mod tests {
             );
             assert!(served.fake.calls().is_empty());
             assert!(served.tokens.asked.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_carried_proposal_whose_answer_is_lost_is_504_saying_a_branch_and_pull_request_may_be_open()
+         {
+            let peer = MachineId::random();
+            let served = Config::new(Setup {
+                acting_peer: Some(peer),
+                dialer: Arc::new(HangsUp),
+                ..Setup::default()
+            })
+            .await;
+            served.link(peer).await;
+            let (status, body) = served.propose(CHANGED, HEAD).await;
+            assert_eq!(status, 504, "{body}");
+            let said = error_of(&body);
+            assert!(said.contains("trilogy-mac"), "{said}");
+            assert!(said.contains("foundry/config-"), "{said}");
+            assert!(said.contains("pull request"), "{said}");
+            assert!(said.contains("before proposing again"), "{said}");
+            let (status, body) = served.read().await;
+            assert_eq!(status, 504, "{body}");
+            assert!(!error_of(&body).contains("pull request"), "{body}");
+            assert!(served.fake.calls().is_empty());
         }
 
         #[tokio::test]
