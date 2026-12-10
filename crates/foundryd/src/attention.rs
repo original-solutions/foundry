@@ -1149,13 +1149,6 @@ struct AttentionSnap {
     statuses: Arc<BTreeMap<ProjectId, Vec<(MachineId, FactoryStatus)>>>,
     relay: Arc<(Vec<HostSession>, Vec<ManualWorkspace>)>,
     fleet: Option<(BTreeSet<MachineId>, Arc<Fleet>)>,
-    base_items: Option<BaseItems>,
-}
-
-struct BaseItems {
-    online: BTreeSet<MachineId>,
-    fleet: Arc<Fleet>,
-    items: Arc<Vec<Item>>,
 }
 
 impl Held {
@@ -1265,15 +1258,8 @@ impl Attention {
         held: &mut Held,
         revision: (u64, i64),
         online: &BTreeSet<MachineId>,
-        pure_store: bool,
     ) -> Option<Hit> {
         let snap = held.snap.as_ref().filter(|s| s.revision == revision)?;
-        if pure_store && let Some(base) = snap.base_items.as_ref().filter(|b| b.online == *online) {
-            return Some(Hit::Base {
-                base: Arc::clone(&base.items),
-                fleet: Arc::clone(&base.fleet),
-            });
-        }
         let (statuses, relay) = (Arc::clone(&snap.statuses), Arc::clone(&snap.relay));
         let cached = snap
             .fleet
@@ -1296,7 +1282,7 @@ impl Attention {
                 fleet
             }
         };
-        Some(Hit::Loaded {
+        Some(Hit {
             fleet,
             statuses,
             relay,
@@ -1311,27 +1297,14 @@ impl Attention {
     pub async fn items(&self) -> Result<Vec<Item>, StoreError> {
         let online = self.peers.online();
         let revision = store_revision(&self.store).await?;
-        let pure_store = self.quiet.is_none() && self.marks.is_none();
+        let hit = self.cached(&mut lock(&self.held), revision, &online);
 
-        let hit = self.cached(&mut lock(&self.held), revision, &online, pure_store);
-
-        let (fleet, statuses, relay, save_rev) = match hit {
-            Some(Hit::Base { base, fleet }) => {
-                if self.sources.is_empty() {
-                    return Ok(base.as_ref().clone());
-                }
-                let mut items = base.as_ref().clone();
-                for source in &self.sources {
-                    items.extend(source.items(&fleet));
-                }
-                items.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
-                return Ok(items);
-            }
-            Some(Hit::Loaded {
+        let (fleet, statuses, relay) = match hit {
+            Some(Hit {
                 fleet,
                 statuses,
                 relay,
-            }) => (fleet, statuses, relay, Some(revision)),
+            }) => (fleet, statuses, relay),
             None => {
                 let load = on_store(&self.store, {
                     let (held, online) = (Arc::clone(&self.held), online.clone());
@@ -1374,10 +1347,9 @@ impl Attention {
                         statuses: Arc::clone(&statuses),
                         relay: Arc::clone(&relay),
                         fleet: Some((online.clone(), Arc::clone(&fleet))),
-                        base_items: None,
                     });
                 }
-                (fleet, statuses, relay, save_rev)
+                (fleet, statuses, relay)
             }
         };
 
@@ -1388,39 +1360,18 @@ impl Attention {
         };
         let mut items = fleet_items(&fleet, &factory);
         items.extend(relay_items(&fleet, &relay.0, &relay.1));
-        if pure_store {
-            items.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
-            if let Some(revision) = save_rev {
-                let mut held = lock(&self.held);
-                if let Some(snap) = held.snap.as_mut().filter(|s| s.revision == revision) {
-                    snap.base_items = Some(BaseItems {
-                        online,
-                        fleet: Arc::clone(&fleet),
-                        items: Arc::new(items.clone()),
-                    });
-                }
-            }
-        }
         for source in &self.sources {
             items.extend(source.items(&fleet));
         }
-        if !pure_store || !self.sources.is_empty() {
-            items.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
-        }
+        items.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
         Ok(items)
     }
 }
 
-enum Hit {
-    Base {
-        base: Arc<Vec<Item>>,
-        fleet: Arc<Fleet>,
-    },
-    Loaded {
-        fleet: Arc<Fleet>,
-        statuses: Arc<BTreeMap<ProjectId, Vec<(MachineId, FactoryStatus)>>>,
-        relay: Arc<(Vec<HostSession>, Vec<ManualWorkspace>)>,
-    },
+struct Hit {
+    fleet: Arc<Fleet>,
+    statuses: Arc<BTreeMap<ProjectId, Vec<(MachineId, FactoryStatus)>>>,
+    relay: Arc<(Vec<HostSession>, Vec<ManualWorkspace>)>,
 }
 
 #[derive(Debug)]
