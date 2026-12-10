@@ -54,6 +54,12 @@ describe("StateGlyph", () => {
     const { container } = render(<StateGlyph glyph="ready" />);
     expect(container.querySelector("svg")?.getAttribute("class")).toContain("text-neutral-");
   });
+
+  it("reuses prebuilt glyph elements across renders with the same state and stillness", () => {
+    expect(StateGlyph({ glyph: "working" })).toBe(StateGlyph({ glyph: "working" }));
+    expect(StateGlyph({ glyph: "working", still: true })).toBe(StateGlyph({ glyph: "working", still: true }));
+    expect(StateGlyph({ glyph: "working" })).not.toBe(StateGlyph({ glyph: "working", still: true }));
+  });
 });
 
 describe("StateLabel", () => {

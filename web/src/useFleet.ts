@@ -25,7 +25,7 @@ export interface TelemetryStore {
 
 const EMPTY_TELEMETRY: TelemetrySnapshot = { samples: {}, latest: {} };
 
-const BATCH_WINDOW_MS = 4;
+const BATCH_WINDOW_MS = 2;
 
 interface SampleMeta {
   version: number;

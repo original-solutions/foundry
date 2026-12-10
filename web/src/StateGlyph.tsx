@@ -1,3 +1,4 @@
+import type { ReactElement } from "react";
 import type { Glyph } from "./labels";
 import type { Row } from "./fleet";
 
@@ -38,7 +39,7 @@ export const glyphFill: Record<Glyph, string> = {
 
 const ring = [2, 1, 2, 1, 0, 1, 2, 1, 2];
 
-export function StateGlyph({ glyph, still = false }: { glyph: Glyph; still?: boolean }) {
+function buildGlyph(glyph: Glyph, still: boolean): ReactElement {
   const shape = shapes[glyph];
   const moving = glyph === "working" && !still;
   return (
@@ -67,6 +68,14 @@ export function StateGlyph({ glyph, still = false }: { glyph: Glyph; still?: boo
       })}
     </svg>
   );
+}
+
+const glyphList = Object.keys(shapes) as Glyph[];
+const animatedGlyphs = Object.fromEntries(glyphList.map((g) => [g, buildGlyph(g, false)])) as Record<Glyph, ReactElement>;
+const stillGlyphs = Object.fromEntries(glyphList.map((g) => [g, buildGlyph(g, true)])) as Record<Glyph, ReactElement>;
+
+export function StateGlyph({ glyph, still = false }: { glyph: Glyph; still?: boolean }) {
+  return still ? stillGlyphs[glyph] : animatedGlyphs[glyph];
 }
 
 export function StateLabel({ of, className }: { of: Pick<Row, "label" | "fullLabel">; className?: string }) {

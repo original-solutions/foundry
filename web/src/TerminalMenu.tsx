@@ -50,6 +50,8 @@ interface MenuOpener {
   knows: (terminal: string) => boolean;
   openTerminal: (id: string, place: Place | undefined, at: Opening) => void;
   openWorkspace: (workspace: string, at: Opening) => void;
+  startHold: (open: () => void) => void;
+  cancelHold: () => void;
 }
 
 export interface CardCommands {
@@ -167,7 +169,13 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
     }),
     [],
   );
+  const hold = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(hold.current), []);
   const opener = useMemo<MenuOpener>(() => {
+    const cancelHold = () => {
+      clearTimeout(hold.current);
+      hold.current = undefined;
+    };
     const open = (next: OpenMenu, from: HTMLElement) => {
       returnTo.current = from;
       escaped.current = false;
@@ -177,6 +185,14 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
       knows: (terminal) => !!locate(machinesRef.current, terminal),
       openTerminal: (id, place, { x, y, from, by }) => open({ kind: "terminal", id, place, x, y, by }, from),
       openWorkspace: (workspace, { x, y, from, by }) => open({ kind: "workspace", workspace, x, y, by }, from),
+      startHold: (opening) => {
+        cancelHold();
+        hold.current = setTimeout(() => {
+          hold.current = undefined;
+          opening();
+        }, LONG_PRESS_MS);
+      },
+      cancelHold,
     };
   }, []);
   const openFound = openMenu?.kind === "terminal" ? locate(machines, openMenu.id) : undefined;
@@ -435,25 +451,19 @@ interface TriggerProps {
 function useMenuTrigger(child: ReactElement<TriggerProps>, extraClass: string, take: (event: SyntheticEvent) => boolean, open: (at: Opening) => void): TriggerProps {
   const by = useId();
   const openedBy = useContext(OpenedBy);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const cancel = () => {
-    clearTimeout(timer.current);
-    timer.current = undefined;
-  };
-  useEffect(() => cancel, []);
+  const opener = useContext(Opener);
+  const cancel = () => opener?.cancelHold();
   const { props } = child;
   return {
     className: props.className ? `${props.className} ${extraClass}` : extraClass,
     "data-state": openedBy === by ? "open" : "closed",
     onPointerDown: (event) => {
       if (event.pointerType !== "mouse" && take(event)) {
-        cancel();
         const { clientX, clientY } = event;
         const from = event.currentTarget as HTMLElement;
-        timer.current = setTimeout(() => {
-          timer.current = undefined;
-          open({ x: clientX, y: clientY, from, by });
-        }, LONG_PRESS_MS);
+        opener?.startHold(() => {
+          if (from.isConnected) open({ x: clientX, y: clientY, from, by });
+        });
       }
       props.onPointerDown?.(event);
     },

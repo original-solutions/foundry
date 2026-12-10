@@ -1,6 +1,6 @@
 import { memo, useId } from "react";
 import { buttonShape, pressed } from "./Modal";
-import { useCardChanges, useCardPr, useCardRereads, useOnScreen } from "./cardChanges";
+import { useCardChanges, useCardPr, useOnScreen } from "./cardChanges";
 import { totals } from "./changes";
 import type { Card } from "./lanes";
 import { words } from "./labels";
@@ -71,7 +71,6 @@ export const WorkspaceLine = memo(function WorkspaceLine({ card, showMachine, on
   const here = hereId === machine.id;
   const changes = useCardChanges(card, here && onScreen, leaving);
   const pr = useCardPr(card, onScreen, leaving, knownHere);
-  useCardRereads(card, leaving);
   const peeking = usePeeking();
   const openTerminal = peeking ? peeking.peek : onNavigate;
   const none = here ? !changes.leaving && !changes.error && changes.data !== undefined && changes.data.files.length === 0 && changes.data.commits.length === 0 : !changes.leaving;

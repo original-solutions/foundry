@@ -1,5 +1,5 @@
 import { createRootRoute, createRoute, createRouter, Link, Outlet, useNavigate, useParams, useRouterState, useSearch } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { lensOf } from "./Board";
 import { FactoryContext } from "./factory";
 import { Keyboards } from "./HostRunCard";
@@ -36,7 +36,10 @@ import { WaitingList } from "./placement/WaitingList";
 import { upNext } from "./needing";
 import { NextUp, useOpenStanding } from "./NextUp";
 import { SplitEnded } from "./SplitTasks";
+import type { ProjectFactory } from "./api";
 import { BoardRoute, FactoryRoute, MachinesRoute, SettingsRoute, Shell } from "./pages";
+
+const EMPTY_FACTORY: Record<string, ProjectFactory> = {};
 
 function Layout() {
   const { sent, state, link, memory, remembering, stale, here, machines } = useFleetView();
@@ -72,13 +75,25 @@ function Layout() {
       ? { kind: "session", id: located.session, name: located.name, title: located.title, glyph: located.glyph, label: located.label, workspace: located.workspace.id }
       : { kind: "shell", name: located.name };
   const { attached, split, pair, changed, closePane, openBeside, closeSplit, land } = usePanes({ terminalId, machines, records: state.records, located });
-  const started = (session: string, warning: string | null) => {
-    land(session);
+  const landRef = useRef(land);
+  useEffect(() => {
+    landRef.current = land;
+  });
+  const started = useCallback((session: string, warning: string | null) => {
+    landRef.current(session);
     setTaskWarning(warning ?? undefined);
-  };
+  }, [setTaskWarning]);
 
-  const show = (id: string) => void navigate({ to: "/terminals/$terminalId", params: { terminalId: id } });
-  const { spoken, news, ...notify } = useAlerts(machines, sent.synced, show);
+  const show = useCallback((id: string) => void navigate({ to: "/terminals/$terminalId", params: { terminalId: id } }), [navigate]);
+  const { spoken, news, notify: notifyPrefs, desktop: notifyDesktop, onChoose: notifyOnChoose } = useAlerts(machines, sent.synced, show);
+  const notify = useMemo(
+    () => ({
+      notify: notifyPrefs,
+      desktop: notifyDesktop,
+      onChoose: notifyOnChoose,
+    }),
+    [notifyPrefs, notifyDesktop, notifyOnChoose],
+  );
   const [caughtUp, setCaughtUp] = useState<string[]>([]);
   const [keysOpen, setKeysOpen] = useState(false);
   useHelpKey(() => setKeysOpen(true));
@@ -86,13 +101,20 @@ function Layout() {
     if (id === terminalId || (event.target instanceof Element && event.target.closest("button"))) return;
     show(id);
   };
-  const openJump = () => setJump("jump");
-  const openChanges = (workspace: string, file?: string) => setChangesOf({ workspace, file });
-  const openCreate = (task = "", machine?: string) => setCreate({ open: true, task, machine });
-  const openSteps = (id: string) => {
-    setStepsOpen(true);
-    show(id);
-  };
+  const openJump = useCallback(() => setJump("jump"), [setJump]);
+  const openChanges = useCallback((workspace: string, file?: string) => setChangesOf({ workspace, file }), [setChangesOf]);
+  const openCreate = useCallback((task = "", machine?: string) => setCreate({ open: true, task, machine }), [setCreate]);
+  const openSteps = useCallback(
+    (id: string) => {
+      setStepsOpen(true);
+      show(id);
+    },
+    [setStepsOpen, show],
+  );
+  const shellValue = useMemo(
+    () => ({ openJump, openCreate, openChanges, openSteps, started, notify }),
+    [openJump, openCreate, openChanges, openSteps, started, notify],
+  );
   const shared = useSearch({ from: "__root__", select: (search) => search.share });
   useEffect(() => {
     if (shared === undefined) return;
@@ -150,7 +172,7 @@ function Layout() {
   const lanesShown = lens === "lanes" && !firstRun && !sessionsPage;
 
   return (
-    <FactoryContext.Provider value={sent.synced ? (sent.settings.project_factory ?? {}) : undefined}>
+    <FactoryContext.Provider value={sent.synced ? (sent.settings.project_factory ?? EMPTY_FACTORY) : undefined}>
       <Keyboards.Provider value={keyboards}>
       <Faces.Provider value={projectFaces}>
         <SplitEnded.Provider value={setTaskWarning}>
@@ -256,7 +278,7 @@ function Layout() {
                       {sessionsPage && <SessionList machines={machines} selected={terminalId} docked={false} page focus={false} onPick={() => setPageAt(undefined)} />}
                       {firstRun && !sessionsPage && <Launchpad projects={state.settings.projects} workspaces={workspaces} launch={launch} onCreated={started} onMenu={openSessionsPage} settings={state.settings} held={here ? state.held[here] : undefined} />}
                       {!sessionsPage && !firstRun && (
-                        <Shell.Provider value={{ openJump, openCreate, openChanges, openSteps, started, notify }}>
+                        <Shell.Provider value={shellValue}>
                           <Outlet />
                         </Shell.Provider>
                       )}
@@ -277,7 +299,7 @@ function Layout() {
                 )}
               </div>
               <ChangesPanel
-                workspace={machines.flatMap((m) => m.workspaces).find((w) => w.id === changesOf?.workspace)}
+                workspace={changesOf ? machines.flatMap((m) => m.workspaces).find((w) => w.id === changesOf.workspace) : undefined}
                 file={changesOf?.file}
                 onClose={() => setChangesOf(undefined)}
               />

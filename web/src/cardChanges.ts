@@ -1,9 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { changesQuery } from "./changesRead";
 import type { PullRequest } from "./api";
 import type { Card } from "./lanes";
-import { BOARD_BUSY_EVERY, gone, keepGone, pollEvery, useRereadOnChange } from "./poll";
+import { BOARD_BUSY_EVERY, gone, keepGone, pollEvery } from "./poll";
 import { SHIPPING_STALE, shippingQuery } from "./shippingRead";
 
 interface SharedObserver {
@@ -35,7 +35,7 @@ function sharedObserver(): SharedObserver {
 export function useOnScreen<T extends Element>() {
   const ref = useRef<T>(null);
   const [onScreen, setOnScreen] = useState(() => typeof IntersectionObserver === "undefined");
-  useLayoutEffect(() => {
+  useEffect(() => {
     const element = ref.current;
     if (!element || typeof IntersectionObserver === "undefined") return;
     const Ctor = IntersectionObserver;
@@ -66,10 +66,8 @@ export function useCardChanges(card: Card, onScreen: boolean, leaving: boolean) 
   return { data, error, leaving };
 }
 
-export function useCardRereads(card: Card, leaving: boolean) {
-  const states = card.rows.map((r) => `${r.terminal}:${r.glyph}`).join(" ");
-  useRereadOnChange(changesQuery(card.workspace.id).queryKey, states, !leaving);
-  useRereadOnChange(shippingQuery(card.workspace.id).queryKey, states, !leaving);
+export function cardStates(card: Card): string {
+  return card.rows.map((r) => `${r.terminal}:${r.glyph}`).join(" ");
 }
 
 export function useCardPr(card: Card, onScreen: boolean, leaving: boolean, known: boolean): PullRequest | undefined {

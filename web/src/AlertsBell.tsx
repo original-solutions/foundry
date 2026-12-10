@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { alertsFor, favicon, pulse, rippleFrames, tabTitle, type Alert, type Seen } from "./alerts";
 import type { MachineView } from "./fleet";
 import { loadNotify, route, saveNotify, type Notify } from "./notify";
@@ -83,21 +83,26 @@ export function useAlerts(machines: MachineView[], synced: boolean, onOpen: (ter
     return () => clearInterval(timer);
   }, [now.glyph]);
 
-  const choose = async (change: Partial<Notify>) => {
-    if (change.desktop && desktop !== "allowed") {
-      if (desktop !== "ask") return;
-      const answer = await Notification.requestPermission();
-      setPermission(answer);
-      if (answer !== "granted") return;
-    }
-    setNotify((was) => {
-      const now = { ...was, ...change };
-      saveNotify(now);
-      return now;
-    });
-  };
+  const onChoose = useCallback(
+    (change: Partial<Notify>) => {
+      void (async () => {
+        if (change.desktop && desktop !== "allowed") {
+          if (desktop !== "ask") return;
+          const answer = await Notification.requestPermission();
+          setPermission(answer);
+          if (answer !== "granted") return;
+        }
+        setNotify((was) => {
+          const now = { ...was, ...change };
+          saveNotify(now);
+          return now;
+        });
+      })();
+    },
+    [desktop],
+  );
 
-  return { notify, desktop, onChoose: (change: Partial<Notify>) => void choose(change), spoken, news };
+  return { notify, desktop, onChoose, spoken, news };
 }
 
 export function Announcer({ spoken }: { spoken: string }) {
