@@ -38,8 +38,13 @@ pub const UNKNOWN_EXIT: i32 = -1;
 
 // A full scrollback fits in one Snapshot frame (kind, version and start offset included), and
 // the largest input the holder keeps fits in one Input frame.
-const _: () = assert!(crate::scrollback::MAX_BYTES + 10 <= MAX_FRAME);
-const _: () = assert!(MAX_PENDING_INPUT + 2 <= MAX_FRAME);
+const _: () = assert!(crate::scrollback::MAX_BYTES + HEAD + SNAPSHOT_START <= MAX_FRAME);
+const _: () = assert!(MAX_PENDING_INPUT + HEAD <= MAX_FRAME);
+
+const LEN_PREFIX: usize = 4;
+const HEAD: usize = 2;
+const FRAME_HEAD: usize = LEN_PREFIX + HEAD;
+const SNAPSHOT_START: usize = 8;
 
 const ATTACH: u8 = 1;
 const INPUT: u8 = 2;
@@ -125,10 +130,14 @@ impl Request {
 
     /// Decodes a frame's payload: everything after the length prefix.
     pub fn decode(payload: &[u8]) -> Result<Self, Error> {
-        let (kind, body) = open(payload)?;
+        Self::decode_bytes(Bytes::copy_from_slice(payload))
+    }
+
+    pub fn decode_bytes(payload: Bytes) -> Result<Self, Error> {
+        let (kind, body) = open(&payload)?;
         match kind {
             ATTACH => Ok(Request::Attach),
-            INPUT => Ok(Request::Input(Bytes::copy_from_slice(body))),
+            INPUT => Ok(Request::Input(payload.slice_ref(body))),
             RESIZE => match body {
                 [c0, c1, r0, r1] => Ok(Request::Resize {
                     cols: u16::from_be_bytes([*c0, *c1]),
@@ -148,7 +157,7 @@ impl Reply {
     pub fn encode(&self) -> Vec<u8> {
         let (kind, head, head_len, body) = self.parts();
         let head = &head[..head_len];
-        let mut frame = Vec::with_capacity(6 + head.len() + body.len());
+        let mut frame = Vec::with_capacity(FRAME_HEAD + head.len() + body.len());
         frame.extend_from_slice(&header(kind, head.len() + body.len()));
         frame.extend_from_slice(head);
         frame.extend_from_slice(body);
@@ -158,12 +167,16 @@ impl Reply {
     /// Encodes an `Output` frame for `data` into `out`, reusing its capacity.
     pub fn encode_output_into(data: &[u8], out: &mut Vec<u8>) {
         out.clear();
-        out.reserve(6 + data.len());
+        out.reserve(FRAME_HEAD + data.len());
         out.extend_from_slice(&header(OUTPUT, data.len()));
         out.extend_from_slice(data);
     }
 
-    /// Encodes a `Snapshot` frame of `len` bytes at `start` into `out`, writing the payload
+    pub const fn snapshot_frame_len(len: usize) -> usize {
+        FRAME_HEAD + SNAPSHOT_START + len
+    }
+
+    /// Appends a `Snapshot` frame of `len` bytes at `start` to `out`, writing the payload
     /// directly via `write_bytes` without intermediate copies.
     pub fn encode_snapshot_from(
         start: u64,
@@ -171,25 +184,28 @@ impl Reply {
         write_bytes: impl FnOnce(&mut Vec<u8>),
         out: &mut Vec<u8>,
     ) {
-        out.clear();
-        out.reserve(14 + len);
-        out.extend_from_slice(&header(SNAPSHOT, 8 + len));
+        out.reserve(Self::snapshot_frame_len(len));
+        out.extend_from_slice(&header(SNAPSHOT, SNAPSHOT_START + len));
         out.extend_from_slice(&start.to_be_bytes());
         write_bytes(out);
     }
 
     /// Decodes a frame's payload: everything after the length prefix.
     pub fn decode(payload: &[u8]) -> Result<Self, Error> {
-        let (kind, body) = open(payload)?;
+        Self::decode_bytes(Bytes::copy_from_slice(payload))
+    }
+
+    pub fn decode_bytes(payload: Bytes) -> Result<Self, Error> {
+        let (kind, body) = open(&payload)?;
         match kind {
-            SNAPSHOT => match body.split_first_chunk::<8>() {
+            SNAPSHOT => match body.split_first_chunk::<SNAPSHOT_START>() {
                 Some((start, bytes)) => Ok(Reply::Snapshot {
                     start: u64::from_be_bytes(*start),
-                    bytes: Bytes::copy_from_slice(bytes),
+                    bytes: payload.slice_ref(bytes),
                 }),
                 None => Err(Error::Malformed("snapshot")),
             },
-            OUTPUT => Ok(Reply::Output(Bytes::copy_from_slice(body))),
+            OUTPUT => Ok(Reply::Output(payload.slice_ref(body))),
             STATUS_REPLY => match body {
                 [0] => Ok(Reply::Status(ChildStatus::Running)),
                 [1, a, b, c, d] => Ok(Reply::Status(ChildStatus::Exited(i32::from_be_bytes([
@@ -223,7 +239,7 @@ impl Reply {
 pub async fn read_request<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Request>, Error> {
     read_payload(r)
         .await?
-        .map(|payload| Request::decode(&payload))
+        .map(|payload| Request::decode_bytes(Bytes::from(payload)))
         .transpose()
 }
 
@@ -231,8 +247,81 @@ pub async fn read_request<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Requ
 pub async fn read_reply<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Reply>, Error> {
     read_payload(r)
         .await?
-        .map(|payload| Reply::decode(&payload))
+        .map(|payload| Reply::decode_bytes(Bytes::from(payload)))
         .transpose()
+}
+
+pub async fn read_reply_discarding_data<R: AsyncRead + Unpin>(
+    r: &mut R,
+    scratch: &mut [u8],
+) -> Result<Option<Reply>, Error> {
+    let Some(len) = read_len(r).await? else {
+        return Ok(None);
+    };
+    if len < HEAD {
+        let mut rest = vec![0u8; len];
+        if !read_or_end(r, &mut rest).await? {
+            return Ok(None);
+        }
+        return Reply::decode(&rest).map(Some);
+    }
+    let mut payload = vec![0u8; HEAD];
+    if !read_or_end(r, &mut payload).await? {
+        return Ok(None);
+    }
+    let (kind, _) = open(&payload)?;
+    let body_len = len - HEAD;
+    if kind == OUTPUT {
+        if !skip(r, body_len, scratch).await? {
+            return Ok(None);
+        }
+        return Ok(Some(Reply::Output(Bytes::new())));
+    }
+    if kind == SNAPSHOT && body_len >= SNAPSHOT_START {
+        let mut start = [0u8; SNAPSHOT_START];
+        if !read_or_end(r, &mut start).await?
+            || !skip(r, body_len - SNAPSHOT_START, scratch).await?
+        {
+            return Ok(None);
+        }
+        return Ok(Some(Reply::Snapshot {
+            start: u64::from_be_bytes(start),
+            bytes: Bytes::new(),
+        }));
+    }
+    payload.resize(len, 0);
+    if !read_or_end(r, &mut payload[HEAD..]).await? {
+        return Ok(None);
+    }
+    Reply::decode_bytes(Bytes::from(payload)).map(Some)
+}
+
+async fn skip<R: AsyncRead + Unpin>(
+    r: &mut R,
+    mut left: usize,
+    scratch: &mut [u8],
+) -> Result<bool, Error> {
+    while left > 0 {
+        let take = left.min(scratch.len());
+        if !read_or_end(r, &mut scratch[..take]).await? {
+            return Ok(false);
+        }
+        left -= take;
+    }
+    Ok(true)
+}
+
+pub fn try_parse_output_frame(buf: &[u8]) -> Option<(usize, &[u8])> {
+    let prefix = buf.first_chunk::<LEN_PREFIX>()?;
+    let len = u32::from_be_bytes(*prefix) as usize;
+    if len > MAX_FRAME {
+        return None;
+    }
+    let payload = buf.get(LEN_PREFIX..LEN_PREFIX + len)?;
+    match open(payload) {
+        Ok((OUTPUT, body)) => Some((LEN_PREFIX + len, body)),
+        _ => None,
+    }
 }
 
 pub async fn write_request<W: AsyncWrite + Unpin>(
@@ -251,8 +340,8 @@ fn frame(kind: u8, body: &[u8]) -> Vec<u8> {
 }
 
 /// The length prefix, version and kind of a frame with a body of `body_len` bytes.
-fn header(kind: u8, body_len: usize) -> [u8; 6] {
-    let len = u32::try_from(body_len + 2).expect("a frame body fits in u32");
+fn header(kind: u8, body_len: usize) -> [u8; FRAME_HEAD] {
+    let len = u32::try_from(body_len + HEAD).expect("a frame body fits in u32");
     let [a, b, c, d] = len.to_be_bytes();
     [a, b, c, d, VERSION, kind]
 }
@@ -265,8 +354,8 @@ fn open(payload: &[u8]) -> Result<(u8, &[u8]), Error> {
     }
 }
 
-async fn read_payload<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Vec<u8>>, Error> {
-    let mut len = [0u8; 4];
+async fn read_len<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<usize>, Error> {
+    let mut len = [0u8; LEN_PREFIX];
     if !read_or_end(r, &mut len).await? {
         return Ok(None);
     }
@@ -274,6 +363,13 @@ async fn read_payload<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Vec<u8>>
     if len > MAX_FRAME {
         return Err(Error::TooLarge(len));
     }
+    Ok(Some(len))
+}
+
+async fn read_payload<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Vec<u8>>, Error> {
+    let Some(len) = read_len(r).await? else {
+        return Ok(None);
+    };
     let mut payload = vec![0; len];
     if !read_or_end(r, &mut payload).await? {
         return Ok(None);
@@ -521,15 +617,133 @@ mod tests {
             Reply::Output(Bytes::from_static(b"hello world\r\n")).encode()
         );
 
-        let mut snap = Vec::new();
+        let mut snap = b"queued".to_vec();
         Reply::encode_snapshot_from(258, 2, |dst| dst.extend_from_slice(b"hi"), &mut snap);
-        assert_eq!(
-            snap,
+        let encoded = Reply::Snapshot {
+            start: 258,
+            bytes: Bytes::from_static(b"hi"),
+        }
+        .encode();
+        assert_eq!(snap, [&b"queued"[..], &encoded].concat());
+        assert_eq!(encoded.len(), Reply::snapshot_frame_len(2));
+    }
+
+    #[tokio::test]
+    async fn the_discarding_reader_skips_data_and_keeps_every_frame_boundary() {
+        let (mut client, mut server) = tokio::io::duplex(256 * 1024);
+        let big = vec![b'x'; 40 * 1024];
+        let mut stream = Reply::Output(Bytes::from(big)).encode();
+        stream.extend(
             Reply::Snapshot {
-                start: 258,
-                bytes: Bytes::from_static(b"hi"),
+                start: 99,
+                bytes: Bytes::from(vec![b's'; 20 * 1024]),
             }
-            .encode()
+            .encode(),
         );
+        stream.extend(Reply::Status(ChildStatus::Running).encode());
+        stream.extend(Reply::Refused("no".into()).encode());
+        stream.extend(Reply::Status(ChildStatus::Exited(3)).encode());
+        tokio::io::AsyncWriteExt::write_all(&mut server, &stream)
+            .await
+            .unwrap();
+        drop(server);
+        let mut scratch = [0u8; 1000];
+        let mut read = Vec::new();
+        while let Some(reply) = read_reply_discarding_data(&mut client, &mut scratch)
+            .await
+            .unwrap()
+        {
+            read.push(reply);
+        }
+        assert_eq!(
+            read,
+            [
+                Reply::Output(Bytes::new()),
+                Reply::Snapshot {
+                    start: 99,
+                    bytes: Bytes::new(),
+                },
+                Reply::Status(ChildStatus::Running),
+                Reply::Refused("no".into()),
+                Reply::Status(ChildStatus::Exited(3)),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_discarding_reader_ends_on_a_cut_frame_and_refuses_a_bad_one() {
+        for cut in [
+            Reply::Output(Bytes::from(vec![b'x'; 5000])).encode(),
+            Reply::Snapshot {
+                start: 1,
+                bytes: Bytes::from_static(b"screen"),
+            }
+            .encode(),
+            Reply::Status(ChildStatus::Exited(3)).encode(),
+        ] {
+            for at in [2, 5, 9, cut.len() - 1] {
+                let (mut client, mut server) = tokio::io::duplex(8192);
+                tokio::io::AsyncWriteExt::write_all(&mut server, &cut[..at])
+                    .await
+                    .unwrap();
+                drop(server);
+                let mut scratch = [0u8; 16];
+                assert_eq!(
+                    read_reply_discarding_data(&mut client, &mut scratch)
+                        .await
+                        .unwrap(),
+                    None,
+                    "cut at {at} of {cut:?}"
+                );
+            }
+        }
+        let mut scratch = [0u8; 16];
+        let mut other_version = Reply::Output(Bytes::from_static(b"x")).encode();
+        other_version[4] = VERSION + 1;
+        assert!(matches!(
+            read_reply_discarding_data(&mut &other_version[..], &mut scratch).await,
+            Err(Error::Version(v)) if v == VERSION + 1
+        ));
+        let too_large = u32::try_from(MAX_FRAME + 1).unwrap().to_be_bytes();
+        assert!(matches!(
+            read_reply_discarding_data(&mut &too_large[..], &mut scratch).await,
+            Err(Error::TooLarge(_))
+        ));
+        assert!(matches!(
+            read_reply_discarding_data(&mut &[0u8, 0, 0, 1, VERSION][..], &mut scratch).await,
+            Err(Error::Malformed(_))
+        ));
+    }
+
+    #[test]
+    fn output_frames_parse_from_a_buffer_one_at_a_time_and_stop_at_anything_else() {
+        let mut buf = Reply::Output(Bytes::from_static(b"ab")).encode();
+        buf.extend(Reply::Output(Bytes::from_static(b"")).encode());
+        buf.extend(Reply::Output(Bytes::from_static(b"cde")).encode());
+        let status = Reply::Status(ChildStatus::Exited(0)).encode();
+        buf.extend(&status);
+        let mut rest = &buf[..];
+        let mut payloads = Vec::new();
+        while let Some((consumed, payload)) = try_parse_output_frame(rest) {
+            payloads.push(payload.to_vec());
+            rest = &rest[consumed..];
+        }
+        assert_eq!(payloads, [b"ab".to_vec(), Vec::new(), b"cde".to_vec()]);
+        assert_eq!(rest, &status[..]);
+
+        let whole = Reply::Output(Bytes::from_static(b"partial")).encode();
+        for at in 0..whole.len() {
+            assert_eq!(try_parse_output_frame(&whole[..at]), None, "cut at {at}");
+        }
+        let mut other_version = whole.clone();
+        other_version[4] = VERSION + 1;
+        assert_eq!(try_parse_output_frame(&other_version), None);
+        assert_eq!(try_parse_output_frame(&[0, 0, 0, 1, VERSION]), None);
+        let snapshot = Reply::Snapshot {
+            start: 0,
+            bytes: Bytes::from_static(b"s"),
+        }
+        .encode();
+        assert_eq!(try_parse_output_frame(&snapshot), None);
     }
 }
