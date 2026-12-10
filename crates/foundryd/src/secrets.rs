@@ -769,7 +769,7 @@ fn hidden_forms(name: &str, value: String) -> Vec<String> {
 /// the key from its first line to its last, the key with its line breaks written as `\n`, its
 /// base64 body with nothing between its runs, and each run of the body, and each 64 characters
 /// of it (a PEM line), of at least [`SPLIT_MIN`] characters. Whatever sits around the key's
-/// characters as gaps (other line breaks, spaces, controls) is matched by [`hide_values`]
+/// characters as gaps (other line breaks, spaces, controls) is matched by [`Hider::hide`]
 /// already.
 ///
 /// The body is read from the base64 itself, never from the shape of the armour: the key is cut
