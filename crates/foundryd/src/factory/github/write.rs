@@ -14,8 +14,8 @@ use serde::Deserialize;
 
 use super::gh::invalid_argument;
 use super::read::{
-    FactoryIdentity, gh_json, gh_pages, is_branch_path, is_plain_ref_name, is_safe_branch_name,
-    pull_request,
+    FactoryIdentity, gh_json, gh_pages, is_branch_path, is_plain_file_path, is_plain_ref_name,
+    is_safe_branch_name, pull_request,
 };
 use super::{Commenting, Gh, OtherKind, TextCheck, Tracker, TrackerError};
 use crate::factory::lifecycle::State;
@@ -599,23 +599,8 @@ struct Opened {
     html_url: String,
 }
 
-fn is_plain_path(path: &str) -> bool {
-    is_branch_path(path) && is_safe_branch_name(path)
-}
-
-fn standard_base64(bytes: &[u8]) -> String {
-    let mut out: String = crate::base64::encode_url(bytes)
-        .chars()
-        .map(|c| match c {
-            '-' => '+',
-            '_' => '/',
-            other => other,
-        })
-        .collect();
-    while !out.len().is_multiple_of(4) {
-        out.push('=');
-    }
-    out
+fn is_plain_branch(branch: &str) -> bool {
+    is_branch_path(branch) && is_safe_branch_name(branch)
 }
 
 pub fn put_file<G: Gh + ?Sized>(
@@ -627,13 +612,13 @@ pub fn put_file<G: Gh + ?Sized>(
     text: &str,
     message: &str,
 ) -> Result<(), TrackerError> {
-    if !is_plain_path(path) {
+    if !is_plain_file_path(path) {
         return Err(invalid_argument(path, "a plain file path"));
     }
     if !text::is_commit_id(from_sha) {
         return Err(invalid_argument(from_sha, "a full commit id"));
     }
-    if !is_plain_path(branch) {
+    if !is_plain_branch(branch) {
         return Err(invalid_argument(branch, "a plain branch name"));
     }
     let read = vec![
@@ -666,7 +651,7 @@ pub fn put_file<G: Gh + ?Sized>(
         "-f".to_string(),
         format!("message={message}"),
         "-f".to_string(),
-        format!("content={}", standard_base64(text.as_bytes())),
+        format!("content={}", crate::base64::encode(text.as_bytes())),
         "-f".to_string(),
         format!("branch={branch}"),
     ];
@@ -674,7 +659,24 @@ pub fn put_file<G: Gh + ?Sized>(
         commit.push("-f".to_string());
         commit.push(format!("sha={blob}"));
     }
-    call(gh, &commit)
+    call(gh, &commit).inspect_err(|_| {
+        let _ = delete_branch(gh, repo, branch);
+    })
+}
+
+pub fn delete_branch<G: Gh + ?Sized>(gh: &G, repo: &str, branch: &str) -> Result<(), TrackerError> {
+    if !is_plain_branch(branch) {
+        return Err(invalid_argument(branch, "a plain branch name"));
+    }
+    call(
+        gh,
+        &[
+            "api".to_string(),
+            "-X".to_string(),
+            "DELETE".to_string(),
+            format!("repos/{repo}/git/refs/heads/{branch}"),
+        ],
+    )
 }
 
 pub fn open_pull_request<G: Gh + ?Sized>(
@@ -2568,6 +2570,95 @@ mod proposing_a_file {
         assert_eq!(fake.calls(), vec![read_call(), branch_call()]);
     }
 
+    fn delete_call() -> Vec<String> {
+        args(&[
+            "api",
+            "-X",
+            "DELETE",
+            "repos/rawphp/softfac/git/refs/heads/foundry/config-1765324800",
+        ])
+    }
+
+    #[test]
+    fn put_file_whose_commit_fails_deletes_the_branch_it_made_and_answers_the_commit_error() {
+        let fake = FakeTracker::new();
+        fake.on(read_call(), Answer::ok(file_reply()))
+            .on(branch_call(), Answer::ok("{}"))
+            .on(
+                commit_call(ENCODED, Some(BLOB)),
+                Answer::fail(1, "sha does not match (HTTP 409)\n"),
+            )
+            .on(delete_call(), Answer::ok(""));
+        let error = fake
+            .put_file(REPO, HEAD, BRANCH, ".dw/config.yml", TEXT, MESSAGE)
+            .unwrap_err();
+        assert!(error.to_string().contains("sha does not match"), "{error}");
+        assert_eq!(
+            fake.calls(),
+            vec![
+                read_call(),
+                branch_call(),
+                commit_call(ENCODED, Some(BLOB)),
+                delete_call()
+            ]
+        );
+    }
+
+    #[test]
+    fn put_file_whose_commit_and_cleanup_both_fail_answers_the_commit_error() {
+        let fake = FakeTracker::new();
+        fake.on(read_call(), not_found())
+            .on(branch_call(), Answer::ok("{}"))
+            .on(
+                commit_call(ENCODED, None),
+                Answer::fail(1, "sha does not match (HTTP 409)\n"),
+            )
+            .on(delete_call(), Answer::fail(1, "HTTP 422: gone\n"));
+        let error = fake
+            .put_file(REPO, HEAD, BRANCH, ".dw/config.yml", TEXT, MESSAGE)
+            .unwrap_err();
+        assert!(error.to_string().contains("sha does not match"), "{error}");
+        assert!(!error.to_string().contains("gone"), "{error}");
+    }
+
+    #[test]
+    fn delete_branch_deletes_the_branch_ref() {
+        let fake = FakeTracker::new();
+        fake.on(delete_call(), Answer::ok(""));
+        fake.delete_branch(REPO, BRANCH).unwrap();
+        assert_eq!(fake.calls(), vec![delete_call()]);
+    }
+
+    #[test]
+    fn delete_branch_refuses_a_name_that_could_leave_its_place_before_any_call() {
+        let fake = FakeTracker::new();
+        for branch in ["-x", "", "foundry/../main", "foundry//config"] {
+            let error = fake.delete_branch(REPO, branch).unwrap_err();
+            assert_eq!(
+                kind_of(&error),
+                Some(OtherKind::InvalidArgument),
+                "{branch}: {error}"
+            );
+        }
+        assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn put_file_reads_and_writes_the_same_paths_file_at_reads() {
+        let fake = FakeTracker::new();
+        let read = args(&[
+            "api",
+            "repos/rawphp/softfac/contents/docs/a..b.yml?ref=0123456789abcdef0123456789abcdef01234567",
+        ]);
+        let mut commit = commit_call(ENCODED, None);
+        commit[3] = "repos/rawphp/softfac/contents/docs/a..b.yml".to_owned();
+        fake.on(read, not_found())
+            .on(branch_call(), Answer::ok("{}"))
+            .on(commit, Answer::ok("{}"));
+        fake.put_file(REPO, HEAD, BRANCH, "docs/a..b.yml", TEXT, MESSAGE)
+            .unwrap();
+    }
+
     #[test]
     fn put_file_refuses_a_path_a_sha_or_a_branch_that_could_leave_its_place_before_any_call() {
         let fake = FakeTracker::new();
@@ -2655,8 +2746,9 @@ mod proposing_a_file {
     }
 
     #[test]
-    fn a_hiding_tracker_puts_a_file_and_opens_a_pull_request_through_the_tracker_it_wraps() {
-        let fake = FakeTracker::new();
+    fn a_hiding_tracker_puts_a_file_opens_a_pull_request_and_deletes_a_branch_through_the_tracker_it_wraps()
+     {
+        let fake = Arc::new(FakeTracker::new());
         fake.on(read_call(), not_found())
             .on(branch_call(), Answer::ok("{}"))
             .on(commit_call(ENCODED, None), Answer::ok("{}"))
@@ -2665,14 +2757,26 @@ mod proposing_a_file {
                 Answer::ok(
                     "{\"number\":7,\"html_url\":\"https://github.com/rawphp/softfac/pull/7\"}",
                 ),
-            );
-        let hiding = Hiding::new(Arc::new(fake), Arc::new(|text: &str| text.to_owned()));
+            )
+            .on(delete_call(), Answer::ok(""));
+        let hiding = Hiding::new(fake.clone(), Arc::new(|text: &str| text.to_owned()));
         hiding
             .put_file(REPO, HEAD, BRANCH, ".dw/config.yml", TEXT, MESSAGE)
             .unwrap();
         let opened = hiding
             .open_pull_request(REPO, BRANCH, "main", MESSAGE, "Proposed\nthrough Foundry.")
             .unwrap();
+        hiding.delete_branch(REPO, BRANCH).unwrap();
         assert_eq!(opened.0, 7);
+        assert_eq!(
+            fake.calls(),
+            vec![
+                read_call(),
+                branch_call(),
+                commit_call(ENCODED, None),
+                pull_call(),
+                delete_call()
+            ]
+        );
     }
 }

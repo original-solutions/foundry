@@ -467,6 +467,10 @@ fn encode_branch(branch: &str) -> Option<String> {
     Some(out)
 }
 
+pub(super) fn is_plain_file_path(path: &str) -> bool {
+    path.split('/').all(is_plain_segment)
+}
+
 fn is_plain_segment(part: &str) -> bool {
     part != "."
         && part != ".."
@@ -1412,7 +1416,7 @@ pub fn file_at<G: Gh + ?Sized>(
     path: &str,
     sha: &str,
 ) -> Result<String, TrackerError> {
-    if !path.split('/').all(is_plain_segment) {
+    if !is_plain_file_path(path) {
         return Err(invalid_argument(path, "a plain file path"));
     }
     if !is_commit_id(sha) {

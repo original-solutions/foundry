@@ -182,7 +182,7 @@ impl TextChecked {
 }
 
 impl Tracker for TextChecked {
-    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
+    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, delete_branch);
 
     fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
         Ok("main".into())
@@ -261,6 +261,7 @@ pub enum Op {
     MarkPrDraft,
     PutFile,
     OpenPullRequest,
+    DeleteBranch,
     PostComment,
     CommentOnPr,
     UpsertStatusComment,
@@ -284,6 +285,7 @@ impl Op {
             | Op::MarkPrDraft
             | Op::PutFile
             | Op::OpenPullRequest
+            | Op::DeleteBranch
             | Op::PostComment
             | Op::CommentOnPr
             | Op::UpsertStatusComment
@@ -1401,6 +1403,13 @@ impl Tracker for FakeGitHub {
         })
     }
 
+    fn delete_branch(&self, repo: &str, branch: &str) -> Result<(), TrackerError> {
+        self.write(Op::DeleteBranch, branch.to_owned(), repo, |at| {
+            at.tips.remove(branch);
+            Ok(())
+        })
+    }
+
     fn create_issue_comment(
         &self,
         repo: &str,
@@ -1693,7 +1702,7 @@ mod fake_tracker_as_gh {
     }
 
     impl Tracker for Labelled {
-        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, delete_branch);
 
         fn label_names(&self, _: &str) -> Result<Vec<String>, TrackerError> {
             Ok(State::ALL
@@ -2480,7 +2489,8 @@ mod fake_github_typed_calls {
             writes:
                 SetState, RetryStuck, Assign, Unassign, CreateIssueComment, CreatePrComment,
                 EditIssueComment, CreateLabel, EnsureLabels, MarkPrReady, MarkPrDraft, PutFile,
-                OpenPullRequest, PostComment, CommentOnPr, UpsertStatusComment, PostClaim;
+                OpenPullRequest, DeleteBranch, PostComment, CommentOnPr, UpsertStatusComment,
+                PostClaim;
             reads:
                 Snapshot, ListIssues, Issue, IssueLabels, Approval, ClaimedApproval, TextCheck,
                 TextEditedSince, OpenBlockers, TextBlockers, ActivitySince, PrFeedback, PullRequest,

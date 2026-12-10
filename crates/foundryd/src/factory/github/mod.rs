@@ -164,7 +164,7 @@ impl Commenting for Hiding {
 
 macro_rules! forward_tracker {
     ($to:ident => ALL) => {
-        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
+        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, delete_branch);
     };
     ($to:ident => $($method:ident),+ $(,)?) => {
         $($crate::factory::github::forward_tracker!(@ $to $method);)+
@@ -357,6 +357,11 @@ macro_rules! forward_tracker {
     (@ $to:ident open_pull_request) => {
         fn open_pull_request(&self, repo: &str, head: &str, base: &str, title: &str, body: &str) -> ::std::result::Result<(u64, String), $crate::factory::github::TrackerError> {
             $crate::factory::github::Tracker::open_pull_request(self.$to(), repo, head, base, title, body)
+        }
+    };
+    (@ $to:ident delete_branch) => {
+        fn delete_branch(&self, repo: &str, branch: &str) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::delete_branch(self.$to(), repo, branch)
         }
     };
 }
@@ -627,6 +632,8 @@ pub trait Tracker: Send + Sync {
         title: &str,
         body: &str,
     ) -> Result<(u64, String), TrackerError>;
+
+    fn delete_branch(&self, repo: &str, branch: &str) -> Result<(), TrackerError>;
 
     fn open_pull_requests_closing(
         &self,
@@ -907,6 +914,10 @@ impl<T: Gh> Tracker for T {
         body: &str,
     ) -> Result<(u64, String), TrackerError> {
         write::open_pull_request(self, repo, head, base, title, body)
+    }
+
+    fn delete_branch(&self, repo: &str, branch: &str) -> Result<(), TrackerError> {
+        write::delete_branch(self, repo, branch)
     }
 }
 
