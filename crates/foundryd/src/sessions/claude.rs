@@ -2220,5 +2220,18 @@ mod claude_logged_out {
 
         mark_trusted(&claude_json, &other).unwrap();
         assert!(held());
+
+        let third = dir.path().join("third");
+        std::fs::create_dir_all(&third).unwrap();
+        let third_key = std::fs::canonicalize(&third)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        mark_trusted(&claude_json, &third).unwrap();
+        let after: Value = serde_json::from_slice(&std::fs::read(&claude_json).unwrap()).unwrap();
+        assert_eq!(
+            after["projects"][&third_key]["hasTrustDialogAccepted"],
+            Value::Bool(true)
+        );
     }
 }
