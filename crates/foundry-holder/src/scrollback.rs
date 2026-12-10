@@ -52,6 +52,22 @@ impl Scrollback {
         }
     }
 
+    pub fn from_snapshot(start: u64, bytes: &[u8]) -> Self {
+        Self::from_snapshot_with_limits(start, bytes, MAX_LINES, MAX_BYTES)
+    }
+
+    pub fn from_snapshot_with_limits(
+        start: u64,
+        bytes: &[u8],
+        max_lines: usize,
+        max_bytes: usize,
+    ) -> Self {
+        let mut s = Self::with_limits(max_lines, max_bytes);
+        s.start = start;
+        s.push(bytes);
+        s
+    }
+
     /// Appends output, then drops the oldest lines over either limit.
     ///
     /// A byte cap that cuts a line drops the rest of that line too, so what is kept starts on a
@@ -309,6 +325,64 @@ mod tests {
             let mut expected = buf[pos + 1..].to_vec();
             expected.extend_from_slice(b"tail\n");
             assert_eq!(sb.snapshot(), expected, "failed at newline position {pos}");
+        }
+    }
+
+    #[test]
+    fn from_snapshot_preserves_start_offset_and_subsequent_evictions() {
+        let mut reference = Scrollback::with_limits(5, 1024);
+        reference.push(&numbered(1, 10));
+        let mut seeded = Scrollback::from_snapshot_with_limits(
+            reference.start(),
+            &reference.snapshot(),
+            5,
+            1024,
+        );
+        assert_eq!(seeded.start(), reference.start());
+        assert_eq!(seeded.snapshot(), reference.snapshot());
+
+        reference.push(&numbered(11, 14));
+        seeded.push(&numbered(11, 14));
+        assert_eq!(seeded.start(), reference.start());
+        assert_eq!(seeded.snapshot(), reference.snapshot());
+    }
+
+    #[test]
+    fn a_copy_seeded_from_any_snapshot_keeps_matching_through_byte_cap_cuts() {
+        let chunks: [&[u8]; 7] = [
+            b"short\nline\n",
+            &[b'p'; 50],
+            &[b'q'; 30],
+            b"rest of the long line\nnext\n",
+            &[b'r'; 100],
+            b"\nafter",
+            b" a cut\nend\n",
+        ];
+        for seed_after in 0..chunks.len() {
+            let mut reference = Scrollback::with_limits(5, 64);
+            for chunk in &chunks[..=seed_after] {
+                reference.push(chunk);
+            }
+            let mut seeded = Scrollback::from_snapshot_with_limits(
+                reference.start(),
+                &reference.snapshot(),
+                5,
+                64,
+            );
+            for chunk in &chunks[seed_after + 1..] {
+                reference.push(chunk);
+                seeded.push(chunk);
+                assert_eq!(
+                    seeded.start(),
+                    reference.start(),
+                    "seeded after {seed_after}"
+                );
+                assert_eq!(
+                    seeded.snapshot(),
+                    reference.snapshot(),
+                    "seeded after {seed_after}"
+                );
+            }
         }
     }
 }
