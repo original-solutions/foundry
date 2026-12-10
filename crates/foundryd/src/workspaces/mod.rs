@@ -675,6 +675,7 @@ struct Inner {
     ahead: Mutex<HashSet<ProjectId>>,
     ahead_slots: tokio::sync::Semaphore,
     kept: Mutex<HashMap<ProjectId, Kept>>,
+    kept_create: Mutex<HashMap<ProjectId, Kept>>,
 }
 
 impl Workspaces {
@@ -727,6 +728,7 @@ impl Workspaces {
                 ahead: Mutex::default(),
                 ahead_slots: tokio::sync::Semaphore::new(FETCH_AHEAD_AT_ONCE),
                 kept: Mutex::default(),
+                kept_create: Mutex::default(),
             }),
         }
     }
@@ -1175,20 +1177,36 @@ impl Inner {
 
     async fn drop_kept_except(&self, cloned: &HashSet<ProjectId>) {
         lock(&self.kept).retain(|project, _| cloned.contains(project));
-        let wanted: HashSet<String> = cloned
+        lock(&self.kept_create).retain(|project, _| cloned.contains(project));
+        let mut wanted: HashSet<String> = cloned
             .iter()
             .map(|project| format!("{project}-ahead.objects"))
             .collect();
-        let Ok(mut entries) = tokio::fs::read_dir(self.data.join("fetches")).await else {
-            return;
-        };
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.ends_with("-ahead.objects")
-                && !wanted.contains(&name)
-                && let Err(e) = remove_any(&entry.path()).await
-            {
-                tracing::warn!(path = %entry.path().display(), error = %e, "kept fetch objects could not be removed");
+        wanted.extend(
+            cloned
+                .iter()
+                .map(|project| format!("{project}-create.objects")),
+        );
+        if let Ok(mut entries) = tokio::fs::read_dir(self.data.join("fetches")).await {
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if (name.ends_with("-ahead.objects") || name.ends_with("-create.objects"))
+                    && !wanted.contains(&name)
+                    && let Err(e) = remove_any(&entry.path()).await
+                {
+                    tracing::warn!(path = %entry.path().display(), error = %e, "kept fetch objects could not be removed");
+                }
+            }
+        }
+        let wanted_cache: HashSet<String> = cloned.iter().map(ToString::to_string).collect();
+        if let Ok(mut entries) = tokio::fs::read_dir(self.data.join("worktree-cache")).await {
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !wanted_cache.contains(&name)
+                    && let Err(e) = remove_any(&entry.path()).await
+                {
+                    tracing::warn!(path = %entry.path().display(), error = %e, "worktree cache could not be removed");
+                }
             }
         }
     }
@@ -1354,16 +1372,22 @@ impl Inner {
         let project = body.project;
         let written = self
             .with_store(move |store| {
-                if !store.settings()?.projects.iter().any(|p| p.id == project) {
+                if !store
+                    .settings_shared()?
+                    .projects
+                    .iter()
+                    .any(|p| p.id == project)
+                {
                     return Ok(false);
                 }
-                let record = Record {
-                    owner: me,
-                    version: store.own_next_version()?,
-                    deleted: false,
-                    body,
-                };
-                store.apply(&AnyRecord::Workspace(record), me)?;
+                store.write_own(|version| {
+                    AnyRecord::Workspace(Record {
+                        owner: me,
+                        version,
+                        deleted: false,
+                        body,
+                    })
+                })?;
                 Ok(true)
             })
             .await?;
@@ -1377,13 +1401,14 @@ impl Inner {
     async fn write(&self, body: Workspace, deleted: bool) -> Result<(), WorkspaceError> {
         let me = self.me;
         self.with_store(move |store| {
-            let record = Record {
-                owner: me,
-                version: store.own_next_version()?,
-                deleted,
-                body,
-            };
-            store.apply(&AnyRecord::Workspace(record), me)?;
+            store.write_own(|version| {
+                AnyRecord::Workspace(Record {
+                    owner: me,
+                    version,
+                    deleted,
+                    body,
+                })
+            })?;
             Ok(())
         })
         .await
