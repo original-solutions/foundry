@@ -184,8 +184,8 @@ impl Call {
     }
 
     /// Whether what `vims` prints can hold the output of the command it runs: an `exec` that
-    /// waits for its command. A code in that output may be the command's, so it is never read
-    /// as Vims's refusal.
+    /// waits. A code in that output may be the command's, so it is Vims's refusal only when the
+    /// exec carries stdin and streamed no operation.
     pub fn runs_attached(&self) -> bool {
         self.command == "exec" && !self.args.iter().any(|arg| arg == "--no-wait")
     }
@@ -374,7 +374,7 @@ pub struct Exec {
     pub cwd: Option<String>,
     /// How long it may run, in seconds.
     pub timeout_seconds: Option<u64>,
-    /// `--no-wait`: answer with the operation at once.
+    /// `--no-wait`, unless it carries stdin: answer with the operation at once.
     pub no_wait: bool,
     /// The argv, run with no shell.
     pub argv: Vec<String>,
