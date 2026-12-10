@@ -18,13 +18,13 @@ use serde::Serialize;
 use crate::secrets::{Hider, redact};
 use crate::store::factory::relay_read;
 use crate::store::{Store, StoreError};
-use crate::sync::{lock, store_revision};
+use crate::sync::{at_one_revision, lock, store_revision};
 
 use super::{Api, ApiError, factory, on_store, shown};
 
 #[derive(Clone)]
 pub(super) struct CachedState {
-    revision: (u64, i64),
+    revision: Option<(u64, i64)>,
     online: BTreeSet<MachineId>,
     protocols: BTreeMap<MachineId, u16>,
     json: Bytes,
@@ -57,12 +57,15 @@ async fn cached_state_for(
     if let Some(revision) = rev
         && let Some(cached) = lock(&api.state_cache)
             .as_ref()
-            .filter(|c| c.revision == revision && c.online == *online && c.protocols == protocols)
+            .filter(|c| {
+                c.revision == Some(revision) && c.online == *online && c.protocols == protocols
+            })
             .cloned()
     {
         return Ok(cached);
     }
-    let (state, versions, held_at) = full_state_for(api, online).await?;
+    let ((state, versions, held_at), revision) =
+        at_one_revision(&api.store, rev, full_state_for(api, online)).await?;
     let (seq, held, state_protocols) = match &state {
         UiMessage::State {
             settings,
@@ -73,9 +76,8 @@ async fn cached_state_for(
         _ => Default::default(),
     };
     let json = Bytes::from(serde_json::to_vec(&state)?);
-    let rev_after = store_revision(&api.store).await?;
     let entry = CachedState {
-        revision: rev_after.unwrap_or((0, 0)),
+        revision,
         online: online.clone(),
         protocols: state_protocols,
         json,
@@ -84,9 +86,7 @@ async fn cached_state_for(
         seq,
         held,
     };
-    if let (Some(before), Some(after)) = (rev, rev_after)
-        && before == after
-    {
+    if entry.revision.is_some() {
         *lock(&api.state_cache) = Some(entry.clone());
     }
     Ok(entry)
@@ -441,7 +441,7 @@ async fn load_events_meta(api: &Api) -> Result<EventsMeta, StoreError> {
     let last = lock(&api.events_cache)
         .as_ref()
         .map(|s| (Arc::clone(&s.settings), Arc::clone(&s.helds)));
-    let (versions, settings, factory_at, relay_at, helds) = on_store(&api.store, |store| {
+    let load = on_store(&api.store, |store| {
         let versions = store.versions()?;
         let (last_settings, last_helds) = last.unzip();
         let settings = match last_settings {
@@ -458,13 +458,9 @@ async fn load_events_meta(api: &Api) -> Result<EventsMeta, StoreError> {
             _ => Arc::new(read_helds(store)?),
         };
         Ok((versions, settings, factory_at, relay_at, helds))
-    })
-    .await?;
-    let rev_after = store_revision(&api.store).await?;
-    let cached_rev = match (rev, rev_after) {
-        (Some(before), Some(after)) if before == after => Some(after),
-        _ => None,
-    };
+    });
+    let ((versions, settings, factory_at, relay_at, helds), cached_rev) =
+        at_one_revision(&api.store, rev, load).await?;
     *lock(&api.events_cache) = Some(SharedEvents {
         revision: cached_rev,
         versions: versions.clone(),

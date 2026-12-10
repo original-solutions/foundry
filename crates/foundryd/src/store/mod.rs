@@ -316,19 +316,12 @@ impl Store {
         self.db.changes()
     }
 
-    pub fn revision(&self) -> Result<(u64, i64), StoreError> {
-        self.db.revision()
-    }
-
-    pub(crate) fn has_faults(&self) -> bool {
+    pub fn revision(&self) -> Result<Option<(u64, i64)>, StoreError> {
         #[cfg(test)]
-        {
-            !self.faults.borrow().is_empty()
+        if !self.faults.borrow().is_empty() {
+            return Ok(None);
         }
-        #[cfg(not(test))]
-        {
-            false
-        }
+        Ok(Some(self.db.revision()?))
     }
 
     #[cfg(test)]

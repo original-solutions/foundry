@@ -4963,7 +4963,7 @@ mod perf_store_changes {
         in_each_journal(|_, mut store| {
             let mut rx = store.changes();
             let seen = *rx.borrow_and_update();
-            let (count, _) = store.revision().unwrap();
+            let (count, _) = store.revision().unwrap().unwrap();
             store
                 .db
                 .write(|tx| {
@@ -4977,7 +4977,7 @@ mod perf_store_changes {
                 })
                 .unwrap();
             assert_eq!(*rx.borrow_and_update(), seen + 1);
-            assert_eq!(store.revision().unwrap().0, count + 1);
+            assert_eq!(store.revision().unwrap().unwrap().0, count + 1);
         });
     }
 

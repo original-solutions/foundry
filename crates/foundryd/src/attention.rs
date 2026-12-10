@@ -98,7 +98,7 @@ use crate::secrets::redact;
 use crate::sessions::STUCK_AFTER;
 use crate::store::factory::relay_read;
 use crate::store::{Store, StoreError};
-use crate::sync::{OFFLINE_AFTER, Peers, as_seen, lock, on_store, store_revision};
+use crate::sync::{OFFLINE_AFTER, Peers, as_seen, at_one_revision, lock, on_store, store_revision};
 
 /// What an item is about, one per row of the spec's table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -1334,7 +1334,7 @@ impl Attention {
                 relay,
             }) => (fleet, statuses, relay, rev),
             None => {
-                let (records, settings, statuses, relay) = on_store(&self.store, {
+                let load = on_store(&self.store, {
                     let (held, online) = (Arc::clone(&self.held), online.clone());
                     move |store| {
                         let mut held = lock(&held);
@@ -1358,13 +1358,9 @@ impl Attention {
                             Arc::new(relay),
                         ))
                     }
-                })
-                .await?;
-                let rev_after = store_revision(&self.store).await?;
-                let save_rev = match (rev, rev_after) {
-                    (Some(before), Some(after)) if before == after => Some(after),
-                    _ => None,
-                };
+                });
+                let ((records, settings, statuses, relay), save_rev) =
+                    at_one_revision(&self.store, rev, load).await?;
                 let fleet = Arc::new(Fleet {
                     me: self.me,
                     records,
