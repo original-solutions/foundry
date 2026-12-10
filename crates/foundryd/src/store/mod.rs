@@ -320,16 +320,25 @@ impl Store {
         self.db.changes()
     }
 
-    pub fn revision(&self) -> Result<(u64, i64), StoreError> {
-        self.db.revision()
+    pub fn revision(&self) -> Result<Option<(u64, i64)>, StoreError> {
+        #[cfg(test)]
+        if !self.faults.borrow().is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(self.db.revision()?))
     }
 
-    pub(crate) fn fleet_revision(&self) -> Result<(u64, i64), StoreError> {
-        self.db.fleet_revision()
+    pub(crate) fn fleet_revision(&self) -> Result<Option<(u64, i64)>, StoreError> {
+        #[cfg(test)]
+        if !self.faults.borrow().is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(self.db.fleet_revision()?))
     }
 
     pub fn settings_shared(&self) -> Result<Arc<SharedSettings>, StoreError> {
-        if self.has_faults() {
+        #[cfg(test)]
+        if !self.faults.borrow().is_empty() {
             return Ok(Arc::new(self.settings()?));
         }
         let rev = self.db.settings_revision()?;
@@ -345,17 +354,6 @@ impl Store {
         let loaded = Arc::new(self.settings()?);
         *self.settings_cache.borrow_mut() = Some((rev, Arc::clone(&loaded)));
         Ok(loaded)
-    }
-
-    pub(crate) fn has_faults(&self) -> bool {
-        #[cfg(test)]
-        {
-            !self.faults.borrow().is_empty()
-        }
-        #[cfg(not(test))]
-        {
-            false
-        }
     }
 
     #[cfg(test)]

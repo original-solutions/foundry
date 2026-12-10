@@ -26,7 +26,7 @@ impl Ledger {
     /// [`runs`] of the ledger's store.
     pub fn runs(&self, repo: &str) -> Result<Vec<RunInfo>, StoreError> {
         let key = repo.to_ascii_lowercase();
-        let revision = super::cache_revision(&self.lock())?;
+        let revision = self.lock().revision()?;
         if let Some(revision) = revision {
             let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(hit) = cache.at(revision).and_then(|c| c.runs.get(&key)) {
@@ -36,7 +36,7 @@ impl Ledger {
         let listed = runs_with_events(&self.store, repo)?;
         if !listed.has_unreadable
             && let Some(revision) = revision
-            && super::cache_revision(&self.lock())? == Some(revision)
+            && self.lock().revision()? == Some(revision)
         {
             let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
             let cache = cache.at_mut(revision);

@@ -105,13 +105,6 @@ impl LedgerCache {
     }
 }
 
-pub(super) fn cache_revision(store: &Store) -> Result<Option<(u64, i64)>, StoreError> {
-    if store.has_faults() {
-        return Ok(None);
-    }
-    store.revision().map(Some)
-}
-
 /// What a ledger has read of one run's events: all a write needs, so the run's history is read
 /// once and each later write reads only what was stored since.
 ///
@@ -260,7 +253,7 @@ impl Ledger {
         // run never cross. What the ledger has read of the run is locked inside it, always in
         // that order.
         let mut store = self.lock();
-        let before = cache_revision(&store)?;
+        let before = store.revision()?;
         let mut tallies = self.tallies.lock().unwrap_or_else(PoisonError::into_inner);
         let tally = tallies.entry(run.clone()).or_default();
         // Only the events stored since the ledger last read the run are read, so a write does
@@ -295,7 +288,7 @@ impl Ledger {
         if applied == Applied::Stored {
             tally.take(self.me, version, &written);
             tally.settle();
-            let after = cache_revision(&store).ok().flatten();
+            let after = store.revision().ok().flatten();
             let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
             match (before, after) {
                 (Some(before), Some(after)) if cache.at(before).is_some() => {

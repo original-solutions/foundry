@@ -23,7 +23,7 @@ impl Ledger {
     /// written under, then by its writer's factory version. Never by time.
     pub fn read(&self, run: &RunId) -> Result<Vec<RunEvent>, StoreError> {
         let store = self.lock();
-        let revision = super::cache_revision(&store)?;
+        let revision = store.revision()?;
         if let Some(revision) = revision {
             let cache = self
                 .cache

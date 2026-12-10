@@ -391,11 +391,7 @@ impl StoreView {
         online: BTreeSet<MachineId>,
         unreachable: BTreeMap<MachineId, Duration>,
     ) -> Result<StoreView, StoreError> {
-        let revision = if store.has_faults() {
-            None
-        } else {
-            Some(store.fleet_revision()?)
-        };
+        let revision = store.fleet_revision()?;
         if let Some(revision) = revision
             && let Some((at, owner, view)) = &kept.0
             && *at == revision
