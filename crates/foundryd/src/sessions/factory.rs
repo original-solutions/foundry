@@ -22,11 +22,11 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{Record, Session};
 use foundry_proto::state::SessionState;
 
-use super::{Inner, SessionError, Sessions, blocking, claude, has_ended, lock, turns};
+use super::{Inner, Live, SessionError, Sessions, blocking, claude, has_ended, lock, turns};
 use crate::factory::messages::Message;
 use crate::git_auth::{self, GitAuth};
 use crate::terminals::TerminalError;
@@ -886,6 +886,18 @@ impl Sessions {
     /// and another workspace's factory session are left alone. A terminal already gone counts
     /// as ended. Every close is tried; the first other failure is given.
     pub async fn end_factory(&self, workspace: WorkspaceId) -> Result<(), SessionError> {
+        self.end_factory_sessions(workspace, true).await
+    }
+
+    pub async fn cut_off_factory(&self, workspace: WorkspaceId) -> Result<(), SessionError> {
+        self.end_factory_sessions(workspace, false).await
+    }
+
+    async fn end_factory_sessions(
+        &self,
+        workspace: WorkspaceId,
+        on_purpose: bool,
+    ) -> Result<(), SessionError> {
         // One lock for both: a start that has not yet marked its session sees the new
         // generation and gives up, and one that has is in the snapshot.
         let marked: Vec<SessionId> = {
@@ -910,20 +922,14 @@ impl Sessions {
         }
         let mut failed = None;
         for (live, terminal) in terminals {
-            let running = matches!(
-                self.inner.on_store(move |store| store.terminal(terminal)).await,
-                Ok(Some(record)) if !has_ended(&record)
-            );
-            if running {
-                live.ending_on_purpose.fetch_add(1, Ordering::SeqCst);
-            }
-            let closed = self.inner.terminals.close(terminal).await;
-            if running {
-                if closed.is_ok() {
-                    live.ended_on_purpose.store(true, Ordering::SeqCst);
-                }
-                live.ending_on_purpose.fetch_sub(1, Ordering::SeqCst);
-            }
+            let closed = if on_purpose {
+                let inner = self.inner.clone();
+                tokio::spawn(async move { inner.close_on_purpose(&live, terminal).await })
+                    .await
+                    .unwrap_or_else(|error| Err(error.into()))
+            } else {
+                self.inner.terminals.close(terminal).await
+            };
             match closed {
                 Ok(()) | Err(TerminalError::Gone(_) | TerminalError::Unknown(_)) => {}
                 Err(error) => {
@@ -936,6 +942,28 @@ impl Sessions {
 }
 
 impl Inner {
+    async fn close_on_purpose(
+        &self,
+        live: &Live,
+        terminal: TerminalId,
+    ) -> Result<(), TerminalError> {
+        let running = matches!(
+            self.on_store(move |store| store.terminal(terminal)).await,
+            Ok(Some(record)) if !has_ended(&record)
+        );
+        if running {
+            live.ending_on_purpose.fetch_add(1, Ordering::SeqCst);
+        }
+        let closed = self.terminals.close(terminal).await;
+        if running {
+            if closed.is_ok() {
+                live.ended_on_purpose.store(true, Ordering::SeqCst);
+            }
+            live.ending_on_purpose.fetch_sub(1, Ordering::SeqCst);
+        }
+        closed
+    }
+
     /// Tests: the home whose git setup and factory-build skill a factory start reads. Tests only.
     pub(super) fn git_home(&self) -> Option<PathBuf> {
         #[cfg(test)]
@@ -6139,6 +6167,38 @@ exec "$agent" "$@""#;
 
             assert!(refused.is_err(), "{refused:?}");
             assert_eq!(ended(&f, id).await, Some(SessionState::Failed));
+        }
+
+        #[tokio::test]
+        async fn an_end_factory_dropped_mid_close_still_lowers_the_count_and_ends_finished() {
+            let f = Fx::new("- wait_input\n").await;
+            let w = WorkspaceId::random();
+            let id = f.start_factory(w, ProjectId::random()).await;
+            let live = f.sessions.inner.live(id).unwrap();
+
+            let mut end = Box::pin(f.sessions.end_factory(w));
+            let mut raised = false;
+            for _ in 0..2000 {
+                let polled =
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(end.as_mut().poll(cx))).await;
+                assert!(
+                    polled.is_pending(),
+                    "end_factory ended before the count was raised"
+                );
+                if live.ending_on_purpose.load(Ordering::SeqCst) > 0 {
+                    raised = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            assert!(raised, "end_factory never raised the count");
+            drop(end);
+
+            assert_eq!(ended(&f, id).await, Some(SessionState::Finished));
+            until("the count to fall back", || {
+                live.ending_on_purpose.load(Ordering::SeqCst) == 0
+            })
+            .await;
         }
 
         #[tokio::test]
