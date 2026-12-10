@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord } from "./api";
 import { fleet, locate } from "./fleet";
-import { TerminalActions, TerminalMenu, TerminalMenuButton } from "./TerminalMenu";
+import { TerminalActions, TerminalMenu, TerminalMenuButton, WorkspaceMenu } from "./TerminalMenu";
 import { ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { fakeDaemon, json, renderApp } from "./test-utils";
 
@@ -127,5 +127,42 @@ describe("TerminalMenu", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(calls).toEqual([]);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("defers menu DOM work until opened and respects row claim over card menu", async () => {
+    daemon();
+    const machines = fleet(ended, settings(), {}, [ME]);
+    const machine = machines[0];
+    const ws = machine.workspaces[0];
+    await renderApp(
+      <TerminalActions machines={machines} stale={false} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+        <WorkspaceMenu workspace={ws} machine={machine} leaving={false}>
+          <article aria-label={ws.name}>
+            <TerminalMenu id="t1">
+              <a href="/terminals/t1">row t1</a>
+            </TerminalMenu>
+          </article>
+        </WorkspaceMenu>
+      </TerminalActions>,
+      "/",
+    );
+
+    const card = screen.getByRole("article", { name: ws.name });
+    const link = screen.getByRole("link", { name: "row t1" });
+    expect(card.getAttribute("data-state")).toBeNull();
+    expect(link.getAttribute("data-state")).toBeNull();
+
+    fireEvent.contextMenu(link);
+    const termMenu = await screen.findByRole("menu");
+    expect(within(termMenu).getAllByRole("menuitem").map((i) => i.textContent)).toContain("Open");
+
+    fireEvent.keyDown(termMenu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    fireEvent.contextMenu(card);
+    const wsMenu = await screen.findByRole("menu");
+    const wsItems = within(wsMenu).getAllByRole("menuitem").map((i) => i.textContent);
+    expect(wsItems).toContain("Changes in fix login");
+    expect(wsItems).not.toContain("Open");
   });
 });

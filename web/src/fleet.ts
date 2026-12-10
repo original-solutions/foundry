@@ -388,13 +388,37 @@ export interface Located {
   glyph: Glyph;
 }
 
-export function locate(machines: MachineView[], id: string, sessions?: HostSession[], manual?: ManualWorkspace[]): Located | undefined {
+const locatedCache = new WeakMap<MachineView[], Map<string, Located>>();
+
+function locatedMap(machines: MachineView[]): Map<string, Located> {
+  const cached = locatedCache.get(machines);
+  if (cached) return cached;
+  const map = new Map<string, Located>();
   for (const machine of machines) {
     for (const workspace of machine.workspaces) {
-      const row = rows(workspace).find((r) => r.terminal === id);
-      if (row) return { machine, workspace, session: row.session, name: row.name, title: row.title, label: row.label, fullLabel: row.fullLabel, glyph: row.glyph };
+      for (const row of rows(workspace)) {
+        if (!map.has(row.terminal)) {
+          map.set(row.terminal, {
+            machine,
+            workspace,
+            session: row.session,
+            name: row.name,
+            title: row.title,
+            label: row.label,
+            fullLabel: row.fullLabel,
+            glyph: row.glyph,
+          });
+        }
+      }
     }
   }
+  locatedCache.set(machines, map);
+  return map;
+}
+
+export function locate(machines: MachineView[], id: string, sessions?: HostSession[], manual?: ManualWorkspace[]): Located | undefined {
+  const direct = locatedMap(machines).get(id);
+  if (direct) return direct;
   const relay = newestHostSession(sessions, id);
   const owner = relay && machines.find((m) => m.id === relay.owner);
   if (!relay || !owner) return undefined;
@@ -406,11 +430,14 @@ export function locate(machines: MachineView[], id: string, sessions?: HostSessi
 }
 
 function numbered(names: string[]): string[] {
+  const totals = new Map<string, number>();
+  for (const name of names) totals.set(name, (totals.get(name) ?? 0) + 1);
   const seen = new Map<string, number>();
   return names.map((name) => {
+    if ((totals.get(name) ?? 0) <= 1) return name;
     const n = (seen.get(name) ?? 0) + 1;
     seen.set(name, n);
-    return names.indexOf(name) === names.lastIndexOf(name) ? name : `${name} ${n}`;
+    return `${name} ${n}`;
   });
 }
 
@@ -431,7 +458,11 @@ const rests: Glyph[] = ["ready", "done"];
 
 const atRest = (glyph: Glyph): boolean => glyph === "done" || glyph === "failed" || glyph === "ready";
 
+const rowsCache = new WeakMap<WorkspaceView, Row[]>();
+
 export function rows(workspace: WorkspaceView): Row[] {
+  const cached = rowsCache.get(workspace);
+  if (cached) return cached;
   const run = workspace.factory;
   const stage = run && runStage(run);
   const staged = (glyph: Glyph): boolean => !!run && !!stage && atRest(glyph);
@@ -441,7 +472,7 @@ export function rows(workspace: WorkspaceView): Row[] {
     const fullLabel = live ? `${label} — ${stage.full}. ${owned}` : glyph === "failed" ? `${label} — ${stage.full}` : stage.full;
     return { label: stage.label, fullLabel };
   };
-  return [
+  const built: Row[] = [
     ...workspace.sessions.map((s) => {
       const glyph = sessionGlyph[s.state];
       return { terminal: s.terminal, session: s.id, name: s.name, title: s.title, since: staged(glyph) ? undefined : s.since, now: busy.includes(glyph) ? s.now : undefined, said: rests.includes(glyph) ? s.said : undefined, ...told(sessionLabelIn(s.state, workspace.factory), glyph, "The factory runs this session and archives its workspace when the run moves on."), glyph };
@@ -451,6 +482,8 @@ export function rows(workspace: WorkspaceView): Row[] {
       return { terminal: t.id, name: t.name, ...told(terminalLabel(t.state, t.exitCode), glyph, `The factory archives this workspace, and this ${shellWord(workspace.name)} with it, when the run moves on.`), glyph };
     }),
   ];
+  rowsCache.set(workspace, built);
+  return built;
 }
 
 const LABEL_ROOM = 32;

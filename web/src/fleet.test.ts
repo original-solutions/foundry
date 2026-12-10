@@ -925,3 +925,19 @@ describe("apply and the relay records", () => {
     expect(state.factory?.p1.generation).toBe(1);
   });
 });
+
+describe("rows and locate caching", () => {
+  it("reuses the computed rows array and located entry for an immutable fleet snapshot", () => {
+    const records: AnyRecord[] = [sample(ME, 1)];
+    for (let i = 0; i < 40; i += 1) {
+      records.push(workspace(ME, `w-${i}`, `ws-${i}`));
+      records.push(terminal(ME, `t-${i}`, `w-${i}`, "running"));
+      records.push(session(ME, `s-${i}`, `w-${i}`, `t-${i}`, "working", { model: "sonnet" }));
+    }
+    const machines = fleet(records, settings(), {}, [ME]);
+    const firstWorkspace = machines[0].workspaces[0];
+    expect(rows(firstWorkspace)).toBe(rows(firstWorkspace));
+    expect(locate(machines, "t-39")).toBe(locate(machines, "t-39"));
+    expect(locate(machines, "missing")).toBeUndefined();
+  });
+});
