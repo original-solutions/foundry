@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { createContext, useContext, useEffect, useRef, type MouseEvent } from "react";
+import { createContext, useContext, useEffect, useRef } from "react";
 import { machineQuery } from "./api";
 import { branchOf, locate, type MachineView } from "./fleet";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
@@ -9,15 +9,6 @@ import { TerminalPane } from "./TerminalPane";
 export const BoardPeeking = createContext<{ peeked?: string; peek: (terminal: string) => void } | undefined>(undefined);
 
 export const usePeeking = () => useContext(BoardPeeking);
-
-export function peekOnClick(peeking: ReturnType<typeof usePeeking>, terminal: string) {
-  if (!peeking) return undefined;
-  return (event: MouseEvent) => {
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    peeking.peek(terminal);
-  };
-}
 
 export const PEEKS = { "data-peeks": "" } as const;
 

@@ -1,18 +1,19 @@
-import { Link } from "@tanstack/react-router";
-import { useId } from "react";
+import { memo, useId } from "react";
 import { buttonShape, pressed } from "./Modal";
-import { useCardChanges, useCardPr, useOnScreen } from "./cardChanges";
+import { useCardChanges, useCardPr, useCardRereads, useOnScreen } from "./cardChanges";
 import { totals } from "./changes";
 import type { Card } from "./lanes";
 import { words } from "./labels";
 import { Now } from "./Now";
 import { glyphFill, glyphText, StateGlyph, StateLabel } from "./StateGlyph";
-import { TerminalMenu, useTerminalActions } from "./TerminalMenu";
+import { TerminalMenu } from "./TerminalMenu";
 import { readStored, store } from "./storage";
 import { ProjectFace } from "./ProjectFace";
 import { branchOf } from "./fleet";
 import { FactoryMark, OpenPrLink, RunPr } from "./FactoryMark";
-import { PEEKS, peekOnClick, usePeeking } from "./BoardPeek";
+import { PEEKS, usePeeking } from "./BoardPeek";
+import { sameBy, sameCard } from "./same";
+import { TerminalLink } from "./TerminalLink";
 
 export type Layout = "cards" | "list";
 const LAYOUT_KEY = "foundry.layout";
@@ -50,14 +51,29 @@ export function LayoutSwitch({ layout, onPick }: { layout: Layout; onPick: (layo
   );
 }
 
-export function WorkspaceLine({ card, showMachine, onChanges, arrived = false }: { card: Card; showMachine: boolean; onChanges: (workspace: string) => void; arrived?: boolean }) {
+export interface ShownProps {
+  card: Card;
+  showMachine: boolean;
+  onChanges: (workspace: string) => void;
+  arrived?: boolean;
+  leaving: boolean;
+  hereId?: string;
+  knownHere: boolean;
+  onNavigate: (terminalId: string) => void;
+}
+
+export const sameShown = sameBy<ShownProps>({ card: sameCard, showMachine: true, onChanges: true, arrived: true, leaving: true, hereId: true, knownHere: true, onNavigate: true });
+
+export const WorkspaceLine = memo(function WorkspaceLine({ card, showMachine, onChanges, arrived = false, leaving, hereId, knownHere, onNavigate }: ShownProps) {
   const id = useId();
   const [ref, onScreen] = useOnScreen<HTMLElement>();
   const { workspace, machine, rows, lead } = card;
-  const here = useTerminalActions()?.here === machine.id;
-  const changes = useCardChanges(card, here && onScreen);
-  const pr = useCardPr(card, onScreen);
+  const here = hereId === machine.id;
+  const changes = useCardChanges(card, here && onScreen, leaving);
+  const pr = useCardPr(card, onScreen, leaving, knownHere);
+  useCardRereads(card, leaving);
   const peeking = usePeeking();
+  const openTerminal = peeking ? peeking.peek : onNavigate;
   const none = here ? !changes.leaving && !changes.error && changes.data !== undefined && changes.data.files.length === 0 && changes.data.commits.length === 0 : !changes.leaving;
   const shown = rows.slice(0, rows.length > GLYPHS_ROOM ? GLYPHS_ROOM - 1 : GLYPHS_ROOM);
   const run = workspace.factory;
@@ -67,24 +83,23 @@ export function WorkspaceLine({ card, showMachine, onChanges, arrived = false }:
       ref={ref}
       {...(run ? { "aria-label": workspace.name } : { "aria-labelledby": id })}
       data-arrived={arrived || undefined}
-      className={`relative grid grid-cols-[3rem_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 py-2 pr-3 pl-4 transition-colors hover:bg-neutral-800/40 md:grid-cols-[4.5rem_minmax(0,16rem)_minmax(0,1fr)_auto] ${arrived ? "motion-safe:animate-arrive" : ""}`}
+      className={`relative grid grid-cols-[3rem_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 py-2 pr-3 pl-4 transition-colors [content-visibility:auto] [contain-intrinsic-size:auto_44px] hover:bg-neutral-800/40 md:grid-cols-[4.5rem_minmax(0,16rem)_minmax(0,1fr)_auto] ${arrived ? "motion-safe:animate-arrive" : ""}`}
     >
       <span aria-hidden="true" className={`absolute inset-y-0 left-0 w-1 ${lead ? glyphFill[lead.glyph] : "bg-neutral-800"}`} />
       <span className="row-span-2 flex flex-wrap items-center self-start md:row-span-1 md:self-center">
         {shown.map((row) => (
           <TerminalMenu key={row.terminal} id={row.terminal}>
-            <Link
-              to="/terminals/$terminalId"
-              params={{ terminalId: row.terminal }}
+            <TerminalLink
+              terminal={row.terminal}
+              onOpen={openTerminal}
               aria-label={`${row.name} ${row.fullLabel}`}
               title={`${row.name}: ${row.fullLabel}${row.title ? ` · ${row.title}` : ""}`}
               {...PEEKS}
-              onClick={peekOnClick(peeking, row.terminal)}
               aria-current={peeking?.peeked === row.terminal ? "true" : undefined}
               className={`grid size-6 place-items-center rounded hover:bg-neutral-800 ${peeking?.peeked === row.terminal ? "bg-neutral-800 ring-1 ring-sky-400" : ""}`}
             >
               <StateGlyph glyph={row.glyph} />
-            </Link>
+            </TerminalLink>
           </TerminalMenu>
         ))}
         {rows.length > shown.length && <span className="w-6 text-center text-[11px] text-neutral-500">+{rows.length - shown.length}</span>}
@@ -93,9 +108,9 @@ export function WorkspaceLine({ card, showMachine, onChanges, arrived = false }:
         <span className="flex min-w-0 items-baseline gap-2">
           <h3 id={id} className="min-w-0 truncate text-sm font-semibold text-neutral-100">
             {lead ? (
-              <Link to="/terminals/$terminalId" params={{ terminalId: lead.terminal }} {...PEEKS} onClick={peekOnClick(peeking, lead.terminal)} className="hover:underline hover:decoration-neutral-600 hover:underline-offset-4">
+              <TerminalLink terminal={lead.terminal} onOpen={openTerminal} {...PEEKS} className="hover:underline hover:decoration-neutral-600 hover:underline-offset-4">
                 {title}
-              </Link>
+              </TerminalLink>
             ) : (
               title
             )}
@@ -141,7 +156,7 @@ export function WorkspaceLine({ card, showMachine, onChanges, arrived = false }:
       )}
     </article>
   );
-}
+}, sameShown);
 
 function Doing({ row }: { row: Card["rows"][number] }) {
   if (row.now) return <Now step={row.now} className="min-w-0 flex-1" />;

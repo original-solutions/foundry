@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ApiError, trailQuery, type Mark } from "./api";
 import { buttonShape, pressed } from "./Modal";
 import { addsSteps, busy, type Glyph } from "./labels";
@@ -213,13 +213,50 @@ function End({ turn, running, newest, session }: { turn: Turn; running: boolean;
   return newest ? null : <p className="mt-1.5 text-xs text-neutral-500">Ended without finishing its turn</p>;
 }
 
+const FRESH_ENOUGH = 1000;
+
+interface SharedClock {
+  now: number;
+  timer?: ReturnType<typeof setInterval>;
+  listeners: Set<() => void>;
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: () => number;
+}
+
+const clocks = new Map<number, SharedClock>();
+
+function getClock(every: number): SharedClock {
+  const known = clocks.get(every);
+  if (known) return known;
+  const clock: SharedClock = {
+    now: Date.now(),
+    listeners: new Set(),
+    subscribe: (listener) => {
+      const at = Date.now();
+      if (clock.listeners.size === 0 || Math.abs(at - clock.now) >= FRESH_ENOUGH) clock.now = at;
+      if (clock.listeners.size === 0) {
+        clock.timer = setInterval(() => {
+          clock.now = Date.now();
+          for (const notify of clock.listeners) notify();
+        }, every);
+      }
+      clock.listeners.add(listener);
+      return () => {
+        clock.listeners.delete(listener);
+        if (clock.listeners.size > 0) return;
+        clearInterval(clock.timer);
+        clock.timer = undefined;
+      };
+    },
+    getSnapshot: () => clock.now,
+  };
+  clocks.set(every, clock);
+  return clock;
+}
+
 export function useNow(every = 5000): number {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), every);
-    return () => clearInterval(id);
-  }, [every]);
-  return now;
+  const clock = getClock(every);
+  return useSyncExternalStore(clock.subscribe, clock.getSnapshot);
 }
 
 export function StepsIcon({ className = "" }: { className?: string }) {

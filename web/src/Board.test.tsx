@@ -6,7 +6,7 @@ import { createContext, useContext, type ComponentProps } from "react";
 import type { AnyRecord, Changes, HostSession, ManualWorkspace, SessionState, Shipping } from "./api";
 import { attachCommand } from "./HostRunCard";
 import { archiveOf } from "./Archive";
-import { useCardPr } from "./cardChanges";
+import { useCardPr, useCardRereads } from "./cardChanges";
 import { buttonShape, pressed } from "./Modal";
 import { Board, BOARD_BUSY_EVERY } from "./Board";
 import { ComposerDraftsProvider } from "./composerDraft";
@@ -535,6 +535,17 @@ describe("Board", () => {
     const before = changesOf("w1");
     update(fleet(shellClosed(records("idle")), settings()));
     await waitFor(() => expect(changesOf("w1")).toBe(before + 1));
+  });
+
+  it("reads a card's changes again when one of its agents rests while another works, though another view read them a moment before", async () => {
+    const client = new QueryClient();
+    client.setQueryData(["changes", "w1"], { base: "main", commits: [], files: [] } satisfies Changes);
+    const two = (state: SessionState) => [...records(state), session(ME, "s2", "w1", "t2", "working")];
+    const { update } = await show(fleet(two("working"), settings()), vi.fn(), {}, true, "/", client);
+    await act(async () => {});
+    expect(changesOf("w1")).toBe(0);
+    update(fleet(two("idle"), settings()));
+    await waitFor(() => expect(changesOf("w1")).toBe(1));
   });
 
   it("reads nothing again for a workspace the daemon answered 404 when one of its terminals changes state", async () => {
@@ -1916,11 +1927,12 @@ describe("A card's pull request", () => {
     expect((await within(beside).findByRole("link", { name: "PR #7" })).getAttribute("href")).toBe("https://github.com/o/r/pull/7");
   });
 
-  it("reads a pull request again when a terminal changes state wherever its link is shown, with no other hook beside it", async () => {
+  it("reads a pull request again when a terminal changes state wherever its link is shown with the card's rereads", async () => {
     const client = new QueryClient();
     const of = (state: SessionState) => cards(fleet(peer(state), two())).find((c) => c.workspace.id === "w8")!;
     function Link({ card }: { card: Card }) {
-      const pr = useCardPr(card, true);
+      const pr = useCardPr(card, true, false, true);
+      useCardRereads(card, false);
       return pr ? <a href={pr.url}>PR #{pr.number}</a> : null;
     }
     const view = render(

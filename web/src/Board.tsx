@@ -1,7 +1,7 @@
 import { useMutation, useMutationState, useQuery, type MutationState } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { ARCHIVE_ICON, startsIn, TerminalMenu, useTerminalActions, WorkspaceMenu } from "./TerminalMenu";
-import { Children, useCallback, useId, useState } from "react";
+import { ARCHIVE_ICON, startsIn, TerminalMenu, useCardCommands, useTerminalActions, WorkspaceMenu } from "./TerminalMenu";
+import { Children, memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { cards, emptyLane, glance, hostRuns, laneOf, laneOrder, laneSize, lanes, openPrs, type Card, type Lane, type OpenPr } from "./lanes";
 import { HostRunCard, RelayCard, RunCard } from "./HostRunCard";
 import { buttonShape, viewLook } from "./Modal";
@@ -9,15 +9,15 @@ import { StepChips } from "./NextSteps";
 import { nextSteps } from "./next";
 import { needing } from "./needing";
 import { shipLanes, useStaged, type ShipLane } from "./staged";
-import { archiveKey, useArchive, useLeaving } from "./Archive";
+import { archiveKey, useArchive } from "./Archive";
 import { ended } from "./ends";
 import { ShipLine } from "./Shipping";
 import { shippingQuery } from "./shippingRead";
 import { branchOf, factoryLetsGo, locate, newestHostSessions, rows as rowsOf, type EndedSession, type FactoryRun, type MachineView } from "./fleet";
 import { MD, useMediaQuery } from "./media";
-import type { Changes, FactoryStatus, HostSession, MachineHeld, ManualWorkspace, Project, SharedSettings } from "./api";
+import type { FactoryStatus, HostSession, MachineHeld, ManualWorkspace, Project, SharedSettings } from "./api";
 import { FactoryMark, OpenPrLink, RunPr } from "./FactoryMark";
-import { BoardPeek, BoardPeeking, PEEKS, peekOnClick, usePeeking } from "./BoardPeek";
+import { BoardPeek, BoardPeeking, PEEKS, usePeeking } from "./BoardPeek";
 import { Composer, useCreateWorkspace } from "./Composer";
 import { couldNot, needsYou, plural, sessionGlyph, sessionLabel, words, type Glyph } from "./labels";
 import { useNow } from "./StepsPanel";
@@ -27,8 +27,9 @@ import { Named, Now } from "./Now";
 import { reply } from "./reply";
 import { Said } from "./Said";
 import { BOARD_BUSY_EVERY } from "./poll";
-import { useCardChanges, useCardPr, useOnScreen } from "./cardChanges";
-import { LayoutSwitch, loadLayout, saveLayout, WorkspaceLine, type Layout } from "./BoardList";
+import { useCardChanges, useCardPr, useCardRereads, useOnScreen } from "./cardChanges";
+import { TerminalLink, useOpenTerminal } from "./TerminalLink";
+import { LayoutSwitch, loadLayout, sameShown, saveLayout, WorkspaceLine, type Layout, type ShownProps } from "./BoardList";
 import { Timeline } from "./Timeline";
 import { ProjectFace } from "./ProjectFace";
 import { FleetAlerts, SectionHead, useFleetAlerts } from "./attention/AttentionList";
@@ -157,7 +158,8 @@ export function Board({
       select: (m) => String(m.options.mutationKey?.[1]),
     }),
   );
-  const here = useTerminalActions()?.here;
+  const terminals = useTerminalActions();
+  const here = terminals?.here;
   const staged = useStaged(
     all,
     here,
@@ -171,8 +173,16 @@ export function Board({
   const peek = useCallback((terminal: string) => setPeeked((now) => (now === terminal ? undefined : terminal)), []);
   const wide = useMediaQuery(MD, true);
   const covered = !wide && peeked !== undefined && locate(fleetWide, peeked) !== undefined;
+  const peekingValue = useMemo(() => ({ peeked, peek }), [peeked, peek]);
+  const openTerminal = useOpenTerminal();
+  const knownHere = !terminals || here !== undefined;
+  const latestChanges = useRef(onChanges);
+  useEffect(() => {
+    latestChanges.current = onChanges;
+  });
+  const showChanges = useCallback((workspace: string) => latestChanges.current(workspace), []);
   return (
-    <BoardPeeking.Provider value={{ peeked, peek }}>
+    <BoardPeeking.Provider value={peekingValue}>
     <div className="absolute inset-0 flex flex-col">
       <div className={`min-h-0 flex-1 overflow-y-auto ${peeked && locate(fleetWide, peeked) ? "md:mr-peek" : ""}`} inert={covered || undefined}>
         <div className="mx-auto flex max-w-7xl flex-col gap-7 px-4 pt-4 pb-16 md:px-6 md:pt-6">
@@ -200,7 +210,7 @@ export function Board({
                     return (
                       <LaneSection key={lane} title={name} hint={hint} tone={tone} icon={<StageMark lane={lane} />} count={cards.length} list={layout === "list"}>
                         {cards.map((card) => (
-                          <Shown key={`${card.workspace.id}:${lane}`} card={card} showMachine={several} onChanges={onChanges} arrived={staged.arrived[card.workspace.id] === lane} />
+                          <Shown key={`${card.workspace.id}:${lane}`} card={card} showMachine={several} onChanges={showChanges} arrived={staged.arrived[card.workspace.id] === lane} leaving={leaving.has(card.workspace.id)} hereId={here} knownHere={knownHere} onNavigate={openTerminal} />
                         ))}
                       </LaneSection>
                     );
@@ -218,7 +228,7 @@ export function Board({
                       actions={lane === "quiet" ? <Tidy over={over} empty={empty} stale={stale} sweep={sweep} /> : undefined}
                     >
                       {[
-                        ...cards.map((card) => <Shown key={card.workspace.id} card={card} showMachine={several} onChanges={onChanges} />),
+                        ...cards.map((card) => <Shown key={card.workspace.id} card={card} showMachine={several} onChanges={showChanges} leaving={leaving.has(card.workspace.id)} hereId={here} knownHere={knownHere} onNavigate={openTerminal} />),
                         ...runs.map((pr) => <PrRun key={pr.run} pr={pr} machine={several ? fleetWide.find((m) => m.id === pr.machine)?.name : undefined} list={layout === "list"} />),
                         ...hosts.map((run) => <HostRunCard key={run.run} run={run} machine={several ? fleetWide.find((m) => m.id === run.machine)?.name : undefined} list={layout === "list"} />),
                         ...relays
@@ -415,34 +425,51 @@ function Tidy({ over, empty, stale, sweep }: { over: string[]; empty: string[]; 
   );
 }
 
-function WorkspaceCard({ card, showMachine, arrived = false }: { card: Card; showMachine: boolean; arrived?: boolean }) {
+function CardPrBadge({ card, leaving, known }: { card: Card; leaving: boolean; known: boolean }) {
+  const pr = useCardPr(card, true, leaving, known);
+  return <OpenPrLink pr={pr} />;
+}
+
+function CardIdleSteps({ card, row, leaving, statesKey }: { card: Card; row: Card["rows"][number]; leaving: boolean; statesKey: string }) {
+  const { data: changes } = useCardChanges(card, true, leaving);
+  const { data: shipping } = useQuery({ ...shippingQuery(card.workspace.id), enabled: false });
+  const steps = changes ? nextSteps(changes, shipping) : [];
+  if (steps.length === 0) return null;
+  return (
+    <div className="pt-1 pb-1.5 pl-9">
+      <StepChips key={statesKey} steps={steps} name={row.name} send={(prompt) => reply(row.terminal, prompt)} look="card" />
+    </div>
+  );
+}
+
+const WorkspaceCard = memo(function WorkspaceCard({ card, showMachine, arrived = false, leaving, hereId, knownHere, onNavigate }: ShownProps) {
   const id = useId();
   const [ref, onScreen] = useOnScreen<HTMLElement>();
   const { workspace, machine, rows, lead } = card;
   const shown = rows.slice(0, ROWS_SHOWN);
-  const terminals = useTerminalActions();
-  const leaving = useLeaving(workspace.id);
-  const here = terminals?.here === machine.id;
-  const starts = !!terminals && startsIn(machine, terminals.here) && !leaving;
-  const pr = useCardPr(card, onScreen);
+  const commands = useCardCommands();
+  const here = hereId === machine.id;
+  const starts = !!commands && startsIn(machine, hereId) && !leaving;
   const idle = here && !leaving ? rows.find((r) => r.session && r.glyph === "ready") : undefined;
-  const { data: changes } = useCardChanges(card, onScreen && !!idle);
   const peeking = usePeeking();
   const run = workspace.factory;
+  const showPr = onScreen && !leaving && workspace.factory?.prUrl === undefined;
+  useCardRereads(card, leaving);
+  const openTerminal = peeking ? peeking.peek : onNavigate;
   const opener = (text: string) =>
     lead ? (
-      <Link to="/terminals/$terminalId" params={{ terminalId: lead.terminal }} {...PEEKS} onClick={peekOnClick(peeking, lead.terminal)} className="hover:underline hover:decoration-neutral-600 hover:underline-offset-4">
+      <TerminalLink terminal={lead.terminal} onOpen={openTerminal} {...PEEKS} className="hover:underline hover:decoration-neutral-600 hover:underline-offset-4">
         {text}
-      </Link>
+      </TerminalLink>
     ) : (
       text
     );
-  const archive = terminals && (
+  const archive = commands && (
     <button
       type="button"
       aria-label={`Archive ${workspace.name}`}
       title={words.archive}
-      onClick={() => terminals.archive(workspace.id)}
+      onClick={() => commands.archive(workspace.id)}
       className="-my-1 grid size-6 shrink-0 place-items-center self-center rounded text-neutral-500 hover:bg-neutral-800 hover:text-neutral-100 pointer-fine:opacity-0 pointer-fine:group-focus-within/card:opacity-100 pointer-fine:group-hover/card:opacity-100"
     >
       <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -456,7 +483,7 @@ function WorkspaceCard({ card, showMachine, arrived = false }: { card: Card; sho
       ref={ref}
       {...(run ? { "aria-label": workspace.name } : { "aria-labelledby": id })}
       data-arrived={arrived || undefined}
-      className={`group/card relative flex flex-col overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/60 transition-colors hover:border-neutral-700 ${arrived ? "motion-safe:animate-arrive" : ""}`}
+      className={`group/card relative flex flex-col overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/60 transition-colors [content-visibility:auto] [contain-intrinsic-size:auto_132px] hover:border-neutral-700 ${arrived ? "motion-safe:animate-arrive" : ""}`}
     >
       <span aria-hidden="true" className={`absolute inset-y-0 left-0 w-1 ${lead ? glyphFill[lead.glyph] : "bg-neutral-800"}`} />
       {run ? (
@@ -471,7 +498,7 @@ function WorkspaceCard({ card, showMachine, arrived = false }: { card: Card; sho
           <p className="flex min-w-0 items-center gap-2 text-xs text-neutral-500">
             <FactoryMark run={run} compact />
             <RunPr run={run} />
-            <OpenPrLink pr={pr} />
+            {showPr && <CardPrBadge card={card} leaving={leaving} known={knownHere} />}
             <span className="truncate" title={`Runs on ${machine.id}`}>
               {machine.name}
             </span>
@@ -483,7 +510,7 @@ function WorkspaceCard({ card, showMachine, arrived = false }: { card: Card; sho
             <h3 id={id} className="min-w-0 flex-1 truncate text-[15px] font-semibold text-neutral-100">
               {opener(workspace.name)}
             </h3>
-            <OpenPrLink pr={pr} />
+            {showPr && <CardPrBadge card={card} leaving={leaving} known={knownHere} />}
             {showMachine && (
               <span className="shrink-0 text-xs text-neutral-500" title={`Runs on ${machine.id}`}>
                 {machine.name}
@@ -503,12 +530,11 @@ function WorkspaceCard({ card, showMachine, arrived = false }: { card: Card; sho
         {shown.map((row) => (
           <li key={row.terminal}>
             <TerminalMenu id={row.terminal}>
-              <Link
-                to="/terminals/$terminalId"
-                params={{ terminalId: row.terminal }}
+              <TerminalLink
+                terminal={row.terminal}
+                onOpen={openTerminal}
                 title={row.title ? `${row.name}: ${row.title}` : undefined}
                 {...PEEKS}
-                onClick={peekOnClick(peeking, row.terminal)}
                 aria-current={peeking?.peeked === row.terminal ? "true" : undefined}
                 className={`flex items-start gap-2.5 rounded-md px-2 py-1 text-sm hover:bg-neutral-800/80 ${peeking?.peeked === row.terminal ? "bg-neutral-800 shadow-[inset_2px_0_0] shadow-sky-400" : ""} ${row.glyph === "done" || row.glyph === "away" ? "text-neutral-500" : "text-neutral-200"}`}
               >
@@ -523,10 +549,10 @@ function WorkspaceCard({ card, showMachine, arrived = false }: { card: Card; sho
                   </span>
                   {row.now && <Now step={row.now} />}
                 </span>
-              </Link>
+              </TerminalLink>
             </TerminalMenu>
             {row.said && <Said said={row.said} name={row.name} terminal={row.terminal} canReply={row.glyph === "ready"} />}
-            {row === idle && <CardSteps key={rows.map((r) => r.glyph).join(" ")} workspace={workspace.id} row={row} changes={changes} />}
+            {onScreen && row === idle && <CardIdleSteps card={card} row={row} leaving={leaving} statesKey={rows.map((r) => r.glyph).join(" ")} />}
           </li>
         ))}
         {rows.length > shown.length && <li className="px-2 py-1 text-xs text-neutral-500">+{rows.length - shown.length} more</li>}
@@ -536,10 +562,10 @@ function WorkspaceCard({ card, showMachine, arrived = false }: { card: Card; sho
             {!workspace.ended && "No terminals"}
             {starts && (
               <>
-                <button type="button" aria-label={`New session in ${workspace.name}`} onClick={() => terminals.onNewSession(workspace.id, workspace.name)} className="text-sky-400 hover:text-sky-300">
+                <button type="button" aria-label={`New session in ${workspace.name}`} onClick={() => commands.onNewSession(workspace.id, workspace.name)} className="text-sky-400 hover:text-sky-300">
                   New session
                 </button>
-                <button type="button" aria-label={`New shell in ${workspace.name}`} onClick={() => terminals.shell(workspace.id)} className="text-sky-400 hover:text-sky-300">
+                <button type="button" aria-label={`New shell in ${workspace.name}`} onClick={() => commands.shell(workspace.id)} className="text-sky-400 hover:text-sky-300">
                   New shell
                 </button>
               </>
@@ -547,21 +573,23 @@ function WorkspaceCard({ card, showMachine, arrived = false }: { card: Card; sho
           </li>
         )}
       </ul>
-      {terminals && here && !leaving ? (
-        <ShipLine
-          workspace={workspace.id}
-          name={workspace.name}
-          enabled={onScreen}
-          onArchive={() => terminals.archive(workspace.id)}
-          className="mt-auto border-t border-neutral-800/70 bg-neutral-950/40 px-4 py-2"
-        />
+      {commands && here && !leaving ? (
+        onScreen ? (
+          <ShipLine
+            workspace={workspace.id}
+            name={workspace.name}
+            enabled
+            onArchive={() => commands.archive(workspace.id)}
+            className="mt-auto border-t border-neutral-800/70 bg-neutral-950/40 px-4 py-2"
+          />
+        ) : null
       ) : (
         leaving && <p className="mt-auto border-t border-neutral-800 bg-neutral-950/40 px-4 py-2.5 text-xs text-neutral-500">Archiving…</p>
       )}
     </article>
     </WorkspaceMenu>
   );
-}
+}, sameShown);
 
 function EndedRow({ ended }: { ended: EndedSession }) {
   const glyph = sessionGlyph[ended.state];
@@ -575,17 +603,6 @@ function EndedRow({ ended }: { ended: EndedSession }) {
       <span className={`shrink-0 text-xs ${glyphText[glyph]}`}>{label}</span>
       {ended.since !== undefined && <InState since={ended.since} glyph={glyph} />}
     </li>
-  );
-}
-
-function CardSteps({ workspace, row, changes }: { workspace: string; row: Card["rows"][number]; changes: Changes | undefined }) {
-  const { data: shipping } = useQuery({ ...shippingQuery(workspace), enabled: false });
-  const steps = changes ? nextSteps(changes, shipping) : [];
-  if (steps.length === 0) return null;
-  return (
-    <div className="pt-1 pb-1.5 pl-9">
-      <StepChips steps={steps} name={row.name} send={(prompt) => reply(row.terminal, prompt)} look="card" />
-    </div>
   );
 }
 
@@ -647,6 +664,14 @@ export function TimelineIcon() {
 }
 
 const LONG_WAIT = 30 * 60_000;
+const sinceFormat = new Intl.DateTimeFormat(undefined, {
+  year: "numeric",
+  month: "numeric",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  second: "2-digit",
+});
 
 function InState({ since, glyph }: { since: number; glyph: Glyph }) {
   const now = useNow(30_000);
@@ -655,7 +680,7 @@ function InState({ since, glyph }: { since: number; glyph: Glyph }) {
     <span
       data-in-state
       data-long={long || undefined}
-      title={`Since ${new Date(since).toLocaleString()}`}
+      title={`Since ${sinceFormat.format(since)}`}
       className={`shrink-0 font-mono text-[11px] tabular-nums ${long ? `font-medium ${glyphText[glyph]}` : "text-neutral-500"}`}
     >
       {inState(since, now)}

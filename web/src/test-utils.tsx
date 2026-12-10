@@ -38,7 +38,7 @@ export async function renderApp(ui: ReactNode, path = "/") {
       </ComposerDraftsProvider>
     </QueryClientProvider>,
   );
-  return { ...view, client };
+  return { ...view, client, router };
 }
 
 export type Call = { url: string; method: string; body: unknown };
