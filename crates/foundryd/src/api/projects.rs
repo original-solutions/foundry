@@ -45,7 +45,8 @@ use super::{
 use crate::attention::Retrier;
 use crate::coordinator::{Coordinator, holding};
 use crate::factory::config::{self, ConfigErrors};
-use crate::factory::github::{Tracker, TrackerError};
+use crate::factory::github::read::MAX_FILE_BYTES;
+use crate::factory::github::{OtherKind, Tracker, TrackerError};
 use crate::factory::github_repo;
 use crate::secrets::redact;
 use crate::store::Store;
@@ -270,6 +271,13 @@ async fn propose_config(
     Body(proposal): Body<Proposal>,
 ) -> Result<Response, ApiError> {
     let target = config_target(&configs, &id).await?;
+    let size = proposal.text.len();
+    if u64::try_from(size).map_or(true, |size| size > MAX_FILE_BYTES) {
+        return Err(unprocessable(format!(
+            "the {} is {size} bytes, more than the {MAX_FILE_BYTES} a factory config may be",
+            config::PATH
+        )));
+    }
     if let Err(refused) = config::parse(&proposal.text) {
         return Ok(does_not_load(&refused));
     }
@@ -285,10 +293,19 @@ async fn propose_config(
         tokio::task::spawn_blocking(move || propose_at(tracker.as_ref(), &repo, &proposal))
             .await
             .map_err(|e| ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let retrier = configs.retrier.as_ref();
     match proposed {
-        Ok(Ok(proposed)) => Ok(Json(proposed).into_response()),
-        Ok(Err(refused)) => Err(refused),
-        Err(e) => Err(tracker_refused(configs.retrier.as_ref(), &e)),
+        Ok(proposed) => Ok(Json(proposed).into_response()),
+        Err(Proposing::Refused(refused)) => Err(refused),
+        Err(Proposing::Failed(e)) => Err(tracker_refused(retrier, &e)),
+        Err(Proposing::Unanswered { branch, failed }) => Err(ApiError::Rejected(
+            StatusCode::GATEWAY_TIMEOUT,
+            retrier.hide(&format!(
+                "the change is on branch {branch}, but GitHub gave no answer when asked to open \
+                 its pull request, so it may not be open: look for one from {branch} before \
+                 proposing again: {failed}"
+            )),
+        )),
     }
 }
 
@@ -388,24 +405,52 @@ fn read_at_tip(tracker: &dyn Tracker, repo: &str) -> Result<FactoryConfig, Track
     })
 }
 
+enum Proposing {
+    Refused(ApiError),
+    Failed(TrackerError),
+    Unanswered {
+        branch: String,
+        failed: TrackerError,
+    },
+}
+
+impl From<TrackerError> for Proposing {
+    fn from(failed: TrackerError) -> Self {
+        Self::Failed(failed)
+    }
+}
+
+fn gave_no_answer(e: &TrackerError) -> bool {
+    matches!(
+        e,
+        TrackerError::Timeout { .. }
+            | TrackerError::Other {
+                kind: OtherKind::NoAnswer,
+                ..
+            }
+    )
+}
+
 fn propose_at(
     tracker: &dyn Tracker,
     repo: &str,
     proposal: &Proposal,
-) -> Result<Result<ConfigProposed, ApiError>, TrackerError> {
+) -> Result<ConfigProposed, Proposing> {
     let base = tracker.default_branch(repo)?;
     let tip = tracker.branch_tip(repo, &base)?;
     if tip != proposal.head {
-        return Ok(Err(conflict(
+        return Err(Proposing::Refused(conflict(
             "the default branch moved since you read the config: look again".to_owned(),
         )));
     }
     match tracker.file_at(repo, config::PATH, &tip) {
         Ok(held) if held == proposal.text => {
-            return Ok(Err(unprocessable("nothing changed".to_owned())));
+            return Err(Proposing::Refused(unprocessable(
+                "nothing changed".to_owned(),
+            )));
         }
         Ok(_) | Err(TrackerError::NotFound { .. }) => {}
-        Err(e) => return Err(e),
+        Err(e) => return Err(e.into()),
     }
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -424,8 +469,14 @@ fn propose_at(
         "Proposed from Foundry's settings: changes `{}` on `{base}`.",
         config::PATH
     );
-    let (number, url) = tracker.open_pull_request(repo, &branch, &base, CONFIG_MESSAGE, &body)?;
-    Ok(Ok(ConfigProposed { url, number }))
+    match tracker.open_pull_request(repo, &branch, &base, CONFIG_MESSAGE, &body) {
+        Ok((number, url)) => Ok(ConfigProposed { url, number }),
+        Err(failed) if gave_no_answer(&failed) => Err(Proposing::Unanswered { branch, failed }),
+        Err(failed) => {
+            let _ = tracker.delete_branch(repo, &branch);
+            Err(Proposing::Failed(failed))
+        }
+    }
 }
 
 fn problems(refused: &ConfigErrors) -> Vec<ConfigProblem> {
@@ -459,8 +510,8 @@ fn does_not_load(refused: &ConfigErrors) -> Response {
 
 fn tracker_refused(retrier: &dyn Retrier, e: &TrackerError) -> ApiError {
     let status = match e {
-        TrackerError::Timeout { .. } => StatusCode::GATEWAY_TIMEOUT,
         TrackerError::Auth { .. } => StatusCode::CONFLICT,
+        e if gave_no_answer(e) => StatusCode::GATEWAY_TIMEOUT,
         _ => StatusCode::BAD_GATEWAY,
     };
     ApiError::Rejected(status, retrier.hide(&e.to_string()))
@@ -1111,18 +1162,25 @@ mod tests {
             status: u16,
             body: &'static str,
             paths: Arc<Mutex<Vec<String>>>,
+            sent: Arc<Mutex<Vec<Vec<u8>>>>,
         }
 
         impl Dialer for Answers {
             fn dial(&self, _: &Machine) -> BoxFuture<'static, std::io::Result<Conn>> {
                 let (near, far) = Conn::pair();
-                let (status, body, paths) = (self.status, self.body, self.paths.clone());
+                let (status, body, paths, sent) = (
+                    self.status,
+                    self.body,
+                    self.paths.clone(),
+                    self.sent.clone(),
+                );
                 tokio::spawn(async move {
                     let Conn { send, mut recv } = far;
                     let Some(text) = recv.recv().await else {
                         return;
                     };
                     if let Ok(PeerMessage::Call { call, .. }) = serde_json::from_str(&text) {
+                        sent.lock().unwrap().push(call.body.bytes());
                         paths.lock().unwrap().push(call.path);
                     }
                     let hex: String = body.bytes().map(|b| format!("{b:02x}")).collect();
@@ -1386,18 +1444,7 @@ mod tests {
         }
 
         fn standard_base64(text: &str) -> String {
-            let mut out: String = crate::base64::encode_url(text.as_bytes())
-                .chars()
-                .map(|c| match c {
-                    '-' => '+',
-                    '_' => '/',
-                    c => c,
-                })
-                .collect();
-            while !out.len().is_multiple_of(4) {
-                out.push('=');
-            }
-            out
+            crate::base64::encode(text.as_bytes())
         }
 
         fn problems(text: &str) -> Value {
@@ -1665,7 +1712,7 @@ mod tests {
                 .on_github(HEAD)
                 .holding(Some(CONFIG))
                 .holding(Some(CONFIG));
-            let refusal = format!("gh: token {TOKEN} was refused (HTTP 500)\n");
+            let refusal = format!("gh: token {TOKEN} was refused (HTTP 422)\n");
             served
                 .fake
                 .then(Answer::ok("{}"))
@@ -1688,6 +1735,7 @@ mod tests {
         async fn a_machine_that_does_not_act_carries_a_read_and_a_proposal_to_the_one_that_does() {
             let peer = MachineId::random();
             let paths = Arc::new(Mutex::new(Vec::new()));
+            let sent = Arc::new(Mutex::new(Vec::new()));
             let answered = r#"{"url":"https://github.com/rawphp/softfac/pull/9","number":9}"#;
             let served = Config::new(Setup {
                 acting_peer: Some(peer),
@@ -1695,6 +1743,7 @@ mod tests {
                     status: 200,
                     body: answered,
                     paths: paths.clone(),
+                    sent: sent.clone(),
                 }),
                 ..Setup::default()
             })
@@ -1710,6 +1759,8 @@ mod tests {
                 *paths.lock().unwrap(),
                 [format!("{}/read", served.path()), served.path()]
             );
+            let carried: Value = serde_json::from_slice(&sent.lock().unwrap()[1]).unwrap();
+            assert_eq!(carried, json!({ "text": CHANGED, "head": HEAD }));
             assert!(served.fake.calls().is_empty());
             assert!(served.tokens.asked.lock().unwrap().is_empty());
         }
@@ -1718,12 +1769,14 @@ mod tests {
         async fn a_carried_request_on_a_machine_that_no_longer_acts_is_503_and_not_carried_on() {
             let peer = MachineId::random();
             let paths = Arc::new(Mutex::new(Vec::new()));
+            let sent = Arc::new(Mutex::new(Vec::new()));
             let served = Config::new(Setup {
                 acting_peer: Some(peer),
                 dialer: Arc::new(Answers {
                     status: 200,
                     body: "{}",
                     paths: paths.clone(),
+                    sent: sent.clone(),
                 }),
                 ..Setup::default()
             })
@@ -1745,6 +1798,154 @@ mod tests {
             assert!(error_of(&body).contains("no longer acts"), "{body}");
             assert!(paths.lock().unwrap().is_empty());
             assert!(served.fake.calls().is_empty());
+        }
+
+        fn ready_to_write(served: &Config) {
+            served
+                .on_github(HEAD)
+                .holding(Some(CONFIG))
+                .holding(Some(CONFIG));
+        }
+
+        fn deletes(served: &Config) -> Vec<Vec<String>> {
+            served
+                .writes()
+                .into_iter()
+                .filter(|call| call.iter().any(|arg| arg == "DELETE"))
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn a_proposal_larger_than_a_config_may_be_is_422_and_reads_nothing() {
+            let served = Config::new(Setup::default()).await;
+            let size = usize::try_from(crate::factory::github::read::MAX_FILE_BYTES).unwrap() + 1;
+            let text = format!("{CHANGED}#{}\n", "x".repeat(size));
+            let (status, body) = served.propose(&text, HEAD).await;
+            assert_eq!(status, 422, "{body}");
+            assert!(error_of(&body).contains("bytes"), "{body}");
+            assert!(served.fake.calls().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_pull_request_github_refuses_deletes_the_branch_it_was_to_come_from() {
+            let served = Config::new(Setup::default()).await;
+            ready_to_write(&served);
+            served
+                .fake
+                .then(Answer::ok("{}"))
+                .then(Answer::ok("{}"))
+                .then(Answer::fail(1, "gh: Validation Failed (HTTP 422)\n"))
+                .then(Answer::ok(""));
+            let (status, body) = served.propose(CHANGED, HEAD).await;
+            assert_eq!(status, 502, "{body}");
+            let writes = served.writes();
+            assert_eq!(writes.len(), 4, "{writes:?}");
+            let branch = arg(&writes[0], "ref").strip_prefix("refs/heads/").unwrap();
+            assert_eq!(
+                writes[3],
+                [
+                    "api",
+                    "-X",
+                    "DELETE",
+                    &format!("repos/rawphp/softfac/git/refs/heads/{branch}")
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_pull_request_github_gives_no_answer_to_is_504_naming_the_branch_it_keeps() {
+            let served = Config::new(Setup::default()).await;
+            ready_to_write(&served);
+            served
+                .fake
+                .then(Answer::ok("{}"))
+                .then(Answer::ok("{}"))
+                .then(Answer::fail(
+                    1,
+                    "HTTP 502: Bad Gateway (https://api.github.com/repos/rawphp/softfac/pulls)\n",
+                ));
+            let (status, body) = served.propose(CHANGED, HEAD).await;
+            assert_eq!(status, 504, "{body}");
+            let writes = served.writes();
+            assert_eq!(writes.len(), 3, "{writes:?}");
+            let branch = arg(&writes[0], "ref").strip_prefix("refs/heads/").unwrap();
+            assert!(error_of(&body).contains(branch), "{body}");
+            assert!(deletes(&served).is_empty(), "{writes:?}");
+        }
+
+        #[tokio::test]
+        async fn a_commit_github_refuses_leaves_no_branch_behind() {
+            let served = Config::new(Setup::default()).await;
+            ready_to_write(&served);
+            served
+                .fake
+                .then(Answer::ok("{}"))
+                .then(Answer::fail(1, "gh: sha does not match (HTTP 409)\n"))
+                .then(Answer::ok(""));
+            let (status, body) = served.propose(CHANGED, HEAD).await;
+            assert_eq!(status, 502, "{body}");
+            assert_eq!(deletes(&served).len(), 1, "{:?}", served.writes());
+            assert!(
+                !served
+                    .writes()
+                    .iter()
+                    .any(|call| call.contains(&"repos/rawphp/softfac/pulls".to_owned())),
+                "{:?}",
+                served.writes()
+            );
+        }
+
+        #[tokio::test]
+        async fn a_token_github_refuses_is_409_and_one_it_gives_no_answer_with_is_504() {
+            let served = Config::new(Setup::default()).await;
+            served.fake.on(
+                ["api", "repos/rawphp/softfac"],
+                Answer::fail(1, "gh: Bad credentials (HTTP 401)\n"),
+            );
+            let (status, body) = served.read().await;
+            assert_eq!(status, 409, "{body}");
+            let served = Config::new(Setup::default()).await;
+            served.fake.on(
+                ["api", "repos/rawphp/softfac"],
+                Answer::fail(1, "HTTP 503: Service Unavailable\n"),
+            );
+            let (status, body) = served.read().await;
+            assert_eq!(status, 504, "{body}");
+            let served = Config::new(Setup::default()).await;
+            served
+                .fake
+                .on(["api", "repos/rawphp/softfac"], Answer::TimedOut);
+            let (status, body) = served.read().await;
+            assert_eq!(status, 504, "{body}");
+        }
+
+        #[tokio::test]
+        async fn a_carried_request_on_the_machine_that_acts_is_served_there() {
+            let served = Config::new(Setup::default()).await;
+            served.on_github(HEAD).holding(Some(CONFIG));
+            let read = format!("{}/read", served.path());
+            let (status, body) = served.call("POST", &read, None, true).await;
+            assert_eq!(status, 200, "{body}");
+            let json: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(json["text"], CONFIG);
+            ready_to_write(&served);
+            served
+                .fake
+                .then(Answer::ok("{}"))
+                .then(Answer::ok("{}"))
+                .then(Answer::ok(
+                    r#"{"number":53,"html_url":"https://github.com/rawphp/softfac/pull/53"}"#,
+                ));
+            let (status, body) = served
+                .call(
+                    "POST",
+                    &served.path(),
+                    Some(json!({ "text": CHANGED, "head": HEAD })),
+                    true,
+                )
+                .await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["number"], 53);
         }
     }
 }
