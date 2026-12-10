@@ -2120,12 +2120,10 @@ exec "$agent" "$@""#;
         f.sessions.end_factory(w).await.unwrap();
 
         until("the second session to end", || {
-            matches!(
-                f.state(second),
-                Some(SessionState::Finished | SessionState::Failed)
-            )
+            f.state(second).is_some_and(SessionState::is_ended)
         })
         .await;
+        assert_eq!(f.state(second), Some(SessionState::Finished));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2153,12 +2151,10 @@ exec "$agent" "$@""#;
         let id = start.await.unwrap();
         end.await.unwrap().unwrap();
         until("the session in flight to end", || {
-            matches!(
-                f.state(id),
-                Some(SessionState::Finished | SessionState::Failed)
-            )
+            f.state(id).is_some_and(SessionState::is_ended)
         })
         .await;
+        assert_eq!(f.state(id), Some(SessionState::Finished));
     }
 
     /// `git` run as a factory session's child would, with HOME and XDG_CONFIG_HOME at `home`
@@ -5998,6 +5994,53 @@ exec "$agent" "$@""#;
 
             until("the lesson to be sent", || !recorder.texts().is_empty()).await;
             assert_eq!(recorder.texts(), ["- hook *** key *** token *** end"]);
+        }
+    }
+
+    mod ended_on_purpose {
+        use super::*;
+
+        async fn ended(f: &Fx, id: SessionId) -> Option<SessionState> {
+            until("the session to end", || {
+                f.state(id).is_some_and(SessionState::is_ended)
+            })
+            .await;
+            f.state(id)
+        }
+
+        #[tokio::test]
+        async fn a_factory_session_end_factory_closes_ends_finished() {
+            let f = Fx::new("- wait_input\n").await;
+            let w = WorkspaceId::random();
+            let id = f.start_factory(w, ProjectId::random()).await;
+
+            f.sessions.end_factory(w).await.unwrap();
+
+            assert_eq!(ended(&f, id).await, Some(SessionState::Finished));
+        }
+
+        #[tokio::test]
+        async fn a_factory_session_whose_child_exits_non_zero_still_fails() {
+            let f = Fx::new("- wait_input\n- exit: 3\n").await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+
+            f.type_keys(id, b"\n".to_vec()).await;
+
+            assert_eq!(ended(&f, id).await, Some(SessionState::Failed));
+        }
+
+        #[tokio::test]
+        async fn a_factory_session_whose_terminal_closes_without_end_factory_still_fails() {
+            let f = Fx::new("- wait_input\n").await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+
+            f.terminals.close(f.terminal_of(id)).await.unwrap();
+
+            assert_eq!(ended(&f, id).await, Some(SessionState::Failed));
         }
     }
 
