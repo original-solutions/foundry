@@ -8769,7 +8769,7 @@ mod perf_workspace_create {
     use super::*;
 
     #[tokio::test]
-    async fn authenticated_factory_create_reuses_kept_objects_and_still_fetches_new_commits() {
+    async fn an_authenticated_create_skips_the_fetch_while_no_remote_ref_moved() {
         let setup = Setup::with_git_log(Some(secrets_with_token()));
         let remote = setup.project(&[("FILE.txt", "v1\n")]);
         setup.factory_on(remote.project, "rawphp");
@@ -8792,12 +8792,6 @@ mod perf_workspace_create {
             )
             .await
             .unwrap();
-        let kept = setup
-            .data
-            .path()
-            .join("fetches")
-            .join(format!("{}-create.objects", remote.project));
-        assert!(kept.is_dir(), "create kept objects dir should exist");
 
         let before_same_calls = setup.git_calls().len();
         let tag_same = FactoryTag {
@@ -8828,7 +8822,7 @@ mod perf_workspace_create {
         assert!(
             !same_calls
                 .iter()
-                .any(|(_, _, args, _, _)| args.contains(" fetch --quiet ")),
+                .any(|(_, _, args, _, _)| args.split_whitespace().any(|a| a == "fetch")),
             "unchanged remote should skip git fetch: {same_calls:?}"
         );
 
@@ -8861,15 +8855,21 @@ mod perf_workspace_create {
 
         let new_calls = &setup.git_calls()[before_calls..];
         assert!(
+            new_calls
+                .iter()
+                .any(|(_, _, args, _, _)| args.split_whitespace().any(|a| a == "fetch")),
+            "a moved remote ref should be fetched: {new_calls:?}"
+        );
+        assert!(
             !new_calls
                 .iter()
-                .any(|(_, _, _, _, args)| args.starts_with("branch ")),
+                .any(|(_, _, args, _, _)| args.starts_with("branch ")),
             "should combine branch creation into worktree add -b: {new_calls:?}"
         );
         assert!(
             !new_calls
                 .iter()
-                .any(|(_, _, _, _, args)| args.starts_with("symbolic-ref HEAD")),
+                .any(|(_, _, args, _, _)| args.starts_with("symbolic-ref HEAD")),
             "should read worktree HEAD directly without git symbolic-ref: {new_calls:?}"
         );
 
@@ -8878,138 +8878,199 @@ mod perf_workspace_create {
         let _ = setup.workspaces.archive(w2, true).await;
     }
 
-    #[tokio::test]
-    async fn worktree_cache_clones_clean_worktrees_and_refreshes_on_new_commit() {
-        let setup = Setup::with_secrets(secrets_with_token());
-        let remote = setup.project(&[("FILE.txt", "v1\n"), ("sub/data.txt", "alpha\n")]);
-        setup.factory_on(remote.project, "rawphp");
-        let sha1 = setup.remote_at(&remote, "refs/heads/main");
-
-        let w1 = setup
-            .workspaces
-            .create_with(
-                remote.project,
-                "run-1",
-                Checkout::NewBranch {
-                    base: "main".into(),
-                    branch: None,
-                },
-                crate::workspaces::Setup::None,
-                Some(FactoryTag {
-                    project: remote.project,
-                    run: "acme/repo__1__1".into(),
-                }),
-            )
-            .await
+    fn scripted_git(dir: &Path, on: &str, then: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let real = Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
             .unwrap();
-        let wt1 = setup.workspaces.worktree(w1).await.unwrap();
-        #[cfg(target_os = "macos")]
-        let cache_dir = setup
-            .data
-            .path()
-            .join("worktree-cache")
-            .join(remote.project.to_string());
-        #[cfg(target_os = "macos")]
+        let real = String::from_utf8(real.stdout).unwrap();
+        let script = dir.join("scripted-git.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nREAL='{real}'\ncase \"$*\" in *\"{on}\"*)\n{then}\n;;\nesac\n\
+                 exec \"$REAL\" \"$@\"\n",
+                real = real.trim(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    fn worktree_add_breaking_git(dir: &Path, before: &str, after: &str) -> PathBuf {
+        scripted_git(
+            dir,
+            "worktree add",
+            &format!(
+                "next=; for a in \"$@\"; do if [ -n \"$next\" ]; then folder=\"$a\"; break; fi; \
+                 [ \"$a\" = -- ] && next=1; done\n{before}\n\"$REAL\" \"$@\" || exit $?\n{after}"
+            ),
+        )
+    }
+
+    async fn create_with_breaking_git(
+        setup: &Setup,
+        remote: &Remote,
+        before: &str,
+        after: &str,
+    ) -> WorkspaceError {
+        let git_script = worktree_add_breaking_git(setup.remotes.path(), before, after);
+        setup
+            .workspaces_as(setup.me, setup.store.clone())
+            .with_git(&git_script)
+            .create(remote.project, "main", "broken")
+            .await
+            .unwrap_err()
+    }
+
+    fn assert_nothing_left(setup: &Setup, remote: &Remote) {
+        let clone = setup.clone_of(remote.project);
+        let branches = git(
+            &clone,
+            &["for-each-ref", "--format=%(refname)", "refs/heads/"],
+        );
         assert!(
-            cache_dir.join(&sha1).join("tree").is_dir(),
-            "first create should populate worktree cache for {sha1}"
+            !branches.lines().any(|b| b == "refs/heads/broken"),
+            "{branches}"
         );
+        let listed = git(&clone, &["worktree", "list", "--porcelain"]);
+        assert!(!listed.contains("broken"), "{listed}");
+        let records = setup.store.lock().unwrap().since(setup.me, 0).unwrap();
+        assert!(
+            !records
+                .iter()
+                .any(|r| matches!(r, AnyRecord::Workspace(w) if w.body.name == "broken")),
+            "{records:?}"
+        );
+    }
 
-        let w2 = setup
-            .workspaces
+    #[tokio::test]
+    async fn a_worktree_add_that_fails_after_making_its_branch_removes_the_branch() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        setup.create(&remote, "main", "warm").await;
+
+        let err = create_with_breaking_git(
+            &setup,
+            &remote,
+            "",
+            "echo 'error: checkout broke' >&2; exit 1",
+        )
+        .await;
+
+        assert!(
+            matches!(&err, WorkspaceError::Git { command: "worktree", stderr } if stderr.contains("checkout broke")),
+            "{err}"
+        );
+        assert_nothing_left(&setup, &remote);
+        setup.create(&remote, "main", "broken").await;
+    }
+
+    #[tokio::test]
+    async fn a_worktree_add_refused_for_its_folder_is_not_read_as_a_taken_branch() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        setup.create(&remote, "main", "warm").await;
+
+        let err = create_with_breaking_git(
+            &setup,
+            &remote,
+            "mkdir -p \"$folder\"; echo left > \"$folder/left\"",
+            "",
+        )
+        .await;
+
+        assert!(
+            matches!(&err, WorkspaceError::Git { command: "worktree", stderr } if stderr.contains("already exists")),
+            "{err}"
+        );
+        assert_nothing_left(&setup, &remote);
+    }
+
+    async fn factory_create(
+        workspaces: &Workspaces,
+        project: ProjectId,
+        run: &str,
+    ) -> Result<WorkspaceId, WorkspaceError> {
+        workspaces
             .create_with(
-                remote.project,
-                "run-2",
-                Checkout::NewBranch {
-                    base: "main".into(),
-                    branch: Some("feat/nested-branch".into()),
-                },
-                crate::workspaces::Setup::None,
-                Some(FactoryTag {
-                    project: remote.project,
-                    run: "acme/repo__2__1".into(),
-                }),
-            )
-            .await
-            .unwrap();
-        let wt2 = setup.workspaces.worktree(w2).await.unwrap();
-        assert_eq!(
-            git(
-                &wt2,
-                &["status", "--porcelain=v1", "-z", "--untracked-files=all"]
-            ),
-            ""
-        );
-        assert_eq!(
-            git(&wt2, &["branch", "--show-current"]).trim(),
-            "feat/nested-branch"
-        );
-        assert_eq!(git(&wt2, &["rev-parse", "HEAD"]).trim(), sha1);
-        assert_eq!(
-            std::fs::read_to_string(wt2.join("FILE.txt")).unwrap(),
-            "v1\n"
-        );
-        assert_eq!(
-            std::fs::read_to_string(wt2.join("sub/data.txt")).unwrap(),
-            "alpha\n"
-        );
-        let listed = git(
-            &setup.clone_of(remote.project),
-            &["worktree", "list", "--porcelain"],
-        );
-        assert!(listed.contains(&w2.to_string()), "{listed}");
-
-        std::fs::write(wt2.join("FILE.txt"), "edited\n").unwrap();
-        assert_eq!(
-            std::fs::read_to_string(wt1.join("FILE.txt")).unwrap(),
-            "v1\n"
-        );
-        assert!(git(&wt2, &["status", "--porcelain"]).contains("FILE.txt"));
-        assert_eq!(git(&wt1, &["status", "--porcelain"]), "");
-        std::fs::write(wt2.join("FILE.txt"), "v1\n").unwrap();
-        setup.workspaces.archive(w2, false).await.unwrap();
-
-        remote.push("main", &[("FILE.txt", "v2\n")]);
-        let sha2 = setup.remote_at(&remote, "refs/heads/main");
-        assert_ne!(sha1, sha2);
-
-        let w3 = setup
-            .workspaces
-            .create_with(
-                remote.project,
-                "run-3",
+                project,
+                run,
                 Checkout::NewBranch {
                     base: "main".into(),
                     branch: None,
                 },
                 crate::workspaces::Setup::None,
                 Some(FactoryTag {
-                    project: remote.project,
-                    run: "acme/repo__3__1".into(),
+                    project,
+                    run: format!("acme/repo__{run}__1"),
                 }),
             )
             .await
-            .unwrap();
-        let wt3 = setup.workspaces.worktree(w3).await.unwrap();
-        assert_eq!(
-            std::fs::read_to_string(wt3.join("FILE.txt")).unwrap(),
-            "v2\n"
-        );
-        assert_eq!(git(&wt3, &["rev-parse", "HEAD"]).trim(), sha2);
-        assert_eq!(
-            git(
-                &wt3,
-                &["status", "--porcelain=v1", "-z", "--untracked-files=all"]
-            ),
-            ""
-        );
-        #[cfg(target_os = "macos")]
-        {
-            assert!(cache_dir.join(&sha2).join("tree").is_dir());
-            assert!(!cache_dir.join(&sha1).exists());
-        }
+    }
 
-        setup.workspaces.archive(w1, false).await.unwrap();
-        setup.workspaces.archive(w3, false).await.unwrap();
+    #[tokio::test]
+    async fn a_token_ref_check_that_fails_fails_the_create_as_its_fetch() {
+        let setup = Setup::with_secrets(secrets_with_token());
+        let remote = setup.project(&[("FILE.txt", "v1\n")]);
+        setup.factory_on(remote.project, "rawphp");
+        factory_create(&setup.workspaces, remote.project, "run-1")
+            .await
+            .unwrap();
+        let refusing = scripted_git(
+            setup.remotes.path(),
+            "ls-remote",
+            "echo 'fatal: token refused' >&2; exit 128",
+        );
+        let workspaces = setup
+            .workspaces_as(setup.me, setup.store.clone())
+            .with_secrets(secrets_with_token())
+            .with_git(&refusing);
+
+        let err = factory_create(&workspaces, remote.project, "run-2")
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(&err, WorkspaceError::Git { command: "fetch", stderr } if stderr.contains("token refused")),
+            "{err}"
+        );
+        let clone = setup.clone_of(remote.project);
+        let branches = git(
+            &clone,
+            &["for-each-ref", "--format=%(refname)", "refs/heads/"],
+        );
+        assert!(!branches.contains("run-2"), "{branches}");
+        let records = setup.store.lock().unwrap().since(setup.me, 0).unwrap();
+        assert!(
+            !records
+                .iter()
+                .any(|r| matches!(r, AnyRecord::Workspace(w) if w.body.name == "run-2")),
+            "{records:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_remote_where_only_a_tag_moved_lands_the_tag_on_the_next_create() {
+        let setup = Setup::with_secrets(secrets_with_token());
+        let remote = setup.project(&[("FILE.txt", "v1\n")]);
+        setup.factory_on(remote.project, "rawphp");
+        factory_create(&setup.workspaces, remote.project, "run-1")
+            .await
+            .unwrap();
+        git(&remote.src, &["tag", "v1"]);
+        git(&remote.src, &["push", "-q", "origin", "v1"]);
+
+        factory_create(&setup.workspaces, remote.project, "run-2")
+            .await
+            .unwrap();
+
+        let clone = setup.clone_of(remote.project);
+        assert_eq!(
+            git(&clone, &["rev-parse", "--verify", "refs/tags/v1"]).trim(),
+            setup.remote_at(&remote, "refs/tags/v1")
+        );
     }
 }

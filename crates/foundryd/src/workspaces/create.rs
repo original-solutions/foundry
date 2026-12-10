@@ -135,50 +135,45 @@ impl Inner {
                     start,
                     base,
                 } => {
-                    if !self
-                        .try_clone_worktree_new(project, &clone, &folder, branch, start)
+                    let reference = format!("refs/heads/{branch}");
+                    let existed = matches!(
+                        tokio::fs::try_exists(clone.join(&reference)).await,
+                        Ok(true)
+                    );
+                    let added = self
+                        .git(
+                            &clone,
+                            "-c",
+                            [
+                                OsStr::new(ONE_WORKER_PER_CORE),
+                                OsStr::new("worktree"),
+                                OsStr::new("add"),
+                                OsStr::new("--quiet"),
+                                OsStr::new("--no-track"),
+                                OsStr::new("-b"),
+                                OsStr::new(branch),
+                                OsStr::new("--"),
+                                folder.as_os_str(),
+                                OsStr::new(start),
+                            ],
+                        )
                         .await
-                    {
-                        let added = self
-                            .git(
-                                &clone,
-                                "-c",
-                                [
-                                    OsStr::new(ONE_WORKER_PER_CORE),
-                                    OsStr::new("worktree"),
-                                    OsStr::new("add"),
-                                    OsStr::new("--quiet"),
-                                    OsStr::new("--no-track"),
-                                    OsStr::new("-b"),
-                                    OsStr::new(branch),
-                                    OsStr::new("--"),
-                                    folder.as_os_str(),
-                                    OsStr::new(start),
-                                ],
-                            )
-                            .await
-                            .map_err(as_worktree);
-                        if let Err(error) = added {
-                            let exists = self
-                                .has_ref(&clone, &format!("refs/heads/{branch}"))
-                                .await?;
-                            if exists {
-                                if matches!(&error, WorkspaceError::Git { stderr, .. } if stderr.contains("already exists"))
-                                {
-                                    return Err(WorkspaceError::BranchExists(branch.clone()));
-                                }
-                                branched = Some(Branched {
-                                    reference: format!("refs/heads/{branch}"),
-                                    made_at: start.clone(),
-                                    was: None,
-                                });
-                            }
-                            return Err(error);
+                        .map_err(as_worktree);
+                    if let Err(error) = added {
+                        if existed {
+                            return Err(WorkspaceError::BranchExists(branch.clone()));
                         }
-                        self.populate_worktree_cache(project, &folder, start).await;
+                        if self.has_ref(&clone, &reference).await? {
+                            branched = Some(Branched {
+                                reference,
+                                made_at: start.clone(),
+                                was: None,
+                            });
+                        }
+                        return Err(error);
                     }
                     branched = Some(Branched {
-                        reference: format!("refs/heads/{branch}"),
+                        reference,
                         made_at: start.clone(),
                         was: None,
                     });
