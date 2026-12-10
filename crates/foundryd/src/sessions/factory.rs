@@ -6043,6 +6043,87 @@ exec "$agent" "$@""#;
 
             assert_eq!(ended(&f, id).await, Some(SessionState::Failed));
         }
+
+        #[tokio::test]
+        async fn a_session_ended_on_purpose_whose_child_reports_a_non_zero_code_reads_finished() {
+            let f = Fx::new("- wait_input\n- exit: 3\n").await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+            f.sessions
+                .inner
+                .live(id)
+                .unwrap()
+                .ended_on_purpose
+                .store(true, Ordering::Release);
+
+            f.type_keys(id, b"\n".to_vec()).await;
+
+            assert_eq!(ended(&f, id).await, Some(SessionState::Finished));
+        }
+
+        #[tokio::test]
+        async fn a_terminal_closed_by_hand_before_end_factory_still_fails() {
+            let f = Fx::new("- wait_input\n").await;
+            let w = WorkspaceId::random();
+            let id = f.start_factory(w, ProjectId::random()).await;
+
+            f.terminals.close(f.terminal_of(id)).await.unwrap();
+            f.sessions.end_factory(w).await.unwrap();
+
+            assert_eq!(ended(&f, id).await, Some(SessionState::Failed));
+        }
+
+        #[tokio::test]
+        async fn a_child_that_exited_badly_before_end_factory_still_fails() {
+            let f = Fx::new("- wait_input\n- exit: 3\n").await;
+            let w = WorkspaceId::random();
+            let id = f.start_factory(w, ProjectId::random()).await;
+            let terminal = f.terminal_of(id);
+
+            f.type_keys(id, b"\n".to_vec()).await;
+            until("the terminal's exit to be recorded", || {
+                f.store
+                    .lock()
+                    .unwrap()
+                    .terminal(terminal)
+                    .unwrap()
+                    .is_some_and(|r| r.body.state == foundry_proto::state::TerminalState::Exited)
+            })
+            .await;
+            f.sessions.end_factory(w).await.unwrap();
+
+            assert_eq!(ended(&f, id).await, Some(SessionState::Failed));
+        }
+
+        #[tokio::test]
+        async fn a_close_end_factory_could_not_record_leaves_the_session_to_fail() {
+            let f = Fx::new("- wait_input\n").await;
+            let w = WorkspaceId::random();
+            let id = f.start_factory(w, ProjectId::random()).await;
+
+            f.store.lock().unwrap().refuse_writes(true);
+            let refused = f.sessions.end_factory(w).await;
+            f.store.lock().unwrap().refuse_writes(false);
+
+            assert!(refused.is_err(), "{refused:?}");
+            assert_eq!(ended(&f, id).await, Some(SessionState::Failed));
+        }
+
+        #[tokio::test]
+        async fn end_factory_ends_on_purpose_only_the_sessions_of_its_workspace() {
+            let f = Fx::new("- wait_input\n").await;
+            let project = ProjectId::random();
+            let (w1, w2) = (WorkspaceId::random(), WorkspaceId::random());
+            let mine = f.start_factory(w1, project).await;
+            let other = f.start_factory(w2, project).await;
+
+            f.sessions.end_factory(w1).await.unwrap();
+            f.terminals.close(f.terminal_of(other)).await.unwrap();
+
+            assert_eq!(ended(&f, mine).await, Some(SessionState::Finished));
+            assert_eq!(ended(&f, other).await, Some(SessionState::Failed));
+        }
     }
 
     mod gate_session {
