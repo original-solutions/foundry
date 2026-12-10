@@ -1387,8 +1387,8 @@ impl Tracker for FakeGitHub {
         repo: &str,
         head: &str,
         base: &str,
-        _: &str,
-        _: &str,
+        title: &str,
+        body: &str,
     ) -> Result<(u64, String), TrackerError> {
         self.write(Op::OpenPullRequest, format!("{head} {base}"), repo, |at| {
             let number = at
@@ -1397,6 +1397,13 @@ impl Tracker for FakeGitHub {
                 .chain(at.pulls.keys())
                 .max()
                 .map_or(1, |last| last + 1);
+            let head_sha = at.tips.get(head).cloned().unwrap_or_default();
+            let mut opened = FakePull::new(number, head, &head_sha);
+            opened.pull.is_draft = false;
+            opened.pull.base_ref = base.to_owned();
+            opened.title = title.to_owned();
+            opened.body = body.to_owned();
+            at.pulls.insert(number, opened);
             Ok((number, format!("https://github.com/{repo}/pull/{number}")))
         })
     }
@@ -2156,6 +2163,44 @@ mod fake_github {
         let files = hub.pull_request_files(REPO, 7).unwrap();
         assert!(files.complete);
         assert_eq!(files.files[0].filename, "src/a.rs");
+    }
+
+    #[test]
+    fn a_pull_request_it_opens_is_listed_on_its_head_and_the_next_one_gets_a_new_number() {
+        let hub = hub();
+        hub.put_pull(REPO, FakePull::new(7, "fac/6-1", HEAD));
+        Tracker::put_file(
+            &hub,
+            REPO,
+            TIP,
+            "foundry/config-1",
+            ".dw/config.yml",
+            "a",
+            "m",
+        )
+        .unwrap();
+        let (first, url) = hub
+            .open_pull_request(REPO, "foundry/config-1", "main", "title", "body")
+            .unwrap();
+        assert_eq!(first, 8);
+        assert_eq!(url, "https://github.com/o/r/pull/8");
+        let (second, _) = hub
+            .open_pull_request(REPO, "foundry/config-1", "main", "title", "body")
+            .unwrap();
+        assert_eq!(second, 9);
+        let opened = hub.pull_request(REPO, 8).unwrap().unwrap();
+        assert_eq!(opened.head_ref, "foundry/config-1");
+        assert_eq!(opened.base_ref, "main");
+        assert_eq!(opened.head_sha, TIP);
+        assert!(opened.open && !opened.is_draft);
+        assert_eq!(
+            hub.pull_request_text(REPO, 8).unwrap(),
+            ("title".to_owned(), "body".to_owned())
+        );
+        let on_head = hub
+            .open_pull_requests_on_head(REPO, "foundry/config-1")
+            .unwrap();
+        assert_eq!(on_head.iter().map(|p| p.number).collect::<Vec<_>>(), [8, 9]);
     }
 
     #[test]

@@ -430,33 +430,6 @@ impl From<TrackerError> for Proposing {
     }
 }
 
-fn gave_no_answer(e: &TrackerError) -> bool {
-    match e {
-        TrackerError::Timeout { .. }
-        | TrackerError::Other {
-            kind: OtherKind::NoAnswer,
-            ..
-        } => true,
-        TrackerError::Other {
-            kind: OtherKind::Failed,
-            message,
-        } => api_server_error(message),
-        _ => false,
-    }
-}
-
-fn api_server_error(message: &str) -> bool {
-    let said = message.trim_end().rsplit('\n').next().unwrap_or_default();
-    let status = said
-        .strip_suffix(')')
-        .and_then(|said| said.rsplit_once("(HTTP "))
-        .or_else(|| said.rsplit_once("gh: HTTP "))
-        .map(|(_, status)| status);
-    status.is_some_and(|status| {
-        status.len() == 3 && status.starts_with('5') && status.bytes().all(|b| b.is_ascii_digit())
-    })
-}
-
 fn propose_at(
     tracker: &dyn Tracker,
     repo: &str,
@@ -535,7 +508,11 @@ fn does_not_load(refused: &ConfigErrors) -> Response {
 fn status_of(e: &TrackerError) -> StatusCode {
     match e {
         TrackerError::Auth { .. } => StatusCode::CONFLICT,
-        e if gave_no_answer(e) => StatusCode::GATEWAY_TIMEOUT,
+        TrackerError::Timeout { .. }
+        | TrackerError::Other {
+            kind: OtherKind::NoAnswer,
+            ..
+        } => StatusCode::GATEWAY_TIMEOUT,
         _ => StatusCode::BAD_GATEWAY,
     }
 }
@@ -1762,7 +1739,7 @@ mod tests {
                     format!("gh: token {TOKEN} met a Server Error (HTTP 502)\n"),
                 ));
             let (status, body) = unanswered.propose(CHANGED, HEAD).await;
-            assert_eq!(status, 504, "{body}");
+            assert_eq!(status, 502, "{body}");
             assert!(!body.contains(TOKEN), "{body}");
             assert!(body.contains("[hidden]"), "{body}");
             let read = Config::new(Setup::default()).await;
@@ -1903,7 +1880,7 @@ mod tests {
         async fn a_branch_github_gives_no_answer_to_is_504_naming_it() {
             let served = Config::new(Setup::default()).await;
             ready_to_write(&served);
-            served.fake.then(Answer::fail(1, "gh: HTTP 502\n"));
+            served.fake.then(Answer::TimedOut);
             let (status, body) = served.propose(CHANGED, HEAD).await;
             assert_eq!(status, 504, "{body}");
             assert!(error_of(&body).contains(&branch_made(&served)), "{body}");
@@ -1946,11 +1923,12 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_pull_request_github_gives_no_answer_to_is_504_naming_the_branch_it_keeps() {
-            for unanswered in [
-                Answer::fail(1, "gh: HTTP 502\n"),
-                Answer::fail(1, "gh: Server Error (HTTP 500)\n"),
-                Answer::TimedOut,
+        async fn a_pull_request_github_gives_no_answer_to_is_504_and_a_5xx_is_502_naming_the_branch_it_keeps()
+         {
+            for (unanswered, expected) in [
+                (Answer::fail(1, "gh: HTTP 502\n"), 502),
+                (Answer::fail(1, "gh: Server Error (HTTP 500)\n"), 502),
+                (Answer::TimedOut, 504),
             ] {
                 let served = Config::new(Setup::default()).await;
                 ready_to_write(&served);
@@ -1960,9 +1938,31 @@ mod tests {
                     .then(Answer::ok("{}"))
                     .then(unanswered);
                 let (status, body) = served.propose(CHANGED, HEAD).await;
-                assert_eq!(status, 504, "{body}");
+                assert_eq!(status, expected, "{body}");
                 assert!(error_of(&body).contains(&branch_made(&served)), "{body}");
                 no_deletes_or_pulls_after(&served, 3);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_token_github_refuses_at_the_branch_the_commit_or_the_pull_request_is_409_naming_the_branch()
+         {
+            for refused_at in 0..3 {
+                let served = Config::new(Setup::default()).await;
+                ready_to_write(&served);
+                for _ in 0..refused_at {
+                    served.fake.then(Answer::ok("{}"));
+                }
+                served
+                    .fake
+                    .then(Answer::fail(1, "gh: Bad credentials (HTTP 401)\n"));
+                let (status, body) = served.propose(CHANGED, HEAD).await;
+                assert_eq!(status, 409, "step {refused_at}: {body}");
+                assert!(
+                    error_of(&body).contains(&branch_made(&served)),
+                    "step {refused_at}: {body}"
+                );
+                no_deletes_or_pulls_after(&served, refused_at + 1);
             }
         }
 
@@ -1975,18 +1975,16 @@ mod tests {
             );
             let (status, body) = served.read().await;
             assert_eq!(status, 409, "{body}");
-            for unanswered in [
-                Answer::fail(1, "gh: HTTP 503\n"),
-                Answer::fail(1, "gh: Server Error (HTTP 500)\n"),
-                Answer::TimedOut,
-            ] {
-                let served = Config::new(Setup::default()).await;
-                served.fake.on(["api", "repos/rawphp/softfac"], unanswered);
-                let (status, body) = served.read().await;
-                assert_eq!(status, 504, "{body}");
-            }
+            let served = Config::new(Setup::default()).await;
+            served
+                .fake
+                .on(["api", "repos/rawphp/softfac"], Answer::TimedOut);
+            let (status, body) = served.read().await;
+            assert_eq!(status, 504, "{body}");
             for refused in [
                 "gh: Validation Failed (HTTP 422)\n",
+                "gh: HTTP 503\n",
+                "gh: Server Error (HTTP 500)\n",
                 "gh: HTTP 5021\n",
                 "gh: HTTP 50\n",
             ] {
@@ -2000,10 +1998,10 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_config_github_gives_no_answer_for_is_504_and_never_read_as_missing() {
-            for unanswered in [
-                Answer::fail(1, "gh: Server Error (HTTP 500)\n"),
-                Answer::TimedOut,
+        async fn a_config_github_gives_no_answer_or_a_5xx_for_is_never_read_as_missing() {
+            for (unanswered, expected) in [
+                (Answer::fail(1, "gh: Server Error (HTTP 500)\n"), 502),
+                (Answer::TimedOut, 504),
             ] {
                 let served = Config::new(Setup::default()).await;
                 served.on_github(HEAD);
@@ -2011,17 +2009,17 @@ mod tests {
                     .fake
                     .on([String::from("api"), contents_at(HEAD)], unanswered);
                 let (status, body) = served.read().await;
-                assert_eq!(status, 504, "{body}");
+                assert_eq!(status, expected, "{body}");
                 assert!(!body.contains("missing"), "{body}");
                 assert!(!body.contains("\"text\""), "{body}");
             }
         }
 
         #[tokio::test]
-        async fn a_proposal_whose_config_github_gives_no_answer_for_is_504_and_writes_nothing() {
-            for unanswered in [
-                Answer::fail(1, "gh: Server Error (HTTP 500)\n"),
-                Answer::TimedOut,
+        async fn a_proposal_whose_config_github_gives_no_answer_or_a_5xx_for_writes_nothing() {
+            for (unanswered, expected) in [
+                (Answer::fail(1, "gh: Server Error (HTTP 500)\n"), 502),
+                (Answer::TimedOut, 504),
             ] {
                 let served = Config::new(Setup::default()).await;
                 served.on_github(HEAD);
@@ -2029,7 +2027,7 @@ mod tests {
                     .fake
                     .on([String::from("api"), contents_at(HEAD)], unanswered);
                 let (status, body) = served.propose(CHANGED, HEAD).await;
-                assert_eq!(status, 504, "{body}");
+                assert_eq!(status, expected, "{body}");
                 assert!(served.writes().is_empty(), "{:?}", served.writes());
             }
         }

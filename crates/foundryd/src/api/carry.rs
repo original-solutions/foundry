@@ -36,13 +36,13 @@
 //! machine: it runs here, where a handler refuses anything this machine does not own, and is
 //! never carried on. Every other request, and one that names nothing elsewhere, runs here.
 //!
-//! Four Factory view routes are taken from a peer too, and carried by their own handlers
-//! ([`super::factory::view_router`], [`super::attention`]), never by this layer:
-//! `POST /api/factory/runs/{id}/stop`, to the machine believed to hold the run's lease,
-//! `POST /api/projects/{id}/factory`, to the acting coordinator when it must fill in its
-//! default login, `POST /api/projects/{id}/host`, to the acting coordinator, which writes the
-//! host's login, and `POST /api/attention/run_stuck:{run}/retry`, to the acting coordinator,
-//! which holds the project's login.
+//! Six Factory view routes are taken from a peer too, and carried by their own handlers, never
+//! by this layer ([`super::factory::view_router`], [`super::attention`], [`super::projects`]):
+//! `POST /api/factory/runs/{id}/stop`, to the machine believed to hold the run's lease, and to
+//! the acting coordinator `POST /api/projects/{id}/factory` when it must fill in its default
+//! login, `POST /api/projects/{id}/host`, which writes the host's login, and, as they need the
+//! project's login, `POST /api/attention/run_stuck:{run}/retry` and a project's factory config
+//! proposal and read, `POST /api/projects/{id}/factory-config` and `.../factory-config/read`.
 //!
 //! The factory's worker routes ([`super::factory`]) are carried too, but never by this layer: a
 //! request to one runs here, where it is `404` unless marked. A run carries its own call with
@@ -135,9 +135,9 @@ enum Target {
     Machine(MachineId),
     /// A factory worker route, which only a run carries.
     Worker(Worker),
-    /// A Factory view route whose handler carries it: a stop, to the lease holder, a
-    /// project's factory edit, to the acting coordinator when it must fill in its default
-    /// login, a project's host edit and a stuck run's retry, to the acting coordinator.
+    /// A Factory view route whose handler carries it: a stop, to the lease holder, and to the
+    /// acting coordinator a project's factory edit (when it must fill in its default login), its
+    /// host edit, a stuck run's retry, and its factory config read or proposal.
     View,
 }
 
