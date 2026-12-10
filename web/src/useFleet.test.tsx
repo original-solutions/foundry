@@ -192,4 +192,20 @@ describe("useFleet", () => {
     expect(links.at(-1)).toBe(linkAfterState);
     expect(links.length - rendersBeforeBurst).toBeLessThanOrEqual(3);
   });
+
+  it("flushes coalesced bursts within a 2ms window instead of waiting 4ms", () => {
+    render(<Probe />);
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.deliver(stateMessage([workspace(ME, "w0", "zero", { version: 1 })])));
+
+    act(() => {
+      for (let i = 1; i <= 5; i += 1) {
+        socket.deliver(JSON.stringify({ type: "record", protocol: 1, record: workspace(ME, `w${i}`, `ws-${i}`, { version: i + 1 }) } satisfies UiMessage));
+      }
+      vi.advanceTimersByTime(2);
+    });
+
+    expect(screen.getByText("connected 6 records")).toBeDefined();
+  });
 });

@@ -44,6 +44,8 @@ type OpenMenu =
 interface MenuOpener {
   openTerminal: (id: string, place: Place | undefined, x: number, y: number) => void;
   openWorkspace: (workspace: WorkspaceView, machine: MachineView, leaving: boolean, x: number, y: number) => void;
+  startHold: (event: PointerEvent, open: (x: number, y: number) => void) => void;
+  cancelHold: () => void;
 }
 
 export interface CardCommands {
@@ -152,8 +154,24 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
     }),
     [],
   );
-  const opener = useMemo<MenuOpener>(
-    () => ({
+  const holdTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(
+    () => () => {
+      if (holdTimer.current !== undefined) {
+        clearTimeout(holdTimer.current);
+        holdTimer.current = undefined;
+      }
+    },
+    [],
+  );
+  const opener = useMemo<MenuOpener>(() => {
+    const cancelHold = () => {
+      if (holdTimer.current !== undefined) {
+        clearTimeout(holdTimer.current);
+        holdTimer.current = undefined;
+      }
+    };
+    return {
       openTerminal: (id, place, x, y) => {
         if (!locate(machinesRef.current, id)) return;
         setOpenMenu({ kind: "terminal", id, place, x, y });
@@ -161,9 +179,18 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
       openWorkspace: (workspace, machine, leaving, x, y) => {
         setOpenMenu({ kind: "workspace", workspace, machine, leaving, x, y });
       },
-    }),
-    [],
-  );
+      startHold: (event, open) => {
+        if (event.pointerType === "mouse") return;
+        cancelHold();
+        const { clientX, clientY } = event;
+        holdTimer.current = setTimeout(() => {
+          holdTimer.current = undefined;
+          open(clientX, clientY);
+        }, LONG_PRESS_MS);
+      },
+      cancelHold,
+    };
+  }, []);
   const openFound = openMenu?.kind === "terminal" ? locate(machines, openMenu.id) : undefined;
   const openedTerminalId = openMenu?.kind === "terminal" && openFound ? openMenu.id : undefined;
   const target = asking ? locate(machines, asking) : undefined;
@@ -394,31 +421,9 @@ interface TriggerProps {
   "data-state"?: string;
 }
 
-function useLongPress(onOpen: (x: number, y: number) => void) {
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const cancel = () => {
-    if (timer.current !== undefined) {
-      clearTimeout(timer.current);
-      timer.current = undefined;
-    }
-  };
-  useEffect(() => cancel, []);
-  const start = (event: PointerEvent) => {
-    if (event.pointerType === "mouse") return;
-    cancel();
-    const { clientX, clientY } = event;
-    timer.current = setTimeout(() => {
-      timer.current = undefined;
-      onOpen(clientX, clientY);
-    }, LONG_PRESS_MS);
-  };
-  return { start, cancel };
-}
-
 export function TerminalMenu({ id, place, children }: { id: string; place?: Place; children: ReactElement }) {
   const opener = useContext(Opener);
   const openedId = useContext(OpenedTerminal);
-  const hold = useLongPress((x, y) => opener?.openTerminal(id, place, x, y));
   if (!opener) return children;
   const child = children as ReactElement<TriggerProps>;
   const extraClass = "[-webkit-touch-callout:none] data-[state=open]:bg-neutral-800";
@@ -427,24 +432,24 @@ export function TerminalMenu({ id, place, children }: { id: string; place?: Plac
     "data-state": openedId === id ? "open" : child.props["data-state"],
     onPointerDown: (event: PointerEvent) => {
       claim(event);
-      hold.start(event);
+      opener.startHold(event, (x, y) => opener.openTerminal(id, place, x, y));
       child.props.onPointerDown?.(event);
     },
     onPointerUp: (event: PointerEvent) => {
-      hold.cancel();
+      opener.cancelHold();
       child.props.onPointerUp?.(event);
     },
     onPointerCancel: (event: PointerEvent) => {
-      hold.cancel();
+      opener.cancelHold();
       child.props.onPointerCancel?.(event);
     },
     onPointerMove: (event: PointerEvent) => {
-      if (event.pointerType !== "mouse") hold.cancel();
+      if (event.pointerType !== "mouse") opener.cancelHold();
       child.props.onPointerMove?.(event);
     },
     onContextMenu: (event: MouseEvent) => {
       claim(event);
-      hold.cancel();
+      opener.cancelHold();
       event.preventDefault();
       opener.openTerminal(id, place, event.clientX, event.clientY);
       child.props.onContextMenu?.(event);
@@ -460,30 +465,29 @@ function claim(event: SyntheticEvent) {
 
 export function WorkspaceMenu({ workspace, machine, leaving, children }: { workspace: WorkspaceView; machine: MachineView; leaving: boolean; children: ReactElement }) {
   const opener = useContext(Opener);
-  const hold = useLongPress((x, y) => opener?.openWorkspace(workspace, machine, leaving, x, y));
   if (!opener) return children;
   const child = children as ReactElement<TriggerProps>;
   const extraClass = "[-webkit-touch-callout:none]";
   return cloneElement(child, {
     className: child.props.className ? `${child.props.className} ${extraClass}` : extraClass,
     onPointerDown: (event: PointerEvent) => {
-      if (!claimed.has(event.nativeEvent)) hold.start(event);
+      if (!claimed.has(event.nativeEvent)) opener.startHold(event, (x, y) => opener.openWorkspace(workspace, machine, leaving, x, y));
       child.props.onPointerDown?.(event);
     },
     onPointerUp: (event: PointerEvent) => {
-      hold.cancel();
+      opener.cancelHold();
       child.props.onPointerUp?.(event);
     },
     onPointerCancel: (event: PointerEvent) => {
-      hold.cancel();
+      opener.cancelHold();
       child.props.onPointerCancel?.(event);
     },
     onPointerMove: (event: PointerEvent) => {
-      if (event.pointerType !== "mouse") hold.cancel();
+      if (event.pointerType !== "mouse") opener.cancelHold();
       child.props.onPointerMove?.(event);
     },
     onContextMenu: (event: MouseEvent) => {
-      hold.cancel();
+      opener.cancelHold();
       if (!claimed.has(event.nativeEvent)) {
         event.preventDefault();
         opener.openWorkspace(workspace, machine, leaving, event.clientX, event.clientY);

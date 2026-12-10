@@ -56,8 +56,8 @@ export function WorkspaceLine({ card, showMachine, onChanges, arrived = false, l
   const { workspace, machine, rows, lead } = card;
   const terminals = useTerminalActions();
   const here = (hereId ?? terminals?.here) === machine.id;
-  const changes = useCardChanges(card, here && onScreen, leaving);
-  const pr = useCardPr(card, onScreen, leaving, knownHere);
+  const changes = useCardChanges(card, here && onScreen, leaving, true);
+  const pr = useCardPr(card, onScreen, leaving, knownHere, true);
   const peeking = usePeeking();
   const none = here ? !changes.leaving && !changes.error && changes.data !== undefined && changes.data.files.length === 0 && changes.data.commits.length === 0 : !changes.leaving;
   const shown = rows.slice(0, rows.length > GLYPHS_ROOM ? GLYPHS_ROOM - 1 : GLYPHS_ROOM);

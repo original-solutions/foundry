@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLeaving } from "./Archive";
 import { changesQuery } from "./changesRead";
 import type { PullRequest } from "./api";
@@ -37,7 +37,7 @@ function sharedObserver(): SharedObserver {
 export function useOnScreen<T extends Element>() {
   const ref = useRef<T>(null);
   const [onScreen, setOnScreen] = useState(() => typeof IntersectionObserver === "undefined");
-  useLayoutEffect(() => {
+  useEffect(() => {
     const element = ref.current;
     if (!element || typeof IntersectionObserver === "undefined") return;
     const Ctor = IntersectionObserver;
@@ -56,7 +56,7 @@ export function useOnScreen<T extends Element>() {
   return [ref, onScreen] as const;
 }
 
-export function useCardChanges(card: Card, onScreen: boolean, leavingOverride?: boolean) {
+export function useCardChanges(card: Card, onScreen: boolean, leavingOverride?: boolean, skipReread = false) {
   const busy = card.rows.some((r) => r.glyph === "working");
   const workspace = card.workspace.id;
   const fallbackLeaving = useLeaving(leavingOverride === undefined ? workspace : "");
@@ -68,7 +68,7 @@ export function useCardChanges(card: Card, onScreen: boolean, leavingOverride?: 
     retry: false,
     refetchInterval: pollEvery(BOARD_BUSY_EVERY, busy),
   });
-  useStaleOnChange(card, leaving, changesQuery);
+  useStaleOnChange(card, leaving || skipReread, changesQuery);
   return { data, error, leaving };
 }
 
@@ -77,7 +77,7 @@ function useStaleOnChange(card: Card, leaving: boolean, query: (workspace: strin
   useRereadOnChange(query(card.workspace.id).queryKey, states, !leaving);
 }
 
-export function useCardPr(card: Card, onScreen: boolean, leavingOverride?: boolean, knownOverride?: boolean): PullRequest | undefined {
+export function useCardPr(card: Card, onScreen: boolean, leavingOverride?: boolean, knownOverride?: boolean, skipReread = false): PullRequest | undefined {
   const workspace = card.workspace.id;
   const told = card.workspace.factory?.prUrl !== undefined;
   const fallbackLeaving = useLeaving(leavingOverride === undefined ? workspace : "");
@@ -94,6 +94,6 @@ export function useCardPr(card: Card, onScreen: boolean, leavingOverride?: boole
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
-  useStaleOnChange(card, leaving, shippingQuery);
+  useStaleOnChange(card, leaving || skipReread, shippingQuery);
   return !told && data?.pr?.state === "open" ? data.pr : undefined;
 }

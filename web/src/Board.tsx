@@ -1,7 +1,7 @@
-import { useMutation, useMutationState, useQuery, type MutationState } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQuery, useQueryClient, type MutationState } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ARCHIVE_ICON, startsIn, TerminalMenu, useCardCommands, useTerminalActions, WorkspaceMenu } from "./TerminalMenu";
-import { Children, memo, useCallback, useId, useMemo, useState } from "react";
+import { Children, memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { cards, emptyLane, glance, hostRuns, laneOf, laneOrder, laneSize, lanes, openPrs, type Card, type Lane, type OpenPr } from "./lanes";
 import { HostRunCard, RelayCard, RunCard } from "./HostRunCard";
 import { buttonShape, viewLook } from "./Modal";
@@ -26,7 +26,7 @@ import { glyphFill, glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { Named, Now } from "./Now";
 import { reply } from "./reply";
 import { Said } from "./Said";
-import { BOARD_BUSY_EVERY, useRereadOnChange } from "./poll";
+import { BOARD_BUSY_EVERY, gone } from "./poll";
 import { changesQuery } from "./changesRead";
 import { useCardChanges, useCardPr, useOnScreen } from "./cardChanges";
 import { LayoutSwitch, loadLayout, saveLayout, WorkspaceLine, type Layout } from "./BoardList";
@@ -158,6 +158,7 @@ export function Board({
       select: (m) => String(m.options.mutationKey?.[1]),
     }),
   );
+  useRereadCards(all, leaving);
   const here = useTerminalActions()?.here;
   const staged = useStaged(
     all,
@@ -508,12 +509,12 @@ function sameCardProps(prev: WorkspaceCardProps, next: WorkspaceCardProps): bool
 }
 
 function CardPrBadge({ card, leaving, known }: { card: Card; leaving: boolean; known: boolean }) {
-  const pr = useCardPr(card, true, leaving, known);
+  const pr = useCardPr(card, true, leaving, known, true);
   return <OpenPrLink pr={pr} />;
 }
 
 function CardIdleSteps({ card, row, leaving, statesKey }: { card: Card; row: Card["rows"][number]; leaving: boolean; statesKey: string }) {
-  const { data: changes } = useCardChanges(card, true, leaving);
+  const { data: changes } = useCardChanges(card, true, leaving, true);
   const { data: shipping } = useQuery({ ...shippingQuery(card.workspace.id), enabled: false });
   const steps = changes ? nextSteps(changes, shipping) : [];
   if (steps.length === 0) return null;
@@ -524,10 +525,31 @@ function CardIdleSteps({ card, row, leaving, statesKey }: { card: Card; row: Car
   );
 }
 
+function useRereadCards(cards: Card[], leaving: Set<string>) {
+  const client = useQueryClient();
+  const seen = useRef(new Map<string, string>());
+  useEffect(() => {
+    const next = new Map<string, string>();
+    for (const card of cards) {
+      const id = card.workspace.id;
+      const states = card.rows.map((r) => `${r.terminal}:${r.glyph}`).join(" ");
+      next.set(id, states);
+      const prev = seen.current.get(id);
+      if (prev !== undefined && prev !== states && !leaving.has(id)) {
+        const shipKey = shippingQuery(id).queryKey;
+        if (!gone(client.getQueryState(shipKey)?.error)) void client.invalidateQueries({ queryKey: shipKey, exact: true });
+        const changeKey = changesQuery(id).queryKey;
+        if (!gone(client.getQueryState(changeKey)?.error)) void client.invalidateQueries({ queryKey: changeKey, exact: true });
+      }
+    }
+    seen.current = next;
+  });
+}
+
 const WorkspaceCard = memo(function WorkspaceCard({ card, showMachine, arrived = false, leaving = false, hereId, knownHere = false, onNavigate }: WorkspaceCardProps) {
-  const id = useId();
   const [ref, onScreen] = useOnScreen<HTMLElement>();
   const { workspace, machine, rows, lead } = card;
+  const id = `ws-card-${workspace.id}`;
   const shown = rows.slice(0, ROWS_SHOWN);
   const commands = useCardCommands();
   const here = hereId === machine.id;
@@ -536,9 +558,6 @@ const WorkspaceCard = memo(function WorkspaceCard({ card, showMachine, arrived =
   const peeking = usePeeking();
   const run = workspace.factory;
   const showPr = onScreen && !leaving && workspace.factory?.prUrl === undefined;
-  const states = rows.map((r) => `${r.terminal}:${r.glyph}`).join(" ");
-  useRereadOnChange(shippingQuery(workspace.id).queryKey, states, !leaving && !showPr);
-  useRereadOnChange(changesQuery(workspace.id).queryKey, states, !leaving && !(onScreen && !!idle));
   const clickTerminal = (terminal: string) =>
     peeking
       ? peekOnClick(peeking, terminal)
@@ -765,6 +784,17 @@ const sinceFormat = new Intl.DateTimeFormat(undefined, {
   minute: "2-digit",
   second: "2-digit",
 });
+const sinceText = new Map<number, string>();
+
+function formatSince(since: number): string {
+  let text = sinceText.get(since);
+  if (text === undefined) {
+    if (sinceText.size >= 2000) sinceText.clear();
+    text = `Since ${sinceFormat.format(since)}`;
+    sinceText.set(since, text);
+  }
+  return text;
+}
 
 function InState({ since, glyph }: { since: number; glyph: Glyph }) {
   const now = useNow(30_000);
@@ -773,7 +803,7 @@ function InState({ since, glyph }: { since: number; glyph: Glyph }) {
     <span
       data-in-state
       data-long={long || undefined}
-      title={`Since ${sinceFormat.format(since)}`}
+      title={formatSince(since)}
       className={`shrink-0 font-mono text-[11px] tabular-nums ${long ? `font-medium ${glyphText[glyph]}` : "text-neutral-500"}`}
     >
       {inState(since, now)}
