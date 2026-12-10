@@ -213,6 +213,8 @@ function End({ turn, running, newest, session }: { turn: Turn; running: boolean;
   return newest ? null : <p className="mt-1.5 text-xs text-neutral-500">Ended without finishing its turn</p>;
 }
 
+const FRESH_ENOUGH = 1000;
+
 interface SharedClock {
   now: number;
   timer?: ReturnType<typeof setInterval>;
@@ -224,33 +226,31 @@ interface SharedClock {
 const clocks = new Map<number, SharedClock>();
 
 function getClock(every: number): SharedClock {
-  let clock = clocks.get(every);
-  if (!clock) {
-    const entry: SharedClock = {
-      now: Date.now(),
-      listeners: new Set(),
-      subscribe: (listener) => {
-        if (entry.listeners.size === 0) {
-          entry.timer = setInterval(() => {
-            entry.now = Date.now();
-            for (const notify of entry.listeners) notify();
-          }, every);
-        }
-        entry.listeners.add(listener);
-        return () => {
-          entry.listeners.delete(listener);
-          if (entry.listeners.size === 0) {
-            if (entry.timer !== undefined) clearInterval(entry.timer);
-            entry.timer = undefined;
-            clocks.delete(every);
-          }
-        };
-      },
-      getSnapshot: () => entry.now,
-    };
-    clock = entry;
-    clocks.set(every, clock);
-  }
+  const known = clocks.get(every);
+  if (known) return known;
+  const clock: SharedClock = {
+    now: Date.now(),
+    listeners: new Set(),
+    subscribe: (listener) => {
+      const at = Date.now();
+      if (clock.listeners.size === 0 || Math.abs(at - clock.now) >= FRESH_ENOUGH) clock.now = at;
+      if (clock.listeners.size === 0) {
+        clock.timer = setInterval(() => {
+          clock.now = Date.now();
+          for (const notify of clock.listeners) notify();
+        }, every);
+      }
+      clock.listeners.add(listener);
+      return () => {
+        clock.listeners.delete(listener);
+        if (clock.listeners.size > 0) return;
+        clearInterval(clock.timer);
+        clock.timer = undefined;
+      };
+    },
+    getSnapshot: () => clock.now,
+  };
+  clocks.set(every, clock);
   return clock;
 }
 

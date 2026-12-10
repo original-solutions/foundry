@@ -1,12 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
-import { useLeaving } from "./Archive";
 import { changesQuery } from "./changesRead";
 import type { PullRequest } from "./api";
 import type { Card } from "./lanes";
 import { BOARD_BUSY_EVERY, gone, keepGone, pollEvery, useRereadOnChange } from "./poll";
 import { SHIPPING_STALE, shippingQuery } from "./shippingRead";
-import { useTerminalActions } from "./TerminalMenu";
 
 interface SharedObserver {
   observer: IntersectionObserver;
@@ -56,34 +54,27 @@ export function useOnScreen<T extends Element>() {
   return [ref, onScreen] as const;
 }
 
-export function useCardChanges(card: Card, onScreen: boolean, leavingOverride?: boolean) {
+export function useCardChanges(card: Card, onScreen: boolean, leaving: boolean) {
   const busy = card.rows.some((r) => r.glyph === "working");
-  const workspace = card.workspace.id;
-  const fallbackLeaving = useLeaving(leavingOverride === undefined ? workspace : "");
-  const leaving = leavingOverride ?? fallbackLeaving;
   const { data, error } = useQuery({
-    ...changesQuery(workspace),
+    ...changesQuery(card.workspace.id),
     enabled: onScreen && !leaving,
     staleTime: BOARD_BUSY_EVERY,
     retry: false,
     refetchInterval: pollEvery(BOARD_BUSY_EVERY, busy),
   });
-  useStaleOnChange(card, leaving, changesQuery);
   return { data, error, leaving };
 }
 
-function useStaleOnChange(card: Card, leaving: boolean, query: (workspace: string) => { queryKey: readonly unknown[] }) {
+export function useCardRereads(card: Card, leaving: boolean) {
   const states = card.rows.map((r) => `${r.terminal}:${r.glyph}`).join(" ");
-  useRereadOnChange(query(card.workspace.id).queryKey, states, !leaving);
+  useRereadOnChange(changesQuery(card.workspace.id).queryKey, states, !leaving);
+  useRereadOnChange(shippingQuery(card.workspace.id).queryKey, states, !leaving);
 }
 
-export function useCardPr(card: Card, onScreen: boolean, leavingOverride?: boolean, knownOverride?: boolean): PullRequest | undefined {
+export function useCardPr(card: Card, onScreen: boolean, leaving: boolean, known: boolean): PullRequest | undefined {
   const workspace = card.workspace.id;
   const told = card.workspace.factory?.prUrl !== undefined;
-  const fallbackLeaving = useLeaving(leavingOverride === undefined ? workspace : "");
-  const leaving = leavingOverride ?? fallbackLeaving;
-  const actions = useTerminalActions();
-  const known = knownOverride ?? (!actions || actions.here !== undefined);
   const client = useQueryClient();
   const { data } = useQuery({
     ...shippingQuery(workspace),
@@ -94,6 +85,5 @@ export function useCardPr(card: Card, onScreen: boolean, leavingOverride?: boole
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
-  useStaleOnChange(card, leaving, shippingQuery);
   return !told && data?.pr?.state === "open" ? data.pr : undefined;
 }

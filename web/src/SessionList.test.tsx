@@ -148,6 +148,30 @@ describe("SessionList", () => {
     expect(within(list()!).getByRole("link", { name: "on the laptop / opus: Needs you" }).textContent).toMatch(/laptop/);
   });
 
+  it("marks the row of the terminal the page shows as the current page", async () => {
+    await renderApp(<Held machines={machines()} />, "/terminals/t2");
+    fireEvent.click(button());
+
+    expect(within(list()!).getByRole("link", { name: "fix login / shell: Open" }).getAttribute("aria-current")).toBe("page");
+    expect(within(list()!).getByRole("link", { name: "fix login / opus: Working" }).getAttribute("aria-current")).toBeNull();
+  });
+
+  it("opens a picked row's terminal in the page, and leaves a modified or middle click to the browser with the list open", async () => {
+    const { router } = await renderApp(<Held machines={machines()} />);
+    fireEvent.click(button());
+    const row = () => within(list()!).getByRole("link", { name: "fix login / opus: Working" });
+
+    expect(fireEvent.click(row(), { metaKey: true })).toBe(true);
+    expect(fireEvent.click(row(), { ctrlKey: true })).toBe(true);
+    expect(fireEvent.click(row(), { button: 1 })).toBe(true);
+    expect(list()).not.toBeNull();
+    expect(router.state.location.pathname).toBe("/");
+
+    expect(fireEvent.click(row())).toBe(false);
+    expect(list()).toBeNull();
+    await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t1"));
+  });
+
   it("says which project each session is for, as the board's card does", async () => {
     await renderApp(<Held machines={machines()} />);
     fireEvent.click(button());

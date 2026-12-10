@@ -1,7 +1,7 @@
 import { useMutation, useMutationState, useQuery, type MutationState } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ARCHIVE_ICON, startsIn, TerminalMenu, useCardCommands, useTerminalActions, WorkspaceMenu } from "./TerminalMenu";
-import { Children, memo, useCallback, useId, useMemo, useState } from "react";
+import { Children, memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { cards, emptyLane, glance, hostRuns, laneOf, laneOrder, laneSize, lanes, openPrs, type Card, type Lane, type OpenPr } from "./lanes";
 import { HostRunCard, RelayCard, RunCard } from "./HostRunCard";
 import { buttonShape, viewLook } from "./Modal";
@@ -17,7 +17,7 @@ import { branchOf, factoryLetsGo, locate, newestHostSessions, rows as rowsOf, ty
 import { MD, useMediaQuery } from "./media";
 import type { FactoryStatus, HostSession, MachineHeld, ManualWorkspace, Project, SharedSettings } from "./api";
 import { FactoryMark, OpenPrLink, RunPr } from "./FactoryMark";
-import { BoardPeek, BoardPeeking, PEEKS, peekOnClick, usePeeking } from "./BoardPeek";
+import { BoardPeek, BoardPeeking, PEEKS, usePeeking } from "./BoardPeek";
 import { Composer, useCreateWorkspace } from "./Composer";
 import { couldNot, needsYou, plural, sessionGlyph, sessionLabel, words, type Glyph } from "./labels";
 import { useNow } from "./StepsPanel";
@@ -26,10 +26,10 @@ import { glyphFill, glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { Named, Now } from "./Now";
 import { reply } from "./reply";
 import { Said } from "./Said";
-import { BOARD_BUSY_EVERY, useRereadOnChange } from "./poll";
-import { changesQuery } from "./changesRead";
-import { useCardChanges, useCardPr, useOnScreen } from "./cardChanges";
-import { LayoutSwitch, loadLayout, saveLayout, WorkspaceLine, type Layout } from "./BoardList";
+import { BOARD_BUSY_EVERY } from "./poll";
+import { useCardChanges, useCardPr, useCardRereads, useOnScreen } from "./cardChanges";
+import { TerminalLink } from "./TerminalLink";
+import { LayoutSwitch, loadLayout, sameShown, saveLayout, WorkspaceLine, type Layout, type ShownProps } from "./BoardList";
 import { Timeline } from "./Timeline";
 import { ProjectFace } from "./ProjectFace";
 import { FleetAlerts, SectionHead, useFleetAlerts } from "./attention/AttentionList";
@@ -158,7 +158,8 @@ export function Board({
       select: (m) => String(m.options.mutationKey?.[1]),
     }),
   );
-  const here = useTerminalActions()?.here;
+  const terminals = useTerminalActions();
+  const here = terminals?.here;
   const staged = useStaged(
     all,
     here,
@@ -178,7 +179,12 @@ export function Board({
     (terminalId: string) => void navigate({ to: "/terminals/$terminalId", params: { terminalId } }),
     [navigate],
   );
-  const knownHere = here !== undefined;
+  const knownHere = !terminals || here !== undefined;
+  const latestChanges = useRef(onChanges);
+  useEffect(() => {
+    latestChanges.current = onChanges;
+  });
+  const showChanges = useCallback((workspace: string) => latestChanges.current(workspace), []);
   return (
     <BoardPeeking.Provider value={peekingValue}>
     <div className="absolute inset-0 flex flex-col">
@@ -208,7 +214,7 @@ export function Board({
                     return (
                       <LaneSection key={lane} title={name} hint={hint} tone={tone} icon={<StageMark lane={lane} />} count={cards.length} list={layout === "list"}>
                         {cards.map((card) => (
-                          <Shown key={`${card.workspace.id}:${lane}`} card={card} showMachine={several} onChanges={onChanges} arrived={staged.arrived[card.workspace.id] === lane} leaving={leaving.has(card.workspace.id)} hereId={here} knownHere={knownHere} onNavigate={openTerminal} />
+                          <Shown key={`${card.workspace.id}:${lane}`} card={card} showMachine={several} onChanges={showChanges} arrived={staged.arrived[card.workspace.id] === lane} leaving={leaving.has(card.workspace.id)} hereId={here} knownHere={knownHere} onNavigate={openTerminal} />
                         ))}
                       </LaneSection>
                     );
@@ -226,7 +232,7 @@ export function Board({
                       actions={lane === "quiet" ? <Tidy over={over} empty={empty} stale={stale} sweep={sweep} /> : undefined}
                     >
                       {[
-                        ...cards.map((card) => <Shown key={card.workspace.id} card={card} showMachine={several} onChanges={onChanges} leaving={leaving.has(card.workspace.id)} hereId={here} knownHere={knownHere} onNavigate={openTerminal} />),
+                        ...cards.map((card) => <Shown key={card.workspace.id} card={card} showMachine={several} onChanges={showChanges} leaving={leaving.has(card.workspace.id)} hereId={here} knownHere={knownHere} onNavigate={openTerminal} />),
                         ...runs.map((pr) => <PrRun key={pr.run} pr={pr} machine={several ? fleetWide.find((m) => m.id === pr.machine)?.name : undefined} list={layout === "list"} />),
                         ...hosts.map((run) => <HostRunCard key={run.run} run={run} machine={several ? fleetWide.find((m) => m.id === run.machine)?.name : undefined} list={layout === "list"} />),
                         ...relays
@@ -423,90 +429,6 @@ function Tidy({ over, empty, stale, sweep }: { over: string[]; empty: string[]; 
   );
 }
 
-interface WorkspaceCardProps {
-  card: Card;
-  showMachine: boolean;
-  arrived?: boolean;
-  leaving?: boolean;
-  hereId?: string;
-  knownHere?: boolean;
-  onNavigate?: (terminalId: string) => void;
-}
-
-function sameRows(a: Card["rows"], b: Card["rows"]): boolean {
-  if (a === b) return true;
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    const x = a[i];
-    const y = b[i];
-    if (
-      x.terminal !== y.terminal ||
-      x.session !== y.session ||
-      x.name !== y.name ||
-      x.title !== y.title ||
-      x.label !== y.label ||
-      x.fullLabel !== y.fullLabel ||
-      x.glyph !== y.glyph ||
-      x.since !== y.since ||
-      x.said !== y.said ||
-      x.now?.kind !== y.now?.kind ||
-      x.now?.text !== y.now?.text ||
-      x.now?.tool !== y.now?.tool
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function sameFactory(a: FactoryRun | undefined, b: FactoryRun | undefined): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  return (
-    a.run === b.run &&
-    a.issue === b.issue &&
-    a.url === b.url &&
-    a.held === b.held &&
-    a.reason === b.reason &&
-    a.step === b.step &&
-    a.gateTries === b.gateTries &&
-    a.gating === b.gating &&
-    a.prUrl === b.prUrl &&
-    a.gate === b.gate
-  );
-}
-
-function sameCardProps(prev: WorkspaceCardProps, next: WorkspaceCardProps): boolean {
-  if (
-    prev.showMachine !== next.showMachine ||
-    prev.arrived !== next.arrived ||
-    prev.leaving !== next.leaving ||
-    prev.hereId !== next.hereId ||
-    prev.knownHere !== next.knownHere
-  ) {
-    return false;
-  }
-  const a = prev.card;
-  const b = next.card;
-  if (a === b) return true;
-  return (
-    a.machine.id === b.machine.id &&
-    a.machine.name === b.machine.name &&
-    a.machine.status === b.machine.status &&
-    a.workspace.id === b.workspace.id &&
-    a.workspace.name === b.workspace.name &&
-    a.workspace.branch === b.workspace.branch &&
-    a.workspace.base === b.workspace.base &&
-    a.workspace.project === b.workspace.project &&
-    a.workspace.statusUnknown === b.workspace.statusUnknown &&
-    a.workspace.ended?.model === b.workspace.ended?.model &&
-    a.workspace.ended?.state === b.workspace.ended?.state &&
-    a.workspace.ended?.since === b.workspace.ended?.since &&
-    sameFactory(a.workspace.factory, b.workspace.factory) &&
-    sameRows(a.rows, b.rows)
-  );
-}
-
 function CardPrBadge({ card, leaving, known }: { card: Card; leaving: boolean; known: boolean }) {
   const pr = useCardPr(card, true, leaving, known);
   return <OpenPrLink pr={pr} />;
@@ -524,7 +446,7 @@ function CardIdleSteps({ card, row, leaving, statesKey }: { card: Card; row: Car
   );
 }
 
-const WorkspaceCard = memo(function WorkspaceCard({ card, showMachine, arrived = false, leaving = false, hereId, knownHere = false, onNavigate }: WorkspaceCardProps) {
+const WorkspaceCard = memo(function WorkspaceCard({ card, showMachine, arrived = false, leaving, hereId, knownHere, onNavigate }: ShownProps) {
   const id = useId();
   const [ref, onScreen] = useOnScreen<HTMLElement>();
   const { workspace, machine, rows, lead } = card;
@@ -536,24 +458,13 @@ const WorkspaceCard = memo(function WorkspaceCard({ card, showMachine, arrived =
   const peeking = usePeeking();
   const run = workspace.factory;
   const showPr = onScreen && !leaving && workspace.factory?.prUrl === undefined;
-  const states = rows.map((r) => `${r.terminal}:${r.glyph}`).join(" ");
-  useRereadOnChange(shippingQuery(workspace.id).queryKey, states, !leaving && !showPr);
-  useRereadOnChange(changesQuery(workspace.id).queryKey, states, !leaving && !(onScreen && !!idle));
-  const clickTerminal = (terminal: string) =>
-    peeking
-      ? peekOnClick(peeking, terminal)
-      : onNavigate
-        ? (event: React.MouseEvent) => {
-            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-            event.preventDefault();
-            onNavigate(terminal);
-          }
-        : undefined;
+  useCardRereads(card, leaving);
+  const openTerminal = peeking ? peeking.peek : onNavigate;
   const opener = (text: string) =>
     lead ? (
-      <a href={`/terminals/${encodeURIComponent(lead.terminal)}`} {...PEEKS} onClick={clickTerminal(lead.terminal)} className="hover:underline hover:decoration-neutral-600 hover:underline-offset-4">
+      <TerminalLink terminal={lead.terminal} onOpen={openTerminal} {...PEEKS} className="hover:underline hover:decoration-neutral-600 hover:underline-offset-4">
         {text}
-      </a>
+      </TerminalLink>
     ) : (
       text
     );
@@ -591,7 +502,7 @@ const WorkspaceCard = memo(function WorkspaceCard({ card, showMachine, arrived =
           <p className="flex min-w-0 items-center gap-2 text-xs text-neutral-500">
             <FactoryMark run={run} compact />
             <RunPr run={run} />
-            {showPr && <CardPrBadge card={card} leaving={leaving} known={!commands || knownHere} />}
+            {showPr && <CardPrBadge card={card} leaving={leaving} known={knownHere} />}
             <span className="truncate" title={`Runs on ${machine.id}`}>
               {machine.name}
             </span>
@@ -603,7 +514,7 @@ const WorkspaceCard = memo(function WorkspaceCard({ card, showMachine, arrived =
             <h3 id={id} className="min-w-0 flex-1 truncate text-[15px] font-semibold text-neutral-100">
               {opener(workspace.name)}
             </h3>
-            {showPr && <CardPrBadge card={card} leaving={leaving} known={!commands || knownHere} />}
+            {showPr && <CardPrBadge card={card} leaving={leaving} known={knownHere} />}
             {showMachine && (
               <span className="shrink-0 text-xs text-neutral-500" title={`Runs on ${machine.id}`}>
                 {machine.name}
@@ -623,11 +534,11 @@ const WorkspaceCard = memo(function WorkspaceCard({ card, showMachine, arrived =
         {shown.map((row) => (
           <li key={row.terminal}>
             <TerminalMenu id={row.terminal}>
-              <a
-                href={`/terminals/${encodeURIComponent(row.terminal)}`}
+              <TerminalLink
+                terminal={row.terminal}
+                onOpen={openTerminal}
                 title={row.title ? `${row.name}: ${row.title}` : undefined}
                 {...PEEKS}
-                onClick={clickTerminal(row.terminal)}
                 aria-current={peeking?.peeked === row.terminal ? "true" : undefined}
                 className={`flex items-start gap-2.5 rounded-md px-2 py-1 text-sm hover:bg-neutral-800/80 ${peeking?.peeked === row.terminal ? "bg-neutral-800 shadow-[inset_2px_0_0] shadow-sky-400" : ""} ${row.glyph === "done" || row.glyph === "away" ? "text-neutral-500" : "text-neutral-200"}`}
               >
@@ -642,7 +553,7 @@ const WorkspaceCard = memo(function WorkspaceCard({ card, showMachine, arrived =
                   </span>
                   {row.now && <Now step={row.now} />}
                 </span>
-              </a>
+              </TerminalLink>
             </TerminalMenu>
             {row.said && <Said said={row.said} name={row.name} terminal={row.terminal} canReply={row.glyph === "ready"} />}
             {onScreen && row === idle && <CardIdleSteps card={card} row={row} leaving={leaving} statesKey={rows.map((r) => r.glyph).join(" ")} />}
@@ -682,7 +593,7 @@ const WorkspaceCard = memo(function WorkspaceCard({ card, showMachine, arrived =
     </article>
     </WorkspaceMenu>
   );
-}, sameCardProps);
+}, sameShown);
 
 function EndedRow({ ended }: { ended: EndedSession }) {
   const glyph = sessionGlyph[ended.state];
