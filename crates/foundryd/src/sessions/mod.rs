@@ -290,6 +290,7 @@ struct Live {
     /// up starting or idle, for its input box. The follower clears it when done or giving up.
     first_pending: Arc<AtomicBool>,
     first_typed: AtomicBool,
+    ended_on_purpose: AtomicBool,
     /// What the session is for and doing, from its hooks' payloads.
     brief: Mutex<brief::Brief>,
     tasks: Mutex<Vec<AbortHandle>>,
@@ -702,6 +703,7 @@ impl Inner {
             started: watch::Sender::new(None),
             first_pending: Arc::new(AtomicBool::new(prompt.is_some())),
             first_typed: AtomicBool::new(false),
+            ended_on_purpose: AtomicBool::new(false),
             brief: Mutex::default(),
             tasks: Mutex::default(),
             harvesting: Arc::default(),
@@ -1003,6 +1005,7 @@ impl Inner {
             started: watch::Sender::new(started),
             first_pending: Arc::new(AtomicBool::new(hold)),
             first_typed: AtomicBool::new(false),
+            ended_on_purpose: AtomicBool::new(false),
             brief: Mutex::default(),
             tasks: Mutex::default(),
             harvesting: Arc::default(),
@@ -1160,6 +1163,12 @@ impl Inner {
         if matches!(event, Event::Hook(_) | Event::Output) {
             live.activity.send_replace(Instant::now());
         }
+        let event = match event {
+            Event::Exited(_) if live.ended_on_purpose.load(Ordering::Acquire) => {
+                Event::Exited(Some(0))
+            }
+            event => event,
+        };
         let next = next_state(body.state, event);
         if next != body.state {
             let changed = Session {

@@ -905,6 +905,7 @@ impl Sessions {
                 continue;
             }
             if body.workspace == workspace {
+                live.ended_on_purpose.store(true, Ordering::Release);
                 terminals.push(body.terminal);
             }
         }
