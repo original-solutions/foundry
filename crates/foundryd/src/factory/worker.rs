@@ -370,7 +370,9 @@ impl StoreView {
                 builder.view.held.insert(machine, held);
             }
         }
-        builder.view.protocols = store.last_links().unwrap_or_else(|error| {
+        let links = store.last_links();
+        let cache_rev = cache_rev.filter(|_| links.is_ok());
+        builder.view.protocols = links.unwrap_or_else(|error| {
             tracing::warn!(
                 "factory: reading the protocols of the links failed, so no machine is known to \
                  speak a protocol a review needs: {error}"
