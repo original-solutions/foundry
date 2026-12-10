@@ -199,8 +199,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    ActingAs, FactoryBody, FactoryRecord, FactoryStatus, FinishedRun, ForeignClaim, HeldUp,
-    HeldUpKind, HostKind, LiveRun, NotHolding, RunId, RunOnHost, RunOutcome, TurnMode, Waiting,
+    ActingAs, FactoryBody, FactoryStatus, FinishedRun, ForeignClaim, HeldUp, HeldUpKind, HostKind,
+    LiveRun, NotHolding, RunId, RunOnHost, RunOutcome, TurnMode, Waiting,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
@@ -847,17 +847,8 @@ pub(super) fn store_status(
     me: MachineId,
     status: FactoryStatus,
 ) -> Result<(), String> {
-    let written = store.own_next_factory_version().and_then(|version| {
-        store.apply_factory(
-            &FactoryRecord {
-                owner: me,
-                version,
-                body: FactoryBody::Status(status),
-            },
-            me,
-        )
-    });
-    match written {
+    let written = store.write_own_factory(me, FactoryBody::Status(status));
+    match written.map(|(_, applied)| applied) {
         Ok(Applied::Stored) => Ok(()),
         Ok(other) => Err(format!("the status was not stored: {other:?}")),
         Err(error) => Err(format!("the status could not be written: {error}")),

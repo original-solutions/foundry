@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use foundry_proto::factory::{FactoryBody, FactoryRecord, HostSession, ManualWorkspace, Power};
+use foundry_proto::factory::{FactoryBody, HostSession, ManualWorkspace, Power};
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::state::SessionState;
 
@@ -524,16 +524,9 @@ impl Relay {
     }
 
     pub(super) fn write_workspace(&self, store: &mut Store, manual: &ManualWorkspace) -> bool {
-        let stored = store.own_next_factory_version().and_then(|version| {
-            store.apply_factory(
-                &FactoryRecord {
-                    owner: self.me,
-                    version,
-                    body: FactoryBody::ManualWorkspace(manual.clone()),
-                },
-                self.me,
-            )
-        });
+        let stored = store
+            .write_own_factory(self.me, FactoryBody::ManualWorkspace(manual.clone()))
+            .map(|(_, applied)| applied);
         let written = matches!(stored, Ok(Applied::Stored));
         if !written {
             tracing::warn!(

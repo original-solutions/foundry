@@ -2,15 +2,18 @@
 //! a folder is marked trusted so the trust prompt does not stop a session, and the keys that
 //! type a session's first prompt.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::{self, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
+
+use crate::file_stamp::FileStamp;
 
 use super::SessionError;
 
@@ -356,17 +359,35 @@ pub(super) fn stage_factory_skill(
 /// Creates a new file at `path`, readable by this user only, holding `bytes`. An existing file
 /// is an error.
 fn create_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    create_private_file(path, bytes)?.sync_all()
+}
+
+fn create_private_file(path: &Path, bytes: &[u8]) -> io::Result<std::fs::File> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(path)?;
     file.write_all(bytes)?;
-    file.sync_all()
+    Ok(file)
 }
 
 /// Writes `bytes` to a new private file at `path`, in a folder made private too.
 pub(super) fn write_new_private(path: &Path, bytes: &[u8]) -> Result<(), SessionError> {
+    write_new(path, bytes, create_private)
+}
+
+fn write_new_unsynced(path: &Path, bytes: &[u8]) -> Result<(), SessionError> {
+    write_new(path, bytes, |path, bytes| {
+        create_private_file(path, bytes).map(drop)
+    })
+}
+
+fn write_new(
+    path: &Path,
+    bytes: &[u8],
+    create: impl FnOnce(&Path, &[u8]) -> io::Result<()>,
+) -> Result<(), SessionError> {
     let io = |step: &str| {
         let what = format!("{}: {step}", path.display());
         move |source| SessionError::Io { what, source }
@@ -374,7 +395,7 @@ pub(super) fn write_new_private(path: &Path, bytes: &[u8]) -> Result<(), Session
     if let Some(dir) = path.parent() {
         create_private_dir(dir).map_err(io("create the folder"))?;
     }
-    create_private(path, bytes).map_err(io("write the file"))
+    create(path, bytes).map_err(io("write the file"))
 }
 
 pub(super) fn private_dir(dir: &Path) -> Result<PathBuf, SessionError> {
@@ -579,7 +600,7 @@ impl Login {
 /// Writes `value` to a new file at `path`, readable by this user only, in a folder made
 /// readable by this user only. An existing file is an error.
 pub fn write_settings(path: &Path, value: &Value) -> Result<(), SessionError> {
-    write_new_private(path, value.to_string().as_bytes())
+    write_new_unsynced(path, value.to_string().as_bytes())
 }
 
 /// Writes the curl config a session's hooks read: the headers, with the bearer `token`, the
@@ -587,14 +608,17 @@ pub fn write_settings(path: &Path, value: &Value) -> Result<(), SessionError> {
 /// and `token` sit inside double quotes, so they must hold none: a hex token and
 /// `http://127.0.0.1:<port>/hooks/<uuid>` never do.
 pub fn write_curl_config(path: &Path, url: &str, token: &str) -> Result<(), SessionError> {
+    write_new_unsynced(path, curl_config(url, token).as_bytes())
+}
+
+fn curl_config(url: &str, token: &str) -> String {
     debug_assert!(!url.contains(['"', '\\', '\n']) && !token.contains(['"', '\\', '\n']));
-    let config = format!(
+    format!(
         "header = \"Content-Type: application/json\"\n\
          header = \"Authorization: Bearer {token}\"\n\
          url = \"{url}\"\n\
          noproxy = \"*\"\n"
-    );
-    write_new_private(path, config.as_bytes())
+    )
 }
 
 /// How many times a hook is sent again, a second apart, while nothing listens.
@@ -607,7 +631,7 @@ pub fn rewrite_curl_config(path: &Path, url: &str, token: &str) -> Result<(), Se
     let new = path.with_extension("curl.new");
     // One left by a write that stopped part way would refuse this one.
     let _ = std::fs::remove_file(&new);
-    write_curl_config(&new, url, token)?;
+    write_new_private(&new, curl_config(url, token).as_bytes())?;
     std::fs::rename(&new, path).map_err(|source| SessionError::Io {
         what: format!("{}: replace the file", path.display()),
         source,
@@ -661,6 +685,31 @@ pub fn mark_trusted(claude_json: &Path, worktree: &Path) -> Result<(), SessionEr
     mark_trusted_with(claude_json, worktree, |_| {})
 }
 
+struct TrustedCache {
+    target: PathBuf,
+    stamp: FileStamp,
+    keys: HashSet<String>,
+}
+
+fn trust_cache() -> &'static Mutex<Option<TrustedCache>> {
+    static CACHE: OnceLock<Mutex<Option<TrustedCache>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn trusted_keys_of(state: &Value) -> HashSet<String> {
+    state
+        .get("projects")
+        .and_then(Value::as_object)
+        .map(|projects| {
+            projects
+                .iter()
+                .filter(|(_, entry)| entry["hasTrustDialogAccepted"] == Value::Bool(true))
+                .map(|(k, _)| k.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// [`mark_trusted`], calling `before_rename` with the try's number (from 1) after the merged
 /// file is written and before it is read again: a test's stand-in for Claude Code writing the
 /// file at that moment.
@@ -689,6 +738,19 @@ fn mark_trusted_with(
         Err(e) if e.kind() == io::ErrorKind::NotFound => claude_json.to_path_buf(),
         Err(e) => return Err(io(format!("{}: resolve", claude_json.display()))(e)),
     };
+    if let Ok(meta) = std::fs::metadata(&target) {
+        let stamp = FileStamp::of(&meta);
+        if trust_cache()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|cached| {
+                cached.target == target && cached.stamp == stamp && cached.keys.contains(key)
+            })
+        {
+            return Ok(());
+        }
+    }
     let read = || match std::fs::read(&target) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -697,6 +759,7 @@ fn mark_trusted_with(
     let write_err = |step: &str| io(format!("{}: {step}", target.display()));
 
     for attempt in 1..=MERGE_TRIES {
+        let meta_before = std::fs::metadata(&target).ok().map(|m| FileStamp::of(&m));
         let Some(bytes) = read()? else {
             let state = json!({"projects": {key: {"hasTrustDialogAccepted": true}}});
             return create_private(&target, state.to_string().as_bytes())
@@ -711,6 +774,18 @@ fn mark_trusted_with(
             ))
         })?;
         if trusted(&state) {
+            if let Some(stamp) = meta_before
+                && std::fs::metadata(&target)
+                    .ok()
+                    .is_some_and(|m| FileStamp::of(&m) == stamp)
+            {
+                *trust_cache().lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some(TrustedCache {
+                        target,
+                        stamp,
+                        keys: trusted_keys_of(&state),
+                    });
+            }
             return Ok(());
         }
         let root = state
@@ -2093,5 +2168,70 @@ mod claude_logged_out {
         assert!(earlier.await.unwrap().is_err());
 
         assert_eq!(login.logged_out(), None);
+    }
+
+    #[test]
+    fn mark_trusted_cache_invalidates_when_file_changes_externally() {
+        let dir = tempfile::tempdir().unwrap();
+        let worktree = dir.path().join("wt");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let claude_json = dir.path().join("claude.json");
+        mark_trusted(&claude_json, &worktree).unwrap();
+        mark_trusted(&claude_json, &worktree).unwrap();
+
+        let key = std::fs::canonicalize(&worktree)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let cleared = json!({"projects": {key.clone(): {"hasTrustDialogAccepted": false}}});
+        std::fs::write(&claude_json, cleared.to_string()).unwrap();
+
+        mark_trusted(&claude_json, &worktree).unwrap();
+        let after: Value = serde_json::from_slice(&std::fs::read(&claude_json).unwrap()).unwrap();
+        assert_eq!(
+            after["projects"][&key]["hasTrustDialogAccepted"],
+            Value::Bool(true)
+        );
+    }
+
+    #[test]
+    fn mark_trusted_caches_only_a_file_it_read_as_trusted_not_one_it_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let worktree = dir.path().join("wt");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let claude_json = dir.path().join("claude.json");
+        let held = || {
+            trust_cache()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .is_some_and(|cached| {
+                    Some(&cached.target) == std::fs::canonicalize(&claude_json).ok().as_ref()
+                })
+        };
+
+        mark_trusted(&claude_json, &worktree).unwrap();
+        assert!(!held());
+
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        mark_trusted(&claude_json, &other).unwrap();
+        assert!(!held());
+
+        mark_trusted(&claude_json, &other).unwrap();
+        assert!(held());
+
+        let third = dir.path().join("third");
+        std::fs::create_dir_all(&third).unwrap();
+        let third_key = std::fs::canonicalize(&third)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        mark_trusted(&claude_json, &third).unwrap();
+        let after: Value = serde_json::from_slice(&std::fs::read(&claude_json).unwrap()).unwrap();
+        assert_eq!(
+            after["projects"][&third_key]["hasTrustDialogAccepted"],
+            Value::Bool(true)
+        );
     }
 }

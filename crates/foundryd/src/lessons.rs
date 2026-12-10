@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read as _};
 use std::ops::Range;
@@ -15,7 +15,7 @@ use futures::future::BoxFuture;
 use tokio::sync::mpsc;
 
 use crate::coordinator::{Coordinator, CoordinatorError, LESSON_ROLLOUT};
-use crate::skills::deliver::plugin;
+use crate::skills::deliver::{Prepare, plugin};
 
 pub const DELIVERED: &str = "lessons-delivered";
 pub const LESSONS: &str = "lessons";
@@ -61,20 +61,50 @@ pub fn delivered_copy(folder: &Path, skill: &str) -> PathBuf {
     folder.join(DELIVERED).join(format!("{skill}.md"))
 }
 
+pub const PREPARE: Prepare = Prepare {
+    run: prepare_counted,
+    held: held_in_order,
+};
+
+fn held_in_order(settings: &SharedSettings) -> Vec<(&str, Vec<&str>)> {
+    let mut held: Vec<(&str, Vec<&str>)> = held_by_skill(settings).into_iter().collect();
+    held.sort_unstable_by_key(|(skill, _)| *skill);
+    held
+}
+
 pub fn prepare(
     folder: &Path,
     skills: &[(String, String)],
     settings: &SharedSettings,
 ) -> io::Result<()> {
-    for (name, _) in skills {
-        if let Err(e) = prepare_one(folder, name, settings) {
-            tracing::warn!("lessons: {name} gets no lessons file: {e}");
-        }
-    }
-    Ok(())
+    prepare_counted(folder, skills, settings).map(drop)
 }
 
-fn prepare_one(folder: &Path, name: &str, settings: &SharedSettings) -> io::Result<()> {
+fn prepare_counted(
+    folder: &Path,
+    skills: &[(String, String)],
+    settings: &SharedSettings,
+) -> io::Result<bool> {
+    if skills.is_empty() {
+        return Ok(true);
+    }
+    let grouped = held_by_skill(settings);
+    let delivered_dir = folder.join(DELIVERED);
+    let lessons_dir = folder.join(LESSONS);
+    let _ = make_dir(&delivered_dir);
+    let _ = make_dir(&lessons_dir);
+    let mut every = true;
+    for (name, _) in skills {
+        let lessons = grouped.get(name.as_str()).map(Vec::as_slice).unwrap_or(&[]);
+        if let Err(e) = prepare_one(folder, name, lessons) {
+            tracing::warn!("lessons: {name} gets no lessons file: {e}");
+            every = false;
+        }
+    }
+    Ok(every)
+}
+
+fn prepare_one(folder: &Path, name: &str, lessons: &[&str]) -> io::Result<()> {
     let path = uploaded_file(folder, name);
     let uploaded = match fs::symlink_metadata(&path) {
         Ok(meta) if meta.is_file() => {
@@ -91,7 +121,7 @@ fn prepare_one(folder: &Path, name: &str, settings: &SharedSettings) -> io::Resu
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    let text = delivered(name, uploaded.as_deref(), &held(settings, name));
+    let text = delivered(name, uploaded.as_deref(), lessons);
     let copy = delivered_copy(folder, name);
     make_dir(&folder.join(DELIVERED))?;
     fs::write(&copy, &text)?;
@@ -103,23 +133,32 @@ fn prepare_one(folder: &Path, name: &str, settings: &SharedSettings) -> io::Resu
     written
 }
 
-fn held<'a>(settings: &'a SharedSettings, skill: &str) -> Vec<&'a str> {
-    let mut lessons: Vec<&Lesson> = settings
-        .lessons
-        .values()
-        .filter(|lesson| lesson.skill == skill)
-        .collect();
-    lessons.sort_by_key(|lesson| {
-        let seq = settings
-            .stamps
-            .get(&StampKey::Setting(SettingKey::Lesson(lesson.id)))
-            .map_or(0, |stamp| stamp.seq);
-        (seq, lesson.id)
-    });
-    lessons
-        .into_iter()
-        .map(|lesson| lesson.text.as_str())
-        .collect()
+fn held_by_skill<'a>(settings: &'a SharedSettings) -> HashMap<&'a str, Vec<&'a str>> {
+    let mut grouped: HashMap<&'a str, Vec<&'a Lesson>> = HashMap::new();
+    for lesson in settings.lessons.values() {
+        grouped
+            .entry(lesson.skill.as_str())
+            .or_default()
+            .push(lesson);
+    }
+    let mut out = HashMap::with_capacity(grouped.len());
+    for (skill, mut lessons) in grouped {
+        lessons.sort_by_key(|lesson| {
+            let seq = settings
+                .stamps
+                .get(&StampKey::Setting(SettingKey::Lesson(lesson.id)))
+                .map_or(0, |stamp| stamp.seq);
+            (seq, lesson.id)
+        });
+        out.insert(
+            skill,
+            lessons
+                .into_iter()
+                .map(|lesson| lesson.text.as_str())
+                .collect(),
+        );
+    }
+    out
 }
 
 fn delivered(name: &str, uploaded: Option<&[u8]>, lessons: &[&str]) -> String {
@@ -2094,5 +2133,31 @@ mod tests {
 
             assert_eq!(hide(HIDDEN_UNREADABLE).unwrap(), HIDDEN_UNREADABLE);
         }
+    }
+
+    #[test]
+    fn delivered_skips_a_lesson_the_text_already_holds_as_an_entry_or_a_block() {
+        let uploaded = b"- uploaded one\n- uploaded two\n\nstandalone block\nsecond line\n";
+        let lessons = [
+            "- uploaded one",
+            "standalone block\nsecond line",
+            "- new one",
+            "- new one",
+            "multi line\n\nparagraph",
+            "paragraph",
+            "- new two",
+        ];
+        let expected = "- uploaded one\n- uploaded two\n\nstandalone block\nsecond line\n\n- new one\n\nmulti line\n\nparagraph\n\n- new two\n";
+        assert_eq!(delivered("demo", Some(uploaded), &lessons), expected);
+    }
+
+    #[test]
+    fn a_lesson_that_is_only_the_first_line_of_an_earlier_lesson_is_still_delivered() {
+        let lessons = ["Build tips\n- use nextest", "Build tips"];
+        let text = delivered("alpha", None, &lessons);
+        assert_eq!(
+            text,
+            "# alpha field lessons\n\nBuild tips\n- use nextest\n\nBuild tips\n"
+        );
     }
 }

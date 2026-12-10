@@ -39,8 +39,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    FactoryBody, FactoryRecord, HostKind, HostRun, HostRunBody, HostWorkspace, OnHost, Power,
-    RunId, SessionTurn, VimsOptions, VimsRun, VimsWorkspace,
+    FactoryBody, HostKind, HostRun, HostRunBody, HostWorkspace, OnHost, Power, RunId, SessionTurn,
+    VimsOptions, VimsRun, VimsWorkspace,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::HOST_GATES_SINCE;
@@ -1711,17 +1711,10 @@ impl<'a> VimsWorker<'a> {
         };
         {
             let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
-            let version = store
-                .own_next_factory_version()
-                .map_err(|e| from_store(&e))?;
-            let record = FactoryRecord {
-                owner: self.scope.me,
-                version,
-                body: FactoryBody::HostRun(host.clone()),
-            };
             match store
-                .apply_factory(&record, self.scope.me)
+                .write_own_factory(self.scope.me, FactoryBody::HostRun(host.clone()))
                 .map_err(|e| from_store(&e))?
+                .1
             {
                 Applied::Stored => {}
                 other => {

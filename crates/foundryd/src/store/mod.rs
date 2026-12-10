@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::watch;
 
-use db::Db;
+use db::{Db, Touched};
 
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session, Terminal, Workspace};
@@ -231,10 +231,13 @@ fn fault_on(faults: &std::cell::RefCell<BTreeMap<Op, usize>>, op: Op) -> Result<
     }
 }
 
+type CachedSettings = ((u64, i64), Arc<SharedSettings>);
+
 /// One machine's SQLite database.
 pub struct Store {
     db: Db,
     usage_rollup: RefCell<Option<UsageRollup>>,
+    settings_cache: RefCell<Option<CachedSettings>>,
     #[cfg(test)]
     faults: std::cell::RefCell<BTreeMap<Op, usize>>,
 }
@@ -307,6 +310,7 @@ impl Store {
         Ok(Self {
             db: Db::new(conn),
             usage_rollup: RefCell::new(None),
+            settings_cache: RefCell::new(None),
             #[cfg(test)]
             faults: std::cell::RefCell::default(),
         })
@@ -318,6 +322,26 @@ impl Store {
 
     pub fn revision(&self) -> Result<(u64, i64), StoreError> {
         self.db.revision()
+    }
+
+    pub(crate) fn fleet_revision(&self) -> Result<(u64, i64), StoreError> {
+        self.db.fleet_revision()
+    }
+
+    pub fn settings_shared(&self) -> Result<Arc<SharedSettings>, StoreError> {
+        let rev = self.db.settings_revision()?;
+        if let Some(hit) = self
+            .settings_cache
+            .borrow()
+            .as_ref()
+            .filter(|(cached, _)| *cached == rev)
+            .map(|(_, s)| Arc::clone(s))
+        {
+            return Ok(hit);
+        }
+        let loaded = Arc::new(self.settings()?);
+        *self.settings_cache.borrow_mut() = Some((rev, Arc::clone(&loaded)));
+        Ok(loaded)
     }
 
     #[cfg(test)]
@@ -365,7 +389,8 @@ impl Store {
         }
         #[cfg(test)]
         self.fault(Op::Apply(key(record).0))?;
-        self.db.write(|tx| apply_in_tx(tx, record, from))
+        self.db
+            .write(Touched::Fleet, |tx| apply_in_tx(tx, record, from))
     }
 
     /// Stores a slice of records from `from` in one SQLite transaction, calling `on_not_owner`
@@ -380,7 +405,7 @@ impl Store {
         if records.is_empty() {
             return Ok(());
         }
-        self.db.write(|tx| {
+        self.db.write(Touched::Fleet, |tx| {
             let mut stored_any = false;
             for record in records {
                 match apply_in_tx(tx, record, from) {
@@ -398,12 +423,22 @@ impl Store {
     /// The version for this machine's next write of one of its own records. Each call gives
     /// a higher number than the last, across restarts too.
     pub fn own_next_version(&mut self) -> Result<u64, StoreError> {
-        let version: i64 = self.db.write(|tx| {
-            Ok(tx
-                .prepare_cached("UPDATE own_version SET version = version + 1 RETURNING version")?
-                .query_row([], |row| row.get(0))?)
-        })?;
-        Ok(from_sql(version))
+        self.db.write(Touched::Local, next_own_version)
+    }
+
+    pub fn write_own(
+        &mut self,
+        make: impl FnOnce(u64) -> AnyRecord,
+    ) -> Result<(u64, Applied), StoreError> {
+        #[cfg(test)]
+        let faults = &self.faults;
+        self.db.write(Touched::Fleet, |tx| {
+            let version = next_own_version(tx)?;
+            let record = make(version);
+            #[cfg(test)]
+            fault_on(faults, Op::Apply(key(&record).0))?;
+            Ok((version, apply_in_tx(tx, &record, record.owner())?))
+        })
     }
 
     /// Every record held from `owner` with a version above `version`, lowest version first.
@@ -679,7 +714,7 @@ impl Store {
     pub fn apply_settings(&mut self, settings: SharedSettings) -> Result<bool, StoreError> {
         let seq = to_sql("settings seq", settings.seq)?;
 
-        self.db.write(|tx| {
+        self.db.write(Touched::Settings, |tx| {
             let held: i64 = tx
                 .prepare_cached("SELECT seq FROM settings")?
                 .query_row([], |row| row.get(0))
@@ -701,7 +736,7 @@ impl Store {
     /// Stores this machine's utilisation for the minute `at`. A second row for the same
     /// minute is ignored.
     pub fn record_usage(&mut self, at: i64, cpu: f64, memory: f64) -> Result<(), StoreError> {
-        let changed = self.db.write(|tx| {
+        let changed = self.db.write(Touched::Local, |tx| {
             Ok(tx
                 .prepare_cached(
                     "INSERT OR IGNORE INTO usage (at, cpu, memory) VALUES (?1, ?2, ?3)",
@@ -787,7 +822,7 @@ impl Store {
 
     /// Deletes this machine's utilisation rows from before `before`.
     pub fn forget_usage_before(&mut self, before: i64) -> Result<(), StoreError> {
-        let changed = self.db.write(|tx| {
+        let changed = self.db.write(Touched::Local, |tx| {
             Ok(tx
                 .prepare_cached("DELETE FROM usage WHERE at < ?1")?
                 .execute(params![before])?)
@@ -818,6 +853,13 @@ impl Store {
         let version: i64 = self.db.pragma("user_version")?;
         Ok(usize::try_from(version).unwrap_or(0))
     }
+}
+
+fn next_own_version(tx: &Transaction<'_>) -> Result<u64, StoreError> {
+    let version: i64 = tx
+        .prepare_cached("UPDATE own_version SET version = version + 1 RETURNING version")?
+        .query_row([], |row| row.get(0))?;
+    Ok(from_sql(version))
 }
 
 fn apply_in_tx(

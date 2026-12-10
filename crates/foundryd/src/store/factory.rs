@@ -22,7 +22,7 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use rusqlite::types::Type;
 use rusqlite::{OptionalExtension, Transaction, params};
 
-use super::db::Db;
+use super::db::{Db, Touched};
 
 use super::{Applied, Store, StoreError, from_sql, to_sql};
 
@@ -259,6 +259,11 @@ pub(super) const HAS_EVENT: &str = "SELECT EXISTS (SELECT 1 FROM factory_records
      AND id >= ?1 AND id < ?2 \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3)";
 
+const RUNS_WITH_EVENT: &str = "SELECT id FROM factory_records \
+     INDEXED BY factory_records_run_event_name WHERE kind = 'run_event' \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
+     AND id >= ?1 AND id < ?2";
+
 const HAS_EVENT_OF: &str = "SELECT CASE WHEN EXISTS (SELECT 1 FROM factory_records \
      WHERE kind = 'run_event' AND id >= ?1 AND id < ?2 \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
@@ -324,7 +329,15 @@ impl Store {
         #[cfg(test)]
         let faults = &self.faults;
         let from_str = from.to_string();
-        let (stored, outcome) = self.db.write(|tx| {
+        let touched = if records
+            .iter()
+            .all(|record| matches!(record.body, FactoryBody::RunEvent(_)))
+        {
+            Touched::RunEvents
+        } else {
+            Touched::Fleet
+        };
+        let (stored, outcome) = self.db.write(touched, |tx| {
             let mut stored = Vec::new();
             let mut buf = Vec::with_capacity(512);
             let outcome: Result<(), StoreError> = (|| {
@@ -387,7 +400,7 @@ impl Store {
 
     /// Notes that the last link to `peer` spoke `protocol`.
     pub fn note_factory_link(&mut self, peer: MachineId, protocol: u16) -> Result<(), StoreError> {
-        self.db.write(|tx| {
+        self.db.write(Touched::Fleet, |tx| {
             tx.prepare_cached(
                 "INSERT INTO factory_catch_up (peer, spoke) VALUES (?1, ?2)
                  ON CONFLICT (peer) DO UPDATE SET spoke = excluded.spoke",
@@ -401,7 +414,7 @@ impl Store {
     /// `protocol`, which is then the last link noted. One already noted on a link as high
     /// stays.
     pub fn factory_caught_up(&mut self, peer: MachineId, protocol: u16) -> Result<(), StoreError> {
-        self.db.write(|tx| {
+        self.db.write(Touched::Fleet, |tx| {
             tx.prepare_cached(
                 "INSERT INTO factory_catch_up (peer, spoke, done) VALUES (?1, ?2, ?2)
                  ON CONFLICT (peer) DO UPDATE SET spoke = excluded.spoke,
@@ -415,15 +428,51 @@ impl Store {
     /// The version for this machine's next write of a factory record. Each call gives a
     /// higher number than the last, across restarts too, and the count is not P1's.
     pub fn own_next_factory_version(&mut self) -> Result<u64, StoreError> {
-        let version: i64 = self.db.write(|tx| {
-            Ok(tx
-                .prepare_cached(
-                    "INSERT INTO own_factory_version (only, version) VALUES (1, 1)
-                     ON CONFLICT (only) DO UPDATE SET version = version + 1 RETURNING version",
-                )?
-                .query_row([], |row| row.get(0))?)
-        })?;
-        Ok(from_sql(version))
+        self.db.write(Touched::Local, next_own_factory_version)
+    }
+
+    pub fn write_own_factory(
+        &mut self,
+        owner: MachineId,
+        body: FactoryBody,
+    ) -> Result<(u64, Applied), StoreError> {
+        #[cfg(test)]
+        self.fault(super::Op::ApplyFactory)?;
+        let touched = match body {
+            FactoryBody::RunEvent(_) => Touched::RunEvents,
+            _ => Touched::Fleet,
+        };
+        self.db.write(touched, |tx| {
+            let version = next_own_factory_version(tx)?;
+            let record = FactoryRecord {
+                owner,
+                version,
+                body,
+            };
+            let applied = apply_factory_in_tx(tx, &record, &owner.to_string(), &mut Vec::new())?;
+            Ok((version, applied))
+        })
+    }
+
+    pub fn runs_with_event(&self, repo: &str, event: &str) -> Result<BTreeSet<RunId>, StoreError> {
+        let Some((repo, from, to)) = run_key_range(repo) else {
+            return Ok(BTreeSet::new());
+        };
+        let mut query = self.db.read(RUNS_WITH_EVENT)?;
+        let rows = query.query_map(params![from, to, event], |row| row.get::<_, String>(0))?;
+        let mut finished = BTreeSet::new();
+        for row in rows {
+            let id = row?;
+            let Some(run) = id.split('/').next() else {
+                continue;
+            };
+            if let Ok(run) = run.parse::<RunId>()
+                && run.repo() == repo
+            {
+                finished.insert(run);
+            }
+        }
+        Ok(finished)
     }
 
     /// The first `limit` factory records held from `owner` with a version above `version`,
@@ -1233,6 +1282,16 @@ fn warn_unreadable_host_run(db: &Db, id: &str, version: i64, error: &StoreError)
     if !matches!(changed, Ok(0)) {
         tracing::warn!(%id, %error, "a host_run record this build cannot read is left out of the count");
     }
+}
+
+fn next_own_factory_version(tx: &Transaction<'_>) -> Result<u64, StoreError> {
+    let version: i64 = tx
+        .prepare_cached(
+            "INSERT INTO own_factory_version (only, version) VALUES (1, 1)
+             ON CONFLICT (only) DO UPDATE SET version = version + 1 RETURNING version",
+        )?
+        .query_row([], |row| row.get(0))?;
+    Ok(from_sql(version))
 }
 
 fn apply_factory_in_tx(
@@ -2187,5 +2246,45 @@ mod perf_factory_batch {
         assert!(err.is_err());
         assert_eq!(partial_stored, vec![4]);
         assert_eq!(store.factory_versions().unwrap().get(&owner), Some(&4));
+    }
+
+    #[test]
+    fn write_own_factory_and_runs_with_event_work_in_single_tx_and_query() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let run1 = RunId::new("acme/fast", 1, 1).unwrap();
+        let run2 = RunId::new("acme/fast", 2, 1).unwrap();
+        let other = RunId::new("other/fast", 1, 1).unwrap();
+        let make = |run: &RunId, name: &str| {
+            FactoryBody::RunEvent(RunEvent {
+                run: run.clone(),
+                generation: 1,
+                ts: "2026-12-10T00:00:00Z".into(),
+                ms: 1,
+                event: name.into(),
+                data: serde_json::json!({}),
+                cause: None,
+            })
+        };
+        let (v1, a1) = store.write_own_factory(owner, make(&run1, "step")).unwrap();
+        let (v2, a2) = store
+            .write_own_factory(owner, make(&run1, "finished"))
+            .unwrap();
+        let (v3, a3) = store.write_own_factory(owner, make(&run2, "step")).unwrap();
+        let (v4, a4) = store
+            .write_own_factory(owner, make(&other, "finished"))
+            .unwrap();
+        assert_eq!((v1, v2, v3, v4), (1, 2, 3, 4));
+        assert_eq!(
+            (a1, a2, a3, a4),
+            (
+                crate::store::Applied::Stored,
+                crate::store::Applied::Stored,
+                crate::store::Applied::Stored,
+                crate::store::Applied::Stored
+            )
+        );
+        let finished = store.runs_with_event("acme/fast", "finished").unwrap();
+        assert_eq!(finished, std::collections::BTreeSet::from([run1]));
     }
 }

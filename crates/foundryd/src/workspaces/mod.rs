@@ -47,11 +47,11 @@
 //! The fetch uses a login's token ([`crate::git_auth::GitAuth`]): none carried, the factory's
 //! while it is on; one carried, while the factory or host naming it is on, any other refused. It
 //! must read no config, objects or refs other code can write. The clone, shared with every
-//! worktree, never gets the token. A create's token fetch, under the project's lock, removes
-//! `<data dir>/fetches/<project>.git`, makes a bare repo there with no template, so no hook, info
-//! file or config comes with it, and runs with `GIT_DIR` and `GIT_COMMON_DIR` set to it after the
-//! token's hardening, so nothing leads git to another repo. It downloads the branches whole by the
-//! project's URL with explicit refspecs; the clone fetches from it tokenless and it is removed.
+//! worktree, never gets the token. A create's token fetch, under the project's lock, writes an
+//! empty bare repo at `<data dir>/fetches/<project>.git` (no hook, a fixed `config`), runs git
+//! with `GIT_DIR` and `GIT_COMMON_DIR` set to it after the token's hardening, and `ls-remote`s:
+//! when the clone has refs and each equals the listed one, it downloads nothing. Else it downloads
+//! the branches whole by explicit refspecs; the clone fetches from it tokenless; it is removed.
 //!
 //! A create never touches what it did not make, with one exception the spec asks for: a
 //! [`Checkout::Branch`] moves a local branch of that name to `origin`'s, and logs the commits
@@ -138,9 +138,9 @@ pub use pr::{Checks, PrState, PullRequest, Review, Shipping};
 const BRANCH_AT_MOST: usize = 100;
 
 /// How long any one git call may run before it is killed and fails. A first fetch downloads the
-/// whole repo, and a create's token fetch downloads the repo's branches whole every time, so this
-/// is generous; it is there so a remote that stops answering cannot hold a project's lock for
-/// good.
+/// whole repo, and a create's token fetch downloads the repo's branches whole whenever a remote
+/// ref moved, so this is generous; it is there so a remote that stops answering cannot hold a
+/// project's lock for good.
 const GIT_WITHIN: Duration = Duration::from_secs(10 * 60);
 
 /// The folder in the data folder an archive moves a worktree into, to delete it after it
@@ -1392,16 +1392,22 @@ impl Inner {
         let project = body.project;
         let written = self
             .with_store(move |store| {
-                if !store.settings()?.projects.iter().any(|p| p.id == project) {
+                if !store
+                    .settings_shared()?
+                    .projects
+                    .iter()
+                    .any(|p| p.id == project)
+                {
                     return Ok(false);
                 }
-                let record = Record {
-                    owner: me,
-                    version: store.own_next_version()?,
-                    deleted: false,
-                    body,
-                };
-                store.apply(&AnyRecord::Workspace(record), me)?;
+                store.write_own(|version| {
+                    AnyRecord::Workspace(Record {
+                        owner: me,
+                        version,
+                        deleted: false,
+                        body,
+                    })
+                })?;
                 Ok(true)
             })
             .await?;
@@ -1415,13 +1421,14 @@ impl Inner {
     async fn write(&self, body: Workspace, deleted: bool) -> Result<(), WorkspaceError> {
         let me = self.me;
         self.with_store(move |store| {
-            let record = Record {
-                owner: me,
-                version: store.own_next_version()?,
-                deleted,
-                body,
-            };
-            store.apply(&AnyRecord::Workspace(record), me)?;
+            store.write_own(|version| {
+                AnyRecord::Workspace(Record {
+                    owner: me,
+                    version,
+                    deleted,
+                    body,
+                })
+            })?;
             Ok(())
         })
         .await

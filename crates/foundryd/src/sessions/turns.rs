@@ -22,7 +22,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use foundry_proto::factory::{FactoryBody, FactoryRecord, SessionTurn};
+use foundry_proto::factory::{FactoryBody, SessionTurn};
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
 use foundry_proto::record::Session;
 use foundry_proto::state::SessionState;
@@ -552,12 +552,7 @@ impl Inner {
             question: want.question,
         };
         self.on_store(move |store| {
-            let record = FactoryRecord {
-                owner: me,
-                version: store.own_next_factory_version()?,
-                body: FactoryBody::Turn(turn),
-            };
-            store.apply_factory(&record, me)?;
+            store.write_own_factory(me, FactoryBody::Turn(turn))?;
             Ok(())
         })
         .await?;

@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -23,6 +23,8 @@ use std::time::{Duration, Instant, SystemTime};
 use foundry_proto::factory::HostKind;
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
+
+use crate::file_stamp::FileStamp;
 
 /// How long a set or an update waits on the secrets lock with no other change getting through
 /// before it gives up with [`SecretsError::Locked`]. A waiter behind holders that keep finishing
@@ -92,6 +94,9 @@ pub trait Secrets: Send + Sync {
     /// the values live sessions were given.
     fn hidden(&self) -> Result<Vec<String>, SecretsError> {
         known_values(self)
+    }
+    fn hider(&self) -> Result<Arc<Hider>, SecretsError> {
+        Ok(Arc::new(Hider::from_values(&self.hidden()?)))
     }
     /// Notes that the session `holder` was given `values`, which stay hidden until
     /// [`release`](Secrets::release), whether or not the store still holds them. The default
@@ -366,7 +371,7 @@ pub fn github_default(secrets: &dyn Secrets) -> Option<String> {
 /// Only the span from the value's first character to its last becomes `***`; every other line
 /// and character of `text` stays as it was, and [`redact`] then reads the lines as they came.
 pub fn hide_known(text: &str, secrets: &dyn Secrets) -> String {
-    match Hider::from_secrets(secrets) {
+    match secrets.hider() {
         Ok(hider) => hider.hide(text),
         Err(error) => {
             tracing::warn!(%error, "text hidden: the secret store could not be read");
@@ -383,9 +388,8 @@ pub struct Hider {
 }
 
 impl Hider {
-    pub fn from_secrets(secrets: &dyn Secrets) -> Result<Self, SecretsError> {
-        let values = secrets.hidden()?;
-        Ok(Self::from_values(&values))
+    pub fn from_secrets(secrets: &dyn Secrets) -> Result<Arc<Self>, SecretsError> {
+        secrets.hider()
     }
 
     pub fn from_values(values: &[String]) -> Self {
@@ -921,6 +925,18 @@ impl<S: Secrets> Secrets for Kept<S> {
         Ok(values)
     }
 
+    fn hider(&self) -> Result<Arc<Hider>, SecretsError> {
+        let empty = {
+            let replaced = self.replaced.lock().unwrap_or_else(PoisonError::into_inner);
+            let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+            replaced.is_empty() && held.is_empty()
+        };
+        if empty {
+            return self.inner.hider();
+        }
+        Ok(Arc::new(Hider::from_values(&self.hidden()?)))
+    }
+
     fn hold(&self, holder: &str, values: Vec<String>) {
         self.held
             .lock()
@@ -961,6 +977,10 @@ impl<S: Secrets + ?Sized> Secrets for Arc<S> {
 
     fn hidden(&self) -> Result<Vec<String>, SecretsError> {
         (**self).hidden()
+    }
+
+    fn hider(&self) -> Result<Arc<Hider>, SecretsError> {
+        (**self).hider()
     }
 
     fn hold(&self, holder: &str, values: Vec<String>) {
@@ -1299,43 +1319,6 @@ fn set_app_from(secrets: &dyn Secrets, name: &str, mut input: impl Read) -> Resu
     Ok(secrets.set(name, &app.held())?)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct FileStamp {
-    dev: u64,
-    ino: u64,
-    len: u64,
-    mtime_sec: i64,
-    mtime_nsec: i64,
-    ctime_sec: i64,
-    ctime_nsec: i64,
-    mode: u32,
-}
-
-impl FileStamp {
-    fn of(meta: &fs::Metadata) -> Self {
-        Self {
-            dev: meta.dev(),
-            ino: meta.ino(),
-            len: meta.len(),
-            mtime_sec: meta.mtime(),
-            mtime_nsec: meta.mtime_nsec(),
-            ctime_sec: meta.ctime(),
-            ctime_nsec: meta.ctime_nsec(),
-            mode: meta.permissions().mode() & 0o777,
-        }
-    }
-
-    fn settled(&self) -> bool {
-        let now = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs());
-        let changed = self.mtime_sec.max(self.ctime_sec);
-        i64::try_from(now).is_ok_and(|now| now - changed >= STAMP_SETTLES_AFTER_SECS)
-    }
-}
-
-const STAMP_SETTLES_AFTER_SECS: i64 = 2;
-
 type Entries = BTreeMap<String, String>;
 
 #[derive(Clone)]
@@ -1343,6 +1326,7 @@ struct CachedFile {
     stamp: FileStamp,
     entries: Arc<BTreeMap<String, String>>,
     hidden: Arc<Vec<String>>,
+    hider: Arc<Hider>,
 }
 
 /// Secrets in one JSON file that only its owner may read or write. The file is created 0600,
@@ -1375,10 +1359,14 @@ impl FileSecrets {
             return Ok(Some(cached.clone()));
         }
         *cache = None;
-        let read = self.read_stamped()?.map(|(entries, stamp)| CachedFile {
-            stamp,
-            hidden: Arc::new(known_values_from_entries(&entries)),
-            entries: Arc::new(entries),
+        let read = self.read_stamped()?.map(|(entries, stamp)| {
+            let hidden = Arc::new(known_values_from_entries(&entries));
+            CachedFile {
+                stamp,
+                hider: Arc::new(Hider::from_values(&hidden)),
+                hidden,
+                entries: Arc::new(entries),
+            }
         });
         *cache = read.clone().filter(|cached| cached.stamp.settled());
         Ok(read)
@@ -1413,10 +1401,10 @@ impl FileSecrets {
         };
         // The mode of the file opened, not of whatever the path names a moment later.
         let stamp = FileStamp::of(&file.metadata().map_err(|e| self.io(e))?);
-        if stamp.mode & 0o077 != 0 {
+        if stamp.mode() & 0o077 != 0 {
             return Err(SecretsError::TooOpen {
                 path: self.path.clone(),
-                mode: stamp.mode,
+                mode: stamp.mode(),
             });
         }
         let mut text = String::new();
@@ -1509,6 +1497,13 @@ impl Secrets for FileSecrets {
             .read_cached()?
             .map(|cached| cached.hidden.as_ref().clone())
             .unwrap_or_default())
+    }
+
+    fn hider(&self) -> Result<Arc<Hider>, SecretsError> {
+        Ok(match self.read_cached()? {
+            Some(cached) => cached.hider,
+            None => Arc::new(Hider::from_values(&[])),
+        })
     }
 }
 
@@ -4194,7 +4189,7 @@ mod tests {
 #[cfg(test)]
 mod perf_secrets_cache {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     use super::*;
 
@@ -4219,6 +4214,10 @@ mod perf_secrets_cache {
             .unwrap();
 
         let hider = Hider::from_secrets(&secrets).unwrap();
+        kept_as_settled(&secrets);
+        let h1 = secrets.hider().unwrap();
+        let h2 = secrets.hider().unwrap();
+        assert!(Arc::ptr_eq(&h1, &h2));
         let samples = [
             "ok".to_owned(),
             format!("https://user:pass@example.com/repo and {tok}"),
@@ -4290,6 +4289,25 @@ mod perf_secrets_cache {
     }
 
     #[test]
+    fn a_kept_shared_store_reuses_the_file_hider_until_a_value_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.json");
+        let file = Arc::new(FileSecrets::new(&path));
+        file.set("github:acme", "ghp_shared0test0token0value0123456789")
+            .unwrap();
+        kept_as_settled(&file);
+        let secrets = Kept::new(file as Arc<dyn Secrets>);
+        let h1 = secrets.hider().unwrap();
+        let h2 = secrets.hider().unwrap();
+        assert!(Arc::ptr_eq(&h1, &h2));
+
+        let given = "gho_given0session0value0abcdef0123456";
+        assert_eq!(h2.hide(given), given);
+        secrets.hold("session-1", vec![given.to_owned()]);
+        assert_eq!(secrets.hider().unwrap().hide(given), "***");
+    }
+
+    #[test]
     fn a_file_changed_too_recently_for_its_stamp_to_tell_a_rewrite_is_read_again_each_time() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("secrets.json");
@@ -4299,15 +4317,7 @@ mod perf_secrets_cache {
             .unwrap();
         assert!(secrets.get("github:acme").unwrap().is_some());
         assert!(secrets.cache.lock().unwrap().is_none());
-
-        let stamp = FileStamp::of(&fs::metadata(&path).unwrap());
-        assert!(!stamp.settled());
-        let earlier = FileStamp {
-            mtime_sec: stamp.mtime_sec - 60,
-            ctime_sec: stamp.ctime_sec - 60,
-            ..stamp
-        };
-        assert!(earlier.settled());
+        assert!(!FileStamp::of(&fs::metadata(&path).unwrap()).settled());
     }
 
     #[test]

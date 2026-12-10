@@ -39,13 +39,13 @@ impl Inner {
         let env = self.setup_env(&provision, factory.is_some()).await?;
         let (repo, logins) = self
             .with_store(move |store| {
-                let settings = store.settings()?;
+                let settings = store.settings_shared()?;
                 let logins = carried_logins(&settings, project, login);
                 Ok(settings
                     .projects
-                    .into_iter()
+                    .iter()
                     .find(|p| p.id == project)
-                    .map(|p| (p.repo, logins)))
+                    .map(|p| (p.repo.clone(), logins)))
             })
             .await?
             .ok_or(WorkspaceError::UnknownProject(project))?;
@@ -89,12 +89,14 @@ impl Inner {
             },
             _ => false,
         };
-        if !fetched {
+        let landed_refs = if !fetched {
             let started = self.clock.now();
-            self.fetch(project, &repo, &clone, auth.as_ref()).await?;
-            let landed = self.tracked(&clone).await?;
-            self.record_fetch(project, &repo, started, None, landed);
-        }
+            let landed = self.fetch(project, &repo, &clone, auth.as_ref()).await?;
+            self.record_fetch(project, &repo, started, None, landed.clone());
+            Some(landed)
+        } else {
+            recent.as_ref().map(|r| r.landed.clone())
+        };
         let checkout = match checkout {
             Checkout::NewBranch { base, branch } if base.trim().is_empty() => {
                 let base = self
@@ -104,7 +106,16 @@ impl Inner {
             }
             checkout => checkout,
         };
-        let plan = self.plan(project, &clone, &folder, name, &checkout).await?;
+        let plan = self
+            .plan(
+                project,
+                &clone,
+                &folder,
+                name,
+                &checkout,
+                landed_refs.as_ref(),
+            )
+            .await?;
         const ONE_WORKER_PER_CORE: &str = "checkout.workers=0";
         fn as_worktree(error: WorkspaceError) -> WorkspaceError {
             match error {
@@ -218,13 +229,7 @@ impl Inner {
                 }
             };
             let stored = match branch {
-                Some(branch) => {
-                    let head = self.git(&folder, "symbolic-ref", ["HEAD"]).await?;
-                    head.trim()
-                        .strip_prefix("refs/heads/")
-                        .unwrap_or(branch)
-                        .to_owned()
-                }
+                Some(branch) => self.worktree_head_branch(&folder, branch).await?,
                 None => String::new(),
             };
             let body = Workspace {
@@ -405,18 +410,13 @@ impl Inner {
         folder: &Path,
         name: &str,
         checkout: &Checkout,
+        landed: Option<&std::collections::BTreeMap<String, String>>,
     ) -> Result<Plan, WorkspaceError> {
         match checkout {
             Checkout::NewBranch { base, branch } => {
                 let branch = branch.clone().unwrap_or_else(|| safe_branch(name));
-                let branches = self
-                    .git(
-                        clone,
-                        "for-each-ref",
-                        ["--format=%(refname:lstrip=2)", "refs/heads/"],
-                    )
-                    .await?;
-                let mut taken = branches.lines().any(|b| fold(b) == fold(&branch))
+                let branches = self.local_branches(clone).await?;
+                let mut taken = branches.iter().any(|b| fold(b) == fold(&branch))
                     || self
                         .live_branches(project)
                         .await?
@@ -431,10 +431,14 @@ impl Inner {
                 if taken {
                     return Err(WorkspaceError::BranchExists(branch));
                 }
-                let start = self
-                    .rev(clone, &format!("refs/remotes/origin/{base}^{{commit}}"))
-                    .await?
-                    .ok_or_else(|| WorkspaceError::UnknownBase(base.clone()))?;
+                let origin_ref = format!("refs/remotes/origin/{base}");
+                let start = match landed.and_then(|refs| refs.get(&origin_ref)) {
+                    Some(sha) => sha.clone(),
+                    None => self
+                        .rev(clone, &format!("{origin_ref}^{{commit}}"))
+                        .await?
+                        .ok_or_else(|| WorkspaceError::UnknownBase(base.clone()))?,
+                };
                 Ok(Plan::New {
                     branch,
                     start,

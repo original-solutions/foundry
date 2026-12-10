@@ -22,7 +22,29 @@ impl Ledger {
     /// The events of `run`, from every writer, in order: by the lease generation each was
     /// written under, then by its writer's factory version. Never by time.
     pub fn read(&self, run: &RunId) -> Result<Vec<RunEvent>, StoreError> {
-        events(&self.lock(), run)
+        let store = self.lock();
+        let revision = store.revision()?;
+        {
+            let cache = self
+                .cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(hit) = cache.at(revision).and_then(|c| c.events.get(run)) {
+                return Ok(hit.clone());
+            }
+        }
+        let read = events(&store, run)?;
+        {
+            let mut cache = self
+                .cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache
+                .at_mut(revision)
+                .events
+                .insert(run.clone(), read.clone());
+        }
+        Ok(read)
     }
 }
 

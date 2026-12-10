@@ -224,13 +224,16 @@ fn store_sample(
         update_ready,
         ..machine
     };
-    let record = Record {
+    let mut record = Record {
         owner: me,
-        version: store.own_next_version()?,
+        version: 0,
         deleted: false,
         body,
     };
-    store.apply(&AnyRecord::MachineSample(record.clone()), me)?;
+    store.write_own(|version| {
+        record.version = version;
+        AnyRecord::MachineSample(record.clone())
+    })?;
     Ok(record)
 }
 

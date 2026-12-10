@@ -40,7 +40,7 @@ const API_IMPORTERS: &[(&str, &str)] = &[
     ),
 ];
 
-const SECRETS_REACHES: &[&str] = &["base64", "home", "update"];
+const SECRETS_REACHES: &[&str] = &["base64", "file_stamp", "home", "update"];
 
 const GITHUB_TOKEN_READERS: &[(&str, &str)] = &[
     (

@@ -641,6 +641,7 @@ fn the_index_step_runs_over_rows_an_older_build_left_and_that_build_still_opens_
         let mut old = Store {
             db: db::Db::new(conn),
             usage_rollup: RefCell::new(None),
+            settings_cache: RefCell::new(None),
             faults: Default::default(),
         };
         old.apply(&workspace(owner, 1), owner).unwrap();
@@ -682,6 +683,7 @@ fn the_index_step_runs_over_rows_an_older_build_left_and_that_build_still_opens_
     let mut older = Store {
         db: db::Db::new(conn),
         usage_rollup: RefCell::new(None),
+        settings_cache: RefCell::new(None),
         faults: Default::default(),
     };
     let AnyRecord::Workspace(mut gone) = workspace(owner, 10) else {
@@ -782,6 +784,7 @@ fn a_store_in_the_rollback_journal_keeps_its_records_and_moves_to_the_write_ahea
         let mut old = Store {
             db: db::Db::new(conn),
             usage_rollup: RefCell::new(None),
+            settings_cache: RefCell::new(None),
             faults: Default::default(),
         };
         assert_eq!(
@@ -2828,6 +2831,7 @@ fn the_factory_migration_runs_on_a_p1_database_and_leaves_records_untouched() {
         let mut p1 = Store {
             db: db::Db::new(conn),
             usage_rollup: RefCell::new(None),
+            settings_cache: RefCell::new(None),
             faults: Default::default(),
         };
         for record in every_kind(owner, 5) {
@@ -4966,7 +4970,7 @@ mod perf_store_changes {
             let (count, _) = store.revision().unwrap();
             store
                 .db
-                .write(|tx| {
+                .write(super::db::Touched::Local, |tx| {
                     tx.execute(
                         "INSERT INTO usage (at, cpu, memory) VALUES (60, 0.5, 0.5)",
                         [],
@@ -5035,7 +5039,7 @@ mod perf_store_changes {
             let mut rx = store.changes();
             rx.borrow_and_update();
             let before = store.revision().unwrap();
-            let failed = store.db.write(|tx| {
+            let failed = store.db.write(super::db::Touched::Local, |tx| {
                 tx.execute(
                     "INSERT INTO usage (at, cpu, memory) VALUES (60, 0.5, 0.5)",
                     [],
@@ -5131,5 +5135,147 @@ mod perf_store_changes {
                 .unwrap();
             assert_eq!(remembered, 1);
         });
+    }
+
+    #[test]
+    fn write_own_allocates_version_and_stores_in_one_transaction() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let (v1, a1) = store.write_own(|v| workspace(owner, v)).unwrap();
+        let (v2, a2) = store.write_own(|v| workspace(owner, v)).unwrap();
+        assert_eq!((v1, a1), (1, Applied::Stored));
+        assert_eq!((v2, a2), (2, Applied::Stored));
+        assert_eq!(store.versions().unwrap().get(&owner), Some(&2));
+    }
+
+    #[test]
+    fn settings_shared_reuses_arc_until_local_or_external_change() {
+        let (dir, mut store) = open();
+        let s1 = store.settings_shared().unwrap();
+        let s2 = store.settings_shared().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&s1, &s2));
+
+        let mut next = s1.as_ref().clone();
+        next.seq += 1;
+        store.apply_settings(next.clone()).unwrap();
+        let s3 = store.settings_shared().unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&s1, &s3));
+        assert_eq!(s3.seq, next.seq);
+
+        let ext = rusqlite::Connection::open(dir.path().join("foundry.db")).unwrap();
+        next.seq += 1;
+        ext.execute(
+            "UPDATE settings SET seq = ?1, settings = ?2 WHERE only = 1",
+            params![next.seq as i64, serde_json::to_string(&next).unwrap()],
+        )
+        .unwrap();
+        let s4 = store.settings_shared().unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&s3, &s4));
+        assert_eq!(s4.seq, next.seq);
+    }
+
+    #[test]
+    fn each_write_moves_the_generation_of_its_scope_and_no_other() {
+        let (_dir, mut store) = open();
+        let peer = MachineId::random();
+        let generations = |store: &Store| {
+            (
+                store.db.fleet_revision().unwrap().0,
+                store.db.settings_revision().unwrap().0,
+            )
+        };
+        let (fleet, settings) = generations(&store);
+        let mut next = store.settings().unwrap();
+        next.seq += 1;
+        assert!(store.apply_settings(next).unwrap());
+        assert_eq!(generations(&store), (fleet, settings + 1));
+
+        let (fleet, settings) = generations(&store);
+        store.apply(&workspace(peer, 1), peer).unwrap();
+        store.write_own(|v| workspace(peer, v + 10)).unwrap();
+        store.note_factory_link(peer, 3).unwrap();
+        store.factory_caught_up(peer, 3).unwrap();
+        assert_eq!(generations(&store), (fleet + 4, settings));
+
+        let (fleet, settings) = generations(&store);
+        store.own_next_version().unwrap();
+        store.own_next_factory_version().unwrap();
+        store.record_usage(120, 0.5, 0.5).unwrap();
+        store.forget_usage_before(180).unwrap();
+        assert_eq!(generations(&store), (fleet, settings));
+    }
+
+    #[test]
+    fn a_factory_write_moves_the_fleet_generation_unless_it_holds_only_run_events() {
+        let (_dir, mut store) = open();
+        let (me, peer) = (MachineId::random(), MachineId::random());
+        let run = RunId::new("acme/scope", 1, 1).unwrap();
+        let fleet = |store: &Store| store.db.fleet_revision().unwrap().0;
+        let event = |owner, version| run_event(owner, version, &run, 1, version);
+
+        let before = fleet(&store);
+        store
+            .apply_factory_batch(&[event(peer, 1), event(peer, 2)], peer, |_| {}, |_| {})
+            .unwrap();
+        assert_eq!(fleet(&store), before);
+
+        store
+            .apply_factory_batch(
+                &[event(peer, 3), held(peer, 4, &["bot"]), event(peer, 5)],
+                peer,
+                |_| {},
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(fleet(&store), before + 1);
+        assert_eq!(
+            store.helds().unwrap().get(&peer),
+            Some(&held_body(&["bot"]))
+        );
+
+        let before = fleet(&store);
+        store.write_own_factory(me, event(me, 0).body).unwrap();
+        assert_eq!(fleet(&store), before);
+        store
+            .write_own_factory(me, FactoryBody::Turn(turn_body(SessionId::random(), 1)))
+            .unwrap();
+        assert_eq!(fleet(&store), before + 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "a write declared Settings changed records")]
+    fn a_write_that_changes_a_table_outside_its_scope_fails_the_test() {
+        let (_dir, mut store) = open();
+        let _ = store.db.write(super::db::Touched::Settings, |tx| {
+            tx.execute(
+                "INSERT INTO records (kind, id, owner, version, record) \
+                 VALUES ('x', 'a', 'o', 1, '{}')",
+                [],
+            )?;
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn every_table_the_store_creates_has_a_write_scope() {
+        let (_dir, store) = open();
+        let tables: Vec<String> = store
+            .db
+            .conn()
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(!tables.is_empty());
+        for table in tables {
+            assert!(
+                super::db::TABLES.iter().any(|(name, _)| *name == table),
+                "{table} has no write scope"
+            );
+        }
     }
 }

@@ -170,7 +170,7 @@ jobs:
         run: cargo build -p foundry-holder -p foundry-fake-agent --locked
       - name: cargo nextest run on the macOS-sensitive tests
         env:
-          MACOS_MODULES: secrets|service|clock|update|tailscale|dashboard|daemon|workspaces|terminals|process|sessions
+          MACOS_MODULES: secrets|service|clock|update|tailscale|dashboard|daemon|workspaces|terminals|process|sessions|skills
         run: >-
           cargo nextest run --workspace --locked --lib --bins
           --test daemon --test cli --test service --test update --test holder

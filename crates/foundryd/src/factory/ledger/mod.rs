@@ -20,7 +20,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use foundry_proto::factory::{FactoryBody, FactoryRecord, RunEvent, RunId};
+#[cfg(test)]
+use foundry_proto::factory::FactoryRecord;
+use foundry_proto::factory::{FactoryBody, RunEvent, RunId};
 use foundry_proto::ids::MachineId;
 use serde_json::Value;
 
@@ -77,6 +79,30 @@ pub struct Ledger {
     hide: Hide,
     wall: WallClock,
     tallies: Arc<Mutex<BTreeMap<RunId, RunTally>>>,
+    cache: Arc<Mutex<LedgerCache>>,
+}
+
+#[derive(Default)]
+pub(super) struct LedgerCache {
+    revision: Option<(u64, i64)>,
+    pub(super) runs: BTreeMap<String, Vec<list::RunInfo>>,
+    pub(super) events: BTreeMap<RunId, Vec<RunEvent>>,
+}
+
+impl LedgerCache {
+    pub(super) fn at(&self, revision: (u64, i64)) -> Option<&Self> {
+        (self.revision == Some(revision)).then_some(self)
+    }
+
+    pub(super) fn at_mut(&mut self, revision: (u64, i64)) -> &mut Self {
+        if self.revision != Some(revision) {
+            *self = Self {
+                revision: Some(revision),
+                ..Self::default()
+            };
+        }
+        self
+    }
 }
 
 /// What a ledger has read of one run's events: all a write needs, so the run's history is read
@@ -172,6 +198,7 @@ impl Ledger {
             hide,
             wall: Arc::new(system_ms),
             tallies: Arc::default(),
+            cache: Arc::default(),
         }
     }
 
@@ -226,6 +253,7 @@ impl Ledger {
         // run never cross. What the ledger has read of the run is locked inside it, always in
         // that order.
         let mut store = self.lock();
+        let before = store.revision()?;
         let mut tallies = self.tallies.lock().unwrap_or_else(PoisonError::into_inner);
         let tally = tallies.entry(run.clone()).or_default();
         // Only the events stored since the ledger last read the run are read, so a write does
@@ -255,15 +283,21 @@ impl Ledger {
             data,
             cause: Some(cause),
         };
-        let version = store.own_next_factory_version()?;
-        let record = FactoryRecord {
-            owner: self.me,
-            version,
-            body: FactoryBody::RunEvent(written.clone()),
-        };
-        if store.apply_factory(&record, self.me)? == Applied::Stored {
+        let (version, applied) =
+            store.write_own_factory(self.me, FactoryBody::RunEvent(written.clone()))?;
+        if applied == Applied::Stored {
             tally.take(self.me, version, &written);
             tally.settle();
+            let after = store.revision().ok();
+            let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            match after {
+                Some(after) if cache.at(before).is_some() => {
+                    cache.revision = Some(after);
+                    cache.events.remove(run);
+                    cache.runs.remove(&run.repo().to_ascii_lowercase());
+                }
+                _ => *cache = LedgerCache::default(),
+            }
         }
         Ok(written)
     }
@@ -2889,5 +2923,171 @@ mod tests {
         // The three writers' ids and the one new event: none of the others' events again.
         assert_eq!(Store::run_rows_read() - before, 3 + 1);
         assert_eq!(tally(&ledger, &run(8)), (true, Default::default()));
+    }
+
+    #[test]
+    fn a_write_that_sorts_before_a_cached_peer_event_reads_back_in_the_stores_order() {
+        let (_dir, store) = open_store();
+        let peer = MachineId::random();
+        put(
+            &store,
+            peer,
+            50,
+            &run(8),
+            3,
+            T0,
+            "step_changed",
+            json!({"step": "gate"}),
+            None,
+        );
+        let stale = ledger(&store, MachineId::random(), 2, ticking(T0, 1000));
+        stale.read(&run(8)).unwrap();
+        stale.write(&run(8), &step("build"), &test_cause()).unwrap();
+        let cached = stale.read(&run(8)).unwrap();
+        assert_eq!(
+            cached,
+            read::events(&store.lock().unwrap(), &run(8)).unwrap()
+        );
+        assert_eq!(
+            cached.iter().map(|e| e.generation).collect::<Vec<_>>(),
+            vec![2, 3]
+        );
+    }
+
+    #[test]
+    fn the_cached_runs_after_each_kind_of_write_match_a_fresh_listing() {
+        use crate::factory::lifecycle::State;
+        let (_dir, store) = open_store();
+        let ledger = ledger(&store, MachineId::random(), 1, ticking(T0, 1000));
+        let fresh = || list::runs(&store, "rawphp/softfac").unwrap();
+        ledger
+            .write(&run(8), &step("build"), &test_cause())
+            .unwrap();
+        ledger
+            .write(&run(9), &step("build"), &test_cause())
+            .unwrap();
+        assert_eq!(ledger.runs("rawphp/softfac").unwrap(), fresh());
+        ledger
+            .write(&run(8), &gate(1, "cargo test"), &test_cause())
+            .unwrap();
+        assert_eq!(ledger.runs("rawphp/softfac").unwrap(), fresh());
+        ledger
+            .write(
+                &run(8),
+                &Event::StateChanged {
+                    from: State::Building,
+                    to: State::NeedsInfo,
+                },
+                &test_cause(),
+            )
+            .unwrap();
+        let after_state = ledger.runs("rawphp/softfac").unwrap();
+        assert_eq!(after_state, fresh());
+        assert_eq!(
+            after_state
+                .iter()
+                .find(|info| info.id == run(8))
+                .and_then(|info| info.state),
+            Some(State::NeedsInfo)
+        );
+        ledger
+            .finish(&run(8), Outcome::Stuck, None, None, &test_cause(), None)
+            .unwrap();
+        let after_finish = ledger.runs("rawphp/softfac").unwrap();
+        assert_eq!(after_finish, fresh());
+        assert_eq!(
+            after_finish
+                .iter()
+                .map(|info| info.id.clone())
+                .collect::<Vec<_>>(),
+            vec![run(9)]
+        );
+    }
+
+    #[test]
+    fn a_write_keeps_what_the_ledger_has_read_of_other_runs() {
+        let (_dir, store) = open_store();
+        let ledger = ledger(&store, MachineId::random(), 1, ticking(T0, 1000));
+        ledger
+            .write(&run(8), &step("build"), &test_cause())
+            .unwrap();
+        ledger
+            .write(&run(9), &step("build"), &test_cause())
+            .unwrap();
+        let other = RunId::new("rawphp/other", 1, 1).unwrap();
+        ledger.write(&other, &step("build"), &test_cause()).unwrap();
+        let nine = ledger.read(&run(9)).unwrap();
+        let others = ledger.runs("rawphp/other").unwrap();
+        ledger
+            .write(&run(8), &gate(1, "cargo test"), &test_cause())
+            .unwrap();
+        let before = Store::run_rows_read();
+        assert_eq!(ledger.read(&run(9)).unwrap(), nine);
+        assert_eq!(ledger.runs("rawphp/other").unwrap(), others);
+        assert_eq!(Store::run_rows_read(), before);
+    }
+
+    #[test]
+    fn a_write_after_another_write_moved_the_store_reads_the_other_runs_again() {
+        let (dir, store) = open_store();
+        let ledger = ledger(&store, MachineId::random(), 1, ticking(T0, 1000));
+        let repo = "rawphp/softfac";
+        let fresh_events = |run: &RunId| read::events(&store.lock().unwrap(), run).unwrap();
+        let fresh_runs = || list::runs(&store, repo).unwrap();
+        ledger
+            .write(&run(8), &step("build"), &test_cause())
+            .unwrap();
+        ledger
+            .write(&run(9), &step("build"), &test_cause())
+            .unwrap();
+        ledger.read(&run(9)).unwrap();
+        ledger.runs(repo).unwrap();
+
+        let peer = MachineId::random();
+        put(
+            &store,
+            peer,
+            1,
+            &run(9),
+            1,
+            T0 + 60_000,
+            "step_changed",
+            json!({"step": "review"}),
+            None,
+        );
+        ledger
+            .write(&run(8), &gate(1, "cargo test"), &test_cause())
+            .unwrap();
+        assert_eq!(ledger.read(&run(9)).unwrap(), fresh_events(&run(9)));
+        assert_eq!(ledger.read(&run(9)).unwrap().len(), 2);
+        assert_eq!(ledger.runs(repo).unwrap(), fresh_runs());
+
+        let mut second = Store::open(dir.path().join("foundry.db")).unwrap();
+        second
+            .apply_factory(
+                &FactoryRecord {
+                    owner: peer,
+                    version: 2,
+                    body: FactoryBody::RunEvent(RunEvent {
+                        run: run(9),
+                        generation: 1,
+                        ts: super::format_ts(T0 + 120_000),
+                        ms: T0 + 120_000,
+                        event: "finished".into(),
+                        data: json!({"outcome": "merged", "total_ms": 1}),
+                        cause: None,
+                    }),
+                },
+                peer,
+            )
+            .unwrap();
+        ledger
+            .write(&run(8), &gate(2, "cargo test"), &test_cause())
+            .unwrap();
+        assert_eq!(ledger.read(&run(9)).unwrap(), fresh_events(&run(9)));
+        assert_eq!(ledger.read(&run(9)).unwrap().len(), 3);
+        let runs = ledger.runs(repo).unwrap();
+        assert_eq!(runs, fresh_runs());
+        assert!(runs.iter().all(|info| info.id != run(9)));
     }
 }

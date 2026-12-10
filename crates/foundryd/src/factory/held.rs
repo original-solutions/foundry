@@ -19,7 +19,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::{FactoryBody, FactoryRecord, GatewayKeys, HostKind, MachineHeld};
+use foundry_proto::factory::{FactoryBody, GatewayKeys, HostKind, MachineHeld};
 use foundry_proto::ids::MachineId;
 
 use crate::clock::Clock;
@@ -264,15 +264,10 @@ fn check(
         return Ok(held);
     }
     let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
-    let version = store.own_next_factory_version()?;
-    match store.apply_factory(
-        &FactoryRecord {
-            owner: me,
-            version,
-            body: FactoryBody::Held(held.clone()),
-        },
-        me,
-    )? {
+    match store
+        .write_own_factory(me, FactoryBody::Held(held.clone()))?
+        .1
+    {
         Applied::Stored => Ok(held),
         other => Err(HeldError::NotStored(other)),
     }
@@ -363,7 +358,7 @@ mod tests {
     use std::sync::{Arc, Mutex, PoisonError};
     use std::time::Duration;
 
-    use foundry_proto::factory::{GatewayKeys, MachineHeld};
+    use foundry_proto::factory::{FactoryRecord, GatewayKeys, MachineHeld};
     use foundry_proto::ids::MachineId;
 
     use super::*;

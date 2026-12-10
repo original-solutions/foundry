@@ -295,6 +295,9 @@ pub struct StoreView {
     protocols: BTreeMap<MachineId, u16>,
 }
 
+#[derive(Default)]
+pub struct KeptView(Option<((u64, i64), MachineId, StoreView)>);
+
 impl StoreView {
     /// Reads the snapshot from `store`. `online` is the machines heard from, as P1's
     /// `Peers::online` gives them, and `unreachable` how long each offline machine has been
@@ -321,6 +324,15 @@ impl StoreView {
         online: BTreeSet<MachineId>,
         unreachable: BTreeMap<MachineId, Duration>,
     ) -> Result<StoreView, StoreError> {
+        Self::read_whole(store, me, online, unreachable).map(|(view, _)| view)
+    }
+
+    fn read_whole(
+        store: &Store,
+        me: MachineId,
+        online: BTreeSet<MachineId>,
+        unreachable: BTreeMap<MachineId, Duration>,
+    ) -> Result<(StoreView, bool), StoreError> {
         let mut builder = StoreView::builder();
         builder.view.online = online;
         builder.view.unreachable = unreachable;
@@ -359,7 +371,9 @@ impl StoreView {
                 builder.view.held.insert(machine, held);
             }
         }
-        builder.view.protocols = store.last_links().unwrap_or_else(|error| {
+        let links = store.last_links();
+        let whole = links.is_ok();
+        builder.view.protocols = links.unwrap_or_else(|error| {
             tracing::warn!(
                 "factory: reading the protocols of the links failed, so no machine is known to \
                  speak a protocol a review needs: {error}"
@@ -367,7 +381,29 @@ impl StoreView {
             BTreeMap::new()
         });
         builder.view.protocols.insert(me, PROTOCOL);
-        Ok(builder.build())
+        Ok((builder.build(), whole))
+    }
+
+    pub fn read_kept(
+        kept: &mut KeptView,
+        store: &Store,
+        me: MachineId,
+        online: BTreeSet<MachineId>,
+        unreachable: BTreeMap<MachineId, Duration>,
+    ) -> Result<StoreView, StoreError> {
+        let revision = store.fleet_revision()?;
+        if let Some((at, owner, view)) = &kept.0
+            && *at == revision
+            && *owner == me
+        {
+            let mut view = view.clone();
+            view.online = online;
+            view.unreachable = unreachable;
+            return Ok(view);
+        }
+        let (view, whole) = Self::read_whole(store, me, online, unreachable)?;
+        kept.0 = whole.then(|| (revision, me, view.clone()));
+        Ok(view)
     }
 
     /// A builder for a view made of records given directly, for tests.
@@ -3849,5 +3885,134 @@ mod tests {
             assert_eq!(answer, Ok(read()));
             assert_eq!(fleet.calls().len(), 1);
         }
+    }
+
+    #[test]
+    fn a_kept_view_is_read_again_after_each_write_to_a_row_it_holds() {
+        let (dir, mut store) = open();
+        let (me, m, peer, other) = (machine(0), machine(1), machine(2), machine(3));
+        store
+            .apply(
+                &AnyRecord::Session(session_record(
+                    m,
+                    SessionId(id(20)),
+                    WorkspaceId(id(10)),
+                    SessionState::Idle,
+                )),
+                m,
+            )
+            .unwrap();
+        let mut kept = KeptView::default();
+        let mut read = |store: &Store| {
+            StoreView::read_kept(&mut kept, store, me, BTreeSet::from([m]), BTreeMap::new())
+                .unwrap()
+        };
+        assert_eq!(read(&store).session_turn(SessionId(id(20))), None);
+
+        let turn = turn_of(20, 10);
+        store
+            .write_own_factory(m, FactoryBody::Turn(turn.clone()))
+            .unwrap();
+        assert_eq!(read(&store).session_turn(SessionId(id(20))), Some(&turn));
+
+        let held = MachineHeld {
+            logins: vec!["bot".into()],
+            skill: true,
+            ..Default::default()
+        };
+        store
+            .write_own_factory(m, FactoryBody::Held(held.clone()))
+            .unwrap();
+        assert_eq!(read(&store).held(Target::Machine(m)), Some(&held));
+
+        store
+            .apply_factory(
+                &FactoryRecord {
+                    owner: peer,
+                    version: 1,
+                    body: FactoryBody::Held(held.clone()),
+                },
+                peer,
+            )
+            .unwrap();
+        assert_eq!(read(&store).held(Target::Machine(peer)), Some(&held));
+
+        store.note_factory_link(peer, PROTOCOL - 1).unwrap();
+        assert_eq!(
+            read(&store).protocol(Target::Machine(peer)),
+            Some(PROTOCOL - 1)
+        );
+
+        let mut second = Store::open(dir.path().join("foundry.db")).unwrap();
+        second
+            .apply_factory(
+                &FactoryRecord {
+                    owner: other,
+                    version: 1,
+                    body: FactoryBody::Held(held.clone()),
+                },
+                other,
+            )
+            .unwrap();
+        assert_eq!(read(&store).held(Target::Machine(other)), Some(&held));
+    }
+
+    #[test]
+    fn a_kept_view_takes_the_online_and_unreachable_machines_of_each_read() {
+        let (_dir, store) = open();
+        let (me, m) = (machine(0), machine(1));
+        let mut kept = KeptView::default();
+        let first =
+            StoreView::read_kept(&mut kept, &store, me, BTreeSet::from([m]), BTreeMap::new())
+                .unwrap();
+        assert!(first.online(Target::Machine(m)));
+        assert_eq!(first.unreachable_for(Target::Machine(m)), Duration::ZERO);
+
+        let away = Duration::from_secs(90);
+        let revision = store.fleet_revision().unwrap();
+        let second = StoreView::read_kept(
+            &mut kept,
+            &store,
+            me,
+            BTreeSet::new(),
+            BTreeMap::from([(m, away)]),
+        )
+        .unwrap();
+        assert_eq!(store.fleet_revision().unwrap(), revision);
+        assert!(kept.0.as_ref().is_some_and(|(at, _, _)| *at == revision));
+        assert!(!second.online(Target::Machine(m)));
+        assert_eq!(second.unreachable_for(Target::Machine(m)), away);
+    }
+
+    #[test]
+    fn a_view_whose_link_protocols_failed_to_read_is_not_kept() {
+        let (dir, mut store) = open();
+        let (me, peer) = (machine(0), machine(2));
+        store.note_factory_link(peer, PROTOCOL - 1).unwrap();
+        let other = rusqlite::Connection::open(dir.path().join("foundry.db")).unwrap();
+        other
+            .execute("UPDATE factory_catch_up SET spoke = 'not a number'", [])
+            .unwrap();
+        let mut kept = KeptView::default();
+        let read = |kept: &mut KeptView| {
+            StoreView::read_kept(kept, &store, me, BTreeSet::new(), BTreeMap::new()).unwrap()
+        };
+
+        assert_eq!(read(&mut kept).protocol(Target::Machine(peer)), None);
+        assert!(kept.0.is_none());
+        assert_eq!(read(&mut kept).protocol(Target::Machine(peer)), None);
+        assert!(kept.0.is_none());
+
+        other
+            .execute(
+                "UPDATE factory_catch_up SET spoke = ?1",
+                [i64::from(PROTOCOL - 1)],
+            )
+            .unwrap();
+        assert_eq!(
+            read(&mut kept).protocol(Target::Machine(peer)),
+            Some(PROTOCOL - 1)
+        );
+        assert!(kept.0.is_some());
     }
 }

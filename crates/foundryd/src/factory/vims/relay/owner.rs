@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    FactoryBody, FactoryRecord, HostSession, Keyboard, Power, SessionSteps, SessionTask,
+    FactoryBody, HostSession, Keyboard, Power, SessionSteps, SessionTask,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::state::SessionState;
@@ -2010,16 +2010,9 @@ impl Owner {
             .retain(|name, _| looked_up(name, &next.steps, next.sent, &own));
         let stored = {
             let mut store = lock(&ctx.store);
-            store.own_next_factory_version().and_then(|version| {
-                store.apply_factory(
-                    &FactoryRecord {
-                        owner: ctx.me,
-                        version,
-                        body: FactoryBody::HostSession(next.clone()),
-                    },
-                    ctx.me,
-                )
-            })
+            store
+                .write_own_factory(ctx.me, FactoryBody::HostSession(next.clone()))
+                .map(|(_, applied)| applied)
         };
         let written = matches!(stored, Ok(Applied::Stored));
         if !written {
