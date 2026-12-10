@@ -45,7 +45,24 @@ pub fn decode(text: &str) -> Option<Vec<u8>> {
 /// `bytes` as base64url without padding (RFC 4648 section 5), as a JSON Web Token's header,
 /// claims and signature are written.
 pub fn encode_url(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    encode_in(
+        bytes,
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_",
+    )
+}
+
+pub fn encode(bytes: &[u8]) -> String {
+    let mut out = encode_in(
+        bytes,
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/",
+    );
+    while !out.len().is_multiple_of(4) {
+        out.push('=');
+    }
+    out
+}
+
+fn encode_in(bytes: &[u8], alphabet: &[u8; 64]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let group = chunk.iter().enumerate().fold(0u32, |group, (i, byte)| {
@@ -54,7 +71,7 @@ pub fn encode_url(bytes: &[u8]) -> String {
         // Three bytes are four characters; one or two are two or three, with no padding.
         for i in 0..=chunk.len() {
             out.push(char::from(
-                ALPHABET[(group >> (18 - 6 * i) & 0x3f) as usize],
+                alphabet[(group >> (18 - 6 * i) & 0x3f) as usize],
             ));
         }
     }
@@ -104,5 +121,25 @@ mod tests {
             encode_url(br#"{"alg":"RS256","typ":"JWT"}"#),
             "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9"
         );
+    }
+
+    mod standard_encoding {
+        use super::*;
+
+        #[test]
+        fn encode_is_padded_rfc_4648_base64() {
+            for (bytes, encoded) in [
+                (&b""[..], ""),
+                (b"f", "Zg=="),
+                (b"fo", "Zm8="),
+                (b"foo", "Zm9v"),
+                (b"foobar", "Zm9vYmFy"),
+                (&[0xfb, 0xff][..], "+/8="),
+                (&[0xff, 0xfe, 0xfd][..], "//79"),
+            ] {
+                assert_eq!(encode(bytes), encoded, "{bytes:?}");
+                assert_eq!(decode(&encode(bytes)).as_deref(), Some(bytes));
+            }
+        }
     }
 }

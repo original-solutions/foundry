@@ -1410,6 +1410,7 @@ fn build(
                     run: run.to_string(),
                 },
                 turn_mode: super::turn_mode(events),
+                login: None,
             };
             let cause = if found.is_some() {
                 "workspace-found"

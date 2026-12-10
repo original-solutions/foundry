@@ -253,6 +253,7 @@ pub(super) fn carry_on(
                                 run: run.to_string(),
                             },
                             turn_mode: super::turn_mode(events),
+                            login: None,
                         },
                     )?
                 }

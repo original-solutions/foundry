@@ -1,7 +1,6 @@
 use std::time::Duration;
 
-use std::collections::BTreeSet;
-
+use foundry_proto::messages::CREATE_LOGIN_SINCE;
 use foundry_proto::state::SessionState;
 
 use super::{
@@ -22,6 +21,24 @@ use crate::factory::runs::{RunError, Stop, issue_detail, session_id, workspace_i
 use crate::factory::worker::{CreateWorkspace, FactoryFile, Target, WorkerError, fleet_machine};
 use crate::sessions::factory::{BODY_PATH, GateStart};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
+
+pub(super) struct Gated {
+    pub(super) attempt: u32,
+    pub(super) sha: String,
+    pub(super) base: String,
+    pub(super) setup_output: Option<String>,
+}
+
+impl From<&CiWaiting> for Gated {
+    fn from(wait: &CiWaiting) -> Self {
+        Gated {
+            attempt: wait.attempt,
+            sha: wait.sha.clone(),
+            base: wait.base.clone(),
+            setup_output: None,
+        }
+    }
+}
 
 impl Gate<'_, '_> {
     pub(super) fn begin_ci(
@@ -63,7 +80,7 @@ impl Gate<'_, '_> {
         slots: &mut Slots,
     ) -> Result<GateStep, RunError> {
         let attempt = wait.attempt;
-        if let Some(step) = self.resume_session_stuck(log, wait)? {
+        if let Some(step) = self.resume_session_stuck(log, attempt)? {
             return Ok(step);
         }
         let pull = match pull {
@@ -82,13 +99,13 @@ impl Gate<'_, '_> {
         if !pull.open {
             return self.pr_ended(seen, &pull);
         }
-        if let Some(step) = self.finish_exhausted_session_could_not_run(log, wait)? {
+        if let Some(step) = self.finish_exhausted_session_could_not_run(log, attempt)? {
             return Ok(step);
         }
         if let Some(step) = self.ci_moved(seen, log, wait, &pull)? {
             return Ok(step);
         }
-        if let Some(step) = self.gate_session(log, wait, &pull, turn, slots)? {
+        if let Some(step) = self.gate_session(log, &wait.into(), &pull, turn, slots)? {
             return Ok(step);
         }
         let state = self.ctx.view.session_state(self.session);
@@ -389,21 +406,51 @@ impl Gate<'_, '_> {
         })
     }
 
+    pub(super) fn wait_local(
+        &self,
+        setup: &Req,
+        commands: &[String],
+        pull: &PullRequest,
+        turn: Option<u64>,
+        slots: &mut Slots,
+    ) -> Result<GateStep, RunError> {
+        let (_, log) = self.fresh()?;
+        if let Some(step) = self.resume_session_stuck(&log, setup.attempt)? {
+            return Ok(step);
+        }
+        if let Some(step) = self.finish_exhausted_session_could_not_run(&log, setup.attempt)? {
+            return Ok(step);
+        }
+        let gated = Gated {
+            attempt: setup.attempt,
+            sha: setup.sha.clone(),
+            base: setup.base.clone(),
+            setup_output: setup.ended.as_ref().map(|(_, tail)| tail.clone()),
+        };
+        if let Some(step) = self.gate_session(&log, &gated, pull, turn, slots)? {
+            return Ok(step);
+        }
+        self.pass_gated(setup, commands, pull, turn, slots)
+    }
+
     fn gate_session(
         &self,
         log: &Log,
-        wait: &CiWaiting,
+        gated: &Gated,
         pull: &PullRequest,
         turn: Option<u64>,
         slots: &mut Slots,
     ) -> Result<Option<GateStep>, RunError> {
+        let attempt = gated.attempt;
+        let held = self.held_session(log, attempt).cloned();
         if !self.ctx.config.review_gate {
+            if let Some(req) = &held {
+                end_live_in(self.ctx, req)?;
+            }
             return Ok(None);
         }
-        let attempt = wait.attempt;
-        let held = self.held_session(log, attempt).cloned();
         let Some(req) = held else {
-            return self.place_session(log, wait, slots).map(Some);
+            return self.place_session(log, gated, slots).map(Some);
         };
         match req.receipt {
             Some(true) => {
@@ -422,22 +469,22 @@ impl Gate<'_, '_> {
                 .session_lost(&req, "the gate session's workspace is gone")
                 .map(Some);
         }
-        self.read_session(&req, wait, pull, turn)
+        self.read_session(&req, gated, pull, turn)
     }
 
     fn finish_exhausted_session_could_not_run(
         &self,
         log: &Log,
-        wait: &CiWaiting,
+        attempt: u32,
     ) -> Result<Option<GateStep>, RunError> {
         let spent = log
             .gates
             .active_cnr()
-            .is_some_and(|cnr| cnr.attempt == wait.attempt && exhausted(cnr.failures));
+            .is_some_and(|cnr| cnr.attempt == attempt && exhausted(cnr.failures));
         if !spent {
             return Ok(None);
         }
-        self.wait_out_could_not_run(ReqKind::Gate, log, wait.attempt)
+        self.wait_out_could_not_run(ReqKind::Gate, log, attempt)
     }
 
     fn held_session<'l>(&self, log: &'l Log, attempt: u32) -> Option<&'l Req> {
@@ -447,9 +494,9 @@ impl Gate<'_, '_> {
     pub(super) fn resume_session_stuck(
         &self,
         log: &Log,
-        wait: &CiWaiting,
+        attempt: u32,
     ) -> Result<Option<GateStep>, RunError> {
-        let Some(req) = self.held_session(log, wait.attempt) else {
+        let Some(req) = self.held_session(log, attempt) else {
             return Ok(None);
         };
         match log.session_stuck.get(&req.k) {
@@ -477,10 +524,10 @@ impl Gate<'_, '_> {
     fn place_session(
         &self,
         log: &Log,
-        wait: &CiWaiting,
+        gated: &Gated,
         slots: &mut Slots,
     ) -> Result<GateStep, RunError> {
-        let attempt = wait.attempt;
+        let attempt = gated.attempt;
         if let Some(step) = self.wait_out_could_not_run(ReqKind::Gate, log, attempt)? {
             return Ok(step);
         }
@@ -503,8 +550,8 @@ impl Gate<'_, '_> {
             &Step::GateSessionRequested {
                 attempt,
                 k,
-                head: wait.sha.clone(),
-                base: wait.base.clone(),
+                head: gated.sha.clone(),
+                base: gated.base.clone(),
                 target: target.to_string(),
                 criteria: criteria.clone(),
             },
@@ -514,8 +561,8 @@ impl Gate<'_, '_> {
         let req = Req {
             attempt,
             k,
-            sha: wait.sha.clone(),
-            base: wait.base.clone(),
+            sha: gated.sha.clone(),
+            base: gated.base.clone(),
             machine: target.to_string(),
             session: true,
             criteria,
@@ -553,6 +600,11 @@ impl Gate<'_, '_> {
                                 run: self.run.to_string(),
                             },
                             turn_mode: Default::default(),
+                            login: ctx
+                                .view
+                                .protocol(target)
+                                .is_some_and(|speaks| speaks >= CREATE_LOGIN_SINCE)
+                                .then(|| ctx.project.login.clone()),
                         };
                         match self.create_gate(req, target, request)? {
                             Ok(id) => id,
@@ -628,7 +680,7 @@ impl Gate<'_, '_> {
     fn read_session(
         &self,
         req: &Req,
-        wait: &CiWaiting,
+        gated: &Gated,
         pull: &PullRequest,
         turn: Option<u64>,
     ) -> Result<Option<GateStep>, RunError> {
@@ -655,14 +707,14 @@ impl Gate<'_, '_> {
                 self.session_stuck(req, SessionStuck::Waited).map(Some)
             }
             Some(SessionState::Failed) => self.retry_turn(req, "the gate session failed").map(Some),
-            Some(SessionState::Finished) => self.check_receipt(req, wait, pull, turn),
+            Some(SessionState::Finished) => self.check_receipt(req, gated, pull, turn),
             Some(SessionState::Idle)
                 if ctx
                     .view
                     .session_turn(session_id(started)?)
                     .is_some_and(|ended| ended.turn >= 1) =>
             {
-                self.check_receipt(req, wait, pull, turn)
+                self.check_receipt(req, gated, pull, turn)
             }
             Some(_) => Ok(Some(GateStep::Running)),
         }
@@ -671,7 +723,7 @@ impl Gate<'_, '_> {
     fn check_receipt(
         &self,
         req: &Req,
-        wait: &CiWaiting,
+        gated: &Gated,
         pull: &PullRequest,
         turn: Option<u64>,
     ) -> Result<Option<GateStep>, RunError> {
@@ -682,7 +734,7 @@ impl Gate<'_, '_> {
         let read = match ctx.worker()?.factory_file(
             workspace_id(created)?,
             FactoryFile::AcReceipt,
-            &wait.sha,
+            &gated.sha,
         ) {
             Ok(read) => read,
             Err(WorkerError::Unreachable(_)) => return Ok(Some(GateStep::Running)),
@@ -718,16 +770,21 @@ impl Gate<'_, '_> {
         } else {
             held_issue_body(&req.criteria)
         };
+        let not_executed = gated
+            .setup_output
+            .as_deref()
+            .map(|output| receipt::not_executed(text, output))
+            .unwrap_or_default();
         let verdict = receipt::check(&receipt::Attempt {
             issue_body: &body,
             receipt: text,
             blobs: &read.blobs,
             test_texts: &read.texts,
-            not_executed: &BTreeSet::new(),
+            not_executed: &not_executed,
         });
         match verdict {
             Verdict::Absent => {
-                if let Some(step) = self.drop_session(wait.attempt, &self.fresh()?.1)? {
+                if let Some(step) = self.drop_session(gated.attempt, &self.fresh()?.1)? {
                     return Ok(Some(step));
                 }
                 self.no_criteria().map(Some)

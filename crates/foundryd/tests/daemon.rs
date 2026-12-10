@@ -875,6 +875,66 @@ fn a_workspace_of_a_project_whose_factory_is_on_is_made_with_the_logins_token() 
 }
 
 #[test]
+fn the_daemon_serves_a_projects_factory_config_as_its_login_and_hides_that_logins_token() {
+    let mut fixture = Fixture::new();
+    let token = "ghp_daemon_config_0123456789";
+    FileSecrets::new(fixture.home.path().join("secrets.json"))
+        .set("github:octocat", token)
+        .unwrap();
+    let bin = fixture.user.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let script = bin.join("gh");
+    fs::write(
+        &script,
+        format!("#!/bin/sh\necho 'gh: Validation Failed for {token} (HTTP 422)' >&2\nexit 1\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.path_first = Some(bin);
+    let project = Project {
+        id: ProjectId::random(),
+        name: "demo".into(),
+        repo: "https://github.com/octocat/demo".into(),
+    };
+    fixture.seed(|settings| {
+        settings.projects.push(project.clone());
+        settings.project_factory.insert(
+            project.id,
+            ProjectFactory {
+                on: false,
+                logins: vec!["octocat".into()],
+                ..Default::default()
+            },
+        );
+    });
+    fixture.start();
+
+    let (status, body) = fixture.call(
+        "GET",
+        &format!("/api/projects/{}/factory-config", project.id),
+        None,
+    );
+    assert_eq!(status, 502, "{body}");
+    assert!(body.contains("Validation Failed"), "{body}");
+    assert!(!body.contains(token), "{body}");
+    let (status, body) = fixture.call(
+        "POST",
+        &format!("/api/projects/{}/factory-config", project.id),
+        Some(serde_json::json!({"text": "factory: [", "head": "0".repeat(40)})),
+    );
+    assert_eq!(status, 422, "{body}");
+    let unknown = ProjectId::random();
+    let (status, body) = fixture.call(
+        "GET",
+        &format!("/api/projects/{unknown}/factory-config"),
+        None,
+    );
+    assert_eq!(status, 404, "{body}");
+    assert!(body.contains(&format!("no project {unknown}")), "{body}");
+    assert!(!fixture.log().contains(token), "the token reached the log");
+}
+
+#[test]
 fn status_with_no_daemon_exits_1_and_says_none_is_running() {
     let fixture = Fixture::new();
 

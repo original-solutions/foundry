@@ -7,6 +7,7 @@ use ts_rs::{Config, TS, TypeVisitor};
 use crate::api::factory::{FactoryOverview, ProjectFactorySaved, Written};
 use crate::api::lessons::LessonList;
 use crate::api::machine_link::Link;
+use crate::api::projects::{ConfigProblem, ConfigProposed, FactoryConfig};
 use crate::api::shares::Share;
 use crate::api::skills::SkillUploaded;
 use crate::api::{Blockers, Chosen, MachineList, Made, Waiting};
@@ -87,6 +88,9 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<Link>();
     collect.visit::<Usage>();
     collect.visit::<Share>();
+    collect.visit::<FactoryConfig>();
+    collect.visit::<ConfigProblem>();
+    collect.visit::<ConfigProposed>();
     collect
 }
 
