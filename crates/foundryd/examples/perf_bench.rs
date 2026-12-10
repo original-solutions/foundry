@@ -33,7 +33,7 @@ use foundryd::factory::worker::StoreView;
 use foundryd::secrets::{self, FileSecrets, Secrets};
 use foundryd::sessions::{self, Sessions};
 use foundryd::skills::bundle;
-use foundryd::store::Store;
+use foundryd::store::{Applied, Store};
 use foundryd::sync::{Conn, Dialer, Peers};
 use foundryd::terminals::Terminals;
 use foundryd::workspaces::{Checkout, FactoryTag, Setup, Workspaces};
@@ -118,6 +118,8 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
 fn round3(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
 }
+
+const STREAM_WAIT: Duration = Duration::from_secs(30);
 
 fn short_tempdir() -> TempDir {
     tempfile::Builder::new()
@@ -213,7 +215,7 @@ fn empty_factory_status(project: ProjectId, pass: u64) -> FactoryStatus {
     }
 }
 
-fn seed_factory_records_fast(db_path: &Path, me: MachineId, records: &[FactoryRecord], max_v: u64) {
+fn seed_factory_records_fast(db_path: &Path, records: &[FactoryRecord], max_v: u64) {
     let mut conn = rusqlite::Connection::open(db_path).expect("open sqlite for seed");
     let tx = conn.transaction().expect("begin tx");
     {
@@ -238,11 +240,11 @@ fn seed_factory_records_fast(db_path: &Path, me: MachineId, records: &[FactoryRe
         }
     }
     tx.execute(
-        "UPDATE own_factory_version SET version = ?1",
+        "INSERT INTO own_factory_version (only, version) VALUES (1, ?1) \
+         ON CONFLICT (only) DO UPDATE SET version = excluded.version",
         [max_v as i64],
     )
-    .expect("update own_factory_version");
-    let _ = me;
+    .expect("seed own_factory_version");
     tx.commit().expect("commit factory seed");
 }
 
@@ -502,7 +504,7 @@ fn build_heavy_fleet(
         });
     }
 
-    seed_factory_records_fast(db_path, me, &factory_records, fver);
+    seed_factory_records_fast(db_path, &factory_records, fver);
     let store = Store::open(db_path).expect("reopen store");
     (store, settings, active_ids)
 }
@@ -687,8 +689,11 @@ async fn bench_s2_terminal_streaming_fanout(scale: usize) -> BenchResult {
                 panic!("stream ended before marker");
             }));
         }
-        for f in futs {
-            viewers.push(f.await.expect("viewer join"));
+        for (i, f) in futs.into_iter().enumerate() {
+            let out = tokio::time::timeout(STREAM_WAIT, f)
+                .await
+                .unwrap_or_else(|_| panic!("viewer {i} never saw {marker}"));
+            viewers.push(out.expect("viewer join"));
         }
         let elapsed = start.elapsed().as_secs_f64() * 1000.0;
         if iter >= 1 {
@@ -839,7 +844,11 @@ async fn bench_s3_api_ws_event_fanout(scale: usize) -> BenchResult {
             .await
             .expect("ws connect");
         loop {
-            let msg = ws.next().await.expect("initial msg").expect("ws ok");
+            let msg = tokio::time::timeout(STREAM_WAIT, ws.next())
+                .await
+                .expect("no initial ws message in time")
+                .expect("initial msg")
+                .expect("ws ok");
             if let WsMessage::Text(text) = msg {
                 let parsed: UiMessage = serde_json::from_str(&text).expect("parse ui msg");
                 if matches!(parsed, UiMessage::State { .. }) {
@@ -885,7 +894,11 @@ async fn bench_s3_api_ws_event_fanout(scale: usize) -> BenchResult {
                 version: fver,
                 body: FactoryBody::Status(empty_factory_status(projects[0], (iter + 2) as u64)),
             };
-            st.apply_factory(&status, me).expect("apply factory status");
+            let applied = st.apply_factory(&status, me).expect("apply factory status");
+            assert!(
+                matches!(applied, Applied::Stored),
+                "factory status write was not stored: {applied:?}"
+            );
             let v = st.own_next_version().expect("next ver");
             let rec = AnyRecord::Session(Record {
                 owner: me,
@@ -918,8 +931,11 @@ async fn bench_s3_api_ws_event_fanout(scale: usize) -> BenchResult {
                 }
             }));
         }
-        for w in waits {
-            clients.push(w.await.expect("join ws"));
+        for (i, w) in waits.into_iter().enumerate() {
+            let ws = tokio::time::timeout(STREAM_WAIT, w)
+                .await
+                .unwrap_or_else(|_| panic!("ws client {i} never saw {sentinel}"));
+            clients.push(ws.expect("join ws"));
         }
         let elapsed = start.elapsed().as_secs_f64() * 1000.0;
         if iter >= 2 {
@@ -1104,7 +1120,7 @@ async fn bench_s3_peer_sync_factory_catchup(scale: usize) -> BenchResult {
                 }),
             });
         }
-        seed_factory_records_fast(&db_a, id_a, &records, batch_size as u64);
+        seed_factory_records_fast(&db_a, &records, batch_size as u64);
         let target_version = batch_size as u64;
 
         let sa = Store::open(&db_a).expect("reopen a");
