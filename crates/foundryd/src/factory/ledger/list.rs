@@ -221,10 +221,9 @@ fn locked(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
 /// read whole under one lock; a run that gains an event or first appears after its read is
 /// seen as it is by the next listing. The same holds for [`issue_runs`] and [`summaries`].
 ///
-/// The repo's finished runs are read in one query with the run ids and left out. Under each
-/// remaining run's lock the store is asked again whether it has a `finished` event, and a
-/// finished run's events are not read at all. A run whose rows cannot be read, for the
-/// question or for its events, is listed as unreadable on its own.
+/// Finished runs are left out by one query read with the run ids, and each other run is asked
+/// again under its own lock, so a finished run's events are never read. A run whose rows
+/// cannot be read, for the question or for its events, is listed as unreadable on its own.
 pub fn runs(store: &Mutex<Store>, repo: &str) -> Result<Vec<RunInfo>, StoreError> {
     Ok(runs_with_events(store, repo)?.runs)
 }
