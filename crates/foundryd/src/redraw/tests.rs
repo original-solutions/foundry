@@ -278,7 +278,7 @@ mod redraw_cache {
 
     #[tokio::test]
     async fn concurrent_and_repeated_redraws_with_same_input_deduplicate_work() {
-        let cache = Arc::new(RedrawCache::new(4));
+        let cache = Arc::new(RedrawCache::new(4, CACHE_BYTES));
         let calls = Arc::new(AtomicUsize::new(0));
         let (started, on_start) = std::sync::mpsc::channel();
         let (go, on_go) = std::sync::mpsc::channel::<()>();
@@ -348,7 +348,7 @@ mod redraw_cache {
 
     #[tokio::test]
     async fn aborted_leader_still_delivers_singleflight_result_to_followers() {
-        let cache = Arc::new(RedrawCache::new(4));
+        let cache = Arc::new(RedrawCache::new(4, CACHE_BYTES));
         let calls = Arc::new(AtomicUsize::new(0));
         let (started, on_start) = std::sync::mpsc::channel();
         let (go, on_go) = std::sync::mpsc::channel::<()>();
@@ -397,7 +397,7 @@ mod redraw_cache {
 
     #[tokio::test]
     async fn cache_evicts_oldest_entries_beyond_capacity() {
-        let cache = RedrawCache::new(2);
+        let cache = RedrawCache::new(2, CACHE_BYTES);
         for b in [
             Bytes::from_static(b"payload-aaaaaaaaaaaaaaaaa"),
             Bytes::from_static(b"payload-bbbbbbbbbbbbbbbbb"),
@@ -407,5 +407,25 @@ mod redraw_cache {
             assert_eq!(got, Bytes::from_static(b"ok"));
         }
         assert_eq!(cache.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn cache_keeps_no_more_redrawn_bytes_than_its_budget() {
+        let cache = RedrawCache::new(8, 10);
+        for (input, drawn) in [
+            (&b"payload-aaaaaaaaaaaaaaaaa"[..], &b"aaaaaa"[..]),
+            (&b"payload-bbbbbbbbbbbbbbbbb"[..], &b"bbbbbb"[..]),
+            (&b"payload-ccccccccccccccccc"[..], &b"ccccccccccccc"[..]),
+        ] {
+            let got = cache
+                .redrawn_by(Bytes::from_static(input), Some(SIZE), move |_, _| {
+                    drawn.to_vec()
+                })
+                .await;
+            assert_eq!(got, Bytes::from_static(drawn));
+        }
+        assert_eq!(cache.len(), 1);
+        let held = cache.state.lock().unwrap().held;
+        assert_eq!(held, 6);
     }
 }

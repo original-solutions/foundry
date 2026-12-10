@@ -20,6 +20,7 @@ use tokio::sync::{Semaphore, watch};
 const DRAWN_COLS: std::ops::RangeInclusive<u16> = 2..=500;
 const DRAWN_ROWS: std::ops::RangeInclusive<u16> = 1..=300;
 const CACHE_CAPACITY: usize = 32;
+const CACHE_BYTES: usize = 8 << 20;
 
 static REDRAWING: Semaphore = Semaphore::const_new(1);
 static REDRAW_CACHE: OnceLock<RedrawCache> = OnceLock::new();
@@ -55,17 +56,30 @@ enum CachedRedraw {
     Original,
 }
 
+impl CachedRedraw {
+    fn size(&self) -> usize {
+        match self {
+            Self::Smaller(drawn) => drawn.len(),
+            Self::Original => 0,
+        }
+    }
+}
+
 struct CacheState {
     capacity: usize,
+    budget: usize,
+    held: usize,
     tick: u64,
     entries: HashMap<RedrawKey, (u64, CachedRedraw)>,
     in_flight: HashMap<RedrawKey, watch::Receiver<Option<CachedRedraw>>>,
 }
 
 impl CacheState {
-    fn new(capacity: usize) -> Self {
+    fn new(capacity: usize, budget: usize) -> Self {
         Self {
             capacity,
+            budget,
+            held: 0,
             tick: 0,
             entries: HashMap::new(),
             in_flight: HashMap::new(),
@@ -81,21 +95,25 @@ impl CacheState {
     }
 
     fn insert(&mut self, key: RedrawKey, value: CachedRedraw) {
-        if self.capacity == 0 {
+        if self.capacity == 0 || value.size() > self.budget {
             return;
         }
         self.tick = self.tick.wrapping_add(1);
-        self.entries.insert(key, (self.tick, value));
-        while self.entries.len() > self.capacity {
-            if let Some(oldest) = self
+        self.held += value.size();
+        if let Some((_, old)) = self.entries.insert(key, (self.tick, value)) {
+            self.held -= old.size();
+        }
+        while self.entries.len() > self.capacity || self.held > self.budget {
+            let Some(oldest) = self
                 .entries
                 .iter()
                 .min_by_key(|(_, (t, _))| *t)
                 .map(|(k, _)| *k)
-            {
-                self.entries.remove(&oldest);
-            } else {
+            else {
                 break;
+            };
+            if let Some((_, gone)) = self.entries.remove(&oldest) {
+                self.held -= gone.size();
             }
         }
     }
@@ -106,9 +124,9 @@ struct RedrawCache {
 }
 
 impl RedrawCache {
-    fn new(capacity: usize) -> Self {
+    fn new(capacity: usize, budget: usize) -> Self {
         Self {
-            state: Arc::new(Mutex::new(CacheState::new(capacity))),
+            state: Arc::new(Mutex::new(CacheState::new(capacity, budget))),
         }
     }
 
@@ -244,7 +262,7 @@ const PRIVATE_MODES: [(TermMode, u16); 8] = [
 
 pub async fn redrawn(bytes: Bytes, size: Option<TerminalSize>) -> Bytes {
     REDRAW_CACHE
-        .get_or_init(|| RedrawCache::new(CACHE_CAPACITY))
+        .get_or_init(|| RedrawCache::new(CACHE_CAPACITY, CACHE_BYTES))
         .redrawn_by(bytes, size, redraw)
         .await
 }
@@ -255,7 +273,7 @@ async fn redrawn_by(
     size: Option<TerminalSize>,
     draw: impl FnOnce(&[u8], TerminalSize) -> Vec<u8> + Send + 'static,
 ) -> Bytes {
-    RedrawCache::new(CACHE_CAPACITY)
+    RedrawCache::new(CACHE_CAPACITY, CACHE_BYTES)
         .redrawn_by(bytes, size, draw)
         .await
 }
