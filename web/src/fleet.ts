@@ -64,57 +64,50 @@ export function apply(state: FleetState, message: UiMessage): FleetState {
       return { ...state, hostSessions: message.sessions, hostWorkspaces: message.workspaces };
     case "settings":
       return { ...state, settings: message.settings, acting: message.acting ?? state.acting };
-    case "record": {
-      const next = message.record;
-      const nextKey = key(next);
-      const index = recordIndex(state.records);
-      const at = index.get(nextKey);
-      if (at === undefined) {
-        const records = [...state.records, next];
-        const nextIndex = new Map(index);
-        nextIndex.set(nextKey, records.length - 1);
-        recordIndexCache.set(records, nextIndex);
-        return { ...state, records };
-      }
-      if (!supersedes(next, state.records[at])) return state;
-      const records = state.records.slice();
-      records[at] = next;
-      recordIndexCache.set(records, index);
-      return { ...state, records };
-    }
+    case "record":
+      return applyRecords(state, [message.record]);
     default:
       return state;
   }
 }
 
+function applyRecords(state: FleetState, incoming: AnyRecord[]): FleetState {
+  const index = recordIndex(state.records);
+  let records: AnyRecord[] | undefined;
+  let grown: Map<string, number> | undefined;
+  for (const next of incoming) {
+    const nextKey = key(next);
+    const at = (grown ?? index).get(nextKey);
+    if (at !== undefined && !supersedes(next, (records ?? state.records)[at])) continue;
+    records ??= state.records.slice();
+    if (at === undefined) {
+      grown ??= new Map(index);
+      grown.set(nextKey, records.length);
+      records.push(next);
+    } else {
+      records[at] = next;
+    }
+  }
+  if (!records) return state;
+  recordIndexCache.set(records, grown ?? index);
+  return { ...state, records };
+}
+
 export function applyBatch(state: FleetState, messages: UiMessage[]): FleetState {
-  if (messages.length === 1) return apply(state, messages[0]);
   let current = state;
-  let draft: { records: AnyRecord[]; index: Map<string, number> } | undefined;
+  let run: AnyRecord[] = [];
   const settle = () => {
-    if (!draft) return;
-    recordIndexCache.set(draft.records, draft.index);
-    current = { ...current, records: draft.records };
-    draft = undefined;
+    if (run.length === 0) return;
+    current = applyRecords(current, run);
+    run = [];
   };
   for (const message of messages) {
-    if (message.type !== "record") {
-      settle();
-      current = apply(current, message);
+    if (message.type === "record") {
+      run.push(message.record);
       continue;
     }
-    const next = message.record;
-    const nextKey = key(next);
-    const records = draft?.records ?? current.records;
-    const at = (draft?.index ?? recordIndex(records)).get(nextKey);
-    if (at !== undefined && !supersedes(next, records[at])) continue;
-    if (!draft) draft = { records: current.records.slice(), index: new Map(recordIndex(current.records)) };
-    if (at === undefined) {
-      draft.index.set(nextKey, draft.records.length);
-      draft.records.push(next);
-    } else {
-      draft.records[at] = next;
-    }
+    settle();
+    current = apply(current, message);
   }
   settle();
   return current;
