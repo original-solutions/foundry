@@ -6076,6 +6076,24 @@ exec "$agent" "$@""#;
         }
 
         #[tokio::test]
+        async fn an_exit_read_while_a_close_on_purpose_is_in_flight_reads_finished() {
+            let f = Fx::new("- wait_input\n").await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+            f.sessions
+                .inner
+                .live(id)
+                .unwrap()
+                .ending_on_purpose
+                .fetch_add(1, Ordering::SeqCst);
+
+            f.terminals.close(f.terminal_of(id)).await.unwrap();
+
+            assert_eq!(ended(&f, id).await, Some(SessionState::Finished));
+        }
+
+        #[tokio::test]
         async fn a_terminal_closed_by_hand_before_end_factory_still_fails() {
             let f = Fx::new("- wait_input\n").await;
             let w = WorkspaceId::random();
