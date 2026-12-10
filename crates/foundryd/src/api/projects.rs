@@ -1,30 +1,30 @@
 //! Adds and removes projects, through the acting coordinator as every shared-settings change
-//! goes, so a project added on one machine shows on every machine.
+//! goes, so a project added on one machine shows on every machine, and reads and proposes a
+//! project's factory config.
 //!
 //! - `POST /api/projects` `{name, repo, id?}`: adds a project with its name and repo trimmed,
-//!   `201 {id}`. The id is the one the caller sent, else a new one. A caller that sends its own
-//!   id and sends the add again after an answer that came too late sends the same edit, so a
-//!   retry cannot make a second project. A retry that finds its project already held, with the
-//!   same name and repo, answers `201` again and sends nothing. A name that is blank or over
-//!   [`NAME_AT_MOST`] characters, or a repo that is blank or holds whitespace or a NUL, is
-//!   `422`. A name another project has, compared trimmed and in any case, or an id a project
-//!   with another name or repo has, is `409`.
-//! - `POST /api/projects/{id}/remove`: removes a project, `204`. An id the settings do not hold
-//!   is `404`. A project that a live workspace this machine knows of, from any machine, was made
-//!   from is `409`, naming each such workspace.
+//!   `201 {id}`, under the id the caller sent, else a new one, so a retry after an answer that
+//!   came too late sends the same edit and cannot make a second project. A retry that finds its
+//!   project already held, same name and repo, answers `201` again and sends nothing. A name
+//!   blank or over [`NAME_AT_MOST`] characters, or a repo blank or holding whitespace or a NUL,
+//!   is `422`. A name another project has, trimmed and in any case, or an id a project with
+//!   another name or repo has, is `409`.
+//! - `POST /api/projects/{id}/remove`: removes a project, `204`. An unknown id is `404`. A
+//!   project a live workspace this machine knows of, from any machine, was made from is `409`,
+//!   naming each such workspace.
+//! - [`config_router`]: `GET /api/projects/{id}/factory-config` reads `.dw/config.yml` at the
+//!   default branch's tip; `POST` with `{text, head}` proposes it as a pull request from a new
+//!   `foundry/config-<unix seconds>` branch, never writing the default branch. Both run on the
+//!   acting coordinator as the project's first factory login (`POST .../read` carries a read).
 //!
-//! Both checks read this machine's store first, and nothing is sent to the coordinator when one
-//! refuses. The acting coordinator checks the name and the live workspaces again, against its
-//! own copy and store, as it numbers the edit ([`crate::coordinator`]). So an add of a name this
-//! machine had not heard of is still refused there, `409` as well, and so is a remove of a
-//! project the acting machine's store holds a live workspace of. Only this machine checks an id
-//! another project holds. A remove still lands when neither machine holds the record of a
-//! workspace being made, and a split fleet holds neither rule, as each side numbers its own
-//! edits.
-//!
-//! Any other edit the coordinator could not make answers as an attention dismissal does,
-//! through the shared [`edit_status`]. No answer names a repo: any message that could is passed
-//! through [`redact`](crate::secrets::redact).
+//! Add and remove check this machine's store first and send nothing when one refuses; the
+//! acting coordinator checks the name and live workspaces again as it numbers the edit
+//! ([`crate::coordinator`]), `409` too. Only this machine checks an id another project holds.
+//! A remove still lands when neither machine holds the record of a workspace being made, and a
+//! split fleet holds neither rule. Any other edit the coordinator could not make answers
+//! through the shared [`edit_status`]. No add or remove answer names a repo: any message that
+//! could is passed through [`redact`](crate::secrets::redact). A factory config answer can name
+//! one, in GitHub's failure text, with every stored secret hidden.
 
 use std::sync::{Arc, Mutex};
 
