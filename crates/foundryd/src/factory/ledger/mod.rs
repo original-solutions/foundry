@@ -3026,4 +3026,68 @@ mod tests {
         assert_eq!(ledger.runs("rawphp/other").unwrap(), others);
         assert_eq!(Store::run_rows_read(), before);
     }
+
+    #[test]
+    fn a_write_after_another_write_moved_the_store_reads_the_other_runs_again() {
+        let (dir, store) = open_store();
+        let ledger = ledger(&store, MachineId::random(), 1, ticking(T0, 1000));
+        let repo = "rawphp/softfac";
+        let fresh_events = |run: &RunId| read::events(&store.lock().unwrap(), run).unwrap();
+        let fresh_runs = || list::runs(&store, repo).unwrap();
+        ledger
+            .write(&run(8), &step("build"), &test_cause())
+            .unwrap();
+        ledger
+            .write(&run(9), &step("build"), &test_cause())
+            .unwrap();
+        ledger.read(&run(9)).unwrap();
+        ledger.runs(repo).unwrap();
+
+        let peer = MachineId::random();
+        put(
+            &store,
+            peer,
+            1,
+            &run(9),
+            1,
+            T0 + 60_000,
+            "step_changed",
+            json!({"step": "review"}),
+            None,
+        );
+        ledger
+            .write(&run(8), &gate(1, "cargo test"), &test_cause())
+            .unwrap();
+        assert_eq!(ledger.read(&run(9)).unwrap(), fresh_events(&run(9)));
+        assert_eq!(ledger.read(&run(9)).unwrap().len(), 2);
+        assert_eq!(ledger.runs(repo).unwrap(), fresh_runs());
+
+        let mut second = Store::open(dir.path().join("foundry.db")).unwrap();
+        second
+            .apply_factory(
+                &FactoryRecord {
+                    owner: peer,
+                    version: 2,
+                    body: FactoryBody::RunEvent(RunEvent {
+                        run: run(9),
+                        generation: 1,
+                        ts: super::format_ts(T0 + 120_000),
+                        ms: T0 + 120_000,
+                        event: "finished".into(),
+                        data: json!({"outcome": "merged", "total_ms": 1}),
+                        cause: None,
+                    }),
+                },
+                peer,
+            )
+            .unwrap();
+        ledger
+            .write(&run(8), &gate(2, "cargo test"), &test_cause())
+            .unwrap();
+        assert_eq!(ledger.read(&run(9)).unwrap(), fresh_events(&run(9)));
+        assert_eq!(ledger.read(&run(9)).unwrap().len(), 3);
+        let runs = ledger.runs(repo).unwrap();
+        assert_eq!(runs, fresh_runs());
+        assert!(runs.iter().all(|info| info.id != run(9)));
+    }
 }

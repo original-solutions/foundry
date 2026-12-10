@@ -5206,6 +5206,43 @@ mod perf_store_changes {
     }
 
     #[test]
+    fn a_factory_write_moves_the_fleet_generation_unless_it_holds_only_run_events() {
+        let (_dir, mut store) = open();
+        let (me, peer) = (MachineId::random(), MachineId::random());
+        let run = RunId::new("acme/scope", 1, 1).unwrap();
+        let fleet = |store: &Store| store.db.fleet_revision().unwrap().0;
+        let event = |owner, version| run_event(owner, version, &run, 1, version);
+
+        let before = fleet(&store);
+        store
+            .apply_factory_batch(&[event(peer, 1), event(peer, 2)], peer, |_| {}, |_| {})
+            .unwrap();
+        assert_eq!(fleet(&store), before);
+
+        store
+            .apply_factory_batch(
+                &[event(peer, 3), held(peer, 4, &["bot"]), event(peer, 5)],
+                peer,
+                |_| {},
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(fleet(&store), before + 1);
+        assert_eq!(
+            store.helds().unwrap().get(&peer),
+            Some(&held_body(&["bot"]))
+        );
+
+        let before = fleet(&store);
+        store.write_own_factory(me, event(me, 0).body).unwrap();
+        assert_eq!(fleet(&store), before);
+        store
+            .write_own_factory(me, FactoryBody::Turn(turn_body(SessionId::random(), 1)))
+            .unwrap();
+        assert_eq!(fleet(&store), before + 1);
+    }
+
+    #[test]
     #[should_panic(expected = "a write declared Settings changed records")]
     fn a_write_that_changes_a_table_outside_its_scope_fails_the_test() {
         let (_dir, mut store) = open();

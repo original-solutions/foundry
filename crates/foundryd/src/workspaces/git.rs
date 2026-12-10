@@ -699,6 +699,17 @@ fn read_worktree_gitdir(folder: &Path) -> Option<PathBuf> {
 
 fn read_worktree_head_branch(folder: &Path) -> Option<String> {
     let gitdir = read_worktree_gitdir(folder)?;
+    let common = gitdir.join(
+        std::fs::read_to_string(gitdir.join("commondir"))
+            .ok()?
+            .trim(),
+    );
+    if [&gitdir, &common]
+        .iter()
+        .any(|dir| dir.join("reftable").try_exists().unwrap_or(true))
+    {
+        return None;
+    }
     let head = std::fs::read_to_string(gitdir.join("HEAD")).ok()?;
     head.trim()
         .strip_prefix("ref: refs/heads/")
@@ -760,5 +771,53 @@ async fn only_files(dir: &Path) -> bool {
             Ok(None) => return true,
             Err(_) => return false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn worktree(root: &Path, head: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let common = root.join("clone.git");
+        let gitdir = common.join("worktrees").join("run-1");
+        let folder = root.join("run-1");
+        std::fs::create_dir_all(&gitdir).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(gitdir.join("commondir"), "../..\n").unwrap();
+        std::fs::write(gitdir.join("HEAD"), head).unwrap();
+        std::fs::write(
+            folder.join(".git"),
+            format!("gitdir: {}\n", gitdir.display()),
+        )
+        .unwrap();
+        (folder, gitdir, common)
+    }
+
+    #[test]
+    fn a_worktree_head_is_read_from_disk_unless_the_clone_uses_reftable() {
+        let dir = tempfile::tempdir().unwrap();
+        let (folder, _, common) = worktree(dir.path(), "ref: refs/heads/run-1\n");
+        assert_eq!(read_worktree_head_branch(&folder).as_deref(), Some("run-1"));
+
+        std::fs::write(
+            common.join("worktrees/run-1/HEAD"),
+            "ref: refs/heads/.invalid\n",
+        )
+        .unwrap();
+        std::fs::create_dir(common.join("reftable")).unwrap();
+        assert_eq!(read_worktree_head_branch(&folder), None);
+    }
+
+    #[test]
+    fn a_worktree_with_its_own_reftable_or_no_commondir_is_left_to_git() {
+        let dir = tempfile::tempdir().unwrap();
+        let (folder, gitdir, _) = worktree(dir.path(), "ref: refs/heads/.invalid\n");
+        std::fs::create_dir(gitdir.join("reftable")).unwrap();
+        assert_eq!(read_worktree_head_branch(&folder), None);
+
+        std::fs::remove_dir(gitdir.join("reftable")).unwrap();
+        std::fs::remove_file(gitdir.join("commondir")).unwrap();
+        assert_eq!(read_worktree_head_branch(&folder), None);
     }
 }

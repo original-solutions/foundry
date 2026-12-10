@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    HostKind, HostRunBody, HostWorkspace, RunId, VimsOptions, VimsWorkspace,
+    FactoryRecord, HostKind, HostRunBody, HostWorkspace, RunId, VimsOptions, VimsWorkspace,
 };
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::state::TerminalState;
