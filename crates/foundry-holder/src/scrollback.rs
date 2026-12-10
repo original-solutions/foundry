@@ -346,4 +346,43 @@ mod tests {
         assert_eq!(seeded.start(), reference.start());
         assert_eq!(seeded.snapshot(), reference.snapshot());
     }
+
+    #[test]
+    fn a_copy_seeded_from_any_snapshot_keeps_matching_through_byte_cap_cuts() {
+        let chunks: [&[u8]; 7] = [
+            b"short\nline\n",
+            &[b'p'; 50],
+            &[b'q'; 30],
+            b"rest of the long line\nnext\n",
+            &[b'r'; 100],
+            b"\nafter",
+            b" a cut\nend\n",
+        ];
+        for seed_after in 0..chunks.len() {
+            let mut reference = Scrollback::with_limits(5, 64);
+            for chunk in &chunks[..=seed_after] {
+                reference.push(chunk);
+            }
+            let mut seeded = Scrollback::from_snapshot_with_limits(
+                reference.start(),
+                &reference.snapshot(),
+                5,
+                64,
+            );
+            for chunk in &chunks[seed_after + 1..] {
+                reference.push(chunk);
+                seeded.push(chunk);
+                assert_eq!(
+                    seeded.start(),
+                    reference.start(),
+                    "seeded after {seed_after}"
+                );
+                assert_eq!(
+                    seeded.snapshot(),
+                    reference.snapshot(),
+                    "seeded after {seed_after}"
+                );
+            }
+        }
+    }
 }

@@ -82,6 +82,31 @@ impl TerminalError {
             source: source.into(),
         }
     }
+
+    fn for_a_waiter(&self) -> Option<Self> {
+        Some(match self {
+            Self::Unknown(id) => Self::Unknown(*id),
+            Self::Start { id, reason } => Self::Start {
+                id: *id,
+                reason: reason.clone(),
+            },
+            Self::Refused { id, reason } => Self::Refused {
+                id: *id,
+                reason: reason.clone(),
+            },
+            Self::Detached(id) => Self::Detached(*id),
+            Self::Gone(id) => Self::Gone(*id),
+            Self::NotConnected { id, source } => Self::NotConnected {
+                id: *id,
+                source: io::Error::new(source.kind(), source.to_string()),
+            },
+            Self::Holder { id, source } => Self::Holder {
+                id: *id,
+                source: HubProtocolError::from_error(source).into_error(),
+            },
+            Self::Store(_) | Self::Interrupted(_) => return None,
+        })
+    }
 }
 
 /// What a terminal holds when a client attaches: the kept screen and scrollback.
@@ -173,7 +198,7 @@ impl std::ops::Deref for Entry {
 const HUB_SUBSCRIBER_BACKLOG: usize = 4 * 1024 * 1024;
 const STREAM_BUF_BYTES: usize = 64 * 1024;
 
-type ConnectingRx = watch::Receiver<Option<Result<Arc<Hub>, ()>>>;
+type ConnectingRx = watch::Receiver<Option<Result<Arc<Hub>, Arc<TerminalError>>>>;
 
 #[derive(Default)]
 struct HubSlot {
@@ -199,12 +224,12 @@ enum HubProtocolError {
 }
 
 impl HubProtocolError {
-    fn from_error(err: protocol::Error) -> Self {
+    fn from_error(err: &protocol::Error) -> Self {
         match err {
-            protocol::Error::Version(v) => Self::Version(v),
-            protocol::Error::Kind(k) => Self::Kind(k),
+            protocol::Error::Version(v) => Self::Version(*v),
+            protocol::Error::Kind(k) => Self::Kind(*k),
             protocol::Error::Malformed(m) => Self::Malformed(m),
-            protocol::Error::TooLarge(n) => Self::TooLarge(n),
+            protocol::Error::TooLarge(n) => Self::TooLarge(*n),
             protocol::Error::Io(e) => Self::Io(e.kind(), e.to_string()),
         }
     }
@@ -398,13 +423,17 @@ async fn drive_hub(hub_weak: Weak<Hub>, wire_weak: Weak<Wire>, mut stream: BufRe
         let reply = protocol::read_reply(&mut stream).await;
         match reply {
             Ok(Some(Reply::Output(first))) => {
-                let chunk = coalesce_buffered_output(first, &mut stream);
+                let (chunk, frame_ends) = coalesce_buffered_output(first, &mut stream);
                 let Some(hub) = hub_weak.upgrade() else {
                     clear_hub_slot(&wire_weak, &hub_weak);
                     return;
                 };
                 let mut state = lock(&hub.state);
-                state.buffer.push(&chunk);
+                let mut frame_start = 0;
+                for &frame_end in &frame_ends {
+                    state.buffer.push(&chunk[frame_start..frame_end]);
+                    frame_start = frame_end;
+                }
                 state.subscribers.retain(|weak| {
                     let Some(sub) = weak.upgrade() else {
                         return false;
@@ -426,6 +455,9 @@ async fn drive_hub(hub_weak: Weak<Hub>, wire_weak: Weak<Wire>, mut stream: BufRe
                     true
                 });
                 let empty = state.subscribers.is_empty();
+                if empty {
+                    state.ended = Some(HubEnd::Detached);
+                }
                 drop(state);
                 if empty {
                     clear_hub_slot(&wire_weak, &hub_weak);
@@ -449,7 +481,7 @@ async fn drive_hub(hub_weak: Weak<Hub>, wire_weak: Weak<Wire>, mut stream: BufRe
                 finish_hub(
                     &hub_weak,
                     &wire_weak,
-                    HubEnd::Holder(HubProtocolError::from_error(e)),
+                    HubEnd::Holder(HubProtocolError::from_error(&e)),
                 );
                 return;
             }
@@ -457,20 +489,25 @@ async fn drive_hub(hub_weak: Weak<Hub>, wire_weak: Weak<Wire>, mut stream: BufRe
     }
 }
 
-fn coalesce_buffered_output(first: Bytes, stream: &mut BufReader<UnixStream>) -> Bytes {
+fn coalesce_buffered_output(
+    first: Bytes,
+    stream: &mut BufReader<UnixStream>,
+) -> (Bytes, Vec<usize>) {
+    let mut frame_ends = vec![first.len()];
     if protocol::try_parse_output_frame(stream.buffer()).is_none() {
-        return first;
+        return (first, frame_ends);
     }
     let mut merged = Vec::with_capacity(first.len() + stream.buffer().len());
     merged.extend_from_slice(&first);
     while let Some((consumed, payload)) = protocol::try_parse_output_frame(stream.buffer()) {
         merged.extend_from_slice(payload);
+        frame_ends.push(merged.len());
         stream.consume(consumed);
         if merged.len() >= STREAM_BUF_BYTES {
             break;
         }
     }
-    Bytes::from(merged)
+    (Bytes::from(merged), frame_ends)
 }
 
 fn clear_hub_slot(wire_weak: &Weak<Wire>, hub_weak: &Weak<Hub>) {
@@ -1061,11 +1098,22 @@ impl Wire {
             };
             match waiter {
                 Ok(mut rx) => {
-                    if let Ok(guard) = rx.wait_for(|v| v.is_some()).await
-                        && let Some(Ok(hub)) = guard.as_ref()
-                        && let Some(pair) = hub.subscribe()
-                    {
-                        return Ok(pair);
+                    let attempt = match rx.wait_for(|v| v.is_some()).await {
+                        Ok(guard) => guard.clone(),
+                        Err(_) => None,
+                    };
+                    match attempt {
+                        Some(Ok(hub)) => {
+                            if let Some(pair) = hub.subscribe() {
+                                return Ok(pair);
+                            }
+                        }
+                        Some(Err(err)) => {
+                            if let Some(err) = err.for_a_waiter() {
+                                return Err(err);
+                            }
+                        }
+                        None => {}
                     }
                 }
                 Err(tx) => {
@@ -1089,7 +1137,9 @@ impl Wire {
                         }
                         Err(err) => {
                             lock(&self.hub).connecting = None;
-                            let _ = tx.send(Some(Err(())));
+                            if let Some(shared) = err.for_a_waiter() {
+                                let _ = tx.send(Some(Err(Arc::new(shared))));
+                            }
                             return Err(err);
                         }
                     }
@@ -3976,6 +4026,262 @@ mod tests {
             );
             assert_eq!(connections.load(Ordering::SeqCst), 2);
             holder.abort();
+        }
+
+        struct StandIn {
+            connections: Arc<AtomicUsize>,
+            frames: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+            task: tokio::task::JoinHandle<()>,
+        }
+
+        impl Drop for StandIn {
+            fn drop(&mut self) {
+                self.task.abort();
+            }
+        }
+
+        fn stand_in(
+            listener: tokio::net::UnixListener,
+            delay: Duration,
+            refuse_first: bool,
+        ) -> StandIn {
+            let connections = Arc::new(AtomicUsize::new(0));
+            let (frames, frames_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+            let counted = connections.clone();
+            let task = tokio::spawn(async move {
+                let mut frames_rx = Some(frames_rx);
+                let mut served = tokio::task::JoinSet::new();
+                loop {
+                    let Ok((mut stream, _)) = listener.accept().await else {
+                        return;
+                    };
+                    let n = counted.fetch_add(1, Ordering::SeqCst);
+                    let frames_rx = if n == 0 { frames_rx.take() } else { None };
+                    served.spawn(async move {
+                        let _ = protocol::read_request(&mut stream).await;
+                        tokio::time::sleep(delay).await;
+                        if refuse_first && n == 0 {
+                            let _ = stream
+                                .write_all(&Reply::Refused("busy".into()).encode())
+                                .await;
+                            return;
+                        }
+                        let snap = Reply::Snapshot {
+                            start: 10,
+                            bytes: Bytes::from(format!("snap-{n}:")),
+                        };
+                        if stream.write_all(&snap.encode()).await.is_err() {
+                            return;
+                        }
+                        match frames_rx {
+                            Some(mut frames_rx) => {
+                                while let Some(frame) = frames_rx.recv().await {
+                                    if stream.write_all(&frame).await.is_err() {
+                                        return;
+                                    }
+                                }
+                            }
+                            None => {
+                                let _ = protocol::read_request(&mut stream).await;
+                            }
+                        }
+                    });
+                }
+            });
+            StandIn {
+                connections,
+                frames,
+                task,
+            }
+        }
+
+        fn output_frames(data: &[u8], piece: usize) -> Vec<u8> {
+            data.chunks(piece)
+                .flat_map(|c| Reply::Output(Bytes::copy_from_slice(c)).encode())
+                .collect()
+        }
+
+        fn pattern(len: usize) -> Vec<u8> {
+            (0..len).map(|i| u8::try_from(i % 251).unwrap()).collect()
+        }
+
+        async fn read_bytes(output: &mut Output, len: usize) -> Vec<u8> {
+            let mut got = Vec::new();
+            while got.len() < len {
+                let chunk = tokio::time::timeout(WAIT, output.next())
+                    .await
+                    .expect("no output in time")
+                    .expect("the output ended")
+                    .expect("the output failed");
+                got.extend_from_slice(&chunk);
+            }
+            got
+        }
+
+        async fn wait_until_unlisted(terminals: &Terminals, id: TerminalId) {
+            let wire = terminals.inner.wire(id).unwrap();
+            let deadline = Instant::now() + WAIT;
+            while lock(&wire.hub).live.is_some() {
+                assert!(Instant::now() < deadline, "the hub was never let go");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn a_viewer_that_stops_reading_is_detached_and_the_others_keep_every_byte() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let (id, listener) = live_on_a_stand_in(&setup, &terminals);
+            let holder = stand_in(listener, Duration::ZERO, false);
+            let (_, mut stalled) = terminals.attach(id).await.unwrap();
+            let (_, mut reading) = terminals.attach(id).await.unwrap();
+
+            let sent = pattern(HUB_SUBSCRIBER_BACKLOG + 1024 * 1024);
+            let reader = tokio::spawn(async move {
+                let got = read_bytes(&mut reading, sent.len()).await;
+                (got, reading)
+            });
+            let sent = pattern(HUB_SUBSCRIBER_BACKLOG + 1024 * 1024);
+            holder.frames.send(output_frames(&sent, 32 * 1024)).unwrap();
+            let (got, mut reading) = reader.await.unwrap();
+            assert!(got == sent, "the reading viewer's bytes differ");
+
+            let mut queued = Vec::new();
+            let end = loop {
+                match tokio::time::timeout(WAIT, stalled.next()).await.unwrap() {
+                    Some(Ok(chunk)) => queued.extend_from_slice(&chunk),
+                    other => break other,
+                }
+            };
+            assert!(
+                matches!(end, Some(Err(TerminalError::Detached(_)))),
+                "{end:?}"
+            );
+            assert!(queued.len() <= HUB_SUBSCRIBER_BACKLOG);
+            assert!(
+                queued[..] == sent[..queued.len()],
+                "the stalled viewer's bytes differ"
+            );
+
+            holder.frames.send(output_frames(b"more", 4)).unwrap();
+            assert_eq!(read_bytes(&mut reading, 4).await, b"more");
+            assert_eq!(holder.connections.load(Ordering::SeqCst), 1);
+        }
+
+        #[tokio::test]
+        async fn a_last_viewer_detached_for_falling_behind_lets_the_next_attach_connect_afresh() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let (id, listener) = live_on_a_stand_in(&setup, &terminals);
+            let holder = stand_in(listener, Duration::ZERO, false);
+            let (_, _stalled) = terminals.attach(id).await.unwrap();
+            holder
+                .frames
+                .send(output_frames(
+                    &pattern(HUB_SUBSCRIBER_BACKLOG + 1),
+                    32 * 1024,
+                ))
+                .unwrap();
+            wait_until_unlisted(&terminals, id).await;
+
+            let (snapshot, _) = terminals.attach(id).await.unwrap();
+            assert_eq!(&snapshot.bytes[..], b"snap-1:");
+            assert_eq!(holder.connections.load(Ordering::SeqCst), 2);
+        }
+
+        #[tokio::test]
+        async fn a_hub_whose_viewers_all_left_takes_no_new_viewer_even_while_it_is_held() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let (id, listener) = live_on_a_stand_in(&setup, &terminals);
+            let holder = stand_in(listener, Duration::ZERO, false);
+            let (_, only) = terminals.attach(id).await.unwrap();
+            let wire = terminals.inner.wire(id).unwrap();
+            let held = lock(&wire.hub)
+                .live
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .unwrap();
+            drop(only);
+            holder.frames.send(output_frames(b"x", 1)).unwrap();
+            wait_until_unlisted(&terminals, id).await;
+
+            assert!(held.subscribe().is_none());
+            let (snapshot, _) = terminals.attach(id).await.unwrap();
+            assert_eq!(&snapshot.bytes[..], b"snap-1:");
+        }
+
+        #[tokio::test]
+        async fn output_frames_that_arrive_together_reach_viewers_and_scrollback_whole_and_in_order()
+         {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let (id, listener) = live_on_a_stand_in(&setup, &terminals);
+            let holder = stand_in(listener, Duration::ZERO, false);
+            let (_, mut first) = terminals.attach(id).await.unwrap();
+
+            let sent = pattern(200 * 1024);
+            holder.frames.send(output_frames(&sent, 777)).unwrap();
+            assert!(read_bytes(&mut first, sent.len()).await == sent);
+
+            let (snapshot, mut second) = terminals.attach(id).await.unwrap();
+            assert!(snapshot.bytes[..] == [&b"snap-0:"[..], &sent].concat()[..]);
+            assert_eq!(holder.connections.load(Ordering::SeqCst), 1);
+
+            let mut last = output_frames(b"tail", 1);
+            last.extend(Reply::Status(ChildStatus::Exited(0)).encode());
+            holder.frames.send(last).unwrap();
+            for output in [&mut first, &mut second] {
+                assert_eq!(read_bytes(output, 4).await, b"tail");
+                assert!(
+                    tokio::time::timeout(WAIT, output.next())
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn viewers_attaching_at_once_share_one_connection() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let (id, listener) = live_on_a_stand_in(&setup, &terminals);
+            let holder = stand_in(listener, Duration::from_millis(200), false);
+            let (a, b, c) = tokio::join!(
+                terminals.attach(id),
+                terminals.attach(id),
+                terminals.attach(id)
+            );
+            let (a, b, c) = (a.unwrap().0, b.unwrap().0, c.unwrap().0);
+            assert_eq!(&a.bytes[..], b"snap-0:");
+            assert_eq!(b, a);
+            assert_eq!(c, a);
+            assert_eq!(holder.connections.load(Ordering::SeqCst), 1);
+        }
+
+        #[tokio::test]
+        async fn viewers_waiting_on_an_attach_the_holder_refuses_get_its_refusal() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let (id, listener) = live_on_a_stand_in(&setup, &terminals);
+            let holder = stand_in(listener, Duration::from_millis(200), true);
+            let (a, b, c) = tokio::join!(
+                terminals.attach(id),
+                terminals.attach(id),
+                terminals.attach(id)
+            );
+            for result in [a, b, c] {
+                assert!(
+                    matches!(&result, Err(TerminalError::Refused { reason, .. }) if reason == "busy"),
+                    "{:?}",
+                    result.map(|(snapshot, _)| snapshot)
+                );
+            }
+            assert_eq!(holder.connections.load(Ordering::SeqCst), 1);
+
+            let (snapshot, _) = terminals.attach(id).await.unwrap();
+            assert_eq!(&snapshot.bytes[..], b"snap-1:");
         }
     }
 }

@@ -1235,3 +1235,78 @@ mod socket_gone {
         assert!(left.is_empty(), "still running: {left:?}");
     }
 }
+
+#[tokio::test]
+async fn attaching_again_mid_stream_queues_a_whole_snapshot_after_the_output_before_it() {
+    let holder = Holder::start(
+        &[
+            "sh",
+            "-c",
+            &format!("{NO_OPOST} -echo; printf R; read x; seq 1 100000; read y; seq 100001 200000"),
+        ],
+        &[],
+    );
+    let mut client = holder.attach().await;
+    assert_eq!(client.start, 0);
+    client.read_until(b"R").await;
+    client.send(Request::Input(Bytes::from_static(b"\n"))).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    client.send(Request::Input(Bytes::from_static(b"\n"))).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    client.send(Request::Attach).await;
+    let mut seen = client.seen;
+    let mut again = None;
+    loop {
+        match next(&mut client.stream).await {
+            Reply::Output(bytes) => seen.extend_from_slice(&bytes),
+            Reply::Snapshot { start, bytes } => {
+                assert!(again.is_none(), "a second snapshot for one attach");
+                let start = usize::try_from(start).unwrap();
+                assert_eq!(start + bytes.len(), seen.len());
+                assert!(
+                    bytes[..] == seen[start..],
+                    "the snapshot is not the stream so far"
+                );
+                again = Some(start);
+            }
+            Reply::Status(ChildStatus::Exited(code)) => {
+                assert_eq!(code, 0);
+                break;
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert!(again.is_some(), "the second attach got no snapshot");
+    assert!(
+        seen == counter_stream(b"R", 200_000),
+        "the stream differs from the counter"
+    );
+}
+
+#[tokio::test]
+async fn input_sent_in_many_pieces_reaches_the_child_whole_and_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let got = dir.path().join("got.bin");
+    let input: Vec<u8> = (0..300_000u32)
+        .map(|n| b'a' + u8::try_from(n % 26).unwrap())
+        .collect();
+    let script = format!(
+        "stty raw -echo; printf R; head -c {} > '{}'; printf D",
+        input.len(),
+        got.display()
+    );
+    let holder = Holder::start(&["sh", "-c", &script], &[]);
+    let mut client = holder.attach().await;
+    client.read_until(b"R").await;
+    for piece in input.chunks(997) {
+        client
+            .send(Request::Input(Bytes::copy_from_slice(piece)))
+            .await;
+    }
+    assert_eq!(client.read_until_exit().await, 0);
+    assert!(contains(&client.seen, b"D"));
+    assert!(
+        std::fs::read(&got).unwrap() == input,
+        "the child read different bytes"
+    );
+}

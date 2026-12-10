@@ -120,12 +120,16 @@ struct Client {
 impl Client {
     /// Queues an encoded frame. False when the client is too far behind.
     fn queue(&self, frame: &[u8]) -> bool {
+        self.queue_with(frame.len(), |unsent| unsent.extend_from_slice(frame))
+    }
+
+    fn queue_with(&self, len: usize, write: impl FnOnce(&mut Vec<u8>)) -> bool {
         let mut state = self.outbox.lock();
-        if state.unsent.len() + state.writing + frame.len() > self.allowance {
+        if state.unsent.len() + state.writing + len > self.allowance {
             return false;
         }
         let wake = state.unsent.is_empty();
-        state.unsent.extend_from_slice(frame);
+        write(&mut state.unsent);
         drop(state);
         if wake {
             self.outbox.ready.notify_one();
@@ -378,37 +382,21 @@ impl Terminal {
     fn handle(&mut self, id: u64, request: Request, master: &File) -> Flow {
         match request {
             Request::Attach => {
-                let snap_len = 14 + self.scrollback.len();
-                let mut drop_client = false;
-                if let Some(client) = self.clients.get_mut(&id) {
+                let scrollback = &self.scrollback;
+                let snap_len = Reply::snapshot_frame_len(scrollback.len());
+                let queued = self.clients.get_mut(&id).map(|client| {
                     client.attached = true;
                     client.allowance = MAX_BACKLOG + snap_len;
-                    let mut state = client.outbox.lock();
-                    if state.unsent.len() + state.writing + snap_len > client.allowance {
-                        drop_client = true;
-                    } else if state.unsent.is_empty() {
+                    client.queue_with(snap_len, |unsent| {
                         Reply::encode_snapshot_from(
-                            self.scrollback.start(),
-                            self.scrollback.len(),
-                            |dst| self.scrollback.snapshot_into(dst),
-                            &mut state.unsent,
+                            scrollback.start(),
+                            scrollback.len(),
+                            |dst| scrollback.snapshot_into(dst),
+                            unsent,
                         );
-                        drop(state);
-                        client.outbox.ready.notify_one();
-                    } else {
-                        let mut frame = Vec::new();
-                        Reply::encode_snapshot_from(
-                            self.scrollback.start(),
-                            self.scrollback.len(),
-                            |dst| self.scrollback.snapshot_into(dst),
-                            &mut frame,
-                        );
-                        state.unsent.extend_from_slice(&frame);
-                        drop(state);
-                        client.outbox.ready.notify_one();
-                    }
-                }
-                if drop_client {
+                    })
+                });
+                if queued == Some(false) {
                     self.clients.remove(&id);
                 } else if let Some(code) = self.exit {
                     self.send(id, Reply::Status(ChildStatus::Exited(code)));

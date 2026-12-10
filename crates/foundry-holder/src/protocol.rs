@@ -125,21 +125,7 @@ impl Request {
 
     /// Decodes a frame's payload: everything after the length prefix.
     pub fn decode(payload: &[u8]) -> Result<Self, Error> {
-        let (kind, body) = open(payload)?;
-        match kind {
-            ATTACH => Ok(Request::Attach),
-            INPUT => Ok(Request::Input(Bytes::copy_from_slice(body))),
-            RESIZE => match body {
-                [c0, c1, r0, r1] => Ok(Request::Resize {
-                    cols: u16::from_be_bytes([*c0, *c1]),
-                    rows: u16::from_be_bytes([*r0, *r1]),
-                }),
-                _ => Err(Error::Malformed("resize")),
-            },
-            STATUS => Ok(Request::Status),
-            CLOSE => Ok(Request::Close),
-            other => Err(Error::Kind(other)),
-        }
+        Self::decode_bytes(Bytes::copy_from_slice(payload))
     }
 
     pub fn decode_bytes(payload: Bytes) -> Result<Self, Error> {
@@ -181,7 +167,11 @@ impl Reply {
         out.extend_from_slice(data);
     }
 
-    /// Encodes a `Snapshot` frame of `len` bytes at `start` into `out`, writing the payload
+    pub const fn snapshot_frame_len(len: usize) -> usize {
+        14 + len
+    }
+
+    /// Appends a `Snapshot` frame of `len` bytes at `start` to `out`, writing the payload
     /// directly via `write_bytes` without intermediate copies.
     pub fn encode_snapshot_from(
         start: u64,
@@ -189,8 +179,7 @@ impl Reply {
         write_bytes: impl FnOnce(&mut Vec<u8>),
         out: &mut Vec<u8>,
     ) {
-        out.clear();
-        out.reserve(14 + len);
+        out.reserve(Self::snapshot_frame_len(len));
         out.extend_from_slice(&header(SNAPSHOT, 8 + len));
         out.extend_from_slice(&start.to_be_bytes());
         write_bytes(out);
@@ -198,28 +187,7 @@ impl Reply {
 
     /// Decodes a frame's payload: everything after the length prefix.
     pub fn decode(payload: &[u8]) -> Result<Self, Error> {
-        let (kind, body) = open(payload)?;
-        match kind {
-            SNAPSHOT => match body.split_first_chunk::<8>() {
-                Some((start, bytes)) => Ok(Reply::Snapshot {
-                    start: u64::from_be_bytes(*start),
-                    bytes: Bytes::copy_from_slice(bytes),
-                }),
-                None => Err(Error::Malformed("snapshot")),
-            },
-            OUTPUT => Ok(Reply::Output(Bytes::copy_from_slice(body))),
-            STATUS_REPLY => match body {
-                [0] => Ok(Reply::Status(ChildStatus::Running)),
-                [1, a, b, c, d] => Ok(Reply::Status(ChildStatus::Exited(i32::from_be_bytes([
-                    *a, *b, *c, *d,
-                ])))),
-                _ => Err(Error::Malformed("status")),
-            },
-            REFUSED => String::from_utf8(body.to_vec())
-                .map(Reply::Refused)
-                .map_err(|_| Error::Malformed("refusal")),
-            other => Err(Error::Kind(other)),
-        }
+        Self::decode_bytes(Bytes::copy_from_slice(payload))
     }
 
     pub fn decode_bytes(payload: Bytes) -> Result<Self, Error> {
@@ -306,16 +274,21 @@ pub async fn read_reply_discarding_data<R: AsyncRead + Unpin>(
         return Err(Error::Version(version));
     }
     let body_len = len - 2;
-    if kind == OUTPUT || (kind == SNAPSHOT && body_len >= 8) {
-        let mut left = body_len;
-        while left > 0 {
-            let take = left.min(scratch.len());
-            if !read_or_end(r, &mut scratch[..take]).await? {
-                return Ok(None);
-            }
-            left -= take;
+    if kind == OUTPUT {
+        if !skip(r, body_len, scratch).await? {
+            return Ok(None);
         }
         return Ok(Some(Reply::Output(Bytes::new())));
+    }
+    if kind == SNAPSHOT && body_len >= 8 {
+        let mut start = [0u8; 8];
+        if !read_or_end(r, &mut start).await? || !skip(r, body_len - 8, scratch).await? {
+            return Ok(None);
+        }
+        return Ok(Some(Reply::Snapshot {
+            start: u64::from_be_bytes(start),
+            bytes: Bytes::new(),
+        }));
     }
     let mut payload = vec![0u8; len];
     payload[0] = version;
@@ -324,6 +297,21 @@ pub async fn read_reply_discarding_data<R: AsyncRead + Unpin>(
         return Ok(None);
     }
     Reply::decode_bytes(Bytes::from(payload)).map(Some)
+}
+
+async fn skip<R: AsyncRead + Unpin>(
+    r: &mut R,
+    mut left: usize,
+    scratch: &mut [u8],
+) -> Result<bool, Error> {
+    while left > 0 {
+        let take = left.min(scratch.len());
+        if !read_or_end(r, &mut scratch[..take]).await? {
+            return Ok(false);
+        }
+        left -= take;
+    }
+    Ok(true)
 }
 
 pub fn try_parse_output_frame(buf: &[u8]) -> Option<(usize, &[u8])> {
@@ -624,15 +612,133 @@ mod tests {
             Reply::Output(Bytes::from_static(b"hello world\r\n")).encode()
         );
 
-        let mut snap = Vec::new();
+        let mut snap = b"queued".to_vec();
         Reply::encode_snapshot_from(258, 2, |dst| dst.extend_from_slice(b"hi"), &mut snap);
-        assert_eq!(
-            snap,
+        let encoded = Reply::Snapshot {
+            start: 258,
+            bytes: Bytes::from_static(b"hi"),
+        }
+        .encode();
+        assert_eq!(snap, [&b"queued"[..], &encoded].concat());
+        assert_eq!(encoded.len(), Reply::snapshot_frame_len(2));
+    }
+
+    #[tokio::test]
+    async fn the_discarding_reader_skips_data_and_keeps_every_frame_boundary() {
+        let (mut client, mut server) = tokio::io::duplex(256 * 1024);
+        let big = vec![b'x'; 40 * 1024];
+        let mut stream = Reply::Output(Bytes::from(big)).encode();
+        stream.extend(
             Reply::Snapshot {
-                start: 258,
-                bytes: Bytes::from_static(b"hi"),
+                start: 99,
+                bytes: Bytes::from(vec![b's'; 20 * 1024]),
             }
-            .encode()
+            .encode(),
         );
+        stream.extend(Reply::Status(ChildStatus::Running).encode());
+        stream.extend(Reply::Refused("no".into()).encode());
+        stream.extend(Reply::Status(ChildStatus::Exited(3)).encode());
+        tokio::io::AsyncWriteExt::write_all(&mut server, &stream)
+            .await
+            .unwrap();
+        drop(server);
+        let mut scratch = [0u8; 1000];
+        let mut read = Vec::new();
+        while let Some(reply) = read_reply_discarding_data(&mut client, &mut scratch)
+            .await
+            .unwrap()
+        {
+            read.push(reply);
+        }
+        assert_eq!(
+            read,
+            [
+                Reply::Output(Bytes::new()),
+                Reply::Snapshot {
+                    start: 99,
+                    bytes: Bytes::new(),
+                },
+                Reply::Status(ChildStatus::Running),
+                Reply::Refused("no".into()),
+                Reply::Status(ChildStatus::Exited(3)),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_discarding_reader_ends_on_a_cut_frame_and_refuses_a_bad_one() {
+        for cut in [
+            Reply::Output(Bytes::from(vec![b'x'; 5000])).encode(),
+            Reply::Snapshot {
+                start: 1,
+                bytes: Bytes::from_static(b"screen"),
+            }
+            .encode(),
+            Reply::Status(ChildStatus::Exited(3)).encode(),
+        ] {
+            for at in [2, 5, 9, cut.len() - 1] {
+                let (mut client, mut server) = tokio::io::duplex(8192);
+                tokio::io::AsyncWriteExt::write_all(&mut server, &cut[..at])
+                    .await
+                    .unwrap();
+                drop(server);
+                let mut scratch = [0u8; 16];
+                assert_eq!(
+                    read_reply_discarding_data(&mut client, &mut scratch)
+                        .await
+                        .unwrap(),
+                    None,
+                    "cut at {at} of {cut:?}"
+                );
+            }
+        }
+        let mut scratch = [0u8; 16];
+        let mut other_version = Reply::Output(Bytes::from_static(b"x")).encode();
+        other_version[4] = VERSION + 1;
+        assert!(matches!(
+            read_reply_discarding_data(&mut &other_version[..], &mut scratch).await,
+            Err(Error::Version(v)) if v == VERSION + 1
+        ));
+        let too_large = u32::try_from(MAX_FRAME + 1).unwrap().to_be_bytes();
+        assert!(matches!(
+            read_reply_discarding_data(&mut &too_large[..], &mut scratch).await,
+            Err(Error::TooLarge(_))
+        ));
+        assert!(matches!(
+            read_reply_discarding_data(&mut &[0u8, 0, 0, 1, VERSION][..], &mut scratch).await,
+            Err(Error::Malformed(_))
+        ));
+    }
+
+    #[test]
+    fn output_frames_parse_from_a_buffer_one_at_a_time_and_stop_at_anything_else() {
+        let mut buf = Reply::Output(Bytes::from_static(b"ab")).encode();
+        buf.extend(Reply::Output(Bytes::from_static(b"")).encode());
+        buf.extend(Reply::Output(Bytes::from_static(b"cde")).encode());
+        let status = Reply::Status(ChildStatus::Exited(0)).encode();
+        buf.extend(&status);
+        let mut rest = &buf[..];
+        let mut payloads = Vec::new();
+        while let Some((consumed, payload)) = try_parse_output_frame(rest) {
+            payloads.push(payload.to_vec());
+            rest = &rest[consumed..];
+        }
+        assert_eq!(payloads, [b"ab".to_vec(), Vec::new(), b"cde".to_vec()]);
+        assert_eq!(rest, &status[..]);
+
+        let whole = Reply::Output(Bytes::from_static(b"partial")).encode();
+        for at in 0..whole.len() {
+            assert_eq!(try_parse_output_frame(&whole[..at]), None, "cut at {at}");
+        }
+        let mut other_version = whole.clone();
+        other_version[4] = VERSION + 1;
+        assert_eq!(try_parse_output_frame(&other_version), None);
+        assert_eq!(try_parse_output_frame(&[0, 0, 0, 1, VERSION]), None);
+        let snapshot = Reply::Snapshot {
+            start: 0,
+            bytes: Bytes::from_static(b"s"),
+        }
+        .encode();
+        assert_eq!(try_parse_output_frame(&snapshot), None);
     }
 }
