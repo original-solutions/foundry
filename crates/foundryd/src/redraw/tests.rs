@@ -269,3 +269,143 @@ async fn one_screen_is_redrawn_at_a_time_even_after_its_viewer_left() {
     go.send(()).unwrap();
     assert_eq!(second.await, Bytes::from_static(b"2"));
 }
+
+mod redraw_cache {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn concurrent_and_repeated_redraws_with_same_input_deduplicate_work() {
+        let cache = Arc::new(RedrawCache::new(4));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (started, on_start) = std::sync::mpsc::channel();
+        let (go, on_go) = std::sync::mpsc::channel::<()>();
+        let go_rx = Arc::new(std::sync::Mutex::new(Some(on_go)));
+        let input = Bytes::from_static(b"long terminal snapshot payload that shrinks on redraw");
+
+        let mut tasks = Vec::new();
+        for i in 0..6 {
+            let cache = cache.clone();
+            let calls = calls.clone();
+            let started = started.clone();
+            let go_rx = go_rx.clone();
+            let input = input.clone();
+            tasks.push(tokio::spawn(async move {
+                let first_tx = started;
+                cache
+                    .redrawn_by(input, Some(SIZE), move |_, _| {
+                        let n = calls.fetch_add(1, Ordering::SeqCst);
+                        if n == 0 {
+                            let _ = first_tx.send(i);
+                            if let Some(rx) = go_rx.lock().unwrap().take() {
+                                let _ = rx.recv();
+                            }
+                        }
+                        b"short".to_vec()
+                    })
+                    .await
+            }));
+        }
+
+        tokio::task::spawn_blocking(move || on_start.recv().unwrap())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        go.send(()).unwrap();
+
+        for task in tasks {
+            assert_eq!(task.await.unwrap(), Bytes::from_static(b"short"));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let cached = cache
+            .redrawn_by(input.clone(), Some(SIZE), {
+                let calls = calls.clone();
+                move |_, _| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    b"other".to_vec()
+                }
+            })
+            .await;
+        assert_eq!(cached, Bytes::from_static(b"short"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let other_size = TerminalSize { cols: 40, rows: 10 };
+        let missed = cache
+            .redrawn_by(input, Some(other_size), {
+                let calls = calls.clone();
+                move |_, _| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    b"sized".to_vec()
+                }
+            })
+            .await;
+        assert_eq!(missed, Bytes::from_static(b"sized"));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn aborted_leader_still_delivers_singleflight_result_to_followers() {
+        let cache = Arc::new(RedrawCache::new(4));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (started, on_start) = std::sync::mpsc::channel();
+        let (go, on_go) = std::sync::mpsc::channel::<()>();
+        let input = Bytes::from_static(b"another long terminal snapshot payload to shrink");
+
+        let leader = {
+            let cache = cache.clone();
+            let calls = calls.clone();
+            let input = input.clone();
+            tokio::spawn(async move {
+                cache
+                    .redrawn_by(input, Some(SIZE), move |_, _| {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        started.send(()).unwrap();
+                        on_go.recv().unwrap();
+                        b"done".to_vec()
+                    })
+                    .await
+            })
+        };
+
+        tokio::task::spawn_blocking(move || on_start.recv().unwrap())
+            .await
+            .unwrap();
+
+        let follower = {
+            let cache = cache.clone();
+            let calls = calls.clone();
+            let input = input.clone();
+            tokio::spawn(async move {
+                cache
+                    .redrawn_by(input, Some(SIZE), move |_, _| {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        b"dup".to_vec()
+                    })
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        leader.abort();
+        go.send(()).unwrap();
+
+        assert_eq!(follower.await.unwrap(), Bytes::from_static(b"done"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn cache_evicts_oldest_entries_beyond_capacity() {
+        let cache = RedrawCache::new(2);
+        for b in [
+            Bytes::from_static(b"payload-aaaaaaaaaaaaaaaaa"),
+            Bytes::from_static(b"payload-bbbbbbbbbbbbbbbbb"),
+            Bytes::from_static(b"payload-ccccccccccccccccc"),
+        ] {
+            let got = cache.redrawn_by(b, Some(SIZE), |_, _| b"ok".to_vec()).await;
+            assert_eq!(got, Bytes::from_static(b"ok"));
+        }
+        assert_eq!(cache.len(), 2);
+    }
+}

@@ -1,23 +1,201 @@
+use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use alacritty_terminal::event::VoidListener;
 use alacritty_terminal::grid::{Cursor, Dimensions, Grid};
 use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{
-    CharsetIndex, Color, CursorShape, CursorStyle, Processor, StandardCharset, Timeout,
+    CharsetIndex, Color, CursorShape, CursorStyle, NamedColor, Processor, StandardCharset, Timeout,
 };
 use bytes::Bytes;
 use foundry_holder::scrollback::MAX_LINES;
 use foundry_proto::messages::TerminalSize;
-use tokio::sync::Semaphore;
+use ring::digest::{SHA256, digest};
+use tokio::sync::{Semaphore, watch};
 
 const DRAWN_COLS: std::ops::RangeInclusive<u16> = 2..=500;
 const DRAWN_ROWS: std::ops::RangeInclusive<u16> = 1..=300;
+const CACHE_CAPACITY: usize = 32;
 
 static REDRAWING: Semaphore = Semaphore::const_new(1);
+static REDRAW_CACHE: OnceLock<RedrawCache> = OnceLock::new();
+
+const DEFAULT_FG: Color = Color::Named(NamedColor::Foreground);
+const DEFAULT_BG: Color = Color::Named(NamedColor::Background);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct RedrawKey {
+    len: usize,
+    digest: [u8; 32],
+    cols: u16,
+    rows: u16,
+}
+
+impl RedrawKey {
+    fn of(bytes: &[u8], size: TerminalSize) -> Self {
+        let hash = digest(&SHA256, bytes);
+        let mut out = [0u8; 32];
+        out.copy_from_slice(hash.as_ref());
+        Self {
+            len: bytes.len(),
+            digest: out,
+            cols: size.cols,
+            rows: size.rows,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum CachedRedraw {
+    Smaller(Bytes),
+    Original,
+}
+
+struct CacheState {
+    capacity: usize,
+    tick: u64,
+    entries: HashMap<RedrawKey, (u64, CachedRedraw)>,
+    in_flight: HashMap<RedrawKey, watch::Receiver<Option<CachedRedraw>>>,
+}
+
+impl CacheState {
+    fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            tick: 0,
+            entries: HashMap::new(),
+            in_flight: HashMap::new(),
+        }
+    }
+
+    fn get(&mut self, key: &RedrawKey) -> Option<CachedRedraw> {
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        let entry = self.entries.get_mut(key)?;
+        entry.0 = tick;
+        Some(entry.1.clone())
+    }
+
+    fn insert(&mut self, key: RedrawKey, value: CachedRedraw) {
+        if self.capacity == 0 {
+            return;
+        }
+        self.tick = self.tick.wrapping_add(1);
+        self.entries.insert(key, (self.tick, value));
+        while self.entries.len() > self.capacity {
+            if let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (t, _))| *t)
+                .map(|(k, _)| *k)
+            {
+                self.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+struct RedrawCache {
+    state: Arc<Mutex<CacheState>>,
+}
+
+impl RedrawCache {
+    fn new(capacity: usize) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(CacheState::new(capacity))),
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .len()
+    }
+
+    async fn redrawn_by(
+        &self,
+        bytes: Bytes,
+        size: Option<TerminalSize>,
+        draw: impl FnOnce(&[u8], TerminalSize) -> Vec<u8> + Send + 'static,
+    ) -> Bytes {
+        let Some(size) = size.filter(|size| drawable(*size)) else {
+            return bytes;
+        };
+        let key = RedrawKey::of(&bytes, size);
+        let (mut rx, tx) = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(hit) = state.get(&key) {
+                return match hit {
+                    CachedRedraw::Smaller(drawn) => drawn,
+                    CachedRedraw::Original => bytes,
+                };
+            }
+            if let Some(rx) = state.in_flight.get(&key).cloned() {
+                (rx, None)
+            } else {
+                let (tx, rx) = watch::channel(None);
+                state.in_flight.insert(key, rx.clone());
+                (rx, Some(tx))
+            }
+        };
+
+        if let Some(tx) = tx {
+            let state = self.state.clone();
+            let kept = bytes.clone();
+            tokio::spawn(async move {
+                let Ok(turn) = REDRAWING.acquire().await else {
+                    state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .in_flight
+                        .remove(&key);
+                    let _ = tx.send(Some(CachedRedraw::Original));
+                    return;
+                };
+                let input_len = kept.len();
+                let drawing = tokio::task::spawn_blocking(move || {
+                    let _turn = turn;
+                    draw(&kept, size)
+                });
+                let (result, cacheable) = match drawing.await {
+                    Ok(drawn) if drawn.len() < input_len => {
+                        (CachedRedraw::Smaller(Bytes::from(drawn)), true)
+                    }
+                    Ok(_) => (CachedRedraw::Original, true),
+                    Err(error) => {
+                        tracing::warn!("terminals: a screen was not redrawn: {error}");
+                        (CachedRedraw::Original, false)
+                    }
+                };
+                {
+                    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.in_flight.remove(&key);
+                    if cacheable {
+                        guard.insert(key, result.clone());
+                    }
+                }
+                let _ = tx.send(Some(result));
+            });
+        }
+
+        match rx.wait_for(|v| v.is_some()).await {
+            Ok(guard) => match guard.as_ref() {
+                Some(CachedRedraw::Smaller(drawn)) => drawn.clone(),
+                _ => bytes,
+            },
+            Err(_) => bytes,
+        }
+    }
+}
 
 struct Screen(TerminalSize);
 
@@ -65,9 +243,13 @@ const PRIVATE_MODES: [(TermMode, u16); 8] = [
 ];
 
 pub async fn redrawn(bytes: Bytes, size: Option<TerminalSize>) -> Bytes {
-    redrawn_by(bytes, size, redraw).await
+    REDRAW_CACHE
+        .get_or_init(|| RedrawCache::new(CACHE_CAPACITY))
+        .redrawn_by(bytes, size, redraw)
+        .await
 }
 
+#[cfg(test)]
 async fn redrawn_by(
     bytes: Bytes,
     size: Option<TerminalSize>,
@@ -118,7 +300,7 @@ pub fn redraw(bytes: &[u8], size: TerminalSize) -> Vec<u8> {
     let style = term.cursor_style();
     let last = cursor_cell(term.grid(), &cursor);
     let alternate = mode.contains(TermMode::ALT_SCREEN).then(|| {
-        let mut pen = Pen::default();
+        let mut pen = Pen::new();
         pen.grid(term.grid());
         pen.out
     });
@@ -127,7 +309,7 @@ pub fn redraw(bytes: &[u8], size: TerminalSize) -> Vec<u8> {
     parser.advance(&mut term, b"\x1b[9999;1H");
     let bottom = term.grid().cursor.point.line.0;
 
-    let mut pen = Pen::default();
+    let mut pen = Pen::new();
     for index in 0..256 {
         if let Some(c) = term.colors()[index] {
             pen.push(format_args!(
@@ -149,8 +331,9 @@ pub fn redraw(bytes: &[u8], size: TerminalSize) -> Vec<u8> {
         pen.grid(term.grid());
         let under = term.grid().cursor.clone();
         pen.place(&under, 0);
-        pen.style(&Cell::default());
-        pen.push(format_args!("\x1b[?1049h\x1b[H{alternate}"));
+        pen.reset_style();
+        pen.out.push_str("\x1b[?1049h\x1b[H");
+        pen.out.push_str(&alternate);
     } else {
         pen.grid(term.grid());
     }
@@ -243,15 +426,79 @@ fn cursor_cell(grid: &Grid<Cell>, cursor: &Cursor<Cell>) -> Option<(Cell, usize)
     Some((grid[cursor.point.line][column].clone(), column.0))
 }
 
-#[derive(Default)]
 struct Pen {
     out: String,
-    now: Cell,
+    flags: Flags,
+    fg: Color,
+    bg: Color,
+    ul: Option<Color>,
+    link: Option<Hyperlink>,
 }
 
+const STYLED_FLAGS: Flags = Flags::all()
+    .difference(Flags::WRAPLINE)
+    .difference(Flags::WIDE_CHAR)
+    .difference(Flags::WIDE_CHAR_SPACER)
+    .difference(Flags::LEADING_WIDE_CHAR_SPACER);
+
+const SGR_FLAGS: [(Flags, &str); 11] = [
+    (Flags::BOLD, ";1"),
+    (Flags::DIM, ";2"),
+    (Flags::ITALIC, ";3"),
+    (Flags::UNDERLINE, ";4"),
+    (Flags::DOUBLE_UNDERLINE, ";4:2"),
+    (Flags::UNDERCURL, ";4:3"),
+    (Flags::DOTTED_UNDERLINE, ";4:4"),
+    (Flags::DASHED_UNDERLINE, ";4:5"),
+    (Flags::INVERSE, ";7"),
+    (Flags::HIDDEN, ";8"),
+    (Flags::STRIKEOUT, ";9"),
+];
+
 impl Pen {
+    fn new() -> Self {
+        Self {
+            out: String::with_capacity(4096),
+            flags: Flags::empty(),
+            fg: DEFAULT_FG,
+            bg: DEFAULT_BG,
+            ul: None,
+            link: None,
+        }
+    }
+
     fn push(&mut self, what: std::fmt::Arguments<'_>) {
         let _ = self.out.write_fmt(what);
+    }
+
+    fn push_u16(&mut self, mut n: u16) {
+        let mut buf = [0u8; 5];
+        let mut i = buf.len();
+        loop {
+            i -= 1;
+            buf[i] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        let s = std::str::from_utf8(&buf[i..]).expect("ascii digits");
+        self.out.push_str(s);
+    }
+
+    fn push_usize(&mut self, mut n: usize) {
+        let mut buf = [0u8; 20];
+        let mut i = buf.len();
+        loop {
+            i -= 1;
+            buf[i] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        let s = std::str::from_utf8(&buf[i..]).expect("ascii digits");
+        self.out.push_str(s);
     }
 
     fn place(&mut self, cursor: &Cursor<Cell>, origin: i32) {
@@ -264,7 +511,8 @@ impl Pen {
     }
 
     fn grid(&mut self, grid: &Grid<Cell>) {
-        let last = Column(grid.columns() - 1);
+        let cols = grid.columns();
+        let last = Column(cols - 1);
         let (first, end) = (grid.topmost_line().0, grid.bottommost_line().0);
         let mut wrapped = false;
         for line in first..=end {
@@ -273,9 +521,9 @@ impl Pen {
                 && row[last].flags.contains(Flags::WRAPLINE)
                 && !row[last].flags.contains(Flags::WIDE_CHAR_SPACER);
             let used = if wraps {
-                grid.columns()
+                cols
             } else {
-                (0..grid.columns())
+                (0..cols)
                     .rfind(|column| !blank(&row[Column(*column)]))
                     .map_or(usize::from(wrapped), |column| column + 1)
             };
@@ -288,83 +536,118 @@ impl Pen {
                 let wide = cell.flags.contains(Flags::WIDE_CHAR);
                 let next = column + 1 + usize::from(wide);
                 if (wide || cell.zerowidth().is_some()) && next < used {
-                    self.push(format_args!("\x1b[{}G", next + 1));
+                    self.out.push_str("\x1b[");
+                    self.push_usize(next + 1);
+                    self.out.push('G');
                 }
             }
             if !wraps && line < end {
-                self.style(&Cell::default());
+                self.reset_style();
                 self.out.push_str("\r\n");
             }
             wrapped = wraps;
         }
-        self.style(&Cell::default());
+        self.reset_style();
     }
 
     fn cell(&mut self, cell: &Cell) {
         self.style(cell);
         self.out.push(if cell.c == '\t' { ' ' } else { cell.c });
-        self.out.extend(cell.zerowidth().into_iter().flatten());
+        if cell.extra.is_some() {
+            self.out.extend(cell.zerowidth().into_iter().flatten());
+        }
+    }
+
+    fn reset_style(&mut self) {
+        if !self.flags.is_empty()
+            || self.fg != DEFAULT_FG
+            || self.bg != DEFAULT_BG
+            || self.ul.is_some()
+        {
+            self.out.push_str("\x1b[0m");
+            self.flags = Flags::empty();
+            self.fg = DEFAULT_FG;
+            self.bg = DEFAULT_BG;
+            self.ul = None;
+        }
+        if self.link.is_some() {
+            self.out.push_str("\x1b]8;;\x1b\\");
+            self.link = None;
+        }
     }
 
     fn style(&mut self, cell: &Cell) {
-        let styled = Flags::all()
-            - Flags::WRAPLINE
-            - Flags::WIDE_CHAR
-            - Flags::WIDE_CHAR_SPACER
-            - Flags::LEADING_WIDE_CHAR_SPACER;
-        let flags = cell.flags & styled;
-        if (flags, cell.fg, cell.bg, cell.underline_color())
-            != (
-                self.now.flags & styled,
-                self.now.fg,
-                self.now.bg,
-                self.now.underline_color(),
-            )
-        {
+        let flags = cell.flags & STYLED_FLAGS;
+        let ul = if cell.extra.is_some() {
+            cell.underline_color()
+        } else {
+            None
+        };
+        if flags != self.flags || cell.fg != self.fg || cell.bg != self.bg || ul != self.ul {
             self.out.push_str("\x1b[0");
-            for (flag, code) in [
-                (Flags::BOLD, "1"),
-                (Flags::DIM, "2"),
-                (Flags::ITALIC, "3"),
-                (Flags::UNDERLINE, "4"),
-                (Flags::DOUBLE_UNDERLINE, "4:2"),
-                (Flags::UNDERCURL, "4:3"),
-                (Flags::DOTTED_UNDERLINE, "4:4"),
-                (Flags::DASHED_UNDERLINE, "4:5"),
-                (Flags::INVERSE, "7"),
-                (Flags::HIDDEN, "8"),
-                (Flags::STRIKEOUT, "9"),
-            ] {
-                if flags.contains(flag) {
-                    self.push(format_args!(";{code}"));
+            if !flags.is_empty() {
+                for (flag, code) in SGR_FLAGS {
+                    if flags.contains(flag) {
+                        self.out.push_str(code);
+                    }
                 }
             }
             self.colour(cell.fg, 30);
             self.colour(cell.bg, 40);
-            if let Some(colour) = cell.underline_color() {
+            if let Some(colour) = ul {
                 self.colour(colour, 50);
             }
             self.out.push('m');
+            self.flags = flags;
+            self.fg = cell.fg;
+            self.bg = cell.bg;
+            self.ul = ul;
         }
-        let link = cell.hyperlink();
-        if link != self.now.hyperlink() {
-            match &link {
-                Some(link) => {
-                    self.push(format_args!("\x1b]8;id={};{}\x1b\\", link.id(), link.uri()))
+        if cell.extra.is_some() || self.link.is_some() {
+            let link = cell.hyperlink();
+            if link != self.link {
+                match &link {
+                    Some(link) => {
+                        self.out.push_str("\x1b]8;id=");
+                        self.out.push_str(link.id());
+                        self.out.push(';');
+                        self.out.push_str(link.uri());
+                        self.out.push_str("\x1b\\");
+                    }
+                    None => self.out.push_str("\x1b]8;;\x1b\\"),
                 }
-                None => self.out.push_str("\x1b]8;;\x1b\\"),
+                self.link = link;
             }
         }
-        self.now = cell.clone();
     }
 
     fn colour(&mut self, colour: Color, base: u16) {
         match colour {
-            Color::Spec(c) => self.push(format_args!(";{};2;{};{};{}", base + 8, c.r, c.g, c.b)),
-            Color::Indexed(n) => self.push(format_args!(";{};5;{n}", base + 8)),
+            Color::Spec(c) => {
+                self.out.push(';');
+                self.push_u16(base + 8);
+                self.out.push_str(";2;");
+                self.push_u16(u16::from(c.r));
+                self.out.push(';');
+                self.push_u16(u16::from(c.g));
+                self.out.push(';');
+                self.push_u16(u16::from(c.b));
+            }
+            Color::Indexed(n) => {
+                self.out.push(';');
+                self.push_u16(base + 8);
+                self.out.push_str(";5;");
+                self.push_u16(u16::from(n));
+            }
             Color::Named(named) => match named as u16 {
-                n @ 0..8 => self.push(format_args!(";{}", base + n)),
-                n @ 8..16 => self.push(format_args!(";{}", base + 60 + n - 8)),
+                n @ 0..8 => {
+                    self.out.push(';');
+                    self.push_u16(base + n);
+                }
+                n @ 8..16 => {
+                    self.out.push(';');
+                    self.push_u16(base + 60 + n - 8);
+                }
                 _ => {}
             },
         }
@@ -374,7 +657,7 @@ impl Pen {
 fn blank(cell: &Cell) -> bool {
     let shows = Flags::INVERSE | Flags::ALL_UNDERLINES | Flags::STRIKEOUT | Flags::WIDE_CHAR_SPACER;
     matches!(cell.c, ' ' | '\t')
-        && cell.bg == Cell::default().bg
+        && cell.bg == DEFAULT_BG
         && !cell.flags.intersects(shows)
         && cell.extra.is_none()
 }
