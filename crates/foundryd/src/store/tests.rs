@@ -640,6 +640,8 @@ fn the_index_step_runs_over_rows_an_older_build_left_and_that_build_still_opens_
             conn,
             usage_rollup: RefCell::new(None),
             writes: Writes::new(),
+            store_view_cache: RefCell::new(None),
+            store_view_gen: std::sync::atomic::AtomicU64::new(1),
             faults: Default::default(),
         };
         old.apply(&workspace(owner, 1), owner).unwrap();
@@ -682,6 +684,8 @@ fn the_index_step_runs_over_rows_an_older_build_left_and_that_build_still_opens_
         conn,
         usage_rollup: RefCell::new(None),
         writes: Writes::new(),
+        store_view_cache: RefCell::new(None),
+        store_view_gen: std::sync::atomic::AtomicU64::new(1),
         faults: Default::default(),
     };
     let AnyRecord::Workspace(mut gone) = workspace(owner, 10) else {
@@ -779,6 +783,8 @@ fn a_store_in_the_rollback_journal_keeps_its_records_and_moves_to_the_write_ahea
             conn,
             usage_rollup: RefCell::new(None),
             writes: Writes::new(),
+            store_view_cache: RefCell::new(None),
+            store_view_gen: std::sync::atomic::AtomicU64::new(1),
             faults: Default::default(),
         };
         assert_eq!(
@@ -2810,6 +2816,8 @@ fn the_factory_migration_runs_on_a_p1_database_and_leaves_records_untouched() {
             conn,
             usage_rollup: RefCell::new(None),
             writes: Writes::new(),
+            store_view_cache: RefCell::new(None),
+            store_view_gen: std::sync::atomic::AtomicU64::new(1),
             faults: Default::default(),
         };
         for record in every_kind(owner, 5) {
@@ -4900,5 +4908,16 @@ mod perf_store_changes {
             .unwrap();
         let r3 = store.revision().unwrap();
         assert_ne!(r2, r3);
+    }
+
+    #[test]
+    fn write_own_allocates_version_and_stores_in_one_transaction() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let (v1, a1) = store.write_own(|v| workspace(owner, v)).unwrap();
+        let (v2, a2) = store.write_own(|v| workspace(owner, v)).unwrap();
+        assert_eq!((v1, a1), (1, Applied::Stored));
+        assert_eq!((v2, a2), (2, Applied::Stored));
+        assert_eq!(store.versions().unwrap().get(&owner), Some(&2));
     }
 }

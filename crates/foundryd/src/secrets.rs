@@ -93,6 +93,9 @@ pub trait Secrets: Send + Sync {
     fn hidden(&self) -> Result<Vec<String>, SecretsError> {
         known_values(self)
     }
+    fn hider(&self) -> Result<Arc<Hider>, SecretsError> {
+        Ok(Arc::new(Hider::from_values(&self.hidden()?)))
+    }
     /// Notes that the session `holder` was given `values`, which stay hidden until
     /// [`release`](Secrets::release), whether or not the store still holds them. The default
     /// keeps nothing.
@@ -366,7 +369,7 @@ pub fn github_default(secrets: &dyn Secrets) -> Option<String> {
 /// Only the span from the value's first character to its last becomes `***`; every other line
 /// and character of `text` stays as it was, and [`redact`] then reads the lines as they came.
 pub fn hide_known(text: &str, secrets: &dyn Secrets) -> String {
-    match Hider::from_secrets(secrets) {
+    match secrets.hider() {
         Ok(hider) => hider.hide(text),
         Err(error) => {
             tracing::warn!(%error, "text hidden: the secret store could not be read");
@@ -383,9 +386,8 @@ pub struct Hider {
 }
 
 impl Hider {
-    pub fn from_secrets(secrets: &dyn Secrets) -> Result<Self, SecretsError> {
-        let values = secrets.hidden()?;
-        Ok(Self::from_values(&values))
+    pub fn from_secrets(secrets: &dyn Secrets) -> Result<Arc<Self>, SecretsError> {
+        secrets.hider()
     }
 
     pub fn from_values(values: &[String]) -> Self {
@@ -959,6 +961,18 @@ impl<S: Secrets> Secrets for Kept<S> {
         Ok(values)
     }
 
+    fn hider(&self) -> Result<Arc<Hider>, SecretsError> {
+        let empty = {
+            let replaced = self.replaced.lock().unwrap_or_else(PoisonError::into_inner);
+            let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+            replaced.is_empty() && held.is_empty()
+        };
+        if empty {
+            return self.inner.hider();
+        }
+        Ok(Arc::new(Hider::from_values(&self.hidden()?)))
+    }
+
     fn hold(&self, holder: &str, values: Vec<String>) {
         self.held
             .lock()
@@ -1369,6 +1383,7 @@ struct CachedFile {
     stamp: FileStamp,
     entries: Arc<BTreeMap<String, String>>,
     hidden: Arc<Vec<String>>,
+    hider: Arc<Hider>,
 }
 
 /// Secrets in one JSON file that only its owner may read or write. The file is created 0600,
@@ -1441,10 +1456,12 @@ impl FileSecrets {
                 path: self.path.clone(),
             })?;
         let hidden = Arc::new(known_values_from_entries(&entries));
+        let hider = Arc::new(Hider::from_values(&hidden));
         let cached = CachedFile {
             stamp: opened_stamp,
             entries: Arc::new(entries),
             hidden,
+            hider,
         };
         *self.cache.lock().unwrap_or_else(PoisonError::into_inner) = Some(cached.clone());
         Ok(Some(cached))
@@ -1572,6 +1589,13 @@ impl Secrets for FileSecrets {
             .read_cached()?
             .map(|cached| cached.hidden.as_ref().clone())
             .unwrap_or_default())
+    }
+
+    fn hider(&self) -> Result<Arc<Hider>, SecretsError> {
+        Ok(match self.read_cached()? {
+            Some(cached) => cached.hider,
+            None => Arc::new(Hider::from_values(&[])),
+        })
     }
 }
 
@@ -4267,6 +4291,9 @@ mod perf_secrets_cache {
             .unwrap();
 
         let hider = Hider::from_secrets(&secrets).unwrap();
+        let h1 = secrets.hider().unwrap();
+        let h2 = secrets.hider().unwrap();
+        assert!(Arc::ptr_eq(&h1, &h2));
         let samples = [
             "ok".to_owned(),
             format!("https://user:pass@example.com/repo and {tok}"),

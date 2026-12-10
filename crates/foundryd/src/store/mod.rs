@@ -229,11 +229,15 @@ fn fault_on(faults: &std::cell::RefCell<BTreeMap<Op, usize>>, op: Op) -> Result<
     }
 }
 
+type CachedStoreView = ((u64, i64), MachineId, Box<dyn std::any::Any + Send>);
+
 /// One machine's SQLite database.
 pub struct Store {
     conn: Connection,
     usage_rollup: RefCell<Option<UsageRollup>>,
     writes: Writes,
+    store_view_cache: RefCell<Option<CachedStoreView>>,
+    store_view_gen: AtomicU64,
     #[cfg(test)]
     faults: std::cell::RefCell<BTreeMap<Op, usize>>,
 }
@@ -253,9 +257,13 @@ impl Writes {
 
     fn commit(&self, tx: rusqlite::Transaction<'_>) -> Result<(), StoreError> {
         tx.commit()?;
+        self.note();
+        Ok(())
+    }
+
+    fn note(&self) {
         let next = self.count.fetch_add(1, Ordering::AcqRel) + 1;
         let _ = self.changed.send(next);
-        Ok(())
     }
 }
 
@@ -328,9 +336,48 @@ impl Store {
             conn,
             usage_rollup: RefCell::new(None),
             writes: Writes::new(),
+            store_view_cache: RefCell::new(None),
+            store_view_gen: AtomicU64::new(1),
             #[cfg(test)]
             faults: std::cell::RefCell::default(),
         })
+    }
+
+    pub(crate) fn note_store_view_write(&self) {
+        self.store_view_gen.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(crate) fn store_view_revision(&self) -> Result<(u64, i64), StoreError> {
+        let data_version: i64 = self
+            .conn
+            .pragma_query_value(None, "data_version", |row| row.get(0))?;
+        Ok((self.store_view_gen.load(Ordering::Acquire), data_version))
+    }
+
+    pub(crate) fn cached_store_view<T: Clone + 'static>(
+        &self,
+        revision: (u64, i64),
+        me: MachineId,
+    ) -> Option<T> {
+        self.store_view_cache
+            .borrow()
+            .as_ref()
+            .filter(|(rev, owner, _)| *rev == revision && *owner == me)
+            .and_then(|(_, _, view)| view.downcast_ref::<T>())
+            .cloned()
+    }
+
+    pub(crate) fn set_cached_store_view<T: Send + 'static>(
+        &self,
+        revision: (u64, i64),
+        me: MachineId,
+        view: T,
+    ) {
+        *self.store_view_cache.borrow_mut() = Some((revision, me, Box::new(view)));
+    }
+
+    pub(crate) fn note_write(&self) {
+        self.writes.note();
     }
 
     pub fn changes(&self) -> watch::Receiver<u64> {
@@ -401,6 +448,7 @@ impl Store {
         let applied = apply_in_tx(&tx, record, from)?;
         if applied == Applied::Stored {
             self.writes.commit(tx)?;
+            self.note_store_view_write();
         }
         Ok(applied)
     }
@@ -427,6 +475,7 @@ impl Store {
                 Err(error) => {
                     if stored_any {
                         self.writes.commit(tx)?;
+                        self.note_store_view_write();
                     }
                     return Err(error);
                 }
@@ -434,6 +483,7 @@ impl Store {
         }
         if stored_any {
             self.writes.commit(tx)?;
+            self.note_store_view_write();
         }
         Ok(())
     }
@@ -446,6 +496,32 @@ impl Store {
             .prepare_cached("UPDATE own_version SET version = version + 1 RETURNING version")?;
         let version: i64 = stmt.query_row([], |row| row.get(0))?;
         Ok(from_sql(version))
+    }
+
+    pub fn write_own(
+        &mut self,
+        make: impl FnOnce(u64) -> AnyRecord,
+    ) -> Result<(u64, Applied), StoreError> {
+        #[cfg(test)]
+        let faults = &self.faults;
+        let tx = self.conn.transaction()?;
+        let version = {
+            let mut stmt = tx
+                .prepare_cached("UPDATE own_version SET version = version + 1 RETURNING version")?;
+            let version: i64 = stmt.query_row([], |row| row.get(0))?;
+            from_sql(version)
+        };
+        let record = make(version);
+        #[cfg(test)]
+        fault_on(faults, Op::Apply(key(&record).0))?;
+        let applied = apply_in_tx(&tx, &record, record.owner())?;
+        if applied == Applied::Stored {
+            self.writes.commit(tx)?;
+            self.note_store_view_write();
+        } else {
+            tx.commit()?;
+        }
+        Ok((version, applied))
     }
 
     /// Every record held from `owner` with a version above `version`, lowest version first.
