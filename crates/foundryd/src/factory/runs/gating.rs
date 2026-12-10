@@ -102,13 +102,13 @@
 //!    `gate_command` lines (those of this gate not yet on record) and
 //!    `gate_finished` are written, and the verdict is acted on.
 //! 6. **Act.** The pull request is read again. A head that is not the one gated is
-//!    `gate-head-moved <attempt> <head>`, whichever the verdict, and the next pass gates the
-//!    new head as the next attempt; a pull request merged or closed meanwhile ends the run
-//!    first (a merge of the gated head records the pass before it ends). The attempt number
-//!    is one more than the run's highest, and a gate's number `k` is one more than any
-//!    earlier `gate-requested` of the whole run, so a gate's name is never reused. A round
-//!    starts at the run's first gate and again at each return to `building` after `pr-open`
-//!    (the same rule resets what this module reads of its own steps).
+//!    `gate-head-moved <attempt> <head>`, whichever the verdict, and the next pass gates the new
+//!    head as the next attempt; a pull request merged or closed meanwhile ends the run first (a
+//!    merge of the gated head records the pass before it ends, unless a gate session's receipt is
+//!    still owed). The attempt number is one more than the run's highest, and a gate's number `k`
+//!    is one more than any earlier `gate-requested` of the whole run, so a gate's name is never
+//!    reused. A round starts at the run's first gate and again at each return to `building` after
+//!    `pr-open` (the same rule resets what this module reads of its own steps).
 //!    - **Fail.** A pull request someone took out of draft goes back to draft first
 //!      (`pr_set_draft`). With a retry left the failure goes to the session once, as the runner
 //!      sends it (`gate-failing <attempt> <kind>` so a send owed is rebuilt, `gate-sending
@@ -123,42 +123,42 @@
 //!      in the comment and the output in the ledger only. Back to draft follows `building`'s rule
 //!      (no answer from GitHub is asked again, a refusal is stuck, a merge meanwhile ends the run).
 //!    - **Pass.** `gate_command` lines then `gate-passed <head> <count>` (cause `attempt`),
-//!      recorded before anything is marked ready. With `required_checks`, the checks on that commit
-//!      are read (`checks_read`): all passed finishes; one failed is sent back at once as a gate
-//!      failure (`messages::check_failed`, key `gate-failure <attempt> <turn>`), or resumed with it
-//!      if the session ended (**Fail**), stuck when no retry is left; pending or missing is
-//!      [`GateStep::ChecksPending`] until `limits.checks_minutes` have passed since the wait began,
-//!      then stuck (`checks-timed-out`, the read recorded first). A head that moved while the
-//!      checks were waited for is gated again, like any moved head, instead of stuck. A recorded
-//!      pass is finished only on the head it gated, with no exception: on every path the open pull
-//!      request's head is compared with the gated commit first, and a head that moved is put back
-//!      to draft when it is out of draft (by `building`'s rule), recorded, and gated again,
-//!      spending a retry unless free (CI, below; stuck when none is left). So nothing ungated is
-//!      marked ready, nor is anything left ready on a head that was not gated.
-//! 7. **Finish a pass.** The pull request is marked ready first. Only then is the build
-//!    session ended (`end_sessions`, recorded as `build-session-ended`), so a session is never
-//!    ended while the pass can still be undone; a failure that must go back to a session
-//!    already recorded ended in the round is stuck (`session-ended`) and not sent. The end of
-//!    the session follows the build workspace's rule of 5: on a gone build machine, or after
+//!      recorded before anything is marked ready. With `review_gate` on, a local setup exit 0
+//!      first places a gate session at that commit: `gate-passed` waits for its accepted receipt,
+//!      and no checks are read. Otherwise, with `required_checks`, the checks on that commit are
+//!      read (`checks_read`): all passed finishes; one failed is sent back at once as a gate
+//!      failure (`messages::check_failed`, key `gate-failure <attempt> <turn>`), or resumed with
+//!      it if the session ended (**Fail**), stuck when no retry is left; pending or missing is
+//!      [`GateStep::ChecksPending`] until `limits.checks_minutes` have passed since the wait
+//!      began, then stuck (`checks-timed-out`, the read recorded first). A head that moved while
+//!      the checks were waited for is gated again, like any moved head, instead of stuck. A
+//!      recorded pass is finished only on the head it gated, with no exception: on every path the
+//!      open pull request's head is compared with the gated commit first, and a head that moved is
+//!      put back to draft when it is out of draft (by `building`'s rule), recorded, and gated
+//!      again, spending a retry unless free (CI, below; stuck when none is left). So nothing
+//!      ungated is marked ready, nor is anything left ready on a head that was not gated.
+//! 7. **Finish a pass.** The pull request is marked ready first. Only then is the build session
+//!    ended (`end_sessions`, recorded as `build-session-ended`), so a session is never ended while
+//!    the pass can still be undone; a failure that must go back to a session already recorded
+//!    ended in the round is stuck (`session-ended`) and not sent. The end of the session follows
+//!    the build workspace's rule of 5: on a gone build machine, or after
 //!    `progress::UNREACHABLE_FOR` of "unreachable" answers on the sleep-counting clock
-//!    (`build-session-waiting <generation> <ms>`), it is recorded `build-session-left <why>`
-//!    with no end, and on an exit path (stuck, stop, an ended run) an "unreachable" answer is
-//!    recorded left at once. Then the
-//!    results are posted once, the label moves to `pr-open` and the status comment is
-//!    written (`apply_actions` of `pr-ready`, so `state_changed` is last); then the build
-//!    workspace is archived by force (`build-archiving`, the call, `build-archived`), after
-//!    the label, because a branch already on `origin` is all that is left to keep and an
-//!    archive before it would leave a `building` run with no workspace if a write failed. The
-//!    pass is [`GateStep::Passed`] once all of it is done, the build workspace archived or
-//!    left (see 5); a pass cut short, failing or waiting finishes it on the next call, which
-//!    asks for no end of sessions, ready, comment or label again (`gate-ready-marked
-//!    <attempt>` notes the ready mark). A pull request merged on the gated head while the gate
-//!    ran has its pass recorded and finished and the run ended in that pass; when the finish
-//!    is cut short or waits, the next pass finishes the recorded pass and leaves the run in
-//!    `pr-open`, and ending it as merged is the feedback step's (task 28), as for any merge
-//!    after a recorded pass: the runner's two steps. A `pr-open`
-//!    run whose pass is finished is answered from the ledger `advance` read, with nothing more
-//!    read or asked.
+//!    (`build-session-waiting <generation> <ms>`), it is recorded `build-session-left <why>` with
+//!    no end, and on an exit path (stuck, stop, an ended run) an "unreachable" answer is recorded
+//!    left at once. Then the results are posted once, the label moves to `pr-open` and the status
+//!    comment is written (`apply_actions` of `pr-ready`, so `state_changed` is last); then the
+//!    build workspace is archived by force (`build-archiving`, the call, `build-archived`), after
+//!    the label, because a branch already on `origin` is all that is left to keep and an archive
+//!    before it would leave a `building` run with no workspace if a write failed. The pass is
+//!    [`GateStep::Passed`] once all of it is done, the build workspace archived or left (see 5); a
+//!    pass cut short, failing or waiting finishes it on the next call, which asks for no end of
+//!    sessions, ready, comment or label again (`gate-ready-marked <attempt>` notes the ready
+//!    mark). A pull request merged on the gated head while the gate ran, with no gate session's
+//!    receipt owed, has its pass recorded and finished and the run ended in that pass; when the
+//!    finish is cut short or waits, the next pass finishes the recorded pass and leaves the run in
+//!    `pr-open`, and ending it as merged is the feedback step's (task 28), as for any merge after
+//!    a recorded pass: the runner's two steps. A `pr-open` run whose pass is finished is answered
+//!    from the ledger `advance` read, with nothing more read or asked.
 //!
 //! The text sent to the session is `messages::gate_failed` over the tail, and the stuck
 //! comment is `messages::stuck`, as the other steps do. The public `Reason:` of a stuck
