@@ -5,7 +5,7 @@
 //! it holds per owner (`factory_versions`), of its own the newest the link carries. Past the hellos
 //! each end sends the factory records it owns above the version the other holds, then keeps sending
 //! its own as they are written. A machine sends only factory records it owns, and takes one only
-//! from its owner and only when newer ([`Store::apply_factory_batch`]), so one relayed by anyone else is
+//! from its owner and only when newer, so one relayed by anyone else is
 //! refused. A link in an older protocol carries no factory record either way: nothing is sent on it
 //! and anything that arrives on it is dropped. A machine that updates later says hello on 5 holding
 //! none, and is sent every one.
@@ -35,7 +35,6 @@
 //! machine wrote, which [`watch_own`] looks for while [`Peers::run`](super::Peers::run) runs.
 //!
 //! [`Freshness`]: crate::factory::status::Freshness
-//! [`Store::apply_factory_batch`]: crate::store::Store::apply_factory_batch
 //! [`Store::own_next_factory_version`]: crate::store::Store::own_next_factory_version
 
 use std::collections::BTreeMap;
@@ -325,7 +324,14 @@ pub(super) async fn send_own(
         match encode_fitting(speak, &cursor.pending, FACTORY_BATCH_BYTES) {
             Ok(encoded) => encoded,
             Err(error) => {
-                tracing::warn!("sync: a message could not be encoded: {error}");
+                if cursor.warned.is_none_or(|at| at.elapsed() >= WARN_EVERY) {
+                    tracing::warn!(
+                        "sync: this machine's factory records above version {} cannot be \
+                         written, so {peer} is not sent them: {error}",
+                        cursor.sent
+                    );
+                    cursor.warned = Some(Instant::now());
+                }
                 return Sent::Done;
             }
         }
@@ -349,8 +355,6 @@ pub(super) async fn send_own(
     }
 }
 
-/// How many of `records` fit in `budget` bytes of JSON, never fewer than one while any are left,
-/// and the `FactoryRecords` message in `protocol` that carries them. An error moves no cursor.
 fn encode_fitting(
     protocol: u16,
     records: &[FactoryRecord],
@@ -408,11 +412,6 @@ const TAKE_CHUNK: usize = 250;
 /// beside the tell of [`Peers::factory_changes`](super::Peers::factory_changes), so a take a
 /// closing link drops still tells of every status it stored. A status refused or stale tells
 /// it nothing, so only a status that is stored counts as word from its holder.
-///
-/// Records are stored in transactions of up to [`TAKE_CHUNK`], each under the store's lock taken
-/// for it alone, so a catch-up never holds the store from its other users for a whole message.
-/// Each chunk's records are told once they commit, so a take that a closing link drops part way
-/// still tells of every record it stored.
 ///
 /// A link in a protocol before [`FACTORY_SINCE`] carries no factory record, so one that
 /// arrives on it is dropped, and a record of a kind the link's protocol does not carry
@@ -861,6 +860,77 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(heard.freshness.since_holding(heard.project), 3 * MINUTE);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_take_that_fails_part_way_through_a_chunk_tells_of_the_records_it_stored_before() {
+        let heard = Heard::new();
+        let peer = MachineId::random();
+        heard.clock.advance(5 * MINUTE);
+        let mut changes = heard.peers.factory_changes();
+        changes.borrow_and_update();
+        let unstorable = FactoryRecord {
+            owner: peer,
+            version: u64::MAX,
+            ..event(2, 10)
+        };
+        let after = FactoryRecord {
+            owner: peer,
+            ..event(3, 10)
+        };
+
+        let taken = take(
+            &heard.peers.inner,
+            peer,
+            FACTORY_SINCE,
+            vec![heard.status(peer, 1, 1), unstorable, after],
+        )
+        .await;
+
+        assert!(taken.is_err(), "a record that cannot be stored was taken");
+        assert_eq!(versions_held(&heard.peers, peer), vec![1]);
+        assert!(
+            changes.has_changed().unwrap(),
+            "the stored status was never told"
+        );
+        assert_eq!(heard.freshness.since_holding(heard.project), Duration::ZERO);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_take_of_stored_refused_and_stale_records_together_stores_and_tells_only_the_new() {
+        let heard = Heard::new();
+        let (peer, other) = (MachineId::random(), MachineId::random());
+        heard.clock.advance(5 * MINUTE);
+        let own = |version| FactoryRecord {
+            owner: peer,
+            ..event(version, 10)
+        };
+        let relayed = FactoryRecord {
+            owner: other,
+            ..event(2, 10)
+        };
+        let mut changes = heard.peers.factory_changes();
+        changes.borrow_and_update();
+
+        take(
+            &heard.peers.inner,
+            peer,
+            FACTORY_SINCE,
+            vec![
+                own(1),
+                heard.status(other, 2, 1),
+                relayed,
+                heard.status(peer, 3, 1),
+                own(1),
+            ],
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(versions_held(&heard.peers, peer), vec![1, 3]);
+        assert!(versions_held(&heard.peers, other).is_empty());
+        assert!(changes.has_changed().unwrap(), "the take was never told");
+        assert_eq!(heard.freshness.since_holding(heard.project), Duration::ZERO);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

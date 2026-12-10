@@ -235,7 +235,6 @@ async fn drained(send: &Sender<String>) -> bool {
     }
 }
 
-/// The longest [`drained`] waits between looks at a link's queue, after it yields and backs off.
 const DRAIN_POLL: Duration = Duration::from_millis(10);
 
 /// Sends the shared settings this machine holds when a coordinator is set, the link speaks
@@ -1297,7 +1296,8 @@ mod perf_drain {
 
     use tokio::time::Instant;
 
-    use super::drained;
+    use super::super::TICK;
+    use super::{DRAIN_POLL, drained};
 
     #[tokio::test(start_paused = true)]
     async fn drained_wakes_immediately_when_receiver_pops_without_waiting_a_poll_interval() {
@@ -1314,6 +1314,38 @@ mod perf_drain {
         assert!(
             elapsed < Duration::from_micros(200),
             "drained took {elapsed:?}, so it slept instead of yielding"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn drained_wakes_on_its_backoff_steps_before_a_whole_poll_interval() {
+        let (send, mut recv) = tokio::sync::mpsc::channel::<String>(4);
+        send.send("batch".to_owned()).await.unwrap();
+        let popper = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(3)).await;
+            let _ = recv.recv().await;
+            recv
+        });
+        let start = Instant::now();
+        assert!(drained(&send).await);
+        let elapsed = start.elapsed();
+        let _recv = popper.await.unwrap();
+        assert!(
+            elapsed >= Duration::from_millis(3) && elapsed < DRAIN_POLL,
+            "drained saw the pop at 3 ms only after {elapsed:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn drained_gives_up_once_a_tick_has_passed_with_the_queue_still_full() {
+        let (send, _recv) = tokio::sync::mpsc::channel::<String>(4);
+        send.send("batch".to_owned()).await.unwrap();
+        let start = Instant::now();
+        assert!(!drained(&send).await);
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed >= TICK && elapsed < TICK + DRAIN_POLL,
+            "drained gave up after {elapsed:?}"
         );
     }
 }
