@@ -1,8 +1,7 @@
-import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { memo, useCallback, useEffect, useEffectEvent, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { byUrgency, rows, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import { sameBy, sameRow, sameWorkspaceHead } from "./same";
-import { TerminalLink, terminalPath } from "./TerminalLink";
+import { TerminalLink, useOpenTerminal, useShownTerminal } from "./TerminalLink";
 import type { Glyph } from "./labels";
 import { factoryBadge } from "./FactoryMark";
 import { inlineField } from "./Modal";
@@ -229,14 +228,14 @@ export function SessionList({ machines, selected, docked, page = false, focus, o
   const count = groups.reduce((n, g) => n + g.items.length, 0);
   const [focused, setFocused] = useState<string>();
   const onFocusRow = useCallback((id: string) => setFocused(id), []);
-  const navigate = useNavigate();
-  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const openTerminal = useOpenTerminal();
+  const shownTerminal = useShownTerminal();
   const onOpenRow = useCallback(
     (terminalId: string) => {
       onPick();
-      void navigate({ to: "/terminals/$terminalId", params: { terminalId } });
+      openTerminal(terminalId);
     },
-    [navigate, onPick],
+    [openTerminal, onPick],
   );
   const ids = groups.flatMap((g) => (shut(g) ? [] : g.items.map((i) => i.row.terminal)));
   const stop = [focused, selected].find((id) => id !== undefined && ids.includes(id)) ?? ids[0];
@@ -353,7 +352,7 @@ export function SessionList({ machines, selected, docked, page = false, focus, o
                         workspace={workspace}
                         machine={many && !onOneMachine ? machine : undefined}
                         current={row.terminal === selected}
-                        activePage={pathname === terminalPath(row.terminal)}
+                        activePage={shownTerminal === row.terminal}
                         stop={row.terminal === stop}
                         onFocusTerminal={onFocusRow}
                         onOpenTerminal={onOpenRow}

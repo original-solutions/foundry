@@ -28,7 +28,7 @@ import { reply } from "./reply";
 import { Said } from "./Said";
 import { BOARD_BUSY_EVERY } from "./poll";
 import { useCardChanges, useCardPr, useCardRereads, useOnScreen } from "./cardChanges";
-import { TerminalLink } from "./TerminalLink";
+import { TerminalLink, useOpenTerminal } from "./TerminalLink";
 import { LayoutSwitch, loadLayout, sameShown, saveLayout, WorkspaceLine, type Layout, type ShownProps } from "./BoardList";
 import { Timeline } from "./Timeline";
 import { ProjectFace } from "./ProjectFace";
@@ -174,11 +174,7 @@ export function Board({
   const wide = useMediaQuery(MD, true);
   const covered = !wide && peeked !== undefined && locate(fleetWide, peeked) !== undefined;
   const peekingValue = useMemo(() => ({ peeked, peek }), [peeked, peek]);
-  const navigate = useNavigate();
-  const openTerminal = useCallback(
-    (terminalId: string) => void navigate({ to: "/terminals/$terminalId", params: { terminalId } }),
-    [navigate],
-  );
+  const openTerminal = useOpenTerminal();
   const knownHere = !terminals || here !== undefined;
   const latestChanges = useRef(onChanges);
   useEffect(() => {
