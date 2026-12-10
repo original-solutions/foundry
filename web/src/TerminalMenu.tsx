@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Dialog, DropdownMenu } from "radix-ui";
-import { cloneElement, createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type MouseEvent, type PointerEvent, type ReactElement, type ReactNode, type SyntheticEvent } from "react";
+import { cloneElement, createContext, Fragment, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ComponentType, type MouseEvent, type PointerEvent, type ReactElement, type ReactNode, type SyntheticEvent } from "react";
 import { closeTerminal, machineQuery, startShell, type Blockers } from "./api";
 import { couldNot } from "./labels";
 import { ArchiveDialog, useArchive, useLeaving } from "./Archive";
@@ -37,17 +37,24 @@ export interface Context extends Actions {
 
 export const ARCHIVED_FOR = 6000;
 
-type OpenMenu = { x: number; y: number } & ({ kind: "terminal"; id: string; place?: Place } | { kind: "workspace"; workspace: string });
+type OpenMenu = { x: number; y: number; by: string } & ({ kind: "terminal"; id: string; place?: Place } | { kind: "workspace"; workspace: string });
+
+interface Opening {
+  x: number;
+  y: number;
+  from: HTMLElement;
+  by: string;
+}
 
 interface MenuOpener {
   knows: (terminal: string) => boolean;
-  openTerminal: (id: string, place: Place | undefined, x: number, y: number, from: HTMLElement) => void;
-  openWorkspace: (workspace: string, x: number, y: number, from: HTMLElement) => void;
+  openTerminal: (id: string, place: Place | undefined, at: Opening) => void;
+  openWorkspace: (workspace: string, at: Opening) => void;
 }
 
 const Terminals = createContext<Context | undefined>(undefined);
 const Opener = createContext<MenuOpener | undefined>(undefined);
-const OpenedTerminal = createContext<string | undefined>(undefined);
+const OpenedBy = createContext<string | undefined>(undefined);
 
 const LONG_PRESS_MS = 700;
 
@@ -149,15 +156,15 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
     };
     return {
       knows: (terminal) => !!locate(machinesRef.current, terminal),
-      openTerminal: (id, place, x, y, from) => open({ kind: "terminal", id, place, x, y }, from),
-      openWorkspace: (workspace, x, y, from) => open({ kind: "workspace", workspace, x, y }, from),
+      openTerminal: (id, place, { x, y, from, by }) => open({ kind: "terminal", id, place, x, y, by }, from),
+      openWorkspace: (workspace, { x, y, from, by }) => open({ kind: "workspace", workspace, x, y, by }, from),
     };
   }, []);
   const openFound = openMenu?.kind === "terminal" ? locate(machines, openMenu.id) : undefined;
   const openOwner = openMenu?.kind === "workspace" ? machines.find((m) => m.workspaces.some((w) => w.id === openMenu.workspace)) : undefined;
   const openWorkspace = openMenu?.kind === "workspace" ? openOwner?.workspaces.find((w) => w.id === openMenu.workspace) : undefined;
   if (openMenu && !openFound && !openWorkspace) setOpenMenu(undefined);
-  const openedTerminalId = openMenu?.kind === "terminal" && openFound ? openMenu.id : undefined;
+  const openedBy = openMenu && (openFound || openWorkspace) ? openMenu.by : undefined;
   const target = asking ? locate(machines, asking) : undefined;
   const shown = asks.flatMap((a) => {
     const owner = machines.find((m) => m.workspaces.some((w) => w.id === a.workspace));
@@ -167,9 +174,9 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
   return (
     <Terminals.Provider value={context}>
       <Opener.Provider value={opener}>
-        <OpenedTerminal.Provider value={openedTerminalId}>
+        <OpenedBy.Provider value={openedBy}>
           {children}
-        </OpenedTerminal.Provider>
+        </OpenedBy.Provider>
       </Opener.Provider>
       {openMenu && (openFound || openWorkspace) && (
         <DropdownMenu.Root modal={false} open onOpenChange={(next) => { if (!next) setOpenMenu(undefined); }}>
@@ -404,7 +411,9 @@ interface TriggerProps {
   "data-state"?: string;
 }
 
-function useMenuTrigger(child: ReactElement<TriggerProps>, extraClass: string, take: (event: SyntheticEvent) => boolean, open: (x: number, y: number, from: HTMLElement) => void): TriggerProps {
+function useMenuTrigger(child: ReactElement<TriggerProps>, extraClass: string, take: (event: SyntheticEvent) => boolean, open: (at: Opening) => void): TriggerProps {
+  const by = useId();
+  const openedBy = useContext(OpenedBy);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const cancel = () => {
     clearTimeout(timer.current);
@@ -414,6 +423,7 @@ function useMenuTrigger(child: ReactElement<TriggerProps>, extraClass: string, t
   const { props } = child;
   return {
     className: props.className ? `${props.className} ${extraClass}` : extraClass,
+    "data-state": openedBy === by ? "open" : "closed",
     onPointerDown: (event) => {
       if (event.pointerType !== "mouse" && take(event)) {
         cancel();
@@ -421,7 +431,7 @@ function useMenuTrigger(child: ReactElement<TriggerProps>, extraClass: string, t
         const from = event.currentTarget as HTMLElement;
         timer.current = setTimeout(() => {
           timer.current = undefined;
-          open(clientX, clientY, from);
+          open({ x: clientX, y: clientY, from, by });
         }, LONG_PRESS_MS);
       }
       props.onPointerDown?.(event);
@@ -442,7 +452,7 @@ function useMenuTrigger(child: ReactElement<TriggerProps>, extraClass: string, t
       cancel();
       if (take(event)) {
         event.preventDefault();
-        open(event.clientX, event.clientY, event.currentTarget as HTMLElement);
+        open({ x: event.clientX, y: event.clientY, from: event.currentTarget as HTMLElement, by });
       }
       props.onContextMenu?.(event);
     },
@@ -451,16 +461,15 @@ function useMenuTrigger(child: ReactElement<TriggerProps>, extraClass: string, t
 
 export function TerminalMenu({ id, place, children }: { id: string; place?: Place; children: ReactElement }) {
   const opener = useContext(Opener);
-  const openedId = useContext(OpenedTerminal);
   const child = children as ReactElement<TriggerProps>;
   const take = (event: SyntheticEvent) => {
     if (!opener?.knows(id)) return false;
     claimed.add(event.nativeEvent);
     return true;
   };
-  const trigger = useMenuTrigger(child, "[-webkit-touch-callout:none] data-[state=open]:bg-neutral-800", take, (x, y, from) => opener?.openTerminal(id, place, x, y, from));
+  const trigger = useMenuTrigger(child, "[-webkit-touch-callout:none] data-[state=open]:bg-neutral-800", take, (at) => opener?.openTerminal(id, place, at));
   if (!opener) return children;
-  return cloneElement(child, { ...trigger, "data-state": openedId === id ? "open" : child.props["data-state"] });
+  return cloneElement(child, trigger);
 }
 
 const claimed = new WeakSet<Event>();
@@ -468,7 +477,7 @@ const claimed = new WeakSet<Event>();
 export function WorkspaceMenu({ workspace, children }: { workspace: WorkspaceView; children: ReactElement }) {
   const opener = useContext(Opener);
   const child = children as ReactElement<TriggerProps>;
-  const trigger = useMenuTrigger(child, "[-webkit-touch-callout:none]", (event) => !claimed.has(event.nativeEvent), (x, y, from) => opener?.openWorkspace(workspace.id, x, y, from));
+  const trigger = useMenuTrigger(child, "[-webkit-touch-callout:none]", (event) => !claimed.has(event.nativeEvent), (at) => opener?.openWorkspace(workspace.id, at));
   if (!opener) return children;
   return cloneElement(child, trigger);
 }

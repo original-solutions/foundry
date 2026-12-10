@@ -136,17 +136,18 @@ describe("TerminalMenu", () => {
     const card = screen.getByRole("article", { name: "fix login" });
     const link = row("row t1");
     expect(screen.queryByRole("menu")).toBeNull();
-    expect(link.getAttribute("data-state")).toBeNull();
+    expect(link.getAttribute("data-state")).toBe("closed");
 
     link.focus();
     fireEvent.contextMenu(link);
     const termMenu = await screen.findByRole("menu");
     expect(within(termMenu).getAllByRole("menuitem").map((i) => i.textContent)).toContain("Open");
     expect(link.getAttribute("data-state")).toBe("open");
+    expect(card.getAttribute("data-state")).toBe("closed");
 
     fireEvent.keyDown(termMenu, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    expect(link.getAttribute("data-state")).toBeNull();
+    expect(link.getAttribute("data-state")).toBe("closed");
     expect(document.activeElement).toBe(link);
 
     fireEvent.contextMenu(card);
@@ -154,6 +155,22 @@ describe("TerminalMenu", () => {
     const wsItems = within(wsMenu).getAllByRole("menuitem").map((i) => i.textContent);
     expect(wsItems).toContain("Changes in fix login");
     expect(wsItems).not.toContain("Open");
+  });
+
+  it("marks open only the trigger that opened the menu, not other rows for the same terminal", async () => {
+    daemon();
+    await showCard(ended, ["t1", "t1"]);
+    const [first, second] = screen.getAllByRole("link", { name: "row t1" });
+    const card = screen.getByRole("article", { name: "fix login" });
+    fireEvent.contextMenu(first);
+    await screen.findByRole("menu");
+    expect([first, second, card].map((el) => el.getAttribute("data-state"))).toEqual(["open", "closed", "closed"]);
+
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    fireEvent.contextMenu(card);
+    await screen.findByRole("menu");
+    expect([first, second, card].map((el) => el.getAttribute("data-state"))).toEqual(["closed", "closed", "open"]);
   });
 
   it("opens the card's menu when a row's terminal is not in the fleet", async () => {
@@ -248,8 +265,8 @@ async function showCard(records: AnyRecord[], rows = ["t1"]) {
         <TerminalActions machines={machines} stale={false} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
           <WorkspaceMenu workspace={machines[0].workspaces[0]}>
             <article aria-label="fix login">
-              {rows.map((id) => (
-                <TerminalMenu key={id} id={id}>
+              {rows.map((id, i) => (
+                <TerminalMenu key={`${id}-${i}`} id={id}>
                   <a href={`/terminals/${id}`}>{`row ${id}`}</a>
                 </TerminalMenu>
               ))}

@@ -8,12 +8,15 @@ Every terminal row and every workspace card had its own Radix `ContextMenu`. Wit
 
 ## Decision
 
-`TerminalActions` holds one `DropdownMenu` for all row and card menus. It anchors the menu to a zero-size span at the pointer and keeps only the terminal or workspace id it opened for. Each render looks that id up in the current fleet, and the menu closes once the id is gone. `useMenuTrigger` gives a row or card its right-click and its 700 ms touch long-press, cancelled by pointer up, move or cancel. `TerminalMenu` and `WorkspaceMenu` build on it. A row claims the event only when its terminal is in the fleet, so the card menu under it opens otherwise. Escape returns focus to the element that opened the menu. A new right-click menu goes through `useMenuTrigger` and the shared menu, not a `ContextMenu` of its own. A menu opened from a button, like `TerminalMenuButton`, stays a plain `DropdownMenu` with its own trigger.
+`TerminalActions` holds one `DropdownMenu` for all row and card menus. It anchors the menu to a zero-size span at the pointer and keeps only the terminal or workspace id it opened for. Each render looks that id up in the current fleet, and the menu closes once the id is gone. `useMenuTrigger` gives a row or card its right-click and its 700 ms touch long-press, cancelled by pointer up, move or cancel. It also sets the trigger's `data-state` to `open` or `closed` as a Radix trigger would, keyed on the trigger that opened the menu, so a terminal shown twice lights up only where it was clicked. `TerminalMenu` and `WorkspaceMenu` build on it. A row claims the event only when its terminal is in the fleet, so the card menu under it opens otherwise. Escape returns focus to the element that opened the menu.
+
+`useMenuTrigger` stays private to `TerminalMenu.tsx`, because the shared menu only knows what to show for a terminal or a workspace. A new right-click menu on a row or card adds a kind to `OpenMenu`, its entries to `TerminalActions` and a trigger component beside `TerminalMenu`, all in that file. It never gets a `ContextMenu` of its own. A menu opened from a button, like `TerminalMenuButton`, stays a plain `DropdownMenu` with its own trigger.
 
 ## Code
 
 - `web/src/TerminalMenu.tsx`: `TerminalActions`
 - `web/src/TerminalMenu.tsx`: `useMenuTrigger`
+- `web/src/TerminalMenu.tsx`: `OpenMenu`
 - `web/src/TerminalMenu.tsx`: `TerminalMenu`
 - `web/src/TerminalMenu.tsx`: `WorkspaceMenu`
 - `web/src/TerminalMenu.tsx`: `TerminalMenuButton`
