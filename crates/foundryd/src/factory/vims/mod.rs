@@ -2817,6 +2817,33 @@ mod tests {
         }
 
         #[test]
+        fn an_exec_that_carries_stdin_and_streams_only_its_start_is_no_answer() {
+            let streamed = real::exec_streamed("op_started", WS, "out\n", 0);
+            let started = streamed.lines().next().expect("a started event");
+            for (what, exec) in carrying_stdin() {
+                for code in [0, 1] {
+                    let fake = FakeVims::new();
+                    fake.on("exec", Reply::exit(code, format!("{started}\n"), ""));
+                    let failed = fake.exec(WS, &exec, KEY);
+                    assert!(
+                        matches!(&failed, Err(VimsError::Unknown { .. })),
+                        "{what} exiting {code}: {failed:?}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn a_stream_of_only_its_operation_event_is_read_as_that_operation() {
+            let streamed = real::exec_streamed("op_waited", WS, "out\n", 3);
+            let event = streamed.lines().last().expect("an operation event");
+            let operation = Operation::read(event).expect("the operation");
+            assert_eq!(operation.id, "op_waited");
+            assert_eq!(operation.state, OpState::Finished);
+            assert_eq!(operation.exit_code, Some(3));
+        }
+
+        #[test]
         fn an_exec_that_carries_stdin_and_fails_with_no_operation_is_no_answer() {
             for (what, exec) in carrying_stdin() {
                 let fake = FakeVims::new();
