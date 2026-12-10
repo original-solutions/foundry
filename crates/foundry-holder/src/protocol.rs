@@ -141,6 +141,24 @@ impl Request {
             other => Err(Error::Kind(other)),
         }
     }
+
+    pub fn decode_bytes(payload: Bytes) -> Result<Self, Error> {
+        let (kind, body) = open(&payload)?;
+        match kind {
+            ATTACH => Ok(Request::Attach),
+            INPUT => Ok(Request::Input(payload.slice(2..))),
+            RESIZE => match body {
+                [c0, c1, r0, r1] => Ok(Request::Resize {
+                    cols: u16::from_be_bytes([*c0, *c1]),
+                    rows: u16::from_be_bytes([*r0, *r1]),
+                }),
+                _ => Err(Error::Malformed("resize")),
+            },
+            STATUS => Ok(Request::Status),
+            CLOSE => Ok(Request::Close),
+            other => Err(Error::Kind(other)),
+        }
+    }
 }
 
 impl Reply {
@@ -204,6 +222,31 @@ impl Reply {
         }
     }
 
+    pub fn decode_bytes(payload: Bytes) -> Result<Self, Error> {
+        let (kind, body) = open(&payload)?;
+        match kind {
+            SNAPSHOT => match body.split_first_chunk::<8>() {
+                Some((start, _)) => Ok(Reply::Snapshot {
+                    start: u64::from_be_bytes(*start),
+                    bytes: payload.slice(10..),
+                }),
+                None => Err(Error::Malformed("snapshot")),
+            },
+            OUTPUT => Ok(Reply::Output(payload.slice(2..))),
+            STATUS_REPLY => match body {
+                [0] => Ok(Reply::Status(ChildStatus::Running)),
+                [1, a, b, c, d] => Ok(Reply::Status(ChildStatus::Exited(i32::from_be_bytes([
+                    *a, *b, *c, *d,
+                ])))),
+                _ => Err(Error::Malformed("status")),
+            },
+            REFUSED => String::from_utf8(body.to_vec())
+                .map(Reply::Refused)
+                .map_err(|_| Error::Malformed("refusal")),
+            other => Err(Error::Kind(other)),
+        }
+    }
+
     /// The kind, a short inline head and the body, so a large body is copied once into its frame.
     fn parts(&self) -> (u8, [u8; 8], usize, &[u8]) {
         match self {
@@ -223,7 +266,7 @@ impl Reply {
 pub async fn read_request<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Request>, Error> {
     read_payload(r)
         .await?
-        .map(|payload| Request::decode(&payload))
+        .map(|payload| Request::decode_bytes(Bytes::from(payload)))
         .transpose()
 }
 
@@ -231,8 +274,68 @@ pub async fn read_request<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Requ
 pub async fn read_reply<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Reply>, Error> {
     read_payload(r)
         .await?
-        .map(|payload| Reply::decode(&payload))
+        .map(|payload| Reply::decode_bytes(Bytes::from(payload)))
         .transpose()
+}
+
+pub async fn read_reply_discarding_data<R: AsyncRead + Unpin>(
+    r: &mut R,
+    scratch: &mut [u8],
+) -> Result<Option<Reply>, Error> {
+    let mut len = [0u8; 4];
+    if !read_or_end(r, &mut len).await? {
+        return Ok(None);
+    }
+    let len = u32::from_be_bytes(len) as usize;
+    if len > MAX_FRAME {
+        return Err(Error::TooLarge(len));
+    }
+    if len < 2 {
+        let mut rest = vec![0u8; len];
+        if !read_or_end(r, &mut rest).await? {
+            return Ok(None);
+        }
+        return Reply::decode(&rest).map(Some);
+    }
+    let mut head = [0u8; 2];
+    if !read_or_end(r, &mut head).await? {
+        return Ok(None);
+    }
+    let [version, kind] = head;
+    if version != VERSION {
+        return Err(Error::Version(version));
+    }
+    let body_len = len - 2;
+    if kind == OUTPUT || (kind == SNAPSHOT && body_len >= 8) {
+        let mut left = body_len;
+        while left > 0 {
+            let take = left.min(scratch.len());
+            if !read_or_end(r, &mut scratch[..take]).await? {
+                return Ok(None);
+            }
+            left -= take;
+        }
+        return Ok(Some(Reply::Output(Bytes::new())));
+    }
+    let mut payload = vec![0u8; len];
+    payload[0] = version;
+    payload[1] = kind;
+    if !read_or_end(r, &mut payload[2..]).await? {
+        return Ok(None);
+    }
+    Reply::decode_bytes(Bytes::from(payload)).map(Some)
+}
+
+pub fn try_parse_output_frame(buf: &[u8]) -> Option<(usize, &[u8])> {
+    let head: [u8; 4] = buf.get(..4)?.try_into().ok()?;
+    let len = u32::from_be_bytes(head) as usize;
+    if !(2..=MAX_FRAME).contains(&len) || buf.len() < 4 + len {
+        return None;
+    }
+    if buf[4] != VERSION || buf[5] != OUTPUT {
+        return None;
+    }
+    Some((4 + len, &buf[6..4 + len]))
 }
 
 pub async fn write_request<W: AsyncWrite + Unpin>(

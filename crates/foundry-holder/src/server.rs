@@ -7,7 +7,7 @@
 //! A child is therefore never blocked by a slow reader, and memory stays bounded with or without
 //! clients.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::AsFd as _;
@@ -25,8 +25,8 @@ use foundry_holder::pty::{self, Pty};
 use foundry_holder::scrollback::{MAX_BYTES, Scrollback};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
-use tokio::io::AsyncWriteExt as _;
 use tokio::io::unix::AsyncFd;
+use tokio::io::{AsyncWriteExt as _, BufReader};
 use tokio::net::unix::OwnedWriteHalf;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -124,8 +124,12 @@ impl Client {
         if state.unsent.len() + state.writing + frame.len() > self.allowance {
             return false;
         }
+        let wake = state.unsent.is_empty();
         state.unsent.extend_from_slice(frame);
-        self.outbox.ready.notify_one();
+        drop(state);
+        if wake {
+            self.outbox.ready.notify_one();
+        }
         true
     }
 
@@ -222,7 +226,7 @@ enum Flow {
 struct Terminal {
     scrollback: Scrollback,
     clients: HashMap<u64, Client>,
-    input: Vec<u8>,
+    input: VecDeque<u8>,
     frame_buf: Vec<u8>,
     exit: Option<i32>,
 }
@@ -259,17 +263,31 @@ async fn serve(
         tokio::select! {
             ready = master.readable(), if reading => {
                 let mut guard = ready?;
-                match guard.try_io(|fd| read(fd.get_ref(), &mut buf)) {
-                    Ok(Ok(n)) if n > 0 => term.output(&buf[..n]),
+                let mut filled = 0usize;
+                let mut eof = false;
+                while filled < buf.len() {
+                    match guard.try_io(|fd| read(fd.get_ref(), &mut buf[filled..])) {
+                        Ok(Ok(n)) if n > 0 => filled += n,
+                        Ok(_) => {
+                            eof = true;
+                            break;
+                        }
+                        Err(_would_block) => break,
+                    }
+                }
+                if filled > 0 {
+                    term.output(&buf[..filled]);
+                }
+                if eof {
                     // The holder keeps the slave open, so this is not expected. Stop reading
                     // rather than spin on a master that is always readable.
-                    Ok(_) => reading = false,
-                    Err(_would_block) => {}
+                    reading = false;
                 }
             }
             ready = master.writable(), if !term.input.is_empty() => {
                 let mut guard = ready?;
-                match guard.try_io(|fd| write(fd.get_ref(), &term.input)) {
+                let (front, _) = term.input.as_slices();
+                match guard.try_io(|fd| write(fd.get_ref(), front)) {
                     Ok(Ok(n)) => {
                         term.input.drain(..n);
                     }
@@ -325,7 +343,8 @@ impl Terminal {
     }
 
     fn connect(&mut self, id: u64, stream: UnixStream, events: mpsc::Sender<Event>) {
-        let (mut rd, wr) = stream.into_split();
+        let (rd, wr) = stream.into_split();
+        let mut rd = BufReader::with_capacity(8 * 1024, rd);
         let outbox = Arc::new(Outbox::default());
         let writer = tokio::spawn({
             let outbox = outbox.clone();
@@ -359,19 +378,39 @@ impl Terminal {
     fn handle(&mut self, id: u64, request: Request, master: &File) -> Flow {
         match request {
             Request::Attach => {
-                let mut frame = Vec::new();
-                Reply::encode_snapshot_from(
-                    self.scrollback.start(),
-                    self.scrollback.len(),
-                    |dst| self.scrollback.snapshot_into(dst),
-                    &mut frame,
-                );
+                let snap_len = 14 + self.scrollback.len();
+                let mut drop_client = false;
                 if let Some(client) = self.clients.get_mut(&id) {
                     client.attached = true;
-                    client.allowance = MAX_BACKLOG + frame.len();
+                    client.allowance = MAX_BACKLOG + snap_len;
+                    let mut state = client.outbox.lock();
+                    if state.unsent.len() + state.writing + snap_len > client.allowance {
+                        drop_client = true;
+                    } else if state.unsent.is_empty() {
+                        Reply::encode_snapshot_from(
+                            self.scrollback.start(),
+                            self.scrollback.len(),
+                            |dst| self.scrollback.snapshot_into(dst),
+                            &mut state.unsent,
+                        );
+                        drop(state);
+                        client.outbox.ready.notify_one();
+                    } else {
+                        let mut frame = Vec::new();
+                        Reply::encode_snapshot_from(
+                            self.scrollback.start(),
+                            self.scrollback.len(),
+                            |dst| self.scrollback.snapshot_into(dst),
+                            &mut frame,
+                        );
+                        state.unsent.extend_from_slice(&frame);
+                        drop(state);
+                        client.outbox.ready.notify_one();
+                    }
                 }
-                self.send_frame(id, &frame);
-                if let Some(code) = self.exit {
+                if drop_client {
+                    self.clients.remove(&id);
+                } else if let Some(code) = self.exit {
                     self.send(id, Reply::Status(ChildStatus::Exited(code)));
                 }
             }
@@ -382,7 +421,7 @@ impl Terminal {
                     format!("input refused: over {MAX_PENDING_INPUT} bytes the child has not read"),
                 );
             }
-            Request::Input(bytes) => self.input.extend_from_slice(&bytes),
+            Request::Input(bytes) => self.input.extend(&bytes),
             Request::Resize { cols, rows } => {
                 if cols > 0 && rows > 0 {
                     let _ = pty::set_size(master.as_fd(), cols, rows);
