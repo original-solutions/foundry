@@ -16,13 +16,14 @@ A viewer says the size of its screen when it attaches, in the socket's `cols` an
 - A cursor move follows each wide or combining character, because xterm.js and `alacritty_terminal` disagree on the width of some of them.
 - A redraw that is no smaller than the kept bytes, or that fails, sends the kept bytes.
 - A size wider than 500 columns or taller than 300 rows is not drawn, and its viewer gets the kept bytes. A daemon draws one screen at a time, and a redraw keeps its turn until it ends, even when its viewer has left. A daemon never holds more than one redrawn terminal, of at most 500 columns by 300 rows with 10,000 lines of scrollback.
+- `RedrawCache` keeps the last 32 redraws, keyed by the kept bytes' SHA-256 and length and the size, and no more than 8 MiB of redrawn bytes in all. Viewers that attach with the same bytes and size share one redraw: the first one draws, and the rest wait for it and get its result. A redraw that has its turn finishes and is shared even when its viewer left; a viewer that leaves while still waiting for the turn draws nothing, and a viewer still waiting draws instead. The bytes are hashed off the async workers. A redraw that failed is not kept. New output changes the kept bytes and so the key, so a stale screen is never sent.
 - An opener that sends a size also reads a deflated snapshot, so the owner deflates it and marks the frame `deflated`. An opener that sends none gets the kept bytes, plain. An older owner ignores the size and sends them plain, which a newer opener reads.
 
 `alacritty_terminal` was chosen over `vt100` because `vt100` drops hyperlinks, strikethrough and underline styles.
 
 ## Code
 
-- `crates/foundryd/src/redraw.rs`: `redrawn`, `redraw`, `unfinished`, `NeverHeld`, `drawable`
+- `crates/foundryd/src/redraw.rs`: `redrawn`, `redraw`, `unfinished`, `NeverHeld`, `drawable`, `RedrawCache`
 - `crates/foundryd/src/terminals.rs`: `Open::redrawn`
 - `crates/foundryd/src/sync/relay.rs`: `serve`, `open_terminal`
 - `crates/foundryd/src/api/terminals.rs`: `Viewer`
