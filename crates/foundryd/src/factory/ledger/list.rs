@@ -27,17 +27,14 @@ impl Ledger {
     pub fn runs(&self, repo: &str) -> Result<Vec<RunInfo>, StoreError> {
         let key = repo.to_ascii_lowercase();
         let revision = self.lock().revision()?;
-        if let Some(revision) = revision {
+        {
             let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(hit) = cache.at(revision).and_then(|c| c.runs.get(&key)) {
                 return Ok(hit.clone());
             }
         }
         let listed = runs_with_events(&self.store, repo)?;
-        if !listed.has_unreadable
-            && let Some(revision) = revision
-            && self.lock().revision()? == Some(revision)
-        {
+        if !listed.has_unreadable && self.lock().revision()? == revision {
             let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
             let cache = cache.at_mut(revision);
             cache.runs.insert(key, listed.runs.clone());

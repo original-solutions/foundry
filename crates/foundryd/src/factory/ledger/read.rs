@@ -24,7 +24,7 @@ impl Ledger {
     pub fn read(&self, run: &RunId) -> Result<Vec<RunEvent>, StoreError> {
         let store = self.lock();
         let revision = store.revision()?;
-        if let Some(revision) = revision {
+        {
             let cache = self
                 .cache
                 .lock()
@@ -34,7 +34,7 @@ impl Ledger {
             }
         }
         let read = events(&store, run)?;
-        if let Some(revision) = revision {
+        {
             let mut cache = self
                 .cache
                 .lock()

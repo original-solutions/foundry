@@ -320,12 +320,8 @@ impl Store {
         self.db.changes()
     }
 
-    pub fn revision(&self) -> Result<Option<(u64, i64)>, StoreError> {
-        #[cfg(test)]
-        if !self.faults.borrow().is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(self.db.revision()?))
+    pub fn revision(&self) -> Result<(u64, i64), StoreError> {
+        self.db.revision()
     }
 
     pub(crate) fn fleet_revision(&self) -> Result<(u64, i64), StoreError> {

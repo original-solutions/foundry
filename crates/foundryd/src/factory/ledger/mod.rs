@@ -288,10 +288,10 @@ impl Ledger {
         if applied == Applied::Stored {
             tally.take(self.me, version, &written);
             tally.settle();
-            let after = store.revision().ok().flatten();
+            let after = store.revision().ok();
             let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-            match (before, after) {
-                (Some(before), Some(after)) if cache.at(before).is_some() => {
+            match after {
+                Some(after) if cache.at(before).is_some() => {
                     cache.revision = Some(after);
                     cache.events.remove(run);
                     cache.runs.remove(&run.repo().to_ascii_lowercase());
