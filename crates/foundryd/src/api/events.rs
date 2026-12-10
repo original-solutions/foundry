@@ -53,19 +53,16 @@ async fn cached_state_for(
     online: &BTreeSet<MachineId>,
 ) -> Result<CachedState, StoreError> {
     let protocols = api.peers.protocols();
-    let rev = store_revision(&api.store).await?;
-    if let Some(revision) = rev
-        && let Some(cached) = lock(&api.state_cache)
-            .as_ref()
-            .filter(|c| {
-                c.revision == Some(revision) && c.online == *online && c.protocols == protocols
-            })
-            .cloned()
+    let revision = store_revision(&api.store).await?;
+    if let Some(cached) = lock(&api.state_cache)
+        .as_ref()
+        .filter(|c| c.revision == Some(revision) && c.online == *online && c.protocols == protocols)
+        .cloned()
     {
         return Ok(cached);
     }
     let ((state, versions, held_at), revision) =
-        at_one_revision(&api.store, rev, full_state_for(api, online)).await?;
+        at_one_revision(&api.store, revision, full_state_for(api, online)).await?;
     let (seq, held, state_protocols) = match &state {
         UiMessage::State {
             settings,
@@ -423,11 +420,10 @@ struct EventsMeta {
 }
 
 async fn load_events_meta(api: &Api) -> Result<EventsMeta, StoreError> {
-    let rev = store_revision(&api.store).await?;
-    if let Some(revision) = rev
-        && let Some(shared) = lock(&api.events_cache)
-            .as_ref()
-            .filter(|s| s.revision == Some(revision))
+    let revision = store_revision(&api.store).await?;
+    if let Some(shared) = lock(&api.events_cache)
+        .as_ref()
+        .filter(|s| s.revision == Some(revision))
     {
         return Ok(EventsMeta {
             revision: Some(revision),
@@ -460,7 +456,7 @@ async fn load_events_meta(api: &Api) -> Result<EventsMeta, StoreError> {
         Ok((versions, settings, factory_at, relay_at, helds))
     });
     let ((versions, settings, factory_at, relay_at, helds), cached_rev) =
-        at_one_revision(&api.store, rev, load).await?;
+        at_one_revision(&api.store, revision, load).await?;
     *lock(&api.events_cache) = Some(SharedEvents {
         revision: cached_rev,
         versions: versions.clone(),
@@ -1524,10 +1520,10 @@ mod factory_events {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_uncached_events_read_reuses_settings_and_helds_that_did_not_change() {
         let served = serve().await;
-        crate::sync::lock(&served.store).fail(crate::store::Op::Since, usize::MAX);
         let first = load_events_meta(&served.api).await.unwrap();
-        assert_eq!(first.revision, None);
+        write_workspace(&served);
         let second = load_events_meta(&served.api).await.unwrap();
+        assert_ne!(first.revision, second.revision);
         assert!(Arc::ptr_eq(&first.settings, &second.settings));
         assert!(Arc::ptr_eq(&first.helds, &second.helds));
         served.write_status(served.me, holding(1, None));
@@ -1572,6 +1568,23 @@ mod factory_events {
         assert_eq!(warned, 1, "{:?}", logged.warnings());
         assert_eq!(crate::sync::lock(&served.store).revision().unwrap(), before);
         assert!(!changes.has_changed().unwrap());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_load_keeps_its_revision_only_when_no_write_lands_during_it() {
+        let served = serve().await;
+        let before = store_revision(&served.store).await.unwrap();
+        let ((), kept) = at_one_revision(&served.store, before, async { Ok(()) })
+            .await
+            .unwrap();
+        assert_eq!(kept, Some(before));
+        let ((), kept) = at_one_revision(&served.store, before, async {
+            write_workspace(&served);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(kept, None);
     }
 
     mod heard_without_a_write {

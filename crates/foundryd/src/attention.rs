@@ -1310,11 +1310,10 @@ impl Attention {
     /// offline" item.
     pub async fn items(&self) -> Result<Vec<Item>, StoreError> {
         let online = self.peers.online();
-        let rev = store_revision(&self.store).await?;
+        let revision = store_revision(&self.store).await?;
         let pure_store = self.quiet.is_none() && self.marks.is_none();
 
-        let hit = rev
-            .and_then(|revision| self.cached(&mut lock(&self.held), revision, &online, pure_store));
+        let hit = self.cached(&mut lock(&self.held), revision, &online, pure_store);
 
         let (fleet, statuses, relay, save_rev) = match hit {
             Some(Hit::Base { base, fleet }) => {
@@ -1332,7 +1331,7 @@ impl Attention {
                 fleet,
                 statuses,
                 relay,
-            }) => (fleet, statuses, relay, rev),
+            }) => (fleet, statuses, relay, Some(revision)),
             None => {
                 let load = on_store(&self.store, {
                     let (held, online) = (Arc::clone(&self.held), online.clone());
@@ -1360,7 +1359,7 @@ impl Attention {
                     }
                 });
                 let ((records, settings, statuses, relay), save_rev) =
-                    at_one_revision(&self.store, rev, load).await?;
+                    at_one_revision(&self.store, revision, load).await?;
                 let fleet = Arc::new(Fleet {
                     me: self.me,
                     records,
