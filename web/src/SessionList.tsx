@@ -1,5 +1,5 @@
-import { Link } from "@tanstack/react-router";
-import { useEffect, useEffectEvent, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
+import { memo, useCallback, useEffect, useEffectEvent, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
 import { byUrgency, rows, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import type { Glyph } from "./labels";
 import { factoryBadge } from "./FactoryMark";
@@ -226,6 +226,16 @@ export function SessionList({ machines, selected, docked, page = false, focus, o
   const ref = useRef<HTMLElement>(null);
   const count = groups.reduce((n, g) => n + g.items.length, 0);
   const [focused, setFocused] = useState<string>();
+  const onFocusRow = useCallback((id: string) => setFocused(id), []);
+  const navigate = useNavigate();
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const onOpenRow = useCallback(
+    (terminalId: string) => {
+      onPick();
+      void navigate({ to: "/terminals/$terminalId", params: { terminalId } });
+    },
+    [navigate, onPick],
+  );
   const ids = groups.flatMap((g) => (shut(g) ? [] : g.items.map((i) => i.row.terminal)));
   const stop = [focused, selected].find((id) => id !== undefined && ids.includes(id)) ?? ids[0];
 
@@ -335,15 +345,16 @@ export function SessionList({ machines, selected, docked, page = false, focus, o
               <ul id={id} hidden={hidden}>
                 {!hidden &&
                   items.map(({ row, workspace, machine }) => (
-                    <li key={row.terminal}>
+                    <li key={row.terminal} className="[content-visibility:auto] [contain-intrinsic-size:auto_44px]">
                       <SessionRow
                         row={row}
                         workspace={workspace}
                         machine={many && !onOneMachine ? machine : undefined}
                         current={row.terminal === selected}
+                        activePage={pathname === `/terminals/${encodeURIComponent(row.terminal)}`}
                         stop={row.terminal === stop}
-                        onFocus={() => setFocused(row.terminal)}
-                        onPick={onPick}
+                        onFocusTerminal={onFocusRow}
+                        onOpenTerminal={onOpenRow}
                       />
                     </li>
                   ))}
@@ -364,39 +375,70 @@ function Chevron({ open }: { open: boolean }) {
   );
 }
 
-function SessionRow({
-  row,
-  workspace,
-  machine,
-  current,
-  stop,
-  onFocus,
-  onPick,
-}: {
+interface SessionRowProps {
   row: Row;
   workspace: WorkspaceView;
   machine?: string;
   current: boolean;
+  activePage: boolean;
   stop: boolean;
-  onFocus: () => void;
-  onPick: () => void;
-}) {
+  onFocusTerminal: (id: string) => void;
+  onOpenTerminal: (id: string) => void;
+}
+
+function sameSessionRowProps(prev: SessionRowProps, next: SessionRowProps): boolean {
+  return (
+    prev.current === next.current &&
+    prev.activePage === next.activePage &&
+    prev.stop === next.stop &&
+    prev.machine === next.machine &&
+    prev.onFocusTerminal === next.onFocusTerminal &&
+    prev.onOpenTerminal === next.onOpenTerminal &&
+    prev.workspace.name === next.workspace.name &&
+    prev.workspace.project === next.workspace.project &&
+    prev.workspace.factory?.issue === next.workspace.factory?.issue &&
+    prev.row.terminal === next.row.terminal &&
+    prev.row.name === next.row.name &&
+    prev.row.title === next.row.title &&
+    prev.row.label === next.row.label &&
+    prev.row.fullLabel === next.row.fullLabel &&
+    prev.row.glyph === next.row.glyph &&
+    prev.row.now?.kind === next.row.now?.kind &&
+    prev.row.now?.text === next.row.now?.text &&
+    prev.row.now?.tool === next.row.now?.tool
+  );
+}
+
+const SessionRow = memo(function SessionRow({
+  row,
+  workspace,
+  machine,
+  current,
+  activePage,
+  stop,
+  onFocusTerminal,
+  onOpenTerminal,
+}: SessionRowProps) {
   const name = `${workspace.name} / ${row.name}: ${row.fullLabel}`;
   const quiet = row.glyph === "done" || row.glyph === "away";
   const issue = workspace.factory?.issue;
   const factoryRow = issue !== undefined;
+  const handleClick = (event: MouseEvent) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    onOpenTerminal(row.terminal);
+  };
   return (
     <TerminalMenu id={row.terminal}>
-      <Link
-        to="/terminals/$terminalId"
-        params={{ terminalId: row.terminal }}
+      <a
+        href={`/terminals/${encodeURIComponent(row.terminal)}`}
         aria-label={name}
-        aria-current={current ? "true" : undefined}
+        aria-current={activePage ? "page" : current ? "true" : undefined}
         title={row.title ? `${name}\n${row.title}` : name}
         data-session={row.terminal}
         tabIndex={stop ? 0 : -1}
-        onFocus={onFocus}
-        onClick={onPick}
+        onFocus={() => onFocusTerminal(row.terminal)}
+        onClick={handleClick}
         className={`grid grid-cols-[0.75rem_minmax(0,1fr)_auto] items-center gap-x-2 rounded-md px-2 py-1.5 hover:bg-neutral-800 focus-visible:outline-2 focus-visible:outline-emerald-400 ${
           current ? "bg-neutral-800 shadow-[inset_2px_0_0] shadow-emerald-400" : ""
         }`}
@@ -425,7 +467,7 @@ function SessionRow({
           <Named name={row.name} title={row.title} step={row.now} />
           {machine && <span className="shrink-0 text-neutral-500">{machine}</span>}
         </span>
-      </Link>
+      </a>
     </TerminalMenu>
   );
-}
+}, sameSessionRowProps);

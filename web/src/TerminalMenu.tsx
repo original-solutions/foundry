@@ -52,7 +52,14 @@ interface MenuOpener {
   openWorkspace: (workspace: string, at: Opening) => void;
 }
 
+export interface CardCommands {
+  archive: (workspace: string) => void;
+  shell: (workspace: string) => void;
+  onNewSession: (workspace: string, name: string) => void;
+}
+
 const Terminals = createContext<Context | undefined>(undefined);
+const Commands = createContext<CardCommands | undefined>(undefined);
 const Opener = createContext<MenuOpener | undefined>(undefined);
 const OpenedBy = createContext<string | undefined>(undefined);
 
@@ -148,6 +155,18 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
     }),
     [machines, stale, current, handlers, here, renaming, start, ask, archive, clearMutate, shellMutate],
   );
+  const contextRef = useRef(context);
+  useEffect(() => {
+    contextRef.current = context;
+  });
+  const commands = useMemo<CardCommands>(
+    () => ({
+      archive: (workspace) => contextRef.current.archive(workspace),
+      shell: (workspace) => contextRef.current.shell(workspace),
+      onNewSession: (workspace, name) => contextRef.current.onNewSession(workspace, name),
+    }),
+    [],
+  );
   const opener = useMemo<MenuOpener>(() => {
     const open = (next: OpenMenu, from: HTMLElement) => {
       returnTo.current = from;
@@ -173,11 +192,13 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
   })[0];
   return (
     <Terminals.Provider value={context}>
-      <Opener.Provider value={opener}>
-        <OpenedBy.Provider value={openedBy}>
-          {children}
-        </OpenedBy.Provider>
-      </Opener.Provider>
+      <Commands.Provider value={commands}>
+        <Opener.Provider value={opener}>
+          <OpenedBy.Provider value={openedBy}>
+            {children}
+          </OpenedBy.Provider>
+        </Opener.Provider>
+      </Commands.Provider>
       {openMenu && (openFound || openWorkspace) && (
         <DropdownMenu.Root modal={false} open onOpenChange={(next) => { if (!next) setOpenMenu(undefined); }}>
           <DropdownMenu.Trigger asChild>
@@ -512,6 +533,10 @@ export function TerminalMenuButton({ id }: { id: string }) {
 
 export function useTerminalActions(): Context | undefined {
   return useContext(Terminals);
+}
+
+export function useCardCommands(): CardCommands | undefined {
+  return useContext(Commands);
 }
 
 function EndDialog({ id, found, onDone }: { id: string; found: Located; onDone: () => void }) {

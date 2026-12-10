@@ -50,13 +50,14 @@ export function LayoutSwitch({ layout, onPick }: { layout: Layout; onPick: (layo
   );
 }
 
-export function WorkspaceLine({ card, showMachine, onChanges, arrived = false }: { card: Card; showMachine: boolean; onChanges: (workspace: string) => void; arrived?: boolean }) {
+export function WorkspaceLine({ card, showMachine, onChanges, arrived = false, leaving, hereId, knownHere }: { card: Card; showMachine: boolean; onChanges: (workspace: string) => void; arrived?: boolean; leaving?: boolean; hereId?: string; knownHere?: boolean; onNavigate?: (terminalId: string) => void }) {
   const id = useId();
   const [ref, onScreen] = useOnScreen<HTMLElement>();
   const { workspace, machine, rows, lead } = card;
-  const here = useTerminalActions()?.here === machine.id;
-  const changes = useCardChanges(card, here && onScreen);
-  const pr = useCardPr(card, onScreen);
+  const terminals = useTerminalActions();
+  const here = (hereId ?? terminals?.here) === machine.id;
+  const changes = useCardChanges(card, here && onScreen, leaving);
+  const pr = useCardPr(card, onScreen, leaving, knownHere);
   const peeking = usePeeking();
   const none = here ? !changes.leaving && !changes.error && changes.data !== undefined && changes.data.files.length === 0 && changes.data.commits.length === 0 : !changes.leaving;
   const shown = rows.slice(0, rows.length > GLYPHS_ROOM ? GLYPHS_ROOM - 1 : GLYPHS_ROOM);
@@ -67,7 +68,7 @@ export function WorkspaceLine({ card, showMachine, onChanges, arrived = false }:
       ref={ref}
       {...(run ? { "aria-label": workspace.name } : { "aria-labelledby": id })}
       data-arrived={arrived || undefined}
-      className={`relative grid grid-cols-[3rem_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 py-2 pr-3 pl-4 transition-colors hover:bg-neutral-800/40 md:grid-cols-[4.5rem_minmax(0,16rem)_minmax(0,1fr)_auto] ${arrived ? "motion-safe:animate-arrive" : ""}`}
+      className={`relative grid grid-cols-[3rem_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 py-2 pr-3 pl-4 transition-colors [content-visibility:auto] [contain-intrinsic-size:auto_44px] hover:bg-neutral-800/40 md:grid-cols-[4.5rem_minmax(0,16rem)_minmax(0,1fr)_auto] ${arrived ? "motion-safe:animate-arrive" : ""}`}
     >
       <span aria-hidden="true" className={`absolute inset-y-0 left-0 w-1 ${lead ? glyphFill[lead.glyph] : "bg-neutral-800"}`} />
       <span className="row-span-2 flex flex-wrap items-center self-start md:row-span-1 md:self-center">
