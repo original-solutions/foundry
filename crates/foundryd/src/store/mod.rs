@@ -253,9 +253,13 @@ impl Writes {
 
     fn commit(&self, tx: rusqlite::Transaction<'_>) -> Result<(), StoreError> {
         tx.commit()?;
+        self.wrote();
+        Ok(())
+    }
+
+    fn wrote(&self) {
         let next = self.count.fetch_add(1, Ordering::AcqRel) + 1;
         let _ = self.changed.send(next);
-        Ok(())
     }
 }
 
@@ -445,6 +449,8 @@ impl Store {
             .conn
             .prepare_cached("UPDATE own_version SET version = version + 1 RETURNING version")?;
         let version: i64 = stmt.query_row([], |row| row.get(0))?;
+        drop(stmt);
+        self.writes.wrote();
         Ok(from_sql(version))
     }
 
@@ -747,6 +753,7 @@ impl Store {
             .conn
             .prepare_cached("INSERT OR IGNORE INTO usage (at, cpu, memory) VALUES (?1, ?2, ?3)")?
             .execute(params![at, cpu, memory])?;
+        self.writes.wrote();
         let slot = self.usage_rollup.get_mut();
         if changed > 0
             && let Some(rollup) = slot
@@ -832,6 +839,7 @@ impl Store {
             .conn
             .prepare_cached("DELETE FROM usage WHERE at < ?1")?
             .execute(params![before])?;
+        self.writes.wrote();
         if changed == 0 || self.usage_rollup.get_mut().is_none() {
             return Ok(());
         }
