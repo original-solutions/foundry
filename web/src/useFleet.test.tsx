@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord, MachineSample, UiMessage } from "./api";
 import { sample, settings, workspace, ME } from "./test-fixtures";
 import { FakeSocket } from "./test-utils";
-import { useFleetCore as useFleet } from "./useFleet";
+import { useFleet } from "./useFleet";
 import { reloadIfStale } from "./fresh";
 
 vi.mock("./fresh", () => ({ reloadIfStale: vi.fn(async () => {}) }));

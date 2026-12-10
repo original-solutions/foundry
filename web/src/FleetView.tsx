@@ -4,7 +4,7 @@ import { machineQuery, type Briefs } from "./api";
 import { fleet, withFactory, type FleetState, type MachineView } from "./fleet";
 import { useMemory, type Remembered } from "./memory";
 import { useBriefs } from "./useBriefs";
-import { useFleetCore, type Link, type TelemetrySnapshot, type TelemetryStore } from "./useFleet";
+import { useFleet, type Link, type TelemetrySnapshot, type TelemetryStore } from "./useFleet";
 
 export interface FleetViewValue {
   sent: FleetState;
@@ -38,7 +38,7 @@ export function useTelemetry(): TelemetrySnapshot | undefined {
 }
 
 export function FleetViewProvider({ children }: { children: ReactNode }) {
-  const { state: sent, connected, link, telemetry } = useFleetCore();
+  const { state: sent, connected, link, telemetry } = useFleet();
   const memory = useMemory(sent, link.lostAt === undefined, telemetry);
   const remembering = !sent.synced && memory !== undefined;
   const state = useMemo<FleetState>(() => (remembering ? { records: memory.records, settings: memory.settings, synced: true, held: {}, capabilities: {} } : sent), [remembering, memory, sent]);

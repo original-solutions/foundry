@@ -65,7 +65,7 @@ function createTelemetryStore() {
   return { store, update };
 }
 
-export function useFleetCore() {
+export function useFleet() {
   const [state, setState] = useState(emptyState);
   const [connected, setConnected] = useState(false);
   const [link, setLink] = useState<Omit<Link, "retry">>({ tries: 0 });
