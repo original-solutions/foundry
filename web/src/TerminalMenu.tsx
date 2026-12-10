@@ -46,7 +46,14 @@ interface MenuOpener {
   openWorkspace: (workspace: WorkspaceView, machine: MachineView, leaving: boolean, x: number, y: number) => void;
 }
 
+export interface CardCommands {
+  archive: (workspace: string) => void;
+  shell: (workspace: string) => void;
+  onNewSession: (workspace: string, name: string) => void;
+}
+
 const Terminals = createContext<Context | undefined>(undefined);
+const Commands = createContext<CardCommands | undefined>(undefined);
 const Opener = createContext<MenuOpener | undefined>(undefined);
 const OpenedTerminal = createContext<string | undefined>(undefined);
 
@@ -133,6 +140,18 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
     }),
     [machines, stale, current, onOpen, onBeside, onSteps, onChanges, onFind, onNewSession, here, renaming, start, ask, archive, clearMutate, shellMutate],
   );
+  const contextRef = useRef(context);
+  useEffect(() => {
+    contextRef.current = context;
+  });
+  const commands = useMemo<CardCommands>(
+    () => ({
+      archive: (workspace) => contextRef.current.archive(workspace),
+      shell: (workspace) => contextRef.current.shell(workspace),
+      onNewSession: (workspace, name) => contextRef.current.onNewSession(workspace, name),
+    }),
+    [],
+  );
   const opener = useMemo<MenuOpener>(
     () => ({
       openTerminal: (id, place, x, y) => {
@@ -155,11 +174,13 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
   })[0];
   return (
     <Terminals.Provider value={context}>
-      <Opener.Provider value={opener}>
-        <OpenedTerminal.Provider value={openedTerminalId}>
-          {children}
-        </OpenedTerminal.Provider>
-      </Opener.Provider>
+      <Commands.Provider value={commands}>
+        <Opener.Provider value={opener}>
+          <OpenedTerminal.Provider value={openedTerminalId}>
+            {children}
+          </OpenedTerminal.Provider>
+        </Opener.Provider>
+      </Commands.Provider>
       {openMenu && (openMenu.kind === "workspace" || openFound) && (
         <DropdownMenu.Root modal={false} open onOpenChange={(next) => { if (!next) setOpenMenu(undefined); }}>
           <DropdownMenu.Trigger asChild>
@@ -502,6 +523,10 @@ export function TerminalMenuButton({ id }: { id: string }) {
 
 export function useTerminalActions(): Context | undefined {
   return useContext(Terminals);
+}
+
+export function useCardCommands(): CardCommands | undefined {
+  return useContext(Commands);
 }
 
 function EndDialog({ id, found, onDone }: { id: string; found: Located; onDone: () => void }) {
