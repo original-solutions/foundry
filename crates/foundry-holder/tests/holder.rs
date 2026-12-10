@@ -1242,7 +1242,9 @@ async fn attaching_again_mid_stream_queues_a_whole_snapshot_after_the_output_bef
         &[
             "sh",
             "-c",
-            &format!("{NO_OPOST} -echo; printf R; read x; seq 1 100000; read y; seq 100001 200000"),
+            &format!(
+                "{NO_OPOST} -echo; printf R; read x; seq 1 100000; read y; seq 100001 200000; read z"
+            ),
         ],
         &[],
     );
@@ -1254,6 +1256,7 @@ async fn attaching_again_mid_stream_queues_a_whole_snapshot_after_the_output_bef
     client.send(Request::Input(Bytes::from_static(b"\n"))).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     client.send(Request::Attach).await;
+    client.send(Request::Input(Bytes::from_static(b"\n"))).await;
     let mut seen = client.seen;
     let mut again = None;
     loop {
