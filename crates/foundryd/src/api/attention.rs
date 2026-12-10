@@ -5,9 +5,10 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use serde::Serialize;
 
 use super::{answered, edit_status, not_carried};
-use crate::attention::{Attention, Refusal, Retry};
+use crate::attention::{Attention, Item, Refusal, Retry};
 use crate::secrets::redact;
 use crate::sync::Peers;
 use crate::sync::call::CARRIED;
@@ -26,9 +27,14 @@ pub fn router(attention: Arc<Attention>, peers: Peers) -> Router {
         .with_state(Served { attention, peers })
 }
 
+#[derive(Serialize)]
+struct ItemsResponse {
+    items: Vec<Item>,
+}
+
 async fn list(State(served): State<Served>) -> Response {
     match served.attention.items().await {
-        Ok(items) => Json(serde_json::json!({ "items": items })).into_response(),
+        Ok(items) => Json(ItemsResponse { items }).into_response(),
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }

@@ -304,6 +304,7 @@ impl Store {
         let applied = apply_factory_in_tx(&tx, record)?;
         if applied == Applied::Stored {
             tx.commit()?;
+            self.note_write();
         }
         Ok(applied)
     }
@@ -356,6 +357,7 @@ impl Store {
         })();
         if !stored.is_empty() {
             tx.commit()?;
+            self.note_write();
             for i in stored {
                 on_stored(&records[i]);
             }
