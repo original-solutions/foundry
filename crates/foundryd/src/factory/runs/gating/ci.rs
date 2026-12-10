@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use foundry_proto::messages::CREATE_LOGIN_SINCE;
 use foundry_proto::state::SessionState;
 
 use super::{
@@ -440,11 +441,14 @@ impl Gate<'_, '_> {
         turn: Option<u64>,
         slots: &mut Slots,
     ) -> Result<Option<GateStep>, RunError> {
-        if !self.ctx.config.review_gate {
-            return Ok(None);
-        }
         let attempt = gated.attempt;
         let held = self.held_session(log, attempt).cloned();
+        if !self.ctx.config.review_gate {
+            if let Some(req) = &held {
+                end_live_in(self.ctx, req)?;
+            }
+            return Ok(None);
+        }
         let Some(req) = held else {
             return self.place_session(log, gated, slots).map(Some);
         };
@@ -596,7 +600,11 @@ impl Gate<'_, '_> {
                                 run: self.run.to_string(),
                             },
                             turn_mode: Default::default(),
-                            login: Some(ctx.project.login.clone()),
+                            login: ctx
+                                .view
+                                .protocol(target)
+                                .is_some_and(|speaks| speaks >= CREATE_LOGIN_SINCE)
+                                .then(|| ctx.project.login.clone()),
                         };
                         match self.create_gate(req, target, request)? {
                             Ok(id) => id,

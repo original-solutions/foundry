@@ -44,14 +44,14 @@
 //! cannot be listed, answers none and is warned of once; it is not read again until the
 //! workspaces start again.
 //!
-//! For a project whose factory is on, the fetch is made with the login's token
-//! ([`crate::git_auth::GitAuth`]), and that call must read no config, objects or refs other code
-//! can write. The clone is shared with every worktree, so the token never goes to it. A create's
-//! token fetch, under the project's lock, removes `<data dir>/fetches/<project>.git`, makes a bare
-//! repo there with no template, so no hook, info file or config comes with it, and runs with
-//! `GIT_DIR` and `GIT_COMMON_DIR` set to it after the token's hardening, so nothing leads git to
-//! another repo. It downloads the branches whole by the project's URL with explicit refspecs, the
-//! clone fetches from it without the token, and the repo is removed.
+//! The fetch uses a login's token ([`crate::git_auth::GitAuth`]): none carried, the factory's
+//! while it is on; one carried, while the factory or host naming it is on, any other refused. It
+//! must read no config, objects or refs other code can write. The clone, shared with every
+//! worktree, never gets the token. A create's token fetch, under the project's lock, removes
+//! `<data dir>/fetches/<project>.git`, makes a bare repo there with no template, so no hook, info
+//! file or config comes with it, and runs with `GIT_DIR` and `GIT_COMMON_DIR` set to it after the
+//! token's hardening, so nothing leads git to another repo. It downloads the branches whole by the
+//! project's URL with explicit refspecs; the clone fetches from it tokenless and it is removed.
 //!
 //! A create never touches what it did not make, with one exception the spec asks for: a
 //! [`Checkout::Branch`] moves a local branch of that name to `origin`'s, and logs the commits
@@ -197,11 +197,11 @@ fn carried_logins(
     let factory = settings
         .project_factory
         .get(&project)
-        .is_some_and(|factory| factory.logins.contains(&login));
+        .is_some_and(|factory| factory.on && factory.logins.contains(&login));
     let host = settings
         .project_host
         .get(&project)
-        .is_some_and(|host| host.login == login);
+        .is_some_and(|host| host.on && host.login == login);
     if factory || host {
         Ok(Some(vec![login]))
     } else {

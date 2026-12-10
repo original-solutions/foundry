@@ -2118,9 +2118,7 @@ impl Gate<'_, '_> {
             }
             _ => {}
         }
-        if self.ctx.config.review_gate
-            && let Some(setup) = log.local_pass().filter(|setup| !closed(setup.attempt))
-        {
+        if let Some(setup) = log.local_pass().filter(|setup| !closed(setup.attempt)) {
             return self.settle(setup.clone(), turn, slots);
         }
         if let Some(wait) = log.ci_wait().filter(|wait| !closed(wait.attempt)) {
@@ -2862,8 +2860,9 @@ impl Gate<'_, '_> {
         if log.moved.contains(&attempt) {
             return self.after_moved(attempt, &log, log.move_kind(attempt));
         }
+        let session_gated = self.ctx.config.review_gate || sessions_since;
         if !pull.open {
-            if code == 0 && pull.merged && head == req.sha {
+            if code == 0 && pull.merged && head == req.sha && !session_gated {
                 self.record_pass(&req, &commands)?;
                 let (seen, _) = self.fresh()?;
                 let pass = seen
@@ -2897,7 +2896,7 @@ impl Gate<'_, '_> {
         if head != req.sha {
             return self.head_moved(attempt, &pull, &log, Move::Spent);
         }
-        if code == 0 && self.ctx.config.review_gate {
+        if code == 0 && session_gated {
             return self.wait_local(&req, &commands, &pull, turn, slots);
         }
         if code == 0 {
@@ -3062,8 +3061,8 @@ impl Gate<'_, '_> {
 
     // ----- a pass on record -----
 
-    /// The pass is recorded: the required checks are waited for, then the pull request is made
-    /// ready.
+    /// The pass is recorded: the required checks are waited for, except on a local attempt gated
+    /// through its gate session with `review_gate` on, then the pull request is made ready.
     fn after_pass(
         &self,
         seen: &Seen,

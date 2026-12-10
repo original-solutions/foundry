@@ -12169,6 +12169,57 @@ mod gate_session_in_ci {
     }
 
     #[test]
+    fn a_held_session_on_a_machine_below_the_create_login_is_made_with_no_login() {
+        for (protocol, login) in [
+            (foundry_proto::messages::GATE_SESSION_SINCE, None),
+            (
+                foundry_proto::messages::CREATE_LOGIN_SINCE,
+                Some(LOGIN.to_owned()),
+            ),
+        ] {
+            let (mut rig, run, _hub) = on();
+            let mut none = Slots {
+                runs_free: 1,
+                gates_free: 0,
+            };
+            assert_eq!(
+                advance(&rig.ctx(), &run, &shared(), &mut none).unwrap(),
+                GateStep::Queued
+            );
+            rig.step(
+                &run,
+                &format!(
+                    "gate-session-requested 1 1 {HEAD} {HEAD} {} [\"It works.\"]",
+                    Target::Machine(machine())
+                ),
+            );
+            rig.view = machine_as(StoreView::builder(), true, gate_machine(), protocol)
+                .session(session_record(
+                    builder(),
+                    session(),
+                    workspace(),
+                    SessionState::Idle,
+                ))
+                .turn(SessionTurn {
+                    session: session(),
+                    workspace: workspace(),
+                    project: project_id(),
+                    turn: 1,
+                    prompts: 1,
+                    question: false,
+                })
+                .build();
+            rig.worker.on_create(Ok(gate_ws(1)));
+            rig.worker.on_start_session(Ok(gsession(1)));
+            go(&rig, &run);
+            let [request] = &creates_of(&rig)[..] else {
+                panic!("expected one create in {:?}", calls(&rig));
+            };
+            assert_eq!(request.login, login, "{protocol}");
+        }
+    }
+
+    #[test]
     fn the_criteria_held_at_placement_read_back_as_the_same_criteria() {
         let criteria: Vec<String> = [
             "It works.",
@@ -13796,5 +13847,34 @@ mod local_gate_session {
         assert!(has_step(&rig, &run, &format!("gate-passed {HEAD} ")));
         assert!(check_reads(&hub) > 0);
         assert!(sessions(&rig).is_empty());
+    }
+
+    #[test]
+    fn a_pr_merged_or_closed_during_the_receipt_turn_ends_the_run_with_no_pass() {
+        for state in ["MERGED", "CLOSED"] {
+            let (mut rig, run, hub) = on();
+            passed_setup(&mut rig, &run, PASS_TAIL);
+            hub.set_state(state);
+            assert_eq!(go(&rig, &run), GateStep::Ended, "{state}");
+            assert!(rig.finished(&run), "{state}");
+            assert!(!has_step(&rig, &run, "gate-passed"), "{state}");
+            assert!(archived(&rig).contains(&gate_ws(2)), "{state}");
+            let last = rig.events(&run).pop().unwrap();
+            assert_eq!(last.data["pr_end"], state.to_lowercase());
+            assert_eq!(setups(&rig), 1, "{state}");
+        }
+    }
+
+    #[test]
+    fn the_key_turned_off_during_the_receipt_turn_ends_the_session_and_passes_the_stored_setup() {
+        let (mut rig, run, hub) = on();
+        passed_setup(&mut rig, &run, PASS_TAIL);
+        rig.config.review_gate = false;
+        go(&rig, &run);
+        assert_eq!(setups(&rig), 1);
+        assert!(!has_step(&rig, &run, "gate-requested 1 3 "));
+        assert!(ends_of(&rig, 2) > 0);
+        assert!(has_step(&rig, &run, &format!("gate-passed {HEAD} ")));
+        assert!(check_reads(&hub) > 0);
     }
 }

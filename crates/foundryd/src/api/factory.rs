@@ -13,10 +13,10 @@
 //! create naming another machine, which is `421`.
 //!
 //! - `POST /api/factory/workspaces` `{machine, project, name, checkout, setup, tag, login?}`:
-//!   makes a workspace on `machine`, fetching as `login` when given, with
-//!   [`Workspaces::create_as`](crate::workspaces::Workspaces::create_as), `201 {id}`. A
-//!   second create with the same `tag` and `name` answers with the first workspace. A workspace
-//!   made whose setup could not be started is still `201`, with an `error` beside the `id`.
+//!   makes a workspace on `machine`, fetching as `login` when given, `201 {id}`, with
+//!   [`Workspaces::create_as`](crate::workspaces::Workspaces::create_as). A login no factory or
+//!   host of the project that is on names is `422` and makes nothing. A repeat `tag` and `name`
+//!   answers with the first workspace; a setup that could not start is still `201`, with an `error`.
 //! - `POST /api/workspaces/{id}/factory/end`: ends each factory session of the workspace,
 //!   `204`. A forced archive is P1's carried archive route.
 //! - `POST /api/sessions/{id}/factory/message` `{message, only_if_prompts}`: sends `message` to
