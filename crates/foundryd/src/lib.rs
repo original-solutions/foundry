@@ -10,6 +10,7 @@ pub mod coordinator;
 pub mod daemon;
 pub mod dashboard;
 pub mod factory;
+pub mod file_stamp;
 pub mod gateway;
 pub mod git_auth;
 pub mod home;

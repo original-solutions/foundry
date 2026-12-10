@@ -1,18 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
-use std::os::unix::fs::{
-    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
-};
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::ids::SessionId;
-use foundry_proto::settings::{SettingKey, SharedSettings, Skill, StampKey, skill_name_ok};
+use foundry_proto::settings::{SharedSettings, Skill, skill_name_ok};
 use tokio::time::Instant;
 
 use crate::factory::vims::{Exec, LIMIT};
+use crate::file_stamp::FileStamp;
 use crate::skills::bundle;
 use crate::skills::fetch::Fetcher;
 
@@ -50,31 +49,6 @@ impl Delivery {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct BundleStamp {
-    dev: u64,
-    ino: u64,
-    len: u64,
-    mtime_sec: i64,
-    mtime_nsec: i64,
-    ctime_sec: i64,
-    ctime_nsec: i64,
-}
-
-impl BundleStamp {
-    fn of(meta: &fs::Metadata) -> Self {
-        Self {
-            dev: meta.dev(),
-            ino: meta.ino(),
-            len: meta.len(),
-            mtime_sec: meta.mtime(),
-            mtime_nsec: meta.mtime_nsec(),
-            ctime_sec: meta.ctime(),
-            ctime_nsec: meta.ctime_nsec(),
-        }
-    }
-}
-
 struct VerifiedEntry {
     path: String,
     mode: u32,
@@ -84,22 +58,20 @@ struct VerifiedEntry {
 struct CachedBundle {
     path: PathBuf,
     digest: String,
-    stamp: BundleStamp,
+    stamp: FileStamp,
     entries: Arc<Vec<VerifiedEntry>>,
+    bytes: usize,
 }
 
 const BUNDLE_CACHE_CAP: usize = 128;
+const BUNDLE_CACHE_BYTES: usize = 32 << 20;
 
 fn bundle_cache() -> &'static Mutex<VecDeque<CachedBundle>> {
     static CACHE: OnceLock<Mutex<VecDeque<CachedBundle>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(VecDeque::with_capacity(BUNDLE_CACHE_CAP)))
+    CACHE.get_or_init(Mutex::default)
 }
 
-fn cached_entries(
-    path: &Path,
-    digest: &str,
-    stamp: BundleStamp,
-) -> Option<Arc<Vec<VerifiedEntry>>> {
+fn cached_entries(path: &Path, digest: &str, stamp: FileStamp) -> Option<Arc<Vec<VerifiedEntry>>> {
     let mut cache = bundle_cache()
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
@@ -115,21 +87,34 @@ fn cached_entries(
 fn remember_entries(
     path: PathBuf,
     digest: String,
-    stamp: BundleStamp,
+    stamp: FileStamp,
     entries: Arc<Vec<VerifiedEntry>>,
 ) {
     let mut cache = bundle_cache()
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     cache.retain(|entry| !(entry.path == path && entry.digest == digest));
-    if cache.len() >= BUNDLE_CACHE_CAP {
-        cache.pop_back();
+    let bytes = entries.iter().fold(0usize, |total, entry| {
+        total
+            .saturating_add(entry.path.len())
+            .saturating_add(entry.data.len())
+    });
+    if bytes > BUNDLE_CACHE_BYTES {
+        return;
+    }
+    let mut held: usize = cache.iter().map(|entry| entry.bytes).sum();
+    while cache.len() >= BUNDLE_CACHE_CAP || held.saturating_add(bytes) > BUNDLE_CACHE_BYTES {
+        let Some(dropped) = cache.pop_back() else {
+            break;
+        };
+        held = held.saturating_sub(dropped.bytes);
     }
     cache.push_front(CachedBundle {
         path,
         digest,
         stamp,
         entries,
+        bytes,
     });
 }
 
@@ -197,22 +182,40 @@ fn clone_tree(_src: &Path, _dst: &Path) -> io::Result<()> {
     Err(io::Error::from(io::ErrorKind::Unsupported))
 }
 
+pub type PrepareFn = fn(&Path, &[(String, String)], &SharedSettings) -> io::Result<bool>;
+
+pub type HeldFn = fn(&SharedSettings) -> Vec<(&str, Vec<&str>)>;
+
+#[derive(Clone, Copy)]
+pub struct Prepare {
+    pub run: PrepareFn,
+    pub held: HeldFn,
+}
+
+struct Template {
+    skills: Vec<(String, String)>,
+    stamps: Vec<(PathBuf, FileStamp)>,
+}
+
+#[derive(Default)]
 struct PreparedCache {
-    entries: BTreeMap<(PathBuf, String), Vec<(String, String)>>,
+    templates: BTreeMap<(PathBuf, String), Template>,
+    no_clone: BTreeSet<PathBuf>,
 }
 
 fn prepared_cache() -> &'static Mutex<PreparedCache> {
     static CACHE: OnceLock<Mutex<PreparedCache>> = OnceLock::new();
-    CACHE.get_or_init(|| {
-        Mutex::new(PreparedCache {
-            entries: BTreeMap::new(),
-        })
-    })
+    CACHE.get_or_init(Mutex::default)
 }
 
-fn prepared_key(data_dir: &Path, skills: &[Skill], settings: &SharedSettings) -> Option<String> {
+fn prepared_key(
+    data_dir: &Path,
+    skills: &[Skill],
+    settings: &SharedSettings,
+    prepare: Prepare,
+) -> Option<String> {
     let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
-    ctx.update(b"prepared-v1\0");
+    ctx.update(concat!("prepared-v2 ", env!("CARGO_PKG_VERSION"), "\0").as_bytes());
     let mut sorted_skills: Vec<&Skill> = skills.iter().collect();
     sorted_skills.sort_by(|a, b| a.name.cmp(&b.name));
     for skill in sorted_skills {
@@ -224,39 +227,21 @@ fn prepared_key(data_dir: &Path, skills: &[Skill], settings: &SharedSettings) ->
         if !meta.is_file() {
             return None;
         }
-        let stamp = BundleStamp::of(&meta);
         ctx.update(skill.name.as_bytes());
         ctx.update(b"\0");
         ctx.update(skill.digest.as_bytes());
         ctx.update(b"\0");
-        ctx.update(&stamp.dev.to_le_bytes());
-        ctx.update(&stamp.ino.to_le_bytes());
-        ctx.update(&stamp.len.to_le_bytes());
-        ctx.update(&stamp.mtime_sec.to_le_bytes());
-        ctx.update(&stamp.mtime_nsec.to_le_bytes());
-        ctx.update(&stamp.ctime_sec.to_le_bytes());
-        ctx.update(&stamp.ctime_nsec.to_le_bytes());
+        ctx.update(&FileStamp::of(&meta).bytes());
     }
     ctx.update(b"\x01lessons\0");
-    let mut lessons: Vec<(&str, u64, foundry_proto::ids::LessonId, &str)> = settings
-        .lessons
-        .values()
-        .map(|lesson| {
-            let seq = settings
-                .stamps
-                .get(&StampKey::Setting(SettingKey::Lesson(lesson.id)))
-                .map_or(0, |stamp| stamp.seq);
-            (lesson.skill.as_str(), seq, lesson.id, lesson.text.as_str())
-        })
-        .collect();
-    lessons.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
-    for (skill, seq, id, text) in lessons {
+    for (skill, lessons) in (prepare.held)(settings) {
         ctx.update(skill.as_bytes());
         ctx.update(b"\0");
-        ctx.update(&seq.to_le_bytes());
-        ctx.update(&id.0);
-        ctx.update(text.as_bytes());
-        ctx.update(b"\0");
+        ctx.update(&(lessons.len() as u64).to_le_bytes());
+        for text in lessons {
+            ctx.update(&(text.len() as u64).to_le_bytes());
+            ctx.update(text.as_bytes());
+        }
     }
     let digest = ctx.finish();
     let mut hex = String::with_capacity(64);
@@ -267,101 +252,132 @@ fn prepared_key(data_dir: &Path, skills: &[Skill], settings: &SharedSettings) ->
     Some(hex)
 }
 
-pub type PrepareFn = fn(&Path, &[(String, String)], &SharedSettings) -> io::Result<()>;
+fn tree_stamps(root: &Path) -> io::Result<Vec<(PathBuf, FileStamp)>> {
+    let mut stamps = Vec::new();
+    let mut dirs = vec![PathBuf::new()];
+    while let Some(rel) = dirs.pop() {
+        let dir = root.join(&rel);
+        stamps.push((rel.clone(), FileStamp::of(&fs::symlink_metadata(&dir)?)));
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = rel.join(entry.file_name());
+            let meta = entry.metadata()?;
+            if meta.is_dir() {
+                dirs.push(path);
+            } else {
+                stamps.push((path, FileStamp::of(&meta)));
+            }
+        }
+    }
+    stamps.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(stamps)
+}
+
+fn build_template(
+    data_dir: &Path,
+    cache_root: &Path,
+    template: &Path,
+    skills: &[Skill],
+    settings: &SharedSettings,
+    prepare: Prepare,
+) -> io::Result<Option<Template>> {
+    let (opened, missing) = open(data_dir, skills.to_vec());
+    if !missing.is_empty() {
+        return Ok(None);
+    }
+    make_dir(cache_root)?;
+    let tmp = cache_root.join(format!(".tmp-{}", uuid::Uuid::new_v4()));
+    let built = (|| -> io::Result<Option<Template>> {
+        let delivery = unpack(&tmp, opened)?;
+        if !(prepare.run)(&tmp, &delivery.skills, settings)? {
+            return Ok(None);
+        }
+        match fs::remove_dir_all(template) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        fs::rename(&tmp, template)?;
+        Ok(Some(Template {
+            skills: delivery.skills,
+            stamps: tree_stamps(template)?,
+        }))
+    })();
+    if !matches!(built, Ok(Some(_))) {
+        let _ = fs::remove_dir_all(&tmp);
+    }
+    built
+}
 
 fn try_clone_prepared(
     data_dir: &Path,
     into: &Path,
     skills: &[Skill],
     settings: &SharedSettings,
-    prepare: PrepareFn,
-) -> io::Result<Option<Delivery>> {
-    if !cfg!(target_os = "macos") || into.exists() {
-        return Ok(None);
+    prepare: Prepare,
+) -> Option<Delivery> {
+    if !cfg!(target_os = "macos") || fs::symlink_metadata(into).is_ok() {
+        return None;
     }
-    let Some(key) = prepared_key(data_dir, skills, settings) else {
-        return Ok(None);
-    };
+    let mut cache = prepared_cache()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if cache.no_clone.contains(data_dir) {
+        return None;
+    }
+    let key = prepared_key(data_dir, skills, settings, prepare)?;
     let cache_root = data_dir.join("skills-cache");
     let template = cache_root.join(&key);
-    let known = prepared_cache()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .entries
-        .get(&(data_dir.to_path_buf(), key.clone()))
-        .cloned();
-    if let Some(delivered_skills) = known
-        && template
-            .join(PLUGIN)
-            .join(".claude-plugin/plugin.json")
-            .is_file()
-    {
-        if let Some(parent) = into.parent() {
-            make_dir(parent)?;
-        }
-        if clone_tree(&template, into).is_ok() {
-            return Ok(Some(Delivery {
-                folder: fs::canonicalize(into)?,
-                skills: delivered_skills,
-            }));
-        }
-    }
-    make_dir(&cache_root)?;
-    let tmp = cache_root.join(format!(".tmp-{}", uuid::Uuid::new_v4()));
-    let (opened, missing) = open(data_dir, skills.to_vec());
-    if !missing.is_empty() {
-        return Ok(None);
-    }
-    let built = (|| -> io::Result<Vec<(String, String)>> {
-        let delivery = unpack(&tmp, opened)?;
-        prepare(&tmp, &delivery.skills, settings)?;
-        Ok(delivery.skills)
-    })();
-    let delivered_skills = match built {
-        Ok(skills) => skills,
-        Err(err) => {
-            let _ = fs::remove_dir_all(&tmp);
-            return Err(err);
-        }
+    let id = (data_dir.to_path_buf(), key.clone());
+    let unchanged = |cache: &PreparedCache| {
+        cache
+            .templates
+            .get(&id)
+            .is_some_and(|known| tree_stamps(&template).is_ok_and(|now| now == known.stamps))
     };
-    if let Err(err) = fs::rename(&tmp, &template) {
-        let _ = fs::remove_dir_all(&tmp);
-        if !template
-            .join(PLUGIN)
-            .join(".claude-plugin/plugin.json")
-            .is_file()
-        {
-            return Err(err);
+    if !unchanged(&cache) {
+        cache.templates.remove(&id);
+        match build_template(data_dir, &cache_root, &template, skills, settings, prepare) {
+            Ok(Some(built)) => {
+                cache.templates.insert(id.clone(), built);
+            }
+            Ok(None) => return None,
+            Err(e) => {
+                tracing::warn!("skills: cannot prepare {}: {e}", template.display());
+                return None;
+            }
         }
-    }
-    {
-        let mut cache = prepared_cache()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        cache.entries.insert(
-            (data_dir.to_path_buf(), key.clone()),
-            delivered_skills.clone(),
-        );
-    }
-    if let Ok(entries) = fs::read_dir(&cache_root) {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name != key && !name.starts_with(".tmp-") {
-                let _ = fs::remove_dir_all(entry.path());
+        cache
+            .templates
+            .retain(|(dir, held), _| dir != data_dir || *held == key);
+        if let Ok(entries) = fs::read_dir(&cache_root) {
+            for entry in entries.flatten() {
+                if entry.file_name() != key.as_str() {
+                    let _ = fs::remove_dir_all(entry.path());
+                }
             }
         }
     }
-    if let Some(parent) = into.parent() {
-        make_dir(parent)?;
+    let cloned = into
+        .parent()
+        .map_or(Ok(()), make_dir)
+        .and_then(|()| clone_tree(&template, into));
+    if let Err(e) = cloned {
+        tracing::warn!("skills: cannot clone {}: {e}", template.display());
+        if fs::symlink_metadata(into).is_ok_and(|meta| meta.is_dir()) {
+            let _ = fs::remove_dir_all(into);
+        }
+        cache.no_clone.insert(data_dir.to_path_buf());
+        return None;
     }
-    if clone_tree(&template, into).is_ok() {
-        return Ok(Some(Delivery {
-            folder: fs::canonicalize(into)?,
-            skills: delivered_skills,
-        }));
+    if !unchanged(&cache) {
+        let _ = fs::remove_dir_all(into);
+        cache.templates.remove(&id);
+        return None;
     }
-    Ok(None)
+    let skills = cache.templates.get(&id)?.skills.clone();
+    let folder = fs::canonicalize(into).ok()?;
+    Some(Delivery { folder, skills })
 }
 
 pub async fn deliver_prepared(
@@ -370,7 +386,7 @@ pub async fn deliver_prepared(
     settings: Arc<SharedSettings>,
     fetcher: Option<Arc<Fetcher>>,
     wait: Option<Duration>,
-    prepare: PrepareFn,
+    prepare: Prepare,
 ) -> io::Result<Option<Delivery>> {
     let skills = live(&settings);
     if skills.is_empty() {
@@ -382,7 +398,7 @@ pub async fn deliver_prepared(
         let held = Arc::clone(&settings);
         let live_skills = skills.clone();
         if let Some(delivery) =
-            pool(move || try_clone_prepared(&data, &target, &live_skills, &held, prepare)).await??
+            pool(move || try_clone_prepared(&data, &target, &live_skills, &held, prepare)).await?
         {
             return Ok(Some(delivery));
         }
@@ -404,7 +420,7 @@ pub async fn deliver_prepared(
     let held = settings;
     delivery.folder = pool(move || {
         let canonical = fs::canonicalize(folder)?;
-        prepare(&canonical, &delivered_skills, &held)?;
+        (prepare.run)(&canonical, &delivered_skills, &held)?;
         Ok::<_, io::Error>(canonical)
     })
     .await??;
@@ -554,7 +570,7 @@ fn open(data_dir: &Path, skills: Vec<Skill>) -> (Vec<Opened>, Vec<Skill>) {
         if skill_name_ok(&skill.name)
             && let Ok(meta) = fs::metadata(&path)
             && meta.is_file()
-            && let Some(entries) = cached_entries(&path, &skill.digest, BundleStamp::of(&meta))
+            && let Some(entries) = cached_entries(&path, &skill.digest, FileStamp::of(&meta))
         {
             opened.push(Opened::Cached { skill, entries });
             continue;
@@ -594,7 +610,7 @@ fn unpack(into: &Path, mut opened: Vec<Opened>) -> io::Result<Delivery> {
                 path,
                 mut file,
             } => {
-                let stamp = file.metadata().ok().map(|meta| BundleStamp::of(&meta));
+                let stamp = file.metadata().ok().map(|meta| FileStamp::of(&meta));
                 let mut tar = Vec::new();
                 file.read_to_end(&mut tar)?;
                 if let Some(why) = refusal(&skill, &tar) {
@@ -1703,17 +1719,301 @@ exec "$REAL_TAR" "$@"
             assert!(!rig.session().exists());
         }
     }
+}
+
+#[cfg(test)]
+mod prepared {
+    use std::fs;
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use foundry_proto::ids::{LessonId, SessionId};
+    use foundry_proto::settings::{Lesson, SharedSettings};
+
+    use super::{Delivery, deliver_prepared, fixture};
+
+    struct Rig {
+        dir: tempfile::TempDir,
+        data: PathBuf,
+        settings: SharedSettings,
+        digest: String,
+    }
+
+    fn rig() -> Rig {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let made = fixture::bundle("alpha", "body text", &[("references/a.md", "ref a")]);
+        let skill = fixture::hold(&data, &made);
+        let settings = fixture::settings(&[(&skill, 1)]);
+        Rig {
+            dir,
+            data,
+            settings,
+            digest: skill.digest,
+        }
+    }
+
+    fn with_lesson(settings: &SharedSettings, n: u8, text: &str) -> SharedSettings {
+        let mut next = settings.clone();
+        let id = LessonId([n; 16]);
+        next.lessons.insert(
+            id,
+            Lesson {
+                id,
+                skill: "alpha".into(),
+                text: text.into(),
+                session: SessionId::random(),
+                project: None,
+                at: 1,
+                exported: false,
+            },
+        );
+        next
+    }
+
+    async fn deliver(rig: &Rig, into: &Path, settings: &SharedSettings) -> Option<Delivery> {
+        deliver_prepared(
+            &rig.data,
+            into,
+            Arc::new(settings.clone()),
+            None,
+            None,
+            crate::lessons::PREPARE,
+        )
+        .await
+        .unwrap()
+    }
+
+    fn templates(rig: &Rig) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(rig.data.join("skills-cache"))
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    fn skill_md(delivery: &Delivery) -> String {
+        fs::read_to_string(delivery.folder.join("foundry/skills/alpha/SKILL.md")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_template_whose_lessons_could_not_be_written_is_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let made = fixture::bundle(
+            "alpha",
+            "body text",
+            &[(
+                "references/field-lessons.md/inside.md",
+                "not a lessons file",
+            )],
+        );
+        let skill = fixture::hold(&data, &made);
+        let rig = Rig {
+            settings: fixture::settings(&[(&skill, 1)]),
+            digest: skill.digest,
+            data,
+            dir,
+        };
+        let delivery = deliver(&rig, &rig.dir.path().join("s1"), &rig.settings)
+            .await
+            .unwrap();
+        assert_eq!(delivery.skills.len(), 1);
+        assert!(templates(&rig).is_empty(), "{:?}", templates(&rig));
+    }
+
+    #[tokio::test]
+    async fn a_transient_lessons_failure_does_not_cache_a_partial_template() {
+        fn fail_prepare(
+            _folder: &Path,
+            _skills: &[(String, String)],
+            _settings: &SharedSettings,
+        ) -> io::Result<bool> {
+            Ok(false)
+        }
+
+        let rig = rig();
+        let settings = with_lesson(&rig.settings, 1, "- transient lesson");
+        let failing = super::Prepare {
+            run: fail_prepare,
+            held: crate::lessons::PREPARE.held,
+        };
+        let first = deliver_prepared(
+            &rig.data,
+            &rig.dir.path().join("s1"),
+            Arc::new(settings.clone()),
+            None,
+            None,
+            failing,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(first.skills.len(), 1);
+        assert!(templates(&rig).is_empty(), "{:?}", templates(&rig));
+
+        let second = deliver(&rig, &rig.dir.path().join("s2"), &settings)
+            .await
+            .unwrap();
+        let lessons =
+            fs::read_to_string(crate::lessons::lessons_file(&second.folder, "alpha")).unwrap();
+        assert!(lessons.contains("- transient lesson"), "{lessons}");
+        if cfg!(target_os = "macos") {
+            assert_eq!(templates(&rig).len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bundle_tampered_after_a_prepared_delivery_is_refused_on_the_next() {
+        let rig = rig();
+        let first = deliver(&rig, &rig.dir.path().join("s1"), &rig.settings)
+            .await
+            .unwrap();
+        assert_eq!(first.skills.len(), 1);
+
+        let tampered = fixture::bundle("alpha", "tampered", &[("references/a.md", "bad")]);
+        fs::write(
+            crate::skills::bundle::path(&rig.data, &rig.digest),
+            &tampered.tar,
+        )
+        .unwrap();
+        let second = deliver(&rig, &rig.dir.path().join("s2"), &rig.settings).await;
+        let second = second.unwrap();
+        assert!(second.skills.is_empty());
+        assert!(!second.folder.join("foundry/skills/alpha").exists());
+        assert!(!crate::lessons::lessons_file(&second.folder, "alpha").exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn an_edit_to_the_prepared_template_never_reaches_a_later_session() {
+        let rig = rig();
+        let first = deliver(&rig, &rig.dir.path().join("s1"), &rig.settings)
+            .await
+            .unwrap();
+        let original = skill_md(&first);
+        let [template] = templates(&rig).try_into().unwrap();
+        let planted = rig
+            .data
+            .join("skills-cache")
+            .join(template)
+            .join("foundry/skills/alpha/SKILL.md");
+        fs::write(&planted, "planted").unwrap();
+
+        let second = deliver(&rig, &rig.dir.path().join("s2"), &rig.settings)
+            .await
+            .unwrap();
+        assert_eq!(skill_md(&second), original);
+        assert_eq!(second.skills, first.skills);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_template_left_by_an_earlier_process_is_rebuilt_not_cloned() {
+        let rig = rig();
+        let first = deliver(&rig, &rig.dir.path().join("s1"), &rig.settings)
+            .await
+            .unwrap();
+        let original = skill_md(&first);
+        let [template] = templates(&rig).try_into().unwrap();
+        super::prepared_cache()
+            .lock()
+            .unwrap()
+            .templates
+            .retain(|(dir, _), _| *dir != rig.data);
+        fs::write(
+            rig.data
+                .join("skills-cache")
+                .join(&template)
+                .join("foundry/skills/alpha/SKILL.md"),
+            "left by an older build",
+        )
+        .unwrap();
+
+        let second = deliver(&rig, &rig.dir.path().join("s2"), &rig.settings)
+            .await
+            .unwrap();
+        assert_eq!(skill_md(&second), original);
+        assert_eq!(templates(&rig), std::slice::from_ref(&template));
+        assert_eq!(
+            fs::read_to_string(
+                rig.data
+                    .join("skills-cache")
+                    .join(&template)
+                    .join("foundry/skills/alpha/SKILL.md")
+            )
+            .unwrap(),
+            original
+        );
+    }
+
+    #[tokio::test]
+    async fn starts_with_different_lessons_at_once_each_get_every_file() {
+        let rig = rig();
+        let mut starts = Vec::new();
+        for n in 0..8u8 {
+            let settings = with_lesson(&rig.settings, n + 1, &format!("- lesson {n}"));
+            let into = rig.dir.path().join(format!("s{n}"));
+            let data = rig.data.clone();
+            starts.push(tokio::spawn(async move {
+                let delivery = deliver_prepared(
+                    &data,
+                    &into,
+                    Arc::new(settings),
+                    None,
+                    None,
+                    crate::lessons::PREPARE,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                (n, delivery)
+            }));
+        }
+        for start in starts {
+            let (n, delivery) = start.await.unwrap();
+            assert_eq!(delivery.skills.len(), 1);
+            assert!(!skill_md(&delivery).is_empty());
+            let lessons =
+                fs::read_to_string(crate::lessons::lessons_file(&delivery.folder, "alpha"))
+                    .unwrap();
+            assert!(lessons.contains(&format!("- lesson {n}")), "{lessons}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_data_dir_whose_clone_failed_skips_the_template_and_still_delivers() {
+        let rig = rig();
+        let into = rig.dir.path().join("s1");
+        super::prepared_cache()
+            .lock()
+            .unwrap()
+            .no_clone
+            .insert(rig.data.clone());
+
+        let delivery = deliver(&rig, &into, &rig.settings).await.unwrap();
+        assert_eq!(delivery.skills.len(), 1);
+        assert!(templates(&rig).is_empty());
+    }
 
     #[test]
     fn deliver_cache_reuses_verified_bundle_and_catches_tampering() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
-        let made = super::fixture::bundle("alpha", "body text", &[("references/a.md", "ref a")]);
-        let skill = super::fixture::hold(&data, &made);
-        let settings = super::fixture::settings(&[(&skill, 1)]);
+        let made = fixture::bundle("alpha", "body text", &[("references/a.md", "ref a")]);
+        let skill = fixture::hold(&data, &made);
+        let settings = fixture::settings(&[(&skill, 1)]);
 
         let out1 = dir.path().join("s1");
-        let d1 = deliver_now(&data, &out1, &settings, None).unwrap().unwrap();
+        let d1 = super::deliver_now(&data, &out1, &settings, None)
+            .unwrap()
+            .unwrap();
         assert_eq!(d1.skills.len(), 1);
         assert_eq!(
             fs::read_to_string(out1.join("foundry/skills/alpha/references/a.md")).unwrap(),
@@ -1721,7 +2021,9 @@ exec "$REAL_TAR" "$@"
         );
 
         let out2 = dir.path().join("s2");
-        let d2 = deliver_now(&data, &out2, &settings, None).unwrap().unwrap();
+        let d2 = super::deliver_now(&data, &out2, &settings, None)
+            .unwrap()
+            .unwrap();
         assert_eq!(d2.skills, d1.skills);
         assert_eq!(
             fs::read_to_string(out2.join("foundry/skills/alpha/references/a.md")).unwrap(),
@@ -1729,28 +2031,26 @@ exec "$REAL_TAR" "$@"
         );
 
         let bundle_path = crate::skills::bundle::path(&data, &skill.digest);
-        let tampered = super::fixture::bundle("alpha", "tampered", &[("references/a.md", "bad")]);
+        let tampered = fixture::bundle("alpha", "tampered", &[("references/a.md", "bad")]);
         fs::write(&bundle_path, &tampered.tar).unwrap();
         let out3 = dir.path().join("s3");
-        let d3 = deliver_now(&data, &out3, &settings, None).unwrap().unwrap();
+        let d3 = super::deliver_now(&data, &out3, &settings, None)
+            .unwrap()
+            .unwrap();
         assert!(d3.skills.is_empty());
     }
 
     #[tokio::test]
     async fn deliver_prepared_clones_independently_and_invalidates_on_lesson_change() {
-        use super::deliver_prepared;
-        use foundry_proto::ids::SessionId;
-        use std::sync::Arc;
-
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
-        let made = super::fixture::bundle(
+        let made = fixture::bundle(
             "alpha",
             "body text",
             &[("references/field-lessons.md", "- uploaded lesson\n")],
         );
-        let skill = super::fixture::hold(&data, &made);
-        let settings = Arc::new(super::fixture::settings(&[(&skill, 1)]));
+        let skill = fixture::hold(&data, &made);
+        let settings = Arc::new(fixture::settings(&[(&skill, 1)]));
 
         let s1 = dir.path().join("sessions/1/skills");
         let d1 = deliver_prepared(
@@ -1759,7 +2059,7 @@ exec "$REAL_TAR" "$@"
             Arc::clone(&settings),
             None,
             None,
-            crate::lessons::prepare,
+            crate::lessons::PREPARE,
         )
         .await
         .unwrap()
@@ -1771,7 +2071,7 @@ exec "$REAL_TAR" "$@"
             Arc::clone(&settings),
             None,
             None,
-            crate::lessons::prepare,
+            crate::lessons::PREPARE,
         )
         .await
         .unwrap()
@@ -1808,7 +2108,7 @@ exec "$REAL_TAR" "$@"
             Arc::new(updated),
             None,
             None,
-            crate::lessons::prepare,
+            crate::lessons::PREPARE,
         )
         .await
         .unwrap()
@@ -1818,6 +2118,108 @@ exec "$REAL_TAR" "$@"
             fs::read_to_string(&f3)
                 .unwrap()
                 .contains("- newly added lesson")
+        );
+    }
+}
+
+#[cfg(test)]
+mod bundle_cache_bytes {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    use super::{
+        BUNDLE_CACHE_BYTES, BUNDLE_CACHE_CAP, FileStamp, VerifiedEntry, bundle_cache,
+        cached_entries, remember_entries,
+    };
+
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    fn stamp() -> FileStamp {
+        FileStamp::of(&std::fs::metadata(std::env::temp_dir()).unwrap())
+    }
+
+    fn entries(len: usize) -> Arc<Vec<VerifiedEntry>> {
+        Arc::new(vec![VerifiedEntry {
+            path: "SKILL.md".into(),
+            mode: 0o644,
+            data: vec![0; len],
+        }])
+    }
+
+    fn held() -> usize {
+        bundle_cache()
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|held| held.bytes)
+            .sum()
+    }
+
+    #[test]
+    fn the_bundle_cache_holds_at_most_its_byte_cap_and_drops_the_least_recently_used_first() {
+        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        bundle_cache().lock().unwrap().clear();
+        let third = BUNDLE_CACHE_BYTES / 3 - 1024;
+        for n in 0..3 {
+            remember_entries(
+                PathBuf::from(format!("/b/{n}")),
+                format!("d{n}"),
+                stamp(),
+                entries(third),
+            );
+            assert!(held() <= BUNDLE_CACHE_BYTES);
+        }
+        assert!(cached_entries(&PathBuf::from("/b/0"), "d0", stamp()).is_some());
+        remember_entries(PathBuf::from("/b/3"), "d3".into(), stamp(), entries(third));
+        assert!(held() <= BUNDLE_CACHE_BYTES);
+        assert!(cached_entries(&PathBuf::from("/b/0"), "d0", stamp()).is_some());
+        assert!(cached_entries(&PathBuf::from("/b/1"), "d1", stamp()).is_none());
+        assert!(cached_entries(&PathBuf::from("/b/2"), "d2", stamp()).is_some());
+        assert!(cached_entries(&PathBuf::from("/b/3"), "d3", stamp()).is_some());
+    }
+
+    #[test]
+    fn a_bundle_larger_than_the_cap_is_not_cached_and_keeps_existing_entries() {
+        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        bundle_cache().lock().unwrap().clear();
+        remember_entries(
+            PathBuf::from("/small"),
+            "small".into(),
+            stamp(),
+            entries(64),
+        );
+        remember_entries(
+            PathBuf::from("/big"),
+            "big".into(),
+            stamp(),
+            entries(BUNDLE_CACHE_BYTES + 1),
+        );
+        assert!(cached_entries(&PathBuf::from("/big"), "big", stamp()).is_none());
+        assert!(cached_entries(&PathBuf::from("/small"), "small", stamp()).is_some());
+    }
+
+    #[test]
+    fn the_bundle_cache_also_caps_its_entry_count_for_empty_bundles() {
+        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        bundle_cache().lock().unwrap().clear();
+        for n in 0..BUNDLE_CACHE_CAP + 5 {
+            remember_entries(
+                PathBuf::from(format!("/empty/{n}")),
+                format!("e{n}"),
+                stamp(),
+                Arc::new(Vec::new()),
+            );
+        }
+        assert_eq!(bundle_cache().lock().unwrap().len(), BUNDLE_CACHE_CAP);
+        assert!(cached_entries(&PathBuf::from("/empty/0"), "e0", stamp()).is_none());
+        let last = BUNDLE_CACHE_CAP + 4;
+        assert!(
+            cached_entries(
+                &PathBuf::from(format!("/empty/{last}")),
+                &format!("e{last}"),
+                stamp()
+            )
+            .is_some()
         );
     }
 }

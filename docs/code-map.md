@@ -27,6 +27,7 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/factory/review.rs` | What one review-gate round's result means for a run: pass, findings, a stop, or a review that could not run. |
 | `crates/foundryd/src/factory/stuck_rounds.rs` | Whether a ready issue is held for its stuck endings in the window. |
 | `crates/foundryd/src/factory/vims/mod.rs` | A project's Vims host: the `vims` command line behind a trait, the worker that makes a run's workspace there, and the relay (`crates/foundryd/src/factory/vims/relay/`) that owns each of its sessions. `crates/foundryd/src/factory/vims/relay/manual.rs` starts a manual task there. |
+| `crates/foundryd/src/file_stamp.rs` | A file's device, inode, length and change times, to tell when a cached read of it is stale. |
 | `crates/foundryd/src/gateway.rs` | Gateway health and account cooldown, and whether the pool is spent. |
 | `crates/foundryd/src/git_auth.rs` | A login's token for one git call, with credential helpers and hooks off. |
 | `crates/foundryd/src/home.rs` | The data directory: `FOUNDRY_HOME`, else `~/.local/share/foundry`. |
