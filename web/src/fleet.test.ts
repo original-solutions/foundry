@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AnyRecord, FactoryStatus, HostSession, MachineHeld, ManualWorkspace, UiMessage } from "./api";
-import { apply, branchOf, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, machineName, needingRows, rows, runStage, terminalRunning, withFactory, type MachineView, type WorkspaceView } from "./fleet";
+import { apply, applyBatch, branchOf, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, machineName, needingRows, rows, runStage, terminalRunning, withFactory, type MachineView, type WorkspaceView } from "./fleet";
 import type { Glyph } from "./labels";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import shared from "./supersede_cases.json?raw";
@@ -939,5 +939,21 @@ describe("rows and locate caching", () => {
     expect(rows(firstWorkspace)).toBe(rows(firstWorkspace));
     expect(locate(machines, "t-39")).toBe(locate(machines, "t-39"));
     expect(locate(machines, "missing")).toBeUndefined();
+  });
+
+  it("applies a burst of messages in applyBatch identically to sequential apply", () => {
+    const initial = apply(emptyState, full([workspace(ME, "w1", "alpha", { version: 1 }), sample(ME, 2)]));
+    const messages: UiMessage[] = [
+      one(sample(ME, 3)),
+      one(sample(ME, 4)),
+      one(workspace(ME, "w2", "beta", { version: 5 })),
+      one(workspace(ME, "w1", "alpha-2", { version: 6 })),
+      one(workspace(ME, "w1", "stale", { version: 2 })),
+      said(status("p1", 7)),
+    ];
+    const batched = applyBatch(initial, messages);
+    const sequential = messages.reduce((acc, m) => apply(acc, m), initial);
+    expect(batched).toEqual(sequential);
+    expect(applyBatch(batched, [one(workspace(ME, "w1", "stale", { version: 2 }))])).toBe(batched);
   });
 });

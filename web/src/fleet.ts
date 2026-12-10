@@ -27,6 +27,19 @@ export const emptyState: FleetState = {
 
 const key = (record: AnyRecord) => (record.kind === "machine_sample" ? `sample:${record.owner}` : `${record.kind}:${record.body.id}`);
 
+const recordIndexCache = new WeakMap<AnyRecord[], Map<string, number>>();
+
+function recordIndex(records: AnyRecord[]): Map<string, number> {
+  const cached = recordIndexCache.get(records);
+  if (cached) return cached;
+  const map = new Map<string, number>();
+  for (let i = 0; i < records.length; i += 1) {
+    map.set(key(records[i]), i);
+  }
+  recordIndexCache.set(records, map);
+  return map;
+}
+
 export const supersedes = (next: { owner: string; version: number }, held: { owner: string; version: number }): boolean => next.owner === held.owner && next.version > held.version;
 
 export function apply(state: FleetState, message: UiMessage): FleetState {
@@ -54,16 +67,120 @@ export function apply(state: FleetState, message: UiMessage): FleetState {
     case "record": {
       const next = message.record;
       const nextKey = key(next);
-      const at = state.records.findIndex((r) => key(r) === nextKey);
-      if (at < 0) return { ...state, records: [...state.records, next] };
+      const index = recordIndex(state.records);
+      const at = index.get(nextKey);
+      if (at === undefined) {
+        const records = [...state.records, next];
+        const nextIndex = new Map(index);
+        nextIndex.set(nextKey, records.length - 1);
+        recordIndexCache.set(records, nextIndex);
+        return { ...state, records };
+      }
       if (!supersedes(next, state.records[at])) return state;
       const records = state.records.slice();
       records[at] = next;
+      recordIndexCache.set(records, new Map(index));
       return { ...state, records };
     }
     default:
       return state;
   }
+}
+
+export function applyBatch(state: FleetState, messages: UiMessage[]): FleetState {
+  if (messages.length === 0) return state;
+  if (messages.length === 1) return apply(state, messages[0]);
+
+  let current = state;
+  let records: AnyRecord[] | undefined;
+  let index: Map<string, number> | undefined;
+  let held: Record<string, MachineHeld> | undefined;
+  let factory: Record<string, FactoryStatus> | undefined;
+  let settings = state.settings;
+  let acting = state.acting;
+  let hostSessions = state.hostSessions;
+  let hostWorkspaces = state.hostWorkspaces;
+  let changed = false;
+
+  const resetTo = (next: FleetState) => {
+    current = next;
+    records = undefined;
+    index = undefined;
+    held = undefined;
+    factory = undefined;
+    settings = next.settings;
+    acting = next.acting;
+    hostSessions = next.hostSessions;
+    hostWorkspaces = next.hostWorkspaces;
+    changed = true;
+  };
+
+  for (const message of messages) {
+    switch (message.type) {
+      case "state":
+        resetTo(apply(current, message));
+        break;
+      case "held":
+        if (!held) held = { ...current.held };
+        held[message.machine] = message.held;
+        changed = true;
+        break;
+      case "factory_status":
+        if (!factory) factory = { ...current.factory };
+        factory[message.status.project] = message.status;
+        changed = true;
+        break;
+      case "host_records":
+        hostSessions = message.sessions;
+        hostWorkspaces = message.workspaces;
+        changed = true;
+        break;
+      case "settings":
+        settings = message.settings;
+        acting = message.acting ?? acting;
+        changed = true;
+        break;
+      case "record": {
+        const next = message.record;
+        const nextKey = key(next);
+        const activeRecords = records ?? current.records;
+        const activeIndex = index ?? recordIndex(activeRecords);
+        const at = activeIndex.get(nextKey);
+        if (at === undefined) {
+          if (!records) {
+            records = current.records.slice();
+            index = new Map(activeIndex);
+          }
+          index!.set(nextKey, records.length);
+          records.push(next);
+          changed = true;
+        } else if (supersedes(next, activeRecords[at])) {
+          if (!records) {
+            records = current.records.slice();
+            index = new Map(activeIndex);
+          }
+          records[at] = next;
+          changed = true;
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  if (!changed) return state;
+  if (records && index) recordIndexCache.set(records, index);
+  return {
+    ...current,
+    records: records ?? current.records,
+    settings,
+    acting,
+    held: held ?? current.held,
+    factory: factory ?? current.factory,
+    hostSessions,
+    hostWorkspaces,
+  };
 }
 
 export function terminalRunning(state: FleetState, id: string): boolean | undefined {
@@ -263,6 +380,7 @@ export function fleet(
   const byOpening = <T>(list: T[], terminal: (t: T) => string) =>
     [...list].sort((a, b) => (opened.get(terminal(a)) ?? Infinity) - (opened.get(terminal(b)) ?? Infinity));
 
+  const onlineSet = online ? new Set(online) : undefined;
   const others = [...otherSet].sort();
   const ranks = new Map(coordinatorOrder(settings.priority, listed).map((id, i) => [id, i]));
   const acting = daemon.acting ?? (online ? actingMachine(settings.priority, online) : undefined);
@@ -274,7 +392,7 @@ export function fleet(
     limits: settings.limits[id],
     rank: ranks.get(id),
     acting: acting === undefined ? undefined : id === acting,
-    status: daemon.status?.[id] ?? (online ? (online.includes(id) ? "online" : "offline") : "unknown"),
+    status: daemon.status?.[id] ?? (onlineSet ? (onlineSet.has(id) ? "online" : "offline") : "unknown"),
     sample: samplesByOwner.get(id)?.body ?? null,
     workspaces: (settings.machines.length > 0 && !machineNames.has(id) && id !== here ? [] : (workspacesByOwner.get(id) ?? [])).map((w) => {
       const mine = byOpening(sessionsByWorkspace.get(w.id) ?? [], (s) => s.terminal);

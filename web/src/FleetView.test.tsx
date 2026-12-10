@@ -78,4 +78,50 @@ describe("useFleetView", () => {
       vi.useRealTimers();
     }
   });
+
+  it("does not re-render structural fleet readers on telemetry-only machine_sample updates", async () => {
+    mockFetch(json(200, { id: ME }));
+    const seen: unknown[] = [];
+    function CountingReader() {
+      const { machines } = useFleetView();
+      seen.push(machines);
+      return <p>machines {machines.length}</p>;
+    }
+    await renderApp(
+      <FleetViewProvider>
+        <CountingReader />
+      </FleetViewProvider>,
+    );
+    const events = FakeSocket.last();
+    act(() => events.open());
+    act(() =>
+      events.deliver(
+        JSON.stringify({
+          type: "state",
+          protocol: 1,
+          records: [sample(ME, 1, { load: 0.2 }), workspace(ME, "w1", "fix login")],
+          settings: emptyState.settings,
+          held: {},
+          capabilities: {},
+        }),
+      ),
+    );
+    const rendersAfterState = seen.length;
+    const machinesAfterState = seen.at(-1);
+
+    act(() => {
+      for (let v = 2; v <= 10; v += 1) {
+        events.deliver(
+          JSON.stringify({
+            type: "record",
+            protocol: 1,
+            record: sample(ME, v, { load: 0.2 + v * 0.05 }),
+          }),
+        );
+      }
+    });
+
+    expect(seen.length).toBe(rendersAfterState);
+    expect(seen.at(-1)).toBe(machinesAfterState);
+  });
 });

@@ -166,4 +166,30 @@ describe("useFleet", () => {
 
     expect(FakeSocket.last()).not.toBe(socket);
   });
+
+  it("keeps the link object stable across record updates and coalesces rapid record bursts", () => {
+    const links: unknown[] = [];
+    function BurstProbe() {
+      const { state, link } = useFleet();
+      links.push(link);
+      return <p>count {state.records.length}</p>;
+    }
+    render(<BurstProbe />);
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.deliver(stateMessage([workspace(ME, "w0", "zero", { version: 1 })])));
+    const linkAfterState = links.at(-1);
+    const rendersBeforeBurst = links.length;
+
+    act(() => {
+      for (let i = 1; i <= 20; i += 1) {
+        socket.deliver(JSON.stringify({ type: "record", protocol: 1, record: workspace(ME, `w${i}`, `ws-${i}`, { version: i + 1 }) } satisfies UiMessage));
+      }
+      vi.advanceTimersByTime(10);
+    });
+
+    expect(screen.getByText("count 21")).toBeDefined();
+    expect(links.at(-1)).toBe(linkAfterState);
+    expect(links.length - rendersBeforeBurst).toBeLessThanOrEqual(3);
+  });
 });
