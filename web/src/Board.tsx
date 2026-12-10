@@ -451,7 +451,7 @@ function WorkspaceCard({ card, showMachine, arrived = false }: { card: Card; sho
     </button>
   );
   return (
-    <WorkspaceMenu workspace={workspace} machine={machine} leaving={leaving}>
+    <WorkspaceMenu workspace={workspace}>
     <article
       ref={ref}
       {...(run ? { "aria-label": workspace.name } : { "aria-labelledby": id })}

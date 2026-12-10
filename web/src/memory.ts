@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { AnyRecord, SharedSettings } from "./api";
-import type { FleetState } from "./fleet";
+import { newerSample, type FleetState, type LatestSamples } from "./fleet";
 import { readStoredJson, storeJson } from "./storage";
+import type { TelemetryStore } from "./useFleet";
 
 export const MEMORY_KEY = "foundry.last";
 export const KEEP_AFTER = 1000;
@@ -13,9 +14,16 @@ export interface Remembered {
   settings: SharedSettings;
 }
 
-export function keep(state: FleetState, at: number) {
+export const withLatest = (records: AnyRecord[], latest: LatestSamples): AnyRecord[] =>
+  records.map((r) => {
+    if (r.kind !== "machine_sample") return r;
+    const live = latest[r.owner];
+    return live && newerSample(r, live) ? { ...r, version: live.version, body: live.body } : r;
+  });
+
+export function keep(state: FleetState, at: number, latest: LatestSamples = {}) {
   if (!state.synced) return;
-  storeJson(MEMORY_KEY, { v: VERSION, at, records: state.records, settings: state.settings });
+  storeJson(MEMORY_KEY, { v: VERSION, at, records: withLatest(state.records, latest), settings: state.settings });
 }
 
 export function recall(): Remembered | undefined {
@@ -25,18 +33,23 @@ export function recall(): Remembered | undefined {
   return { at: kept.at, records: kept.records as AnyRecord[], settings: kept.settings as SharedSettings };
 }
 
-export function useMemory(state: FleetState, live: boolean): Remembered | undefined {
+export function useMemory(state: FleetState, live: boolean, telemetry?: TelemetryStore): Remembered | undefined {
   const [memory] = useState(recall);
-  const latest = useRef({ state, live });
+  const latest = useRef({ state, live, telemetry });
   const pending = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => {
-    latest.current = { state, live };
-    if (!state.synced || !live || pending.current) return;
+  const schedule = useRef(() => {
+    if (!latest.current.state.synced || !latest.current.live || pending.current) return;
     pending.current = setTimeout(() => {
       pending.current = undefined;
-      if (latest.current.live) keep(latest.current.state, Date.now());
+      const now = latest.current;
+      if (now.live) keep(now.state, Date.now(), now.telemetry?.getSnapshot().latest);
     }, KEEP_AFTER);
-  }, [state, live]);
+  });
+  useEffect(() => {
+    latest.current = { state, live, telemetry };
+    schedule.current();
+  }, [state, live, telemetry]);
+  useEffect(() => telemetry?.subscribe(() => schedule.current()), [telemetry]);
   useEffect(
     () => () => {
       clearTimeout(pending.current);

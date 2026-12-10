@@ -1,9 +1,9 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { ContextMenu, Dialog, DropdownMenu } from "radix-ui";
-import { createContext, Fragment, useContext, useEffect, useRef, useState, type ComponentType, type PointerEvent, type ReactElement, type ReactNode, type SyntheticEvent } from "react";
+import { Dialog, DropdownMenu } from "radix-ui";
+import { cloneElement, createContext, Fragment, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ComponentType, type MouseEvent, type PointerEvent, type ReactElement, type ReactNode, type SyntheticEvent } from "react";
 import { closeTerminal, machineQuery, startShell, type Blockers } from "./api";
 import { couldNot } from "./labels";
-import { ArchiveDialog, useArchive } from "./Archive";
+import { ArchiveDialog, useArchive, useLeaving } from "./Archive";
 import { archivesAtOnce, ended, endOf } from "./ends";
 import { matches, MD } from "./media";
 import { locate, type Located, type MachineView, type WorkspaceView } from "./fleet";
@@ -37,14 +37,36 @@ export interface Context extends Actions {
 
 export const ARCHIVED_FOR = 6000;
 
+type OpenMenu = { x: number; y: number; by: string } & ({ kind: "terminal"; id: string; place?: Place } | { kind: "workspace"; workspace: string });
+
+interface Opening {
+  x: number;
+  y: number;
+  from: HTMLElement;
+  by: string;
+}
+
+interface MenuOpener {
+  knows: (terminal: string) => boolean;
+  openTerminal: (id: string, place: Place | undefined, at: Opening) => void;
+  openWorkspace: (workspace: string, at: Opening) => void;
+}
+
 const Terminals = createContext<Context | undefined>(undefined);
+const Opener = createContext<MenuOpener | undefined>(undefined);
+const OpenedBy = createContext<string | undefined>(undefined);
+
+const LONG_PRESS_MS = 700;
 
 export function TerminalActions({ children, ...actions }: Actions & { children: ReactNode }) {
   const [asking, setAsking] = useState<string>();
   const [failed, setFailed] = useState<string>();
   const [asks, setAsks] = useState<{ workspace: string; held?: Blockers; failed?: unknown }[]>([]);
-  const ask = (next: (typeof asks)[number]) => setAsks((list) => [...list.filter((a) => a.workspace !== next.workspace), next]);
-  const done = (workspace: string) => setAsks((list) => list.filter((a) => a.workspace !== workspace));
+  const [openMenu, setOpenMenu] = useState<OpenMenu>();
+  const returnTo = useRef<HTMLElement | undefined>(undefined);
+  const escaped = useRef(false);
+  const ask = useCallback((next: { workspace: string; held?: Blockers; failed?: unknown }) => setAsks((list) => [...list.filter((a) => a.workspace !== next.workspace), next]), []);
+  const done = useCallback((workspace: string) => setAsks((list) => list.filter((a) => a.workspace !== workspace)), []);
   const archive = useArchive();
   const [archived, setArchived] = useState<{ name: string; branch: string | null }>();
   const [renaming, setRenaming] = useState<{ terminal: string; place: Place }>();
@@ -67,45 +89,126 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
     onError: (error) => setFailed(couldNot("start a shell", error)),
   });
   const { data: here } = useQuery(machineQuery);
-  const context: Context = {
-    ...actions,
-    here,
-    end: (id) => {
-      const found = locate(actions.machines, id);
-      if (found && endOf(found.glyph) === "clear") clearing.mutate([id]);
-      else if (found) setAsking(id);
+  const { machines, stale, current } = actions;
+  const machinesRef = useRef(machines);
+  const latest = useRef(actions);
+  useEffect(() => {
+    machinesRef.current = machines;
+    latest.current = actions;
+  });
+  const handlers = useMemo(
+    () => ({
+      onOpen: (id: string) => latest.current.onOpen(id),
+      onBeside: (id: string) => latest.current.onBeside(id),
+      onSteps: (id: string) => latest.current.onSteps(id),
+      onChanges: (workspace: string) => latest.current.onChanges(workspace),
+      onFind: () => latest.current.onFind(),
+      onNewSession: (workspace: string, name: string) => latest.current.onNewSession(workspace, name),
+    }),
+    [],
+  );
+  const start = useCallback(
+    ({ id, name, branch }: WorkspaceView, force: boolean) => {
+      done(id);
+      archive.start(id, force).then(
+        (held) => (held ? ask({ workspace: id, held }) : setArchived({ name, branch })),
+        (err: unknown) => ask({ workspace: id, failed: err }),
+      );
     },
-    clear: (ids) => clearing.mutate(ids),
-    shell: (workspace) => shell.mutate(workspace),
-    archive: (workspace) => {
-      if (archive.archiving(workspace)) return;
-      const found = actions.machines.flatMap((m) => m.workspaces).find((w) => w.id === workspace);
-      if (found && archivesAtOnce(found, actions.stale)) start(found, false);
-      else ask({ workspace });
-    },
-    renaming,
-    rename: (id, place) => {
-      if (!place && id !== actions.current) actions.onOpen(id);
-      setRenaming({ terminal: id, place: place ?? "tab" });
-    },
-    stopRenaming: () => setRenaming(undefined),
-  };
-  const target = asking ? locate(actions.machines, asking) : undefined;
+    [archive, ask, done],
+  );
+  const clearMutate = clearing.mutate;
+  const shellMutate = shell.mutate;
+  const context = useMemo<Context>(
+    () => ({
+      machines,
+      stale,
+      current,
+      ...handlers,
+      here,
+      end: (id) => {
+        const found = locate(machines, id);
+        if (found && endOf(found.glyph) === "clear") clearMutate([id]);
+        else if (found) setAsking(id);
+      },
+      clear: (ids) => clearMutate(ids),
+      shell: (workspace) => shellMutate(workspace),
+      archive: (workspace) => {
+        if (archive.archiving(workspace)) return;
+        const found = machines.flatMap((m) => m.workspaces).find((w) => w.id === workspace);
+        if (found && archivesAtOnce(found, stale)) start(found, false);
+        else ask({ workspace });
+      },
+      renaming,
+      rename: (id, place) => {
+        if (!place && id !== current) handlers.onOpen(id);
+        setRenaming({ terminal: id, place: place ?? "tab" });
+      },
+      stopRenaming: () => setRenaming(undefined),
+    }),
+    [machines, stale, current, handlers, here, renaming, start, ask, archive, clearMutate, shellMutate],
+  );
+  const opener = useMemo<MenuOpener>(() => {
+    const open = (next: OpenMenu, from: HTMLElement) => {
+      returnTo.current = from;
+      escaped.current = false;
+      setOpenMenu(next);
+    };
+    return {
+      knows: (terminal) => !!locate(machinesRef.current, terminal),
+      openTerminal: (id, place, { x, y, from, by }) => open({ kind: "terminal", id, place, x, y, by }, from),
+      openWorkspace: (workspace, { x, y, from, by }) => open({ kind: "workspace", workspace, x, y, by }, from),
+    };
+  }, []);
+  const openFound = openMenu?.kind === "terminal" ? locate(machines, openMenu.id) : undefined;
+  const openOwner = openMenu?.kind === "workspace" ? machines.find((m) => m.workspaces.some((w) => w.id === openMenu.workspace)) : undefined;
+  const openWorkspace = openMenu?.kind === "workspace" ? openOwner?.workspaces.find((w) => w.id === openMenu.workspace) : undefined;
+  if (openMenu && !openFound && !openWorkspace) setOpenMenu(undefined);
+  const openedBy = openMenu && (openFound || openWorkspace) ? openMenu.by : undefined;
+  const target = asking ? locate(machines, asking) : undefined;
   const shown = asks.flatMap((a) => {
-    const owner = actions.machines.find((m) => m.workspaces.some((w) => w.id === a.workspace));
+    const owner = machines.find((m) => m.workspaces.some((w) => w.id === a.workspace));
     const leaving = owner?.workspaces.find((w) => w.id === a.workspace);
     return owner && leaving ? [{ ...a, owner, leaving }] : [];
   })[0];
-  const start = ({ id, name, branch }: WorkspaceView, force: boolean) => {
-    done(id);
-    archive.start(id, force).then(
-      (held) => (held ? ask({ workspace: id, held }) : setArchived({ name, branch })),
-      (failed: unknown) => ask({ workspace: id, failed }),
-    );
-  };
   return (
     <Terminals.Provider value={context}>
-      {children}
+      <Opener.Provider value={opener}>
+        <OpenedBy.Provider value={openedBy}>
+          {children}
+        </OpenedBy.Provider>
+      </Opener.Provider>
+      {openMenu && (openFound || openWorkspace) && (
+        <DropdownMenu.Root modal={false} open onOpenChange={(next) => { if (!next) setOpenMenu(undefined); }}>
+          <DropdownMenu.Trigger asChild>
+            <span
+              aria-hidden="true"
+              style={{ position: "fixed", left: openMenu.x, top: openMenu.y, width: 0, height: 0, pointerEvents: "none" }}
+            />
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content
+              align="start"
+              sideOffset={0}
+              collisionPadding={8}
+              className={menu}
+              onEscapeKeyDown={() => {
+                escaped.current = true;
+              }}
+              onCloseAutoFocus={(event) => {
+                event.preventDefault();
+                if (escaped.current) returnTo.current?.focus();
+              }}
+            >
+              {openMenu.kind === "terminal" && openFound ? (
+                <Entries kit={dropdownKit} id={openMenu.id} at={context} place={openMenu.place} found={openFound} />
+              ) : openWorkspace && openOwner ? (
+                <WorkspaceEntries workspace={openWorkspace} machine={openOwner} at={context} />
+              ) : null}
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
+      )}
       {asking && target && <EndDialog key={asking} id={asking} found={target} onDone={() => setAsking(undefined)} />}
       {shown && (
         <ArchiveDialog
@@ -163,7 +266,6 @@ interface Kit {
   Separator: ComponentType<{ className?: string }>;
   Label: ComponentType<{ className?: string; children: ReactNode }>;
 }
-const contextKit: Kit = { Item: ContextMenu.Item, Separator: ContextMenu.Separator, Label: ContextMenu.Label };
 const dropdownKit: Kit = { Item: DropdownMenu.Item, Separator: DropdownMenu.Separator, Label: DropdownMenu.Label };
 
 function useReturnFocus() {
@@ -239,8 +341,9 @@ export function workspaceActs(workspace: WorkspaceView, machine: MachineView, at
   return acts.filter((act): act is Act => !!act);
 }
 
-function Entries({ kit, id, at, found }: { kit: Kit; id: string; at: Context; found: Located }) {
+function Entries({ kit, id, at: context, place, found }: { kit: Kit; id: string; at: Context; place?: Place; found: Located }) {
   const { Label } = kit;
+  const at = renamingAt(context, place);
   return (
     <>
       <Label className="flex min-w-0 items-center gap-2 px-2 pt-1 pb-1.5 text-xs text-neutral-500">
@@ -250,6 +353,18 @@ function Entries({ kit, id, at, found }: { kit: Kit; id: string; at: Context; fo
         </span>
       </Label>
       <ActItems kit={kit} acts={actsFor(id, at, found)} />
+    </>
+  );
+}
+
+function WorkspaceEntries({ workspace, machine, at }: { workspace: WorkspaceView; machine: MachineView; at: Context }) {
+  const leaving = useLeaving(workspace.id);
+  return (
+    <>
+      <dropdownKit.Label className="truncate px-2 pt-1 pb-1.5 text-xs text-neutral-500">
+        {workspace.name} · {machine.name}
+      </dropdownKit.Label>
+      <ActItems kit={dropdownKit} acts={workspaceActs(workspace, machine, at, { leaving })} />
     </>
   );
 }
@@ -286,56 +401,85 @@ function renamingAt(at: Context, place: Place | undefined): Context {
   return place ? { ...at, rename: (id) => at.rename(id, place) } : at;
 }
 
+interface TriggerProps {
+  className?: string;
+  onContextMenu?: (event: MouseEvent) => void;
+  onPointerDown?: (event: PointerEvent) => void;
+  onPointerUp?: (event: PointerEvent) => void;
+  onPointerCancel?: (event: PointerEvent) => void;
+  onPointerMove?: (event: PointerEvent) => void;
+  "data-state"?: string;
+}
+
+function useMenuTrigger(child: ReactElement<TriggerProps>, extraClass: string, take: (event: SyntheticEvent) => boolean, open: (at: Opening) => void): TriggerProps {
+  const by = useId();
+  const openedBy = useContext(OpenedBy);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const cancel = () => {
+    clearTimeout(timer.current);
+    timer.current = undefined;
+  };
+  useEffect(() => cancel, []);
+  const { props } = child;
+  return {
+    className: props.className ? `${props.className} ${extraClass}` : extraClass,
+    "data-state": openedBy === by ? "open" : "closed",
+    onPointerDown: (event) => {
+      if (event.pointerType !== "mouse" && take(event)) {
+        cancel();
+        const { clientX, clientY } = event;
+        const from = event.currentTarget as HTMLElement;
+        timer.current = setTimeout(() => {
+          timer.current = undefined;
+          open({ x: clientX, y: clientY, from, by });
+        }, LONG_PRESS_MS);
+      }
+      props.onPointerDown?.(event);
+    },
+    onPointerUp: (event) => {
+      cancel();
+      props.onPointerUp?.(event);
+    },
+    onPointerCancel: (event) => {
+      cancel();
+      props.onPointerCancel?.(event);
+    },
+    onPointerMove: (event) => {
+      if (event.pointerType !== "mouse") cancel();
+      props.onPointerMove?.(event);
+    },
+    onContextMenu: (event) => {
+      cancel();
+      if (take(event)) {
+        event.preventDefault();
+        open({ x: event.clientX, y: event.clientY, from: event.currentTarget as HTMLElement, by });
+      }
+      props.onContextMenu?.(event);
+    },
+  };
+}
+
 export function TerminalMenu({ id, place, children }: { id: string; place?: Place; children: ReactElement }) {
-  const terminals = useContext(Terminals);
-  const at = terminals && renamingAt(terminals, place);
-  const focus = useReturnFocus();
-  const found = at && locate(at.machines, id);
-  if (!at || !found) return children;
-  return (
-    <ContextMenu.Root modal={false}>
-      <ContextMenu.Trigger asChild onPointerDown={claim} onContextMenu={claim} className="[-webkit-touch-callout:none] data-[state=open]:bg-neutral-800">
-        {children}
-      </ContextMenu.Trigger>
-      <ContextMenu.Portal>
-        <ContextMenu.Content className={menu} collisionPadding={8} {...focus}>
-          <Entries kit={contextKit} id={id} at={at} found={found} />
-        </ContextMenu.Content>
-      </ContextMenu.Portal>
-    </ContextMenu.Root>
-  );
+  const opener = useContext(Opener);
+  const child = children as ReactElement<TriggerProps>;
+  const take = (event: SyntheticEvent) => {
+    if (!opener?.knows(id)) return false;
+    claimed.add(event.nativeEvent);
+    return true;
+  };
+  const trigger = useMenuTrigger(child, "[-webkit-touch-callout:none] data-[state=open]:bg-neutral-800", take, (at) => opener?.openTerminal(id, place, at));
+  if (!opener) return children;
+  return cloneElement(child, trigger);
 }
 
 const claimed = new WeakSet<Event>();
 
-function claim(event: SyntheticEvent) {
-  claimed.add(event.nativeEvent);
-}
-
-export function WorkspaceMenu({ workspace, machine, leaving, children }: { workspace: WorkspaceView; machine: MachineView; leaving: boolean; children: ReactElement }) {
-  const at = useContext(Terminals);
-  const focus = useReturnFocus();
-  const [open, setOpen] = useState(false);
-  const fromRow = useRef(false);
-  if (!at) return children;
-  const press = (event: SyntheticEvent) => {
-    fromRow.current = claimed.has(event.nativeEvent);
-  };
-  return (
-    <ContextMenu.Root modal={false} open={open} onOpenChange={(next) => setOpen(next && !fromRow.current)}>
-      <ContextMenu.Trigger asChild onPointerDown={press} onContextMenu={press} className="[-webkit-touch-callout:none]">
-        {children}
-      </ContextMenu.Trigger>
-      <ContextMenu.Portal>
-        <ContextMenu.Content className={menu} collisionPadding={8} {...focus}>
-          <contextKit.Label className="truncate px-2 pt-1 pb-1.5 text-xs text-neutral-500">
-            {workspace.name} · {machine.name}
-          </contextKit.Label>
-          <ActItems kit={contextKit} acts={workspaceActs(workspace, machine, at, { leaving })} />
-        </ContextMenu.Content>
-      </ContextMenu.Portal>
-    </ContextMenu.Root>
-  );
+export function WorkspaceMenu({ workspace, children }: { workspace: WorkspaceView; children: ReactElement }) {
+  const opener = useContext(Opener);
+  const child = children as ReactElement<TriggerProps>;
+  const trigger = useMenuTrigger(child, "[-webkit-touch-callout:none]", (event) => !claimed.has(event.nativeEvent), (at) => opener?.openWorkspace(workspace.id, at));
+  if (!opener) return children;
+  return cloneElement(child, trigger);
 }
 
 export function TerminalMenuButton({ id }: { id: string }) {

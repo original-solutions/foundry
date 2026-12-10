@@ -1,8 +1,9 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord } from "./api";
-import { fleet, locate } from "./fleet";
-import { TerminalActions, TerminalMenu, TerminalMenuButton } from "./TerminalMenu";
+import { fleet, locate, type MachineView } from "./fleet";
+import { TerminalActions, TerminalMenu, TerminalMenuButton, useTerminalActions, WorkspaceMenu, type Context } from "./TerminalMenu";
 import { ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { fakeDaemon, json, renderApp } from "./test-utils";
 
@@ -128,4 +129,152 @@ describe("TerminalMenu", () => {
     expect(calls).toEqual([]);
     expect(screen.queryByRole("dialog")).toBeNull();
   });
+
+  it("defers menu DOM work until opened, lets a row's menu win over its card's, and returns focus to the row on Escape", async () => {
+    daemon();
+    await showCard(ended);
+    const card = screen.getByRole("article", { name: "fix login" });
+    const link = row("row t1");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(link.getAttribute("data-state")).toBe("closed");
+
+    link.focus();
+    fireEvent.contextMenu(link);
+    const termMenu = await screen.findByRole("menu");
+    expect(within(termMenu).getAllByRole("menuitem").map((i) => i.textContent)).toContain("Open");
+    expect(link.getAttribute("data-state")).toBe("open");
+    expect(card.getAttribute("data-state")).toBe("closed");
+
+    fireEvent.keyDown(termMenu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(link.getAttribute("data-state")).toBe("closed");
+    expect(document.activeElement).toBe(link);
+
+    fireEvent.contextMenu(card);
+    const wsMenu = await screen.findByRole("menu");
+    const wsItems = within(wsMenu).getAllByRole("menuitem").map((i) => i.textContent);
+    expect(wsItems).toContain("Changes in fix login");
+    expect(wsItems).not.toContain("Open");
+  });
+
+  it("marks open only the trigger that opened the menu, not other rows for the same terminal", async () => {
+    daemon();
+    await showCard(ended, ["t1", "t1"]);
+    const [first, second] = screen.getAllByRole("link", { name: "row t1" });
+    const card = screen.getByRole("article", { name: "fix login" });
+    fireEvent.contextMenu(first);
+    await screen.findByRole("menu");
+    expect([first, second, card].map((el) => el.getAttribute("data-state"))).toEqual(["open", "closed", "closed"]);
+
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    fireEvent.contextMenu(card);
+    await screen.findByRole("menu");
+    expect([first, second, card].map((el) => el.getAttribute("data-state"))).toEqual(["closed", "closed", "open"]);
+  });
+
+  it("opens the card's menu when a row's terminal is not in the fleet", async () => {
+    daemon();
+    await showCard(ended, ["t1", "gone"]);
+    fireEvent.contextMenu(row("row gone"));
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getAllByRole("menuitem").map((i) => i.textContent)).toContain("Changes in fix login");
+  });
+
+  it("keeps an open card menu in step with the fleet and closes it when the workspace goes", async () => {
+    daemon();
+    await showCard(ended);
+    fireEvent.contextMenu(screen.getByRole("article", { name: "fix login" }));
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getByRole("menuitem", { name: "Clear 2 ended in fix login" })).toBeDefined();
+
+    act(() => setRecords([...ended, terminal(ME, "t5", "w1", "exited", { exit_code: 0 })]));
+    expect(await within(menu).findByRole("menuitem", { name: "Clear 3 ended in fix login" })).toBeDefined();
+
+    act(() => setRecords([sample(ME, 1)]));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    act(() => setRecords(ended));
+    await new Promise((done) => setTimeout(done, 50));
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("keeps one Terminals context while the parent passes new handlers, and calls the newest ones", async () => {
+    daemon();
+    const machines = fleet(ended, settings(), {}, [ME]);
+    const seen: (Context | undefined)[] = [];
+    const finds: number[] = [];
+    let rerender: () => void = () => {};
+    function Spy() {
+      seen.push(useTerminalActions());
+      return null;
+    }
+    function Parent() {
+      const [tick, setTick] = useState(0);
+      useEffect(() => {
+        rerender = () => setTick((n) => n + 1);
+      }, []);
+      return (
+        <TerminalActions machines={machines} stale={false} onOpen={() => {}} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => finds.push(tick)} onNewSession={() => {}}>
+          <Spy />
+        </TerminalActions>
+      );
+    }
+    await renderApp(<Parent />, "/");
+    await waitFor(() => expect(seen.at(-1)?.here).toBe(ME));
+    const settled = seen.at(-1);
+    act(() => rerender());
+    act(() => rerender());
+    expect(seen.at(-1)).toBe(settled);
+    settled!.onFind();
+    expect(finds).toEqual([2]);
+  });
+
+  it("opens no menu on a touch screen when a press ends, moves or is cancelled before the hold", async () => {
+    daemon();
+    await showCard(ended, ["t1", "t2"]);
+    const card = screen.getByRole("article", { name: "fix login" });
+    const touch = { pointerType: "touch", clientX: 10, clientY: 10 };
+    fireEvent.pointerDown(row("row t1"), touch);
+    fireEvent.pointerUp(row("row t1"), touch);
+    fireEvent.pointerDown(row("row t2"), touch);
+    fireEvent.pointerMove(row("row t2"), touch);
+    fireEvent.pointerDown(card, touch);
+    fireEvent.pointerCancel(card, touch);
+    await new Promise((done) => setTimeout(done, 900));
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
 });
+
+const fleetControl: { set?: (records: AnyRecord[]) => void } = {};
+const setRecords = (records: AnyRecord[]) => fleetControl.set?.(records);
+
+function Fleet({ initial, children }: { initial: AnyRecord[]; children: (machines: MachineView[]) => ReactNode }) {
+  const [records, set] = useState(initial);
+  const [machines] = useState(() => new Map<AnyRecord[], MachineView[]>());
+  useEffect(() => {
+    fleetControl.set = set;
+  }, [set]);
+  if (!machines.has(records)) machines.set(records, fleet(records, settings(), {}, [ME]));
+  return children(machines.get(records)!);
+}
+
+async function showCard(records: AnyRecord[], rows = ["t1"]) {
+  await renderApp(
+    <Fleet initial={records}>
+      {(machines) => (
+        <TerminalActions machines={machines} stale={false} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <WorkspaceMenu workspace={machines[0].workspaces[0]}>
+            <article aria-label="fix login">
+              {rows.map((id, i) => (
+                <TerminalMenu key={`${id}-${i}`} id={id}>
+                  <a href={`/terminals/${id}`}>{`row ${id}`}</a>
+                </TerminalMenu>
+              ))}
+            </article>
+          </WorkspaceMenu>
+        </TerminalActions>
+      )}
+    </Fleet>,
+    "/",
+  );
+}

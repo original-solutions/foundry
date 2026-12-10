@@ -27,6 +27,19 @@ export const emptyState: FleetState = {
 
 const key = (record: AnyRecord) => (record.kind === "machine_sample" ? `sample:${record.owner}` : `${record.kind}:${record.body.id}`);
 
+const recordIndexCache = new WeakMap<AnyRecord[], Map<string, number>>();
+
+function recordIndex(records: AnyRecord[]): Map<string, number> {
+  const cached = recordIndexCache.get(records);
+  if (cached) return cached;
+  const map = new Map<string, number>();
+  for (let i = 0; i < records.length; i += 1) {
+    map.set(key(records[i]), i);
+  }
+  recordIndexCache.set(records, map);
+  return map;
+}
+
 export const supersedes = (next: { owner: string; version: number }, held: { owner: string; version: number }): boolean => next.owner === held.owner && next.version > held.version;
 
 export function apply(state: FleetState, message: UiMessage): FleetState {
@@ -51,19 +64,53 @@ export function apply(state: FleetState, message: UiMessage): FleetState {
       return { ...state, hostSessions: message.sessions, hostWorkspaces: message.workspaces };
     case "settings":
       return { ...state, settings: message.settings, acting: message.acting ?? state.acting };
-    case "record": {
-      const next = message.record;
-      const nextKey = key(next);
-      const at = state.records.findIndex((r) => key(r) === nextKey);
-      if (at < 0) return { ...state, records: [...state.records, next] };
-      if (!supersedes(next, state.records[at])) return state;
-      const records = state.records.slice();
-      records[at] = next;
-      return { ...state, records };
-    }
+    case "record":
+      return applyRecords(state, [message.record]);
     default:
       return state;
   }
+}
+
+function applyRecords(state: FleetState, incoming: AnyRecord[]): FleetState {
+  const index = recordIndex(state.records);
+  let records: AnyRecord[] | undefined;
+  let grown: Map<string, number> | undefined;
+  for (const next of incoming) {
+    const nextKey = key(next);
+    const at = (grown ?? index).get(nextKey);
+    if (at !== undefined && !supersedes(next, (records ?? state.records)[at])) continue;
+    records ??= state.records.slice();
+    if (at === undefined) {
+      grown ??= new Map(index);
+      grown.set(nextKey, records.length);
+      records.push(next);
+    } else {
+      records[at] = next;
+    }
+  }
+  if (!records) return state;
+  recordIndexCache.set(records, grown ?? index);
+  return { ...state, records };
+}
+
+export function applyBatch(state: FleetState, messages: UiMessage[]): FleetState {
+  let current = state;
+  let run: AnyRecord[] = [];
+  const settle = () => {
+    if (run.length === 0) return;
+    current = applyRecords(current, run);
+    run = [];
+  };
+  for (const message of messages) {
+    if (message.type === "record") {
+      run.push(message.record);
+      continue;
+    }
+    settle();
+    current = apply(current, message);
+  }
+  settle();
+  return current;
 }
 
 export function terminalRunning(state: FleetState, id: string): boolean | undefined {
@@ -138,8 +185,38 @@ export interface MachineView {
   rank?: number;
   acting?: boolean;
   status: MachineStatus;
-  sample: MachineSample | null;
+  sample: SampleFacts | null;
   workspaces: WorkspaceView[];
+}
+
+export type SampleFacts = Pick<MachineSample, "version" | "update_ready" | "update_refused">;
+
+export const sampleFacts = ({ version, update_ready, update_refused }: MachineSample): SampleFacts => ({ version, update_ready, update_refused });
+
+export const sameFacts = (a: SampleFacts, b: SampleFacts): boolean => a.version === b.version && a.update_ready === b.update_ready && a.update_refused === b.update_refused;
+
+export type HeldSample = { version: number; body: MachineSample };
+
+export type LatestSamples = Record<string, HeldSample>;
+
+export const newerSample = (held: { version: number } | undefined, next: { version: number }): boolean => !held || next.version > held.version;
+
+export type LiveMachine = Omit<MachineView, "sample"> & { sample: MachineSample | null };
+
+function newestSamples(records: AnyRecord[], latest: LatestSamples = {}): Map<string, HeldSample> {
+  const newest = new Map<string, HeldSample>();
+  for (const r of records) {
+    if (r.kind === "machine_sample" && newerSample(newest.get(r.owner), r)) newest.set(r.owner, r);
+  }
+  for (const [owner, s] of Object.entries(latest)) {
+    if (newerSample(newest.get(owner), s)) newest.set(owner, s);
+  }
+  return newest;
+}
+
+export function liveMachines(machines: MachineView[], records: AnyRecord[], latest: LatestSamples = {}): LiveMachine[] {
+  const newest = newestSamples(records, latest);
+  return machines.map((m) => ({ ...m, sample: newest.get(m.id)?.body ?? null }));
 }
 
 export const machineName =
@@ -178,7 +255,7 @@ export function fleet(
   for (const p of settings.projects) projectNames.set(p.id, p.name);
 
   const otherSet = new Set<string>();
-  const samplesByOwner = new Map<string, { version: number; body: MachineSample }>();
+  const samplesByOwner = new Map<string, HeldSample>();
   const closed = new Set<string>();
   const opened = new Map<string, number>();
   const liveSessions: { id: string; workspace: string; model: string; state: SessionState; terminal: string; name?: string | null; since?: number | null; version: number }[] = [];
@@ -189,8 +266,7 @@ export function fleet(
     switch (r.kind) {
       case "machine_sample": {
         if (!machineNames.has(r.owner)) otherSet.add(r.owner);
-        const prev = samplesByOwner.get(r.owner);
-        if (!prev || r.version > prev.version) samplesByOwner.set(r.owner, r);
+        if (newerSample(samplesByOwner.get(r.owner), r)) samplesByOwner.set(r.owner, r);
         break;
       }
       case "session": {
@@ -263,6 +339,11 @@ export function fleet(
   const byOpening = <T>(list: T[], terminal: (t: T) => string) =>
     [...list].sort((a, b) => (opened.get(terminal(a)) ?? Infinity) - (opened.get(terminal(b)) ?? Infinity));
 
+  const onlineSet = online ? new Set(online) : undefined;
+  const sampleOf = (id: string): SampleFacts | null => {
+    const held = samplesByOwner.get(id);
+    return held ? sampleFacts(held.body) : null;
+  };
   const others = [...otherSet].sort();
   const ranks = new Map(coordinatorOrder(settings.priority, listed).map((id, i) => [id, i]));
   const acting = daemon.acting ?? (online ? actingMachine(settings.priority, online) : undefined);
@@ -274,8 +355,8 @@ export function fleet(
     limits: settings.limits[id],
     rank: ranks.get(id),
     acting: acting === undefined ? undefined : id === acting,
-    status: daemon.status?.[id] ?? (online ? (online.includes(id) ? "online" : "offline") : "unknown"),
-    sample: samplesByOwner.get(id)?.body ?? null,
+    status: daemon.status?.[id] ?? (onlineSet ? (onlineSet.has(id) ? "online" : "offline") : "unknown"),
+    sample: sampleOf(id),
     workspaces: (settings.machines.length > 0 && !machineNames.has(id) && id !== here ? [] : (workspacesByOwner.get(id) ?? [])).map((w) => {
       const mine = byOpening(sessionsByWorkspace.get(w.id) ?? [], (s) => s.terminal);
       const sessionNames = numbered(mine.map((s) => s.model));
@@ -388,13 +469,37 @@ export interface Located {
   glyph: Glyph;
 }
 
-export function locate(machines: MachineView[], id: string, sessions?: HostSession[], manual?: ManualWorkspace[]): Located | undefined {
+const locatedCache = new WeakMap<MachineView[], Map<string, Located>>();
+
+function locatedMap(machines: MachineView[]): Map<string, Located> {
+  const cached = locatedCache.get(machines);
+  if (cached) return cached;
+  const map = new Map<string, Located>();
   for (const machine of machines) {
     for (const workspace of machine.workspaces) {
-      const row = rows(workspace).find((r) => r.terminal === id);
-      if (row) return { machine, workspace, session: row.session, name: row.name, title: row.title, label: row.label, fullLabel: row.fullLabel, glyph: row.glyph };
+      for (const row of rows(workspace)) {
+        if (!map.has(row.terminal)) {
+          map.set(row.terminal, {
+            machine,
+            workspace,
+            session: row.session,
+            name: row.name,
+            title: row.title,
+            label: row.label,
+            fullLabel: row.fullLabel,
+            glyph: row.glyph,
+          });
+        }
+      }
     }
   }
+  locatedCache.set(machines, map);
+  return map;
+}
+
+export function locate(machines: MachineView[], id: string, sessions?: HostSession[], manual?: ManualWorkspace[]): Located | undefined {
+  const direct = locatedMap(machines).get(id);
+  if (direct) return direct;
   const relay = newestHostSession(sessions, id);
   const owner = relay && machines.find((m) => m.id === relay.owner);
   if (!relay || !owner) return undefined;
@@ -406,11 +511,14 @@ export function locate(machines: MachineView[], id: string, sessions?: HostSessi
 }
 
 function numbered(names: string[]): string[] {
+  const totals = new Map<string, number>();
+  for (const name of names) totals.set(name, (totals.get(name) ?? 0) + 1);
   const seen = new Map<string, number>();
   return names.map((name) => {
+    if ((totals.get(name) ?? 0) <= 1) return name;
     const n = (seen.get(name) ?? 0) + 1;
     seen.set(name, n);
-    return names.indexOf(name) === names.lastIndexOf(name) ? name : `${name} ${n}`;
+    return `${name} ${n}`;
   });
 }
 
@@ -431,7 +539,11 @@ const rests: Glyph[] = ["ready", "done"];
 
 const atRest = (glyph: Glyph): boolean => glyph === "done" || glyph === "failed" || glyph === "ready";
 
+const rowsCache = new WeakMap<WorkspaceView, Row[]>();
+
 export function rows(workspace: WorkspaceView): Row[] {
+  const cached = rowsCache.get(workspace);
+  if (cached) return cached;
   const run = workspace.factory;
   const stage = run && runStage(run);
   const staged = (glyph: Glyph): boolean => !!run && !!stage && atRest(glyph);
@@ -441,7 +553,7 @@ export function rows(workspace: WorkspaceView): Row[] {
     const fullLabel = live ? `${label} — ${stage.full}. ${owned}` : glyph === "failed" ? `${label} — ${stage.full}` : stage.full;
     return { label: stage.label, fullLabel };
   };
-  return [
+  const built: Row[] = [
     ...workspace.sessions.map((s) => {
       const glyph = sessionGlyph[s.state];
       return { terminal: s.terminal, session: s.id, name: s.name, title: s.title, since: staged(glyph) ? undefined : s.since, now: busy.includes(glyph) ? s.now : undefined, said: rests.includes(glyph) ? s.said : undefined, ...told(sessionLabelIn(s.state, workspace.factory), glyph, "The factory runs this session and archives its workspace when the run moves on."), glyph };
@@ -451,6 +563,8 @@ export function rows(workspace: WorkspaceView): Row[] {
       return { terminal: t.id, name: t.name, ...told(terminalLabel(t.state, t.exitCode), glyph, `The factory archives this workspace, and this ${shellWord(workspace.name)} with it, when the run moves on.`), glyph };
     }),
   ];
+  rowsCache.set(workspace, built);
+  return built;
 }
 
 const LABEL_ROOM = 32;

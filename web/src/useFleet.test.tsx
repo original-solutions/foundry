@@ -1,6 +1,7 @@
 import { act, render, screen } from "@testing-library/react";
+import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { UiMessage } from "./api";
+import type { AnyRecord, MachineSample, UiMessage } from "./api";
 import { sample, settings, workspace, ME } from "./test-fixtures";
 import { FakeSocket } from "./test-utils";
 import { useFleet } from "./useFleet";
@@ -31,9 +32,16 @@ afterEach(() => {
 });
 
 function SamplesProbe() {
-  const { samples } = useFleet();
+  const { telemetry } = useFleet();
+  const { samples, latest } = useSyncExternalStore(telemetry.subscribe, telemetry.getSnapshot);
   const trace = samples[ME];
-  return <p>{trace ? `${trace.points.length} points, ${trace.heard === undefined ? "not heard" : "heard"}` : "no samples"}</p>;
+  const last = latest[ME];
+  return (
+    <>
+      <p>{trace ? `${trace.points.length} points, ${trace.heard === undefined ? "not heard" : "heard"}` : "no samples"}</p>
+      <p>{last ? `latest v${last.version} load ${last.body.load_per_core}` : "no latest"}</p>
+    </>
+  );
 }
 
 function LinkProbe() {
@@ -165,5 +173,181 @@ describe("useFleet", () => {
     act(() => vi.advanceTimersByTime(500));
 
     expect(FakeSocket.last()).not.toBe(socket);
+  });
+
+  it("puts a sample into state when it changes update_ready, version or update_refused, and keeps a load-only sample out", () => {
+    const seen: AnyRecord[][] = [];
+    function RecordsProbe() {
+      const { state } = useFleet();
+      seen.push(state.records);
+      return <p>{state.records.length} records</p>;
+    }
+    const withFacts = (version: number, facts: Partial<MachineSample>, extra: { load?: number } = {}): AnyRecord => {
+      const base = sample(ME, version, extra);
+      return { ...base, body: { ...(base.body as MachineSample), ...facts } } as AnyRecord;
+    };
+    const send = (record: AnyRecord) => JSON.stringify({ type: "record", protocol: 1, record } satisfies UiMessage);
+    const held = () => seen.at(-1)!.find((r) => r.kind === "machine_sample");
+    render(<RecordsProbe />);
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.deliver(stateMessage([sample(ME, 1, { load: 0.2 })])));
+    const afterState = seen.at(-1);
+
+    act(() => {
+      socket.deliver(send(sample(ME, 2, { load: 0.9 })));
+      vi.advanceTimersByTime(10);
+    });
+    expect(seen.at(-1)).toBe(afterState);
+
+    const ready = withFacts(3, { update_ready: "v0.9.1" });
+    act(() => {
+      socket.deliver(send(ready));
+      vi.advanceTimersByTime(10);
+    });
+    expect(held()).toEqual(ready);
+
+    const running = withFacts(4, { update_ready: "v0.9.1", version: "0.9.1" });
+    act(() => {
+      socket.deliver(send(running));
+      vi.advanceTimersByTime(10);
+    });
+    expect(held()).toEqual(running);
+
+    const refused = withFacts(5, { update_ready: "v0.9.1", version: "0.9.1", update_refused: "v0.9.2" });
+    act(() => {
+      socket.deliver(send(refused));
+      vi.advanceTimersByTime(10);
+    });
+    expect(held()).toEqual(refused);
+
+    const afterRefused = seen.at(-1);
+    act(() => {
+      socket.deliver(send(withFacts(6, { update_ready: "v0.9.1", version: "0.9.1", update_refused: "v0.9.2" }, { load: 0.7 })));
+      vi.advanceTimersByTime(10);
+    });
+    expect(seen.at(-1)).toBe(afterRefused);
+  });
+
+  it("hands every sample held for the end of a burst to the telemetry store", () => {
+    render(<SamplesProbe />);
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.deliver(stateMessage([sample(ME, 1, { load: 0.1 })])));
+    act(() => {
+      socket.deliver(JSON.stringify({ type: "record", protocol: 1, record: sample(ME, 2, { load: 0.3 }) } satisfies UiMessage));
+      socket.deliver(JSON.stringify({ type: "record", protocol: 1, record: sample(ME, 3, { load: 0.6 }) } satisfies UiMessage));
+      socket.deliver(JSON.stringify({ type: "record", protocol: 1, record: sample(ME, 4, { load: 0.9 }) } satisfies UiMessage));
+    });
+    expect(screen.getByText("latest v2 load 0.3")).toBeDefined();
+    act(() => vi.advanceTimersByTime(10));
+    expect(screen.getByText("4 points, heard")).toBeDefined();
+    expect(screen.getByText("latest v4 load 0.9")).toBeDefined();
+  });
+
+  it("drops a sample older than or the same as one already seen", () => {
+    render(<SamplesProbe />);
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.deliver(stateMessage([sample(ME, 1, { load: 0.1 })])));
+    act(() => {
+      socket.deliver(JSON.stringify({ type: "record", protocol: 1, record: sample(ME, 3, { load: 0.6 }) } satisfies UiMessage));
+      vi.advanceTimersByTime(10);
+    });
+    expect(screen.getByText("2 points, heard")).toBeDefined();
+    act(() => {
+      socket.deliver(JSON.stringify({ type: "record", protocol: 1, record: sample(ME, 2, { load: 0.3 }) } satisfies UiMessage));
+      vi.advanceTimersByTime(10);
+    });
+    act(() => {
+      socket.deliver(JSON.stringify({ type: "record", protocol: 1, record: sample(ME, 3, { load: 0.9 }) } satisfies UiMessage));
+      vi.advanceTimersByTime(10);
+    });
+    expect(screen.getByText("2 points, heard")).toBeDefined();
+    expect(screen.getByText("latest v3 load 0.6")).toBeDefined();
+  });
+
+  it("starts the newest-sample memory again from a new full state, so a lower version after a daemon restart gets through", () => {
+    const records: AnyRecord[][] = [];
+    function Both() {
+      const { state, telemetry } = useFleet();
+      const { latest } = useSyncExternalStore(telemetry.subscribe, telemetry.getSnapshot);
+      records.push(state.records);
+      const last = latest[ME];
+      return <p>{last ? `latest v${last.version} load ${last.body.load_per_core}` : "no latest"}</p>;
+    }
+    const send = (record: AnyRecord) => JSON.stringify({ type: "record", protocol: 1, record } satisfies UiMessage);
+    render(<Both />);
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.deliver(stateMessage([sample(ME, 1)])));
+    act(() => {
+      socket.deliver(send(sample(ME, 9, { load: 0.9 })));
+      vi.advanceTimersByTime(10);
+    });
+    expect(screen.getByText("latest v9 load 0.9")).toBeDefined();
+    act(() => socket.deliver(stateMessage([sample(ME, 3, { load: 0.1 })])));
+    expect(screen.getByText("latest v3 load 0.1")).toBeDefined();
+    const base = sample(ME, 4, { load: 0.5 });
+    const ready = { ...base, body: { ...(base.body as MachineSample), update_ready: "v0.9.1" } } as AnyRecord;
+    act(() => {
+      socket.deliver(send(ready));
+      vi.advanceTimersByTime(10);
+    });
+    expect(screen.getByText("latest v4 load 0.5")).toBeDefined();
+    expect(records.at(-1)!.find((r) => r.kind === "machine_sample")).toEqual(ready);
+  });
+
+  it("drops records still waiting in a burst when a full state arrives inside the window", () => {
+    const records: AnyRecord[][] = [];
+    function StateProbe() {
+      const { state } = useFleet();
+      records.push(state.records);
+      return <p>{state.records.length} records</p>;
+    }
+    render(<StateProbe />);
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.deliver(stateMessage([workspace(ME, "w1", "a")])));
+    const fresh = [workspace(ME, "w1", "a", { version: 2 })];
+    act(() => {
+      socket.deliver(JSON.stringify({ type: "record", protocol: 1, record: workspace(ME, "w5", "five") } satisfies UiMessage));
+      socket.deliver(JSON.stringify({ type: "record", protocol: 1, record: workspace(ME, "w6", "six") } satisfies UiMessage));
+      socket.deliver(stateMessage(fresh));
+      vi.advanceTimersByTime(10);
+    });
+    expect(records.at(-1)).toEqual(fresh);
+    const after = workspace(ME, "w7", "seven");
+    act(() => {
+      socket.deliver(JSON.stringify({ type: "record", protocol: 1, record: after } satisfies UiMessage));
+      vi.advanceTimersByTime(10);
+    });
+    expect(records.at(-1)).toEqual([...fresh, after]);
+  });
+
+  it("keeps the link object stable across record updates and coalesces rapid record bursts", () => {
+    const links: unknown[] = [];
+    function BurstProbe() {
+      const { state, link } = useFleet();
+      links.push(link);
+      return <p>count {state.records.length}</p>;
+    }
+    render(<BurstProbe />);
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.deliver(stateMessage([workspace(ME, "w0", "zero", { version: 1 })])));
+    const linkAfterState = links.at(-1);
+    const rendersBeforeBurst = links.length;
+
+    act(() => {
+      for (let i = 1; i <= 20; i += 1) {
+        socket.deliver(JSON.stringify({ type: "record", protocol: 1, record: workspace(ME, `w${i}`, `ws-${i}`, { version: i + 1 }) } satisfies UiMessage));
+      }
+      vi.advanceTimersByTime(10);
+    });
+
+    expect(screen.getByText("count 21")).toBeDefined();
+    expect(links.at(-1)).toBe(linkAfterState);
+    expect(links.length - rendersBeforeBurst).toBeLessThanOrEqual(3);
   });
 });

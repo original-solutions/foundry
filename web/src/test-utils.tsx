@@ -187,7 +187,6 @@ export function withFleet(ui: ReactNode, over: Partial<FleetViewValue> = {}) {
     sent: { ...emptyState, synced: true },
     state: { ...emptyState, synced: true },
     connected: true,
-    samples: {},
     link: { tries: 0, retry: () => {} },
     memory: undefined,
     remembering: false,

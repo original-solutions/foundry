@@ -1,7 +1,8 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fleet } from "./fleet";
+import type { AnyRecord } from "./api";
+import { fleet, liveMachines } from "./fleet";
 import { Machines } from "./Machines";
 import { remember } from "./samples";
 import { factoryStatus, liveRun, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
@@ -13,6 +14,8 @@ const twoMachines = settings({
     { id: OTHER, name: "laptop", address: "", key: "" },
   ],
 });
+
+const live = (records: AnyRecord[], ...rest: Parameters<typeof fleet> extends [AnyRecord[], ...infer R] ? R : never) => liveMachines(fleet(records, ...rest), records);
 
 const records = [
   sample(ME, 2, { load: 0.5, mem: 16_300_000_000, disk: 26_800_000_000, sessions: 3 }),
@@ -35,7 +38,7 @@ function show(extra: { connected?: boolean; here?: string } = {}) {
   const now = Date.now();
   let history = remember({}, [sample(ME, 1, { load: 0.2 }), sample(OTHER, 9, { load: 1.4 })], now - 10_000);
   history = remember(history, [sample(ME, 2, { load: 0.5 })], now - 4_000);
-  return renderApp(<Machines machines={fleet(records, twoMachines, {}, [ME])} history={history} here={extra.here ?? ME} connected={extra.connected ?? true} />);
+  return renderApp(<Machines machines={live(records, twoMachines, {}, [ME])} history={history} here={extra.here ?? ME} connected={extra.connected ?? true} />);
 }
 
 const card = (name: string) => screen.getByRole("article", { name });
@@ -59,7 +62,7 @@ describe("Machines", () => {
 
   it("shows the version each machine runs and the release waiting on it, or that its version is unknown", async () => {
     const withVersion = { ...records[0], body: { ...records[0].body, version: "0.9.0", update_ready: "v0.9.1" } } as (typeof records)[number];
-    await renderApp(<Machines machines={fleet([withVersion, ...records.slice(1)], twoMachines, {}, [ME])} history={{}} here={ME} connected />);
+    await renderApp(<Machines machines={live([withVersion, ...records.slice(1)], twoMachines, {}, [ME])} history={{}} here={ME} connected />);
     expect(within(card("studio")).getByText("0.9.0")).toBeDefined();
     expect(within(card("studio")).getByText(/v0\.9\.1 waiting/)).toBeDefined();
     expect(within(card("laptop")).getByText(/version unknown/i)).toBeDefined();
@@ -89,7 +92,7 @@ describe("Machines", () => {
   });
 
   it("says a machine with no workspaces has none, still as a link", async () => {
-    await renderApp(<Machines machines={fleet([sample(ME, 1)], settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }] }))} history={{}} here={ME} connected />);
+    await renderApp(<Machines machines={live([sample(ME, 1)], settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }] }))} history={{}} here={ME} connected />);
     expect(within(card("studio")).getByRole("link", { name: "0 workspaces · 0 sessions" }).getAttribute("href")).toBe(`/?machine=${ME}`);
   });
 
@@ -154,7 +157,7 @@ describe("Machines", () => {
     });
 
     it("has no configuration controls: no limits, moves, remove, rename or Add machine", async () => {
-      await renderApp(<Machines machines={fleet(records, limited)} history={{}} here={ME} connected onCreate={() => {}} />);
+      await renderApp(<Machines machines={live(records, limited)} history={{}} here={ME} connected onCreate={() => {}} />);
 
       expect(screen.queryByRole("button", { name: "Limits" })).toBeNull();
       expect(screen.queryByRole("button", { name: /in the coordinator order/ })).toBeNull();
@@ -166,19 +169,19 @@ describe("Machines", () => {
 
     it("says Paused on the card of a machine whose session limit is 0, and on no other", async () => {
       const paused = settings({ ...limited, limits: { [ME]: { max_sessions: 0, max_load_per_core: 1.5, min_free_disk: 4_355_500_000 } } });
-      await renderApp(<Machines machines={fleet(records, paused)} history={{}} here={ME} connected />);
+      await renderApp(<Machines machines={live(records, paused)} history={{}} here={ME} connected />);
 
       expect(within(card("studio")).getByText("Paused")).toBeDefined();
       expect(within(card("laptop")).queryByText("Paused")).toBeNull();
     });
 
     it("says nothing of a pause for a machine with room under its limits", async () => {
-      await renderApp(<Machines machines={fleet(records, limited)} history={{}} here={ME} connected />);
+      await renderApp(<Machines machines={live(records, limited)} history={{}} here={ME} connected />);
       expect(screen.queryByText("Paused")).toBeNull();
     });
 
     it("keeps the status, the version and starting a task on each card", async () => {
-      await renderApp(<Machines machines={fleet(records, limited, {}, [ME])} history={{}} here={ME} connected onCreate={() => {}} />);
+      await renderApp(<Machines machines={live(records, limited, {}, [ME])} history={{}} here={ME} connected onCreate={() => {}} />);
 
       expect(within(card("studio")).getByText("online")).toBeDefined();
       expect(within(card("studio")).getByText("Version unknown")).toBeDefined();
@@ -186,7 +189,7 @@ describe("Machines", () => {
     });
 
     it("shows each machine's limits on its card, the disk to three decimals, or that it has none", async () => {
-      await renderApp(<Machines machines={fleet(records, limited)} history={{}} here={ME} connected />);
+      await renderApp(<Machines machines={live(records, limited)} history={{}} here={ME} connected />);
 
       expect(within(card("studio")).getByText("At most 4 sessions · load 1.5 per core · 4.356 GB disk free")).toBeDefined();
       expect(within(card("laptop")).getByText("No limits")).toBeDefined();
@@ -201,7 +204,7 @@ describe("Machines", () => {
       ],
       priority: [OTHER, ME],
     });
-    const order = (given = laptopFirst, online?: string[]) => renderApp(<Machines machines={fleet(records, given, {}, online)} history={{}} here={ME} connected />);
+    const order = (given = laptopFirst, online?: string[]) => renderApp(<Machines machines={live(records, given, {}, online)} history={{}} here={ME} connected />);
     const names = () => screen.getAllByRole("article").map((a) => a.getAttribute("aria-label"));
 
     it("lists machines in priority order, listed ones before the rest", async () => {
@@ -248,7 +251,7 @@ describe("Machines", () => {
       );
     const showRoom = async (preview: unknown = laptopPicked, given = twoMachines, online = [ME, OTHER], onCreate = vi.fn()) => {
       answering(preview);
-      await renderApp(<Machines machines={fleet(bothOnline, given, {}, online)} history={{}} here={ME} connected onCreate={onCreate} />);
+      await renderApp(<Machines machines={live(bothOnline, given, {}, online)} history={{}} here={ME} connected onCreate={onCreate} />);
       return onCreate;
     };
     const head = () => screen.getByRole("region", { name: "Next task" });
@@ -318,7 +321,7 @@ describe("Machines", () => {
             <button type="button" onClick={() => setRecords(busier)}>
               new numbers
             </button>
-            <Machines machines={fleet(records, twoMachines, {}, [ME, OTHER])} history={{}} here={ME} connected />
+            <Machines machines={live(records, twoMachines, {}, [ME, OTHER])} history={{}} here={ME} connected />
           </>
         );
       }
@@ -334,7 +337,7 @@ describe("Machines", () => {
 
     it("has no head while a daemon built before the preview cannot answer, and the cards still start tasks", async () => {
       vi.stubGlobal("fetch", vi.fn(async () => json(404, {})));
-      await renderApp(<Machines machines={fleet(bothOnline, twoMachines, {}, [ME, OTHER])} history={{}} here={ME} connected onCreate={vi.fn()} />);
+      await renderApp(<Machines machines={live(bothOnline, twoMachines, {}, [ME, OTHER])} history={{}} here={ME} connected onCreate={vi.fn()} />);
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(screen.queryByRole("region", { name: "Next task" })).toBeNull();
       expect(within(card("laptop")).getByRole("button", { name: "New task here on laptop" })).toBeDefined();
@@ -343,7 +346,7 @@ describe("Machines", () => {
     it("has no head and no pick for a fleet of one machine, whose card still starts a task", async () => {
       const onCreate = vi.fn();
       const one = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }] });
-      await renderApp(<Machines machines={fleet(bothOnline.slice(0, 4), one, {}, [ME])} history={{}} here={ME} connected onCreate={onCreate} />);
+      await renderApp(<Machines machines={live(bothOnline.slice(0, 4), one, {}, [ME])} history={{}} here={ME} connected onCreate={onCreate} />);
       expect(screen.queryByRole("region", { name: "Next task" })).toBeNull();
       expect(within(card("studio")).queryByText("Foundry's pick")).toBeNull();
       fireEvent.click(within(card("studio")).getByRole("button", { name: "New task here on studio" }));
@@ -371,7 +374,7 @@ describe("Machines", () => {
     it("charts the listed machines in the cards' order, and not an unlisted one", async () => {
       const sent = stubUsage();
       const ranked = settings({ machines: twoMachines.machines, priority: [OTHER, ME] });
-      const view = fleet([...records, sample("machine-3", 1)], ranked);
+      const view = live([...records, sample("machine-3", 1)], ranked);
       expect(view.map((m) => m.name).slice(0, 2)).toEqual(["studio", "laptop"]);
       await renderApp(<Machines machines={view} history={{}} here={ME} connected />);
       const region = await screen.findByRole("region", { name: "Utilisation" });
@@ -383,7 +386,7 @@ describe("Machines", () => {
     it("charts this machine when it is not in the machine list", async () => {
       const sent = stubUsage();
       const listed = settings({ machines: [{ id: OTHER, name: "laptop", address: "", key: "" }] });
-      const view = fleet([sample(ME, 1), sample(OTHER, 1)], listed, {}, undefined, ME);
+      const view = live([sample(ME, 1), sample(OTHER, 1)], listed, {}, undefined, ME);
       const mine = view.find((m) => m.id === ME)!;
       expect(mine.listed).toBe(false);
       await renderApp(<Machines machines={view} history={{}} here={ME} connected />);
@@ -405,7 +408,7 @@ describe("the Vims pool card", () => {
 
   it("sits after the machine cards while Vims is on", async () => {
     const withVims = { ...twoMachines, project_host: { p1: vimsHost } };
-    await renderApp(<Machines machines={fleet(records, withVims, {}, [ME])} history={{}} here={ME} connected factory={statuses} settings={withVims} />);
+    await renderApp(<Machines machines={live(records, withVims, {}, [ME])} history={{}} here={ME} connected factory={statuses} settings={withVims} />);
     const cards = screen.getAllByRole("article").map((a) => a.getAttribute("aria-label"));
     expect(cards).toEqual(["studio", "laptop", "Vims"]);
     expect(within(card("Vims")).getByText("4 of 8 vCPU in use")).toBeDefined();
@@ -413,7 +416,7 @@ describe("the Vims pool card", () => {
 
   it("is not shown while Vims is off", async () => {
     const off = { ...twoMachines, project_host: { p1: { ...vimsHost, on: false } } };
-    await renderApp(<Machines machines={fleet(records, off, {}, [ME])} history={{}} here={ME} connected factory={statuses} settings={off} />);
+    await renderApp(<Machines machines={live(records, off, {}, [ME])} history={{}} here={ME} connected factory={statuses} settings={off} />);
     expect(screen.queryByRole("article", { name: "Vims" })).toBeNull();
   });
 });
