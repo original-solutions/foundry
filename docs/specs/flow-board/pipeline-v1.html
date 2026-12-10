@@ -1,0 +1,2695 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter%3Awght%40100..900&family=JetBrains+Mono%3Awght%40100..800&display=swap"
+      rel="stylesheet"
+    />
+
+    <style>
+      *, ::before, ::after {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body style="background-color: #0E0F11">
+    <div
+      data-pencil-name="Flow · Pipeline v1 (dark)"
+      style="align-items: flex-start; background-color: #0E0F11; box-sizing: border-box; display: flex; flex-direction: column; gap: 0px; height: 1420px; justify-content: flex-start; overflow: hidden; width: 1440px"
+    >
+      <div
+        data-pencil-name="Top Bar"
+        style="align-items: center; border-color: #26292E; border-style: solid; border-width: 0px 0px 1px 0px; box-sizing: content-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 55.5px; justify-content: space-between; margin: 0px 0px -0.5px 0px; padding: 0px 24px; width: 1440px"
+      >
+        <div
+          data-pencil-name="Brand Nav"
+          style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 28px; height: fit-content; justify-content: flex-start; width: fit-content"
+        >
+          <div
+            data-pencil-name="Brand"
+            style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 8px; height: fit-content; justify-content: flex-start; width: fit-content"
+          >
+            <svg
+              data-pencil-name="factory icon"
+              viewBox="0 0 18 18"
+              preserveAspectRatio="xMidYMid meet"
+              data-icon-name="factory"
+              data-icon-set="lucide"
+              xmlns="http://www.w3.org/2000/svg"
+              style="box-sizing: border-box; flex-shrink: 0; height: 18px; overflow: visible; width: 18px"
+            >
+              <path
+                d="M3.349 1.547q-.651 .11-1.13 .562-.474 .449-.655 1.112-.035 .11-.035 .919l-.017 4.86 .017 4.86q0 .809 .035 .919 .181 .628 .603 1.055 .426 .421 1.054 .602 .11 .035 .919 .035l4.86 .017 4.86-.017q.809 0 .919-.035 1.261-.343 1.657-1.622l.052-.163v-7.919q0-.575-.035-.685-.11-.343-.382-.549-.268-.207-.62-.233-.347-.027-.655 .153l-1.423 .901q-1.314 .844-1.35 .853-.035 .009-.035-.492 0-.308-.008-.422-.009-.119-.027-.211-.11-.343-.391-.549-.277-.207-.62-.233-.338-.027-.646 .153l-1.423 .901q-1.314 .844-1.35 .853-.035 .009-.035-1.916l-.017-1.692q0-.268-.035-.378-.326-1.046-1.262-1.477-.18-.087-.36-.145-.127-.035-.299-.044-.167-.008-.945-.008-1.076 0-1.221 .035zM5.546 3.059q.268 .127 .395 .395l.053 .128 .018 4.57 .11 .202q.215 .431 .654 .584 .44 .15 .857-.065 .106-.053 1.477-.936l1.384-.879q.018 0 .018 .496 0 .492 .035 .62 .145 .518 .62 .729 .479 .207 .966-.03 .106-.053 1.477-.936l1.384-.862q.018-.017 0 3.67v3.673l-.053 .128q-.18 .356-.558 .431-.127 .035-5.383 .035-5.256 0-5.383-.035-.378-.075-.558-.431l-.053-.128v-10.836l.053-.128q.18-.378 .575-.448 .128-.018 .936 0h.848zM5.814 11.268q-.18 .052-.343 .215-.215 .198-.224 .479-.009 .277 .163 .505 .171 .224 .474 .277 .378 .053 .668-.233 .251-.272 .189-.641-.061-.37-.404-.532-.11-.053-.264-.07-.149-.018-.259 0zM8.802 11.285q-.268 .075-.413 .29-.145 .216-.127 .479 .017 .259 .198 .457 .109 .106 .197 .163 .273 .123 .541 .044 .268-.084 .43-.317 .163-.233 .11-.523-.017-.14-.066-.228-.044-.092-.153-.18-.106-.093-.207-.145-.097-.057-.25-.066-.15-.009-.26 .026zM11.826 11.268q-.11 .035-.238 .118-.123 .079-.193 .172-.163 .215-.145 .496 .018 .277 .233 .475 .163 .162 .395 .198 .378 .07 .655-.207 .282-.281 .211-.659-.07-.378-.448-.541-.092-.052-.237-.061-.141-.009-.233 .009z"
+                fill="#c8f060"
+              />
+            </svg>
+            <div
+              data-pencil-name="Foundry"
+              style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 15px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+            >
+              Foundry
+            </div>
+          </div>
+          <div
+            data-pencil-name="Flow"
+            style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+          >
+            Flow
+          </div>
+          <div
+            data-pencil-name="Machines"
+            style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+          >
+            Machines
+          </div>
+          <div
+            data-pencil-name="Settings"
+            style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+          >
+            Settings
+          </div>
+        </div>
+        <div
+          data-pencil-name="Actions"
+          style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 10px; height: fit-content; justify-content: flex-start; width: fit-content"
+        >
+          <div
+            data-pencil-name="Search"
+            style="align-items: center; background-color: #15171A; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 8px; height: 32px; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #26292E; padding: 0px 10px; width: 280px"
+          >
+            <svg
+              data-pencil-name="search icon"
+              viewBox="0 0 14 14"
+              preserveAspectRatio="xMidYMid meet"
+              data-icon-name="search"
+              data-icon-set="lucide"
+              xmlns="http://www.w3.org/2000/svg"
+              style="box-sizing: border-box; flex-shrink: 0; height: 14px; overflow: visible; width: 14px"
+            >
+              <path
+                d="M6.005 1.176q-.041 .013-.235 .027-.575 .072-1.163 .291-.587 .215-1.093 .55-.393 .267-.749 .612-.355 .342-.622 .704-.646 .923-.868 2.03-.058 .28-.079 .462-.02 .181-.02 .574 0 .434 .027 .68 .027 .243 .127 .595 .194 .755 .601 1.435 .407 .677 .967 1.183 .407 .362 .817 .601 .414 .24 .92 .435 1.063 .393 2.218 .293 1.155-.099 2.15-.659 .126-.069 .335-.209 .208-.14 .294-.212l.055-.054 1.107 1.107q1.121 1.104 1.203 1.155 .086 .048 .239 .048 .154 0 .236-.034 .086-.038 .181-.133 .099-.099 .134-.181 .037-.086 .037-.24 0-.153-.051-.235-.048-.086-1.152-1.207l-1.107-1.107 .054-.069q.059-.055 .199-.253 .823-1.23 .892-2.707 .072-1.476-.639-2.765-.534-.967-1.422-1.644-.889-.68-1.955-.933-.294-.068-.54-.096-.243-.031-.605-.044-.434 0-.493 0zM6.747 2.352q.379 .013 .793 .14 .414 .126 .79 .321 .741 .393 1.288 1.08 .547 .684 .756 1.497 .071 .28 .092 .499 .02 .215 .02 .509 0 .701-.194 1.303-.394 1.162-1.34 1.91-.944 .749-2.16 .875-.199 .014-.493 .007-.294-.007-.488-.034-.534-.085-1.039-.308-.503-.225-.937-.56-.14-.127-.352-.342-.209-.219-.332-.373-.574-.769-.741-1.695-.086-.434-.065-.909 .02-.475 .119-.896 .294-1.148 1.19-1.958 .895-.814 2.057-1.025 .182-.028 .421-.041 .239-.014 .348-.014z"
+                fill="#8b9099"
+              />
+            </svg>
+            <div
+              data-pencil-name="Jump to an issue, session or"
+              style="box-sizing: border-box; color: #5D626B; flex: 1 1 0; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left"
+            >
+              Jump to anything
+            </div>
+            <div
+              data-pencil-name="⌘K"
+              style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+            >
+              ⌘K
+            </div>
+          </div>
+          <div
+            data-pencil-name="New Task Button"
+            style="align-items: center; background-color: #C8F060; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: 32px; justify-content: flex-start; padding: 0px 12px; width: fit-content"
+          >
+            <svg
+              data-pencil-name="plus icon"
+              viewBox="0 0 14 14"
+              preserveAspectRatio="xMidYMid meet"
+              data-icon-name="plus"
+              data-icon-set="lucide"
+              xmlns="http://www.w3.org/2000/svg"
+              style="box-sizing: border-box; flex-shrink: 0; height: 14px; overflow: visible; width: 14px"
+            >
+              <path
+                d="M6.901 2.352q-.096 .013-.174 .051-.076 .034-.154 .126-.075 .089-.113 .168-.034 .075-.034 .328v3.401h-3.668l-.085 .041q-.222 .113-.301 .338-.075 .222 .007 .434 .058 .096 .14 .181 .086 .082 .168 .12 .085 .034 .338 .034h3.401v3.401q0 .253 .034 .338 .038 .083 .12 .168 .085 .082 .188 .133 .106 .048 .232 .048 .126 0 .229-.048 .106-.051 .188-.133 .085-.085 .12-.168 .037-.085 .037-.338v-3.401h3.401q.253 0 .335-.034 .086-.038 .168-.12 .085-.085 .133-.188 .051-.106 .051-.232 0-.126-.041-.239-.099-.195-.294-.294l-.085-.041h-3.668v-3.387q0-.267-.027-.322-.072-.198-.253-.301-.181-.105-.393-.064z"
+                fill="#0e0f11"
+              />
+            </svg>
+            <div
+              data-pencil-name="New task"
+              style="box-sizing: border-box; color: #0E0F11; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+            >
+              New task
+            </div>
+          </div>
+        </div>
+      </div>
+      <div
+        data-pencil-name="Fleet Strip"
+        style="align-items: center; border-color: #26292E; border-style: solid; border-width: 0px 0px 1px 0px; box-sizing: content-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 47.5px; justify-content: space-between; margin: 0px 0px -0.5px 0px; padding: 14px 24px; width: 1440px"
+      >
+        <div
+          data-pencil-name="Fleet Sentence"
+          style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 12px; height: fit-content; justify-content: flex-start; width: fit-content"
+        >
+          <div
+            data-pencil-name="Slots Label"
+            style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 1.5px; line-height: normal; text-align: left; white-space: nowrap'
+          >
+            SLOTS
+          </div>
+          <div
+            data-pencil-name="Slots Value"
+            style='box-sizing: border-box; color: #F2B44B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 20px; font-style: normal; font-weight: 500; letter-spacing: 0px; line-height: 20px; text-align: left; white-space: nowrap'
+          >
+            16/16
+          </div>
+          <div
+            data-pencil-name="Slots Qualifier"
+            style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+          >
+            12 start as slots free · 34 wait on other issues
+          </div>
+        </div>
+        <div
+          data-pencil-name="Machine Cells"
+          style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 14px; height: fit-content; justify-content: flex-start; width: fit-content"
+        >
+          <div
+            data-pencil-name="trilogy cells"
+            style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 5px; height: fit-content; justify-content: flex-start; width: fit-content"
+          >
+            <div
+              data-pencil-name="trilogy"
+              style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+            >
+              trilogy
+            </div>
+            <div
+              data-pencil-name="Slots"
+              style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 2px; height: fit-content; justify-content: flex-start; width: fit-content"
+            >
+              <div
+                data-pencil-name="Slot"
+                style="align-items: flex-start; background-color: #C8F060; border-radius: 1px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 12px; justify-content: flex-start; width: 6px"
+              ></div>
+              <div
+                data-pencil-name="Slot"
+                style="align-items: flex-start; background-color: #C8F060; border-radius: 1px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 12px; justify-content: flex-start; width: 6px"
+              ></div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="w1 cells"
+            style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 5px; height: fit-content; justify-content: flex-start; width: fit-content"
+          >
+            <div
+              data-pencil-name="w1"
+              style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+            >
+              w1
+            </div>
+            <div
+              data-pencil-name="Slots"
+              style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 2px; height: fit-content; justify-content: flex-start; width: fit-content"
+            >
+              <div
+                data-pencil-name="Slot"
+                style="align-items: flex-start; background-color: #C8F060; border-radius: 1px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 12px; justify-content: flex-start; width: 6px"
+              ></div>
+              <div
+                data-pencil-name="Slot"
+                style="align-items: flex-start; background-color: #C8F060; border-radius: 1px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 12px; justify-content: flex-start; width: 6px"
+              ></div>
+              <div
+                data-pencil-name="Slot"
+                style="align-items: flex-start; background-color: #C8F060; border-radius: 1px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 12px; justify-content: flex-start; width: 6px"
+              ></div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="w2 cells"
+            style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 5px; height: fit-content; justify-content: flex-start; width: fit-content"
+          >
+            <div
+              data-pencil-name="w2"
+              style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+            >
+              w2
+            </div>
+            <div
+              data-pencil-name="Slots"
+              style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 2px; height: fit-content; justify-content: flex-start; width: fit-content"
+            >
+              <div
+                data-pencil-name="Slot"
+                style="align-items: flex-start; background-color: #C8F060; border-radius: 1px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 12px; justify-content: flex-start; width: 6px"
+              ></div>
+              <div
+                data-pencil-name="Slot"
+                style="align-items: flex-start; background-color: #C8F060; border-radius: 1px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 12px; justify-content: flex-start; width: 6px"
+              ></div>
+              <div
+                data-pencil-name="Slot"
+                style="align-items: flex-start; background-color: #C8F060; border-radius: 1px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 12px; justify-content: flex-start; width: 6px"
+              ></div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="w3 cells"
+            style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 5px; height: fit-content; justify-content: flex-start; width: fit-content"
+          >
+            <div
+              data-pencil-name="w3"
+              style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+            >
+              w3
+            </div>
+            <div
+              data-pencil-name="Slots"
+              style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 2px; height: fit-content; justify-content: flex-start; width: fit-content"
+            >
+              <div
+                data-pencil-name="Slot"
+                style="align-items: flex-start; background-color: #C8F060; border-radius: 1px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 12px; justify-content: flex-start; width: 6px"
+              ></div>
+              <div
+                data-pencil-name="Slot"
+                style="align-items: flex-start; background-color: #C8F060; border-radius: 1px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 12px; justify-content: flex-start; width: 6px"
+              ></div>
+              <div
+                data-pencil-name="Slot"
+                style="align-items: flex-start; background-color: #C8F060; border-radius: 1px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 12px; justify-content: flex-start; width: 6px"
+              ></div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="w4 cells"
+            style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 5px; height: fit-content; justify-content: flex-start; width: fit-content"
+          >
+            <div
+              data-pencil-name="w4"
+              style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+            >
+              w4
+            </div>
+            <div
+              data-pencil-name="Slots"
+              style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 2px; height: fit-content; justify-content: flex-start; width: fit-content"
+            >
+              <div
+                data-pencil-name="Slot"
+                style="align-items: flex-start; background-color: #C8F060; border-radius: 1px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 12px; justify-content: flex-start; width: 6px"
+              ></div>
+              <div
+                data-pencil-name="Slot"
+                style="align-items: flex-start; background-color: #C8F060; border-radius: 1px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 12px; justify-content: flex-start; width: 6px"
+              ></div>
+              <div
+                data-pencil-name="Slot"
+                style="align-items: flex-start; background-color: #C8F060; border-radius: 1px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 12px; justify-content: flex-start; width: 6px"
+              ></div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="w5 cells"
+            style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 5px; height: fit-content; justify-content: flex-start; width: fit-content"
+          >
+            <div
+              data-pencil-name="w5"
+              style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+            >
+              w5
+            </div>
+            <div
+              data-pencil-name="Slots"
+              style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 2px; height: fit-content; justify-content: flex-start; width: fit-content"
+            >
+              <div
+                data-pencil-name="Slot"
+                style="align-items: flex-start; background-color: #C8F060; border-radius: 1px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 12px; justify-content: flex-start; width: 6px"
+              ></div>
+              <div
+                data-pencil-name="Slot"
+                style="align-items: flex-start; background-color: #C8F060; border-radius: 1px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 12px; justify-content: flex-start; width: 6px"
+              ></div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="personal cells"
+            style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 5px; height: fit-content; justify-content: flex-start; width: fit-content"
+          >
+            <div
+              data-pencil-name="personal"
+              style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+            >
+              personal
+            </div>
+            <div
+              data-pencil-name="Slots"
+              style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 2px; height: fit-content; justify-content: flex-start; width: fit-content"
+            >
+              <div
+                data-pencil-name="paused"
+                style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                paused
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div
+        data-pencil-name="New Task Row"
+        style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 18px 24px 0px 24px; width: 100%"
+      >
+        <div
+          data-pencil-name="New Task Box"
+          style="align-items: center; background-color: #15171A; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 10px; height: 44px; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #26292E; padding: 0px 14px"
+        >
+          <svg
+            data-pencil-name="sparkles icon"
+            viewBox="0 0 14 14"
+            preserveAspectRatio="xMidYMid meet"
+            data-icon-name="sparkles"
+            data-icon-set="lucide"
+            xmlns="http://www.w3.org/2000/svg"
+            style="box-sizing: border-box; flex-shrink: 0; height: 14px; overflow: visible; width: 14px"
+          >
+            <path
+              d="M6.846 .588q-.28 .041-.547 .225-.294 .209-.406 .575-.028 .082-.342 1.757-.315 1.671-.359 1.763-.041 .089-.109 .161-.072 .082-.154 .113-.113 .041-.475 .123l-1.289 .239q-1.682 .321-1.777 .349-.24 .071-.445 .27-.201 .194-.294 .441-.088 .242-.061 .502 .027 .256 .167 .496 .099 .167 .274 .307 .174 .14 .359 .198 .095 .028 1.763 .349l1.286 .253q.379 .068 .505 .109 .082 .045 .154 .113 .055 .086 .099 .168 .041 .126 .11 .506l.239 1.244q.321 1.681 .349 1.763 .153 .465 .587 .674 .267 .14 .52 .14 .253 0 .52-.14 .434-.209 .587-.674 .028-.082 .342-1.746 .315-1.668 .342-1.723 .027-.113 .127-.208 .099-.1 .211-.144 .069-.027 1.733-.342 1.668-.314 1.75-.342 .465-.153 .674-.587 .266-.52 0-1.04-.099-.208-.281-.362-.181-.154-.393-.225-.095-.028-1.777-.349l-1.23-.239q-.38-.069-.506-.11-.096-.03-.154-.085-.11-.113-.154-.239-.027-.069-.342-1.733-.314-1.668-.342-1.75-.14-.465-.605-.687-.14-.072-.314-.099-.174-.028-.342-.014zM11.577 .602q-.123 .013-.243 .099-.12 .082-.191 .194-.041 .086-.055 .206-.014 .116-.014 .355v.294h-.365q-.264 .014-.329 .02-.061 .007-.133 .035-.266 .126-.314 .42-.048 .294 .147 .506 .085 .082 .181 .14 .085 .027 .147 .034 .065 .007 .318 .021h.348v.348q.014 .253 .021 .318 .007 .062 .034 .147 .058 .096 .14 .181 .212 .195 .506 .147 .294-.047 .42-.314 .028-.086 .035-.14 .006-.058 .02-.322v-.365h.294q.321 0 .455-.034 .133-.035 .253-.154 .119-.12 .153-.315 .035-.198-.048-.352-.044-.082-.123-.15-.075-.072-.153-.106-.076-.038-.141-.045-.061-.006-.328-.02h-.362v-.349q0-.239-.007-.307-.007-.072-.034-.127-.085-.212-.253-.307-.167-.099-.379-.058zM7.308 3.36q.239 1.261 .294 1.555 .058 .294 .112 .42 .127 .308 .383 .568 .26 .256 .568 .383 .126 .054 .413 .112 .287 .055 1.549 .294 1.568 .294 1.575 .308 .007 .014-1.603 .314-1.61 .301-1.722 .329-.394 .099-.722 .406-.328 .308-.468 .701-.044 .099-.099 .434l-.321 1.637q-.253 1.374-.267 1.374-.014 0-.308-1.555-.239-1.275-.297-1.562-.055-.287-.109-.413-.099-.236-.301-.465-.202-.233-.414-.359-.14-.099-.266-.14-.168-.041-.575-.127l-1.285-.253q-1.654-.307-1.64-.321 .013-.014 1.61-.308l1.514-.294q.253-.058 .389-.112 .294-.113 .568-.376 .273-.267 .4-.575 .054-.126 .109-.413 .058-.287 .297-1.562 .294-1.555 .308-1.555 .014 0 .308 1.555zM1.976 9.953q-.311 .072-.578 .239-.263 .168-.461 .421-.349 .475-.349 1.056 0 .581 .342 1.042 .345 .462 .919 .629 .643 .185 1.258-.109 .325-.154 .56-.441 .24-.287 .353-.653 .027-.113 .034-.181 .007-.068 .02-.28 0-.253-.02-.363-.021-.112-.106-.324-.154-.363-.468-.636-.315-.273-.708-.386-.154-.028-.4-.034-.243-.007-.396 .02zM2.577 11.143q.25 .112 .318 .386 .072 .273-.096 .482-.126 .154-.294 .212-.167 .054-.335 0-.253-.072-.379-.335-.041-.099-.034-.233 .007-.133 .048-.232 .099-.222 .321-.297 .226-.079 .451 .017z"
+              fill="#5d626b"
+            />
+          </svg>
+          <div
+            data-pencil-name="Task Placeholder"
+            style="box-sizing: border-box; color: #5D626B; flex: 1 1 0; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left"
+          >
+            Give Claude a new task…
+          </div>
+          <div
+            data-pencil-name="Task Shortcut"
+            style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+          >
+            ↵ start
+          </div>
+        </div>
+      </div>
+      <div
+        data-pencil-name="Board"
+        style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 14px; justify-content: flex-start; padding: 18px 24px 0px 24px; width: 100%"
+      >
+        <div
+          data-pencil-name="Needs you Column"
+          style="align-items: flex-start; background-color: #C8F06008; border-radius: 10px; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 8px; height: fit-content; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #C8F06033; padding: 10px"
+        >
+          <div
+            data-pencil-name="Needs you Header"
+            style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 0px 0px 1px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 6px; height: 60.5px; justify-content: flex-start; margin: 0px 0px -0.5px 0px; padding: 2px 2px 10px 2px; width: 247.2px"
+          >
+            <div
+              data-pencil-name="KPI Label Row"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 7px; height: fit-content; justify-content: flex-start; width: fit-content"
+            >
+              <div
+                data-pencil-name="Dot"
+                style="align-items: flex-start; background-color: #C8F060; border-radius: 3px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 6px; justify-content: flex-start; width: 6px"
+              ></div>
+              <div
+                data-pencil-name="KPI Label"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 1.5px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                NEED YOU
+              </div>
+            </div>
+            <div
+              data-pencil-name="KPI Value Row"
+              style="align-items: flex-end; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 10px; height: fit-content; justify-content: flex-start; width: fit-content"
+            >
+              <div
+                data-pencil-name="KPI Value"
+                style='box-sizing: border-box; color: #C8F060; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 30px; font-style: normal; font-weight: 500; letter-spacing: 0px; line-height: 30px; text-align: left; white-space: nowrap'
+              >
+                3
+              </div>
+              <div
+                data-pencil-name="KPI Qualifier"
+                style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+              >
+                oldest 2 h
+              </div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="Card #2405"
+            style="align-items: flex-start; background-color: #15171A; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 8px; height: fit-content; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #F0605A55; padding: 12px; width: 100%"
+          >
+            <div
+              data-pencil-name="Card Head"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: 100%"
+            >
+              <div
+                data-pencil-name="Project Chip"
+                style="align-items: flex-start; background-color: #E8618C26; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+              >
+                <div
+                  data-pencil-name="TS"
+                  style='box-sizing: border-box; color: #E8618C; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  TS
+                </div>
+              </div>
+              <div
+                data-pencil-name="#2405"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                #2405
+              </div>
+              <div
+                data-pencil-name="PR #2438"
+                style='box-sizing: border-box; color: #6FD39B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                PR #2438
+              </div>
+            </div>
+            <div
+              data-pencil-name="Title"
+              style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 18px; text-align: left; width: 100%"
+            >
+              People without reference_prices.manage see prices read-only
+            </div>
+            <div
+              data-pencil-name="Reason"
+              style="box-sizing: border-box; color: #F0605A; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 17px; text-align: left; width: 100%"
+            >
+              Gate failed twice: 2 blockers in the review
+            </div>
+            <div
+              data-pencil-name="Card Sessions"
+              style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 1px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 0px; height: 47.5px; justify-content: flex-start; margin: -0.5px 0px 0px 0px; padding: 6px 0px 0px 0px; width: 223.2px"
+            >
+              <div
+                data-pencil-name="claude row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #F0605A; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  claude
+                </div>
+                <div
+                  data-pencil-name="Model"
+                  style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  opus
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #F0605A; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Failed
+                </div>
+                <div
+                  data-pencil-name="Time"
+                  style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  2h 04m
+                </div>
+              </div>
+              <div
+                data-pencil-name="shell row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #5D626B; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  shell
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Open
+                </div>
+              </div>
+            </div>
+            <div
+              data-pencil-name="Actions"
+              style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 4px 0px 0px 0px; width: fit-content"
+            >
+              <div
+                data-pencil-name="Retry Button"
+                style="align-items: center; background-color: #C8F060; border-radius: 5px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 26px; justify-content: flex-start; padding: 0px 10px; width: fit-content"
+              >
+                <div
+                  data-pencil-name="Retry"
+                  style="box-sizing: border-box; color: #0E0F11; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Retry
+                </div>
+              </div>
+              <div
+                data-pencil-name="Changes Button"
+                style="align-items: center; background-color: #1C1F23; border-radius: 5px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 26px; justify-content: flex-start; padding: 0px 10px; width: fit-content"
+              >
+                <div
+                  data-pencil-name="Changes"
+                  style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Changes
+                </div>
+              </div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="Card #2384"
+            style="align-items: flex-start; background-color: #15171A; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 8px; height: fit-content; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #26292E; padding: 12px; width: 100%"
+          >
+            <div
+              data-pencil-name="Card Head"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: 100%"
+            >
+              <div
+                data-pencil-name="Project Chip"
+                style="align-items: flex-start; background-color: #E8618C26; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+              >
+                <div
+                  data-pencil-name="TS"
+                  style='box-sizing: border-box; color: #E8618C; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  TS
+                </div>
+              </div>
+              <div
+                data-pencil-name="#2384"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                #2384
+              </div>
+            </div>
+            <div
+              data-pencil-name="Title"
+              style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 18px; text-align: left; width: 100%"
+            >
+              Demo seed loads each client's quarterly funding
+            </div>
+            <div
+              data-pencil-name="Reason"
+              style="box-sizing: border-box; color: #F2B44B; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 17px; text-align: left; width: 100%"
+            >
+              Builder asks: seeded bills exceed advised funding. Change the bill amounts?
+            </div>
+            <div
+              data-pencil-name="Card Sessions"
+              style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 1px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 0px; height: 47.5px; justify-content: flex-start; margin: -0.5px 0px 0px 0px; padding: 6px 0px 0px 0px; width: 223.2px"
+            >
+              <div
+                data-pencil-name="claude row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #F2B44B; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  claude
+                </div>
+                <div
+                  data-pencil-name="Model"
+                  style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  opus
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #F2B44B; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Waiting for you
+                </div>
+                <div
+                  data-pencil-name="Time"
+                  style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  14m
+                </div>
+              </div>
+              <div
+                data-pencil-name="shell row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #5D626B; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  shell
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Open
+                </div>
+              </div>
+            </div>
+            <div
+              data-pencil-name="Actions"
+              style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 4px 0px 0px 0px; width: fit-content"
+            >
+              <div
+                data-pencil-name="Open Button"
+                style="align-items: center; background-color: #C8F060; border-radius: 5px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 26px; justify-content: flex-start; padding: 0px 10px; width: fit-content"
+              >
+                <div
+                  data-pencil-name="Open"
+                  style="box-sizing: border-box; color: #0E0F11; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Open
+                </div>
+              </div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="Card #repo"
+            style="align-items: flex-start; background-color: #15171A; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 8px; height: fit-content; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #26292E; padding: 12px; width: 100%"
+          >
+            <div
+              data-pencil-name="Card Head"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: 100%"
+            >
+              <div
+                data-pencil-name="Project Chip"
+                style="align-items: flex-start; background-color: #5B8DEF26; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+              >
+                <div
+                  data-pencil-name="FO"
+                  style='box-sizing: border-box; color: #5B8DEF; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  FO
+                </div>
+              </div>
+              <div
+                data-pencil-name="#repo"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                project
+              </div>
+            </div>
+            <div
+              data-pencil-name="Title"
+              style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 18px; text-align: left; width: 100%"
+            >
+              foundry factory is idle
+            </div>
+            <div
+              data-pencil-name="Reason"
+              style="box-sizing: border-box; color: #F0605A; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 17px; text-align: left; width: 100%"
+            >
+              tc-review-gate issue #42 returns 404 on every pass
+            </div>
+            <div
+              data-pencil-name="Actions"
+              style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 4px 0px 0px 0px; width: fit-content"
+            >
+              <div
+                data-pencil-name="Open Settings Button"
+                style="align-items: center; background-color: #C8F060; border-radius: 5px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 26px; justify-content: flex-start; padding: 0px 10px; width: fit-content"
+              >
+                <div
+                  data-pencil-name="Open Settings"
+                  style="box-sizing: border-box; color: #0E0F11; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Open Settings
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div
+          data-pencil-name="Up next Column"
+          style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 8px; height: 100%; justify-content: flex-start"
+        >
+          <div
+            data-pencil-name="Up next Header"
+            style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 0px 0px 1px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 6px; height: 70.5px; justify-content: flex-start; margin: 0px 0px -0.5px 0px; padding: 12px 2px 10px 2px; width: 267.2px"
+          >
+            <div
+              data-pencil-name="KPI Label Row"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 7px; height: fit-content; justify-content: flex-start; width: fit-content"
+            >
+              <div
+                data-pencil-name="Dot"
+                style="align-items: flex-start; background-color: #8B9099; border-radius: 3px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 6px; justify-content: flex-start; width: 6px"
+              ></div>
+              <div
+                data-pencil-name="KPI Label"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 1.5px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                UP NEXT
+              </div>
+            </div>
+            <div
+              data-pencil-name="KPI Value Row"
+              style="align-items: flex-end; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 10px; height: fit-content; justify-content: flex-start; width: fit-content"
+            >
+              <div
+                data-pencil-name="KPI Value"
+                style='box-sizing: border-box; color: #ECEDEE; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 30px; font-style: normal; font-weight: 500; letter-spacing: 0px; line-height: 30px; text-align: left; white-space: nowrap'
+              >
+                12
+              </div>
+              <div
+                data-pencil-name="KPI Qualifier"
+                style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+              >
+                +34 blocked
+              </div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="Card #2411"
+            style="align-items: flex-start; background-color: #15171A; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 8px; height: fit-content; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #26292E; padding: 12px; width: 100%"
+          >
+            <div
+              data-pencil-name="Card Head"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: 100%"
+            >
+              <div
+                data-pencil-name="Project Chip"
+                style="align-items: flex-start; background-color: #E8618C26; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+              >
+                <div
+                  data-pencil-name="TS"
+                  style='box-sizing: border-box; color: #E8618C; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  TS
+                </div>
+              </div>
+              <div
+                data-pencil-name="#2411"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                #2411
+              </div>
+            </div>
+            <div
+              data-pencil-name="Title"
+              style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 18px; text-align: left; width: 100%"
+            >
+              API reference table has its own accessible name
+            </div>
+            <div
+              data-pencil-name="Card Meta"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: space-between; width: 100%"
+            >
+              <div
+                data-pencil-name="high priority"
+                style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+              >
+                high priority
+              </div>
+              <div
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              ></div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="Card #2412"
+            style="align-items: flex-start; background-color: #15171A; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 8px; height: fit-content; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #26292E; padding: 12px; width: 100%"
+          >
+            <div
+              data-pencil-name="Card Head"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: 100%"
+            >
+              <div
+                data-pencil-name="Project Chip"
+                style="align-items: flex-start; background-color: #E8618C26; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+              >
+                <div
+                  data-pencil-name="TS"
+                  style='box-sizing: border-box; color: #E8618C; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  TS
+                </div>
+              </div>
+              <div
+                data-pencil-name="#2412"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                #2412
+              </div>
+            </div>
+            <div
+              data-pencil-name="Title"
+              style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 18px; text-align: left; width: 100%"
+            >
+              A refused supplier is told only the roles that open the page
+            </div>
+            <div
+              data-pencil-name="Card Meta"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: space-between; width: 100%"
+            >
+              <div
+                data-pencil-name="normal"
+                style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+              >
+                normal
+              </div>
+              <div
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              ></div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="Card #2413"
+            style="align-items: flex-start; background-color: #15171A; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 8px; height: fit-content; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #26292E; padding: 12px; width: 100%"
+          >
+            <div
+              data-pencil-name="Card Head"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: 100%"
+            >
+              <div
+                data-pencil-name="Project Chip"
+                style="align-items: flex-start; background-color: #E8618C26; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+              >
+                <div
+                  data-pencil-name="TS"
+                  style='box-sizing: border-box; color: #E8618C; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  TS
+                </div>
+              </div>
+              <div
+                data-pencil-name="#2413"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                #2413
+              </div>
+            </div>
+            <div
+              data-pencil-name="Title"
+              style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 18px; text-align: left; width: 100%"
+            >
+              After Clear all, picking a field adds that filter
+            </div>
+            <div
+              data-pencil-name="Card Meta"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: space-between; width: 100%"
+            >
+              <div
+                data-pencil-name="normal"
+                style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+              >
+                normal
+              </div>
+              <div
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              ></div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="Card #6"
+            style="align-items: flex-start; background-color: #15171A; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 8px; height: fit-content; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #26292E; padding: 12px; width: 100%"
+          >
+            <div
+              data-pencil-name="Card Head"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: 100%"
+            >
+              <div
+                data-pencil-name="Project Chip"
+                style="align-items: flex-start; background-color: #9BD35A26; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+              >
+                <div
+                  data-pencil-name="MY"
+                  style='box-sizing: border-box; color: #9BD35A; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  MY
+                </div>
+              </div>
+              <div
+                data-pencil-name="#6"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                #6
+              </div>
+            </div>
+            <div
+              data-pencil-name="Title"
+              style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 18px; text-align: left; width: 100%"
+            >
+              Sign-in tokens by link or 6-digit code
+            </div>
+            <div
+              data-pencil-name="Card Meta"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: space-between; width: 100%"
+            >
+              <div
+                data-pencil-name="after #5 lands"
+                style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+              >
+                normal
+              </div>
+              <div
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              ></div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="Card #1598"
+            style="align-items: flex-start; background-color: #15171A; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 8px; height: fit-content; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #26292E; padding: 12px; width: 100%"
+          >
+            <div
+              data-pencil-name="Card Head"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: 100%"
+            >
+              <div
+                data-pencil-name="Project Chip"
+                style="align-items: flex-start; background-color: #3CC6B426; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+              >
+                <div
+                  data-pencil-name="OP"
+                  style='box-sizing: border-box; color: #3CC6B4; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  OP
+                </div>
+              </div>
+              <div
+                data-pencil-name="#1598"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                #1598
+              </div>
+            </div>
+            <div
+              data-pencil-name="Title"
+              style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 18px; text-align: left; width: 100%"
+            >
+              Employment Hero sync shows waiting or running
+            </div>
+            <div
+              data-pencil-name="Card Meta"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: space-between; width: 100%"
+            >
+              <div
+                data-pencil-name="after #1602 lands"
+                style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+              >
+                normal
+              </div>
+              <div
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              ></div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="More"
+            style="align-items: flex-start; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; outline-offset: -0.5px; outline: 1px dashed #26292E; padding: 8px 12px; width: 100%"
+          >
+            <div
+              data-pencil-name="7 more ready · 34 blocked"
+              style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+            >
+              7 more ready · 34 blocked
+            </div>
+          </div>
+        </div>
+        <div
+          data-pencil-name="Building Column"
+          style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 8px; height: 100%; justify-content: flex-start"
+        >
+          <div
+            data-pencil-name="Building Header"
+            style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 0px 0px 1px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 6px; height: 70.5px; justify-content: flex-start; margin: 0px 0px -0.5px 0px; padding: 12px 2px 10px 2px; width: 267.2px"
+          >
+            <div
+              data-pencil-name="KPI Label Row"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 7px; height: fit-content; justify-content: flex-start; width: fit-content"
+            >
+              <div
+                data-pencil-name="Dot"
+                style="align-items: flex-start; background-color: #C8F060; border-radius: 3px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 6px; justify-content: flex-start; width: 6px"
+              ></div>
+              <div
+                data-pencil-name="KPI Label"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 1.5px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                BUILDING
+              </div>
+            </div>
+            <div
+              data-pencil-name="KPI Value Row"
+              style="align-items: flex-end; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 10px; height: fit-content; justify-content: flex-start; width: fit-content"
+            >
+              <div
+                data-pencil-name="KPI Value"
+                style='box-sizing: border-box; color: #ECEDEE; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 30px; font-style: normal; font-weight: 500; letter-spacing: 0px; line-height: 30px; text-align: left; white-space: nowrap'
+              >
+                16
+              </div>
+              <div
+                data-pencil-name="KPI Qualifier"
+                style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+              >
+                avg 52 min
+              </div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="Card #2403"
+            style="align-items: flex-start; background-color: #15171A; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 8px; height: fit-content; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #26292E; padding: 12px; width: 100%"
+          >
+            <div
+              data-pencil-name="Card Head"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: 100%"
+            >
+              <div
+                data-pencil-name="Project Chip"
+                style="align-items: flex-start; background-color: #E8618C26; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+              >
+                <div
+                  data-pencil-name="TS"
+                  style='box-sizing: border-box; color: #E8618C; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  TS
+                </div>
+              </div>
+              <div
+                data-pencil-name="#2403"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                #2403
+              </div>
+            </div>
+            <div
+              data-pencil-name="Title"
+              style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 18px; text-align: left; width: 100%"
+            >
+              Searching Claims narrows the list by bill number
+            </div>
+            <div
+              data-pencil-name="Card Sessions"
+              style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 1px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 0px; height: 47.5px; justify-content: flex-start; margin: -0.5px 0px 0px 0px; padding: 6px 0px 0px 0px; width: 243.2px"
+            >
+              <div
+                data-pencil-name="claude row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #C8F060; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  claude
+                </div>
+                <div
+                  data-pencil-name="Model"
+                  style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  opus
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #C8F060; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Working
+                </div>
+                <div
+                  data-pencil-name="Time"
+                  style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  1h 47m
+                </div>
+              </div>
+              <div
+                data-pencil-name="shell row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #5D626B; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  shell
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Open
+                </div>
+              </div>
+            </div>
+            <div
+              data-pencil-name="Card Meta"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: space-between; width: 100%"
+            >
+              <div
+                data-pencil-name="trilogy-mac"
+                style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+              >
+                trilogy-mac
+              </div>
+              <div
+                data-pencil-name="1h 47m"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                1h 47m
+              </div>
+            </div>
+            <div
+              data-pencil-name="Progress"
+              style="background-color: #1C1F23; border-radius: 2px; box-sizing: border-box; flex-shrink: 0; height: 3px; position: relative; width: 100%"
+            >
+              <div
+                data-pencil-name="Progress Fill"
+                style="background-color: #C8F060; border-radius: 2px; box-sizing: border-box; height: 3px; left: 0px; position: absolute; top: 0px; width: 184px; z-index: 0"
+              ></div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="Card #1602"
+            style="align-items: flex-start; background-color: #15171A; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 8px; height: fit-content; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #26292E; padding: 12px; width: 100%"
+          >
+            <div
+              data-pencil-name="Card Head"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: 100%"
+            >
+              <div
+                data-pencil-name="Project Chip"
+                style="align-items: flex-start; background-color: #3CC6B426; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+              >
+                <div
+                  data-pencil-name="OP"
+                  style='box-sizing: border-box; color: #3CC6B4; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  OP
+                </div>
+              </div>
+              <div
+                data-pencil-name="#1602"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                #1602
+              </div>
+            </div>
+            <div
+              data-pencil-name="Title"
+              style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 18px; text-align: left; width: 100%"
+            >
+              EH review shows sync failures as one red alert
+            </div>
+            <div
+              data-pencil-name="Card Sessions"
+              style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 1px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 0px; height: 47.5px; justify-content: flex-start; margin: -0.5px 0px 0px 0px; padding: 6px 0px 0px 0px; width: 243.2px"
+            >
+              <div
+                data-pencil-name="claude row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #C8F060; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  claude
+                </div>
+                <div
+                  data-pencil-name="Model"
+                  style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  opus
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #C8F060; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Working
+                </div>
+                <div
+                  data-pencil-name="Time"
+                  style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  1h 58m
+                </div>
+              </div>
+              <div
+                data-pencil-name="shell row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #5D626B; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  shell
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Open
+                </div>
+              </div>
+            </div>
+            <div
+              data-pencil-name="Card Meta"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: space-between; width: 100%"
+            >
+              <div
+                data-pencil-name="foundry-w2"
+                style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+              >
+                foundry-w2
+              </div>
+              <div
+                data-pencil-name="1h 58m"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                1h 58m
+              </div>
+            </div>
+            <div
+              data-pencil-name="Progress"
+              style="background-color: #1C1F23; border-radius: 2px; box-sizing: border-box; flex-shrink: 0; height: 3px; position: relative; width: 100%"
+            >
+              <div
+                data-pencil-name="Progress Fill"
+                style="background-color: #C8F060; border-radius: 2px; box-sizing: border-box; height: 3px; left: 0px; position: absolute; top: 0px; width: 166px; z-index: 0"
+              ></div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="Card #1600"
+            style="align-items: flex-start; background-color: #15171A; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 8px; height: fit-content; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #26292E; padding: 12px; width: 100%"
+          >
+            <div
+              data-pencil-name="Card Head"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: 100%"
+            >
+              <div
+                data-pencil-name="Project Chip"
+                style="align-items: flex-start; background-color: #3CC6B426; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+              >
+                <div
+                  data-pencil-name="OP"
+                  style='box-sizing: border-box; color: #3CC6B4; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  OP
+                </div>
+              </div>
+              <div
+                data-pencil-name="#1600"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                #1600
+              </div>
+            </div>
+            <div
+              data-pencil-name="Title"
+              style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 18px; text-align: left; width: 100%"
+            >
+              EH sync adds an employee with no work email
+            </div>
+            <div
+              data-pencil-name="Card Sessions"
+              style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 1px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 0px; height: 47.5px; justify-content: flex-start; margin: -0.5px 0px 0px 0px; padding: 6px 0px 0px 0px; width: 243.2px"
+            >
+              <div
+                data-pencil-name="claude row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #C8F060; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  claude
+                </div>
+                <div
+                  data-pencil-name="Model"
+                  style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  opus
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #C8F060; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Working
+                </div>
+                <div
+                  data-pencil-name="Time"
+                  style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  1h 12m
+                </div>
+              </div>
+              <div
+                data-pencil-name="shell row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #5D626B; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  shell
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Open
+                </div>
+              </div>
+            </div>
+            <div
+              data-pencil-name="Card Meta"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: space-between; width: 100%"
+            >
+              <div
+                data-pencil-name="foundry-w3"
+                style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+              >
+                foundry-w3
+              </div>
+              <div
+                data-pencil-name="1h 12m"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                1h 12m
+              </div>
+            </div>
+            <div
+              data-pencil-name="Progress"
+              style="background-color: #1C1F23; border-radius: 2px; box-sizing: border-box; flex-shrink: 0; height: 3px; position: relative; width: 100%"
+            >
+              <div
+                data-pencil-name="Progress Fill"
+                style="background-color: #C8F06055; border-radius: 2px; box-sizing: border-box; height: 3px; left: 0px; position: absolute; top: 0px; width: 161px; z-index: 0"
+              ></div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="Card #2378"
+            style="align-items: flex-start; background-color: #15171A; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 8px; height: fit-content; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #26292E; padding: 12px; width: 100%"
+          >
+            <div
+              data-pencil-name="Card Head"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: 100%"
+            >
+              <div
+                data-pencil-name="Project Chip"
+                style="align-items: flex-start; background-color: #E8618C26; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+              >
+                <div
+                  data-pencil-name="TS"
+                  style='box-sizing: border-box; color: #E8618C; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  TS
+                </div>
+              </div>
+              <div
+                data-pencil-name="#2378"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                #2378
+              </div>
+            </div>
+            <div
+              data-pencil-name="Title"
+              style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 18px; text-align: left; width: 100%"
+            >
+              A clearance's number and state live on its document
+            </div>
+            <div
+              data-pencil-name="Card Sessions"
+              style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 1px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 0px; height: 47.5px; justify-content: flex-start; margin: -0.5px 0px 0px 0px; padding: 6px 0px 0px 0px; width: 243.2px"
+            >
+              <div
+                data-pencil-name="claude row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #C8F060; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  claude
+                </div>
+                <div
+                  data-pencil-name="Model"
+                  style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  opus
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #C8F060; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Working
+                </div>
+                <div
+                  data-pencil-name="Time"
+                  style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  1h 13m
+                </div>
+              </div>
+              <div
+                data-pencil-name="shell row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #5D626B; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  shell
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Open
+                </div>
+              </div>
+            </div>
+            <div
+              data-pencil-name="Card Meta"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: space-between; width: 100%"
+            >
+              <div
+                data-pencil-name="foundry-w1"
+                style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+              >
+                foundry-w1
+              </div>
+              <div
+                data-pencil-name="1h 13m"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                1h 13m
+              </div>
+            </div>
+            <div
+              data-pencil-name="Progress"
+              style="background-color: #1C1F23; border-radius: 2px; box-sizing: border-box; flex-shrink: 0; height: 3px; position: relative; width: 100%"
+            >
+              <div
+                data-pencil-name="Progress Fill"
+                style="background-color: #C8F060; border-radius: 2px; box-sizing: border-box; height: 3px; left: 0px; position: absolute; top: 0px; width: 133px; z-index: 0"
+              ></div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="Card #178"
+            style="align-items: flex-start; background-color: #15171A; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 8px; height: fit-content; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #26292E; padding: 12px; width: 100%"
+          >
+            <div
+              data-pencil-name="Card Head"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: 100%"
+            >
+              <div
+                data-pencil-name="Project Chip"
+                style="align-items: flex-start; background-color: #B49CFF26; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+              >
+                <div
+                  data-pencil-name="LC"
+                  style='box-sizing: border-box; color: #B49CFF; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  LC
+                </div>
+              </div>
+              <div
+                data-pencil-name="#178"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                #178
+              </div>
+            </div>
+            <div
+              data-pencil-name="Title"
+              style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 18px; text-align: left; width: 100%"
+            >
+              Capabilities crate stores tokens in SQL on MySQL 8
+            </div>
+            <div
+              data-pencil-name="Card Sessions"
+              style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 1px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 0px; height: 47.5px; justify-content: flex-start; margin: -0.5px 0px 0px 0px; padding: 6px 0px 0px 0px; width: 243.2px"
+            >
+              <div
+                data-pencil-name="claude row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #C8F060; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  claude
+                </div>
+                <div
+                  data-pencil-name="Model"
+                  style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  opus
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #C8F060; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Working
+                </div>
+                <div
+                  data-pencil-name="Time"
+                  style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  1h 06m
+                </div>
+              </div>
+              <div
+                data-pencil-name="shell row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #5D626B; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  shell
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Open
+                </div>
+              </div>
+            </div>
+            <div
+              data-pencil-name="Card Meta"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: space-between; width: 100%"
+            >
+              <div
+                data-pencil-name="foundry-w3"
+                style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+              >
+                foundry-w3
+              </div>
+              <div
+                data-pencil-name="1h 06m"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                1h 06m
+              </div>
+            </div>
+            <div
+              data-pencil-name="Progress"
+              style="background-color: #1C1F23; border-radius: 2px; box-sizing: border-box; flex-shrink: 0; height: 3px; position: relative; width: 100%"
+            >
+              <div
+                data-pencil-name="Progress Fill"
+                style="background-color: #C8F060; border-radius: 2px; box-sizing: border-box; height: 3px; left: 0px; position: absolute; top: 0px; width: 120px; z-index: 0"
+              ></div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="Card #5"
+            style="align-items: flex-start; background-color: #15171A; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 8px; height: fit-content; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #26292E; padding: 12px; width: 100%"
+          >
+            <div
+              data-pencil-name="Card Head"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: 100%"
+            >
+              <div
+                data-pencil-name="Project Chip"
+                style="align-items: flex-start; background-color: #9BD35A26; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+              >
+                <div
+                  data-pencil-name="MY"
+                  style='box-sizing: border-box; color: #9BD35A; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  MY
+                </div>
+              </div>
+              <div
+                data-pencil-name="#5"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                #5
+              </div>
+            </div>
+            <div
+              data-pencil-name="Title"
+              style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 18px; text-align: left; width: 100%"
+            >
+              Database schema, models and user creation
+            </div>
+            <div
+              data-pencil-name="Card Sessions"
+              style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 1px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 0px; height: 47.5px; justify-content: flex-start; margin: -0.5px 0px 0px 0px; padding: 6px 0px 0px 0px; width: 243.2px"
+            >
+              <div
+                data-pencil-name="claude row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #C8F060; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  claude
+                </div>
+                <div
+                  data-pencil-name="Model"
+                  style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  opus
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #C8F060; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Working
+                </div>
+                <div
+                  data-pencil-name="Time"
+                  style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  43m
+                </div>
+              </div>
+              <div
+                data-pencil-name="shell row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #5D626B; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  shell
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Open
+                </div>
+              </div>
+            </div>
+            <div
+              data-pencil-name="Card Meta"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: space-between; width: 100%"
+            >
+              <div
+                data-pencil-name="foundry-w3"
+                style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+              >
+                foundry-w3
+              </div>
+              <div
+                data-pencil-name="43m"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                43m
+              </div>
+            </div>
+            <div
+              data-pencil-name="Progress"
+              style="background-color: #1C1F23; border-radius: 2px; box-sizing: border-box; flex-shrink: 0; height: 3px; position: relative; width: 100%"
+            >
+              <div
+                data-pencil-name="Progress Fill"
+                style="background-color: #C8F060; border-radius: 2px; box-sizing: border-box; height: 3px; left: 0px; position: absolute; top: 0px; width: 83px; z-index: 0"
+              ></div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="More"
+            style="align-items: flex-start; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; outline-offset: -0.5px; outline: 1px dashed #26292E; padding: 8px 12px; width: 100%"
+          >
+            <div
+              data-pencil-name="6 more building"
+              style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+            >
+              10 more building
+            </div>
+          </div>
+        </div>
+        <div
+          data-pencil-name="Gate Column"
+          style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 8px; height: 100%; justify-content: flex-start"
+        >
+          <div
+            data-pencil-name="Gate Header"
+            style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 0px 0px 1px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 6px; height: 70.5px; justify-content: flex-start; margin: 0px 0px -0.5px 0px; padding: 12px 2px 10px 2px; width: 267.2px"
+          >
+            <div
+              data-pencil-name="KPI Label Row"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 7px; height: fit-content; justify-content: flex-start; width: fit-content"
+            >
+              <div
+                data-pencil-name="Dot"
+                style="align-items: flex-start; background-color: #F2B44B; border-radius: 3px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 6px; justify-content: flex-start; width: 6px"
+              ></div>
+              <div
+                data-pencil-name="KPI Label"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 1.5px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                GATE
+              </div>
+            </div>
+            <div
+              data-pencil-name="KPI Value Row"
+              style="align-items: flex-end; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 10px; height: fit-content; justify-content: flex-start; width: fit-content"
+            >
+              <div
+                data-pencil-name="KPI Value"
+                style='box-sizing: border-box; color: #ECEDEE; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 30px; font-style: normal; font-weight: 500; letter-spacing: 0px; line-height: 30px; text-align: left; white-space: nowrap'
+              >
+                3
+              </div>
+              <div
+                data-pencil-name="KPI Qualifier"
+                style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+              >
+                gates 2 of 5
+              </div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="Card #2406"
+            style="align-items: flex-start; background-color: #15171A; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 8px; height: fit-content; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #26292E; padding: 12px; width: 100%"
+          >
+            <div
+              data-pencil-name="Card Head"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: 100%"
+            >
+              <div
+                data-pencil-name="Project Chip"
+                style="align-items: flex-start; background-color: #E8618C26; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+              >
+                <div
+                  data-pencil-name="TS"
+                  style='box-sizing: border-box; color: #E8618C; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  TS
+                </div>
+              </div>
+              <div
+                data-pencil-name="#2406"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                #2406
+              </div>
+              <div
+                data-pencil-name="PR #2443"
+                style='box-sizing: border-box; color: #6FD39B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                PR #2443
+              </div>
+            </div>
+            <div
+              data-pencil-name="Title"
+              style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 18px; text-align: left; width: 100%"
+            >
+              Header flag popover closes so the tabs stay usable
+            </div>
+            <div
+              data-pencil-name="Card Sessions"
+              style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 1px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 0px; height: 47.5px; justify-content: flex-start; margin: -0.5px 0px 0px 0px; padding: 6px 0px 0px 0px; width: 243.2px"
+            >
+              <div
+                data-pencil-name="claude row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #F2B44B; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  claude
+                </div>
+                <div
+                  data-pencil-name="Model"
+                  style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  opus
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Gate · attempt 1
+                </div>
+                <div
+                  data-pencil-name="Time"
+                  style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  12m
+                </div>
+              </div>
+              <div
+                data-pencil-name="shell row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #5D626B; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  shell
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Open
+                </div>
+              </div>
+            </div>
+            <div
+              data-pencil-name="Card Meta"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: space-between; width: 100%"
+            >
+              <div
+                data-pencil-name="foundry-w1 · attempt 1"
+                style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+              >
+                foundry-w1 · attempt 1
+              </div>
+              <div
+                data-pencil-name="12m"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                12m
+              </div>
+            </div>
+            <div
+              data-pencil-name="Progress"
+              style="background-color: #1C1F23; border-radius: 2px; box-sizing: border-box; flex-shrink: 0; height: 3px; position: relative; width: 100%"
+            >
+              <div
+                data-pencil-name="Progress Fill"
+                style="background-color: #F2B44B; border-radius: 2px; box-sizing: border-box; height: 3px; left: 0px; position: absolute; top: 0px; width: 92px; z-index: 0"
+              ></div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="Card #2408"
+            style="align-items: flex-start; background-color: #15171A; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 8px; height: fit-content; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #26292E; padding: 12px; width: 100%"
+          >
+            <div
+              data-pencil-name="Card Head"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: 100%"
+            >
+              <div
+                data-pencil-name="Project Chip"
+                style="align-items: flex-start; background-color: #E8618C26; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+              >
+                <div
+                  data-pencil-name="TS"
+                  style='box-sizing: border-box; color: #E8618C; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  TS
+                </div>
+              </div>
+              <div
+                data-pencil-name="#2408"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                #2408
+              </div>
+              <div
+                data-pencil-name="PR #2444"
+                style='box-sizing: border-box; color: #6FD39B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                PR #2444
+              </div>
+            </div>
+            <div
+              data-pencil-name="Title"
+              style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 18px; text-align: left; width: 100%"
+            >
+              Agreement requirement opens with the current choice
+            </div>
+            <div
+              data-pencil-name="Card Sessions"
+              style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 1px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 0px; height: 47.5px; justify-content: flex-start; margin: -0.5px 0px 0px 0px; padding: 6px 0px 0px 0px; width: 243.2px"
+            >
+              <div
+                data-pencil-name="claude row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #F2B44B; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  claude
+                </div>
+                <div
+                  data-pencil-name="Model"
+                  style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  opus
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Gate · attempt 1
+                </div>
+                <div
+                  data-pencil-name="Time"
+                  style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  6m
+                </div>
+              </div>
+              <div
+                data-pencil-name="shell row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #5D626B; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  shell
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Open
+                </div>
+              </div>
+            </div>
+            <div
+              data-pencil-name="Card Meta"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: space-between; width: 100%"
+            >
+              <div
+                data-pencil-name="foundry-w5 · attempt 1"
+                style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+              >
+                foundry-w5 · attempt 1
+              </div>
+              <div
+                data-pencil-name="6m"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                6m
+              </div>
+            </div>
+            <div
+              data-pencil-name="Progress"
+              style="background-color: #1C1F23; border-radius: 2px; box-sizing: border-box; flex-shrink: 0; height: 3px; position: relative; width: 100%"
+            >
+              <div
+                data-pencil-name="Progress Fill"
+                style="background-color: #F2B44B; border-radius: 2px; box-sizing: border-box; height: 3px; left: 0px; position: absolute; top: 0px; width: 46px; z-index: 0"
+              ></div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="Card #2404"
+            style="align-items: flex-start; background-color: #15171A; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 8px; height: fit-content; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #26292E; padding: 12px; width: 100%"
+          >
+            <div
+              data-pencil-name="Card Head"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: 100%"
+            >
+              <div
+                data-pencil-name="Project Chip"
+                style="align-items: flex-start; background-color: #E8618C26; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+              >
+                <div
+                  data-pencil-name="TS"
+                  style='box-sizing: border-box; color: #E8618C; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  TS
+                </div>
+              </div>
+              <div
+                data-pencil-name="#2404"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                #2404
+              </div>
+              <div
+                data-pencil-name="PR #2442"
+                style='box-sizing: border-box; color: #6FD39B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                PR #2442
+              </div>
+            </div>
+            <div
+              data-pencil-name="Title"
+              style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 18px; text-align: left; width: 100%"
+            >
+              Demo reseed shows BIL-2026-00374 on the Late tab
+            </div>
+            <div
+              data-pencil-name="Card Sessions"
+              style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 1px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 0px; height: 47.5px; justify-content: flex-start; margin: -0.5px 0px 0px 0px; padding: 6px 0px 0px 0px; width: 243.2px"
+            >
+              <div
+                data-pencil-name="claude row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #5D626B; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  claude
+                </div>
+                <div
+                  data-pencil-name="Model"
+                  style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  opus
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Idle
+                </div>
+                <div
+                  data-pencil-name="Time"
+                  style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  4m
+                </div>
+              </div>
+              <div
+                data-pencil-name="shell row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #5D626B; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  shell
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Open
+                </div>
+              </div>
+            </div>
+            <div
+              data-pencil-name="Card Meta"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: space-between; width: 100%"
+            >
+              <div
+                data-pencil-name="waiting for a gate slot"
+                style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+              >
+                waiting for a gate slot
+              </div>
+              <div
+                data-pencil-name="—"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                —
+              </div>
+            </div>
+          </div>
+        </div>
+        <div
+          data-pencil-name="Ready for merge Column"
+          style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 8px; height: 100%; justify-content: flex-start"
+        >
+          <div
+            data-pencil-name="Merged today Header"
+            style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 0px 0px 1px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 6px; height: 70.5px; justify-content: flex-start; margin: 0px 0px -0.5px 0px; padding: 12px 2px 10px 2px; width: 267.2px"
+          >
+            <div
+              data-pencil-name="KPI Label Row"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 7px; height: fit-content; justify-content: flex-start; width: fit-content"
+            >
+              <div
+                data-pencil-name="Dot"
+                style="align-items: flex-start; background-color: #6FD39B; border-radius: 3px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 6px; justify-content: flex-start; width: 6px"
+              ></div>
+              <div
+                data-pencil-name="KPI Label"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 1.5px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                READY FOR MERGE
+              </div>
+            </div>
+            <div
+              data-pencil-name="KPI Value Row"
+              style="align-items: flex-end; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 10px; height: fit-content; justify-content: flex-start; width: fit-content"
+            >
+              <div
+                data-pencil-name="KPI Value"
+                style='box-sizing: border-box; color: #6FD39B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 30px; font-style: normal; font-weight: 500; letter-spacing: 0px; line-height: 30px; text-align: left; white-space: nowrap'
+              >
+                3
+              </div>
+              <div
+                data-pencil-name="KPI Qualifier"
+                style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+              >
+                oldest 1h 12m
+              </div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="Card #2395"
+            style="align-items: flex-start; background-color: #15171A; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 8px; height: fit-content; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #26292E; padding: 12px; width: 100%"
+          >
+            <div
+              data-pencil-name="Card Head"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: 100%"
+            >
+              <div
+                data-pencil-name="Project Chip"
+                style="align-items: flex-start; background-color: #E8618C26; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+              >
+                <div
+                  data-pencil-name="TS"
+                  style='box-sizing: border-box; color: #E8618C; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  TS
+                </div>
+              </div>
+              <div
+                data-pencil-name="#2395"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                #2395
+              </div>
+              <div
+                data-pencil-name="PR #2431"
+                style='box-sizing: border-box; color: #6FD39B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                PR #2431
+              </div>
+            </div>
+            <div
+              data-pencil-name="Title"
+              style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 18px; text-align: left; width: 100%"
+            >
+              Accounts with postings show as locked
+            </div>
+            <div
+              data-pencil-name="Card Sessions"
+              style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 1px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 0px; height: 47.5px; justify-content: flex-start; margin: -0.5px 0px 0px 0px; padding: 6px 0px 0px 0px; width: 243.2px"
+            >
+              <div
+                data-pencil-name="claude row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #6FD39B; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  claude
+                </div>
+                <div
+                  data-pencil-name="Model"
+                  style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  opus
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #6FD39B; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Done
+                </div>
+                <div
+                  data-pencil-name="Time"
+                  style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  41m
+                </div>
+              </div>
+              <div
+                data-pencil-name="shell row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #5D626B; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  shell
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Open
+                </div>
+              </div>
+            </div>
+            <div
+              data-pencil-name="Card Meta"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: space-between; width: 100%"
+            >
+              <div
+                data-pencil-name="Meta Left"
+                style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+              >
+                foundry-w2 · gate passed
+              </div>
+              <div
+                data-pencil-name="Meta Right"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                41m
+              </div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="Card #1601"
+            style="align-items: flex-start; background-color: #15171A; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 8px; height: fit-content; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #26292E; padding: 12px; width: 100%"
+          >
+            <div
+              data-pencil-name="Card Head"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: 100%"
+            >
+              <div
+                data-pencil-name="Project Chip"
+                style="align-items: flex-start; background-color: #3CC6B426; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+              >
+                <div
+                  data-pencil-name="OP"
+                  style='box-sizing: border-box; color: #3CC6B4; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  OP
+                </div>
+              </div>
+              <div
+                data-pencil-name="#1601"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                #1601
+              </div>
+              <div
+                data-pencil-name="PR #1622"
+                style='box-sizing: border-box; color: #6FD39B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                PR #1622
+              </div>
+            </div>
+            <div
+              data-pencil-name="Title"
+              style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 18px; text-align: left; width: 100%"
+            >
+              Resetting the preview clears old sign-ins
+            </div>
+            <div
+              data-pencil-name="Card Sessions"
+              style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 1px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 0px; height: 47.5px; justify-content: flex-start; margin: -0.5px 0px 0px 0px; padding: 6px 0px 0px 0px; width: 243.2px"
+            >
+              <div
+                data-pencil-name="claude row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #6FD39B; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  claude
+                </div>
+                <div
+                  data-pencil-name="Model"
+                  style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  opus
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #6FD39B; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Done
+                </div>
+                <div
+                  data-pencil-name="Time"
+                  style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  1h 12m
+                </div>
+              </div>
+              <div
+                data-pencil-name="shell row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #5D626B; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  shell
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Open
+                </div>
+              </div>
+            </div>
+            <div
+              data-pencil-name="Card Meta"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: space-between; width: 100%"
+            >
+              <div
+                data-pencil-name="Meta Left"
+                style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+              >
+                foundry-w3 · gate passed
+              </div>
+              <div
+                data-pencil-name="Meta Right"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                1h 12m
+              </div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="Card #1219"
+            style="align-items: flex-start; background-color: #15171A; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 8px; height: fit-content; justify-content: flex-start; outline-offset: -0.5px; outline: 1px solid #26292E; padding: 12px; width: 100%"
+          >
+            <div
+              data-pencil-name="Card Head"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: 100%"
+            >
+              <div
+                data-pencil-name="Project Chip"
+                style="align-items: flex-start; background-color: #5B8DEF26; border-radius: 4px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: flex-start; padding: 2px 5px; width: fit-content"
+              >
+                <div
+                  data-pencil-name="FO"
+                  style='box-sizing: border-box; color: #5B8DEF; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  FO
+                </div>
+              </div>
+              <div
+                data-pencil-name="#1219"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                #1219
+              </div>
+              <div
+                data-pencil-name="PR #1236"
+                style='box-sizing: border-box; color: #6FD39B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                PR #1236
+              </div>
+            </div>
+            <div
+              data-pencil-name="Title"
+              style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: 18px; text-align: left; width: 100%"
+            >
+              A terminal redraws for each viewer that attaches
+            </div>
+            <div
+              data-pencil-name="Card Sessions"
+              style="align-items: flex-start; border-color: #26292E; border-style: solid; border-width: 1px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex-shrink: 0; gap: 0px; height: 47.5px; justify-content: flex-start; margin: -0.5px 0px 0px 0px; padding: 6px 0px 0px 0px; width: 243.2px"
+            >
+              <div
+                data-pencil-name="claude row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #6FD39B; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #ECEDEE; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  claude
+                </div>
+                <div
+                  data-pencil-name="Model"
+                  style='box-sizing: border-box; color: #5D626B; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  opus
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #6FD39B; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Done
+                </div>
+                <div
+                  data-pencil-name="Time"
+                  style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+                >
+                  18m
+                </div>
+              </div>
+              <div
+                data-pencil-name="shell row"
+                style="align-items: center; background-color: #00000000; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; padding: 3px 0px; width: 100%"
+              >
+                <div
+                  data-pencil-name="State Dot"
+                  style="background-color: #5D626B; border-radius: 50%; box-sizing: border-box; flex-shrink: 0; height: 6px; width: 6px"
+                ></div>
+                <div
+                  data-pencil-name="Kind"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  shell
+                </div>
+                <div
+                  data-pencil-name="Row Spacer"
+                  style="align-items: flex-start; box-sizing: border-box; display: flex; flex-direction: row; flex: 1 1 0; gap: 0px; height: 1px; justify-content: flex-start"
+                ></div>
+                <div
+                  data-pencil-name="State"
+                  style="box-sizing: border-box; color: #8B9099; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+                >
+                  Open
+                </div>
+              </div>
+            </div>
+            <div
+              data-pencil-name="Card Meta"
+              style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: fit-content; justify-content: space-between; width: 100%"
+            >
+              <div
+                data-pencil-name="Meta Left"
+                style="box-sizing: border-box; color: #5D626B; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+              >
+                foundry-w1 · gate passed
+              </div>
+              <div
+                data-pencil-name="Meta Right"
+                style='box-sizing: border-box; color: #8B9099; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap'
+              >
+                18m
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>

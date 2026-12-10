@@ -1,0 +1,373 @@
+# Flow board
+
+The home page becomes a pipeline of work. It has five columns that follow an issue from the moment it needs you to the moment its pull request waits for merge. It replaces the Board, the Factory page, the Sessions dock and the Shipping and Timeline lenses.
+
+## Targets
+
+The design lives in `~/Documents/foundry-board.pen` (pen.dev). Two frames are the targets. They are exported into this folder so a factory machine can read them:
+
+| View | Frame in the .pen | Look (PNG, pen.dev render) | Reference for the test (HTML) |
+|------|-------------------|----------------------------|-------------------------------|
+| Pipeline | `Flow · Pipeline v1 (dark)` | `flow-board/pipeline-v1.png` | `flow-board/pipeline-v1.html` |
+| Card peek | `Flow · Card peek v1 (dark)` | `flow-board/peek-v1.png` | `flow-board/peek-v1.html` |
+
+Both are 1440 × 1420. The HTML files are pen.dev's `html-css` export of the same frames. Every box, colour, padding, gap, radius, font size, weight and line height is in them, with the layer name on each element as `data-pencil-name`. The PNGs are for people. The pixel test compares against a Chrome render of the HTML (see Pixel test), so both sides go through the same rasteriser.
+
+Where this spec and a reference disagree on looks, the reference wins. Where they disagree on behaviour, this spec wins. A reference that is wrong is fixed in the .pen, re-exported, and lands in its own pull request before the build that needs it.
+
+Other frames in the .pen are out of scope: Machines view, issue and task workspaces, light theme, motion, Settings and Fleet.
+
+## Done when
+
+1. `/` renders the pipeline. Under the pixel test's fixture, a 1440 × 1420 viewport screenshot of `/` matches the Chrome render of `pipeline-v1.html`. The same page with the `#2406` card's peek open matches the render of `peek-v1.html`. "Matches" is defined under Pixel test.
+2. Each card lands in the column the rules below give it. Unit tests on the placement function prove this, and they cover every boundary named under Columns.
+3. Every card that has terminals shows one row per terminal.
+4. Selecting a card opens its peek, and the peek shows that workspace's live terminal.
+5. `/factory`, the Sessions dock, the phone Sessions page, `/shipping` and `/timeline` no longer exist. Their routes, components, tests and feature-map sections are deleted or moved as Rollout says.
+6. The new wire fields round-trip. A record or broadcast written before this change, which lacks them, still parses.
+7. The widened auto-archive (Daemon changes) has tests for each refusal it keeps.
+
+## Constraints
+
+- Web copy matches the references exactly, as AGENTS.md requires.
+- Dark theme only. Light theme and motion are out of scope: the progress sweep, typing reveal, pulsing dots, spinner and transitions. The references are static for this reason, so progress fills, stage lines and dots are solid. Nothing on the page animates.
+- Fonts are Inter (400, 500, 600) and JetBrains Mono (400, 600). They ship as woff2 files checked in under `web/src/fonts/`, at pinned versions recorded in `web/src/fonts/VERSIONS`. No font CDN: a browser on the tailnet may have no internet. The app and the test's reference render load the same files.
+- Icons are the lucide icons the export names (`factory`, `search`, `plus`, `sparkles`, `maximize-2`, `square`, `x`, `terminal`, `square-terminal`, `loader`, `git-merge`), drawn with the inline SVG paths the export contains, at its size and stroke width. No icon package is added.
+- New dev dependencies: none. The test uses Playwright's `toHaveScreenshot`.
+- Colours come from the frames' tokens, which become CSS custom properties named as in the .pen:
+
+  | Token | Value | Token | Value |
+  |-------|-------|-------|-------|
+  | `flow-bg` | `#0E0F11` | `flow-ok` | `#6FD39B` |
+  | `flow-card` | `#15171A` | `flow-warn` | `#F2B44B` |
+  | `flow-raised` | `#1C1F23` | `flow-err` | `#F0605A` |
+  | `flow-border` | `#26292E` | `flow-err-line` | `#F0605A55` |
+  | `flow-text` | `#ECEDEE` | `flow-accent` | `#C8F060` |
+  | `flow-muted` | `#8B9099` | `flow-on-accent` | `#0E0F11` |
+  | `flow-dim` | `#5D626B` | `flow-accent-wash` | `#C8F06008` |
+  | `flow-term` | `#08090A` | `flow-accent-line` | `#C8F06033` |
+  | `flow-term-text` | `#C9CDD3` | `flow-shadow` | `#00000099` |
+  | `flow-term-dim` | `#6B717B` | `flow-term-ok` | `#6FD39B` |
+
+- A project's chip shows its two-letter face (today's project face). Its colour is one of five pairs, picked by the project's position in Settings · Projects and cycling in this order: `#E8618C`/`#E8618C26`, `#3CC6B4`/`#3CC6B426`, `#9BD35A`/`#9BD35A26`, `#B49CFF`/`#B49CFF26`, `#5B8DEF`/`#5B8DEF26`. A position never changes on its own, so a project keeps its colour. Adding a setting for this is out of scope.
+- Below the `md` breakpoint the columns stack in the same order, one per row, and the phone bottom bar reads `Flow`, `Machines`, `Settings`. Only 1440 wide is pixel-checked.
+- AGENTS.md's invariants hold:
+  - wire fields are `#[serde(default)]`, skipped when empty, and optional in TypeScript;
+  - nothing orders records by wall-clock time;
+  - no code comments;
+  - tests first.
+
+## Layout
+
+From top to bottom, as in `pipeline-v1.png`:
+
+1. **Top bar** (56 px).
+   - Left: the `Foundry` mark, then the links `Flow` (`/`), `Machines` (`/machines`) and `Settings` (`/settings`). `Flow` carries today's attention badge and is named `Flow , N need you` for screen readers when something needs you, where N is the Need you column's card count. The reference shows the state with nothing extra, since its count is drawn on the board.
+   - Right: `Jump to anything ⌘K`, which opens today's jump palette, and the `New task` button, which opens today's New task dialog.
+   - The jump palette loses its `Factory`, `Shipping` and `Timeline` entries and keeps finding sessions and shells. Its row for a session or shell gains `Archive`, which archives that workspace with today's archive rules.
+2. **Slots strip** (48 px).
+   - `SLOTS`, then `{held}/{max}`: runs holding a run slot against the fleet's `max_runs`, amber when they are equal.
+   - Then the qualifier. It joins with ` · ` those parts that are not zero:
+     - `{n} start as slots free`: Up next entries that are not blocked;
+     - `{n} wait on other issues`: blocked Up next entries;
+     - `claims paused` when the fleet's claims are paused.
+   - On the right, one group per machine in the fleet's machine order. A group shows the machine's short name and one bar for each run on that machine that holds a run slot, filled `flow-accent`.
+   - A machine with no such runs shows its name and nothing else. A machine the factory may not use (`MachineHeld`, or a run limit of 0) shows `paused` in `flow-dim`. An offline machine shows `offline` in `flow-dim`. A project on Vims adds a `vims` group counted the same way.
+3. **New task box**. It reads `Give Claude a new task…` with `↵ start`, and works as today's inline task box.
+4. **Board**. Five columns of equal width, 14 px apart.
+   - Each column has a header: a dot and a label in spaced capitals, then a large count and one qualifier, then a rule.
+   - Cards stack under the header, 8 px apart.
+   - A column shows at most its list limit: Need you all, Up next 5, Building 6, Gate all, Ready for merge all. After that comes a dashed `More` row (`{n} more ready · {m} blocked`, `{n} more building`) that expands the column in place.
+
+**Empty and error states.**
+- With no workspace, no run and no ready entry anywhere, the board shows today's launchpad (`What should Claude work on?`) in place of the columns. The top bar and slots strip stay.
+- A column with no cards shows its header and nothing under it.
+- While the event stream is not connected, the strip shows today's disconnected notice above the board.
+- When `/api/factory` cannot be read, Up next shows `Could not read the factory` in `flow-err`.
+- When `/api/attention` cannot be read, Need you shows `Could not read what needs you` in `flow-err` under its header. Cards that come from sessions alone still show. The `Flow` badge shows `!` and is named `Flow , could not read what needs you`, never a lower count.
+
+## Cards
+
+### Card identity
+
+The board builds one card per:
+
+| Source | Key | Notes |
+|--------|-----|-------|
+| factory run: a `LiveRun` or `HeldUp` in any project's status | run id | Merges every workspace the run lists, wherever it is: build, gate and feedback workspaces. A run with no workspace on the fleet still gets a card from the run's own fields: Vims host runs, PR-open runs whose workspace was removed, and held-up runs whose workspace is gone. |
+| manual workspace: a fleet workspace no run lists | workspace id | Includes manual Vims workspaces (today's relays). |
+| alert: an attention item that joins no other card | attention item id | See Need you. |
+| ready entry: a `Waiting` in `ready` | project + issue | Dropped when the same issue has a live or held-up run, which removes `GATE_RUNNING` duplicates. |
+
+A `feedback_waiting` entry is not a card. It marks its run's card wherever that card sits, Ready for merge or Building, and the card's meta reads `waiting for a feedback slot` on the left.
+
+### Placement
+
+Rules run in order and the first match wins. `run` is the card's run, if it has one.
+
+| # | Column | Predicate |
+|---|--------|-----------|
+| 1 | Need you | the card's run is a `HeldUp`, **or** an attention item joins the card (see Need you), **or** it is a manual card or a held run and any of its sessions is `waiting_for_you`, `stuck` or `failed` (as `needsYouIn` does today: a run the factory still tends stays in its step column, and a dead one shows `dead` there), **or** it is a manual card whose sessions are all `idle`, `finished` or `unreachable` (at least one session, none working; shells ignored) and which has no open pull request (until `/api/workspaces/{id}/pr` has answered, or when it fails, the card counts as having none), **or** it is an alert card. |
+| 2 | Gate | `run.gating` (building with its pull request reported), **or** today's `gateUnsaid` case (`fleet.ts`: building, not gating, no `pr_url`, and the run's gate workspace is reachable). A gating run with `!holds_gate` waits for a gate slot. |
+| 3 | Building | `run.step` is `claimed` or `triage`, **or** `run.step == "building"` and not gating (this includes a feedback round and a gate send-back, which move the run back to building with `pr_url` still set), **or** it is a manual card with any session `starting` or `working`. |
+| 4 | Ready for merge | `run.step == "pr-open"`, **or** it is a manual card whose workspace has an open pull request (`GET /api/workspaces/{id}/pr`, which stays). |
+| 5 | Up next | it is a ready-entry card. |
+| — | off the board | anything else: workspaces with no session (empty, only ended terminals, or shells only). The widened auto-archive removes those with no running terminal after 24 hours. One with a running shell stays until it is archived from the jump palette. |
+
+A merged or closed pull request ends the run, so the card leaves. A manual card leaves when `/api/workspaces/{id}/pr` stops reporting an open pull request.
+
+The web reads `/api/workspaces/{id}/pr` only for manual cards. It reads once when the card first appears and again when one of that workspace's records changes version. It never reads on a timer or on render.
+
+The unit tests cover every `SessionState`, both `HeldUpKind`s, every `step`, `gating` on and off, a gating run with and without `holds_gate`, a feedback round in building with `pr_url` set (Building), a gate send-back (Building), the `gateUnsaid` case and the same run with its gate machine offline (Building), a run with zero, one and two workspaces, a Vims run, a ready entry that duplicates a live run, a manual card in each column, a tended run whose session failed (Building, `dead`), a manual card whose only session finished with unpushed work (Need you), a manual card whose session is `unreachable` (Need you), a manual card whose PR read has not answered (Need you), and a Vims relay item joining its relay card once.
+
+### Order
+
+Nothing uses wall-clock time.
+- Need you: today's urgency order (`labels.urgency`), then the lead session's record version.
+- Building, Gate and Ready for merge: by run id (project, issue, attempt) for runs, then manual cards by the lead session's record version.
+- Up next: unblocked entries first, then blocked ones. Each group follows the order the factory would claim in. Within a project, that is the order its status lists them (`priority:high` first, then oldest). Across projects, the lists merge with the same comparison the pass uses to share a free slot (`stronger_waiting`, from `ProjectFactory.priority`), with ties broken by the project's position in Settings · Projects. The first card is the next to start.
+
+### Header counts
+
+| Column | Count | Qualifier |
+|--------|-------|-----------|
+| Need you | cards | `oldest {age}`: the oldest wait among `held_since` of held runs and the `since` of waiting sessions. Left out when neither exists. |
+| Up next | unblocked entries | `+{n} blocked` |
+| Building | cards | `avg {n} min`: mean `minutes_used` of the column's runs. Left out when there are none. |
+| Gate | cards | `gates {held} of {max}`: runs with `holds_gate` against the fleet's `max_gates` |
+| Ready for merge | cards | `oldest {age}`: the oldest `built_at` among the column's runs. Left out when none has one. |
+
+An Up next entry is blocked when its `blocked_by` is not empty. Ages are measured from the browser's clock. They read `{n}m` under an hour and `{h}h {mm}m` after that, or `{h} h` in a qualifier. They are display only.
+
+### Card anatomy
+
+A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` stroke. From the top:
+
+1. **Head**. The project chip, then `#{issue}` in `flow-muted` linked to the issue, then `PR #{n}` in `flow-ok` linked to the pull request. Links keep these colours and underline on hover only.
+   - A manual card shows its chip and no number, unless its branch names an issue the way factory branches do (`t3/{issue}`, `fac/{issue}-…`), when it shows that `#{issue}` as a link.
+   - An alert card shows the project chip when the item names a project. Otherwise it shows the machine's short name in a `flow-raised` chip with `flow-muted` text, and then `project`, `machine` or `fleet` in `flow-muted`.
+2. **Title**. A factory run shows the issue title, a manual card its task, and an alert its title (below). Inter 13, wraps, with the line height the export gives it (18 px).
+3. **Reason** (Need you only). Text and colour come from the Need you table.
+4. **Terminal rows**. One row per terminal of every workspace the card merges, with sessions first and shells after, each group in record-version order. Ready-entry cards and alert cards have none.
+   - A **session** row shows a 6 px dot in the state colour, `claude` in Inter 12, and the model in JetBrains Mono 10 `flow-dim`. The model is hidden when the card is narrower than 200 px. Right-aligned come the state label and how long the session has held that state (`since`).
+   - A **shell** row shows a `flow-dim` dot and `shell` in `flow-muted`. Right-aligned it shows `Open` in `flow-muted` while the terminal runs, `Ended` once it exits and `Unreachable` when unreachable. It shows no age.
+
+   | Session state | Label | Colour |
+   |---------------|-------|--------|
+   | `working`, `starting` | `Working`, `Starting` | `flow-accent` |
+   | `waiting_for_you` | `Waiting for you` | `flow-warn` |
+   | `failed`, `stuck` | `Failed`, `Stuck` | `flow-err` |
+   | its run is in Gate | `Gate · attempt {gate_retries_used + 1}` | dot `flow-warn`, label `flow-muted` |
+   | its run is in Ready for merge and the session is idle | `Done` | `flow-ok` |
+   | `idle`, `finished`, `unreachable` | `Idle`, `Ended`, `Unreachable` | dot `flow-dim`, label `flow-muted` |
+
+5. **Meta**.
+   - Left: the machine's short name. A held run uses `HeldUp.machine`; a Vims run uses its host workspace name and, while it waits, `waits on {…}`. While gating this adds ` · attempt {n}`, and in Ready for merge ` · gate passed`. All in `flow-dim`.
+   - Right: `minutes_used` as an age, or `–` while the run waits for a gate slot, when the left reads `waiting for a gate slot`. A dead run, one whose sessions have all failed or finished while it holds a slot, adds `dead` in `flow-err` before the time.
+   - Ready-entry cards show `high priority` or `normal` on the left. Blocked ones show `after #{n} lands`, or `after #{a}, #{b} land` for several blockers. A blocker in another repo is written `owner/repo#n`.
+6. **Progress** (Building and Gate runs). A 3 px bar on `flow-raised`, filled to `minutes_used / typical_minutes` and capped at full. It is `flow-accent` while at or under the project's typical time and `flow-warn` past it. Gate cards always use `flow-warn`. There is no bar when the project has no typical time.
+7. **Actions** (Need you only). Per the Need you table, styled as the reference's buttons: primary is `flow-accent` on `flow-on-accent`, secondary is `flow-raised`.
+
+The Need you column has the `flow-accent-wash` fill and a `flow-accent-line` stroke. A card in it whose reason is `flow-err` takes a `flow-err-line` stroke.
+
+The right-click card menu stays as today: Changes in, New session in, New shell in, Archive, plus `Stop` for a factory run, which is today's stop with its confirm.
+
+## Need you
+
+Every attention item shows in Need you, the same set today's Board shows under Needs you. An item joins an existing card when it can:
+- through `terminal`, to the card that holds that terminal;
+- through `issue_url`, to the card of the run for that issue.
+
+- An item with no `terminal` that is about a Vims session (raised by `relay_items`) joins through its session. A session with `task: Factory { run }` joins its run's card. Any other session joins the card of that `HostSession`'s workspace. This covers `session_*`, `setup_failed` and `keyboard_held`.
+
+Otherwise it gets its own alert card. On a joined Vims relay card, `Open` opens what today's relay card opens. When there is nothing to open, the card shows only the actions today's `AttentionList` row gives the item, and no `Open`. Every card keeps exactly the actions today's `AttentionList` row gives that item.
+
+| Kind | Joins | Title (alert card) | Reason | Colour | Actions |
+|------|-------|--------------------|--------|--------|---------|
+| `session_waiting` | terminal | — | the session's question | warn | `Open` (primary) |
+| `session_stuck`, `session_failed` | terminal | — | item detail | err | `Open` (primary), `Close terminal` when `closable` |
+| `run_stuck` | issue | — | the held run's reason | err | `Retry` (primary) when `retryable`; `Changes` |
+| `run_needs_info` | issue | — | the held run's reason | warn | `Changes`; the `#{issue}` link is where it is answered |
+| `setup_failed` | terminal | — | item detail | err | `Open` (primary), `Close terminal` when `closable` |
+| `keyboard_held` | terminal | — | item detail | warn | `Open` (primary) |
+| `factory_idle`, `gate_infra`, `foreign_claim` | own (project) | item title | item detail | err | `Open Settings` (primary) to Settings · Factory; `Dismiss` when dismissable |
+| `machine_offline`, `disk_low`, `update_refused`, `claude_logged_out`, `gateway_unhealthy`, `skill_missing` | own (machine) | item title | item detail | err (`disk_low`, `update_refused`: warn) | today's Settings link as `Open Settings` (primary); `Dismiss` when dismissable |
+| `placement_waiting` | own (fleet) | item title | item detail | warn | today's `/machines` link as `Open Machines` (primary) |
+| `setting_overwritten` | own (fleet) | item title | item detail | warn | today's link as `Open Settings` (primary); `Dismiss` |
+
+Two kinds of card land in Need you without an attention item:
+- a card with a waiting, stuck or failed session the daemon raised no item for yet: reason is the session's question or state, action `Open`;
+- an idle or finished manual card: no reason, action `Open`, which opens its lead session's terminal.
+
+`Changes` is hidden on a card with no workspace on this fleet.
+
+`Open` opens the terminal. `Retry` posts `/api/attention/{id}/retry`. `Dismiss` and `Close terminal` are today's calls. The reference's `foundry factory is idle` card is a `factory_idle` item.
+
+Unlike today's lanes, a held run always shows, whether or not one of its sessions needs you. That change is intended. So is the next one: a factory run whose keyboard you hold moves to Need you through `keyboard_held` while you work in it, and returns once you hand it back.
+
+## Selecting a card and the peek
+
+- Clicking a card selects it and opens its peek. While focus is on the board (not in the New task box, the palette or a dialog) and a card is selected, Space toggles the peek, Enter opens the card's lead terminal, and J and K move the selection down and up through the cards in column order.
+- ⌘-click opens the lead terminal directly. Esc or the close button closes the peek, and the selection stays.
+- The selected card takes a 1.5 px `flow-accent` stroke.
+- A ready-entry card and an alert card have no peek. Clicking a ready entry opens its issue in a new tab, and clicking an alert does what its primary action does.
+
+The peek is a 540 px drawer on the right, over the page, with a `flow-border` left edge and the `flow-shadow` shadow. The board does not move.
+
+1. **Header**. The chip, `#{issue}` (link), `PR #{n}` (link), `esc` and close. Then the title in Inter 20 semibold, then the stage track.
+2. **Stage track** (factory runs only). It reads `Claimed {HH:MM}` → `Built {HH:MM}` → `Gate {HH:MM | now}` → `Merge`.
+   - A reached stage has a filled dot: `flow-ok`, or `flow-warn` for the current one. It shows its time in the browser's local time zone.
+   - A stage not yet reached has a hollow dot and no time.
+   - The line into the current stage is dashed `flow-warn`.
+   - Times come from `claimed_at`, `built_at` and `gate_at`. A missing value shows the dot with no time.
+3. **Workspace**. `Workspace`, then `{n} sessions · {machine} · {branch}`, then `live` with a `flow-ok` dot while the event stream is connected. Then one row per terminal, as on the card but larger.
+   - The most urgent row starts expanded, showing today's peek terminal for it and an `Attach` button that opens it. In the peek only, the terminal:
+     - uses the bundled JetBrains Mono at 11 px on `flow-term`, with 10 px × 12 px padding;
+     - takes its box size from the export's `Live Tail`, with as many rows as the session's visible lines, capped at 12;
+     - sets xterm's `lineHeight` to 18.001 divided by xterm's measured character height, rounded up (the 0.001 keeps float rounding from landing on 17), so each row is 18 px (the export's `Tail Line` line height);
+     - uses `flow-term-text` as the theme foreground.
+
+     Terminals everywhere else keep today's font and size. While its run gates, it also shows `read-only while the gate runs`.
+   - Clicking another row expands that row instead.
+   - A run with no workspace on the fleet shows `No workspace on this fleet` and no rows.
+4. **Changes**. `+{added} −{removed} · {files} files`, from today's changes read.
+5. **Footer**. `Open workspace` (primary), `Stop` (factory runs only, today's stop with its confirm), and the hint `space peek · ↵ open · J/K next card`.
+
+## Daemon changes
+
+Every field is additive: `#[serde(default)]` on the Rust side, skipped when empty, optional in `web/src/generated/wire.ts` (regenerated). No protocol constant changes. An older peer omits the fields and the web treats them as absent.
+
+| Type | Field | Source |
+|------|-------|--------|
+| `LiveRun` | `claimed_at: Option<u64>` | `ms` of the run's `Claimed` event |
+| `LiveRun` | `built_at: Option<u64>` | `ms` of the run's first `PrOpened` event, or of its `PrAdopted` event when it adopted its pull request |
+| `LiveRun` | `gate_at: Option<u64>` | `ms` of the run's latest `GateCheckout` event |
+| `HeldUp` | `held_since: Option<u64>` | `ms` of the latest `Stuck` event for a stuck run, or of the latest `QuestionsPosted` event for a needs-info run, as `ledger/list.rs` already reads the reason |
+| `Waiting` | `high_priority: bool` | the issue has `priority:high`, as `high_priority()` in `pass.rs` reads it |
+| `Waiting` | `blocked_by: Vec<IssueRef>` | the blockers from the last read of this issue's blockers, fresh or not, on every wait, including `NO_SLOT` and the pause, host, stale-snapshot and no-machine waits. Display may be stale; claiming still reads live, as today. An entry stays blocked until the issue leaves the ready list or a later read finds it clear. Each is `{ repo: Option<String>, number: u64 }`, with `repo` set only when it is not the project's own. The memo keeps `Vec<Blocker>`, not the formatted text, and `blocked_by()` formats from it. Its text for the runner, including the `FROM_TEXT` suffix for `## Depends on` blockers, is unchanged. `IssueRef` drops that distinction, which display does not need. |
+| `Waiting` | `blockers_read: bool` | true once the pass has read this issue's blockers at least once. The memo keeps every read, including a read that found the issue clear (stored with no blockers), so this has a source. An entry with `false` counts as unblocked and shows its priority. |
+| `FactoryStatus` | `typical_minutes: Option<u32>` | median of `total_ms / 60000` (rounded) over the project's last 20 runs whose `Finished` outcome is `pr-open`. "Last" means highest run id (issue, then attempt), counting runs from every machine in the synced ledger. `None` with fewer than 3. |
+
+A pass test advances the clock past `BLOCKERS_EVERY` with no free run slot and checks that a blocked entry still carries its `blocked_by`.
+
+The holder computes each value from the run's ledger events, which every holder reads in generation order. A coordinator handover or a restart therefore gives the same value. That holds for the ledger fields only. The blocker memo is dropped on handover, so after a coordinator change the entries read unblocked until the new coordinator reads them again, which is accepted. A record or broadcast from before this change reads as `None` or empty, and the qualifier, time or label it feeds is left out.
+
+`total_ms` includes time the run was excused, which `minutes_used` leaves out. The bar compares the two anyway: it is an estimate, and it is labelled only by its colour.
+
+### Widened auto-archive
+
+Today a machine archives a quiet workspace after an hour once its pull request has merged (P1-core). This adds a second case.
+
+- **What qualifies.** A workspace with no session of any state and no running terminal (only ended terminals, or none), no open pull request and no factory run, quiet for 24 hours on the same sleep-counting clock. A running shell keeps the workspace, as `quiet_workspaces` counts it busy today. That workspace stays off the board, and the jump palette finds and archives it.
+- **How it is archived.** The same unforced way, and every P1-core refusal still applies: uncommitted work, a running factory session, and ignored files not known to be rebuilt.
+- **The pull request read.** A failed or pending pull request read refuses the archive, as `archive_if_merged` does today.
+- **The guard.** There is no merged head to compare, so `refuse_moved_on` gives way to this: the worktree is on the workspace's branch, and that branch holds no commit that is not on its upstream.
+  - A branch that was never pushed but holds no commits of its own (its head is its base) is archived.
+  - A never-pushed branch with commits is refused.
+- The branch is kept. A refusal is logged and retried at the next tidy.
+
+A workspace with a finished or idle session is never archived by this rule. It sits in Need you instead.
+
+## Where the removed pages go
+
+| Today | After |
+|-------|-------|
+| Factory: the line counts | column counts |
+| Factory: slot counts, `claims paused` | slots strip |
+| Factory: line note (`across n projects`) | dropped |
+| Factory: empty line | the launchpad when the board is empty |
+| Factory: Slots list, Live run | Building and Gate cards |
+| Factory: Stop a run | peek footer and card menu |
+| Factory: dead mark | card meta (`dead`) |
+| Factory: `Stop <n> dead runs` | dropped; each dead run is stopped from its card |
+| Factory: fleet settings line | dropped; the values are in Settings · Factory |
+| Factory: project sections, `Factory off`, project stations | dropped; columns cover every project, and a project that is off contributes nothing |
+| Factory: Ready queue | Up next |
+| Factory: Feedback waiting | the run's card (`waiting for a feedback slot`) |
+| Factory: Held up | Need you |
+| Factory: Finished (last 20) | dropped |
+| Factory: runs on Vims | cards (Meta) |
+| Factory: workspaces still to be removed, GitHub credential line, lease and `owner_ignored` lines, foreign claims | Settings · Factory, as read-only lines in a `Status` section (own issue) |
+| (new) workspaces the widened auto-archive refuses | the same `Status` section: each with its machine and the refusal |
+| Factory: `Could not read the factory` | Up next error state |
+| Board: Shipping, Timeline, Cards/List, Sessions dock, phone Sessions page, Quiet lane and tidy buttons, `?machine=` filter | dropped. The Machines page's workspace link opens `/` instead of the filtered board. |
+| Top bar: `Factory` badge, `Board` alert dot | the `Flow` badge |
+
+## Rollout
+
+1. The new page grows at `/flow`, linked from nowhere, while `/` keeps today's Board. Every pull request ships working.
+2. The pieces are separate issues, in this order:
+   1. daemon fields;
+   2. widened auto-archive;
+   3. tokens and fonts;
+   4. top bar, slots strip and empty states;
+   5. card identity and placement, with their tests;
+   6. cards and Need you;
+   7. peek and keyboard;
+   8. the fixture and the pixel test;
+   9. Settings · Factory `Status` section.
+3. The last issue points `/` at the new page, renames the `Board` link to `Flow`, and deletes everything the table above drops, with its tests. It renames `docs/feature-map/board.md` to `flow.md` and rewrites it from its own drive. It removes `factory.md`'s page sections and moves the `Status` lines to `settings-factory.md`.
+
+## Pixel test
+
+`web/e2e/flow-visual.spec.ts` with `web/e2e/fixtures/flow-board.json`.
+
+**Isolation.** The test serves the built app and owns every request.
+- `page.route("**/api/**")` answers each read from the fixture.
+- `page.routeWebSocket` answers `/api/events` with the fixture's snapshot, and `/api/terminals/{id}` for the peek with the fixture's terminal bytes.
+- Any request or socket the fixture does not answer fails the test and names the URL. The fixture is the only data source even though the e2e global setup also starts a daemon.
+
+**Determinism.**
+- Viewport 1440 × 1420, `deviceScaleFactor: 1`, `timezoneId: "Australia/Brisbane"`, `locale: "en-AU"`.
+- `page.clock.setFixedTime` at the fixture's `now`.
+- Scrollbars are hidden by a test-only stylesheet.
+- The terminal renders through xterm's DOM renderer. `--disable-webgl` is already set.
+  - The fixture's terminal bytes are exactly the reference's 4 lines, joined with `\r\n` and with no trailing newline.
+  - They start with `ESC[?25l` to hide the cursor, because xterm's inactive-cursor outline is not covered by `caret: "hide"`.
+  - The dim and ok lines use 24-bit SGR for `#6B717B` and `#6FD39B`.
+  - The test asserts that a `.xterm-rows > div` is 18 px tall.
+  - The test stylesheet also hides `.xterm .scrollbar`.
+- Before each shot the test waits for `document.fonts.ready`. It asserts that `document.fonts.check` passes for Inter 400/500/600 and JetBrains Mono 400/600, and that the peek's last terminal line has rendered. It moves the mouse to (0, 0).
+- It opens the peek by clicking the `#2406` card, then moves the mouse to (0, 0) before the shot.
+- Screenshots are viewport-only, `animations: "disabled"`, `caret: "hide"`.
+
+**Fixture.** It holds exactly the reference's data. Its epoch-ms values render, in Brisbane time, as the reference shows.
+- 3 Need you cards: a `run_stuck` with a retryable item, a `run_needs_info`, and a `factory_idle`.
+- 12 unblocked and 34 blocked ready entries. The 5 shown are the first unblocked ones.
+- 16 Building runs, 6 shown, averaging 52 minutes. These are the only runs with `holds_slot: true`, matching the daemon's rule (`confirmed && state != PrOpen && !pr_reported`): a run in Building, or the `gateUnsaid` case, holds a run slot, and a gating or pr-open run never does. The strip's held count equals the number of these runs.
+- 3 Gate runs, all `gating` with `holds_slot: false` (none is the `gateUnsaid` case): 2 hold a gate slot with `max_gates` 5, and 1 waits for one.
+- 3 Ready for merge runs.
+- `max_runs` 16, and the 16 Building runs split across the machines as the strip shows. `personal` is held.
+- `typical_minutes` set per project to give the bar fills shown.
+- The terminal bytes for `#2406`'s claude session.
+
+**Reference render.** In the same browser and context, the test loads `pipeline-v1.html` and `peek-v1.html` from `docs/specs/flow-board/`. It removes their Google Fonts `link` and `preconnect` tags, adds `@font-face` rules for the bundled woff2 files, and screenshots each the same way. The reference page has the same catch-all as the app, so any request other than the bundled fonts fails the test. These renders are the baselines. Nothing is committed from them.
+
+**References agree.** Before comparing the app, the test checks that the two reference renders draw the same board. Left of the drawer (x < 900), with the `#2406` card's box grown by 2 px on every side masked (its 1.5 px outline reaches outside the box), the peek render matches the pipeline render under the same thresholds.
+
+**Match.** The test writes each reference render to the snapshot path (a `snapshotPathTemplate` under `web/test-results/flow-visual/`, never committed), then calls `expect(page).toHaveScreenshot(name, { threshold: 0.1, maxDiffPixels: N })` on the app. N is measured in the pixel-test pull request, once the app renders: it is half the diff pixel count of the smallest negative control below. The same pull request records N here, and it may not exceed 150. As a second check, the whitespace-normalised lines of `document.body.innerText` on the app equal those of the reference page. The comparison also checks both images are exactly 1440 × 1420 and fails with the sizes when they are not. On a mismatch, the actual image, the reference and the diff are written under `web/test-results/`, which CI already uploads on failure.
+
+**Negative controls.** The same spec has four more cases. Each changes one thing on the rendered app and asserts that the comparison fails:
+- `--flow-border` set to the value of `--flow-accent`;
+- the `#2403` card's padding raised from 12 px to 16 px;
+- the Gate header count changed from `3` to `4`;
+- the first `Done` session dot in Ready for merge changed from `flow-ok` to `flow-warn`. That proves the threshold catches a real difference.
+
+**Platform.** CI's Linux Chrome is the judge. Both sides render in the same browser, so the result is the same on a factory Mac.
+
+The spec sets `updateSnapshots: "none"` for itself, so `--update-snapshots` cannot overwrite a baseline with the app's own render.
+
+A builder iterates until the test passes. It does not loosen the thresholds, edit the HTML references, change `updateSnapshots` or skip the negative controls.
+
+## Out of scope
+
+- Machines view and the Pipeline/Machines toggle.
+- The issue and task workspace pages.
+- Light theme and motion.
+- The Settings and Fleet frames, apart from the `Status` section above.
+- New Need you actions: Answer, Send to builder, Pause, Fix repo access.
+- Per-reviewer rows, checks and acceptance in the peek.
+- The `no output` warning.
+- The `?machine=` filter.
+- A shell's command state or age.
+- A project colour setting.
