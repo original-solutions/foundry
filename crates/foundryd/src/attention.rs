@@ -4742,8 +4742,16 @@ mod tests {
         let kinds = |items: Vec<Item>| items.into_iter().map(|i| i.kind).collect::<Vec<_>>();
 
         assert_eq!(kinds(attention.items().await.unwrap()), []);
+        let read_at = store.lock().unwrap().revision().unwrap();
         clock.advance(10 * MINUTE);
         assert_eq!(kinds(attention.items().await.unwrap()), [Kind::FactoryIdle]);
+        assert_eq!(store.lock().unwrap().revision().unwrap(), read_at);
+        assert!(
+            lock(&attention.held)
+                .snap
+                .as_ref()
+                .is_some_and(|snap| snap.revision == read_at)
+        );
         freshness.held(project);
         assert_eq!(kinds(attention.items().await.unwrap()), []);
     }
