@@ -304,6 +304,9 @@ impl Store {
         let applied = apply_factory_in_tx(&tx, record)?;
         if applied == Applied::Stored {
             tx.commit()?;
+            if matches!(record.body, FactoryBody::Turn(_) | FactoryBody::Held(_)) {
+                self.note_store_view_write();
+            }
             self.note_write();
         }
         Ok(applied)
@@ -357,6 +360,12 @@ impl Store {
         })();
         if !stored.is_empty() {
             tx.commit()?;
+            if stored
+                .iter()
+                .any(|&i| matches!(records[i].body, FactoryBody::Turn(_) | FactoryBody::Held(_)))
+            {
+                self.note_store_view_write();
+            }
             self.note_write();
             for i in stored {
                 on_stored(&records[i]);
@@ -406,6 +415,8 @@ impl Store {
                  ON CONFLICT (peer) DO UPDATE SET spoke = excluded.spoke",
             )?
             .execute(params![peer.to_string(), protocol])?;
+        self.note_store_view_write();
+        self.note_write();
         Ok(())
     }
 
@@ -420,6 +431,8 @@ impl Store {
                      done = MAX(COALESCE(done, 0), excluded.done)",
             )?
             .execute(params![peer.to_string(), protocol])?;
+        self.note_store_view_write();
+        self.note_write();
         Ok(())
     }
 
@@ -432,6 +445,65 @@ impl Store {
         )?;
         let version: i64 = stmt.query_row([], |row| row.get(0))?;
         Ok(from_sql(version))
+    }
+
+    pub fn write_own_factory(
+        &mut self,
+        owner: MachineId,
+        body: FactoryBody,
+    ) -> Result<(u64, Applied), StoreError> {
+        #[cfg(test)]
+        self.fault(super::Op::ApplyFactory)?;
+        let tx = self.conn.transaction()?;
+        let version = {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO own_factory_version (only, version) VALUES (1, 1)
+                 ON CONFLICT (only) DO UPDATE SET version = version + 1 RETURNING version",
+            )?;
+            let version: i64 = stmt.query_row([], |row| row.get(0))?;
+            from_sql(version)
+        };
+        let record = FactoryRecord {
+            owner,
+            version,
+            body,
+        };
+        let affects_view = matches!(record.body, FactoryBody::Turn(_) | FactoryBody::Held(_));
+        let applied = apply_factory_in_tx(&tx, &record)?;
+        tx.commit()?;
+        if applied == Applied::Stored {
+            if affects_view {
+                self.note_store_view_write();
+            }
+            self.note_write();
+        }
+        Ok((version, applied))
+    }
+
+    pub fn finished_runs_of(&self, repo: &str) -> Result<BTreeSet<RunId>, StoreError> {
+        let Some((repo, from, to)) = run_key_range(repo) else {
+            return Ok(BTreeSet::new());
+        };
+        let mut query = self.conn.prepare_cached(
+            "SELECT id FROM factory_records INDEXED BY factory_records_run_event_name
+             WHERE kind = 'run_event'
+               AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS 'finished'
+               AND id >= ?1 AND id < ?2",
+        )?;
+        let rows = query.query_map(params![from, to], |row| row.get::<_, String>(0))?;
+        let mut finished = BTreeSet::new();
+        for row in rows {
+            let id = row?;
+            let Some(run) = id.split('/').next() else {
+                continue;
+            };
+            if let Ok(run) = run.parse::<RunId>()
+                && run.repo() == repo
+            {
+                finished.insert(run);
+            }
+        }
+        Ok(finished)
     }
 
     /// The first `limit` factory records held from `owner` with a version above `version`,
@@ -2233,5 +2305,45 @@ mod perf_factory_batch {
         assert!(err.is_err());
         assert_eq!(partial_stored, vec![4]);
         assert_eq!(store.factory_versions().unwrap().get(&owner), Some(&4));
+    }
+
+    #[test]
+    fn write_own_factory_and_finished_runs_of_work_in_single_tx_and_query() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let run1 = RunId::new("acme/fast", 1, 1).unwrap();
+        let run2 = RunId::new("acme/fast", 2, 1).unwrap();
+        let other = RunId::new("other/fast", 1, 1).unwrap();
+        let make = |run: &RunId, name: &str| {
+            FactoryBody::RunEvent(RunEvent {
+                run: run.clone(),
+                generation: 1,
+                ts: "2026-12-10T00:00:00Z".into(),
+                ms: 1,
+                event: name.into(),
+                data: serde_json::json!({}),
+                cause: None,
+            })
+        };
+        let (v1, a1) = store.write_own_factory(owner, make(&run1, "step")).unwrap();
+        let (v2, a2) = store
+            .write_own_factory(owner, make(&run1, "finished"))
+            .unwrap();
+        let (v3, a3) = store.write_own_factory(owner, make(&run2, "step")).unwrap();
+        let (v4, a4) = store
+            .write_own_factory(owner, make(&other, "finished"))
+            .unwrap();
+        assert_eq!((v1, v2, v3, v4), (1, 2, 3, 4));
+        assert_eq!(
+            (a1, a2, a3, a4),
+            (
+                crate::store::Applied::Stored,
+                crate::store::Applied::Stored,
+                crate::store::Applied::Stored,
+                crate::store::Applied::Stored
+            )
+        );
+        let finished = store.finished_runs_of("acme/fast").unwrap();
+        assert_eq!(finished, std::collections::BTreeSet::from([run1]));
     }
 }

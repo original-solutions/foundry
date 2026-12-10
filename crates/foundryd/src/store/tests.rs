@@ -683,7 +683,9 @@ fn a_store_in_the_rollback_journal_keeps_its_records_and_moves_to_the_write_ahea
         let mut old = Store {
             conn,
             usage_rollup: RefCell::new(None),
+            store_view_cache: RefCell::new(None),
             write_gen: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            store_view_gen: std::sync::atomic::AtomicU64::new(1),
             changed: tokio::sync::watch::Sender::new(1),
             faults: Default::default(),
         };
@@ -2675,7 +2677,9 @@ fn the_factory_migration_runs_on_a_p1_database_and_leaves_records_untouched() {
         let mut p1 = Store {
             conn,
             usage_rollup: RefCell::new(None),
+            store_view_cache: RefCell::new(None),
             write_gen: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            store_view_gen: std::sync::atomic::AtomicU64::new(1),
             changed: tokio::sync::watch::Sender::new(1),
             faults: Default::default(),
         };
@@ -4695,5 +4699,16 @@ mod perf_store_changes {
             .unwrap();
         let r3 = store.revision().unwrap();
         assert_ne!(r2, r3);
+    }
+
+    #[test]
+    fn write_own_allocates_version_and_stores_in_one_transaction() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let (v1, a1) = store.write_own(|v| workspace(owner, v)).unwrap();
+        let (v2, a2) = store.write_own(|v| workspace(owner, v)).unwrap();
+        assert_eq!((v1, a1), (1, Applied::Stored));
+        assert_eq!((v2, a2), (2, Applied::Stored));
+        assert_eq!(store.versions().unwrap().get(&owner), Some(&2));
     }
 }

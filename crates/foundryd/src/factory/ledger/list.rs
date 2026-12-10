@@ -25,7 +25,49 @@ use crate::store::{Store, StoreError};
 impl Ledger {
     /// [`runs`] of the ledger's store.
     pub fn runs(&self, repo: &str) -> Result<Vec<RunInfo>, StoreError> {
-        runs(&self.store, repo)
+        let key = repo.to_ascii_lowercase();
+        let rev = {
+            let store = self.lock();
+            if store.has_faults() {
+                None
+            } else {
+                Some(store.revision()?)
+            }
+        };
+        if let Some(revision) = rev {
+            let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            if cache.revision == Some(revision)
+                && let Some(hit) = cache.runs.get(&key)
+            {
+                return Ok(hit.clone());
+            }
+        }
+        let listed = runs_with_events(&self.store, repo)?;
+        if !listed.has_unreadable
+            && let Some(revision) = rev
+        {
+            let rev_after = {
+                let store = self.lock();
+                if store.has_faults() {
+                    None
+                } else {
+                    Some(store.revision()?)
+                }
+            };
+            if rev_after == Some(revision) {
+                let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+                if cache.revision != Some(revision) {
+                    cache.revision = Some(revision);
+                    cache.runs.clear();
+                    cache.events.clear();
+                }
+                cache.runs.insert(key, listed.runs.clone());
+                for (id, evs) in listed.events {
+                    cache.events.insert(id, evs);
+                }
+            }
+        }
+        Ok(listed.runs)
     }
 
     /// [`issue_runs`] of the ledger's store.
@@ -206,15 +248,58 @@ fn locked(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
 /// Under that same lock the store is first asked whether the run has a `finished` event, and
 /// a finished run's events are not read at all. A run whose rows cannot be read, for the
 /// question or for its events, is listed as unreadable on its own.
+struct ListedRuns {
+    runs: Vec<RunInfo>,
+    events: Vec<(RunId, Vec<RunEvent>)>,
+    has_unreadable: bool,
+}
+
+fn runs_with_events(store: &Mutex<Store>, repo: &str) -> Result<ListedRuns, StoreError> {
+    let (ids, finished) = {
+        let st = locked(store);
+        (st.runs_of(repo)?, st.finished_runs_of(repo)?)
+    };
+    let pending: Vec<RunId> = ids
+        .into_iter()
+        .filter(|id| !finished.contains(id))
+        .collect();
+    let (mut readable, mut rest) = (Vec::new(), Vec::new());
+    let mut kept = Vec::new();
+    for id in pending {
+        let got = unless_finished(&locked(store), &id);
+        match got {
+            Ok(None) => {}
+            Ok(Some(evs)) => {
+                readable.push(Facts::of(&evs).info(id.clone()));
+                kept.push((id, evs));
+            }
+            Err(error) => {
+                tracing::warn!(run = %id, %error, "a run whose events cannot be read is listed as unreadable");
+                rest.push(unreadable(id));
+            }
+        }
+    }
+    let has_unreadable = !rest.is_empty();
+    readable.extend(rest);
+    Ok(ListedRuns {
+        runs: readable,
+        events: kept,
+        has_unreadable,
+    })
+}
+
 pub fn runs(store: &Mutex<Store>, repo: &str) -> Result<Vec<RunInfo>, StoreError> {
-    let ids = locked(store).runs_of(repo)?;
-    Ok(unfinished(ids, |id| unless_finished(&locked(store), id)))
+    Ok(runs_with_events(store, repo)?.runs)
 }
 
 pub fn runs_in(store: &Store, repo: &str) -> Result<Vec<RunInfo>, StoreError> {
-    Ok(unfinished(store.runs_of(repo)?, |id| {
-        unless_finished(store, id)
-    }))
+    let finished = store.finished_runs_of(repo)?;
+    let pending: Vec<RunId> = store
+        .runs_of(repo)?
+        .into_iter()
+        .filter(|id| !finished.contains(id))
+        .collect();
+    Ok(unfinished(pending, |id| unless_finished(store, id)))
 }
 
 /// The events of `run`, or `None` when it has a `finished` event, read under one lock.
@@ -232,8 +317,20 @@ pub fn issue_runs(
     repo: &str,
     issue: u64,
 ) -> Result<Vec<RunInfo>, StoreError> {
-    let ids = of_issue(locked(store).runs_of(repo)?, issue);
-    Ok(unfinished(ids, |id| unless_finished(&locked(store), id)))
+    let (ids, finished) = {
+        let st = locked(store);
+        (
+            of_issue(st.runs_of(repo)?, issue),
+            st.finished_runs_of(repo)?,
+        )
+    };
+    let pending: Vec<RunId> = ids
+        .into_iter()
+        .filter(|id| !finished.contains(id))
+        .collect();
+    Ok(unfinished(pending, |id| {
+        unless_finished(&locked(store), id)
+    }))
 }
 
 /// The runs among `ids` of `issue`.

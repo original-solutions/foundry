@@ -20,7 +20,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use foundry_proto::factory::{FactoryBody, FactoryRecord, RunEvent, RunId};
+#[cfg(test)]
+use foundry_proto::factory::FactoryRecord;
+use foundry_proto::factory::{FactoryBody, RunEvent, RunId};
 use foundry_proto::ids::MachineId;
 use serde_json::Value;
 
@@ -69,6 +71,13 @@ pub enum LedgerError {
 /// Writes a run's events as this machine's `run_event` records, under the lease generation it
 /// was given. Cheap to clone: every clone writes to the same store, and shares what the ledger
 /// has read of each run.
+#[derive(Default)]
+pub(super) struct LedgerCache {
+    pub(super) revision: Option<(u64, i64)>,
+    pub(super) runs: BTreeMap<String, Vec<list::RunInfo>>,
+    pub(super) events: BTreeMap<RunId, Vec<RunEvent>>,
+}
+
 #[derive(Clone)]
 pub struct Ledger {
     store: Arc<Mutex<Store>>,
@@ -77,6 +86,7 @@ pub struct Ledger {
     hide: Hide,
     wall: WallClock,
     tallies: Arc<Mutex<BTreeMap<RunId, RunTally>>>,
+    cache: Arc<Mutex<LedgerCache>>,
 }
 
 /// What a ledger has read of one run's events: all a write needs, so the run's history is read
@@ -172,6 +182,7 @@ impl Ledger {
             hide,
             wall: Arc::new(system_ms),
             tallies: Arc::default(),
+            cache: Arc::default(),
         }
     }
 
@@ -226,6 +237,11 @@ impl Ledger {
         // run never cross. What the ledger has read of the run is locked inside it, always in
         // that order.
         let mut store = self.lock();
+        let prev_rev = if store.has_faults() {
+            None
+        } else {
+            Some(store.revision()?)
+        };
         let mut tallies = self.tallies.lock().unwrap_or_else(PoisonError::into_inner);
         let tally = tallies.entry(run.clone()).or_default();
         // Only the events stored since the ledger last read the run are read, so a write does
@@ -255,15 +271,51 @@ impl Ledger {
             data,
             cause: Some(cause),
         };
-        let version = store.own_next_factory_version()?;
-        let record = FactoryRecord {
-            owner: self.me,
-            version,
-            body: FactoryBody::RunEvent(written.clone()),
-        };
-        if store.apply_factory(&record, self.me)? == Applied::Stored {
+        let (version, applied) =
+            store.write_own_factory(self.me, FactoryBody::RunEvent(written.clone()))?;
+        if applied == Applied::Stored {
             tally.take(self.me, version, &written);
             tally.settle();
+            let new_rev = if store.has_faults() {
+                None
+            } else {
+                Some(store.revision()?)
+            };
+            if let (Some(before), Some(after)) = (prev_rev, new_rev) {
+                let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+                if cache.revision == Some(before) {
+                    cache.revision = Some(after);
+                    if let Some(evs) = cache.events.get_mut(run) {
+                        let mut normalized = written.clone();
+                        if !read::is_cause_valid(normalized.cause.as_ref()) {
+                            normalized.cause = None;
+                        }
+                        evs.push(normalized);
+                    }
+                    let repo_key = run.repo().to_ascii_lowercase();
+                    if written.event == names::FINISHED {
+                        if let Some(list) = cache.runs.get_mut(&repo_key) {
+                            list.retain(|info| info.id != *run);
+                        }
+                    } else {
+                        let affects_facts = matches!(
+                            written.event.as_str(),
+                            names::STEP_CHANGED
+                                | names::STATE_CHANGED
+                                | names::SESSION_LAUNCHED
+                                | names::PR_OPENED
+                                | names::GATE_SENT_BACK
+                        );
+                        let listed = cache
+                            .runs
+                            .get(&repo_key)
+                            .is_some_and(|list| list.iter().any(|info| info.id == *run));
+                        if affects_facts || !listed {
+                            cache.runs.remove(&repo_key);
+                        }
+                    }
+                }
+            }
         }
         Ok(written)
     }

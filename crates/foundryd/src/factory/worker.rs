@@ -319,6 +319,17 @@ impl StoreView {
         online: BTreeSet<MachineId>,
         unreachable: BTreeMap<MachineId, Duration>,
     ) -> Result<StoreView, StoreError> {
+        let cache_rev = if store.has_faults() {
+            None
+        } else {
+            let rev = store.store_view_revision()?;
+            if let Some(mut cached) = store.cached_store_view::<StoreView>(rev, me) {
+                cached.online = online;
+                cached.unreachable = unreachable;
+                return Ok(cached);
+            }
+            Some(rev)
+        };
         let mut builder = StoreView::builder();
         builder.view.online = online;
         builder.view.unreachable = unreachable;
@@ -365,7 +376,11 @@ impl StoreView {
             BTreeMap::new()
         });
         builder.view.protocols.insert(me, PROTOCOL);
-        Ok(builder.build())
+        let view = builder.build();
+        if let Some(rev) = cache_rev {
+            store.set_cached_store_view(rev, me, view.clone());
+        }
+        Ok(view)
     }
 
     /// A builder for a view made of records given directly, for tests.
