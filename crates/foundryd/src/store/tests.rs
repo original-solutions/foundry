@@ -4737,6 +4737,28 @@ mod perf_indexes {
     }
 
     #[test]
+    fn forgetting_usage_keeps_the_rest_of_the_rollup() {
+        let (_dir, mut store) = open();
+        record_minutes(&mut store, (0..360).map(|i| NOW - i * 60));
+        assert_answers_as_the_rows(&store, NOW);
+        let aligned = (NOW - 4 * 3_600).div_euclid(900) * 900;
+        for before in [aligned + 300, aligned + 900, NOW + 60] {
+            store.forget_usage_before(before).unwrap();
+            let kept = store
+                .usage_rollup
+                .borrow()
+                .as_ref()
+                .map(|rollup| rollup.sums.clone());
+            assert_eq!(
+                kept,
+                Some(store.usage_sums(i64::MIN, i64::MAX).unwrap()),
+                "before {before}"
+            );
+            assert_answers_as_the_rows(&store, NOW);
+        }
+    }
+
+    #[test]
     fn the_usage_rollup_reads_rows_another_connection_wrote() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("foundry.db");

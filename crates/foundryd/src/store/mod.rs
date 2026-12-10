@@ -774,8 +774,22 @@ impl Store {
             .conn
             .prepare_cached("DELETE FROM usage WHERE at < ?1")?
             .execute(params![before])?;
-        if changed > 0 {
-            *self.usage_rollup.get_mut() = None;
+        if changed == 0 || self.usage_rollup.get_mut().is_none() {
+            return Ok(());
+        }
+        let step = before.div_euclid(USAGE_ROLLUP_STEP) * USAGE_ROLLUP_STEP;
+        let split = if step < before {
+            self.usage_sums(before, step + USAGE_ROLLUP_STEP - 1)
+        } else {
+            Ok(Vec::new())
+        };
+        let slot = self.usage_rollup.get_mut();
+        match (slot.as_mut(), split) {
+            (Some(rollup), Ok(split)) => {
+                let end = rollup.sums.partition_point(|(at, _)| *at < before);
+                rollup.sums.splice(..end, split);
+            }
+            _ => *slot = None,
         }
         Ok(())
     }
