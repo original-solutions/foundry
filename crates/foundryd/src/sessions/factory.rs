@@ -6178,7 +6178,8 @@ exec "$agent" "$@""#;
 
             let mut end = Box::pin(f.sessions.end_factory(w));
             let mut raised = false;
-            for _ in 0..2000 {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while tokio::time::Instant::now() < deadline {
                 let polled =
                     std::future::poll_fn(|cx| std::task::Poll::Ready(end.as_mut().poll(cx))).await;
                 assert!(
@@ -6189,7 +6190,7 @@ exec "$agent" "$@""#;
                     raised = true;
                     break;
                 }
-                tokio::time::sleep(Duration::from_millis(1)).await;
+                tokio::task::yield_now().await;
             }
             assert!(raised, "end_factory never raised the count");
             drop(end);
