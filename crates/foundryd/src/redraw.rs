@@ -255,25 +255,9 @@ async fn redrawn_by(
     size: Option<TerminalSize>,
     draw: impl FnOnce(&[u8], TerminalSize) -> Vec<u8> + Send + 'static,
 ) -> Bytes {
-    let Some(size) = size.filter(|size| drawable(*size)) else {
-        return bytes;
-    };
-    let Ok(turn) = REDRAWING.acquire().await else {
-        return bytes;
-    };
-    let kept = bytes.clone();
-    let drawing = tokio::task::spawn_blocking(move || {
-        let _turn = turn;
-        draw(&kept, size)
-    });
-    match drawing.await {
-        Ok(drawn) if drawn.len() < bytes.len() => Bytes::from(drawn),
-        Ok(_) => bytes,
-        Err(error) => {
-            tracing::warn!("terminals: a screen was not redrawn: {error}");
-            bytes
-        }
-    }
+    RedrawCache::new(CACHE_CAPACITY)
+        .redrawn_by(bytes, size, draw)
+        .await
 }
 
 fn drawable(size: TerminalSize) -> bool {
