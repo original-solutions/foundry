@@ -8,7 +8,9 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use tokio::sync::watch;
 
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session, Terminal, Workspace};
@@ -231,6 +233,8 @@ fn fault_on(faults: &std::cell::RefCell<BTreeMap<Op, usize>>, op: Op) -> Result<
 pub struct Store {
     conn: Connection,
     usage_rollup: RefCell<Option<UsageRollup>>,
+    write_gen: Arc<AtomicU64>,
+    changed: watch::Sender<u64>,
     #[cfg(test)]
     faults: std::cell::RefCell<BTreeMap<Op, usize>>,
 }
@@ -303,9 +307,38 @@ impl Store {
         Ok(Self {
             conn,
             usage_rollup: RefCell::new(None),
+            write_gen: Arc::new(AtomicU64::new(1)),
+            changed: watch::Sender::new(1),
             #[cfg(test)]
             faults: std::cell::RefCell::default(),
         })
+    }
+
+    pub(crate) fn note_write(&self) {
+        let next = self.write_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = self.changed.send(next);
+    }
+
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.changed.subscribe()
+    }
+
+    pub fn revision(&self) -> Result<(u64, i64), StoreError> {
+        let data_version: i64 = self
+            .conn
+            .pragma_query_value(None, "data_version", |row| row.get(0))?;
+        Ok((self.write_gen.load(Ordering::Acquire), data_version))
+    }
+
+    pub(crate) fn has_faults(&self) -> bool {
+        #[cfg(test)]
+        {
+            !self.faults.borrow().is_empty()
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
     }
 
     #[cfg(test)]
@@ -354,6 +387,7 @@ impl Store {
         let applied = apply_in_tx(&tx, record, from)?;
         if applied == Applied::Stored {
             tx.commit()?;
+            self.note_write();
         }
         Ok(applied)
     }
@@ -380,6 +414,7 @@ impl Store {
                 Err(error) => {
                     if stored_any {
                         tx.commit()?;
+                        self.note_write();
                     }
                     return Err(error);
                 }
@@ -387,6 +422,7 @@ impl Store {
         }
         if stored_any {
             tx.commit()?;
+            self.note_write();
         }
         Ok(())
     }
@@ -690,6 +726,7 @@ impl Store {
         )?
         .execute(params![seq, json])?;
         tx.commit()?;
+        self.note_write();
         Ok(true)
     }
 

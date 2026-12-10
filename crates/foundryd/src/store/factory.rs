@@ -343,6 +343,7 @@ impl Store {
         })();
         if !stored.is_empty() {
             tx.commit()?;
+            self.note_write();
             for i in stored {
                 on_stored(&records[i]);
             }

@@ -227,6 +227,9 @@ pub struct Api {
     pub secrets: Option<Arc<dyn Secrets>>,
     pub relay: Option<Arc<Relay>>,
     uploads: files::Uploads,
+    store_changes: tokio::sync::watch::Receiver<u64>,
+    state_cache: Arc<Mutex<Option<events::CachedState>>>,
+    events_cache: Arc<Mutex<Option<events::SharedEvents>>>,
 }
 
 impl Api {
@@ -243,6 +246,7 @@ impl Api {
             workspaces.data_dir(),
             Arc::new(crate::coordinator::SystemWall),
         );
+        let store_changes = crate::sync::lock(&store).changes();
         Self {
             store,
             peers,
@@ -254,6 +258,9 @@ impl Api {
             secrets: None,
             relay: None,
             uploads,
+            store_changes,
+            state_cache: Arc::default(),
+            events_cache: Arc::default(),
         }
     }
 

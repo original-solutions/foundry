@@ -1133,6 +1133,15 @@ impl Key {
 
 /// The records read so far, kept from one read of the list to the next, so that a read loads
 /// only what was written since the last one.
+struct AttentionSnap {
+    revision: (u64, i64),
+    settings: SharedSettings,
+    statuses: Arc<BTreeMap<ProjectId, Vec<(MachineId, FactoryStatus)>>>,
+    relay: Arc<(Vec<HostSession>, Vec<ManualWorkspace>)>,
+    fleet: Option<(BTreeSet<MachineId>, Arc<Fleet>)>,
+    base_items: Option<(BTreeSet<MachineId>, Arc<Vec<Item>>)>,
+}
+
 #[derive(Default)]
 struct Held {
     /// The highest version read from each owner.
@@ -1140,6 +1149,7 @@ struct Held {
     /// The newest copy of each owner's records, deleted ones too: a closed terminal is what
     /// clears a "session failed" item.
     records: BTreeMap<MachineId, BTreeMap<Key, AnyRecord>>,
+    snap: Option<AttentionSnap>,
 }
 
 impl Held {
@@ -1251,46 +1261,189 @@ impl Attention {
     /// offline" item.
     pub async fn items(&self) -> Result<Vec<Item>, StoreError> {
         let online = self.peers.online();
-        let (records, settings, statuses, relay) = on_store(&self.store, {
-            let (held, online) = (Arc::clone(&self.held), online.clone());
-            move |store| {
-                let mut held = lock(&held);
-                held.load(store)?;
-                let settings = store.settings()?;
-                let mut statuses = BTreeMap::new();
-                for project in factory_on(&settings) {
-                    statuses.insert(project.id, store.statuses(project.id)?);
+        let rev = store_revision(&self.store).await?;
+        let pure_store = self.quiet.is_none() && self.marks.is_none();
+
+        let hit = if let Some(revision) = rev {
+            let mut held = lock(&self.held);
+            if held.snap.as_ref().is_some_and(|s| s.revision == revision) {
+                if pure_store
+                    && let Some(base) = held
+                        .snap
+                        .as_ref()
+                        .and_then(|s| s.base_items.as_ref())
+                        .filter(|(o, _)| *o == online)
+                        .map(|(_, items)| Arc::clone(items))
+                {
+                    let fleet = held
+                        .snap
+                        .as_ref()
+                        .and_then(|s| s.fleet.as_ref())
+                        .filter(|(o, _)| *o == online)
+                        .map(|(_, f)| Arc::clone(f));
+                    Some(Hit::Base { base, fleet })
+                } else {
+                    let cached_fleet = held
+                        .snap
+                        .as_ref()
+                        .and_then(|s| s.fleet.as_ref())
+                        .filter(|(o, _)| *o == online)
+                        .map(|(_, f)| Arc::clone(f));
+                    let fleet = match cached_fleet {
+                        Some(fleet) => fleet,
+                        None => {
+                            let settings = held.snap.as_ref().unwrap().settings.clone();
+                            let records = held.as_seen(&online);
+                            let fleet = Arc::new(Fleet {
+                                me: self.me,
+                                records,
+                                settings,
+                                online: online.clone(),
+                            });
+                            if let Some(snap) = held.snap.as_mut() {
+                                snap.fleet = Some((online.clone(), Arc::clone(&fleet)));
+                            }
+                            fleet
+                        }
+                    };
+                    let snap = held.snap.as_ref().unwrap();
+                    Some(Hit::Loaded {
+                        fleet,
+                        statuses: Arc::clone(&snap.statuses),
+                        relay: Arc::clone(&snap.relay),
+                    })
                 }
-                let relay = match (
-                    relay_read("attention", store.host_sessions())?,
-                    relay_read("attention", store.manual_workspaces())?,
-                ) {
-                    (Some(sessions), Some(workspaces)) => (sessions, workspaces),
-                    _ => Default::default(),
-                };
-                Ok::<_, StoreError>((held.as_seen(&online), settings, statuses, relay))
+            } else {
+                None
             }
-        })
-        .await?;
-        let fleet = Fleet {
-            me: self.me,
-            records,
-            settings,
-            online,
+        } else {
+            None
         };
+
+        let (fleet, statuses, relay, save_rev) = match hit {
+            Some(Hit::Base { base, fleet }) => {
+                if self.sources.is_empty() {
+                    return Ok(base.as_ref().clone());
+                }
+                let mut items = base.as_ref().clone();
+                if let Some(fleet) = fleet {
+                    for source in &self.sources {
+                        items.extend(source.items(&fleet));
+                    }
+                    items.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
+                }
+                return Ok(items);
+            }
+            Some(Hit::Loaded {
+                fleet,
+                statuses,
+                relay,
+            }) => (fleet, statuses, relay, rev),
+            None => {
+                let (records, settings, statuses, relay) = on_store(&self.store, {
+                    let (held, online) = (Arc::clone(&self.held), online.clone());
+                    move |store| {
+                        let mut held = lock(&held);
+                        held.load(store)?;
+                        let settings = store.settings()?;
+                        let mut statuses = BTreeMap::new();
+                        for project in factory_on(&settings) {
+                            statuses.insert(project.id, store.statuses(project.id)?);
+                        }
+                        let relay = match (
+                            relay_read("attention", store.host_sessions())?,
+                            relay_read("attention", store.manual_workspaces())?,
+                        ) {
+                            (Some(sessions), Some(workspaces)) => (sessions, workspaces),
+                            _ => Default::default(),
+                        };
+                        Ok::<_, StoreError>((
+                            held.as_seen(&online),
+                            settings,
+                            Arc::new(statuses),
+                            Arc::new(relay),
+                        ))
+                    }
+                })
+                .await?;
+                let rev_after = store_revision(&self.store).await?;
+                let save_rev = match (rev, rev_after) {
+                    (Some(before), Some(after)) if before == after => Some(after),
+                    _ => None,
+                };
+                let fleet = Arc::new(Fleet {
+                    me: self.me,
+                    records,
+                    settings: settings.clone(),
+                    online: online.clone(),
+                });
+                if let Some(revision) = save_rev {
+                    let mut held = lock(&self.held);
+                    held.snap = Some(AttentionSnap {
+                        revision,
+                        settings,
+                        statuses: Arc::clone(&statuses),
+                        relay: Arc::clone(&relay),
+                        fleet: Some((online.clone(), Arc::clone(&fleet))),
+                        base_items: None,
+                    });
+                }
+                (fleet, statuses, relay, save_rev)
+            }
+        };
+
         let factory = FactoryFleet {
-            statuses,
+            statuses: statuses.as_ref().clone(),
             quiet: self.quiet.as_deref(),
             marks: self.marks.as_deref(),
         };
         let mut items = fleet_items(&fleet, &factory);
         items.extend(relay_items(&fleet, &relay.0, &relay.1));
+        if pure_store {
+            items.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
+            if let Some(revision) = save_rev {
+                let mut held = lock(&self.held);
+                if let Some(snap) = held.snap.as_mut().filter(|s| s.revision == revision) {
+                    snap.base_items = Some((online, Arc::new(items.clone())));
+                }
+            }
+        }
         for source in &self.sources {
             items.extend(source.items(&fleet));
         }
-        items.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
+        if !pure_store || !self.sources.is_empty() {
+            items.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
+        }
         Ok(items)
     }
+}
+
+enum Hit {
+    Base {
+        base: Arc<Vec<Item>>,
+        fleet: Option<Arc<Fleet>>,
+    },
+    Loaded {
+        fleet: Arc<Fleet>,
+        statuses: Arc<BTreeMap<ProjectId, Vec<(MachineId, FactoryStatus)>>>,
+        relay: Arc<(Vec<HostSession>, Vec<ManualWorkspace>)>,
+    },
+}
+
+async fn store_revision(store: &Arc<Mutex<Store>>) -> Result<Option<(u64, i64)>, StoreError> {
+    if let Ok(guard) = store.try_lock() {
+        if guard.has_faults() {
+            return Ok(None);
+        }
+        return Ok(Some(guard.revision()?));
+    }
+    on_store(store, |store| {
+        if store.has_faults() {
+            return Ok(None);
+        }
+        Ok(Some(store.revision()?))
+    })
+    .await
 }
 
 #[derive(Debug)]

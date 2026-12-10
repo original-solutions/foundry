@@ -639,6 +639,8 @@ fn the_index_step_runs_over_rows_an_older_build_left_and_that_build_still_opens_
         let mut old = Store {
             conn,
             usage_rollup: RefCell::new(None),
+            write_gen: Default::default(),
+            changed: tokio::sync::watch::Sender::new(1),
             faults: Default::default(),
         };
         old.apply(&workspace(owner, 1), owner).unwrap();
@@ -680,6 +682,8 @@ fn the_index_step_runs_over_rows_an_older_build_left_and_that_build_still_opens_
     let mut older = Store {
         conn,
         usage_rollup: RefCell::new(None),
+        write_gen: Default::default(),
+        changed: tokio::sync::watch::Sender::new(1),
         faults: Default::default(),
     };
     let AnyRecord::Workspace(mut gone) = workspace(owner, 10) else {
@@ -776,6 +780,8 @@ fn a_store_in_the_rollback_journal_keeps_its_records_and_moves_to_the_write_ahea
         let mut old = Store {
             conn,
             usage_rollup: RefCell::new(None),
+            write_gen: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            changed: tokio::sync::watch::Sender::new(1),
             faults: Default::default(),
         };
         assert_eq!(
@@ -2806,6 +2812,8 @@ fn the_factory_migration_runs_on_a_p1_database_and_leaves_records_untouched() {
         let mut p1 = Store {
             conn,
             usage_rollup: RefCell::new(None),
+            write_gen: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            changed: tokio::sync::watch::Sender::new(1),
             faults: Default::default(),
         };
         for record in every_kind(owner, 5) {
@@ -4848,5 +4856,53 @@ mod perf_indexes {
                 );
             }
         }
+    }
+}
+
+mod perf_store_changes {
+    use super::*;
+
+    #[test]
+    fn store_changes_and_revision_track_local_and_external_writes() {
+        let (dir, mut store) = open();
+        let owner = MachineId::random();
+        let mut rx = store.changes();
+        let r0 = store.revision().unwrap();
+        let rec = workspace(owner, 1);
+        store.apply(&rec, owner).unwrap();
+        assert!(rx.has_changed().unwrap());
+        rx.borrow_and_update();
+        let r1 = store.revision().unwrap();
+        assert_ne!(r0, r1);
+
+        let batch = vec![workspace(owner, 2)];
+        store.apply_batch(&batch, owner, |_| {}).unwrap();
+        assert!(rx.has_changed().unwrap());
+        rx.borrow_and_update();
+
+        let f = turn_record(owner, 1, SessionId::random(), 1);
+        store.apply_factory(&f, owner).unwrap();
+        assert!(rx.has_changed().unwrap());
+        rx.borrow_and_update();
+
+        let f2 = turn_record(owner, 2, SessionId::random(), 2);
+        store
+            .apply_factory_batch(&[f2], owner, |_| {}, |_| {})
+            .unwrap();
+        assert!(rx.has_changed().unwrap());
+        rx.borrow_and_update();
+
+        let mut settings = store.settings().unwrap();
+        settings.seq += 1;
+        store.apply_settings(settings).unwrap();
+        assert!(rx.has_changed().unwrap());
+        rx.borrow_and_update();
+        let r2 = store.revision().unwrap();
+
+        let ext = rusqlite::Connection::open(dir.path().join("foundry.db")).unwrap();
+        ext.execute("UPDATE own_version SET version = version + 1", [])
+            .unwrap();
+        let r3 = store.revision().unwrap();
+        assert_ne!(r2, r3);
     }
 }

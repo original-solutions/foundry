@@ -1,21 +1,112 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::State;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
-use axum::extract::ws::{self, WebSocket, WebSocketUpgrade};
-use axum::response::Response;
-use foundry_proto::factory::{HostSession, MachineHeld, ManualWorkspace};
+use axum::extract::ws::{self, Utf8Bytes, WebSocket, WebSocketUpgrade};
+use axum::http::header::CONTENT_TYPE;
+use axum::response::{IntoResponse, Response};
+use foundry_proto::factory::{FactoryStatus, HostSession, MachineHeld, ManualWorkspace};
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{Capabilities, PROTOCOL, UiMessage};
+use foundry_proto::settings::SharedSettings;
 use serde::Serialize;
 
-use crate::secrets::redact;
+use crate::secrets::{Hider, redact};
 use crate::store::factory::relay_read;
 use crate::store::{Store, StoreError};
+use crate::sync::lock;
 
 use super::{Api, ApiError, EVENTS_EVERY, factory, on_store, shown};
+
+#[derive(Clone)]
+pub(super) struct CachedState {
+    revision: (u64, i64),
+    online: BTreeSet<MachineId>,
+    protocols: BTreeMap<MachineId, u16>,
+    json: Bytes,
+    versions: BTreeMap<MachineId, u64>,
+    held_at: BTreeMap<MachineId, u64>,
+    seq: u64,
+    held: BTreeMap<MachineId, MachineHeld>,
+}
+
+type SinceFrames = Arc<Vec<(u64, Arc<String>)>>;
+type BelievedMap = Arc<BTreeMap<ProjectId, (MachineId, FactoryStatus)>>;
+
+pub(super) struct SharedEvents {
+    revision: (u64, i64),
+    versions: BTreeMap<MachineId, u64>,
+    settings: Arc<SharedSettings>,
+    factory_at: BTreeMap<MachineId, u64>,
+    relay_at: BTreeMap<MachineId, u64>,
+    helds: Arc<HeldRead>,
+    since_frames: BTreeMap<(MachineId, u64), SinceFrames>,
+    believed: BTreeMap<BTreeSet<MachineId>, BelievedMap>,
+}
+
+async fn store_revision(store: &Arc<Mutex<Store>>) -> Result<Option<(u64, i64)>, StoreError> {
+    if let Ok(guard) = store.try_lock() {
+        if guard.has_faults() {
+            return Ok(None);
+        }
+        return Ok(Some(guard.revision()?));
+    }
+    on_store(store, |store| {
+        if store.has_faults() {
+            return Ok(None);
+        }
+        Ok(Some(store.revision()?))
+    })
+    .await
+}
+
+async fn cached_state_for(
+    api: &Api,
+    online: &BTreeSet<MachineId>,
+) -> Result<CachedState, StoreError> {
+    let protocols = api.peers.protocols();
+    let rev = store_revision(&api.store).await?;
+    if let Some(revision) = rev
+        && let Some(cached) = lock(&api.state_cache)
+            .as_ref()
+            .filter(|c| c.revision == revision && c.online == *online && c.protocols == protocols)
+            .cloned()
+    {
+        return Ok(cached);
+    }
+    let (state, versions, held_at) = full_state_for(api, online).await?;
+    let (seq, held, state_protocols) = match &state {
+        UiMessage::State {
+            settings,
+            held,
+            protocols,
+            ..
+        } => (settings.seq, held.clone(), protocols.clone()),
+        _ => Default::default(),
+    };
+    let json = Bytes::from(serde_json::to_vec(&state)?);
+    let rev_after = store_revision(&api.store).await?;
+    let entry = CachedState {
+        revision: rev_after.unwrap_or((0, 0)),
+        online: online.clone(),
+        protocols: state_protocols,
+        json,
+        versions,
+        held_at,
+        seq,
+        held,
+    };
+    if let (Some(before), Some(after)) = (rev, rev_after)
+        && before == after
+    {
+        *lock(&api.state_cache) = Some(entry.clone());
+    }
+    Ok(entry)
+}
 
 pub(super) type HeldRead = (BTreeMap<MachineId, u64>, BTreeMap<MachineId, MachineHeld>);
 
@@ -59,9 +150,10 @@ async fn full_state_for(
     Ok((state, versions, held_at))
 }
 
-pub(super) async fn state(State(api): State<Api>) -> Result<Json<UiMessage>, ApiError> {
+pub(super) async fn state(State(api): State<Api>) -> Result<Response, ApiError> {
     let online = api.peers.online();
-    Ok(Json(full_state_for(&api, &online).await?.0))
+    let cached = cached_state_for(&api, &online).await?;
+    Ok(([(CONTENT_TYPE, "application/json")], cached.json).into_response())
 }
 
 #[derive(Serialize)]
@@ -177,6 +269,7 @@ async fn send_factory(
     versions: &BTreeMap<MachineId, u64>,
     seq: u64,
     online: &BTreeSet<MachineId>,
+    revision: Option<(u64, i64)>,
 ) -> Result<Factory, StoreError> {
     if believed.unreadable.waiting() {
         return Ok(Factory::Sent);
@@ -185,12 +278,32 @@ async fn send_factory(
     if believed.read_at.as_ref() == Some(&now) {
         return Ok(Factory::Sent);
     }
-    let heard = online.clone();
-    let read = on_store(&api.store, move |store| {
-        let settings = store.settings()?;
-        factory::believed_statuses(store, &settings, &heard)
-    })
-    .await?;
+    let cached_read = revision.and_then(|rev| {
+        lock(&api.events_cache)
+            .as_ref()
+            .filter(|shared| shared.revision == rev)
+            .and_then(|shared| shared.believed.get(online).cloned())
+    });
+    let read = match cached_read {
+        Some(read) => read,
+        None => {
+            let heard = online.clone();
+            let loaded = Arc::new(
+                on_store(&api.store, move |store| {
+                    let settings = store.settings()?;
+                    factory::believed_statuses(store, &settings, &heard)
+                })
+                .await?,
+            );
+            if let Some(rev) = revision {
+                let mut cache = lock(&api.events_cache);
+                if let Some(shared) = cache.as_mut().filter(|s| s.revision == rev) {
+                    shared.believed.insert(online.clone(), Arc::clone(&loaded));
+                }
+            }
+            loaded
+        }
+    };
     if believed
         .statuses
         .keys()
@@ -200,8 +313,8 @@ async fn send_factory(
     }
     believed.read_at = Some(now);
     let mut hidden_all = true;
-    for (project, (_, status)) in read {
-        if believed.statuses.get(&project) == Some(&status) {
+    for (project, (_, status)) in read.iter() {
+        if believed.statuses.get(project) == Some(status) {
             continue;
         }
         let message = UiMessage::FactoryStatus {
@@ -215,7 +328,7 @@ async fn send_factory(
         if socket.send(ws::Message::Text(text.into())).await.is_err() {
             return Ok(Factory::Closed);
         }
-        believed.statuses.insert(project, status);
+        believed.statuses.insert(*project, status.clone());
     }
     if hidden_all {
         believed.unreadable.hidden("factory statuses");
@@ -294,9 +407,13 @@ async fn hidden_text(api: &Api, message: &UiMessage) -> Option<String> {
     let secrets = api.secrets.clone();
     let hidden = tokio::task::spawn_blocking(move || {
         let hidden = match &secrets {
-            Some(secrets) => factory::hide_strings(&mut value, &|text| {
-                crate::secrets::hide_known(text, &**secrets)
-            }),
+            Some(secrets) => match Hider::from_secrets(&**secrets) {
+                Ok(hider) => factory::hide_strings(&mut value, &|text| hider.hide(text)),
+                Err(error) => {
+                    tracing::warn!(%error, "text hidden: the secret store could not be read");
+                    Err(factory::Unreadable)
+                }
+            },
             None => factory::hide_strings(&mut value, &|text| redact(text)),
         };
         hidden.map(|()| value.to_string())
@@ -312,7 +429,109 @@ async fn hidden_text(api: &Api, message: &UiMessage) -> Option<String> {
     }
 }
 
+struct EventsMeta {
+    revision: Option<(u64, i64)>,
+    versions: BTreeMap<MachineId, u64>,
+    settings: Arc<SharedSettings>,
+    factory_at: BTreeMap<MachineId, u64>,
+    relay_at: BTreeMap<MachineId, u64>,
+    helds: Arc<HeldRead>,
+}
+
+async fn load_events_meta(api: &Api) -> Result<EventsMeta, StoreError> {
+    let rev = store_revision(&api.store).await?;
+    if let Some(revision) = rev
+        && let Some(shared) = lock(&api.events_cache)
+            .as_ref()
+            .filter(|s| s.revision == revision)
+    {
+        return Ok(EventsMeta {
+            revision: Some(revision),
+            versions: shared.versions.clone(),
+            settings: Arc::clone(&shared.settings),
+            factory_at: shared.factory_at.clone(),
+            relay_at: shared.relay_at.clone(),
+            helds: Arc::clone(&shared.helds),
+        });
+    }
+    let (versions, settings, factory_at, relay_at, helds) = on_store(&api.store, |store| {
+        let versions = store.versions()?;
+        let settings = Arc::new(store.settings()?);
+        let factory_at = store.factory_versions()?;
+        let relay_at = store.relay_versions()?;
+        let helds = Arc::new(read_helds(store)?);
+        Ok((versions, settings, factory_at, relay_at, helds))
+    })
+    .await?;
+    let rev_after = store_revision(&api.store).await?;
+    let cached_rev = match (rev, rev_after) {
+        (Some(before), Some(after)) if before == after => {
+            *lock(&api.events_cache) = Some(SharedEvents {
+                revision: after,
+                versions: versions.clone(),
+                settings: Arc::clone(&settings),
+                factory_at: factory_at.clone(),
+                relay_at: relay_at.clone(),
+                helds: Arc::clone(&helds),
+                since_frames: BTreeMap::new(),
+                believed: BTreeMap::new(),
+            });
+            Some(after)
+        }
+        _ => None,
+    };
+    Ok(EventsMeta {
+        revision: cached_rev,
+        versions,
+        settings,
+        factory_at,
+        relay_at,
+        helds,
+    })
+}
+
+async fn cached_since_frames(
+    api: &Api,
+    revision: Option<(u64, i64)>,
+    owner: MachineId,
+    from: u64,
+) -> Result<Arc<Vec<(u64, Arc<String>)>>, StoreError> {
+    if let Some(rev) = revision
+        && let Some(frames) = lock(&api.events_cache)
+            .as_ref()
+            .filter(|s| s.revision == rev)
+            .and_then(|s| s.since_frames.get(&(owner, from)).cloned())
+    {
+        return Ok(frames);
+    }
+    let records = on_store(&api.store, move |store| store.since(owner, from)).await?;
+    let mut frames = Vec::with_capacity(records.len());
+    for record in records {
+        let version = record.version();
+        let message = UiMessage::Record {
+            protocol: PROTOCOL,
+            record,
+        };
+        match serde_json::to_string(&message) {
+            Ok(text) => frames.push((version, Arc::new(text))),
+            Err(error) => tracing::warn!("api: an event cannot be sent: {error}"),
+        }
+    }
+    let frames = Arc::new(frames);
+    if let Some(rev) = revision {
+        let mut cache = lock(&api.events_cache);
+        if let Some(shared) = cache.as_mut().filter(|s| s.revision == rev) {
+            shared
+                .since_frames
+                .insert((owner, from), Arc::clone(&frames));
+        }
+    }
+    Ok(frames)
+}
+
 async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError> {
+    let mut changes = api.store_changes.clone();
+    changes.borrow_and_update();
     let Some(mut sent) = send_state(api, &mut socket).await? else {
         return Ok(());
     };
@@ -320,6 +539,11 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
     loop {
         tokio::select! {
             _ = every.tick() => {}
+            changed = changes.changed() => {
+                if changed.is_err() {
+                    return Ok(());
+                }
+            }
             incoming = socket.recv() => match incoming {
                 Some(Ok(ws::Message::Close(_))) | Some(Err(_)) | None => return Ok(()),
                 Some(Ok(_)) => continue,
@@ -332,29 +556,14 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
             }
             continue;
         }
-        let seen = sent.seq;
-        let held_at = sent.held_at.clone();
-        let (versions, settings, factory_at, relay_at, helds) =
-            on_store(&api.store, move |store| {
-                let versions = store.versions()?;
-                let settings = store.settings_since(Some(seen))?;
-                let factory_at = store.factory_versions()?;
-                let relay_at = store.relay_versions()?;
-                let helds = if factory_at == held_at {
-                    None
-                } else {
-                    Some(read_helds(store)?)
-                };
-                Ok((versions, settings, factory_at, relay_at, helds))
-            })
-            .await?;
-        for (owner, version) in versions {
+        let meta = load_events_meta(api).await?;
+        for (owner, version) in meta.versions {
             let from = sent.versions.get(&owner).copied().unwrap_or(0);
             if version <= from {
                 continue;
             }
-            let records = match on_store(&api.store, move |store| store.since(owner, from)).await {
-                Ok(records) => records,
+            let frames = match cached_since_frames(api, meta.revision, owner, from).await {
+                Ok(frames) => frames,
                 Err(error @ StoreError::Json(_)) => {
                     tracing::warn!("api: records of {owner} not sent: {error}");
                     sent.versions.insert(owner, version);
@@ -362,19 +571,19 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
                 }
                 Err(error) => return Err(error),
             };
-            for record in records {
-                let version = record.version();
-                let message = UiMessage::Record {
-                    protocol: PROTOCOL,
-                    record,
-                };
-                if !send(&mut socket, &message).await {
+            for (version, text) in frames.iter() {
+                if socket
+                    .send(ws::Message::Text(text.as_str().into()))
+                    .await
+                    .is_err()
+                {
                     return Ok(());
                 }
-                sent.versions.insert(owner, version);
+                sent.versions.insert(owner, *version);
             }
         }
-        if let Some(settings) = settings {
+        if meta.settings.seq > sent.seq {
+            let settings = meta.settings.as_ref().clone();
             sent.seq = settings.seq;
             let acting = Some(crate::coordinator::acting(&settings.priority, &sent.online));
             let message = UiMessage::Settings {
@@ -386,7 +595,8 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
                 return Ok(());
             }
         }
-        if let Some((at, helds)) = helds {
+        if meta.factory_at != sent.held_at {
+            let (at, helds) = meta.helds.as_ref();
             if sent.held.keys().any(|machine| !helds.contains_key(machine)) {
                 match send_state(api, &mut socket).await? {
                     Some(again) => sent = again,
@@ -394,29 +604,30 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
                 }
                 continue;
             }
-            sent.held_at = at;
+            sent.held_at = at.clone();
             for (machine, held) in helds {
-                if sent.held.get(&machine) == Some(&held) {
+                if sent.held.get(machine) == Some(held) {
                     continue;
                 }
                 let message = UiMessage::Held {
                     protocol: PROTOCOL,
-                    machine,
+                    machine: *machine,
                     held: held.clone(),
                 };
                 if !send(&mut socket, &message).await {
                     return Ok(());
                 }
-                sent.held.insert(machine, held);
+                sent.held.insert(*machine, held.clone());
             }
         }
         match send_factory(
             api,
             &mut socket,
             &mut sent.factory,
-            &factory_at,
+            &meta.factory_at,
             sent.seq,
             &sent.online,
+            meta.revision,
         )
         .await?
         {
@@ -427,7 +638,7 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
                 None => return Ok(()),
             },
         }
-        if !send_hosts(api, &mut socket, &mut sent.hosts, &relay_at).await? {
+        if !send_hosts(api, &mut socket, &mut sent.hosts, &meta.relay_at).await? {
             return Ok(());
         }
     }
@@ -435,30 +646,33 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
 
 async fn send_state(api: &Api, socket: &mut WebSocket) -> Result<Option<Sent>, StoreError> {
     let online = api.peers.online();
-    let (state, versions, held_at) = full_state_for(api, &online).await?;
-    let (seq, protocols, held) = match &state {
-        UiMessage::State {
-            settings,
-            protocols,
-            held,
-            ..
-        } => (settings.seq, protocols.clone(), held.clone()),
-        _ => Default::default(),
-    };
-    if !send(socket, &state).await {
+    let cached = cached_state_for(api, &online).await?;
+    let text = Utf8Bytes::try_from(cached.json.clone()).expect("serde_json emits valid utf-8");
+    if socket.send(ws::Message::Text(text)).await.is_err() {
         return Ok(None);
     }
     let mut factory = Believed::default();
-    if send_factory(api, socket, &mut factory, &held_at, seq, &online).await? == Factory::Closed {
+    if send_factory(
+        api,
+        socket,
+        &mut factory,
+        &cached.held_at,
+        cached.seq,
+        &online,
+        None,
+    )
+    .await?
+        == Factory::Closed
+    {
         return Ok(None);
     }
     Ok(Some(Sent {
-        versions,
-        seq,
+        versions: cached.versions,
+        seq: cached.seq,
         online,
-        protocols,
-        held,
-        held_at,
+        protocols: cached.protocols,
+        held: cached.held,
+        held_at: cached.held_at,
         factory,
         hosts: HostsSent::default(),
     }))
@@ -1187,5 +1401,47 @@ mod factory_events {
                 assert!(warned(), "{:?}", logged.warnings());
             }
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn events_socket_pushes_new_records_well_under_the_poll_interval() {
+        let served = serve().await;
+        let mut socket = served.events().await;
+        let start = tokio::time::Instant::now();
+        let wid = WorkspaceId::random();
+        {
+            let mut st = crate::sync::lock(&served.store);
+            let v = st.own_next_version().unwrap();
+            let rec = foundry_proto::record::AnyRecord::Workspace(foundry_proto::record::Record {
+                owner: served.me,
+                version: v,
+                deleted: false,
+                body: foundry_proto::record::Workspace {
+                    id: wid,
+                    project: ProjectId::random(),
+                    name: "push-fast".into(),
+                    base: "main".into(),
+                    branch: "main".into(),
+                    setup: None,
+                },
+            });
+            st.apply(&rec, served.me).unwrap();
+        }
+        loop {
+            let text = next_text(&mut socket).await;
+            if let Ok(UiMessage::Record {
+                record: foundry_proto::record::AnyRecord::Workspace(w),
+                ..
+            }) = serde_json::from_str(&text)
+                && w.body.id == wid
+            {
+                break;
+            }
+        }
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < EVENTS_EVERY / 2,
+            "events push took {elapsed:?}, expected well below {EVENTS_EVERY:?}"
+        );
     }
 }

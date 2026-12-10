@@ -1021,8 +1021,12 @@ impl View {
     /// when the secret store cannot be read, so nothing of it is shown.
     async fn hidden(&self, mut value: Value) -> Result<Value, ApiError> {
         let secrets = self.secrets.clone();
-        blocking(move || {
-            hide_strings(&mut value, &|text| secrets::hide_known(text, &*secrets)).map(|()| value)
+        blocking(move || match secrets::Hider::from_secrets(&*secrets) {
+            Ok(hider) => hide_strings(&mut value, &|text| hider.hide(text)).map(|()| value),
+            Err(error) => {
+                tracing::warn!(%error, "text hidden: the secret store could not be read");
+                Err(Unreadable)
+            }
         })
         .await?
         .map_err(|Unreadable| {
