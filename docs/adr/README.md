@@ -105,3 +105,4 @@
 - [103. The owner redraws a terminal for its viewer](0103-the-owner-redraws-a-terminal-for-its-viewer.md)
 - [104. A holder ends its terminal when its socket is gone](0104-a-holder-ends-its-terminal-when-its-socket-is-gone.md)
 - [105. The background fetch stages apart from the clone](0105-the-background-fetch-stages-apart-from-the-clone.md)
+- [108. Workspaces read git state from disk and fall back to git](0108-workspaces-read-git-state-from-disk-and-fall-back-to-git.md)
