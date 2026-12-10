@@ -1165,7 +1165,7 @@ pub fn gate_session_first(body_path: &str, criteria: &[String]) -> Message {
     Message::new(
         format!("Read {}", on_the_line(body_path)),
         format!(
-            "The factory has already run the project gate on this commit, and it passed. Do not run the gate, the test suite, or any build. Do not start any command or agent in the background. Write {RECEIPT_PATH} before you end this turn.\n\n\
+            "The factory runs the project gate on this commit itself, outside this session. Do not run the gate, the test suite, or any build. Do not start any command or agent in the background. Write {RECEIPT_PATH} before you end this turn.\n\n\
              The acceptance criteria of the issue, each as the line its block starts with:\n\n{listed}\nWrite the acceptance receipt to {RECEIPT_PATH}, one block per acceptance criterion of the issue, blocks separated by a blank line, then stop. Do not edit anything else. Each block is one line above, copied exactly, then these lines:\n\n\
              test: <path in the git tree at this commit>\n\
              implementation: <path in the git tree at this commit>\n\
@@ -3707,11 +3707,11 @@ mod tests {
         }
 
         #[test]
-        fn it_says_the_gate_already_passed_on_this_commit_so_nothing_is_run_again() {
+        fn it_says_the_factory_runs_the_gate_on_this_commit_so_nothing_is_run_here() {
             let body = body();
             assert!(
                 body.starts_with(
-                    "The factory has already run the project gate on this commit, and it passed. Do not run the gate, the test suite, or any build."
+                    "The factory runs the project gate on this commit itself, outside this session. Do not run the gate, the test suite, or any build."
                 ),
                 "{body}"
             );
@@ -3735,7 +3735,7 @@ mod tests {
             assert_eq!(
                 message.body.as_deref(),
                 Some(
-                    "The factory has already run the project gate on this commit, and it passed. Do not run the gate, the test suite, or any build. Do not start any command or agent in the background. Write .factory/ac-receipt.txt before you end this turn.\n\n\
+                    "The factory runs the project gate on this commit itself, outside this session. Do not run the gate, the test suite, or any build. Do not start any command or agent in the background. Write .factory/ac-receipt.txt before you end this turn.\n\n\
                      The acceptance criteria of the issue, each as the line its block starts with:\n\n\
                      criterion: Tests first.\n\
                      criterion: The page says hello.\n\n\
