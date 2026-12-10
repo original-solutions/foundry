@@ -426,7 +426,7 @@ impl Inner {
     ) -> Result<Option<(PathBuf, String)>, WorkspaceError> {
         let wt_dir = clone.join("worktrees");
         let has_worktrees = match tokio::fs::read_dir(&wt_dir).await {
-            Ok(mut entries) => entries.next_entry().await.ok().flatten().is_some(),
+            Ok(mut entries) => !matches!(entries.next_entry().await, Ok(None)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => false,
             Err(_) => true,
         };
@@ -683,32 +683,37 @@ fn is_oid(s: &str) -> bool {
 }
 
 fn read_refs_prefix(repo: &Path, prefixes: &[&str]) -> Option<BTreeMap<String, String>> {
-    if repo.join("reftable").exists() {
+    if repo.join("reftable").try_exists().unwrap_or(true) {
         return None;
     }
     let mut refs = BTreeMap::new();
     let matches_prefix = |name: &str| prefixes.iter().any(|p| name.starts_with(p));
-    if let Ok(packed) = std::fs::read_to_string(repo.join("packed-refs")) {
-        for line in packed.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') || line.starts_with('^') {
-                continue;
-            }
-            let (oid, name) = line.split_once(' ')?;
-            if !is_oid(oid) {
-                return None;
-            }
-            if name != "refs/remotes/origin/HEAD" && matches_prefix(name) {
-                refs.insert(name.to_owned(), oid.to_owned());
+    match std::fs::read_to_string(repo.join("packed-refs")) {
+        Ok(packed) => {
+            for line in packed.lines() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') || line.starts_with('^') {
+                    continue;
+                }
+                let (oid, name) = line.split_once(' ')?;
+                if !is_oid(oid) {
+                    return None;
+                }
+                if name != "refs/remotes/origin/HEAD" && matches_prefix(name) {
+                    refs.insert(name.to_owned(), oid.to_owned());
+                }
             }
         }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return None,
     }
     for prefix in prefixes {
         let dir = repo.join(prefix.trim_end_matches('/'));
-        if !dir.exists() {
-            continue;
+        match dir.try_exists() {
+            Ok(false) => continue,
+            Ok(true) => collect_loose_refs(&dir, prefix, &mut refs)?,
+            Err(_) => return None,
         }
-        collect_loose_refs(&dir, prefix, &mut refs)?;
     }
     Some(refs)
 }

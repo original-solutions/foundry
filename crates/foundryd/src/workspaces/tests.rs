@@ -9152,4 +9152,73 @@ mod perf_workspace_create {
             setup.remote_at(&remote, "refs/tags/v1")
         );
     }
+
+    #[tokio::test]
+    async fn a_packed_branch_without_a_loose_file_refuses_a_case_only_collision_natively() {
+        let setup = Setup::with_git_log(None);
+        let remote = setup.project(&[("FILE.txt", "v1\n")]);
+        let seed = setup.create(&remote, "main", "seed").await;
+        setup.workspaces.archive(seed, false).await.unwrap();
+        let clone = setup.clone_of(remote.project);
+        let main = setup.remote_at(&remote, "refs/heads/main");
+        git(&clone, &["branch", "fix-login", &main]);
+        git(&clone, &["pack-refs", "--all"]);
+        assert!(!clone.join("refs/heads/fix-login").exists());
+        let packed = std::fs::read_to_string(clone.join("packed-refs")).unwrap();
+        assert!(packed.contains("refs/heads/fix-login"), "{packed}");
+        let mark = setup.git_calls().len();
+
+        let err = setup
+            .workspaces
+            .create(remote.project, "main", "Fix Login")
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(&err, WorkspaceError::BranchExists(b) if b == "Fix-Login"),
+            "{err}"
+        );
+        let calls = &setup.git_calls()[mark..];
+        assert!(
+            !calls.iter().any(|(_, _, args, _, _)| {
+                args.contains("for-each-ref") && args.contains("refs/heads/")
+            }),
+            "{calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_symbolic_ref_under_refs_heads_falls_back_to_for_each_ref_and_refuses_a_taken_branch()
+    {
+        let setup = Setup::with_git_log(None);
+        let remote = setup.project(&[("FILE.txt", "v1\n")]);
+        let seed = setup.create(&remote, "main", "seed").await;
+        setup.workspaces.archive(seed, false).await.unwrap();
+        let clone = setup.clone_of(remote.project);
+        let main = setup.remote_at(&remote, "refs/heads/main");
+        git(&clone, &["branch", "fix-login", &main]);
+        git(
+            &clone,
+            &["symbolic-ref", "refs/heads/alias", "refs/heads/fix-login"],
+        );
+        let mark = setup.git_calls().len();
+
+        let err = setup
+            .workspaces
+            .create(remote.project, "main", "Alias")
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(&err, WorkspaceError::BranchExists(b) if b == "Alias"),
+            "{err}"
+        );
+        let calls = &setup.git_calls()[mark..];
+        assert!(
+            calls.iter().any(|(_, _, args, _, _)| {
+                args.contains("for-each-ref") && args.contains("refs/heads/")
+            }),
+            "{calls:?}"
+        );
+    }
 }
