@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AnyRecord, UiMessage } from "./api";
-import { applyBatch, emptyState, sameFacts, sampleFacts, type LatestSamples, type SampleFacts } from "./fleet";
+import { applyBatch, emptyState, newerSample, sameFacts, sampleFacts, type LatestSamples, type SampleFacts } from "./fleet";
 import { reloadIfStale } from "./fresh";
 import { remember, type History } from "./samples";
 import { Backoff, socketUrl } from "./socket";
@@ -49,8 +49,7 @@ function createTelemetryStore() {
     let latestChanged = reset;
     for (const r of records) {
       if (r.kind !== "machine_sample") continue;
-      const prev = nextLatest[r.owner];
-      if (!prev || r.version > prev.version) {
+      if (newerSample(nextLatest[r.owner], r)) {
         if (!latestChanged) {
           nextLatest = { ...nextLatest };
           latestChanged = true;
@@ -132,8 +131,7 @@ export function useFleet() {
             for (const r of message.records) {
               if (r.kind !== "machine_sample") continue;
               sampleRecords.push(r);
-              const prev = knownMeta.get(r.owner);
-              if (!prev || r.version > prev.version) {
+              if (newerSample(knownMeta.get(r.owner), r)) {
                 knownMeta.set(r.owner, { version: r.version, facts: sampleFacts(r.body) });
               }
             }
@@ -146,7 +144,7 @@ export function useFleet() {
           if (message.type === "record" && message.record.kind === "machine_sample") {
             const r = message.record;
             const prev = knownMeta.get(r.owner);
-            if (prev && r.version <= prev.version) return;
+            if (!newerSample(prev, r)) return;
             sampleRecord = r;
             const facts = sampleFacts(r.body);
             if (prev && sameFacts(prev.facts, facts)) {

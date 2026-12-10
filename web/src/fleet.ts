@@ -202,20 +202,21 @@ export const sampleFacts = ({ version, update_ready, update_refused }: MachineSa
 
 export const sameFacts = (a: SampleFacts, b: SampleFacts): boolean => a.version === b.version && a.update_ready === b.update_ready && a.update_refused === b.update_refused;
 
-export type LatestSamples = Record<string, { version: number; body: MachineSample }>;
+export type HeldSample = { version: number; body: MachineSample };
+
+export type LatestSamples = Record<string, HeldSample>;
+
+export const newerSample = (held: { version: number } | undefined, next: { version: number }): boolean => !held || next.version > held.version;
 
 export type LiveMachine = Omit<MachineView, "sample"> & { sample: MachineSample | null };
 
-function newestSamples(records: AnyRecord[], latest: LatestSamples = {}): Map<string, { version: number; body: MachineSample }> {
-  const newest = new Map<string, { version: number; body: MachineSample }>();
+function newestSamples(records: AnyRecord[], latest: LatestSamples = {}): Map<string, HeldSample> {
+  const newest = new Map<string, HeldSample>();
   for (const r of records) {
-    if (r.kind !== "machine_sample") continue;
-    const prev = newest.get(r.owner);
-    if (!prev || r.version > prev.version) newest.set(r.owner, r);
+    if (r.kind === "machine_sample" && newerSample(newest.get(r.owner), r)) newest.set(r.owner, r);
   }
   for (const [owner, s] of Object.entries(latest)) {
-    const prev = newest.get(owner);
-    if (!prev || s.version > prev.version) newest.set(owner, s);
+    if (newerSample(newest.get(owner), s)) newest.set(owner, s);
   }
   return newest;
 }
@@ -261,7 +262,7 @@ export function fleet(
   for (const p of settings.projects) projectNames.set(p.id, p.name);
 
   const otherSet = new Set<string>();
-  const samplesByOwner = new Map<string, { version: number; body: MachineSample }>();
+  const samplesByOwner = new Map<string, HeldSample>();
   const closed = new Set<string>();
   const opened = new Map<string, number>();
   const liveSessions: { id: string; workspace: string; model: string; state: SessionState; terminal: string; name?: string | null; since?: number | null; version: number }[] = [];
@@ -272,8 +273,7 @@ export function fleet(
     switch (r.kind) {
       case "machine_sample": {
         if (!machineNames.has(r.owner)) otherSet.add(r.owner);
-        const prev = samplesByOwner.get(r.owner);
-        if (!prev || r.version > prev.version) samplesByOwner.set(r.owner, r);
+        if (newerSample(samplesByOwner.get(r.owner), r)) samplesByOwner.set(r.owner, r);
         break;
       }
       case "session": {

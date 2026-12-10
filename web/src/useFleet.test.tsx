@@ -245,6 +245,28 @@ describe("useFleet", () => {
     expect(screen.getByText("latest v4 load 0.9")).toBeDefined();
   });
 
+  it("drops a sample older than or the same as one already seen", () => {
+    render(<SamplesProbe />);
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.deliver(stateMessage([sample(ME, 1, { load: 0.1 })])));
+    act(() => {
+      socket.deliver(JSON.stringify({ type: "record", protocol: 1, record: sample(ME, 3, { load: 0.6 }) } satisfies UiMessage));
+      vi.advanceTimersByTime(10);
+    });
+    expect(screen.getByText("2 points, heard")).toBeDefined();
+    act(() => {
+      socket.deliver(JSON.stringify({ type: "record", protocol: 1, record: sample(ME, 2, { load: 0.3 }) } satisfies UiMessage));
+      vi.advanceTimersByTime(10);
+    });
+    act(() => {
+      socket.deliver(JSON.stringify({ type: "record", protocol: 1, record: sample(ME, 3, { load: 0.9 }) } satisfies UiMessage));
+      vi.advanceTimersByTime(10);
+    });
+    expect(screen.getByText("2 points, heard")).toBeDefined();
+    expect(screen.getByText("latest v3 load 0.6")).toBeDefined();
+  });
+
   it("drops records still waiting in a burst when a full state arrives inside the window", () => {
     const records: AnyRecord[][] = [];
     function StateProbe() {

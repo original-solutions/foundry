@@ -105,3 +105,4 @@
 - [103. The owner redraws a terminal for its viewer](0103-the-owner-redraws-a-terminal-for-its-viewer.md)
 - [104. A holder ends its terminal when its socket is gone](0104-a-holder-ends-its-terminal-when-its-socket-is-gone.md)
 - [105. The background fetch stages apart from the clone](0105-the-background-fetch-stages-apart-from-the-clone.md)
+- [106. Live machine samples stay out of the fleet state](0106-live-machine-samples-stay-out-of-the-fleet-state.md)

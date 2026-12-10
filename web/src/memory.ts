@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { AnyRecord, SharedSettings } from "./api";
-import type { FleetState, LatestSamples } from "./fleet";
+import { newerSample, type FleetState, type LatestSamples } from "./fleet";
 import { readStoredJson, storeJson } from "./storage";
 import type { TelemetryStore } from "./useFleet";
 
@@ -18,7 +18,7 @@ export const withLatest = (records: AnyRecord[], latest: LatestSamples): AnyReco
   records.map((r) => {
     if (r.kind !== "machine_sample") return r;
     const live = latest[r.owner];
-    return live && live.version > r.version ? { ...r, version: live.version, body: live.body } : r;
+    return live && newerSample(r, live) ? { ...r, version: live.version, body: live.body } : r;
   });
 
 export function keep(state: FleetState, at: number, latest: LatestSamples = {}) {
