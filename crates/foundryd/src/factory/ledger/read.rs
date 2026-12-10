@@ -23,34 +23,26 @@ impl Ledger {
     /// written under, then by its writer's factory version. Never by time.
     pub fn read(&self, run: &RunId) -> Result<Vec<RunEvent>, StoreError> {
         let store = self.lock();
-        let rev = if store.has_faults() {
-            None
-        } else {
-            Some(store.revision()?)
-        };
-        if let Some(revision) = rev {
+        let revision = super::cache_revision(&store)?;
+        if let Some(revision) = revision {
             let cache = self
                 .cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if cache.revision == Some(revision)
-                && let Some(hit) = cache.events.get(run)
-            {
+            if let Some(hit) = cache.at(revision).and_then(|c| c.events.get(run)) {
                 return Ok(hit.clone());
             }
         }
         let read = events(&store, run)?;
-        if let Some(revision) = rev {
+        if let Some(revision) = revision {
             let mut cache = self
                 .cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if cache.revision != Some(revision) {
-                cache.revision = Some(revision);
-                cache.runs.clear();
-                cache.events.clear();
-            }
-            cache.events.insert(run.clone(), read.clone());
+            cache
+                .at_mut(revision)
+                .events
+                .insert(run.clone(), read.clone());
         }
         Ok(read)
     }
@@ -65,10 +57,6 @@ pub fn events(store: &Store, run: &RunId) -> Result<Vec<RunEvent>, StoreError> {
         }
     }
     Ok(events)
-}
-
-pub(super) fn is_cause_valid(cause: Option<&Value>) -> bool {
-    is_cause(cause)
 }
 
 /// Whether `cause` reads as a cause: an object with a text `step` and `reason`, an `actor`,

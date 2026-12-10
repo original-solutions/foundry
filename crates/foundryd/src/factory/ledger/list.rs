@@ -26,46 +26,22 @@ impl Ledger {
     /// [`runs`] of the ledger's store.
     pub fn runs(&self, repo: &str) -> Result<Vec<RunInfo>, StoreError> {
         let key = repo.to_ascii_lowercase();
-        let rev = {
-            let store = self.lock();
-            if store.has_faults() {
-                None
-            } else {
-                Some(store.revision()?)
-            }
-        };
-        if let Some(revision) = rev {
+        let revision = super::cache_revision(&self.lock())?;
+        if let Some(revision) = revision {
             let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-            if cache.revision == Some(revision)
-                && let Some(hit) = cache.runs.get(&key)
-            {
+            if let Some(hit) = cache.at(revision).and_then(|c| c.runs.get(&key)) {
                 return Ok(hit.clone());
             }
         }
         let listed = runs_with_events(&self.store, repo)?;
         if !listed.has_unreadable
-            && let Some(revision) = rev
+            && let Some(revision) = revision
+            && super::cache_revision(&self.lock())? == Some(revision)
         {
-            let rev_after = {
-                let store = self.lock();
-                if store.has_faults() {
-                    None
-                } else {
-                    Some(store.revision()?)
-                }
-            };
-            if rev_after == Some(revision) {
-                let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-                if cache.revision != Some(revision) {
-                    cache.revision = Some(revision);
-                    cache.runs.clear();
-                    cache.events.clear();
-                }
-                cache.runs.insert(key, listed.runs.clone());
-                for (id, evs) in listed.events {
-                    cache.events.insert(id, evs);
-                }
-            }
+            let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            let cache = cache.at_mut(revision);
+            cache.runs.insert(key, listed.runs.clone());
+            cache.events.extend(listed.events);
         }
         Ok(listed.runs)
     }
@@ -245,9 +221,14 @@ fn locked(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
 /// read whole under one lock; a run that gains an event or first appears after its read is
 /// seen as it is by the next listing. The same holds for [`issue_runs`] and [`summaries`].
 ///
-/// Under that same lock the store is first asked whether the run has a `finished` event, and
-/// a finished run's events are not read at all. A run whose rows cannot be read, for the
+/// The repo's finished runs are read in one query with the run ids and left out. Under each
+/// remaining run's lock the store is asked again whether it has a `finished` event, and a
+/// finished run's events are not read at all. A run whose rows cannot be read, for the
 /// question or for its events, is listed as unreadable on its own.
+pub fn runs(store: &Mutex<Store>, repo: &str) -> Result<Vec<RunInfo>, StoreError> {
+    Ok(runs_with_events(store, repo)?.runs)
+}
+
 struct ListedRuns {
     runs: Vec<RunInfo>,
     events: Vec<(RunId, Vec<RunEvent>)>,
@@ -255,14 +236,10 @@ struct ListedRuns {
 }
 
 fn runs_with_events(store: &Mutex<Store>, repo: &str) -> Result<ListedRuns, StoreError> {
-    let (ids, finished) = {
+    let pending = {
         let st = locked(store);
-        (st.runs_of(repo)?, st.finished_runs_of(repo)?)
+        not_finished(&st, st.runs_of(repo)?, repo)?
     };
-    let pending: Vec<RunId> = ids
-        .into_iter()
-        .filter(|id| !finished.contains(id))
-        .collect();
     let (mut readable, mut rest) = (Vec::new(), Vec::new());
     let mut kept = Vec::new();
     for id in pending {
@@ -288,18 +265,17 @@ fn runs_with_events(store: &Mutex<Store>, repo: &str) -> Result<ListedRuns, Stor
     })
 }
 
-pub fn runs(store: &Mutex<Store>, repo: &str) -> Result<Vec<RunInfo>, StoreError> {
-    Ok(runs_with_events(store, repo)?.runs)
+pub fn runs_in(store: &Store, repo: &str) -> Result<Vec<RunInfo>, StoreError> {
+    let pending = not_finished(store, store.runs_of(repo)?, repo)?;
+    Ok(unfinished(pending, |id| unless_finished(store, id)))
 }
 
-pub fn runs_in(store: &Store, repo: &str) -> Result<Vec<RunInfo>, StoreError> {
+fn not_finished(store: &Store, ids: Vec<RunId>, repo: &str) -> Result<Vec<RunId>, StoreError> {
     let finished = store.finished_runs_of(repo)?;
-    let pending: Vec<RunId> = store
-        .runs_of(repo)?
+    Ok(ids
         .into_iter()
         .filter(|id| !finished.contains(id))
-        .collect();
-    Ok(unfinished(pending, |id| unless_finished(store, id)))
+        .collect())
 }
 
 /// The events of `run`, or `None` when it has a `finished` event, read under one lock.
@@ -317,17 +293,10 @@ pub fn issue_runs(
     repo: &str,
     issue: u64,
 ) -> Result<Vec<RunInfo>, StoreError> {
-    let (ids, finished) = {
+    let pending = {
         let st = locked(store);
-        (
-            of_issue(st.runs_of(repo)?, issue),
-            st.finished_runs_of(repo)?,
-        )
+        not_finished(&st, of_issue(st.runs_of(repo)?, issue), repo)?
     };
-    let pending: Vec<RunId> = ids
-        .into_iter()
-        .filter(|id| !finished.contains(id))
-        .collect();
     Ok(unfinished(pending, |id| {
         unless_finished(&locked(store), id)
     }))
