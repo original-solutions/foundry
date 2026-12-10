@@ -2816,7 +2816,8 @@ impl Gate<'_, '_> {
             .iter()
             .filter(|(line_attempt, _, _)| *line_attempt == attempt)
             .count();
-        if code == 0 {
+        let sessions_since = log.session_req(attempt).is_some();
+        if code == 0 && !sessions_since {
             for command in commands.iter().skip(written) {
                 self.record(
                     Event::GateCommand {
@@ -2829,7 +2830,7 @@ impl Gate<'_, '_> {
                     attempt,
                 )?;
             }
-        } else if written == 0 {
+        } else if code != 0 && written == 0 {
             self.record(
                 Event::GateCommand {
                     attempt,
@@ -2900,26 +2901,38 @@ impl Gate<'_, '_> {
             return self.wait_local(&req, &commands, &pull, turn, slots);
         }
         if code == 0 {
-            if !pull.is_draft && !seen.ready_outside {
-                self.record(
-                    Event::PrReadyOutside {
-                        pr: self.pr,
-                        by: None,
-                    },
-                    "pr-ready-outside",
-                    attempt,
-                )?;
-            }
-            self.record_pass(&req, &commands)?;
-            let (seen, log) = self.fresh()?;
-            let pass = seen
-                .pass
-                .clone()
-                .ok_or_else(|| RunError::Invalid("the pass is not on record".into()))?;
-            let state = self.ctx.view.session_state(self.session);
-            return self.after_pass(&seen, &log, &pass, state, turn, slots);
+            return self.pass_gated(&req, &commands, &pull, turn, slots);
         }
         self.fail_attempt(attempt, Kind::Command, Some(pull), turn)
+    }
+
+    fn pass_gated(
+        &self,
+        req: &Req,
+        commands: &[String],
+        pull: &PullRequest,
+        turn: Option<u64>,
+        slots: &mut Slots,
+    ) -> Result<GateStep, RunError> {
+        let (seen, _) = self.fresh()?;
+        if !pull.is_draft && !seen.ready_outside {
+            self.record(
+                Event::PrReadyOutside {
+                    pr: self.pr,
+                    by: None,
+                },
+                "pr-ready-outside",
+                req.attempt,
+            )?;
+        }
+        self.record_pass(req, commands)?;
+        let (seen, log) = self.fresh()?;
+        let pass = seen
+            .pass
+            .clone()
+            .ok_or_else(|| RunError::Invalid("the pass is not on record".into()))?;
+        let state = self.ctx.view.session_state(self.session);
+        self.after_pass(&seen, &log, &pass, state, turn, slots)
     }
 
     fn record_pass(&self, req: &Req, commands: &[String]) -> Result<(), RunError> {

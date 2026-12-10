@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{FactorySettings, MachineHeld};
 use foundry_proto::ids::MachineId;
-use foundry_proto::messages::{GATE_SESSION_SINCE, REVIEW_SETUP_SINCE};
+use foundry_proto::messages::{CREATE_LOGIN_SINCE, GATE_SESSION_SINCE, REVIEW_SETUP_SINCE};
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
 
@@ -458,7 +458,10 @@ fn not_held(
         Need::Run | Need::Gate if !held.skill => why.push("no factory-build skill".to_owned()),
         Need::Review | Need::GateSession if !held.review => why.push("no review-gate".to_owned()),
         Need::Review => why.extend(below(speaks, REVIEW_SETUP_SINCE, "REVIEW_SETUP_SINCE")),
-        Need::GateSession => why.extend(below(speaks, GATE_SESSION_SINCE, "GATE_SESSION_SINCE")),
+        Need::GateSession => why.extend(
+            below(speaks, GATE_SESSION_SINCE, "GATE_SESSION_SINCE")
+                .or_else(|| below(speaks, CREATE_LOGIN_SINCE, "CREATE_LOGIN_SINCE")),
+        ),
         Need::Run | Need::Gate => {}
     }
     (!why.is_empty()).then(|| why.join(", "))

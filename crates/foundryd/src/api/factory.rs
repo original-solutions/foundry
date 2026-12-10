@@ -12,9 +12,9 @@
 //! reason `no_such_session`, a turn, which is `410` as for a session that no longer runs, and a
 //! create naming another machine, which is `421`.
 //!
-//! - `POST /api/factory/workspaces` `{machine, project, name, checkout, setup, tag}`: makes a
-//!   workspace on `machine` with
-//!   [`Workspaces::create_with`](crate::workspaces::Workspaces::create_with), `201 {id}`. A
+//! - `POST /api/factory/workspaces` `{machine, project, name, checkout, setup, tag, login?}`:
+//!   makes a workspace on `machine`, fetching as `login` when given, with
+//!   [`Workspaces::create_as`](crate::workspaces::Workspaces::create_as), `201 {id}`. A
 //!   second create with the same `tag` and `name` answers with the first workspace. A workspace
 //!   made whose setup could not be started is still `201`, with an `error` beside the `id`.
 //! - `POST /api/workspaces/{id}/factory/end`: ends each factory session of the workspace,

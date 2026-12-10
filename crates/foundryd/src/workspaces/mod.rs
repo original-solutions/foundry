@@ -186,6 +186,29 @@ fn factory_logins(
         .map(|f| f.logins.clone())
 }
 
+fn carried_logins(
+    settings: &foundry_proto::settings::SharedSettings,
+    project: ProjectId,
+    login: Option<String>,
+) -> Result<Option<Vec<String>>, WorkspaceError> {
+    let Some(login) = login else {
+        return Ok(factory_logins(settings, project));
+    };
+    let factory = settings
+        .project_factory
+        .get(&project)
+        .is_some_and(|factory| factory.logins.contains(&login));
+    let host = settings
+        .project_host
+        .get(&project)
+        .is_some_and(|host| host.login == login);
+    if factory || host {
+        Ok(Some(vec![login]))
+    } else {
+        Err(WorkspaceError::LoginRefused(login))
+    }
+}
+
 /// Runs each command given after it in turn, says which one failed and exits with its code.
 const SETUP: &str = r#"for command do
   printf '$ %s\n' "$command"
@@ -277,6 +300,8 @@ pub enum WorkspaceError {
     BranchRefused(String),
     #[error("{0:?} is not a full commit id: 40 or 64 lower case hex digits")]
     NotACommitId(String),
+    #[error("login {0:?} is none of the project's factory or host logins")]
+    LoginRefused(String),
     #[error("the project's remote has no commit {0}")]
     UnknownCommitId(String),
     #[error("branch {0} is checked out in another workspace of this project")]
