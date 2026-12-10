@@ -3050,6 +3050,41 @@ mod tests {
             }
         }
 
+        mod local_gate_session_minutes {
+            use super::*;
+
+            fn after_a_local_setup(extra: Vec<Line>) -> Vec<Line> {
+                let setup = vec![
+                    checkout(12 * MINUTE),
+                    line(
+                        20 * MINUTE,
+                        "gate_command",
+                        json!({"attempt": 1, "command": "cargo test", "exit_code": 0, "duration_ms": 5}),
+                    ),
+                    step(25 * MINUTE, "gate-ended 1 0"),
+                    step(
+                        26 * MINUTE,
+                        &format!("gate-session-requested 1 2 {HEAD} {HEAD} target"),
+                    ),
+                    step(27 * MINUTE, "gate-session-started 2 session"),
+                ];
+                plus(&plus(&building_to_pr(), setup), extra)
+            }
+
+            #[test]
+            fn leaves_out_the_setup_run_and_counts_the_receipt_turn() {
+                let open = seen_of(&after_a_local_setup(vec![]));
+                assert_eq!(open.worked_ms, 12 * MINUTE);
+                assert_eq!(open.working_since, Some(27 * MINUTE));
+                let decided = seen_of(&after_a_local_setup(vec![
+                    step(35 * MINUTE, "gate-receipt-passed 2"),
+                    step(36 * MINUTE, &format!("gate-passed {HEAD} 1")),
+                ]));
+                assert_eq!(decided.worked_ms, 20 * MINUTE);
+                assert_eq!(decided.working_since, None);
+            }
+        }
+
         #[test]
         fn counts_the_time_a_gate_session_is_open() {
             let seen = seen_of(&in_a_gate_session(vec![]));

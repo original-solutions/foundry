@@ -1719,7 +1719,7 @@ mod tests {
 
     mod gate_session {
         use super::*;
-        use foundry_proto::messages::GATE_SESSION_SINCE;
+        use foundry_proto::messages::{CREATE_LOGIN_SINCE, GATE_SESSION_SINCE};
 
         fn reviewing() -> MachineHeld {
             MachineHeld {
@@ -1738,8 +1738,8 @@ mod tests {
                 .held(vps, reviewing())
                 .online(mac)
                 .online(vps)
-                .speaks(mac, GATE_SESSION_SINCE)
-                .speaks(vps, GATE_SESSION_SINCE)
+                .speaks(mac, CREATE_LOGIN_SINCE)
+                .speaks(vps, CREATE_LOGIN_SINCE)
                 .build();
             assert_eq!(
                 place_gate(&view, &settings, LOGIN, true),
@@ -1758,7 +1758,7 @@ mod tests {
                 .sample(sample(mac, 4, 0.1))
                 .held(mac, reviewing())
                 .online(mac)
-                .speaks(mac, GATE_SESSION_SINCE)
+                .speaks(mac, CREATE_LOGIN_SINCE)
                 .build();
             assert_eq!(
                 place_gate(&full, &settings, LOGIN, true),
@@ -1768,7 +1768,7 @@ mod tests {
                 .sample(sample(mac, 3, 0.1))
                 .held(mac, reviewing())
                 .online(mac)
-                .speaks(mac, GATE_SESSION_SINCE)
+                .speaks(mac, CREATE_LOGIN_SINCE)
                 .build();
             assert_eq!(
                 place_gate(&free, &settings, LOGIN, true),
@@ -1810,8 +1810,26 @@ mod tests {
                 ])
             );
             assert_eq!(
-                place_gate(&view(Some(GATE_SESSION_SINCE)), &settings, LOGIN, true),
+                place_gate(&view(Some(CREATE_LOGIN_SINCE)), &settings, LOGIN, true),
                 Ok(Target::Machine(vps))
+            );
+        }
+
+        #[test]
+        fn with_review_gate_a_gate_goes_to_no_machine_older_than_create_login_since() {
+            let (_, vps, settings) = two();
+            let view = StoreView::builder()
+                .sample(sample(vps, 0, 0.1))
+                .held(vps, reviewing())
+                .online(vps)
+                .speaks(vps, CREATE_LOGIN_SINCE - 1)
+                .build();
+            assert_eq!(
+                place_gate(&view, &settings, LOGIN, true),
+                Err(vec![format!(
+                    "vps: speaks protocol {}, below CREATE_LOGIN_SINCE",
+                    CREATE_LOGIN_SINCE - 1
+                )])
             );
         }
 
@@ -1825,8 +1843,8 @@ mod tests {
                 .held(vps, reviewing())
                 .online(mac)
                 .online(vps)
-                .speaks(mac, GATE_SESSION_SINCE)
-                .speaks(vps, GATE_SESSION_SINCE)
+                .speaks(mac, CREATE_LOGIN_SINCE)
+                .speaks(vps, CREATE_LOGIN_SINCE)
                 .build();
             assert_eq!(
                 place_gate(&view, &settings, LOGIN, true),

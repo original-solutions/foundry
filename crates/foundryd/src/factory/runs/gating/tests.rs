@@ -569,7 +569,17 @@ fn built_on(rig: Rig) -> (Rig, RunId, Arc<Hub>) {
 }
 
 fn built_launch(
+    rig: Rig,
+    branch: Option<&str>,
+    resumed: Option<&str>,
+    base: Option<&str>,
+) -> (Rig, RunId, Arc<Hub>) {
+    built_claimed_at(rig, &machine().to_string(), branch, resumed, base)
+}
+
+fn built_claimed_at(
     mut rig: Rig,
+    claimed: &str,
     branch: Option<&str>,
     resumed: Option<&str>,
     base: Option<&str>,
@@ -579,7 +589,7 @@ fn built_launch(
     rig.write(
         &run,
         Event::Claimed {
-            machine: machine().to_string(),
+            machine: claimed.to_string(),
             github_user: LOGIN.into(),
         },
     );
@@ -10265,7 +10275,7 @@ mod review_stage {
     }
 
     #[test]
-    fn a_required_check_that_fails_after_a_local_pass_sends_it_back_and_no_review_is_made() {
+    fn a_required_check_that_fails_after_a_pre_session_pass_sends_it_back_with_no_review() {
         let (mut rig, run, hub) = on();
         rig.config.required_checks = vec!["ci".into()];
         hub.set_checks(HEAD, &[("ci", "in_progress", None)]);
@@ -11184,7 +11194,7 @@ mod gate_session_in_ci {
             view,
             online,
             gate_machine(),
-            foundry_proto::messages::GATE_SESSION_SINCE,
+            foundry_proto::messages::CREATE_LOGIN_SINCE,
         )
     }
 
@@ -11200,7 +11210,7 @@ mod gate_session_in_ci {
     }
 
     pub(super) fn on() -> (Rig, RunId, Arc<Hub>) {
-        on_with(gate_machine(), foundry_proto::messages::GATE_SESSION_SINCE)
+        on_with(gate_machine(), foundry_proto::messages::CREATE_LOGIN_SINCE)
     }
 
     fn on_with(held: MachineHeld, protocol: u16) -> (Rig, RunId, Arc<Hub>) {
@@ -11974,7 +11984,7 @@ mod gate_session_in_ci {
                 review: false,
                 ..gate_machine()
             },
-            foundry_proto::messages::GATE_SESSION_SINCE,
+            foundry_proto::messages::CREATE_LOGIN_SINCE,
         );
         no_machine_takes_the_session(&rig, &run);
     }
@@ -13316,7 +13326,9 @@ mod gate_session_stuck_ends_before_finishing {
 mod local_gate_session {
     use super::gate_session_in_ci::{PASSING, creates_of, gsession, receipt, starts};
     use super::*;
+    use crate::factory::github::read::MAX_LISTED_FILES;
     use crate::factory::worker::CreateWorkspace;
+    use foundry_proto::factory::HostKind;
     use foundry_proto::messages::{CREATE_LOGIN_SINCE, GATE_SESSION_SINCE};
 
     const AC: &str = "## Acceptance criteria\n\n- [ ] It works.\n";
@@ -13514,6 +13526,20 @@ mod local_gate_session {
     }
 
     #[test]
+    fn the_setup_commands_are_recorded_once_across_the_passes_of_the_receipt_turn() {
+        let (mut rig, run, _hub) = on();
+        passed_setup(&mut rig, &run, PASS_TAIL);
+        let recorded = event_count(&rig, &run, "gate_command");
+        assert!(recorded > 0);
+        for _ in 0..3 {
+            assert_eq!(go(&rig, &run), GateStep::Running);
+        }
+        receipt_read(&mut rig, &run, PASSING);
+        assert_eq!(event_count(&rig, &run, "gate_command"), recorded);
+        assert_eq!(event_count(&rig, &run, "gate_finished"), 1);
+    }
+
+    #[test]
     fn a_crashed_gate_session_keeps_the_setup_exit_0_and_runs_no_second_setup() {
         let (mut rig, run, _hub) = on();
         passed_setup(&mut rig, &run, PASS_TAIL);
@@ -13571,6 +13597,7 @@ mod local_gate_session {
         hub.set_file(MOVED, DEFAULT_CONFIG);
         go(&rig, &run);
         assert_eq!(step_count(&rig, &run, "gate-head-moved 1 "), 1);
+        assert_eq!(ends_of(&rig, 2), 1);
         show_local(&mut rig, &run, &[], None);
         rig.worker.on_create(Ok(gate_ws(3)));
         assert_eq!(go(&rig, &run), GateStep::Running);
@@ -13633,7 +13660,7 @@ mod local_gate_session {
     }
 
     #[test]
-    fn a_machine_that_does_not_speak_the_create_login_is_sent_none() {
+    fn a_machine_that_does_not_speak_the_create_login_takes_no_gate_session() {
         let (mut rig, run, _hub) = on_speaking(GATE_SESSION_SINCE);
         rig.worker.on_create(Ok(gate_ws(1)));
         assert_eq!(go(&rig, &run), GateStep::Running);
@@ -13641,11 +13668,97 @@ mod local_gate_session {
         rig.worker.on_tail(Ok(PASS_TAIL.into()));
         rig.worker.on_create(Ok(gate_ws(2)));
         rig.worker.on_start_session(Ok(gsession(2)));
-        assert_eq!(go(&rig, &run), GateStep::Running);
-        let [(_, request)] = &sessions(&rig)[..] else {
-            panic!("expected one gate session workspace in {:?}", calls(&rig));
-        };
-        assert_eq!(request.login, None);
+        go(&rig, &run);
+        assert!(sessions(&rig).is_empty(), "{:?}", calls(&rig));
+        assert!(starts(&rig).is_empty());
+        assert!(!has_step(&rig, &run, "gate-session-requested"));
+        assert_eq!(setups(&rig), 1);
+    }
+
+    #[test]
+    fn an_accepted_receipt_on_a_local_attempt_marks_nothing_ready_and_starts_no_review() {
+        let (mut rig, run, hub) = on();
+        passed_setup(&mut rig, &run, PASS_TAIL);
+        assert_eq!(receipt_read(&mut rig, &run, PASSING), GateStep::NotReady);
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert!(calls(&rig).iter().all(|call| !matches!(
+            call,
+            Call::Create { request, .. } if matches!(request.setup, Setup::Review(_))
+        )));
+        assert!(!has_step(&rig, &run, "review-"));
+        assert!(hub.lock().pulls[&12].draft);
+        assert_eq!(rig.sim.labels(), ["factory:building"]);
+    }
+
+    fn gated_in_ci_with(files: &[(&str, Option<&str>)]) -> (Rig, RunId, Arc<Hub>) {
+        let (mut rig, run, hub) = on();
+        rig.config.gate_in_ci = true;
+        hub.set_changed(files);
+        (rig, run, hub)
+    }
+
+    fn one_setup_then_one_session_and_no_checks_wait(rig: &mut Rig, run: &RunId, hub: &Hub) {
+        passed_setup(rig, run, PASS_TAIL);
+        assert_eq!(setups(rig), 1);
+        assert_eq!(sessions(rig).len(), 1);
+        assert!(has_step(
+            rig,
+            run,
+            &format!("gate-session-requested 1 2 {HEAD} ")
+        ));
+        receipt_read(rig, run, PASSING);
+        assert!(has_step(rig, run, &format!("gate-passed {HEAD} ")));
+        assert!(!has_step(rig, run, "ci-waiting"));
+        assert_eq!(check_reads(hub), 0);
+        assert_eq!(setups(rig), 1);
+    }
+
+    #[test]
+    fn with_gate_in_ci_a_change_under_github_runs_the_setup_once_then_the_session() {
+        let (mut rig, run, hub) = gated_in_ci_with(&[(".github/workflows/x.yml", None)]);
+        one_setup_then_one_session_and_no_checks_wait(&mut rig, &run, &hub);
+    }
+
+    #[test]
+    fn with_gate_in_ci_a_file_list_cut_short_runs_the_setup_once_then_the_session() {
+        let names: Vec<String> = (0..MAX_LISTED_FILES)
+            .map(|n| format!("src/f{n}.rs"))
+            .collect();
+        let files: Vec<(&str, Option<&str>)> =
+            names.iter().map(|name| (name.as_str(), None)).collect();
+        let (mut rig, run, hub) = gated_in_ci_with(&files);
+        one_setup_then_one_session_and_no_checks_wait(&mut rig, &run, &hub);
+    }
+
+    #[test]
+    fn a_run_claimed_at_vims_places_its_setup_on_the_vims_host_with_the_key_on() {
+        let (mut rig, run, hub) =
+            built_claimed_at(Rig::new(), "vims", Some(BRANCH), None, Some("main"));
+        rig.config.review_gate = true;
+        rig.config.required_checks = vec!["lint".into(), "test".into()];
+        rig.sim.set_body(AC);
+        hub.set_changed(&[("src/lib.rs", None)]);
+        rig.view = local_view(&run, CREATE_LOGIN_SINCE, &[], None, false);
+        rig.worker.on_create(Ok(gate_ws(1)));
+        go(&rig, &run);
+        let targets: Vec<Target> = calls(&rig)
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::Create { target, request }
+                    if matches!(request.setup, Setup::Commands { .. }) =>
+                {
+                    Some(target)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(targets, [Target::Host(HostKind::Vims)]);
+        assert!(has_step(
+            &rig,
+            &run,
+            &format!("gate-requested 1 1 {HEAD} {BASE_TIP} vims")
+        ));
+        assert!(sessions(&rig).is_empty());
     }
 
     #[test]
