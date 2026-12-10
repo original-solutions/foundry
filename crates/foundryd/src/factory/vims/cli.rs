@@ -91,7 +91,7 @@ pub fn finish(call: &Call, outcome: Outcome) -> Result<String, VimsError> {
             stdout,
             stderr,
         } => {
-            let streamed = call.runs_attached() && !call.stdin().is_empty();
+            let streamed = call.streams_stdin();
             if streamed && super::Operation::read(&stdout).is_some() {
                 return Ok(stdout);
             }
@@ -552,7 +552,7 @@ mod tests {
         let exec = Exec {
             cwd: Some("/workspace/repo".into()),
             timeout_seconds: Some(1800),
-            no_wait: false,
+            no_wait: true,
             argv: vec!["bash".into(), "-lc".into(), "cat > /tmp/x".into()],
             stdin: b"the body\nline two".to_vec(),
         };
@@ -967,7 +967,7 @@ mod tests {
         #[test]
         fn the_call_waits_and_carries_its_stdin() {
             let call = waited_exec_call();
-            assert!(call.runs_attached());
+            assert!(call.streams_stdin());
             assert_eq!(call.stdin(), b"body");
         }
 

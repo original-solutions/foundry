@@ -5481,6 +5481,67 @@ mod refused_attempts {
         let record = rig.record(session).unwrap();
         assert!(record.attempts.is_empty(), "{record:?}");
     }
+
+    fn streamed_a_failure(rig: &Rig, step: &str) {
+        rig.vims.when(
+            "exec",
+            &format!("foundry-relay-{step}"),
+            Reply::exit(
+                1,
+                crate::factory::vims::fake::real::exec_streamed_failed(
+                    &format!("op_{step}"),
+                    WS,
+                    "HOST_COMMAND_TIMEOUT",
+                ),
+                "",
+            ),
+        );
+    }
+
+    #[test]
+    fn a_launch_whose_stream_ends_in_a_failed_operation_goes_again_under_its_next_key() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        streamed_a_failure(&rig, "launch");
+        let mut owner = Owner::new(plan(session, 1));
+        rig.ticks(&mut owner, a(), 4);
+        assert_eq!(rig.execs("launch").len(), 1);
+        rig.clock.advance(Duration::from_secs(30));
+
+        rig.ticks(&mut owner, a(), 4);
+
+        let launches = rig.execs("launch");
+        assert_eq!(launches.len(), 2);
+        let next = keys::session_key(session, &SessionStep::Launch(1), 2);
+        assert_eq!(launches[1].key(), Some(next.as_str()));
+        assert_ne!(rig.record(session).unwrap().state, SessionState::Failed);
+    }
+
+    #[test]
+    fn a_prompt_whose_stream_ends_in_a_failed_operation_is_typed_once_under_its_next_key() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = Owner::new(Plan {
+            prompt: Some("fix the flaky test".into()),
+            ..plan(session, 1)
+        });
+        rig.ticks(&mut owner, a(), 2);
+        rig.append(session, START);
+        streamed_a_failure(&rig, "prompt");
+        rig.ticks(&mut owner, a(), 4);
+        assert_eq!(rig.execs("prompt").len(), 1);
+        assert!(rig.kept(session).typed.is_empty());
+        rig.clock.advance(Duration::from_secs(30));
+
+        rig.ticks(&mut owner, a(), 4);
+
+        let prompts = rig.execs("prompt");
+        assert_eq!(prompts.len(), 2);
+        let next = keys::session_key(session, &SessionStep::Prompt, 2);
+        assert_eq!(prompts[1].key(), Some(next.as_str()));
+        assert_eq!(rig.kept(session).typed, ["fix the flaky test"]);
+        assert_ne!(rig.record(session).unwrap().state, SessionState::Failed);
+    }
 }
 
 mod ending {

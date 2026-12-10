@@ -230,8 +230,7 @@ impl State {
     }
 
     fn unstarted(&mut self, call: &Call) -> Option<Reply> {
-        let no_wait = call.args.iter().any(|arg| arg == "--no-wait");
-        if call.command() != "exec" || !no_wait || call.stdin().is_empty() {
+        if call.command() != "exec" || call.runs_attached() || call.stdin().is_empty() {
             return None;
         }
         Some(self.kept.unstarted(call.args.first()?))
@@ -357,7 +356,13 @@ impl State {
                             .and_then(|operation| self.kept.shown(&operation.id))
                             .and_then(|shown| finish(first, Reply::ok(shown).outcome).ok())
                             .unwrap_or(stdout);
-                        serde_json::from_str(&now).ok()
+                        serde_json::from_str(&now).ok().or_else(|| {
+                            now.lines()
+                                .rev()
+                                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                                .find(|event| event["type"] == "operation")
+                                .map(|event| event["data"].clone())
+                        })
                     }
                     Err(VimsError::Refused { refusal, .. }) => Some(json!({
                         "id": format!("op_refused:{key}"),
@@ -678,7 +683,7 @@ mod tests {
         Exec {
             cwd: Some("/workspace/repo".into()),
             timeout_seconds: Some(1800),
-            no_wait: stdin.is_empty(),
+            no_wait: true,
             argv: argv.iter().map(|part| part.to_string()).collect(),
             stdin: stdin.to_vec(),
         }
@@ -852,6 +857,29 @@ mod tests {
                 .id,
             "op_1"
         );
+    }
+
+    #[test]
+    fn a_dropped_stream_of_a_waited_stdin_exec_is_found_by_its_key() {
+        let fake = FakeVims::new();
+        fake.on(
+            "exec",
+            Reply::exit(3, real::exec_streamed("op_w", "wsp_1", "out\n", 3), "").dropped(),
+        );
+        let exec = exec(&["cat"], b"one");
+        let error = fake.exec("wsp_1", &exec, "foundry:test:k1").unwrap_err();
+        assert!(matches!(error, VimsError::Timeout { .. }), "{error:?}");
+        let found = fake.operations_by_key("foundry:test:k1").unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, "op_w");
+        assert_eq!(found[0].state, OpState::Finished);
+        assert_eq!(found[0].exit_code, Some(3));
+        let execs = fake
+            .calls()
+            .iter()
+            .filter(|call| call.command() == "exec")
+            .count();
+        assert_eq!(execs, 1);
     }
 
     #[test]

@@ -197,13 +197,13 @@ impl Workspace {
             Err(exit) => exit,
         };
         let (code, output) = ran;
-        if call.runs_attached() && call.stdin().is_empty() {
+        if call.runs_attached() && !call.streams_stdin() {
             return Some(Reply::exit(code, output, ""));
         }
         let operation = format!("op_relay_{}", operations.len() + 1);
         let shown = real::operation_exec(&operation, id, "succeeded", Some(code));
         operations.insert(operation.clone(), (shown, real::logs(&output, code)));
-        Some(if call.runs_attached() {
+        Some(if call.streams_stdin() {
             Reply::exit(code, real::exec_streamed(&operation, id, &output, code), "")
         } else {
             Reply::ok(real::exec_op(&operation, id))

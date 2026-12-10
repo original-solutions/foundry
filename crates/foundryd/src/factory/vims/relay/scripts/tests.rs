@@ -918,7 +918,12 @@ fn an_attach_waits_on_its_terminal_and_the_others_answer_at_once() {
         read_exec(&caller, 0),
         check_exec(&caller, "/w", "b"),
     ] {
-        assert_eq!(exec.no_wait, exec.stdin.is_empty(), "{:?}", exec.argv);
+        assert_eq!(
+            exec.sends_no_wait(),
+            exec.stdin.is_empty(),
+            "{:?}",
+            exec.argv
+        );
         assert!(exec.timeout_seconds.is_some(), "{:?}", exec.argv);
         assert_eq!(exec.cwd, None);
         assert_eq!(&exec.argv[..2], ["bash", "-lc"]);
