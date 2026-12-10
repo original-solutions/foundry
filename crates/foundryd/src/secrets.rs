@@ -1359,7 +1359,7 @@ impl FileSecrets {
             return Ok(Some(cached.clone()));
         }
         *cache = None;
-        *cache = self.read_stamped()?.map(|(entries, stamp)| {
+        let read = self.read_stamped()?.map(|(entries, stamp)| {
             let hidden = Arc::new(known_values_from_entries(&entries));
             CachedFile {
                 stamp,
@@ -1368,7 +1368,8 @@ impl FileSecrets {
                 entries: Arc::new(entries),
             }
         });
-        Ok(cache.clone())
+        *cache = read.clone().filter(|cached| cached.stamp.settled());
+        Ok(read)
     }
 
     /// `<path><suffix>`, beside the secrets file.
@@ -4192,6 +4193,13 @@ mod perf_secrets_cache {
 
     use super::*;
 
+    fn kept_as_settled(secrets: &FileSecrets) {
+        let read = secrets.read_cached().unwrap().unwrap();
+        *secrets.cache.lock().unwrap() = Some(read.clone());
+        let again = secrets.read_cached().unwrap().unwrap();
+        assert!(Arc::ptr_eq(&again.entries, &read.entries));
+    }
+
     #[test]
     fn file_secrets_cache_invalidates_on_change_mode_and_removal_and_hider_matches_hide_known() {
         let dir = tempfile::tempdir().unwrap();
@@ -4206,6 +4214,7 @@ mod perf_secrets_cache {
             .unwrap();
 
         let hider = Hider::from_secrets(&secrets).unwrap();
+        kept_as_settled(&secrets);
         let h1 = secrets.hider().unwrap();
         let h2 = secrets.hider().unwrap();
         assert!(Arc::ptr_eq(&h1, &h2));
@@ -4220,6 +4229,7 @@ mod perf_secrets_cache {
             assert_eq!(hider.hide(sample), hide_known(sample, &secrets));
         }
 
+        kept_as_settled(&secrets);
         let updated = "ghp_replaced0externally0123456789abc";
         let tmp = dir.path().join("ext.json");
         fs::write(
@@ -4235,12 +4245,15 @@ mod perf_secrets_cache {
         );
         assert_eq!(hide_known(&format!("new {updated}"), &secrets), "new ***");
 
+        kept_as_settled(&secrets);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(matches!(
             secrets.hidden(),
             Err(SecretsError::TooOpen { .. })
         ));
 
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        kept_as_settled(&secrets);
         fs::remove_file(&path).unwrap();
         assert!(secrets.hidden().unwrap().is_empty());
     }
@@ -4255,6 +4268,7 @@ mod perf_secrets_cache {
         secrets.set("github:acme", old).unwrap();
         assert_eq!(secrets.get("github:acme").unwrap().as_deref(), Some(old));
         assert_eq!(hide_known(&format!("t {old}"), &secrets), "t ***");
+        kept_as_settled(&secrets);
         let ino = fs::metadata(&path).unwrap().ino();
         let len = fs::metadata(&path).unwrap().len();
 
@@ -4278,10 +4292,11 @@ mod perf_secrets_cache {
     fn a_kept_shared_store_reuses_the_file_hider_until_a_value_is_held() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("secrets.json");
-        FileSecrets::new(&path)
-            .set("github:acme", "ghp_shared0test0token0value0123456789")
+        let file = Arc::new(FileSecrets::new(&path));
+        file.set("github:acme", "ghp_shared0test0token0value0123456789")
             .unwrap();
-        let secrets = Kept::new(Arc::new(FileSecrets::new(&path)) as Arc<dyn Secrets>);
+        kept_as_settled(&file);
+        let secrets = Kept::new(file as Arc<dyn Secrets>);
         let h1 = secrets.hider().unwrap();
         let h2 = secrets.hider().unwrap();
         assert!(Arc::ptr_eq(&h1, &h2));
@@ -4290,6 +4305,19 @@ mod perf_secrets_cache {
         assert_eq!(h2.hide(given), given);
         secrets.hold("session-1", vec![given.to_owned()]);
         assert_eq!(secrets.hider().unwrap().hide(given), "***");
+    }
+
+    #[test]
+    fn a_file_changed_too_recently_for_its_stamp_to_tell_a_rewrite_is_read_again_each_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.json");
+        let secrets = FileSecrets::new(&path);
+        secrets
+            .set("github:acme", "ghp_settle0old0value0123456789")
+            .unwrap();
+        assert!(secrets.get("github:acme").unwrap().is_some());
+        assert!(secrets.cache.lock().unwrap().is_none());
+        assert!(!FileStamp::of(&fs::metadata(&path).unwrap()).settled());
     }
 
     #[test]
