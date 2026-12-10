@@ -229,7 +229,7 @@ pub struct Api {
     uploads: files::Uploads,
     store_changes: tokio::sync::watch::Receiver<u64>,
     events_every: Duration,
-    state_cache: Arc<Mutex<Option<events::CachedState>>>,
+    state_cache: Arc<Mutex<Option<Arc<events::CachedState>>>>,
     events_cache: Arc<Mutex<Option<events::SharedEvents>>>,
 }
 
