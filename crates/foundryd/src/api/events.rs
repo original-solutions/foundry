@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Json;
@@ -18,7 +18,7 @@ use serde::Serialize;
 use crate::secrets::{Hider, redact};
 use crate::store::factory::relay_read;
 use crate::store::{Store, StoreError};
-use crate::sync::lock;
+use crate::sync::{lock, store_revision};
 
 use super::{Api, ApiError, factory, on_store, shown};
 
@@ -46,22 +46,6 @@ pub(super) struct SharedEvents {
     helds: Arc<HeldRead>,
     since_frames: BTreeMap<(MachineId, u64), SinceFrames>,
     believed: BTreeMap<BTreeSet<MachineId>, BelievedMap>,
-}
-
-async fn store_revision(store: &Arc<Mutex<Store>>) -> Result<Option<(u64, i64)>, StoreError> {
-    if let Ok(guard) = store.try_lock() {
-        if guard.has_faults() {
-            return Ok(None);
-        }
-        return Ok(Some(guard.revision()?));
-    }
-    on_store(store, |store| {
-        if store.has_faults() {
-            return Ok(None);
-        }
-        Ok(Some(store.revision()?))
-    })
-    .await
 }
 
 async fn cached_state_for(

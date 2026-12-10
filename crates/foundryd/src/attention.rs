@@ -98,7 +98,7 @@ use crate::secrets::redact;
 use crate::sessions::STUCK_AFTER;
 use crate::store::factory::relay_read;
 use crate::store::{Store, StoreError};
-use crate::sync::{OFFLINE_AFTER, Peers, as_seen, lock, on_store};
+use crate::sync::{OFFLINE_AFTER, Peers, as_seen, lock, on_store, store_revision};
 
 /// What an item is about, one per row of the spec's table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -1430,22 +1430,6 @@ enum Hit {
         statuses: Arc<BTreeMap<ProjectId, Vec<(MachineId, FactoryStatus)>>>,
         relay: Arc<(Vec<HostSession>, Vec<ManualWorkspace>)>,
     },
-}
-
-async fn store_revision(store: &Arc<Mutex<Store>>) -> Result<Option<(u64, i64)>, StoreError> {
-    if let Ok(guard) = store.try_lock() {
-        if guard.has_faults() {
-            return Ok(None);
-        }
-        return Ok(Some(guard.revision()?));
-    }
-    on_store(store, |store| {
-        if store.has_faults() {
-            return Ok(None);
-        }
-        Ok(Some(store.revision()?))
-    })
-    .await
 }
 
 #[derive(Debug)]

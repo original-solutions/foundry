@@ -689,6 +689,24 @@ pub(crate) async fn on_store<T: Send + 'static>(
     SharedStore::from(Arc::clone(store)).run(work).await
 }
 
+pub(crate) async fn store_revision(
+    store: &Arc<Mutex<Store>>,
+) -> Result<Option<(u64, i64)>, StoreError> {
+    if let Ok(guard) = store.try_lock() {
+        if guard.has_faults() {
+            return Ok(None);
+        }
+        return Ok(Some(guard.revision()?));
+    }
+    on_store(store, |store| {
+        if store.has_faults() {
+            return Ok(None);
+        }
+        Ok(Some(store.revision()?))
+    })
+    .await
+}
+
 #[cfg(test)]
 pub(crate) struct Wiring {
     pub terminals: Option<Arc<Terminals>>,

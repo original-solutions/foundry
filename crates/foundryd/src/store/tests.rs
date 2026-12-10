@@ -4954,4 +4954,42 @@ mod perf_store_changes {
         assert!(!std::sync::Arc::ptr_eq(&s3, &s4));
         assert_eq!(s4.seq, next.seq);
     }
+
+    #[test]
+    fn every_store_method_that_writes_rows_moves_the_revision_and_wakes_the_changes() {
+        let (_dir, mut store) = open();
+        let peer = MachineId::random();
+        let mut rx = store.changes();
+        let mut moved = |store: &Store, before: (u64, i64), name: &str| {
+            assert_ne!(store.revision().unwrap(), before, "{name}");
+            assert!(rx.has_changed().unwrap(), "{name}");
+            rx.borrow_and_update();
+        };
+        let before = store.revision().unwrap();
+        store.own_next_version().unwrap();
+        moved(&store, before, "own_next_version");
+        let before = store.revision().unwrap();
+        store.own_next_factory_version().unwrap();
+        moved(&store, before, "own_next_factory_version");
+        let before = store.revision().unwrap();
+        store.note_factory_link(peer, 3).unwrap();
+        moved(&store, before, "note_factory_link");
+        let before = store.revision().unwrap();
+        store.factory_caught_up(peer, 3).unwrap();
+        moved(&store, before, "factory_caught_up");
+        let before = store.revision().unwrap();
+        store.record_usage(120, 0.5, 0.5).unwrap();
+        moved(&store, before, "record_usage");
+        let before = store.revision().unwrap();
+        store.forget_usage_before(180).unwrap();
+        moved(&store, before, "forget_usage_before");
+        let before = store.revision().unwrap();
+        store.write_own(|v| workspace(peer, v)).unwrap();
+        moved(&store, before, "write_own");
+        let before = store.revision().unwrap();
+        store
+            .write_own_factory(peer, FactoryBody::Held(held_body(&["rawphp"])))
+            .unwrap();
+        moved(&store, before, "write_own_factory");
+    }
 }

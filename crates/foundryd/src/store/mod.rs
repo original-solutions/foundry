@@ -261,11 +261,11 @@ impl Writes {
 
     fn commit(&self, tx: rusqlite::Transaction<'_>) -> Result<(), StoreError> {
         tx.commit()?;
-        self.note();
+        self.wrote();
         Ok(())
     }
 
-    fn note(&self) {
+    fn wrote(&self) {
         let next = self.count.fetch_add(1, Ordering::AcqRel) + 1;
         let _ = self.changed.send(next);
     }
@@ -404,10 +404,6 @@ impl Store {
         *self.store_view_cache.borrow_mut() = Some((revision, me, Box::new(view)));
     }
 
-    pub(crate) fn note_write(&self) {
-        self.writes.note();
-    }
-
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.writes.changed.subscribe()
     }
@@ -523,6 +519,8 @@ impl Store {
             .conn
             .prepare_cached("UPDATE own_version SET version = version + 1 RETURNING version")?;
         let version: i64 = stmt.query_row([], |row| row.get(0))?;
+        drop(stmt);
+        self.writes.wrote();
         Ok(from_sql(version))
     }
 
@@ -543,11 +541,9 @@ impl Store {
         #[cfg(test)]
         fault_on(faults, Op::Apply(key(&record).0))?;
         let applied = apply_in_tx(&tx, &record, record.owner())?;
+        self.writes.commit(tx)?;
         if applied == Applied::Stored {
-            self.writes.commit(tx)?;
             self.note_store_view_write();
-        } else {
-            tx.commit()?;
         }
         Ok((version, applied))
     }
@@ -852,6 +848,7 @@ impl Store {
             .conn
             .prepare_cached("INSERT OR IGNORE INTO usage (at, cpu, memory) VALUES (?1, ?2, ?3)")?
             .execute(params![at, cpu, memory])?;
+        self.writes.wrote();
         let slot = self.usage_rollup.get_mut();
         if changed > 0
             && let Some(rollup) = slot
@@ -937,6 +934,7 @@ impl Store {
             .conn
             .prepare_cached("DELETE FROM usage WHERE at < ?1")?
             .execute(params![before])?;
+        self.writes.wrote();
         if changed == 0 || self.usage_rollup.get_mut().is_none() {
             return Ok(());
         }
