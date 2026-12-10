@@ -38,8 +38,13 @@ pub const UNKNOWN_EXIT: i32 = -1;
 
 // A full scrollback fits in one Snapshot frame (kind, version and start offset included), and
 // the largest input the holder keeps fits in one Input frame.
-const _: () = assert!(crate::scrollback::MAX_BYTES + 10 <= MAX_FRAME);
-const _: () = assert!(MAX_PENDING_INPUT + 2 <= MAX_FRAME);
+const _: () = assert!(crate::scrollback::MAX_BYTES + HEAD + SNAPSHOT_START <= MAX_FRAME);
+const _: () = assert!(MAX_PENDING_INPUT + HEAD <= MAX_FRAME);
+
+const LEN_PREFIX: usize = 4;
+const HEAD: usize = 2;
+const FRAME_HEAD: usize = LEN_PREFIX + HEAD;
+const SNAPSHOT_START: usize = 8;
 
 const ATTACH: u8 = 1;
 const INPUT: u8 = 2;
@@ -132,7 +137,7 @@ impl Request {
         let (kind, body) = open(&payload)?;
         match kind {
             ATTACH => Ok(Request::Attach),
-            INPUT => Ok(Request::Input(payload.slice(2..))),
+            INPUT => Ok(Request::Input(payload.slice_ref(body))),
             RESIZE => match body {
                 [c0, c1, r0, r1] => Ok(Request::Resize {
                     cols: u16::from_be_bytes([*c0, *c1]),
@@ -152,7 +157,7 @@ impl Reply {
     pub fn encode(&self) -> Vec<u8> {
         let (kind, head, head_len, body) = self.parts();
         let head = &head[..head_len];
-        let mut frame = Vec::with_capacity(6 + head.len() + body.len());
+        let mut frame = Vec::with_capacity(FRAME_HEAD + head.len() + body.len());
         frame.extend_from_slice(&header(kind, head.len() + body.len()));
         frame.extend_from_slice(head);
         frame.extend_from_slice(body);
@@ -162,13 +167,13 @@ impl Reply {
     /// Encodes an `Output` frame for `data` into `out`, reusing its capacity.
     pub fn encode_output_into(data: &[u8], out: &mut Vec<u8>) {
         out.clear();
-        out.reserve(6 + data.len());
+        out.reserve(FRAME_HEAD + data.len());
         out.extend_from_slice(&header(OUTPUT, data.len()));
         out.extend_from_slice(data);
     }
 
     pub const fn snapshot_frame_len(len: usize) -> usize {
-        14 + len
+        FRAME_HEAD + SNAPSHOT_START + len
     }
 
     /// Appends a `Snapshot` frame of `len` bytes at `start` to `out`, writing the payload
@@ -180,7 +185,7 @@ impl Reply {
         out: &mut Vec<u8>,
     ) {
         out.reserve(Self::snapshot_frame_len(len));
-        out.extend_from_slice(&header(SNAPSHOT, 8 + len));
+        out.extend_from_slice(&header(SNAPSHOT, SNAPSHOT_START + len));
         out.extend_from_slice(&start.to_be_bytes());
         write_bytes(out);
     }
@@ -193,14 +198,14 @@ impl Reply {
     pub fn decode_bytes(payload: Bytes) -> Result<Self, Error> {
         let (kind, body) = open(&payload)?;
         match kind {
-            SNAPSHOT => match body.split_first_chunk::<8>() {
-                Some((start, _)) => Ok(Reply::Snapshot {
+            SNAPSHOT => match body.split_first_chunk::<SNAPSHOT_START>() {
+                Some((start, bytes)) => Ok(Reply::Snapshot {
                     start: u64::from_be_bytes(*start),
-                    bytes: payload.slice(10..),
+                    bytes: payload.slice_ref(bytes),
                 }),
                 None => Err(Error::Malformed("snapshot")),
             },
-            OUTPUT => Ok(Reply::Output(payload.slice(2..))),
+            OUTPUT => Ok(Reply::Output(payload.slice_ref(body))),
             STATUS_REPLY => match body {
                 [0] => Ok(Reply::Status(ChildStatus::Running)),
                 [1, a, b, c, d] => Ok(Reply::Status(ChildStatus::Exited(i32::from_be_bytes([
@@ -250,39 +255,33 @@ pub async fn read_reply_discarding_data<R: AsyncRead + Unpin>(
     r: &mut R,
     scratch: &mut [u8],
 ) -> Result<Option<Reply>, Error> {
-    let mut len = [0u8; 4];
-    if !read_or_end(r, &mut len).await? {
+    let Some(len) = read_len(r).await? else {
         return Ok(None);
-    }
-    let len = u32::from_be_bytes(len) as usize;
-    if len > MAX_FRAME {
-        return Err(Error::TooLarge(len));
-    }
-    if len < 2 {
+    };
+    if len < HEAD {
         let mut rest = vec![0u8; len];
         if !read_or_end(r, &mut rest).await? {
             return Ok(None);
         }
         return Reply::decode(&rest).map(Some);
     }
-    let mut head = [0u8; 2];
-    if !read_or_end(r, &mut head).await? {
+    let mut payload = vec![0u8; HEAD];
+    if !read_or_end(r, &mut payload).await? {
         return Ok(None);
     }
-    let [version, kind] = head;
-    if version != VERSION {
-        return Err(Error::Version(version));
-    }
-    let body_len = len - 2;
+    let (kind, _) = open(&payload)?;
+    let body_len = len - HEAD;
     if kind == OUTPUT {
         if !skip(r, body_len, scratch).await? {
             return Ok(None);
         }
         return Ok(Some(Reply::Output(Bytes::new())));
     }
-    if kind == SNAPSHOT && body_len >= 8 {
-        let mut start = [0u8; 8];
-        if !read_or_end(r, &mut start).await? || !skip(r, body_len - 8, scratch).await? {
+    if kind == SNAPSHOT && body_len >= SNAPSHOT_START {
+        let mut start = [0u8; SNAPSHOT_START];
+        if !read_or_end(r, &mut start).await?
+            || !skip(r, body_len - SNAPSHOT_START, scratch).await?
+        {
             return Ok(None);
         }
         return Ok(Some(Reply::Snapshot {
@@ -290,10 +289,8 @@ pub async fn read_reply_discarding_data<R: AsyncRead + Unpin>(
             bytes: Bytes::new(),
         }));
     }
-    let mut payload = vec![0u8; len];
-    payload[0] = version;
-    payload[1] = kind;
-    if !read_or_end(r, &mut payload[2..]).await? {
+    payload.resize(len, 0);
+    if !read_or_end(r, &mut payload[HEAD..]).await? {
         return Ok(None);
     }
     Reply::decode_bytes(Bytes::from(payload)).map(Some)
@@ -315,15 +312,16 @@ async fn skip<R: AsyncRead + Unpin>(
 }
 
 pub fn try_parse_output_frame(buf: &[u8]) -> Option<(usize, &[u8])> {
-    let head: [u8; 4] = buf.get(..4)?.try_into().ok()?;
-    let len = u32::from_be_bytes(head) as usize;
-    if !(2..=MAX_FRAME).contains(&len) || buf.len() < 4 + len {
+    let prefix = buf.first_chunk::<LEN_PREFIX>()?;
+    let len = u32::from_be_bytes(*prefix) as usize;
+    if len > MAX_FRAME {
         return None;
     }
-    if buf[4] != VERSION || buf[5] != OUTPUT {
-        return None;
+    let payload = buf.get(LEN_PREFIX..LEN_PREFIX + len)?;
+    match open(payload) {
+        Ok((OUTPUT, body)) => Some((LEN_PREFIX + len, body)),
+        _ => None,
     }
-    Some((4 + len, &buf[6..4 + len]))
 }
 
 pub async fn write_request<W: AsyncWrite + Unpin>(
@@ -342,8 +340,8 @@ fn frame(kind: u8, body: &[u8]) -> Vec<u8> {
 }
 
 /// The length prefix, version and kind of a frame with a body of `body_len` bytes.
-fn header(kind: u8, body_len: usize) -> [u8; 6] {
-    let len = u32::try_from(body_len + 2).expect("a frame body fits in u32");
+fn header(kind: u8, body_len: usize) -> [u8; FRAME_HEAD] {
+    let len = u32::try_from(body_len + HEAD).expect("a frame body fits in u32");
     let [a, b, c, d] = len.to_be_bytes();
     [a, b, c, d, VERSION, kind]
 }
@@ -356,8 +354,8 @@ fn open(payload: &[u8]) -> Result<(u8, &[u8]), Error> {
     }
 }
 
-async fn read_payload<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Vec<u8>>, Error> {
-    let mut len = [0u8; 4];
+async fn read_len<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<usize>, Error> {
+    let mut len = [0u8; LEN_PREFIX];
     if !read_or_end(r, &mut len).await? {
         return Ok(None);
     }
@@ -365,6 +363,13 @@ async fn read_payload<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Vec<u8>>
     if len > MAX_FRAME {
         return Err(Error::TooLarge(len));
     }
+    Ok(Some(len))
+}
+
+async fn read_payload<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Vec<u8>>, Error> {
+    let Some(len) = read_len(r).await? else {
+        return Ok(None);
+    };
     let mut payload = vec![0; len];
     if !read_or_end(r, &mut payload).await? {
         return Ok(None);

@@ -56,8 +56,8 @@ pub enum TerminalError {
     #[error("terminal {id}: the holder refused the request: {reason}")]
     Refused { id: TerminalId, reason: String },
     #[error(
-        "terminal {0}: the holder ended this connection before the child exited, because the \
-         client fell behind or the terminal was closed; attach again"
+        "terminal {0}: this client's output ended before the child exited, because the client \
+         fell behind or the terminal was closed; attach again"
     )]
     Detached(TerminalId),
     #[error("terminal {0}: the holder is gone")]
@@ -102,7 +102,7 @@ impl TerminalError {
             },
             Self::Holder { id, source } => Self::Holder {
                 id: *id,
-                source: HubProtocolError::from_error(source).into_error(),
+                source: copy_protocol_error(source),
             },
             Self::Store(_) | Self::Interrupted(_) => return None,
         })
@@ -119,8 +119,8 @@ pub struct Snapshot {
     pub bytes: Bytes,
 }
 
-/// A terminal's live bytes after its [`Snapshot`]. It ends after the child exits. Any other end
-/// is an error item first: [`TerminalError::Detached`] when the holder cut this client off.
+/// A terminal's live bytes after its [`Snapshot`]. It ends after the child exits. Any other end is
+/// an error first: [`TerminalError::Detached`] when the holder or the shared hub drops this client.
 pub type Output = BoxStream<'static, Result<Bytes, TerminalError>>;
 
 #[derive(Debug)]
@@ -206,6 +206,29 @@ struct HubSlot {
     connecting: Option<ConnectingRx>,
 }
 
+impl HubSlot {
+    fn stop_connecting(&mut self, own: &ConnectingRx) {
+        if self
+            .connecting
+            .as_ref()
+            .is_some_and(|rx| rx.same_channel(own))
+        {
+            self.connecting = None;
+        }
+    }
+}
+
+struct Connecting<'a> {
+    slot: &'a Mutex<HubSlot>,
+    own: ConnectingRx,
+}
+
+impl Drop for Connecting<'_> {
+    fn drop(&mut self) {
+        lock(self.slot).stop_connecting(&self.own);
+    }
+}
+
 struct Wire {
     id: TerminalId,
     socket: PathBuf,
@@ -215,42 +238,11 @@ struct Wire {
 }
 
 #[derive(Clone)]
-enum HubProtocolError {
-    Version(u8),
-    Kind(u8),
-    Malformed(&'static str),
-    TooLarge(usize),
-    Io(io::ErrorKind, String),
-}
-
-impl HubProtocolError {
-    fn from_error(err: &protocol::Error) -> Self {
-        match err {
-            protocol::Error::Version(v) => Self::Version(*v),
-            protocol::Error::Kind(k) => Self::Kind(*k),
-            protocol::Error::Malformed(m) => Self::Malformed(m),
-            protocol::Error::TooLarge(n) => Self::TooLarge(*n),
-            protocol::Error::Io(e) => Self::Io(e.kind(), e.to_string()),
-        }
-    }
-
-    fn into_error(self) -> protocol::Error {
-        match self {
-            Self::Version(v) => protocol::Error::Version(v),
-            Self::Kind(k) => protocol::Error::Kind(k),
-            Self::Malformed(m) => protocol::Error::Malformed(m),
-            Self::TooLarge(n) => protocol::Error::TooLarge(n),
-            Self::Io(kind, msg) => protocol::Error::Io(io::Error::new(kind, msg)),
-        }
-    }
-}
-
-#[derive(Clone)]
 enum HubEnd {
     Exited,
     Detached,
     Refused(String),
-    Holder(HubProtocolError),
+    Holder(Arc<protocol::Error>),
 }
 
 #[derive(Default)]
@@ -399,7 +391,7 @@ fn subscriber_stream(id: TerminalId, hub: Arc<Hub>, sub: Arc<Subscriber>) -> Out
                         HubEnd::Detached => Some(Err(TerminalError::Detached(id))),
                         HubEnd::Refused(reason) => Some(Err(TerminalError::Refused { id, reason })),
                         HubEnd::Holder(err) => {
-                            Some(Err(TerminalError::holder(id, err.into_error())))
+                            Some(Err(TerminalError::holder(id, copy_protocol_error(&err))))
                         }
                     };
                     Some(mapped)
@@ -478,11 +470,7 @@ async fn drive_hub(hub_weak: Weak<Hub>, wire_weak: Weak<Wire>, mut stream: BufRe
                 return;
             }
             Err(e) => {
-                finish_hub(
-                    &hub_weak,
-                    &wire_weak,
-                    HubEnd::Holder(HubProtocolError::from_error(&e)),
-                );
+                finish_hub(&hub_weak, &wire_weak, HubEnd::Holder(Arc::new(e)));
                 return;
             }
         }
@@ -508,6 +496,16 @@ fn coalesce_buffered_output(
         }
     }
     (Bytes::from(merged), frame_ends)
+}
+
+fn copy_protocol_error(err: &protocol::Error) -> protocol::Error {
+    match err {
+        protocol::Error::Version(v) => protocol::Error::Version(*v),
+        protocol::Error::Kind(k) => protocol::Error::Kind(*k),
+        protocol::Error::Malformed(m) => protocol::Error::Malformed(m),
+        protocol::Error::TooLarge(n) => protocol::Error::TooLarge(*n),
+        protocol::Error::Io(e) => protocol::Error::Io(io::Error::new(e.kind(), e.to_string())),
+    }
 }
 
 fn clear_hub_slot(wire_weak: &Weak<Wire>, hub_weak: &Weak<Hub>) {
@@ -1092,8 +1090,8 @@ impl Wire {
                     Ok(rx)
                 } else {
                     let (tx, rx) = watch::channel(None);
-                    slot.connecting = Some(rx);
-                    Err(tx)
+                    slot.connecting = Some(rx.clone());
+                    Err((tx, rx))
                 }
             };
             match waiter {
@@ -1116,27 +1114,24 @@ impl Wire {
                         None => {}
                     }
                 }
-                Err(tx) => {
-                    struct ClearConnecting<'a>(&'a Mutex<HubSlot>);
-                    impl Drop for ClearConnecting<'_> {
-                        fn drop(&mut self) {
-                            lock(self.0).connecting = None;
-                        }
-                    }
-                    let _clear = ClearConnecting(&self.hub);
+                Err((tx, own)) => {
+                    let connecting = Connecting {
+                        slot: &self.hub,
+                        own,
+                    };
                     let connected = self.connect_hub().await;
                     match connected {
                         Ok((hub, snapshot, output)) => {
                             {
                                 let mut slot = lock(&self.hub);
                                 slot.live = Some(Arc::downgrade(&hub));
-                                slot.connecting = None;
+                                slot.stop_connecting(&connecting.own);
                             }
                             let _ = tx.send(Some(Ok(hub)));
                             return Ok((snapshot, output));
                         }
                         Err(err) => {
-                            lock(&self.hub).connecting = None;
+                            drop(connecting);
                             if let Some(shared) = err.for_a_waiter() {
                                 let _ = tx.send(Some(Err(Arc::new(shared))));
                             }
@@ -4258,6 +4253,60 @@ mod tests {
             assert_eq!(b, a);
             assert_eq!(c, a);
             assert_eq!(holder.connections.load(Ordering::SeqCst), 1);
+        }
+
+        #[test]
+        fn an_attach_that_finishes_leaves_a_later_attach_in_flight_alone() {
+            let (_earlier_tx, earlier) = watch::channel(None);
+            let (_later_tx, later) = watch::channel(None);
+            let mut slot = HubSlot {
+                live: None,
+                connecting: Some(later.clone()),
+            };
+            slot.stop_connecting(&earlier);
+            assert!(slot.connecting.as_ref().unwrap().same_channel(&later));
+            slot.stop_connecting(&later);
+            assert!(slot.connecting.is_none());
+        }
+
+        #[tokio::test]
+        async fn viewers_waiting_on_an_attach_whose_caller_gave_up_connect_on_their_own() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let (id, listener) = live_on_a_stand_in(&setup, &terminals);
+            let terminals = Arc::new(terminals);
+            let holder = stand_in(listener, Duration::from_millis(300), false);
+            let leader = tokio::spawn({
+                let terminals = terminals.clone();
+                async move { terminals.attach(id).await.map(|(snapshot, _)| snapshot) }
+            });
+            let wire = terminals.inner.wire(id).unwrap();
+            let deadline = Instant::now() + WAIT;
+            while lock(&wire.hub).connecting.is_none() {
+                assert!(Instant::now() < deadline, "the first attach never started");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let waiters: Vec<_> = (0..2)
+                .map(|_| {
+                    let terminals = terminals.clone();
+                    tokio::spawn(
+                        async move { terminals.attach(id).await.map(|(snapshot, _)| snapshot) },
+                    )
+                })
+                .collect();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            leader.abort();
+            assert!(leader.await.unwrap_err().is_cancelled());
+
+            for waiter in waiters {
+                let snapshot = tokio::time::timeout(WAIT, waiter)
+                    .await
+                    .expect("a waiter hung")
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(&snapshot.bytes[..], b"snap-1:");
+            }
+            assert_eq!(holder.connections.load(Ordering::SeqCst), 2);
         }
 
         #[tokio::test]
