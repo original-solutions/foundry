@@ -258,12 +258,8 @@ async fn send_factory(
     if believed.read_at.as_ref() == Some(&now) {
         return Ok(Factory::Sent);
     }
-    let cached_read = revision.and_then(|rev| {
-        lock(&api.events_cache)
-            .as_ref()
-            .filter(|shared| shared.revision == Some(rev))
-            .and_then(|shared| shared.believed.get(online).cloned())
-    });
+    let cached_read =
+        events_at(api, revision, |shared| shared.believed.get(online).cloned()).flatten();
     let read = match cached_read {
         Some(read) => read,
         None => {
@@ -275,12 +271,9 @@ async fn send_factory(
                 })
                 .await?,
             );
-            if let Some(rev) = revision {
-                let mut cache = lock(&api.events_cache);
-                if let Some(shared) = cache.as_mut().filter(|s| s.revision == Some(rev)) {
-                    shared.believed.insert(online.clone(), Arc::clone(&loaded));
-                }
-            }
+            events_at(api, revision, |shared| {
+                shared.believed.insert(online.clone(), Arc::clone(&loaded))
+            });
             loaded
         }
     };
@@ -420,18 +413,15 @@ struct EventsMeta {
 
 async fn load_events_meta(api: &Api) -> Result<EventsMeta, StoreError> {
     let revision = store_revision(&api.store).await?;
-    if let Some(shared) = lock(&api.events_cache)
-        .as_ref()
-        .filter(|s| s.revision == Some(revision))
-    {
-        return Ok(EventsMeta {
-            revision: Some(revision),
-            versions: shared.versions.clone(),
-            settings: Arc::clone(&shared.settings),
-            factory_at: shared.factory_at.clone(),
-            relay_at: shared.relay_at.clone(),
-            helds: Arc::clone(&shared.helds),
-        });
+    if let Some(meta) = events_at(api, Some(revision), |shared| EventsMeta {
+        revision: Some(revision),
+        versions: shared.versions.clone(),
+        settings: Arc::clone(&shared.settings),
+        factory_at: shared.factory_at.clone(),
+        relay_at: shared.relay_at.clone(),
+        helds: Arc::clone(&shared.helds),
+    }) {
+        return Ok(meta);
     }
     let last = lock(&api.events_cache)
         .as_ref()
@@ -482,11 +472,10 @@ async fn cached_since_frames(
     owner: MachineId,
     from: u64,
 ) -> Result<Arc<Vec<(u64, Arc<String>)>>, StoreError> {
-    if let Some(rev) = revision
-        && let Some(frames) = lock(&api.events_cache)
-            .as_ref()
-            .filter(|s| s.revision == Some(rev))
-            .and_then(|s| s.since_frames.get(&(owner, from)).cloned())
+    if let Some(frames) = events_at(api, revision, |shared| {
+        shared.since_frames.get(&(owner, from)).cloned()
+    })
+    .flatten()
     {
         return Ok(frames);
     }
@@ -504,15 +493,24 @@ async fn cached_since_frames(
         }
     }
     let frames = Arc::new(frames);
-    if let Some(rev) = revision {
-        let mut cache = lock(&api.events_cache);
-        if let Some(shared) = cache.as_mut().filter(|s| s.revision == Some(rev)) {
-            shared
-                .since_frames
-                .insert((owner, from), Arc::clone(&frames));
-        }
-    }
+    events_at(api, revision, |shared| {
+        shared
+            .since_frames
+            .insert((owner, from), Arc::clone(&frames))
+    });
     Ok(frames)
+}
+
+fn events_at<T>(
+    api: &Api,
+    revision: Option<(u64, i64)>,
+    use_shared: impl FnOnce(&mut SharedEvents) -> T,
+) -> Option<T> {
+    let revision = revision?;
+    lock(&api.events_cache)
+        .as_mut()
+        .filter(|shared| shared.revision == Some(revision))
+        .map(use_shared)
 }
 
 async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError> {

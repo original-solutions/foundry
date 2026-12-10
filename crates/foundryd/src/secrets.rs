@@ -432,12 +432,6 @@ const SPLIT_MIN: usize = 16;
 /// The most characters one gap inside a held value may hold.
 const GAP_MAX: usize = 32;
 
-#[cfg(test)]
-fn hide_values(text: &str, values: &[String], work: &mut usize) -> String {
-    let hider = Hider::from_values(values);
-    hide_with_patterns(text, &hider.whole, &hider.split, work)
-}
-
 /// `text` with each span that holds one of the held values as `***`, read in one pass. Every value is
 /// looked for whole. One of at least [`SPLIT_MIN`] characters is looked for also as its
 /// characters that are no gap, with gaps between them ([`Split`]). Spans that overlap are hidden
@@ -487,22 +481,6 @@ fn hide_with_patterns(
     hidden
 }
 
-enum PatternRef<'a> {
-    Borrowed(&'a Pattern),
-    #[cfg(test)]
-    Owned(Pattern),
-}
-
-impl PatternRef<'_> {
-    fn as_ref(&self) -> &Pattern {
-        match self {
-            Self::Borrowed(p) => p,
-            #[cfg(test)]
-            Self::Owned(p) => p,
-        }
-    }
-}
-
 /// Finds one value in a text with gaps between its characters, every way the gaps can be read
 /// at once. An escape's introducer is a gap character itself, and the characters after it may
 /// be the value's own (`ESC a`, `CSI 9 j`), so at each introducer every partial match goes on
@@ -513,7 +491,7 @@ impl PatternRef<'_> {
 /// what a `Split` holds is bounded by its value, never by the text. Each character costs a
 /// step for each partial match, and a fork also copies the places each one holds.
 struct Split<'a> {
-    pattern: PatternRef<'a>,
+    pattern: &'a Pattern,
     /// The partial matches at the character being read.
     states: Vec<State>,
     /// For each length from none to the whole value, where in `states` the partial match of
@@ -539,23 +517,7 @@ impl<'a> Split<'a> {
         let mut at_length = vec![None; pattern.value.len() + 1];
         at_length[0] = Some(0);
         Self {
-            pattern: PatternRef::Borrowed(pattern),
-            states: vec![State {
-                kept: VecDeque::new(),
-                gap: 0,
-            }],
-            at_length,
-            waiting: Vec::new(),
-        }
-    }
-
-    #[cfg(test)]
-    fn new(value: &str) -> Split<'static> {
-        let pattern = Pattern::new(value);
-        let mut at_length = vec![None; pattern.value.len() + 1];
-        at_length[0] = Some(0);
-        Split {
-            pattern: PatternRef::Owned(pattern),
+            pattern,
             states: vec![State {
                 kept: VecDeque::new(),
                 gap: 0,
@@ -599,7 +561,7 @@ impl<'a> Split<'a> {
                 }
                 state = gapped(state, 1);
             } else {
-                let pattern = self.pattern.as_ref();
+                let pattern = self.pattern;
                 let matched = pattern.next(state.kept.len(), c, work);
                 state.gap = 0;
                 state.kept.push_back(at);
@@ -1719,6 +1681,11 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    fn hide_values(text: &str, values: &[String], work: &mut usize) -> String {
+        let hider = Hider::from_values(values);
+        hide_with_patterns(text, &hider.whole, &hider.split, work)
+    }
 
     fn file() -> (tempfile::TempDir, FileSecrets) {
         let dir = tempfile::tempdir().unwrap();
@@ -3344,7 +3311,8 @@ mod tests {
                 text.push_str(&filler);
             }
             text.push_str(&format!("\nT={}\n{}\n", &TOKEN[..20], &TOKEN[20..]));
-            let mut split = Split::new(TOKEN);
+            let pattern = Pattern::new(TOKEN);
+            let mut split = Split::from_pattern(&pattern);
             let (mut spans, mut work, mut most) = (Vec::new(), 0, 0);
             for (at, c) in text.char_indices() {
                 let escape = if is_gap(c) {
@@ -3551,7 +3519,8 @@ mod tests {
         hide_values(text, values, &mut work);
         let mut held = 0;
         for value in values {
-            let mut split = Split::new(value);
+            let pattern = Pattern::new(value);
+            let mut split = Split::from_pattern(&pattern);
             let (mut spans, mut steps, mut most) = (Vec::new(), 0, 0);
             for (at, c) in text.char_indices() {
                 let escape = if is_gap(c) {
@@ -3619,7 +3588,8 @@ mod tests {
     fn a_character_costs_work_in_proportion_to_the_partial_matches_held_not_their_square() {
         // Forks at `ESC a` keep a partial match of nearly every length of `a`s alive. One more
         // `a` moves each of them on once, and finds each its place among the others in a step.
-        let mut split = Split::new(&"a".repeat(64));
+        let pattern = Pattern::new(&"a".repeat(64));
+        let mut split = Split::from_pattern(&pattern);
         let text = "\u{1b}a".repeat(100);
         let (mut spans, mut work) = (Vec::new(), 0);
         for (at, c) in text.char_indices() {
