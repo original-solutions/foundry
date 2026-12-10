@@ -26,8 +26,9 @@ import { glyphFill, glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { Named, Now } from "./Now";
 import { reply } from "./reply";
 import { Said } from "./Said";
-import { BOARD_BUSY_EVERY } from "./poll";
-import { useCardChanges, useCardPr, useCardRereads, useOnScreen } from "./cardChanges";
+import { BOARD_BUSY_EVERY, useRereadOnStateChange } from "./poll";
+import { changesQuery } from "./changesRead";
+import { cardStates, useCardChanges, useCardPr, useOnScreen } from "./cardChanges";
 import { TerminalLink, useOpenTerminal } from "./TerminalLink";
 import { LayoutSwitch, loadLayout, sameShown, saveLayout, WorkspaceLine, type Layout, type ShownProps } from "./BoardList";
 import { Timeline } from "./Timeline";
@@ -157,6 +158,13 @@ export function Board({
       filters: { mutationKey: archiveKey, predicate: (m) => m.state.status === "pending" || (m.state.status === "success" && m.state.data === null) },
       select: (m) => String(m.options.mutationKey?.[1]),
     }),
+  );
+  useRereadOnStateChange(
+    all
+      .filter((card) => !leaving.has(card.workspace.id))
+      .map((card) => `${card.workspace.id}=${cardStates(card)}`)
+      .join("\n"),
+    cardQueries,
   );
   const terminals = useTerminalActions();
   const here = terminals?.here;
@@ -442,6 +450,8 @@ function CardIdleSteps({ card, row, leaving, statesKey }: { card: Card; row: Car
   );
 }
 
+const cardQueries = (workspace: string) => [shippingQuery(workspace).queryKey, changesQuery(workspace).queryKey];
+
 const WorkspaceCard = memo(function WorkspaceCard({ card, showMachine, arrived = false, leaving, hereId, knownHere, onNavigate }: ShownProps) {
   const [ref, onScreen] = useOnScreen<HTMLElement>();
   const { workspace, machine, rows, lead } = card;
@@ -454,7 +464,6 @@ const WorkspaceCard = memo(function WorkspaceCard({ card, showMachine, arrived =
   const peeking = usePeeking();
   const run = workspace.factory;
   const showPr = onScreen && !leaving && workspace.factory?.prUrl === undefined;
-  useCardRereads(card, leaving);
   const openTerminal = peeking ? peeking.peek : onNavigate;
   const opener = (text: string) =>
     lead ? (

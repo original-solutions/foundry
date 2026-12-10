@@ -6,12 +6,10 @@ import { createContext, useContext, type ComponentProps } from "react";
 import type { AnyRecord, Changes, HostSession, ManualWorkspace, SessionState, Shipping } from "./api";
 import { attachCommand } from "./HostRunCard";
 import { archiveOf } from "./Archive";
-import { useCardPr, useCardRereads } from "./cardChanges";
 import { buttonShape, pressed } from "./Modal";
 import { Board, BOARD_BUSY_EVERY } from "./Board";
 import { ComposerDraftsProvider } from "./composerDraft";
 import { fleet, withFactory, type MachineView } from "./fleet";
-import { cards, type Card } from "./lanes";
 import { factoryStatus, factoryStatuses, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { RETRY_EVERY } from "./poll";
 import { SHIPPING_STALE } from "./shippingRead";
@@ -444,6 +442,34 @@ describe("Board", () => {
     fireEvent.pointerDown(within(card("empty there")).getByText("empty there"), { pointerType: "touch", clientX: 10, clientY: 10 });
     const menu = await screen.findByRole("menu", {}, { timeout: 2000 });
     expect(within(menu).getByRole("menuitem", { name: "Changes in empty there" })).toBeDefined();
+  });
+
+  it("opens no menu once a touch hold on a card or a row is let go, cancelled or moved", async () => {
+    await show(threeMachines(), vi.fn(), {}, true);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const targets = [() => within(card("empty there")).getByText("empty there"), () => within(card("fix login")).getByRole("link", { name: /^opus/ })];
+    const ends = [(at: Element) => fireEvent.pointerUp(at), (at: Element) => fireEvent.pointerCancel(at), (at: Element) => fireEvent.pointerMove(at, { pointerType: "touch" })];
+    for (const target of targets) {
+      for (const end of ends) {
+        fireEvent.pointerDown(target(), { pointerType: "touch", clientX: 10, clientY: 10 });
+        end(target());
+        await act(() => vi.advanceTimersByTimeAsync(1_000));
+        expect(screen.queryByRole("menu")).toBeNull();
+      }
+    }
+    fireEvent.pointerDown(targets[0](), { pointerType: "touch", clientX: 10, clientY: 10 });
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(await screen.findByRole("menu")).toBeDefined();
+  });
+
+  it("opens no workspace menu when the held card's workspace leaves the fleet before the hold ends", async () => {
+    const { update } = await show(threeMachines(), vi.fn(), {}, true);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    fireEvent.pointerDown(within(card("empty there")).getByText("empty there"), { pointerType: "touch", clientX: 10, clientY: 10 });
+    update(threeMachines().map((m) => ({ ...m, workspaces: m.workspaces.filter((w) => w.id !== "w8") })));
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(screen.queryByText("empty there")).toBeNull();
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("names a card's newest ended session where its terminals are all closed, instead of saying it has none", async () => {
@@ -1927,27 +1953,13 @@ describe("A card's pull request", () => {
     expect((await within(beside).findByRole("link", { name: "PR #7" })).getAttribute("href")).toBe("https://github.com/o/r/pull/7");
   });
 
-  it("reads a pull request again when a terminal changes state wherever its link is shown with the card's rereads", async () => {
-    const client = new QueryClient();
-    const of = (state: SessionState) => cards(fleet(peer(state), two())).find((c) => c.workspace.id === "w8")!;
-    function Link({ card }: { card: Card }) {
-      const pr = useCardPr(card, true, false, true);
-      useCardRereads(card, false);
-      return pr ? <a href={pr.url}>PR #{pr.number}</a> : null;
-    }
-    const view = render(
-      <QueryClientProvider client={client}>
-        <Link card={of("waiting_for_you")} />
-      </QueryClientProvider>,
-    );
-    expect(await screen.findByRole("link", { name: "PR #7" })).toBeDefined();
+  it("reads a pull request again on a line of the list when one of its terminals changes state", async () => {
+    localStorage.setItem("foundry.layout", "list");
+    const { update } = await show(fleet(peer("waiting_for_you"), two()), vi.fn(), {}, true);
+    expect(await within(card("on the laptop")).findByRole("link", { name: "PR #7" })).toBeDefined();
     answers["/api/workspaces/w8/pr"] = () => json(200, shipping(pr(9, "open")));
-    view.rerender(
-      <QueryClientProvider client={client}>
-        <Link card={of("failed")} />
-      </QueryClientProvider>,
-    );
-    expect(await screen.findByRole("link", { name: "PR #9" })).toBeDefined();
+    update(fleet(peer("failed"), two()));
+    expect(await within(card("on the laptop")).findByRole("link", { name: "PR #9" })).toBeDefined();
     expect(prOf("w8")).toBe(2);
   });
 

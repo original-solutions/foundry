@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { changesQuery } from "./changesRead";
 import type { PullRequest } from "./api";
 import type { Card } from "./lanes";
-import { BOARD_BUSY_EVERY, gone, keepGone, pollEvery, useRereadOnChange } from "./poll";
+import { BOARD_BUSY_EVERY, gone, keepGone, pollEvery } from "./poll";
 import { SHIPPING_STALE, shippingQuery } from "./shippingRead";
 
 interface SharedObserver {
@@ -66,10 +66,8 @@ export function useCardChanges(card: Card, onScreen: boolean, leaving: boolean) 
   return { data, error, leaving };
 }
 
-export function useCardRereads(card: Card, leaving: boolean) {
-  const states = card.rows.map((r) => `${r.terminal}:${r.glyph}`).join(" ");
-  useRereadOnChange(changesQuery(card.workspace.id).queryKey, states, !leaving);
-  useRereadOnChange(shippingQuery(card.workspace.id).queryKey, states, !leaving);
+export function cardStates(card: Card): string {
+  return card.rows.map((r) => `${r.terminal}:${r.glyph}`).join(" ");
 }
 
 export function useCardPr(card: Card, onScreen: boolean, leaving: boolean, known: boolean): PullRequest | undefined {

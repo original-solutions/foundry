@@ -3,7 +3,7 @@ import { renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "./api";
-import { keepGone, useRereadOnChange } from "./poll";
+import { keepGone, useRereadOnChange, useRereadOnStateChange } from "./poll";
 
 const queryKey = ["workspaces", "w1", "changes"] as const;
 
@@ -85,5 +85,42 @@ describe("keepGone", () => {
     const kept = keepGone(client, queryKey);
     expect(kept.enabled(query(new ApiError("daemon hiccup", 500)))).toBe(true);
     expect("gcTime" in kept).toBe(false);
+  });
+});
+
+describe("useRereadOnStateChange", () => {
+  const keysOf = (id: string) => [["shipping", id], ["changes", id]];
+
+  function watchAll(client: QueryClient, states: string) {
+    const invalidate = vi.spyOn(client, "invalidateQueries").mockResolvedValue();
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    const view = renderHook(({ states }: { states: string }) => useRereadOnStateChange(states, keysOf), { wrapper, initialProps: { states } });
+    return { invalidate, move: (states: string) => view.rerender({ states }) };
+  }
+
+  it("reads again every entry of only the workspace whose states changed, and nothing on first sight", () => {
+    const { invalidate, move } = watchAll(new QueryClient(), "w1=t1:working\nw2=t2:idle");
+    expect(invalidate).not.toHaveBeenCalled();
+    move("w1=t1:working\nw2=t2:idle\nw3=t3:working");
+    expect(invalidate).not.toHaveBeenCalled();
+    move("w1=t1:waiting_for_you\nw2=t2:idle\nw3=t3:working");
+    expect(invalidate.mock.calls).toEqual([[{ queryKey: ["shipping", "w1"], exact: true }], [{ queryKey: ["changes", "w1"], exact: true }]]);
+  });
+
+  it("does not read again a workspace that left the states and came back changed", () => {
+    const { invalidate, move } = watchAll(new QueryClient(), "w1=t1:working");
+    move("");
+    move("w1=t1:idle");
+    expect(invalidate).not.toHaveBeenCalled();
+    move("w1=t1:working");
+    expect(invalidate).toHaveBeenCalledTimes(2);
+  });
+
+  it("skips an entry whose owner answered 404 and reads the other", async () => {
+    const client = new QueryClient();
+    await client.prefetchQuery({ queryKey: ["shipping", "w1"], queryFn: () => Promise.reject(new ApiError("gone", 404)), retry: false });
+    const { invalidate, move } = watchAll(client, "w1=t1:working");
+    move("w1=t1:idle");
+    expect(invalidate.mock.calls).toEqual([[{ queryKey: ["changes", "w1"], exact: true }]]);
   });
 });

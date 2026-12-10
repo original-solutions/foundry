@@ -42,6 +42,22 @@ export function useRereadOnChange(queryKey: readonly unknown[], signal: string, 
   }, [signal, enabled, client, queryKey]);
 }
 
+export function useRereadOnStateChange(states: string, keysOf: (id: string) => readonly (readonly unknown[])[]) {
+  const client = useQueryClient();
+  const last = useRef(new Map<string, string>());
+  useEffect(() => {
+    const next = new Map<string, string>();
+    for (const line of states ? states.split("\n") : []) {
+      const [id, state] = line.split("=", 2) as [string, string];
+      next.set(id, state);
+      const before = last.current.get(id);
+      if (before === undefined || before === state) continue;
+      for (const queryKey of keysOf(id)) if (!gone(client.getQueryState(queryKey)?.error)) void client.invalidateQueries({ queryKey, exact: true });
+    }
+    last.current = next;
+  }, [states, keysOf, client]);
+}
+
 const seen = new WeakMap<Query, string>();
 
 export function useRereadTrailsOnChange(states: string) {
