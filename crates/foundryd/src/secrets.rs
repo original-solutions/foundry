@@ -4304,6 +4304,35 @@ mod perf_secrets_cache {
     }
 
     #[test]
+    fn a_later_rewrite_in_place_to_a_value_as_long_is_read_and_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.json");
+        let secrets = FileSecrets::new(&path);
+        let old = "ghp_rotate0in0place0old0value0123456";
+        let new = "ghp_rotate0in0place0new0value0654321";
+        secrets.set("github:acme", old).unwrap();
+        assert_eq!(secrets.get("github:acme").unwrap().as_deref(), Some(old));
+        assert_eq!(hide_known(&format!("t {old}"), &secrets), "t ***");
+        let ino = fs::metadata(&path).unwrap().ino();
+        let len = fs::metadata(&path).unwrap().len();
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let rewritten = fs::read_to_string(&path).unwrap().replace(old, new);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        std::io::Write::write_all(&mut file, rewritten.as_bytes()).unwrap();
+        drop(file);
+        assert_eq!(fs::metadata(&path).unwrap().ino(), ino);
+        assert_eq!(fs::metadata(&path).unwrap().len(), len);
+
+        assert_eq!(secrets.get("github:acme").unwrap().as_deref(), Some(new));
+        assert_eq!(hide_known(&format!("t {new}"), &secrets), "t ***");
+    }
+
+    #[test]
     fn hider_hides_a_text_exactly_as_long_as_a_held_value_and_redacts_a_shorter_one() {
         let values = vec![
             "ghp_cache0test0token0value0123456789".to_owned(),
