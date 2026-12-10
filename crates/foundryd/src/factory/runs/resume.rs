@@ -2224,6 +2224,7 @@ fn moved_claim(
                 run: run.to_string(),
             },
             turn_mode: super::turn_mode(events),
+            login: None,
         },
     )?;
     note_step(

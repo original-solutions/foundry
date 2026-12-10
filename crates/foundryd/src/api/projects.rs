@@ -1,45 +1,57 @@
 //! Adds and removes projects, through the acting coordinator as every shared-settings change
-//! goes, so a project added on one machine shows on every machine.
+//! goes, so a project added on one machine shows on every machine, and reads and proposes a
+//! project's factory config.
 //!
 //! - `POST /api/projects` `{name, repo, id?}`: adds a project with its name and repo trimmed,
-//!   `201 {id}`. The id is the one the caller sent, else a new one. A caller that sends its own
-//!   id and sends the add again after an answer that came too late sends the same edit, so a
-//!   retry cannot make a second project. A retry that finds its project already held, with the
-//!   same name and repo, answers `201` again and sends nothing. A name that is blank or over
-//!   [`NAME_AT_MOST`] characters, or a repo that is blank or holds whitespace or a NUL, is
-//!   `422`. A name another project has, compared trimmed and in any case, or an id a project
-//!   with another name or repo has, is `409`.
-//! - `POST /api/projects/{id}/remove`: removes a project, `204`. An id the settings do not hold
-//!   is `404`. A project that a live workspace this machine knows of, from any machine, was made
-//!   from is `409`, naming each such workspace.
+//!   `201 {id}`, under the id the caller sent, else a new one, so a retry after an answer that
+//!   came too late sends the same edit and cannot make a second project. A retry that finds its
+//!   project already held, same name and repo, answers `201` again and sends nothing. A name
+//!   blank or over [`NAME_AT_MOST`] characters, or a repo blank or holding whitespace or a NUL,
+//!   is `422`. A name another project has, trimmed and in any case, or an id a project with
+//!   another name or repo has, is `409`.
+//! - `POST /api/projects/{id}/remove`: removes a project, `204`. An unknown id is `404`. A
+//!   project a live workspace this machine knows of, from any machine, was made from is `409`,
+//!   naming each such workspace.
+//! - [`config_router`]: `GET /api/projects/{id}/factory-config` reads `.dw/config.yml` at the
+//!   default branch's tip; `POST` with `{text, head}` proposes it as a pull request from a new
+//!   `foundry/config-<unix seconds>` branch, never writing the default branch. Both run on the
+//!   acting coordinator as the project's first factory login (`POST .../read` carries a read).
 //!
-//! Both checks read this machine's store first, and nothing is sent to the coordinator when one
-//! refuses. The acting coordinator checks the name and the live workspaces again, against its
-//! own copy and store, as it numbers the edit ([`crate::coordinator`]). So an add of a name this
-//! machine had not heard of is still refused there, `409` as well, and so is a remove of a
-//! project the acting machine's store holds a live workspace of. Only this machine checks an id
-//! another project holds. A remove still lands when neither machine holds the record of a
-//! workspace being made, and a split fleet holds neither rule, as each side numbers its own
-//! edits.
-//!
-//! Any other edit the coordinator could not make answers as an attention dismissal does,
-//! through the shared [`edit_status`]. No answer names a repo: any message that could is passed
-//! through [`redact`](crate::secrets::redact).
+//! Add and remove check this machine's store first and send nothing when one refuses; the
+//! acting coordinator checks the name and live workspaces again as it numbers the edit
+//! ([`crate::coordinator`]), `409` too. Only this machine checks an id another project holds.
+//! A remove still lands when neither machine holds the record of a workspace being made, and a
+//! split fleet holds neither rule. Any other edit the coordinator could not make answers
+//! through the shared [`edit_status`]. No add or remove answer names a repo: any message that
+//! could is passed through [`redact`](crate::secrets::redact). A factory config answer can name
+//! one: in the opened pull request's url, and in GitHub's failure text, every stored secret hidden.
 
 use std::sync::{Arc, Mutex};
 
-use axum::Router;
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use foundry_proto::ids::ProjectId;
 use foundry_proto::settings::{Edit, Project};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use super::{ApiError, Body, created, edit_status, on_store, parse_id, unprocessable};
+use super::{
+    ApiError, Body, answered, created, edit_status, not_carried, on_store, parse_id, unprocessable,
+};
+use crate::attention::Retrier;
 use crate::coordinator::{Coordinator, holding};
+use crate::factory::config::{self, ConfigErrors};
+use crate::factory::github::read::MAX_FILE_BYTES;
+use crate::factory::github::{OtherKind, Tracker, TrackerError};
+use crate::factory::github_repo;
+use crate::secrets::redact;
 use crate::store::Store;
+use crate::sync::Peers;
+use crate::sync::call::{CARRIED, CallError};
 
 /// The most characters a project's name holds.
 pub const NAME_AT_MOST: usize = 100;
@@ -158,6 +170,364 @@ async fn edit(projects: &Projects, edit: Edit) -> Result<(), ApiError> {
 
 fn conflict(message: String) -> ApiError {
     ApiError::Rejected(StatusCode::CONFLICT, message)
+}
+
+#[derive(Clone)]
+struct Configs {
+    coordinator: Arc<Coordinator>,
+    store: Arc<Mutex<Store>>,
+    peers: Peers,
+    retrier: Arc<dyn Retrier>,
+}
+
+pub fn config_router(
+    coordinator: Arc<Coordinator>,
+    store: Arc<Mutex<Store>>,
+    peers: Peers,
+    retrier: Arc<dyn Retrier>,
+) -> Router {
+    Router::new()
+        .route(
+            "/api/projects/{id}/factory-config",
+            get(read_config).post(propose_config),
+        )
+        .route("/api/projects/{id}/factory-config/read", post(read_config))
+        .with_state(Configs {
+            coordinator,
+            store,
+            peers,
+            retrier,
+        })
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct FactoryConfig {
+    text: String,
+    head: String,
+    branch: String,
+    errors: Vec<ConfigProblem>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct ConfigProblem {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    field: Option<String>,
+    message: String,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct ConfigProposed {
+    url: String,
+    number: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Proposal {
+    text: String,
+    head: String,
+}
+
+const CONFIG_MESSAGE: &str = "chore: update the factory config";
+
+struct Target {
+    repo: String,
+    login: String,
+}
+
+enum Reached {
+    Here(Arc<dyn Tracker>),
+    Carried(Response),
+}
+
+async fn read_config(
+    State(configs): State<Configs>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let target = config_target(&configs, &id).await?;
+    let path = format!("/api/projects/{id}/factory-config/read");
+    let tracker = match reach(&configs, &headers, &target, &path, None).await? {
+        Reached::Here(tracker) => tracker,
+        Reached::Carried(answer) => return Ok(answer),
+    };
+    let repo = target.repo;
+    let read = tokio::task::spawn_blocking(move || read_at_tip(tracker.as_ref(), &repo))
+        .await
+        .map_err(|e| ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    match read {
+        Ok(config) => Ok(Json(config).into_response()),
+        Err(e) => Err(tracker_refused(configs.retrier.as_ref(), &e)),
+    }
+}
+
+async fn propose_config(
+    State(configs): State<Configs>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Body(proposal): Body<Proposal>,
+) -> Result<Response, ApiError> {
+    let target = config_target(&configs, &id).await?;
+    let size = proposal.text.len();
+    if u64::try_from(size).map_or(true, |size| size > MAX_FILE_BYTES) {
+        return Err(unprocessable(format!(
+            "the {} is {size} bytes, more than the {MAX_FILE_BYTES} a factory config may be",
+            config::PATH
+        )));
+    }
+    if let Err(refused) = config::parse(&proposal.text) {
+        return Ok(does_not_load(&refused));
+    }
+    let path = format!("/api/projects/{id}/factory-config");
+    let body = serde_json::to_vec(&proposal)
+        .map_err(|e| ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let tracker = match reach(&configs, &headers, &target, &path, Some(&body)).await? {
+        Reached::Here(tracker) => tracker,
+        Reached::Carried(answer) => return Ok(answer),
+    };
+    let repo = target.repo;
+    let proposed =
+        tokio::task::spawn_blocking(move || propose_at(tracker.as_ref(), &repo, &proposal))
+            .await
+            .map_err(|e| ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let retrier = configs.retrier.as_ref();
+    match proposed {
+        Ok(proposed) => Ok(Json(proposed).into_response()),
+        Err(Proposing::Refused(refused)) => Err(refused),
+        Err(Proposing::Failed(e)) => Err(tracker_refused(retrier, &e)),
+        Err(Proposing::Unopened { branch, failed }) => Err(ApiError::Rejected(
+            status_of(&failed),
+            retrier.hide(&format!(
+                "{failed}: no pull request was opened, and branch {branch} may have been made: \
+                 look for it on GitHub before proposing again"
+            )),
+        )),
+        Err(Proposing::Left { branch, failed }) => Err(ApiError::Rejected(
+            status_of(&failed),
+            retrier.hide(&format!(
+                "{failed}: branch {branch} may hold the change, and a pull request from it may \
+                 be open: look for both on GitHub before proposing again"
+            )),
+        )),
+    }
+}
+
+async fn config_target(configs: &Configs, id: &str) -> Result<Target, ApiError> {
+    let id = parse_id(id, "project", ProjectId)?;
+    let settings = on_store(&configs.store, |store| store.settings()).await?;
+    let Some(project) = settings.projects.iter().find(|p| p.id == id) else {
+        return Err(ApiError::NotFound(format!("no project {id} here")));
+    };
+    let Some(repo) = github_repo(&project.repo) else {
+        return Err(unprocessable(format!(
+            "{} is not a GitHub repo, so it has no factory config to read or change",
+            project.name
+        )));
+    };
+    let login = settings
+        .project_factory
+        .get(&id)
+        .and_then(|factory| factory.logins.first())
+        .cloned();
+    let Some(login) = login else {
+        return Err(conflict(format!(
+            "{} has no factory login, so its factory config cannot be read or changed: add one \
+             in its factory settings",
+            project.name
+        )));
+    };
+    Ok(Target { repo, login })
+}
+
+async fn reach(
+    configs: &Configs,
+    headers: &HeaderMap,
+    target: &Target,
+    path: &str,
+    body: Option<&[u8]>,
+) -> Result<Reached, ApiError> {
+    let acting = configs.coordinator.acting().await?;
+    let me = configs.peers.me();
+    if acting != me {
+        if headers.contains_key(CARRIED) {
+            return Err(ApiError::Rejected(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "this machine no longer acts as coordinator, so nothing was read or changed; \
+                 send it again"
+                    .to_owned(),
+            ));
+        }
+        let content_type = body.map(|_| "application/json");
+        let answer = match configs
+            .peers
+            .call(acting, path, content_type, body.unwrap_or_default())
+            .await
+        {
+            Ok(answer) => answered(answer),
+            Err(CallError::Lost(name)) if body.is_some() => ApiError::Rejected(
+                StatusCode::GATEWAY_TIMEOUT,
+                redact(&format!(
+                    "the link to {name} went down before it answered, so the proposal may have \
+                     run there: a foundry/config-* branch and a pull request from it may be open; \
+                     look for both on GitHub before proposing again"
+                )),
+            )
+            .into_response(),
+            Err(refused) => not_carried(&refused),
+        };
+        return Ok(Reached::Carried(answer));
+    }
+    match configs.retrier.tracker(&target.login) {
+        Some(tracker) => Ok(Reached::Here(tracker)),
+        None => Err(conflict(format!(
+            "machine {me} holds no usable GitHub token for {login}, so nothing was read or \
+             changed; run `foundryd secret set github:{login}` there",
+            login = target.login
+        ))),
+    }
+}
+
+fn read_at_tip(tracker: &dyn Tracker, repo: &str) -> Result<FactoryConfig, TrackerError> {
+    let branch = tracker.default_branch(repo)?;
+    let head = tracker.branch_tip(repo, &branch)?;
+    let text = match tracker.file_at(repo, config::PATH, &head) {
+        Ok(text) => text,
+        Err(TrackerError::NotFound { .. }) => {
+            return Ok(FactoryConfig {
+                text: String::new(),
+                errors: vec![ConfigProblem {
+                    field: None,
+                    message: format!("the {} on {branch} is missing", config::PATH),
+                }],
+                head,
+                branch,
+            });
+        }
+        Err(e) => return Err(e),
+    };
+    let errors = match config::parse(&text) {
+        Ok(_) => Vec::new(),
+        Err(refused) => problems(&refused),
+    };
+    Ok(FactoryConfig {
+        text,
+        head,
+        branch,
+        errors,
+    })
+}
+
+enum Proposing {
+    Refused(ApiError),
+    Failed(TrackerError),
+    Unopened {
+        branch: String,
+        failed: TrackerError,
+    },
+    Left {
+        branch: String,
+        failed: TrackerError,
+    },
+}
+
+impl From<TrackerError> for Proposing {
+    fn from(failed: TrackerError) -> Self {
+        Self::Failed(failed)
+    }
+}
+
+fn propose_at(
+    tracker: &dyn Tracker,
+    repo: &str,
+    proposal: &Proposal,
+) -> Result<ConfigProposed, Proposing> {
+    let base = tracker.default_branch(repo)?;
+    let tip = tracker.branch_tip(repo, &base)?;
+    if tip != proposal.head {
+        return Err(Proposing::Refused(conflict(
+            "the default branch moved since you read the config: look again".to_owned(),
+        )));
+    }
+    match tracker.file_at(repo, config::PATH, &tip) {
+        Ok(held) if held == proposal.text => {
+            return Err(Proposing::Refused(unprocessable(
+                "nothing changed".to_owned(),
+            )));
+        }
+        Ok(_) | Err(TrackerError::NotFound { .. }) => {}
+        Err(e) => return Err(e.into()),
+    }
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|since| since.as_secs())
+        .unwrap_or_default();
+    let branch = format!("foundry/config-{seconds}");
+    let body = format!(
+        "Proposed from Foundry's settings: changes `{}` on `{base}`.",
+        config::PATH
+    );
+    if let Err(failed) = tracker.put_file(
+        repo,
+        &tip,
+        &branch,
+        config::PATH,
+        &proposal.text,
+        CONFIG_MESSAGE,
+    ) {
+        return Err(Proposing::Unopened { branch, failed });
+    }
+    tracker
+        .open_pull_request(repo, &branch, &base, CONFIG_MESSAGE, &body)
+        .map(|(number, url)| ConfigProposed { url, number })
+        .map_err(|failed| Proposing::Left { branch, failed })
+}
+
+fn problems(refused: &ConfigErrors) -> Vec<ConfigProblem> {
+    refused
+        .errors
+        .iter()
+        .map(|e| ConfigProblem {
+            field: e.field.clone(),
+            message: e.message.clone(),
+        })
+        .collect()
+}
+
+fn does_not_load(refused: &ConfigErrors) -> Response {
+    let message = redact(&format!(
+        "the {} does not load: {}",
+        config::PATH,
+        refused
+            .errors
+            .iter()
+            .map(|e| e.message.as_str())
+            .collect::<Vec<_>>()
+            .join("; ")
+    ));
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(serde_json::json!({ "error": message, "errors": problems(refused) })),
+    )
+        .into_response()
+}
+
+fn status_of(e: &TrackerError) -> StatusCode {
+    match e {
+        TrackerError::Auth { .. } => StatusCode::CONFLICT,
+        TrackerError::Timeout { .. }
+        | TrackerError::Other {
+            kind: OtherKind::NoAnswer,
+            ..
+        } => StatusCode::GATEWAY_TIMEOUT,
+        _ => StatusCode::BAD_GATEWAY,
+    }
+}
+
+fn tracker_refused(retrier: &dyn Retrier, e: &TrackerError) -> ApiError {
+    ApiError::Rejected(status_of(e), retrier.hide(&e.to_string()))
 }
 
 #[cfg(test)]
@@ -758,5 +1128,984 @@ mod tests {
         assert_eq!(status, 503, "{body}");
         assert!(!body.contains("hunter2"), "{body}");
         assert_eq!(served.settings().projects.len(), 1);
+    }
+
+    mod factory_config {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        use foundry_proto::factory::ProjectFactory;
+
+        use super::*;
+        use crate::attention::Retrier;
+        use crate::factory::config;
+        use crate::factory::github::{Answer, FakeTracker, Tracker};
+        use crate::sync::call::CARRIED;
+
+        const URL: &str = "https://github.com/rawphp/softfac";
+        const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+        const MOVED: &str = "fedcba9876543210fedcba9876543210fedcba98";
+        const BLOB: &str = "89abcdef0123456789abcdef0123456789abcdef";
+        const LOGIN: &str = "tomkaczocha";
+        const TOKEN: &str = "hunter2hunter2hunter2";
+        const TITLE: &str = "chore: update the factory config";
+        const CONFIG: &str = "factory:\n  instructors: [tomkaczocha]\n  base: main\n  provision: []\n  gate:\n    - cargo test\n  limits: { minutes: 60, gate_retries: 1 }\n  autonomy: pr\n";
+        const CHANGED: &str = "factory:\n  instructors: [tomkaczocha]\n  base: main\n  provision: []\n  gate:\n    - cargo fmt --check\n    - cargo test\n  limits: { minutes: 60, gate_retries: 1 }\n  autonomy: pr\n";
+        const BROKEN: &str =
+            "factory:\n  instructors: [tomkaczocha]\n  gate: []\n  autonomy: merge\n";
+
+        struct Tokens {
+            trackers: BTreeMap<String, Arc<FakeTracker>>,
+            asked: Mutex<Vec<String>>,
+        }
+
+        impl Retrier for Tokens {
+            fn tracker(&self, login: &str) -> Option<Arc<dyn Tracker>> {
+                self.asked.lock().unwrap().push(login.to_owned());
+                self.trackers
+                    .get(login)
+                    .map(|fake| fake.clone() as Arc<dyn Tracker>)
+            }
+
+            fn hide(&self, text: &str) -> String {
+                text.replace(TOKEN, "[hidden]")
+            }
+        }
+
+        struct Answers {
+            status: u16,
+            body: &'static str,
+            paths: Arc<Mutex<Vec<String>>>,
+            sent: Arc<Mutex<Vec<Vec<u8>>>>,
+            typed: Arc<Mutex<Vec<Option<String>>>>,
+        }
+
+        impl Dialer for Answers {
+            fn dial(&self, _: &Machine) -> BoxFuture<'static, std::io::Result<Conn>> {
+                let (near, far) = Conn::pair();
+                let (status, body, paths, sent, typed) = (
+                    self.status,
+                    self.body,
+                    self.paths.clone(),
+                    self.sent.clone(),
+                    self.typed.clone(),
+                );
+                tokio::spawn(async move {
+                    let Conn { send, mut recv } = far;
+                    let Some(text) = recv.recv().await else {
+                        return;
+                    };
+                    if let Ok(PeerMessage::Call { call, .. }) = serde_json::from_str(&text) {
+                        sent.lock().unwrap().push(call.body.bytes());
+                        typed.lock().unwrap().push(call.content_type);
+                        paths.lock().unwrap().push(call.path);
+                    }
+                    let hex: String = body.bytes().map(|b| format!("{b:02x}")).collect();
+                    let answer = json!({
+                        "type": "answer",
+                        "status": status,
+                        "body": hex,
+                        "version": 0,
+                    });
+                    let _ = send.send(answer.to_string()).await;
+                });
+                Box::pin(async { Ok(near) })
+            }
+        }
+
+        struct HangsUp;
+
+        impl Dialer for HangsUp {
+            fn dial(&self, _: &Machine) -> BoxFuture<'static, std::io::Result<Conn>> {
+                let (near, far) = Conn::pair();
+                tokio::spawn(async move {
+                    let Conn { send, mut recv } = far;
+                    let _ = recv.recv().await;
+                    drop(send);
+                });
+                Box::pin(async { Ok(near) })
+            }
+        }
+
+        struct Config {
+            _data: tempfile::TempDir,
+            peers: Peers,
+            addr: std::net::SocketAddr,
+            id: ProjectId,
+            fake: Arc<FakeTracker>,
+            tokens: Arc<Tokens>,
+            _server: tokio::task::JoinHandle<()>,
+        }
+
+        struct Setup {
+            repo: &'static str,
+            logins: Option<Vec<&'static str>>,
+            token_for: Option<&'static str>,
+            acting_peer: Option<MachineId>,
+            dialer: Arc<dyn Dialer>,
+        }
+
+        impl Default for Setup {
+            fn default() -> Self {
+                Self {
+                    repo: URL,
+                    logins: Some(vec![LOGIN, "rawphp"]),
+                    token_for: Some(LOGIN),
+                    acting_peer: None,
+                    dialer: Arc::new(NoDial),
+                }
+            }
+        }
+
+        impl Config {
+            async fn new(setup: Setup) -> Self {
+                let data = tempfile::tempdir().unwrap();
+                let me = MachineId::random();
+                let id = ProjectId::random();
+                let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+                let mut held = store.settings().unwrap();
+                held.seq += 1;
+                held.projects.push(Project {
+                    id,
+                    name: "softfac".into(),
+                    repo: setup.repo.into(),
+                });
+                if let Some(logins) = &setup.logins {
+                    held.project_factory.insert(
+                        id,
+                        ProjectFactory {
+                            on: true,
+                            logins: logins.iter().map(|l| l.to_string()).collect(),
+                            ..Default::default()
+                        },
+                    );
+                }
+                if let Some(peer) = setup.acting_peer {
+                    held.machines = vec![Machine {
+                        id: peer,
+                        name: "trilogy-mac".into(),
+                        address: "100.64.0.2".into(),
+                        key: Hex::default(),
+                    }];
+                    held.priority = vec![peer, me];
+                }
+                store.apply_settings(held).unwrap();
+                let store = Arc::new(Mutex::new(store));
+                let peers = Peers::new(me, store.clone(), setup.dialer);
+                let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
+                peers.coordinate(coordinator.clone());
+                let fake = Arc::new(FakeTracker::new());
+                let mut trackers = BTreeMap::new();
+                if let Some(login) = setup.token_for {
+                    trackers.insert(login.to_owned(), fake.clone());
+                }
+                let tokens = Arc::new(Tokens {
+                    trackers,
+                    asked: Mutex::new(Vec::new()),
+                });
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let app = config_router(coordinator, store, peers.clone(), tokens.clone());
+                let server = tokio::spawn(async move {
+                    axum::serve(listener, app).await.unwrap();
+                });
+                Self {
+                    _data: data,
+                    peers,
+                    addr,
+                    id,
+                    fake,
+                    tokens,
+                    _server: server,
+                }
+            }
+
+            fn path(&self) -> String {
+                format!("/api/projects/{}/factory-config", self.id)
+            }
+
+            async fn call(
+                &self,
+                method: &str,
+                path: &str,
+                body: Option<Value>,
+                carried: bool,
+            ) -> (u16, String) {
+                let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
+                let body = body.map(|b| b.to_string()).unwrap_or_default();
+                let marked = if carried {
+                    format!("{CARRIED}: 1\r\n")
+                } else {
+                    String::new()
+                };
+                let request = format!(
+                    "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n{marked}\
+                     Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    self.addr,
+                    body.len()
+                );
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut response = Vec::new();
+                tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut response))
+                    .await
+                    .expect("the routes answer in time")
+                    .unwrap();
+                let response = String::from_utf8(response).unwrap();
+                let (head, body) = response.split_once("\r\n\r\n").unwrap();
+                let body = if head
+                    .to_ascii_lowercase()
+                    .contains("transfer-encoding: chunked")
+                {
+                    unchunked(body)
+                } else {
+                    body.to_owned()
+                };
+                (head.split(' ').nth(1).unwrap().parse().unwrap(), body)
+            }
+
+            async fn read(&self) -> (u16, String) {
+                self.call("GET", &self.path(), None, false).await
+            }
+
+            async fn propose(&self, text: &str, head: &str) -> (u16, String) {
+                self.call(
+                    "POST",
+                    &self.path(),
+                    Some(json!({ "text": text, "head": head })),
+                    false,
+                )
+                .await
+            }
+
+            async fn link(&self, peer: MachineId) {
+                let (ours, theirs) = Conn::pair();
+                tokio::spawn({
+                    let peers = self.peers.clone();
+                    async move { peers.accept(ours).await }
+                });
+                let Conn { send, mut recv } = theirs;
+                let hello = PeerMessage::Hello {
+                    protocol: PROTOCOL,
+                    machine: peer,
+                    versions: BTreeMap::new(),
+                    factory_versions: BTreeMap::new(),
+                };
+                let nothing = PeerMessage::Records {
+                    protocol: PROTOCOL,
+                    records: Vec::new(),
+                };
+                for message in [hello, nothing] {
+                    send.send(serde_json::to_string(&message).unwrap())
+                        .await
+                        .unwrap();
+                }
+                tokio::spawn(async move {
+                    let _send = send;
+                    while recv.recv().await.is_some() {}
+                });
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                while !self.peers.online().contains(&peer) {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "the peer was not heard"
+                    );
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+
+            fn on_github(&self, tip: &str) -> &Self {
+                self.fake
+                    .on(
+                        ["api", "repos/rawphp/softfac"],
+                        Answer::ok(r#"{"default_branch":"main"}"#),
+                    )
+                    .on(
+                        ["api", "repos/rawphp/softfac/git/ref/heads/main"],
+                        Answer::ok(
+                            json!({ "object": { "type": "commit", "sha": tip } }).to_string(),
+                        ),
+                    );
+                self
+            }
+
+            fn holding(&self, text: Option<&str>) -> &Self {
+                let answer = match text {
+                    Some(text) => Answer::ok(
+                        json!({
+                            "type": "file",
+                            "sha": BLOB,
+                            "size": text.len(),
+                            "encoding": "base64",
+                            "content": standard_base64(text),
+                        })
+                        .to_string(),
+                    ),
+                    None => Answer::fail(1, "gh: Not Found (HTTP 404)\n"),
+                };
+                self.fake
+                    .on([String::from("api"), contents_at(HEAD)], answer);
+                self
+            }
+
+            fn writes(&self) -> Vec<Vec<String>> {
+                self.fake
+                    .calls()
+                    .into_iter()
+                    .filter(|call| call.iter().any(|arg| arg == "-X"))
+                    .collect()
+            }
+        }
+
+        fn unchunked(body: &str) -> String {
+            let mut out = String::new();
+            let mut rest = body;
+            while let Some((size, after)) = rest.split_once("\r\n") {
+                let size = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
+                if size == 0 {
+                    break;
+                }
+                out.push_str(&after[..size]);
+                rest = after[size..].trim_start_matches("\r\n");
+            }
+            out
+        }
+
+        fn contents_at(sha: &str) -> String {
+            format!("repos/rawphp/softfac/contents/.dw/config.yml?ref={sha}")
+        }
+
+        fn standard_base64(text: &str) -> String {
+            crate::base64::encode(text.as_bytes())
+        }
+
+        fn problems(text: &str) -> Value {
+            let errors = config::parse(text).unwrap_err().errors;
+            assert!(errors.len() > 1, "{errors:?}");
+            Value::Array(
+                errors
+                    .iter()
+                    .map(|e| match &e.field {
+                        Some(field) => json!({ "field": field, "message": e.message }),
+                        None => json!({ "message": e.message }),
+                    })
+                    .collect(),
+            )
+        }
+
+        fn now() -> u64 {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        }
+
+        fn arg<'a>(call: &'a [String], key: &str) -> &'a str {
+            let prefix = format!("{key}=");
+            call.iter()
+                .find_map(|arg| arg.strip_prefix(prefix.as_str()))
+                .unwrap_or_else(|| panic!("no {key} in {call:?}"))
+        }
+
+        #[tokio::test]
+        async fn a_read_answers_the_config_at_the_tip_of_the_default_branch_as_the_first_login() {
+            let served = Config::new(Setup::default()).await;
+            served.on_github(HEAD).holding(Some(CONFIG));
+            let (status, body) = served.read().await;
+            assert_eq!(status, 200, "{body}");
+            let json: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(
+                json,
+                json!({ "text": CONFIG, "head": HEAD, "branch": "main", "errors": [] })
+            );
+            assert_eq!(*served.tokens.asked.lock().unwrap(), [LOGIN]);
+            assert!(served.writes().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_read_of_a_config_that_does_not_load_lists_every_error_parse_gives() {
+            let served = Config::new(Setup::default()).await;
+            served.on_github(HEAD).holding(Some(BROKEN));
+            let (status, body) = served.read().await;
+            assert_eq!(status, 200, "{body}");
+            let json: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(json["text"], BROKEN);
+            assert_eq!(json["errors"], problems(BROKEN));
+        }
+
+        #[tokio::test]
+        async fn a_read_of_an_error_with_no_field_names_no_field() {
+            let served = Config::new(Setup::default()).await;
+            served.on_github(HEAD).holding(Some("factory: [\n"));
+            let (status, body) = served.read().await;
+            assert_eq!(status, 200, "{body}");
+            let json: Value = serde_json::from_str(&body).unwrap();
+            let errors = json["errors"].as_array().unwrap();
+            assert_eq!(errors.len(), 1, "{body}");
+            assert!(errors[0].get("field").is_none(), "{body}");
+            assert!(
+                errors[0]["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("not valid YAML"),
+                "{body}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_read_of_a_missing_config_answers_no_text_and_says_it_is_missing() {
+            let served = Config::new(Setup::default()).await;
+            served.on_github(HEAD).holding(None);
+            let (status, body) = served.read().await;
+            assert_eq!(status, 200, "{body}");
+            let json: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(
+                json,
+                json!({
+                    "text": "",
+                    "head": HEAD,
+                    "branch": "main",
+                    "errors": [{ "message": "the .dw/config.yml on main is missing" }],
+                })
+            );
+        }
+
+        #[tokio::test]
+        async fn an_unknown_project_is_404_and_reads_nothing() {
+            let served = Config::new(Setup::default()).await;
+            let path = format!("/api/projects/{}/factory-config", ProjectId::random());
+            let (status, body) = served.call("GET", &path, None, false).await;
+            assert_eq!(status, 404, "{body}");
+            let (status, body) = served
+                .call(
+                    "POST",
+                    &path,
+                    Some(json!({ "text": CHANGED, "head": HEAD })),
+                    false,
+                )
+                .await;
+            assert_eq!(status, 404, "{body}");
+            assert!(served.fake.calls().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_project_whose_repo_is_not_on_github_is_422_and_reads_nothing() {
+            let served = Config::new(Setup {
+                repo: "https://gitlab.com/rawphp/softfac",
+                ..Setup::default()
+            })
+            .await;
+            let (status, body) = served.read().await;
+            assert_eq!(status, 422, "{body}");
+            let (status, body) = served.propose(CHANGED, HEAD).await;
+            assert_eq!(status, 422, "{body}");
+            assert!(served.fake.calls().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_project_with_no_factory_login_is_409_and_reads_nothing() {
+            for logins in [None, Some(Vec::new())] {
+                let served = Config::new(Setup {
+                    logins,
+                    ..Setup::default()
+                })
+                .await;
+                let (status, body) = served.read().await;
+                assert_eq!(status, 409, "{body}");
+                let (status, body) = served.propose(CHANGED, HEAD).await;
+                assert_eq!(status, 409, "{body}");
+                assert!(served.fake.calls().is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn a_first_login_this_machine_holds_no_token_for_is_409_naming_it() {
+            let served = Config::new(Setup {
+                token_for: Some("rawphp"),
+                ..Setup::default()
+            })
+            .await;
+            let (status, body) = served.read().await;
+            assert_eq!(status, 409, "{body}");
+            assert!(error_of(&body).contains(LOGIN), "{body}");
+            let (status, body) = served.propose(CHANGED, HEAD).await;
+            assert_eq!(status, 409, "{body}");
+            assert!(error_of(&body).contains(LOGIN), "{body}");
+            assert!(served.fake.calls().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_proposal_parse_refuses_is_422_with_every_error_and_reads_and_writes_nothing() {
+            let served = Config::new(Setup::default()).await;
+            let (status, body) = served.propose(BROKEN, HEAD).await;
+            assert_eq!(status, 422, "{body}");
+            let json: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(json["errors"], problems(BROKEN));
+            assert!(json["error"].as_str().is_some(), "{body}");
+            assert!(served.fake.calls().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_proposal_against_a_head_the_branch_moved_from_is_409_and_writes_nothing() {
+            let served = Config::new(Setup::default()).await;
+            served.on_github(MOVED).holding(Some(CONFIG));
+            let (status, body) = served.propose(CHANGED, HEAD).await;
+            assert_eq!(status, 409, "{body}");
+            assert_eq!(
+                error_of(&body),
+                "the default branch moved since you read the config: look again"
+            );
+            assert!(served.writes().is_empty(), "{:?}", served.fake.calls());
+        }
+
+        #[tokio::test]
+        async fn a_proposal_of_the_text_already_at_head_is_422_nothing_changed() {
+            let served = Config::new(Setup::default()).await;
+            served.on_github(HEAD).holding(Some(CONFIG));
+            let (status, body) = served.propose(CONFIG, HEAD).await;
+            assert_eq!(status, 422, "{body}");
+            assert_eq!(error_of(&body), "nothing changed");
+            assert!(served.writes().is_empty(), "{:?}", served.fake.calls());
+        }
+
+        #[tokio::test]
+        async fn a_proposal_commits_to_a_new_branch_at_head_and_opens_a_pull_request_into_the_default_branch()
+         {
+            let served = Config::new(Setup::default()).await;
+            served
+                .on_github(HEAD)
+                .holding(Some(CONFIG))
+                .holding(Some(CONFIG));
+            served
+                .fake
+                .then(Answer::ok("{}"))
+                .then(Answer::ok("{}"))
+                .then(Answer::ok(
+                    r#"{"number":51,"html_url":"https://github.com/rawphp/softfac/pull/51"}"#,
+                ));
+            let before = now();
+            let (status, body) = served.propose(CHANGED, HEAD).await;
+            let after = now();
+            assert_eq!(status, 200, "{body}");
+            let json: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(
+                json,
+                json!({ "url": "https://github.com/rawphp/softfac/pull/51", "number": 51 })
+            );
+            let writes = served.writes();
+            assert_eq!(writes.len(), 3, "{writes:?}");
+            let made = arg(&writes[0], "ref");
+            let branch = made.strip_prefix("refs/heads/").unwrap();
+            let seconds: u64 = branch
+                .strip_prefix("foundry/config-")
+                .unwrap_or_else(|| panic!("{branch}"))
+                .parse()
+                .unwrap();
+            assert!((before..=after).contains(&seconds), "{seconds}");
+            assert_eq!(arg(&writes[0], "sha"), HEAD);
+            assert_eq!(writes[1][3], "repos/rawphp/softfac/contents/.dw/config.yml");
+            assert_eq!(arg(&writes[1], "message"), TITLE);
+            assert_eq!(arg(&writes[1], "content"), standard_base64(CHANGED));
+            assert_eq!(arg(&writes[1], "branch"), branch);
+            assert_eq!(arg(&writes[1], "sha"), BLOB);
+            assert_eq!(writes[2][3], "repos/rawphp/softfac/pulls");
+            assert_eq!(arg(&writes[2], "title"), TITLE);
+            assert_eq!(arg(&writes[2], "head"), branch);
+            assert_eq!(arg(&writes[2], "base"), "main");
+            assert_eq!(*served.tokens.asked.lock().unwrap(), [LOGIN]);
+        }
+
+        #[tokio::test]
+        async fn a_proposal_for_a_branch_with_no_config_creates_the_file() {
+            let served = Config::new(Setup::default()).await;
+            served.on_github(HEAD).holding(None).holding(None);
+            served
+                .fake
+                .then(Answer::ok("{}"))
+                .then(Answer::ok("{}"))
+                .then(Answer::ok(
+                    r#"{"number":52,"html_url":"https://github.com/rawphp/softfac/pull/52"}"#,
+                ));
+            let (status, body) = served.propose(CHANGED, HEAD).await;
+            assert_eq!(status, 200, "{body}");
+            let writes = served.writes();
+            assert_eq!(writes.len(), 3, "{writes:?}");
+            assert!(
+                !writes[1].iter().any(|arg| arg.starts_with("sha=")),
+                "{writes:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_token_in_a_github_failure_reaches_neither_the_answer_nor_a_log_line() {
+            let logged = crate::test_log::Logged::everywhere();
+            let served = Config::new(Setup::default()).await;
+            served
+                .on_github(HEAD)
+                .holding(Some(CONFIG))
+                .holding(Some(CONFIG));
+            let refusal = format!("gh: token {TOKEN} was refused (HTTP 422)\n");
+            served
+                .fake
+                .then(Answer::ok("{}"))
+                .then(Answer::fail(1, &refusal));
+            let (status, body) = served.propose(CHANGED, HEAD).await;
+            assert_eq!(status, 502, "{body}");
+            assert!(!body.contains(TOKEN), "{body}");
+            assert!(body.contains("[hidden]"), "{body}");
+            let unanswered = Config::new(Setup::default()).await;
+            ready_to_write(&unanswered);
+            unanswered
+                .fake
+                .then(Answer::ok("{}"))
+                .then(Answer::ok("{}"))
+                .then(Answer::fail(
+                    1,
+                    format!("gh: token {TOKEN} met a Server Error (HTTP 502)\n"),
+                ));
+            let (status, body) = unanswered.propose(CHANGED, HEAD).await;
+            assert_eq!(status, 502, "{body}");
+            assert!(!body.contains(TOKEN), "{body}");
+            assert!(body.contains("[hidden]"), "{body}");
+            let read = Config::new(Setup::default()).await;
+            read.fake
+                .on(["api", "repos/rawphp/softfac"], Answer::fail(1, &refusal));
+            let (status, body) = read.read().await;
+            assert_eq!(status, 502, "{body}");
+            assert!(!body.contains(TOKEN), "{body}");
+            assert!(body.contains("[hidden]"), "{body}");
+            assert!(!logged.text().contains(TOKEN));
+        }
+
+        #[tokio::test]
+        async fn a_machine_that_does_not_act_carries_a_read_and_a_proposal_to_the_one_that_does() {
+            let peer = MachineId::random();
+            let paths = Arc::new(Mutex::new(Vec::new()));
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let typed = Arc::new(Mutex::new(Vec::new()));
+            let answered = r#"{"url":"https://github.com/rawphp/softfac/pull/9","number":9}"#;
+            let served = Config::new(Setup {
+                acting_peer: Some(peer),
+                dialer: Arc::new(Answers {
+                    status: 200,
+                    body: answered,
+                    paths: paths.clone(),
+                    sent: sent.clone(),
+                    typed: typed.clone(),
+                }),
+                ..Setup::default()
+            })
+            .await;
+            served.link(peer).await;
+            let (status, body) = served.read().await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(body, answered);
+            let (status, body) = served.propose(CHANGED, HEAD).await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(body, answered);
+            assert_eq!(
+                *paths.lock().unwrap(),
+                [format!("{}/read", served.path()), served.path()]
+            );
+            let carried: Value = serde_json::from_slice(&sent.lock().unwrap()[1]).unwrap();
+            assert_eq!(carried, json!({ "text": CHANGED, "head": HEAD }));
+            assert_eq!(
+                *typed.lock().unwrap(),
+                [None, Some("application/json".to_owned())]
+            );
+            assert!(served.fake.calls().is_empty());
+            assert!(served.tokens.asked.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_carried_proposal_whose_answer_is_lost_is_504_saying_a_branch_and_pull_request_may_be_open()
+         {
+            let peer = MachineId::random();
+            let served = Config::new(Setup {
+                acting_peer: Some(peer),
+                dialer: Arc::new(HangsUp),
+                ..Setup::default()
+            })
+            .await;
+            served.link(peer).await;
+            let (status, body) = served.propose(CHANGED, HEAD).await;
+            assert_eq!(status, 504, "{body}");
+            let said = error_of(&body);
+            assert!(said.contains("trilogy-mac"), "{said}");
+            assert!(said.contains("foundry/config-"), "{said}");
+            assert!(said.contains("pull request"), "{said}");
+            assert!(said.contains("before proposing again"), "{said}");
+            let (status, body) = served.read().await;
+            assert_eq!(status, 504, "{body}");
+            assert!(!error_of(&body).contains("pull request"), "{body}");
+            assert!(served.fake.calls().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_carried_request_on_a_machine_that_no_longer_acts_is_503_and_not_carried_on() {
+            let peer = MachineId::random();
+            let paths = Arc::new(Mutex::new(Vec::new()));
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let served = Config::new(Setup {
+                acting_peer: Some(peer),
+                dialer: Arc::new(Answers {
+                    status: 200,
+                    body: "{}",
+                    paths: paths.clone(),
+                    sent: sent.clone(),
+                    typed: Arc::new(Mutex::new(Vec::new())),
+                }),
+                ..Setup::default()
+            })
+            .await;
+            served.link(peer).await;
+            let read = format!("{}/read", served.path());
+            let (status, body) = served.call("POST", &read, None, true).await;
+            assert_eq!(status, 503, "{body}");
+            assert!(error_of(&body).contains("no longer acts"), "{body}");
+            let (status, body) = served
+                .call(
+                    "POST",
+                    &served.path(),
+                    Some(json!({ "text": CHANGED, "head": HEAD })),
+                    true,
+                )
+                .await;
+            assert_eq!(status, 503, "{body}");
+            assert!(error_of(&body).contains("no longer acts"), "{body}");
+            assert!(paths.lock().unwrap().is_empty());
+            assert!(served.fake.calls().is_empty());
+        }
+
+        fn ready_to_write(served: &Config) {
+            served
+                .on_github(HEAD)
+                .holding(Some(CONFIG))
+                .holding(Some(CONFIG));
+        }
+
+        fn branch_made(served: &Config) -> String {
+            let writes = served.writes();
+            arg(&writes[0], "ref")
+                .strip_prefix("refs/heads/")
+                .unwrap_or_else(|| panic!("{writes:?}"))
+                .to_owned()
+        }
+
+        fn no_deletes_or_pulls_after(served: &Config, writes: usize) {
+            let made = served.writes();
+            assert_eq!(made.len(), writes, "{made:?}");
+            assert!(
+                !made
+                    .iter()
+                    .any(|call| call.iter().any(|arg| arg == "DELETE")),
+                "{made:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_proposal_larger_than_a_config_may_be_is_422_and_reads_nothing() {
+            let served = Config::new(Setup::default()).await;
+            let size = usize::try_from(crate::factory::github::read::MAX_FILE_BYTES).unwrap() + 1;
+            let text = format!("{CHANGED}#{}\n", "x".repeat(size));
+            let (status, body) = served.propose(&text, HEAD).await;
+            assert_eq!(status, 422, "{body}");
+            assert!(error_of(&body).contains("bytes"), "{body}");
+            assert!(served.fake.calls().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_proposal_of_exactly_the_most_a_config_may_be_passes_the_size_check() {
+            let served = Config::new(Setup::default()).await;
+            served.on_github(MOVED);
+            let most = usize::try_from(crate::factory::github::read::MAX_FILE_BYTES).unwrap();
+            let text = format!("{CHANGED}#{}\n", "x".repeat(most - CHANGED.len() - 2));
+            assert_eq!(text.len(), most);
+            let (status, body) = served.propose(&text, HEAD).await;
+            assert_eq!(status, 409, "{body}");
+        }
+
+        #[tokio::test]
+        async fn a_branch_github_gives_no_answer_to_is_504_naming_it() {
+            let served = Config::new(Setup::default()).await;
+            ready_to_write(&served);
+            served.fake.then(Answer::TimedOut);
+            let (status, body) = served.propose(CHANGED, HEAD).await;
+            assert_eq!(status, 504, "{body}");
+            assert!(error_of(&body).contains(&branch_made(&served)), "{body}");
+            no_deletes_or_pulls_after(&served, 1);
+        }
+
+        #[tokio::test]
+        async fn a_commit_github_refuses_is_502_naming_the_branch_and_opens_no_pull_request() {
+            let served = Config::new(Setup::default()).await;
+            ready_to_write(&served);
+            served
+                .fake
+                .then(Answer::ok("{}"))
+                .then(Answer::fail(1, "gh: sha does not match (HTTP 409)\n"));
+            let (status, body) = served.propose(CHANGED, HEAD).await;
+            assert_eq!(status, 502, "{body}");
+            assert!(error_of(&body).contains(&branch_made(&served)), "{body}");
+            assert!(
+                error_of(&body).contains("no pull request was opened"),
+                "{body}"
+            );
+            assert!(!error_of(&body).contains("may be open"), "{body}");
+            no_deletes_or_pulls_after(&served, 2);
+        }
+
+        #[tokio::test]
+        async fn a_pull_request_github_refuses_is_502_naming_the_branch_and_deletes_nothing() {
+            let served = Config::new(Setup::default()).await;
+            ready_to_write(&served);
+            served
+                .fake
+                .then(Answer::ok("{}"))
+                .then(Answer::ok("{}"))
+                .then(Answer::fail(1, "gh: Validation Failed (HTTP 422)\n"));
+            let (status, body) = served.propose(CHANGED, HEAD).await;
+            assert_eq!(status, 502, "{body}");
+            assert!(error_of(&body).contains(&branch_made(&served)), "{body}");
+            assert!(error_of(&body).contains("may be open"), "{body}");
+            no_deletes_or_pulls_after(&served, 3);
+        }
+
+        #[tokio::test]
+        async fn a_pull_request_github_gives_no_answer_to_is_504_and_a_5xx_is_502_naming_the_branch_it_keeps()
+         {
+            for (unanswered, expected) in [
+                (Answer::fail(1, "gh: HTTP 502\n"), 502),
+                (Answer::fail(1, "gh: Server Error (HTTP 500)\n"), 502),
+                (Answer::TimedOut, 504),
+            ] {
+                let served = Config::new(Setup::default()).await;
+                ready_to_write(&served);
+                served
+                    .fake
+                    .then(Answer::ok("{}"))
+                    .then(Answer::ok("{}"))
+                    .then(unanswered);
+                let (status, body) = served.propose(CHANGED, HEAD).await;
+                assert_eq!(status, expected, "{body}");
+                assert!(error_of(&body).contains(&branch_made(&served)), "{body}");
+                no_deletes_or_pulls_after(&served, 3);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_token_github_refuses_at_the_branch_the_commit_or_the_pull_request_is_409_naming_the_branch()
+         {
+            for refused_at in 0..3 {
+                let served = Config::new(Setup::default()).await;
+                ready_to_write(&served);
+                for _ in 0..refused_at {
+                    served.fake.then(Answer::ok("{}"));
+                }
+                served
+                    .fake
+                    .then(Answer::fail(1, "gh: Bad credentials (HTTP 401)\n"));
+                let (status, body) = served.propose(CHANGED, HEAD).await;
+                assert_eq!(status, 409, "step {refused_at}: {body}");
+                assert!(
+                    error_of(&body).contains(&branch_made(&served)),
+                    "step {refused_at}: {body}"
+                );
+                no_deletes_or_pulls_after(&served, refused_at + 1);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_token_github_refuses_is_409_and_one_it_gives_no_answer_with_is_504() {
+            let served = Config::new(Setup::default()).await;
+            served.fake.on(
+                ["api", "repos/rawphp/softfac"],
+                Answer::fail(1, "gh: Bad credentials (HTTP 401)\n"),
+            );
+            let (status, body) = served.read().await;
+            assert_eq!(status, 409, "{body}");
+            let served = Config::new(Setup::default()).await;
+            served
+                .fake
+                .on(["api", "repos/rawphp/softfac"], Answer::TimedOut);
+            let (status, body) = served.read().await;
+            assert_eq!(status, 504, "{body}");
+            for refused in [
+                "gh: Validation Failed (HTTP 422)\n",
+                "gh: HTTP 503\n",
+                "gh: Server Error (HTTP 500)\n",
+                "gh: HTTP 5021\n",
+                "gh: HTTP 50\n",
+            ] {
+                let served = Config::new(Setup::default()).await;
+                served
+                    .fake
+                    .on(["api", "repos/rawphp/softfac"], Answer::fail(1, refused));
+                let (status, body) = served.read().await;
+                assert_eq!(status, 502, "{body}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_config_github_gives_no_answer_or_a_5xx_for_is_never_read_as_missing() {
+            for (unanswered, expected) in [
+                (Answer::fail(1, "gh: Server Error (HTTP 500)\n"), 502),
+                (Answer::TimedOut, 504),
+            ] {
+                let served = Config::new(Setup::default()).await;
+                served.on_github(HEAD);
+                served
+                    .fake
+                    .on([String::from("api"), contents_at(HEAD)], unanswered);
+                let (status, body) = served.read().await;
+                assert_eq!(status, expected, "{body}");
+                assert!(!body.contains("missing"), "{body}");
+                assert!(!body.contains("\"text\""), "{body}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_proposal_whose_config_github_gives_no_answer_or_a_5xx_for_writes_nothing() {
+            for (unanswered, expected) in [
+                (Answer::fail(1, "gh: Server Error (HTTP 500)\n"), 502),
+                (Answer::TimedOut, 504),
+            ] {
+                let served = Config::new(Setup::default()).await;
+                served.on_github(HEAD);
+                served
+                    .fake
+                    .on([String::from("api"), contents_at(HEAD)], unanswered);
+                let (status, body) = served.propose(CHANGED, HEAD).await;
+                assert_eq!(status, expected, "{body}");
+                assert!(served.writes().is_empty(), "{:?}", served.writes());
+            }
+        }
+
+        #[tokio::test]
+        async fn a_carried_request_on_the_machine_that_acts_is_served_there() {
+            let served = Config::new(Setup::default()).await;
+            served.on_github(HEAD).holding(Some(CONFIG));
+            let read = format!("{}/read", served.path());
+            let (status, body) = served.call("POST", &read, None, true).await;
+            assert_eq!(status, 200, "{body}");
+            let json: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(json["text"], CONFIG);
+            ready_to_write(&served);
+            served
+                .fake
+                .then(Answer::ok("{}"))
+                .then(Answer::ok("{}"))
+                .then(Answer::ok(
+                    r#"{"number":53,"html_url":"https://github.com/rawphp/softfac/pull/53"}"#,
+                ));
+            let (status, body) = served
+                .call(
+                    "POST",
+                    &served.path(),
+                    Some(json!({ "text": CHANGED, "head": HEAD })),
+                    true,
+                )
+                .await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["number"], 53);
+        }
     }
 }

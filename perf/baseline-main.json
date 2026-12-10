@@ -1,0 +1,214 @@
+{
+  "generated_at": "2026-12-10T00:56:42.279Z",
+  "branch": "perf/00-benchmark-harness",
+  "commit": "b88b4e98",
+  "base_commit": "1aa80bd2",
+  "scale": 1,
+  "results": [
+    {
+      "id": "s1_web_ws_burst",
+      "surface": "surface1_web_ui",
+      "unit": "ms",
+      "iterations": 7,
+      "p50_ms": 95.647,
+      "p95_ms": 118.008,
+      "mean_ms": 98.322,
+      "min_ms": 87.781,
+      "max_ms": 118.008,
+      "samples_ms": [
+        87.781,
+        90.051,
+        92.809,
+        95.647,
+        98.065,
+        105.89,
+        118.008
+      ]
+    },
+    {
+      "id": "s1_web_view_switch",
+      "surface": "surface1_web_ui",
+      "unit": "ms",
+      "iterations": 7,
+      "p50_ms": 54.1,
+      "p95_ms": 56.9,
+      "mean_ms": 53.914,
+      "min_ms": 50.3,
+      "max_ms": 56.9,
+      "samples_ms": [
+        50.3,
+        51.9,
+        52.4,
+        54.1,
+        55.7,
+        56.1,
+        56.9
+      ]
+    },
+    {
+      "id": "s2_terminal_attach_redraw",
+      "surface": "surface2_terminal",
+      "unit": "ms",
+      "iterations": 5,
+      "p50_ms": 72.215,
+      "p95_ms": 76.375,
+      "mean_ms": 72.437,
+      "min_ms": 70.602,
+      "max_ms": 76.375,
+      "samples_ms": [
+        70.602,
+        70.636,
+        72.215,
+        72.356,
+        76.375
+      ]
+    },
+    {
+      "id": "s2_terminal_streaming_fanout",
+      "surface": "surface2_terminal",
+      "unit": "ms",
+      "iterations": 5,
+      "p50_ms": 69.669,
+      "p95_ms": 82.106,
+      "mean_ms": 71.772,
+      "min_ms": 68.372,
+      "max_ms": 82.106,
+      "samples_ms": [
+        68.372,
+        68.872,
+        69.669,
+        69.839,
+        82.106
+      ]
+    },
+    {
+      "id": "s3_api_state_and_attention",
+      "surface": "surface3_api_store_sync",
+      "unit": "ms",
+      "iterations": 6,
+      "p50_ms": 19.314,
+      "p95_ms": 19.576,
+      "mean_ms": 19.343,
+      "min_ms": 19.228,
+      "max_ms": 19.576,
+      "samples_ms": [
+        19.228,
+        19.238,
+        19.311,
+        19.314,
+        19.39,
+        19.576
+      ]
+    },
+    {
+      "id": "s3_api_ws_event_fanout",
+      "surface": "surface3_api_store_sync",
+      "unit": "ms",
+      "iterations": 6,
+      "p50_ms": 199.774,
+      "p95_ms": 202.099,
+      "mean_ms": 188.21,
+      "min_ms": 130.327,
+      "max_ms": 202.099,
+      "samples_ms": [
+        130.327,
+        198.041,
+        198.93,
+        199.774,
+        200.089,
+        202.099
+      ]
+    },
+    {
+      "id": "s3_sqlite_queries_and_usage",
+      "surface": "surface3_api_store_sync",
+      "unit": "ms",
+      "iterations": 6,
+      "p50_ms": 14.911,
+      "p95_ms": 15.257,
+      "mean_ms": 14.91,
+      "min_ms": 14.62,
+      "max_ms": 15.257,
+      "samples_ms": [
+        14.62,
+        14.796,
+        14.862,
+        14.911,
+        15.012,
+        15.257
+      ]
+    },
+    {
+      "id": "s3_peer_sync_factory_catchup",
+      "surface": "surface3_api_store_sync",
+      "unit": "ms",
+      "iterations": 4,
+      "p50_ms": 91.021,
+      "p95_ms": 98.533,
+      "mean_ms": 89.855,
+      "min_ms": 81.624,
+      "max_ms": 98.533,
+      "samples_ms": [
+        81.624,
+        88.242,
+        91.021,
+        98.533
+      ]
+    },
+    {
+      "id": "s4_workspace_create",
+      "surface": "surface4_startup",
+      "unit": "ms",
+      "iterations": 6,
+      "p50_ms": 190.81,
+      "p95_ms": 195.41,
+      "mean_ms": 190.162,
+      "min_ms": 184.758,
+      "max_ms": 195.41,
+      "samples_ms": [
+        184.758,
+        187.78,
+        190.194,
+        190.81,
+        192.019,
+        195.41
+      ]
+    },
+    {
+      "id": "s4_session_skills_startup",
+      "surface": "surface4_startup",
+      "unit": "ms",
+      "iterations": 4,
+      "p50_ms": 42.686,
+      "p95_ms": 43.02,
+      "mean_ms": 42.112,
+      "min_ms": 40.96,
+      "max_ms": 43.02,
+      "samples_ms": [
+        40.96,
+        41.783,
+        42.686,
+        43.02
+      ]
+    },
+    {
+      "id": "s4_factory_pass_and_ledger",
+      "surface": "surface4_startup",
+      "unit": "ms",
+      "iterations": 6,
+      "p50_ms": 19.621,
+      "p95_ms": 21.078,
+      "mean_ms": 19.581,
+      "min_ms": 18.647,
+      "max_ms": 21.078,
+      "samples_ms": [
+        18.647,
+        19.093,
+        19.408,
+        19.621,
+        19.64,
+        21.078
+      ]
+    }
+  ]
+}

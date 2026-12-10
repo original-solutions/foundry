@@ -12,7 +12,11 @@ use std::str::FromStr;
 use foundry_proto::factory::{RunId, TurnMode};
 use serde::Deserialize;
 
-use super::read::{FactoryIdentity, gh_json, gh_pages, pull_request};
+use super::gh::invalid_argument;
+use super::read::{
+    FactoryIdentity, gh_json, gh_pages, is_branch_path, is_plain_file_path, is_plain_ref_name,
+    is_safe_branch_name, pull_request,
+};
 use super::{Commenting, Gh, OtherKind, TextCheck, Tracker, TrackerError};
 use crate::factory::lifecycle::State;
 use crate::factory::text;
@@ -582,6 +586,111 @@ pub fn mark_pr_draft<G: Gh + ?Sized>(gh: &G, repo: &str, pr: u64) -> Result<(), 
         Ok(Some(pull)) if !pull.open => Ok(()),
         _ => Err(original),
     }
+}
+
+#[derive(Deserialize)]
+struct Blob {
+    sha: String,
+}
+
+#[derive(Deserialize)]
+struct Opened {
+    number: u64,
+    html_url: String,
+}
+
+fn is_plain_branch(branch: &str) -> bool {
+    is_branch_path(branch) && is_safe_branch_name(branch)
+}
+
+pub fn put_file<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    from_sha: &str,
+    branch: &str,
+    path: &str,
+    text: &str,
+    message: &str,
+) -> Result<(), TrackerError> {
+    if !is_plain_file_path(path) {
+        return Err(invalid_argument(path, "a plain file path"));
+    }
+    if !text::is_commit_id(from_sha) {
+        return Err(invalid_argument(from_sha, "a full commit id"));
+    }
+    if !is_plain_branch(branch) {
+        return Err(invalid_argument(branch, "a plain branch name"));
+    }
+    let read = vec![
+        "api".to_string(),
+        format!("repos/{repo}/contents/{path}?ref={from_sha}"),
+    ];
+    let replaced = match gh_json::<Blob, _>(gh, &read, "the file's blob sha") {
+        Ok(blob) => Some(blob.sha),
+        Err(TrackerError::NotFound { .. }) => None,
+        Err(error) => return Err(error),
+    };
+    call(
+        gh,
+        &[
+            "api".to_string(),
+            "-X".to_string(),
+            "POST".to_string(),
+            format!("repos/{repo}/git/refs"),
+            "-f".to_string(),
+            format!("ref=refs/heads/{branch}"),
+            "-f".to_string(),
+            format!("sha={from_sha}"),
+        ],
+    )?;
+    let mut commit = vec![
+        "api".to_string(),
+        "-X".to_string(),
+        "PUT".to_string(),
+        format!("repos/{repo}/contents/{path}"),
+        "-f".to_string(),
+        format!("message={message}"),
+        "-f".to_string(),
+        format!("content={}", crate::base64::encode(text.as_bytes())),
+        "-f".to_string(),
+        format!("branch={branch}"),
+    ];
+    if let Some(blob) = replaced {
+        commit.push("-f".to_string());
+        commit.push(format!("sha={blob}"));
+    }
+    call(gh, &commit)
+}
+
+pub fn open_pull_request<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    head: &str,
+    base: &str,
+    title: &str,
+    body: &str,
+) -> Result<(u64, String), TrackerError> {
+    for name in [head, base] {
+        if !is_plain_ref_name(name) {
+            return Err(invalid_argument(name, "a plain branch name"));
+        }
+    }
+    let args = vec![
+        "api".to_string(),
+        "-X".to_string(),
+        "POST".to_string(),
+        format!("repos/{repo}/pulls"),
+        "-f".to_string(),
+        format!("title={title}"),
+        "-f".to_string(),
+        format!("head={head}"),
+        "-f".to_string(),
+        format!("base={base}"),
+        "-f".to_string(),
+        format!("body={body}"),
+    ];
+    let opened: Opened = gh_json(gh, &args, "the pull request's number and url")?;
+    Ok((opened.number, opened.html_url))
 }
 
 #[cfg(test)]
@@ -2304,6 +2413,295 @@ mod as_posted_body_form {
         assert_eq!(
             as_posted_body("  said\r\nmore \r\n\r\n<!-- m -->\r\n \n"),
             "  said\nmore \n\n<!-- m -->"
+        );
+    }
+}
+
+#[cfg(test)]
+mod proposing_a_file {
+    use std::sync::Arc;
+
+    use crate::factory::github::{Answer, FakeTracker, Hiding, OtherKind, Tracker, TrackerError};
+
+    const REPO: &str = "rawphp/softfac";
+    const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+    const BLOB: &str = "89abcdef0123456789abcdef0123456789abcdef";
+    const BRANCH: &str = "foundry/config-1765324800";
+    const TEXT: &str = "factory:\n  gate: []\n";
+    const ENCODED: &str = "ZmFjdG9yeToKICBnYXRlOiBbXQo=";
+    const MESSAGE: &str = "chore: update the factory config";
+
+    fn args(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|part| part.to_string()).collect()
+    }
+
+    fn read_call() -> Vec<String> {
+        args(&[
+            "api",
+            "repos/rawphp/softfac/contents/.dw/config.yml?ref=0123456789abcdef0123456789abcdef01234567",
+        ])
+    }
+
+    fn branch_call() -> Vec<String> {
+        args(&[
+            "api",
+            "-X",
+            "POST",
+            "repos/rawphp/softfac/git/refs",
+            "-f",
+            "ref=refs/heads/foundry/config-1765324800",
+            "-f",
+            "sha=0123456789abcdef0123456789abcdef01234567",
+        ])
+    }
+
+    fn commit_call(content: &str, blob: Option<&str>) -> Vec<String> {
+        let mut call = args(&[
+            "api",
+            "-X",
+            "PUT",
+            "repos/rawphp/softfac/contents/.dw/config.yml",
+            "-f",
+            "message=chore: update the factory config",
+            "-f",
+        ]);
+        call.push(format!("content={content}"));
+        call.extend(args(&["-f", "branch=foundry/config-1765324800"]));
+        if let Some(blob) = blob {
+            call.extend(args(&["-f", &format!("sha={blob}")]));
+        }
+        call
+    }
+
+    fn file_reply() -> String {
+        format!(
+            "{{\"type\":\"file\",\"sha\":\"{BLOB}\",\"size\":3,\"encoding\":\"base64\",\"content\":\"YWJj\"}}"
+        )
+    }
+
+    fn not_found() -> Answer {
+        Answer::fail(1, "gh: Not Found (HTTP 404)\n")
+    }
+
+    fn kind_of(error: &TrackerError) -> Option<OtherKind> {
+        match error {
+            TrackerError::Other { kind, .. } => Some(*kind),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn put_file_replaces_a_file_on_a_new_branch_made_at_the_sha_naming_the_blob_it_replaces() {
+        let fake = FakeTracker::new();
+        fake.on(read_call(), Answer::ok(file_reply()))
+            .on(branch_call(), Answer::ok("{}"))
+            .on(commit_call(ENCODED, Some(BLOB)), Answer::ok("{}"));
+        fake.put_file(REPO, HEAD, BRANCH, ".dw/config.yml", TEXT, MESSAGE)
+            .unwrap();
+        assert_eq!(
+            fake.calls(),
+            vec![read_call(), branch_call(), commit_call(ENCODED, Some(BLOB))]
+        );
+    }
+
+    #[test]
+    fn put_file_creates_a_file_the_sha_does_not_hold_without_naming_a_blob() {
+        let fake = FakeTracker::new();
+        fake.on(read_call(), not_found())
+            .on(branch_call(), Answer::ok("{}"))
+            .on(commit_call(ENCODED, None), Answer::ok("{}"));
+        fake.put_file(REPO, HEAD, BRANCH, ".dw/config.yml", TEXT, MESSAGE)
+            .unwrap();
+        assert_eq!(
+            fake.calls(),
+            vec![read_call(), branch_call(), commit_call(ENCODED, None)]
+        );
+    }
+
+    #[test]
+    fn put_file_sends_the_text_as_padded_standard_base64() {
+        let fake = FakeTracker::new();
+        fake.on(read_call(), not_found())
+            .on(branch_call(), Answer::ok("{}"))
+            .on(commit_call("76+/eA==", None), Answer::ok("{}"));
+        fake.put_file(REPO, HEAD, BRANCH, ".dw/config.yml", "\u{fbff}x", MESSAGE)
+            .unwrap();
+        assert_eq!(fake.calls()[2], commit_call("76+/eA==", None));
+    }
+
+    #[test]
+    fn put_file_that_cannot_read_the_file_it_replaces_makes_no_branch() {
+        let fake = FakeTracker::answering([Answer::fail(1, "HTTP 422: boom\n")]);
+        let error = fake
+            .put_file(REPO, HEAD, BRANCH, ".dw/config.yml", TEXT, MESSAGE)
+            .unwrap_err();
+        assert_eq!(kind_of(&error), Some(OtherKind::Failed), "{error}");
+        assert_eq!(fake.calls(), vec![read_call()]);
+    }
+
+    #[test]
+    fn put_file_whose_branch_is_refused_commits_nothing() {
+        let fake = FakeTracker::new();
+        fake.on(read_call(), Answer::ok(file_reply())).on(
+            branch_call(),
+            Answer::fail(1, "Reference already exists (HTTP 422)\n"),
+        );
+        let error = fake
+            .put_file(REPO, HEAD, BRANCH, ".dw/config.yml", TEXT, MESSAGE)
+            .unwrap_err();
+        assert_eq!(kind_of(&error), Some(OtherKind::Failed), "{error}");
+        assert_eq!(fake.calls(), vec![read_call(), branch_call()]);
+    }
+
+    #[test]
+    fn put_file_whose_commit_fails_answers_the_commit_error_and_calls_nothing_more() {
+        let fake = FakeTracker::new();
+        fake.on(read_call(), Answer::ok(file_reply()))
+            .on(branch_call(), Answer::ok("{}"))
+            .on(
+                commit_call(ENCODED, Some(BLOB)),
+                Answer::fail(1, "sha does not match (HTTP 409)\n"),
+            );
+        let error = fake
+            .put_file(REPO, HEAD, BRANCH, ".dw/config.yml", TEXT, MESSAGE)
+            .unwrap_err();
+        assert!(error.to_string().contains("sha does not match"), "{error}");
+        assert_eq!(
+            fake.calls(),
+            vec![read_call(), branch_call(), commit_call(ENCODED, Some(BLOB))]
+        );
+    }
+
+    #[test]
+    fn put_file_reads_and_writes_the_same_paths_file_at_reads() {
+        let fake = FakeTracker::new();
+        let read = args(&[
+            "api",
+            "repos/rawphp/softfac/contents/docs/a..b.yml?ref=0123456789abcdef0123456789abcdef01234567",
+        ]);
+        let mut commit = commit_call(ENCODED, None);
+        commit[3] = "repos/rawphp/softfac/contents/docs/a..b.yml".to_owned();
+        fake.on(read, not_found())
+            .on(branch_call(), Answer::ok("{}"))
+            .on(commit, Answer::ok("{}"));
+        fake.put_file(REPO, HEAD, BRANCH, "docs/a..b.yml", TEXT, MESSAGE)
+            .unwrap();
+    }
+
+    #[test]
+    fn put_file_refuses_a_path_a_sha_or_a_branch_that_could_leave_its_place_before_any_call() {
+        let fake = FakeTracker::new();
+        for (sha, branch, path) in [
+            (HEAD, BRANCH, "../config.yml"),
+            (HEAD, BRANCH, ".dw/con fig.yml"),
+            ("main", BRANCH, ".dw/config.yml"),
+            (HEAD, "foundry/../main", ".dw/config.yml"),
+            (HEAD, "-foundry", ".dw/config.yml"),
+            (HEAD, "foundry//config", ".dw/config.yml"),
+            (HEAD, "foundry/con fig", ".dw/config.yml"),
+            (HEAD, "", ".dw/config.yml"),
+        ] {
+            let error = fake
+                .put_file(REPO, sha, branch, path, TEXT, MESSAGE)
+                .unwrap_err();
+            assert_eq!(
+                kind_of(&error),
+                Some(OtherKind::InvalidArgument),
+                "{sha} {branch} {path}: {error}"
+            );
+        }
+        assert!(fake.calls().is_empty());
+    }
+
+    fn pull_call() -> Vec<String> {
+        args(&[
+            "api",
+            "-X",
+            "POST",
+            "repos/rawphp/softfac/pulls",
+            "-f",
+            "title=chore: update the factory config",
+            "-f",
+            "head=foundry/config-1765324800",
+            "-f",
+            "base=main",
+            "-f",
+            "body=Proposed\nthrough Foundry.",
+        ])
+    }
+
+    #[test]
+    fn open_pull_request_answers_the_number_and_url_github_gives() {
+        let fake = FakeTracker::new();
+        fake.on(
+            pull_call(),
+            Answer::ok(
+                "{\"number\":42,\"html_url\":\"https://github.com/rawphp/softfac/pull/42\",\"state\":\"open\"}",
+            ),
+        );
+        let opened = fake
+            .open_pull_request(REPO, BRANCH, "main", MESSAGE, "Proposed\nthrough Foundry.")
+            .unwrap();
+        assert_eq!(
+            opened,
+            (42, "https://github.com/rawphp/softfac/pull/42".to_owned())
+        );
+        assert_eq!(fake.calls(), vec![pull_call()]);
+    }
+
+    #[test]
+    fn open_pull_request_with_an_answer_that_names_no_pull_request_is_a_parse_error() {
+        let fake = FakeTracker::answering([Answer::ok("{\"message\":\"ok\"}")]);
+        let error = fake
+            .open_pull_request(REPO, BRANCH, "main", MESSAGE, "b")
+            .unwrap_err();
+        assert_eq!(kind_of(&error), Some(OtherKind::Parse), "{error}");
+    }
+
+    #[test]
+    fn open_pull_request_refuses_a_branch_name_that_is_an_option_before_any_call() {
+        let fake = FakeTracker::new();
+        for (head, base) in [("-x", "main"), (BRANCH, ""), (BRANCH, "ma in")] {
+            let error = fake
+                .open_pull_request(REPO, head, base, MESSAGE, "b")
+                .unwrap_err();
+            assert_eq!(
+                kind_of(&error),
+                Some(OtherKind::InvalidArgument),
+                "{head} {base}: {error}"
+            );
+        }
+        assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn a_hiding_tracker_puts_a_file_and_opens_a_pull_request_through_the_tracker_it_wraps() {
+        let fake = Arc::new(FakeTracker::new());
+        fake.on(read_call(), not_found())
+            .on(branch_call(), Answer::ok("{}"))
+            .on(commit_call(ENCODED, None), Answer::ok("{}"))
+            .on(
+                pull_call(),
+                Answer::ok(
+                    "{\"number\":7,\"html_url\":\"https://github.com/rawphp/softfac/pull/7\"}",
+                ),
+            );
+        let hiding = Hiding::new(fake.clone(), Arc::new(|text: &str| text.to_owned()));
+        hiding
+            .put_file(REPO, HEAD, BRANCH, ".dw/config.yml", TEXT, MESSAGE)
+            .unwrap();
+        let opened = hiding
+            .open_pull_request(REPO, BRANCH, "main", MESSAGE, "Proposed\nthrough Foundry.")
+            .unwrap();
+        assert_eq!(opened.0, 7);
+        assert_eq!(
+            fake.calls(),
+            vec![
+                read_call(),
+                branch_call(),
+                commit_call(ENCODED, None),
+                pull_call()
+            ]
         );
     }
 }

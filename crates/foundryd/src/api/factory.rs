@@ -12,11 +12,11 @@
 //! reason `no_such_session`, a turn, which is `410` as for a session that no longer runs, and a
 //! create naming another machine, which is `421`.
 //!
-//! - `POST /api/factory/workspaces` `{machine, project, name, checkout, setup, tag}`: makes a
-//!   workspace on `machine` with
-//!   [`Workspaces::create_with`](crate::workspaces::Workspaces::create_with), `201 {id}`. A
-//!   second create with the same `tag` and `name` answers with the first workspace. A workspace
-//!   made whose setup could not be started is still `201`, with an `error` beside the `id`.
+//! - `POST /api/factory/workspaces` `{machine, project, name, checkout, setup, tag, login?}`:
+//!   makes a workspace on `machine`, fetching as `login` when given, `201 {id}`, with
+//!   [`Workspaces::create_as`](crate::workspaces::Workspaces::create_as). A login no factory or
+//!   host of the project that is on names is `422` and makes nothing. A repeat `tag` and `name`
+//!   answers with the first workspace; a setup that could not start is still `201`, with an `error`.
 //! - `POST /api/workspaces/{id}/factory/end`: ends each factory session of the workspace,
 //!   `204`. A forced archive is P1's carried archive route.
 //! - `POST /api/sessions/{id}/factory/message` `{message, only_if_prompts}`: sends `message` to
@@ -406,6 +406,8 @@ struct Create {
     setup: Setup,
     #[serde(default)]
     tag: Option<FactoryTag>,
+    #[serde(default)]
+    login: Option<String>,
 }
 
 async fn create(api: &Api, body: &Bytes) -> Result<Response, ApiError> {
@@ -421,12 +423,13 @@ async fn create(api: &Api, body: &Bytes) -> Result<Response, ApiError> {
     }
     let made = api
         .workspaces
-        .create_with(
+        .create_as(
             create.project,
             &create.name,
             create.checkout,
             create.setup,
             create.tag,
+            create.login,
         )
         .await;
     match made {
@@ -1806,6 +1809,40 @@ async fn project_host(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod create_login {
+        use super::*;
+
+        fn body(login: Option<&str>) -> Bytes {
+            let mut body = serde_json::json!({
+                "machine": uuid::Uuid::from_u128(2).to_string(),
+                "project": uuid::Uuid::from_u128(5).to_string(),
+                "name": "fac/5-2",
+                "checkout": {"kind": "commit", "sha": "0123456789abcdef0123456789abcdef01234567"},
+                "setup": {"kind": "none"},
+            });
+            if let Some(login) = login {
+                body["login"] = login.into();
+            }
+            Bytes::from(body.to_string())
+        }
+
+        #[test]
+        fn a_create_reads_the_login_it_carries() {
+            let Ok(create) = read::<Create>(&body(Some("rawphp"))) else {
+                panic!("a create with a login is read");
+            };
+            assert_eq!(create.login.as_deref(), Some("rawphp"));
+        }
+
+        #[test]
+        fn a_create_from_an_older_build_reads_with_no_login() {
+            let Ok(create) = read::<Create>(&body(None)) else {
+                panic!("a create with no login is read");
+            };
+            assert_eq!(create.login, None);
+        }
+    }
 
     mod turn_api_error {
         use super::*;
