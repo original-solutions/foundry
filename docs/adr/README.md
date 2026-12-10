@@ -107,3 +107,4 @@
 - [105. The background fetch stages apart from the clone](0105-the-background-fetch-stages-apart-from-the-clone.md)
 - [106. Live machine samples stay out of the fleet state](0106-live-machine-samples-stay-out-of-the-fleet-state.md)
 - [107. One shared menu opens for every row and card](0107-one-shared-menu-opens-for-every-row-and-card.md)
+- [108. Workspaces read git state from disk and fall back to git](0108-workspaces-read-git-state-from-disk-and-fall-back-to-git.md)
