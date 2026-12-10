@@ -421,6 +421,7 @@ impl Store {
     pub fn relay_versions(&self) -> Result<BTreeMap<MachineId, u64>, StoreError> {
         self.highest_versions(
             "SELECT owner, MAX(version) FROM factory_records \
+             INDEXED BY factory_records_relay_by_owner \
              WHERE kind IN ('host_session', 'host_workspace') GROUP BY owner ORDER BY owner",
         )
     }
@@ -586,25 +587,27 @@ impl Store {
     /// Every run of `repo` (`owner/name`, in any case) that has an event, once each, in order.
     /// A repo that is not a legal one has no runs.
     pub fn runs_of(&self, repo: &str) -> Result<Vec<RunId>, StoreError> {
-        let Some((repo, from, to)) = run_key_range(repo) else {
+        let Some((repo, mut from, to)) = run_key_range(repo) else {
             return Ok(Vec::new());
         };
         let repo = repo.as_str();
-        let mut query = self.conn.prepare_cached(
-            "SELECT DISTINCT substr(id, 1, instr(id, '/') - 1) FROM factory_records
-             WHERE kind = 'run_event' AND id >= ?1 AND id < ?2",
-        )?;
-        let rows = query.query_map(params![from, to], |row| row.get::<_, String>(0))?;
+        let mut query = self.conn.prepare_cached(WRITER_PROBE)?;
         let mut runs = BTreeSet::new();
-        for text in rows {
-            let text = text?;
+        while let Some(id) =
+            query.query_row(params![from, to], |row| row.get::<_, Option<String>>(0))?
+        {
             counted::add(1);
+            let text = match id.find('/') {
+                Some(slash) => &id[..slash],
+                None => "",
+            };
             let run: RunId = text.parse().map_err(|e: String| {
                 rusqlite::Error::FromSqlConversionFailure(0, Type::Text, e.into())
             })?;
             if run.repo() == repo {
                 runs.insert(run);
             }
+            from = format!("{text}0");
         }
         Ok(runs.into_iter().collect())
     }
