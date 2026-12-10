@@ -696,13 +696,13 @@ pub(crate) async fn store_revision(
         if guard.has_faults() {
             return Ok(None);
         }
-        return guard.revision();
+        return Ok(Some(guard.revision()?));
     }
     on_store(store, |store| {
         if store.has_faults() {
             return Ok(None);
         }
-        store.revision()
+        Ok(Some(store.revision()?))
     })
     .await
 }

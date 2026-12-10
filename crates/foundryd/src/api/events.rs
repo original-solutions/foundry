@@ -1549,6 +1549,35 @@ mod factory_events {
         assert_eq!(fourth.settings.seq, third.settings.seq + 1);
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_events_read_that_notes_a_warning_memo_moves_no_revision_and_wakes_nobody() {
+        let logged = crate::test_log::Logged::everywhere();
+        let served = serve().await;
+        let machine = MachineId::random().to_string();
+        rusqlite::Connection::open(served._dir.path().join("foundry.db"))
+            .unwrap()
+            .execute(
+                "INSERT INTO factory_records (kind, id, owner, version, record)
+                 VALUES ('machine_held', ?1, ?1, 1, '{}')",
+                [&machine],
+            )
+            .unwrap();
+        let mut changes = crate::sync::lock(&served.store).changes();
+        changes.borrow_and_update();
+        let before = crate::sync::lock(&served.store).revision().unwrap();
+        for _ in 0..2 {
+            load_events_meta(&served.api).await.unwrap();
+        }
+        let warned = logged
+            .warnings()
+            .iter()
+            .filter(|warning| warning.contains(&format!("what {machine} holds is left out")))
+            .count();
+        assert_eq!(warned, 1, "{:?}", logged.warnings());
+        assert_eq!(crate::sync::lock(&served.store).revision().unwrap(), before);
+        assert!(!changes.has_changed().unwrap());
+    }
+
     mod heard_without_a_write {
         use foundry_proto::messages::PeerMessage;
 

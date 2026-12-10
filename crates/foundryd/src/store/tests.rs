@@ -277,7 +277,8 @@ fn since_gives_one_owners_records_above_a_version_in_version_order() {
     // Without the index the rows come back in the order they went in (9, 4, 6), so only
     // the query itself can put them in version order.
     store
-        .conn
+        .db
+        .conn()
         .execute("DROP INDEX records_by_owner", [])
         .unwrap();
 
@@ -402,7 +403,8 @@ fn terminal_gives_one_terminal_by_its_id_deleted_or_not() {
 
     // The one row this build cannot read is an error, not an absent terminal.
     store
-        .conn
+        .db
+        .conn()
         .execute(
             "UPDATE records SET record = '{}' WHERE kind = 'terminal' AND id = ?1",
             params![id.to_string()],
@@ -636,11 +638,9 @@ fn the_index_step_runs_over_rows_an_older_build_left_and_that_build_still_opens_
     {
         let mut conn = rusqlite::Connection::open(&path).unwrap();
         migrate(&mut conn, 5).unwrap();
-        let writes = Writes::watch(&mut conn, true).unwrap();
         let mut old = Store {
-            conn,
+            db: db::Db::new(conn),
             usage_rollup: RefCell::new(None),
-            writes,
             faults: Default::default(),
         };
         old.apply(&workspace(owner, 1), owner).unwrap();
@@ -654,9 +654,9 @@ fn the_index_step_runs_over_rows_an_older_build_left_and_that_build_still_opens_
         insert_unreadable(&old, owner, 4, "printer", "not json");
         old.apply_factory(&run_event(owner, 1, &run, 1, 1), owner)
             .unwrap();
-        raw_factory(&old.conn, "run_event", "zz/not-json", 2, "not json");
-        raw_factory(&old.conn, "host_session", "h", 7, "{}");
-        raw_factory(&old.conn, "host_workspace", "w", 5, "not json");
+        raw_factory(old.db.conn(), "run_event", "zz/not-json", 2, "not json");
+        raw_factory(old.db.conn(), "host_session", "h", 7, "{}");
+        raw_factory(old.db.conn(), "host_workspace", "w", 5, "not json");
     }
     let store = Store::open(&path).unwrap();
     assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
@@ -679,11 +679,9 @@ fn the_index_step_runs_over_rows_an_older_build_left_and_that_build_still_opens_
     let mut conn = rusqlite::Connection::open(&path).unwrap();
     migrate(&mut conn, 5).unwrap();
     assert_eq!(user_version(&conn).unwrap(), MIGRATIONS.len());
-    let writes = Writes::watch(&mut conn, true).unwrap();
     let mut older = Store {
-        conn,
+        db: db::Db::new(conn),
         usage_rollup: RefCell::new(None),
-        writes,
         faults: Default::default(),
     };
     let AnyRecord::Workspace(mut gone) = workspace(owner, 10) else {
@@ -695,7 +693,8 @@ fn the_index_step_runs_over_rows_an_older_build_left_and_that_build_still_opens_
         Applied::Stored
     );
     let workspaces: i64 = older
-        .conn
+        .db
+        .conn()
         .query_row(
             "SELECT COUNT(*) FROM records WHERE kind = 'workspace' AND owner = ?1",
             [owner.to_string()],
@@ -734,7 +733,8 @@ fn migrations_run_on_every_earlier_schema_and_keep_what_it_held() {
             "from {earlier}"
         );
         let kept: i64 = store
-            .conn
+            .db
+            .conn()
             .query_row("SELECT x FROM kept_by_the_test", [], |row| row.get(0))
             .unwrap();
         assert_eq!(kept, 42, "from {earlier}");
@@ -753,11 +753,13 @@ fn a_store_opens_in_the_write_ahead_log_with_full_sync() {
     let (_dir, store) = open();
     drop(capture);
     let journal: String = store
-        .conn
+        .db
+        .conn()
         .pragma_query_value(None, "journal_mode", |row| row.get(0))
         .unwrap();
     let synchronous: i64 = store
-        .conn
+        .db
+        .conn()
         .pragma_query_value(None, "synchronous", |row| row.get(0))
         .unwrap();
     assert_eq!(journal, "wal");
@@ -777,11 +779,9 @@ fn a_store_in_the_rollback_journal_keeps_its_records_and_moves_to_the_write_ahea
         conn.execute_batch("PRAGMA journal_mode = DELETE; PRAGMA temp_store = MEMORY;")
             .unwrap();
         migrate(&mut conn, MIGRATIONS.len()).unwrap();
-        let writes = Writes::watch(&mut conn, true).unwrap();
         let mut old = Store {
-            conn,
+            db: db::Db::new(conn),
             usage_rollup: RefCell::new(None),
-            writes,
             faults: Default::default(),
         };
         assert_eq!(
@@ -912,7 +912,8 @@ fn a_file_a_newer_build_migrated_opens_and_keeps_working() {
     let mut store = Store::open(&path).unwrap();
     assert_eq!(store.schema_version().unwrap(), newer);
     let added: i64 = store
-        .conn
+        .db
+        .conn()
         .query_row("SELECT x FROM added_by_a_newer_build", [], |row| row.get(0))
         .unwrap();
     assert_eq!(added, 42);
@@ -1004,7 +1005,8 @@ fn adds_only(step: &str) -> Result<(), String> {
 /// Puts a row this build cannot read into the store, as a newer build would have left it.
 fn insert_unreadable(store: &Store, owner: MachineId, version: u64, kind: &str, body: &str) {
     store
-        .conn
+        .db
+        .conn()
         .execute(
             "INSERT INTO records (kind, id, owner, version, record) VALUES (?1, ?2, ?3, ?4, ?5)",
             rusqlite::params![
@@ -1060,7 +1062,8 @@ fn since_fails_on_a_known_kind_with_a_state_this_build_does_not_know() {
 fn no_column_in_the_schema_holds_a_time() {
     let (_dir, store) = open();
     let mut tables = store
-        .conn
+        .db
+        .conn()
         .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")
         .unwrap();
     let tables: Vec<String> = tables
@@ -1072,7 +1075,8 @@ fn no_column_in_the_schema_holds_a_time() {
     assert!(tables.iter().any(|table| table == "usage"));
     for table in tables.into_iter().filter(|table| table != "usage") {
         let mut columns = store
-            .conn
+            .db
+            .conn()
             .prepare(&format!(
                 "SELECT name, type FROM pragma_table_info('{table}')"
             ))
@@ -1136,11 +1140,13 @@ fn store_opens_with_full_sync_and_temp_tables_in_memory() {
     // FULL, not NORMAL: in the write-ahead log a power cut under NORMAL could lose this
     // machine's last own versions, which peers may already hold.
     let sync_mode: i64 = store
-        .conn
+        .db
+        .conn()
         .pragma_query_value(None, "synchronous", |row| row.get(0))
         .unwrap();
     let temp_store: i64 = store
-        .conn
+        .db
+        .conn()
         .pragma_query_value(None, "temp_store", |row| row.get(0))
         .unwrap();
     assert_eq!(sync_mode, 2); // FULL
@@ -1417,7 +1423,8 @@ fn each_session_read_leaves_out_a_session_row_it_cannot_read() {
         uuid::Uuid::from_u128(71),
     );
     store
-        .conn
+        .db
+        .conn()
         .execute(
             "INSERT INTO records (kind, id, owner, version, record) VALUES ('session', ?1, ?2, 2, ?3)",
             params![
@@ -1440,7 +1447,8 @@ fn each_session_read_leaves_out_a_session_row_it_cannot_read() {
 /// The plan SQLite makes for `sql`, one line per step.
 fn plan(store: &Store, sql: &str) -> Vec<String> {
     let mut query = store
-        .conn
+        .db
+        .conn()
         .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
         .unwrap();
     let count = query.parameter_count();
@@ -1727,7 +1735,8 @@ fn every_factory_kind(owner: MachineId, version: u64) -> Vec<FactoryRecord> {
 
 fn factory_rows(store: &Store) -> i64 {
     store
-        .conn
+        .db
+        .conn()
         .query_row("SELECT COUNT(*) FROM factory_records", [], |row| row.get(0))
         .unwrap()
 }
@@ -1872,7 +1881,8 @@ fn apply_factory_refuses_a_key_another_owner_holds() {
     let claim = turn_record(sender, 9, session, 2);
     let key = claim.key();
     store
-        .conn
+        .db
+        .conn()
         .execute(
             "INSERT INTO factory_records (kind, id, owner, version, record)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1904,7 +1914,8 @@ fn apply_factory_batch_refuses_a_key_another_owner_holds() {
     let claim = turn_record(sender, 9, session, 2);
     let key = claim.key();
     store
-        .conn
+        .db
+        .conn()
         .execute(
             "INSERT INTO factory_records (kind, id, owner, version, record)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -2086,7 +2097,8 @@ fn factory_since_fails_on_a_row_of_a_kind_it_does_not_know() {
     let owner = MachineId::random();
     store.apply_factory(&held(owner, 1, &["a"]), owner).unwrap();
     store
-        .conn
+        .db
+        .conn()
         .execute(
             "INSERT INTO factory_records (kind, id, owner, version, record)
              VALUES ('mystery', 'x', ?1, 2, ?2)",
@@ -2333,7 +2345,8 @@ fn runs_of_reads_the_run_from_the_key_and_never_parses_another_repos_records() {
         .apply_factory(&run_event(owner, 1, &run, 1, 1), owner)
         .unwrap();
     store
-        .conn
+        .db
+        .conn()
         .execute(
             "INSERT INTO factory_records (kind, id, owner, version, record) \
              VALUES ('run_event', ?1, ?2, 2, 'not json')",
@@ -2456,7 +2469,8 @@ fn insert_unreadable_factory(
     });
     assert!(serde_json::from_value::<FactoryRecord>(record.clone()).is_err());
     store
-        .conn
+        .db
+        .conn()
         .execute(
             "INSERT INTO factory_records (kind, id, owner, version, record)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -2531,7 +2545,8 @@ fn highest_generation_fails_on_a_status_whose_generation_it_cannot_read() {
         let mut body = serde_json::to_value(status_body(project, 1, 0)).unwrap();
         body["generation"] = generation.clone();
         store
-            .conn
+            .db
+            .conn()
             .execute(
                 "DELETE FROM factory_records WHERE owner = ?1",
                 params![newer.to_string()],
@@ -2616,7 +2631,8 @@ fn session_turn_fails_on_a_turn_it_cannot_read() {
 fn insert_under_kind(store: &Store, kind: &str, id: &str, record: &FactoryRecord) {
     assert_ne!(record.body.kind(), kind);
     store
-        .conn
+        .db
+        .conn()
         .execute(
             "INSERT INTO factory_records (kind, id, owner, version, record)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -2809,24 +2825,22 @@ fn the_factory_migration_runs_on_a_p1_database_and_leaves_records_untouched() {
     {
         let mut conn = rusqlite::Connection::open(&path).unwrap();
         migrate(&mut conn, 1).unwrap();
-        let writes = Writes::watch(&mut conn, true).unwrap();
         let mut p1 = Store {
-            conn,
+            db: db::Db::new(conn),
             usage_rollup: RefCell::new(None),
-            writes,
             faults: Default::default(),
         };
         for record in every_kind(owner, 5) {
             assert_eq!(p1.apply(&record, owner).unwrap(), Applied::Stored);
         }
         assert_eq!(p1.own_next_version().unwrap(), 1);
-        before = snapshot(&p1.conn);
+        before = snapshot(p1.db.conn());
         assert_eq!(before.len(), 4);
-        assert_eq!(user_version(&p1.conn).unwrap(), 1);
+        assert_eq!(user_version(p1.db.conn()).unwrap(), 1);
     }
     let mut store = Store::open(&path).unwrap();
     assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
-    assert_eq!(snapshot(&store.conn), before);
+    assert_eq!(snapshot(store.db.conn()), before);
     assert_eq!(store.own_next_version().unwrap(), 2);
     assert_eq!(store.since(owner, 0).unwrap(), every_kind(owner, 5));
     for record in every_factory_kind(owner, 1) {
@@ -2835,7 +2849,7 @@ fn the_factory_migration_runs_on_a_p1_database_and_leaves_records_untouched() {
             Applied::Stored
         );
     }
-    assert_eq!(snapshot(&store.conn), before);
+    assert_eq!(snapshot(store.db.conn()), before);
 }
 
 #[test]
@@ -2923,7 +2937,8 @@ fn session_turns_leave_out_a_deleted_session_even_with_an_unreadable_turn() {
     assert_eq!(turns[&live], turn_body(live, 1));
     // Its turn row now cannot be read: still not looked at.
     store
-        .conn
+        .db
+        .conn()
         .execute(
             "UPDATE factory_records SET record = '{\"kind\":\"printer\"}' \
              WHERE kind = 'session_turn' AND id = ?1",
@@ -2955,14 +2970,16 @@ fn session_turns_leave_out_a_session_keyed_by_an_id_spelt_otherwise() {
         let text = spell(other);
         assert_ne!(text, other.to_string());
         store
-            .conn
+            .db
+            .conn()
             .execute(
                 "UPDATE records SET id = ?2 WHERE kind = 'session' AND id = ?1",
                 params![other.to_string(), text],
             )
             .unwrap();
         store
-            .conn
+            .db
+            .conn()
             .execute(
                 "UPDATE factory_records SET id = ?2 WHERE kind = 'session_turn' AND id = ?1",
                 params![format!("{other}/{a}"), format!("{text}/{a}")],
@@ -2990,7 +3007,8 @@ fn helds_leave_out_a_machine_keyed_by_an_id_spelt_otherwise() {
         let text = spell(b);
         assert_ne!(text, b.to_string());
         store
-            .conn
+            .db
+            .conn()
             .execute(
                 "UPDATE factory_records SET id = ?2 WHERE kind = 'machine_held' AND id = ?1",
                 params![b.to_string(), text],
@@ -3026,7 +3044,8 @@ fn helds_leave_out_a_row_that_cannot_be_decoded_and_warn_of_its_machine() {
         store.apply_factory(&held(a, 1, &["x"]), a).unwrap();
         store.apply_factory(&held(b, 1, &["y"]), b).unwrap();
         let changed = store
-            .conn
+            .db
+            .conn()
             .execute(
                 "UPDATE factory_records SET record = ?2 WHERE kind = 'machine_held' AND id = ?1",
                 params![b.to_string(), spoil(b)],
@@ -3054,7 +3073,8 @@ fn helds_leave_out_a_row_that_cannot_be_decoded_and_warn_of_its_machine() {
         assert_eq!(store.helds().unwrap().len(), 1);
         assert_eq!(logged.warnings().len(), 1, "{:?}", logged.warnings());
         store
-            .conn
+            .db
+            .conn()
             .execute(
                 "UPDATE factory_records SET version = 2 WHERE kind = 'machine_held' AND id = ?1",
                 params![b.to_string()],
@@ -3086,7 +3106,8 @@ fn helds_warn_of_each_unreadable_machine_once() {
             .unwrap();
     }
     store
-        .conn
+        .db
+        .conn()
         .execute(
             "UPDATE factory_records SET record = 'not json' \
              WHERE kind = 'machine_held' AND id IN (?1, ?2)",
@@ -3116,7 +3137,8 @@ fn helds_warn_of_each_unreadable_machine_once() {
         );
     }
     let in_file: i64 = store
-        .conn
+        .db
+        .conn()
         .query_row(
             "SELECT count(*) FROM main.sqlite_master WHERE name = 'factory_helds_warned'",
             [],
@@ -3136,7 +3158,8 @@ fn helds_fail_on_a_row_whose_record_is_not_text() {
     store.apply_factory(&held(a, 1, &["x"]), a).unwrap();
     store.apply_factory(&held(b, 1, &["y"]), b).unwrap();
     store
-        .conn
+        .db
+        .conn()
         .execute(
             "UPDATE factory_records SET record = X'00' WHERE kind = 'machine_held' AND id = ?1",
             params![b.to_string()],
@@ -3191,7 +3214,8 @@ fn bulk_reads_fail_naming_the_key_on_an_unreadable_row_or_another_kind() {
 
     // A value of the wrong type is not quoted either, though serde's own text would quote it.
     store
-        .conn
+        .db
+        .conn()
         .execute(
             "DELETE FROM factory_records WHERE kind = 'session_turn'",
             [],
@@ -3434,7 +3458,8 @@ fn host_runs_beside_warns_once_about_a_row_it_cannot_read_and_again_when_it_is_r
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains(&key), "{warnings:?}");
     store
-        .conn
+        .db
+        .conn()
         .execute(
             "UPDATE factory_records SET version = 2 WHERE kind = 'host_run' AND id = ?1",
             params![key],
@@ -3512,7 +3537,8 @@ fn rewrite_host_run_in_place(
 ) {
     let key = format!("{}/{}", host.run, host.generation);
     let version: i64 = store
-        .conn
+        .db
+        .conn()
         .query_row(
             "SELECT version FROM factory_records WHERE kind = 'host_run' AND id = ?1",
             params![key],
@@ -3525,7 +3551,8 @@ fn rewrite_host_run_in_place(
         FactoryBody::HostRun(host.clone()),
     );
     let changed = store
-        .conn
+        .db
+        .conn()
         .execute(
             "UPDATE factory_records SET record = ?2 WHERE kind = 'host_run' AND id = ?1",
             params![key, serde_json::to_string(&record).unwrap()],
@@ -3925,7 +3952,8 @@ mod host_session_reads {
             FactoryBody::HostSession(session(id, 2, a, 2)),
         );
         store
-            .conn
+            .db
+            .conn()
             .execute(
                 "UPDATE factory_records SET record = 'not json' \
                  WHERE kind = 'host_session' AND version = 1",
@@ -4110,7 +4138,8 @@ mod live_manual_host_sessions {
             FactoryBody::HostSession(session(sid(2), 1, other, 3)),
         );
         store
-            .conn
+            .db
+            .conn()
             .execute(
                 "UPDATE factory_records SET record = 'not json' \
                  WHERE kind = 'host_session' AND (owner = ?1 OR version = 1)",
@@ -4158,7 +4187,8 @@ mod live_manual_host_sessions {
             FactoryBody::HostSession(session(sid(2), 1, other, 2)),
         );
         store
-            .conn
+            .db
+            .conn()
             .execute(
                 "UPDATE factory_records SET owner = X'ff' WHERE owner = ?1",
                 [other.to_string()],
@@ -4183,7 +4213,8 @@ mod live_manual_host_sessions {
             );
         }
         store
-            .conn
+            .db
+            .conn()
             .execute(
                 "UPDATE factory_records \
                  SET record = json_set(record, '$.body.task.kind', 'later') \
@@ -4208,7 +4239,8 @@ mod live_manual_host_sessions {
             FactoryBody::HostSession(session(sid(1), 1, me, 1)),
         );
         store
-            .conn
+            .db
+            .conn()
             .execute(
                 "UPDATE factory_records SET record = 'not json' WHERE kind = 'host_session'",
                 [],
@@ -4234,7 +4266,8 @@ mod relay_reads_by_key {
 
     fn unreadable(store: &super::Store, kind: &str, id: &str) {
         store
-            .conn
+            .db
+            .conn()
             .execute(
                 "UPDATE factory_records SET record = '{}' WHERE kind = ?1 AND id = ?2",
                 params![kind, id],
@@ -4296,7 +4329,8 @@ mod relay_reads_by_key {
             FactoryBody::ManualWorkspace(manual(WorkspaceId::random(), b)),
         );
         store
-            .conn
+            .db
+            .conn()
             .execute(
                 "UPDATE factory_records SET owner = ?1 WHERE owner = ?2",
                 params![b.to_string().to_uppercase(), b.to_string()],
@@ -4497,14 +4531,16 @@ mod protocol_across_restart {
         store.note_factory_link(good, 13).unwrap();
         store.note_factory_link(damaged, 13).unwrap();
         store
-            .conn
+            .db
+            .conn()
             .execute(
                 "UPDATE factory_catch_up SET spoke = 70000 WHERE peer = ?1",
                 [damaged.to_string()],
             )
             .unwrap();
         store
-            .conn
+            .db
+            .conn()
             .execute(
                 "INSERT INTO factory_catch_up (peer, spoke) VALUES ('not an id', 5)",
                 [],
@@ -4522,7 +4558,8 @@ mod protocol_across_restart {
         let (good, otherwise) = (MachineId::random(), MachineId::random());
         store.note_factory_link(good, 13).unwrap();
         store
-            .conn
+            .db
+            .conn()
             .execute(
                 "INSERT INTO factory_catch_up (peer, spoke) VALUES (?1, 12)",
                 [otherwise.to_string().to_uppercase()],
@@ -4664,7 +4701,8 @@ mod perf_indexes {
 
     fn plan(store: &Store, sql: &str) -> String {
         let mut stmt = store
-            .conn
+            .db
+            .conn()
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
             .unwrap();
         let unbound = vec![rusqlite::types::Null; stmt.parameter_count()];
@@ -4862,167 +4900,190 @@ mod perf_indexes {
 mod perf_store_changes {
     use super::*;
 
+    fn in_each_journal(test: impl Fn(&TempDir, Store)) {
+        for wal in [true, false] {
+            let (dir, store) = open();
+            if !wal {
+                let journal: String = store
+                    .db
+                    .conn()
+                    .pragma_update_and_check(None, "journal_mode", "DELETE", |row| row.get(0))
+                    .unwrap();
+                assert_eq!(journal, "delete");
+            }
+            test(&dir, store);
+        }
+    }
+
     #[test]
     fn store_changes_and_revision_track_local_and_external_writes() {
-        let (dir, mut store) = open();
-        let owner = MachineId::random();
-        let mut rx = store.changes();
-        let r0 = store.revision().unwrap();
-        let rec = workspace(owner, 1);
-        store.apply(&rec, owner).unwrap();
-        assert!(rx.has_changed().unwrap());
-        rx.borrow_and_update();
-        let r1 = store.revision().unwrap();
-        assert_ne!(r0, r1);
+        in_each_journal(|dir, mut store| {
+            let owner = MachineId::random();
+            let mut rx = store.changes();
+            let r0 = store.revision().unwrap();
+            store.apply(&workspace(owner, 1), owner).unwrap();
+            assert!(rx.has_changed().unwrap());
+            rx.borrow_and_update();
+            assert_ne!(store.revision().unwrap(), r0);
 
-        let batch = vec![workspace(owner, 2)];
-        store.apply_batch(&batch, owner, |_| {}).unwrap();
-        assert!(rx.has_changed().unwrap());
-        rx.borrow_and_update();
+            store
+                .apply_batch(&[workspace(owner, 2)], owner, |_| {})
+                .unwrap();
+            assert!(rx.has_changed().unwrap());
+            rx.borrow_and_update();
 
-        let f = turn_record(owner, 1, SessionId::random(), 1);
-        store.apply_factory(&f, owner).unwrap();
-        assert!(rx.has_changed().unwrap());
-        rx.borrow_and_update();
+            let f = turn_record(owner, 1, SessionId::random(), 1);
+            store.apply_factory(&f, owner).unwrap();
+            assert!(rx.has_changed().unwrap());
+            rx.borrow_and_update();
 
-        let f2 = turn_record(owner, 2, SessionId::random(), 2);
-        store
-            .apply_factory_batch(&[f2], owner, |_| {}, |_| {})
-            .unwrap();
-        assert!(rx.has_changed().unwrap());
-        rx.borrow_and_update();
+            let f2 = turn_record(owner, 2, SessionId::random(), 2);
+            store
+                .apply_factory_batch(&[f2], owner, |_| {}, |_| {})
+                .unwrap();
+            assert!(rx.has_changed().unwrap());
+            rx.borrow_and_update();
 
-        let mut settings = store.settings().unwrap();
-        settings.seq += 1;
-        store.apply_settings(settings).unwrap();
-        assert!(rx.has_changed().unwrap());
-        rx.borrow_and_update();
-        let r2 = store.revision().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            store.apply_settings(settings).unwrap();
+            assert!(rx.has_changed().unwrap());
+            rx.borrow_and_update();
+            let r2 = store.revision().unwrap();
 
-        let ext = rusqlite::Connection::open(dir.path().join("foundry.db")).unwrap();
-        ext.execute("UPDATE own_version SET version = version + 1", [])
-            .unwrap();
-        let r3 = store.revision().unwrap();
-        assert_ne!(r2, r3);
-    }
-    #[test]
-    fn any_commit_on_the_stores_connection_moves_the_revision_and_wakes_the_changes() {
-        let (_dir, mut store) = open();
-        let mut rx = store.changes();
-        let before = store.revision().unwrap();
-        assert!(before.is_some());
-        store
-            .conn
-            .execute(
-                "INSERT INTO usage (at, cpu, memory) VALUES (60, 0.5, 0.5)",
-                [],
-            )
-            .unwrap();
-        let after_one = store.revision().unwrap();
-        assert_ne!(after_one, before);
-        assert!(rx.has_changed().unwrap());
-        rx.borrow_and_update();
-
-        let tx = store.conn.transaction().unwrap();
-        tx.execute("DELETE FROM usage", []).unwrap();
-        tx.commit().unwrap();
-        let after_two = store.revision().unwrap();
-        assert_ne!(after_two, after_one);
-        assert!(rx.has_changed().unwrap());
-        rx.borrow_and_update();
-
-        let tx = store.conn.transaction().unwrap();
-        tx.execute(
-            "INSERT INTO usage (at, cpu, memory) VALUES (120, 0.5, 0.5)",
-            [],
-        )
-        .unwrap();
-        drop(tx);
-        store.settings().unwrap();
-        assert_eq!(store.revision().unwrap(), after_two);
-        assert!(!rx.has_changed().unwrap());
+            let ext = rusqlite::Connection::open(dir.path().join("foundry.db")).unwrap();
+            ext.execute("UPDATE own_version SET version = version + 1", [])
+                .unwrap();
+            assert_ne!(store.revision().unwrap(), r2);
+        });
     }
 
     #[test]
-    fn a_store_outside_the_write_ahead_log_has_no_revision_so_nothing_is_cached() {
-        let store = Store::open(":memory:").unwrap();
-        assert_eq!(store.revision().unwrap(), None);
+    fn a_write_across_tables_publishes_once() {
+        in_each_journal(|_, mut store| {
+            let mut rx = store.changes();
+            let seen = *rx.borrow_and_update();
+            let (count, _) = store.revision().unwrap();
+            store
+                .db
+                .write(|tx| {
+                    tx.execute(
+                        "INSERT INTO usage (at, cpu, memory) VALUES (60, 0.5, 0.5)",
+                        [],
+                    )?;
+                    tx.execute("UPDATE own_version SET version = version + 1", [])?;
+                    tx.execute("DELETE FROM usage", [])?;
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(*rx.borrow_and_update(), seen + 1);
+            assert_eq!(store.revision().unwrap().0, count + 1);
+        });
     }
 
     #[test]
-    fn the_write_ahead_log_is_still_checkpointed_once_it_grows() {
+    fn a_rolled_back_write_or_one_that_changes_nothing_publishes_nothing() {
+        in_each_journal(|_, mut store| {
+            let owner = MachineId::random();
+            store.apply(&workspace(owner, 2), owner).unwrap();
+            let mut rx = store.changes();
+            rx.borrow_and_update();
+            let before = store.revision().unwrap();
+            let failed = store.db.write(|tx| {
+                tx.execute(
+                    "INSERT INTO usage (at, cpu, memory) VALUES (60, 0.5, 0.5)",
+                    [],
+                )?;
+                Err::<(), _>(StoreError::TooLarge {
+                    what: "test",
+                    value: 0,
+                })
+            });
+            assert!(failed.is_err());
+            assert!(store.usage_since(0).unwrap().is_empty());
+            assert_eq!(
+                store.apply(&workspace(owner, 1), owner).unwrap(),
+                Applied::Stale
+            );
+            assert_eq!(store.revision().unwrap(), before);
+            assert!(!rx.has_changed().unwrap());
+        });
+    }
+
+    #[test]
+    fn a_read_or_a_memo_given_a_statement_it_must_not_run_is_refused() {
         let (_dir, store) = open();
-        store
-            .conn
-            .execute_batch("CREATE TABLE big (b BLOB)")
-            .unwrap();
-        store
-            .conn
-            .execute("INSERT INTO big (b) VALUES (zeroblob(8000000))", [])
-            .unwrap();
-        store
-            .conn
-            .execute("INSERT INTO big (b) VALUES (zeroblob(10))", [])
-            .unwrap();
-        let log: i64 = store
-            .conn
-            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| row.get(1))
-            .unwrap();
-        assert!(log < 100, "{log} frames left in the log");
+        assert!(store.db.read("SELECT at FROM usage").is_ok());
+        for write in [
+            "DELETE FROM usage RETURNING at",
+            "INSERT INTO usage (at, cpu, memory) VALUES (1, 1, 1)",
+            "UPDATE own_version SET version = version + 1 RETURNING version",
+        ] {
+            assert!(store.db.read(write).is_err(), "{write}");
+        }
+        assert!(
+            store
+                .db
+                .memo("INSERT INTO usage (at, cpu, memory) VALUES (1, 1, 1)", [])
+                .is_err()
+        );
+        assert!(store.usage_since(0).unwrap().is_empty());
     }
 
     #[test]
     fn reads_that_note_warnings_in_temp_tables_leave_the_revision_alone() {
-        let (_dir, mut store) = open();
-        let owner = MachineId::random();
-        let mut body = serde_json::to_value(held_body(&["a"])).unwrap();
-        body["logins"] = serde_json::json!("from a newer build");
-        insert_unreadable_factory(&store, owner, 1, "machine_held", &owner.to_string(), body);
-        store
-            .conn
-            .execute(
-                "INSERT INTO factory_records (kind, id, owner, version, record)
-                 VALUES ('run_event', 'x/unreadable/1', 'not a machine', 1, '{}')",
-                [],
-            )
-            .unwrap();
-        let bad = foundry_proto::factory::HostRun {
-            run: run_id("acme/gadgets", 8, 1),
-            generation: 1,
-            body: foundry_proto::factory::HostRunBody::Vims(Default::default()),
-        };
-        let mut run = serde_json::to_value(&bad).unwrap();
-        run["generation"] = serde_json::json!("from a newer build");
-        let key = format!("{}/{}", bad.run, bad.generation);
-        insert_unreadable_factory(&store, owner, 2, "host_run", &key, run);
-        let ended = foundry_proto::factory::HostRun {
-            run: run_id("acme/tools", 2, 1),
-            generation: 1,
-            body: foundry_proto::factory::HostRunBody::Vims(Default::default()),
-        };
-        store
-            .apply_factory(&fr(owner, 3, FactoryBody::HostRun(ended)), owner)
-            .unwrap();
-        let mut rx = store.changes();
-        rx.borrow_and_update();
-        let before = store.revision().unwrap();
-        assert!(before.is_some());
-        for _ in 0..2 {
-            store.helds().unwrap();
-            store.factory_versions().unwrap();
-            store.host_sessions().unwrap();
-            store.host_runs_beside("acme/widgets").unwrap();
-        }
-        assert_eq!(store.revision().unwrap(), before);
-        assert!(!rx.has_changed().unwrap());
-        let remembered: i64 = store
-            .conn
-            .query_row(
-                "SELECT COUNT(*) FROM temp.factory_host_runs_ended",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(remembered, 1);
+        in_each_journal(|_, mut store| {
+            let owner = MachineId::random();
+            let mut body = serde_json::to_value(held_body(&["a"])).unwrap();
+            body["logins"] = serde_json::json!("from a newer build");
+            insert_unreadable_factory(&store, owner, 1, "machine_held", &owner.to_string(), body);
+            store
+                .db
+                .conn()
+                .execute(
+                    "INSERT INTO factory_records (kind, id, owner, version, record)
+                     VALUES ('run_event', 'x/unreadable/1', 'not a machine', 1, '{}')",
+                    [],
+                )
+                .unwrap();
+            let bad = foundry_proto::factory::HostRun {
+                run: run_id("acme/gadgets", 8, 1),
+                generation: 1,
+                body: foundry_proto::factory::HostRunBody::Vims(Default::default()),
+            };
+            let mut run = serde_json::to_value(&bad).unwrap();
+            run["generation"] = serde_json::json!("from a newer build");
+            let key = format!("{}/{}", bad.run, bad.generation);
+            insert_unreadable_factory(&store, owner, 2, "host_run", &key, run);
+            let ended = foundry_proto::factory::HostRun {
+                run: run_id("acme/tools", 2, 1),
+                generation: 1,
+                body: foundry_proto::factory::HostRunBody::Vims(Default::default()),
+            };
+            store
+                .apply_factory(&fr(owner, 3, FactoryBody::HostRun(ended)), owner)
+                .unwrap();
+            let mut rx = store.changes();
+            rx.borrow_and_update();
+            let before = store.revision().unwrap();
+            for _ in 0..2 {
+                store.helds().unwrap();
+                store.factory_versions().unwrap();
+                store.host_sessions().unwrap();
+                store.host_runs_beside("acme/widgets").unwrap();
+            }
+            assert_eq!(store.revision().unwrap(), before);
+            assert!(!rx.has_changed().unwrap());
+            let remembered: i64 = store
+                .db
+                .conn()
+                .query_row(
+                    "SELECT COUNT(*) FROM temp.factory_host_runs_ended",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(remembered, 1);
+        });
     }
 }

@@ -20,7 +20,9 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use rusqlite::types::Type;
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
+
+use super::db::Db;
 
 use super::{Applied, Store, StoreError, from_sql, to_sql};
 
@@ -322,30 +324,32 @@ impl Store {
         #[cfg(test)]
         let faults = &self.faults;
         let from_str = from.to_string();
-        let tx = self.conn.transaction()?;
-        let mut stored = Vec::new();
-        let mut buf = Vec::with_capacity(512);
-        let outcome: Result<(), StoreError> = (|| {
-            for (idx, record) in records.iter().enumerate() {
-                if record.owner != from {
-                    on_not_owner(record);
-                    continue;
+        let (stored, outcome) = self.db.write(|tx| {
+            let mut stored = Vec::new();
+            let mut buf = Vec::with_capacity(512);
+            let outcome: Result<(), StoreError> = (|| {
+                for (idx, record) in records.iter().enumerate() {
+                    if record.owner != from {
+                        on_not_owner(record);
+                        continue;
+                    }
+                    #[cfg(test)]
+                    super::fault_on(faults, super::Op::ApplyFactory)?;
+                    match apply_factory_in_tx(tx, record, &from_str, &mut buf)? {
+                        Applied::Stored => stored.push(idx),
+                        Applied::Stale => {}
+                        Applied::NotOwner => on_not_owner(record),
+                    }
                 }
-                #[cfg(test)]
-                super::fault_on(faults, super::Op::ApplyFactory)?;
-                match apply_factory_in_tx(&tx, record, &from_str, &mut buf)? {
-                    Applied::Stored => stored.push(idx),
-                    Applied::Stale => {}
-                    Applied::NotOwner => on_not_owner(record),
-                }
+                Ok(())
+            })();
+            match outcome {
+                Err(error) if stored.is_empty() => Err(error),
+                outcome => Ok((stored, outcome)),
             }
-            Ok(())
-        })();
-        if !stored.is_empty() {
-            tx.commit()?;
-            for i in stored {
-                on_stored(&records[i]);
-            }
+        })?;
+        for i in stored {
+            on_stored(&records[i]);
         }
         outcome
     }
@@ -354,8 +358,8 @@ impl Store {
     /// [`CatchUp::default`] for a peer it has noted nothing of.
     pub fn factory_catch_up(&self, peer: MachineId) -> Result<CatchUp, StoreError> {
         let held: Option<(i64, Option<i64>)> = self
-            .conn
-            .prepare_cached("SELECT spoke, done FROM factory_catch_up WHERE peer = ?1")?
+            .db
+            .read("SELECT spoke, done FROM factory_catch_up WHERE peer = ?1")?
             .query_row(params![peer.to_string()], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })
@@ -367,9 +371,7 @@ impl Store {
     }
 
     pub fn last_links(&self) -> Result<BTreeMap<MachineId, u16>, StoreError> {
-        let mut query = self
-            .conn
-            .prepare_cached("SELECT peer, spoke FROM factory_catch_up")?;
+        let mut query = self.db.read("SELECT peer, spoke FROM factory_catch_up")?;
         let rows = query.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
         })?;
@@ -385,37 +387,42 @@ impl Store {
 
     /// Notes that the last link to `peer` spoke `protocol`.
     pub fn note_factory_link(&mut self, peer: MachineId, protocol: u16) -> Result<(), StoreError> {
-        self.conn
-            .prepare_cached(
+        self.db.write(|tx| {
+            tx.prepare_cached(
                 "INSERT INTO factory_catch_up (peer, spoke) VALUES (?1, ?2)
                  ON CONFLICT (peer) DO UPDATE SET spoke = excluded.spoke",
             )?
             .execute(params![peer.to_string(), protocol])?;
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Notes that a catch-up of `peer`'s factory records from zero ran to its end on a link in
     /// `protocol`, which is then the last link noted. One already noted on a link as high
     /// stays.
     pub fn factory_caught_up(&mut self, peer: MachineId, protocol: u16) -> Result<(), StoreError> {
-        self.conn
-            .prepare_cached(
+        self.db.write(|tx| {
+            tx.prepare_cached(
                 "INSERT INTO factory_catch_up (peer, spoke, done) VALUES (?1, ?2, ?2)
                  ON CONFLICT (peer) DO UPDATE SET spoke = excluded.spoke,
                      done = MAX(COALESCE(done, 0), excluded.done)",
             )?
             .execute(params![peer.to_string(), protocol])?;
-        Ok(())
+            Ok(())
+        })
     }
 
     /// The version for this machine's next write of a factory record. Each call gives a
     /// higher number than the last, across restarts too, and the count is not P1's.
     pub fn own_next_factory_version(&mut self) -> Result<u64, StoreError> {
-        let mut stmt = self.conn.prepare_cached(
-            "INSERT INTO own_factory_version (only, version) VALUES (1, 1)
-             ON CONFLICT (only) DO UPDATE SET version = version + 1 RETURNING version",
-        )?;
-        let version: i64 = stmt.query_row([], |row| row.get(0))?;
+        let version: i64 = self.db.write(|tx| {
+            Ok(tx
+                .prepare_cached(
+                    "INSERT INTO own_factory_version (only, version) VALUES (1, 1)
+                     ON CONFLICT (only) DO UPDATE SET version = version + 1 RETURNING version",
+                )?
+                .query_row([], |row| row.get(0))?)
+        })?;
         Ok(from_sql(version))
     }
 
@@ -430,7 +437,7 @@ impl Store {
         // Nothing stored is above i64::MAX, so a larger `version` correctly finds nothing.
         let version = i64::try_from(version).unwrap_or(i64::MAX);
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let mut query = self.conn.prepare_cached(
+        let mut query = self.db.read(
             "SELECT record FROM factory_records WHERE owner = ?1 AND version > ?2 ORDER BY version \
              LIMIT ?3",
         )?;
@@ -465,7 +472,7 @@ impl Store {
     }
 
     fn highest_versions(&self, sql: &str) -> Result<BTreeMap<MachineId, u64>, StoreError> {
-        let mut query = self.conn.prepare_cached(sql)?;
+        let mut query = self.db.read(sql)?;
         // Read to the end before warning, so the warning's own writes never run inside the read.
         let rows = query
             .query_map([], |row| {
@@ -487,7 +494,7 @@ impl Store {
                 Ok(id) => {
                     versions.insert(id, version);
                 }
-                Err(cell) => warn_unreadable_owner(&self.conn, &cell),
+                Err(cell) => warn_unreadable_owner(&self.db, &cell),
             }
         }
         Ok(versions)
@@ -497,7 +504,7 @@ impl Store {
     /// then by version, then by owner so that equal versions read the same everywhere.
     pub fn run_events(&self, run: &RunId) -> Result<Vec<RunEvent>, StoreError> {
         let (from, to) = range(&run.to_string());
-        let mut query = self.conn.prepare_cached(
+        let mut query = self.db.read(
             "SELECT record FROM factory_records WHERE kind = 'run_event' AND id >= ?1 AND id < ?2 \
              ORDER BY json_extract(record, '$.body.generation'), version, owner",
         )?;
@@ -516,7 +523,7 @@ impl Store {
     pub fn run_writers(&self, run: &RunId) -> Result<Vec<MachineId>, StoreError> {
         let run = run.to_string();
         let (mut from, to) = range(&run);
-        let mut query = self.conn.prepare_cached(WRITER_PROBE)?;
+        let mut query = self.db.read(WRITER_PROBE)?;
         let mut writers = Vec::new();
         while let Some(id) =
             query.query_row(params![from, to], |row| row.get::<_, Option<String>>(0))?
@@ -551,15 +558,15 @@ impl Store {
         let row = |row: &rusqlite::Row<'_>| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?));
         let rows: Vec<(i64, String)> = match above {
             None => self
-                .conn
-                .prepare_cached(EVENTS_OF_WRITER)?
+                .db
+                .read(EVENTS_OF_WRITER)?
                 .query_map(params![from, to], row)?
                 .collect::<Result<_, _>>()?,
             Some(version) => {
                 // Nothing stored is above i64::MAX, so a larger `version` correctly finds nothing.
                 let version = i64::try_from(version).unwrap_or(i64::MAX);
-                self.conn
-                    .prepare_cached(EVENTS_OF_WRITER_ABOVE)?
+                self.db
+                    .read(EVENTS_OF_WRITER_ABOVE)?
                     .query_map(params![from, to, writer.to_string(), version], row)?
                     .collect::<Result<_, _>>()?
             }
@@ -575,7 +582,7 @@ impl Store {
     /// event, JSON or not, names no event.
     pub fn run_has_event(&self, run: &RunId, event: &str) -> Result<bool, StoreError> {
         let (from, to) = range(&run.to_string());
-        let mut query = self.conn.prepare_cached(HAS_EVENT)?;
+        let mut query = self.db.read(HAS_EVENT)?;
         Ok(query.query_row(params![from, to, event], |row| row.get(0))?)
     }
 
@@ -586,7 +593,7 @@ impl Store {
         thread: &str,
     ) -> Result<bool, StoreError> {
         let (from, to) = range(&run.to_string());
-        let mut query = self.conn.prepare_cached(HAS_EVENT_OF)?;
+        let mut query = self.db.read(HAS_EVENT_OF)?;
         let found: Option<bool> =
             query.query_row(params![from, to, event, thread], |row| row.get(0))?;
         found.ok_or_else(|| {
@@ -602,7 +609,7 @@ impl Store {
     /// writer's records are stored in the order of their versions, so none it wrote can arrive
     /// later below this.
     pub fn highest_factory_version(&self, owner: MachineId) -> Result<Option<u64>, StoreError> {
-        let mut query = self.conn.prepare_cached(HIGHEST_VERSION)?;
+        let mut query = self.db.read(HIGHEST_VERSION)?;
         let highest: Option<i64> = query.query_row(params![owner.to_string()], |row| row.get(0))?;
         Ok(highest.map(from_sql))
     }
@@ -612,7 +619,7 @@ impl Store {
         owner: MachineId,
         kinds: &[&str],
     ) -> Result<Option<u64>, StoreError> {
-        let mut query = self.conn.prepare_cached(
+        let mut query = self.db.read(
             "SELECT MAX(version) FROM factory_records WHERE owner = ?1 \
              AND kind NOT IN (SELECT value FROM json_each(?2))",
         )?;
@@ -629,7 +636,7 @@ impl Store {
             return Ok(Vec::new());
         };
         let repo = repo.as_str();
-        let mut query = self.conn.prepare_cached(WRITER_PROBE)?;
+        let mut query = self.db.read(WRITER_PROBE)?;
         let mut runs = BTreeSet::new();
         while let Some(id) =
             query.query_row(params![from, to], |row| row.get::<_, Option<String>>(0))?
@@ -684,16 +691,16 @@ impl Store {
         keep: impl Fn(&RunId) -> bool,
         read: HostRunsRead,
     ) -> Result<Vec<HostRun>, StoreError> {
-        let remembers = read == HostRunsRead::Beside && ended_host_runs_memo(&self.conn);
+        let remembers = read == HostRunsRead::Beside && ended_host_runs_memo(&self.db);
         let mut query = if remembers {
-            self.conn.prepare_cached(
+            self.db.read(
                 "SELECT f.id, CASE WHEN EXISTS (SELECT 1 FROM temp.factory_host_runs_ended e \
                  WHERE e.id = f.id AND e.version = f.version) THEN NULL ELSE f.record END, \
                  f.version FROM factory_records f \
                  WHERE f.kind = 'host_run' AND f.id >= ?1 AND f.id < ?2",
             )?
         } else {
-            self.conn.prepare_cached(
+            self.db.read(
                 "SELECT id, record, version FROM factory_records
                  WHERE kind = 'host_run' AND id >= ?1 AND id < ?2",
             )?
@@ -724,13 +731,13 @@ impl Store {
             let host = match decoded {
                 Ok(host) => host,
                 Err(error) if read == HostRunsRead::Beside => {
-                    warn_unreadable_host_run(&self.conn, &id, version, &error);
+                    warn_unreadable_host_run(&self.db, &id, version, &error);
                     continue;
                 }
                 Err(error) => return Err(error),
             };
             if remembers && holds_no_workspace(&host) {
-                remember_ended_host_run(&self.conn, &id, version);
+                remember_ended_host_run(&self.db, &id, version);
             }
             if !keep(&host.run) {
                 continue;
@@ -808,8 +815,8 @@ impl Store {
         Ok(newest.into_values().collect())
     }
 
-    fn host_session_query(&self) -> rusqlite::Result<rusqlite::CachedStatement<'_>> {
-        self.conn.prepare_cached(
+    fn host_session_query(&self) -> Result<rusqlite::CachedStatement<'_>, StoreError> {
+        self.db.read(
             "SELECT id, record FROM factory_records
              WHERE kind = 'host_session' AND id >= ?1 AND id < ?2",
         )
@@ -820,8 +827,8 @@ impl Store {
         owner: MachineId,
     ) -> Result<Vec<HostSession>, StoreError> {
         let mut query = self
-            .conn
-            .prepare_cached("SELECT id FROM factory_records WHERE kind = 'host_session'")?;
+            .db
+            .read("SELECT id FROM factory_records WHERE kind = 'host_session'")?;
         let rows = query.query_map([], |row| Ok((row.get::<_, String>(0)?, ())))?;
         let mut newest: BTreeMap<String, String> = BTreeMap::new();
         for (id, ()) in highest_generations(rows, host_session_slot)? {
@@ -834,7 +841,7 @@ impl Store {
             }
         }
         let me = owner.to_string();
-        let mut record = self.conn.prepare_cached(
+        let mut record = self.db.read(
             "SELECT CASE WHEN NOT json_valid(record) THEN record \
              WHEN json_extract(record, '$.body.task.kind') IS 'manual' \
              AND json_extract(record, '$.body.state') NOT IN ('finished', 'failed') \
@@ -881,7 +888,7 @@ impl Store {
         from: &str,
         to: &str,
     ) -> Result<Vec<ManualWorkspace>, StoreError> {
-        let mut query = self.conn.prepare_cached(
+        let mut query = self.db.read(
             "SELECT id, record FROM factory_records
              WHERE kind = 'host_workspace' AND id >= ?1 AND id < ?2",
         )?;
@@ -930,7 +937,7 @@ impl Store {
         project: ProjectId,
     ) -> Result<Vec<(MachineId, FactoryStatus)>, StoreError> {
         let (from, to) = range(&project.to_string());
-        let mut query = self.conn.prepare_cached(
+        let mut query = self.db.read(
             "SELECT owner, version, record FROM factory_records WHERE kind = 'factory_status' \
              AND id >= ?1 AND id < ?2",
         )?;
@@ -972,7 +979,7 @@ impl Store {
     /// known.
     pub fn highest_generation(&self, project: ProjectId) -> Result<u64, StoreError> {
         let (from, to) = range(&project.to_string());
-        let mut query = self.conn.prepare_cached(
+        let mut query = self.db.read(
             "SELECT json_extract(record, '$.body.generation') FROM factory_records \
              WHERE kind = 'factory_status' AND id >= ?1 AND id < ?2",
         )?;
@@ -1007,8 +1014,8 @@ impl Store {
         self.fault(super::Op::SessionTurn)?;
         queried::add();
         let owner: Option<String> = self
-            .conn
-            .prepare_cached("SELECT owner FROM records WHERE kind = 'session' AND id = ?1")?
+            .db
+            .read("SELECT owner FROM records WHERE kind = 'session' AND id = ?1")?
             .query_row(params![session.to_string()], |row| row.get(0))
             .optional()?;
         let Some(owner) = owner else {
@@ -1031,7 +1038,7 @@ impl Store {
     /// nothing of the record.
     pub fn session_turns(&self) -> Result<BTreeMap<SessionId, SessionTurn>, StoreError> {
         queried::add();
-        let mut query = self.conn.prepare_cached(
+        let mut query = self.db.read(
             "SELECT r.id, f.id, f.record FROM records r \
              JOIN factory_records f ON f.kind = 'session_turn' AND f.id = r.id || '/' || r.owner \
              WHERE r.kind = 'session' AND NOT COALESCE( \
@@ -1077,9 +1084,9 @@ impl Store {
     /// another kind of record, or a query or a cell that fails, is an error.
     pub fn helds(&self) -> Result<BTreeMap<MachineId, MachineHeld>, StoreError> {
         queried::add();
-        let mut query = self.conn.prepare_cached(
-            "SELECT id, version, record FROM factory_records WHERE kind = 'machine_held'",
-        )?;
+        let mut query = self
+            .db
+            .read("SELECT id, version, record FROM factory_records WHERE kind = 'machine_held'")?;
         let rows = query.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -1098,7 +1105,7 @@ impl Store {
                     helds.insert(machine, held);
                 }
                 Ok(other) => return Err(wrong_kind_of("machine_held", &text, &other)),
-                Err(error) => warn_unreadable_held(&self.conn, machine, version, &error),
+                Err(error) => warn_unreadable_held(&self.db, machine, version, &error),
             }
         }
         Ok(helds)
@@ -1107,8 +1114,8 @@ impl Store {
     fn factory_by_key(&self, kind: &str, id: &str) -> Result<Option<FactoryBody>, StoreError> {
         queried::add();
         let mut query = self
-            .conn
-            .prepare_cached("SELECT record FROM factory_records WHERE kind = ?1 AND id = ?2")?;
+            .db
+            .read("SELECT record FROM factory_records WHERE kind = ?1 AND id = ?2")?;
         let json: Option<String> = query
             .query_row(params![kind, id], |row| row.get(0))
             .optional()?;
@@ -1127,16 +1134,17 @@ impl Store {
 /// record is stored under the machine id it came from, in this build's spelling. Should that
 /// table fail, the warning goes anyway. The line holds nothing of the row: not the owner and not
 /// its version.
-fn warn_unreadable_owner(conn: &Connection, owner: &[u8]) {
-    let inserted = conn
-        .execute_batch(
+fn warn_unreadable_owner(db: &Db, owner: &[u8]) {
+    let inserted = db
+        .memo(
             "CREATE TEMP TABLE IF NOT EXISTS factory_owners_warned (owner BLOB PRIMARY KEY)",
+            [],
         )
-        .and_then(|()| {
-            conn.prepare_cached(
+        .and_then(|_| {
+            db.memo(
                 "INSERT OR IGNORE INTO temp.factory_owners_warned (owner) VALUES (?1)",
-            )?
-            .execute(params![owner])
+                params![owner],
+            )
         });
     if !matches!(inserted, Ok(0)) {
         tracing::warn!(
@@ -1152,19 +1160,20 @@ fn warn_unreadable_owner(conn: &Connection, owner: &[u8]) {
 /// versions warned of are kept in a table of the connection's own, one row per machine, which
 /// goes when it closes. Should that table fail, the warning goes anyway. `error` names the
 /// machine, the fault and where it is, and nothing of the record ([`decode_row`]).
-fn warn_unreadable_held(conn: &Connection, machine: MachineId, version: i64, error: &StoreError) {
-    let changed = conn
-        .execute_batch(
+fn warn_unreadable_held(db: &Db, machine: MachineId, version: i64, error: &StoreError) {
+    let changed = db
+        .memo(
             "CREATE TEMP TABLE IF NOT EXISTS factory_helds_warned \
              (id TEXT PRIMARY KEY, version INTEGER NOT NULL)",
+            [],
         )
-        .and_then(|()| {
-            conn.prepare_cached(
+        .and_then(|_| {
+            db.memo(
                 "INSERT INTO temp.factory_helds_warned (id, version) VALUES (?1, ?2) \
                  ON CONFLICT (id) DO UPDATE SET version = excluded.version \
                  WHERE version <> excluded.version",
-            )?
-            .execute(params![machine.to_string(), version])
+                params![machine.to_string(), version],
+            )
         });
     if !matches!(changed, Ok(0)) {
         tracing::warn!("what {machine} holds is left out: {error}");
@@ -1177,10 +1186,11 @@ enum HostRunsRead {
     Beside,
 }
 
-fn ended_host_runs_memo(conn: &Connection) -> bool {
-    let made = conn.execute_batch(
+fn ended_host_runs_memo(db: &Db) -> bool {
+    let made = db.memo(
         "CREATE TEMP TABLE IF NOT EXISTS factory_host_runs_ended \
          (id TEXT PRIMARY KEY, version INTEGER NOT NULL)",
+        [],
     );
     if let Err(error) = &made {
         tracing::debug!(%error, "every ended host_run record is read again this count");
@@ -1194,31 +1204,31 @@ fn holds_no_workspace(host: &HostRun) -> bool {
     }
 }
 
-fn remember_ended_host_run(conn: &Connection, id: &str, version: i64) {
-    let remembered = conn
-        .prepare_cached(
-            "INSERT INTO temp.factory_host_runs_ended (id, version) VALUES (?1, ?2) \
-             ON CONFLICT (id) DO UPDATE SET version = excluded.version",
-        )
-        .and_then(|mut insert| insert.execute(params![id, version]));
+fn remember_ended_host_run(db: &Db, id: &str, version: i64) {
+    let remembered = db.memo(
+        "INSERT INTO temp.factory_host_runs_ended (id, version) VALUES (?1, ?2) \
+         ON CONFLICT (id) DO UPDATE SET version = excluded.version",
+        params![id, version],
+    );
     if let Err(error) = remembered {
         tracing::debug!(%id, %error, "an ended host_run record is read again next count");
     }
 }
 
-fn warn_unreadable_host_run(conn: &Connection, id: &str, version: i64, error: &StoreError) {
-    let changed = conn
-        .execute_batch(
+fn warn_unreadable_host_run(db: &Db, id: &str, version: i64, error: &StoreError) {
+    let changed = db
+        .memo(
             "CREATE TEMP TABLE IF NOT EXISTS factory_host_runs_warned \
              (id TEXT PRIMARY KEY, version INTEGER NOT NULL)",
+            [],
         )
-        .and_then(|()| {
-            conn.prepare_cached(
+        .and_then(|_| {
+            db.memo(
                 "INSERT INTO temp.factory_host_runs_warned (id, version) VALUES (?1, ?2) \
                  ON CONFLICT (id) DO UPDATE SET version = excluded.version \
                  WHERE version <> excluded.version",
-            )?
-            .execute(params![id, version])
+                params![id, version],
+            )
         });
     if !matches!(changed, Ok(0)) {
         tracing::warn!(%id, %error, "a host_run record this build cannot read is left out of the count");
@@ -1629,7 +1639,8 @@ mod run_read_tests {
     /// What SQLite says it does for `sql`, one line per step.
     fn plan(store: &Store, sql: &str) -> Vec<String> {
         let mut query = store
-            .conn
+            .db
+            .conn()
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
             .unwrap();
         let unbound = vec![rusqlite::types::Null; query.parameter_count()];
@@ -1684,7 +1695,8 @@ mod run_read_tests {
         // history below the version included.
         let (_dir, store) = open();
         store
-            .conn
+            .db
+            .conn()
             .execute_batch(
                 "ANALYZE;
                  DELETE FROM sqlite_stat1;
@@ -1790,7 +1802,8 @@ mod tests {
     /// Makes every factory row of `owner` one whose owner reads as `unreadable`.
     fn spoil_owner(store: &Store, owner: MachineId, unreadable: &str) {
         let changed = store
-            .conn
+            .db
+            .conn()
             .execute(
                 "UPDATE factory_records SET owner = ?1 WHERE owner = ?2",
                 params![unreadable, owner.to_string()],
@@ -1803,7 +1816,8 @@ mod tests {
     /// which `?1` is the owner as this build writes it, and gives the cell's SQL type.
     fn respell(store: &Store, owner: MachineId, version: u64, cell: &str) -> String {
         let changed = store
-            .conn
+            .db
+            .conn()
             .execute(
                 &format!(
                     "UPDATE factory_records SET owner = {cell} WHERE owner = ?1 AND version = ?2"
@@ -1813,7 +1827,8 @@ mod tests {
             .unwrap();
         assert_eq!(changed, 1);
         store
-            .conn
+            .db
+            .conn()
             .query_row(
                 "SELECT typeof(owner) FROM factory_records WHERE version = ?1",
                 params![i64::try_from(version).unwrap()],
