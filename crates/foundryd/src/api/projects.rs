@@ -24,7 +24,7 @@
 //! split fleet holds neither rule. Any other edit the coordinator could not make answers
 //! through the shared [`edit_status`]. No add or remove answer names a repo: any message that
 //! could is passed through [`redact`](crate::secrets::redact). A factory config answer can name
-//! one, in GitHub's failure text, with every stored secret hidden.
+//! one: in the opened pull request's url, and in GitHub's failure text, every stored secret hidden.
 
 use std::sync::{Arc, Mutex};
 
