@@ -57,6 +57,13 @@ enum CachedRedraw {
 }
 
 impl CachedRedraw {
+    fn or(self, kept: Bytes) -> Bytes {
+        match self {
+            Self::Smaller(drawn) => drawn,
+            Self::Original => kept,
+        }
+    }
+
     fn size(&self) -> usize {
         match self {
             Self::Smaller(drawn) => drawn.len(),
@@ -148,69 +155,106 @@ impl RedrawCache {
         let Some(size) = size.filter(|size| drawable(*size)) else {
             return bytes;
         };
-        let key = RedrawKey::of(&bytes, size);
-        let (mut rx, tx) = {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(hit) = state.get(&key) {
-                return match hit {
-                    CachedRedraw::Smaller(drawn) => drawn,
-                    CachedRedraw::Original => bytes,
-                };
-            }
-            if let Some(rx) = state.in_flight.get(&key).cloned() {
-                (rx, None)
-            } else {
-                let (tx, rx) = watch::channel(None);
-                state.in_flight.insert(key, rx.clone());
-                (rx, Some(tx))
-            }
+        let kept = bytes.clone();
+        let Ok(key) = tokio::task::spawn_blocking(move || RedrawKey::of(&kept, size)).await else {
+            return bytes;
         };
-
-        if let Some(tx) = tx {
-            let state = self.state.clone();
-            let kept = bytes.clone();
-            tokio::spawn(async move {
-                let Ok(turn) = REDRAWING.acquire().await else {
-                    state
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .in_flight
-                        .remove(&key);
-                    let _ = tx.send(Some(CachedRedraw::Original));
-                    return;
-                };
-                let input_len = kept.len();
-                let drawing = tokio::task::spawn_blocking(move || {
-                    let _turn = turn;
-                    draw(&kept, size)
-                });
-                let (result, cacheable) = match drawing.await {
-                    Ok(drawn) if drawn.len() < input_len => {
-                        (CachedRedraw::Smaller(Bytes::from(drawn)), true)
-                    }
-                    Ok(_) => (CachedRedraw::Original, true),
-                    Err(error) => {
-                        tracing::warn!("terminals: a screen was not redrawn: {error}");
-                        (CachedRedraw::Original, false)
-                    }
-                };
-                {
-                    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.in_flight.remove(&key);
-                    if cacheable {
-                        guard.insert(key, result.clone());
+        loop {
+            let leading = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(hit) = state.get(&key) {
+                    return hit.or(bytes);
+                }
+                match state.in_flight.get(&key) {
+                    Some(waiting) => Err(waiting.clone()),
+                    None => {
+                        let (tx, rx) = watch::channel(None);
+                        state.in_flight.insert(key, rx);
+                        Ok(Leading {
+                            state: self.state.clone(),
+                            key,
+                            tx,
+                            done: false,
+                        })
                     }
                 }
-                let _ = tx.send(Some(result));
-            });
+            };
+            match leading {
+                Ok(leading) => return leading.draw(bytes, size, draw).await,
+                Err(mut waiting) => {
+                    let answer = waiting
+                        .wait_for(Option::is_some)
+                        .await
+                        .map(|done| done.clone());
+                    if let Ok(Some(done)) = answer {
+                        return done.or(bytes);
+                    }
+                }
+            }
         }
+    }
+}
 
-        match rx.wait_for(|v| v.is_some()).await {
-            Ok(guard) => match guard.as_ref() {
-                Some(CachedRedraw::Smaller(drawn)) => drawn.clone(),
-                _ => bytes,
-            },
+struct Leading {
+    state: Arc<Mutex<CacheState>>,
+    key: RedrawKey,
+    tx: watch::Sender<Option<CachedRedraw>>,
+    done: bool,
+}
+
+impl Leading {
+    async fn draw(
+        mut self,
+        bytes: Bytes,
+        size: TerminalSize,
+        draw: impl FnOnce(&[u8], TerminalSize) -> Vec<u8> + Send + 'static,
+    ) -> Bytes {
+        let Ok(turn) = REDRAWING.acquire().await else {
+            return bytes;
+        };
+        let kept = bytes.clone();
+        let drawn = tokio::spawn(async move {
+            let input = kept.len();
+            let drawing = tokio::task::spawn_blocking(move || {
+                let _turn = turn;
+                draw(&kept, size)
+            });
+            let (result, cacheable) = match drawing.await {
+                Ok(drawn) if drawn.len() < input => {
+                    (CachedRedraw::Smaller(Bytes::from(drawn)), true)
+                }
+                Ok(_) => (CachedRedraw::Original, true),
+                Err(error) => {
+                    tracing::warn!("terminals: a screen was not redrawn: {error}");
+                    (CachedRedraw::Original, false)
+                }
+            };
+            self.done = true;
+            {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.in_flight.remove(&self.key);
+                if cacheable {
+                    state.insert(self.key, result.clone());
+                }
+            }
+            let _ = self.tx.send(Some(result.clone()));
+            result
+        });
+        match drawn.await {
+            Ok(result) => result.or(bytes),
             Err(_) => bytes,
+        }
+    }
+}
+
+impl Drop for Leading {
+    fn drop(&mut self) {
+        if !self.done {
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .in_flight
+                .remove(&self.key);
         }
     }
 }
@@ -473,21 +517,6 @@ impl Pen {
         let _ = self.out.write_fmt(what);
     }
 
-    fn push_u16(&mut self, mut n: u16) {
-        let mut buf = [0u8; 5];
-        let mut i = buf.len();
-        loop {
-            i -= 1;
-            buf[i] = b'0' + (n % 10) as u8;
-            n /= 10;
-            if n == 0 {
-                break;
-            }
-        }
-        let s = std::str::from_utf8(&buf[i..]).expect("ascii digits");
-        self.out.push_str(s);
-    }
-
     fn push_usize(&mut self, mut n: usize) {
         let mut buf = [0u8; 20];
         let mut i = buf.len();
@@ -627,28 +656,28 @@ impl Pen {
         match colour {
             Color::Spec(c) => {
                 self.out.push(';');
-                self.push_u16(base + 8);
+                self.push_usize(usize::from(base + 8));
                 self.out.push_str(";2;");
-                self.push_u16(u16::from(c.r));
+                self.push_usize(usize::from(u16::from(c.r)));
                 self.out.push(';');
-                self.push_u16(u16::from(c.g));
+                self.push_usize(usize::from(u16::from(c.g)));
                 self.out.push(';');
-                self.push_u16(u16::from(c.b));
+                self.push_usize(usize::from(u16::from(c.b)));
             }
             Color::Indexed(n) => {
                 self.out.push(';');
-                self.push_u16(base + 8);
+                self.push_usize(usize::from(base + 8));
                 self.out.push_str(";5;");
-                self.push_u16(u16::from(n));
+                self.push_usize(usize::from(u16::from(n)));
             }
             Color::Named(named) => match named as u16 {
                 n @ 0..8 => {
                     self.out.push(';');
-                    self.push_u16(base + n);
+                    self.push_usize(usize::from(base + n));
                 }
                 n @ 8..16 => {
                     self.out.push(';');
-                    self.push_u16(base + 60 + n - 8);
+                    self.push_usize(usize::from(base + 60 + n - 8));
                 }
                 _ => {}
             },

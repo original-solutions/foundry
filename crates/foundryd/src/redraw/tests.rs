@@ -428,4 +428,117 @@ mod redraw_cache {
         let held = cache.state.lock().unwrap().held;
         assert_eq!(held, 6);
     }
+
+    fn counted(
+        calls: &Arc<AtomicUsize>,
+        out: &'static [u8],
+    ) -> impl FnOnce(&[u8], TerminalSize) -> Vec<u8> + Send + 'static {
+        let calls = calls.clone();
+        move |_, _| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            out.to_vec()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_redraw_no_smaller_is_kept_and_sends_the_bytes_again_without_drawing() {
+        let cache = RedrawCache::new(4, CACHE_BYTES);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let input = Bytes::from_static(b"short");
+        for _ in 0..2 {
+            let got = cache
+                .redrawn_by(
+                    input.clone(),
+                    Some(SIZE),
+                    counted(&calls, b"much longer than the input"),
+                )
+                .await;
+            assert_eq!(got, input);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_redraw_that_panicked_is_not_kept_and_the_next_attach_draws() {
+        let cache = RedrawCache::new(4, CACHE_BYTES);
+        let input = Bytes::from_static(b"a snapshot long enough to shrink");
+        let failed = cache
+            .redrawn_by(input.clone(), Some(SIZE), |_, _| panic!("no screen"))
+            .await;
+        assert_eq!(failed, input);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let drawn = cache
+            .redrawn_by(input, Some(SIZE), counted(&calls, b"drawn"))
+            .await;
+        assert_eq!(drawn, Bytes::from_static(b"drawn"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_screen_read_again_is_kept_over_an_older_one() {
+        let cache = RedrawCache::new(2, CACHE_BYTES);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let a = Bytes::from_static(b"payload-aaaaaaaaaaaaaaaaa");
+        let b = Bytes::from_static(b"payload-bbbbbbbbbbbbbbbbb");
+        let c = Bytes::from_static(b"payload-ccccccccccccccccc");
+        cache
+            .redrawn_by(a.clone(), Some(SIZE), counted(&calls, b"a"))
+            .await;
+        cache
+            .redrawn_by(b.clone(), Some(SIZE), counted(&calls, b"b"))
+            .await;
+        cache
+            .redrawn_by(a.clone(), Some(SIZE), counted(&calls, b"a"))
+            .await;
+        cache.redrawn_by(c, Some(SIZE), counted(&calls, b"c")).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        cache.redrawn_by(a, Some(SIZE), counted(&calls, b"a")).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        cache.redrawn_by(b, Some(SIZE), counted(&calls, b"b")).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test]
+    async fn a_viewer_that_leaves_while_queued_draws_nothing_and_the_one_waiting_draws_instead() {
+        let cache = Arc::new(RedrawCache::new(4, CACHE_BYTES));
+        let (started, on_start) = std::sync::mpsc::channel();
+        let (go, on_go) = std::sync::mpsc::channel::<()>();
+        let busy = tokio::spawn(redrawn_by(
+            Bytes::from_static(b"busy"),
+            Some(SIZE),
+            move |_, _| {
+                started.send(()).unwrap();
+                on_go.recv().unwrap();
+                Vec::new()
+            },
+        ));
+        tokio::task::spawn_blocking(move || on_start.recv().unwrap())
+            .await
+            .unwrap();
+
+        let input = Bytes::from_static(b"a snapshot two viewers want redrawn");
+        let left = Arc::new(AtomicUsize::new(0));
+        let leader = tokio::spawn({
+            let cache = cache.clone();
+            let input = input.clone();
+            let draw = counted(&left, b"left");
+            async move { cache.redrawn_by(input, Some(SIZE), draw).await }
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let stayed = Arc::new(AtomicUsize::new(0));
+        let follower = tokio::spawn({
+            let cache = cache.clone();
+            let input = input.clone();
+            let draw = counted(&stayed, b"stayed");
+            async move { cache.redrawn_by(input, Some(SIZE), draw).await }
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        leader.abort();
+        go.send(()).unwrap();
+        busy.await.unwrap();
+
+        assert_eq!(follower.await.unwrap(), Bytes::from_static(b"stayed"));
+        assert_eq!(left.load(Ordering::SeqCst), 0);
+        assert_eq!(stayed.load(Ordering::SeqCst), 1);
+    }
 }
