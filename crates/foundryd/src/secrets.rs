@@ -4198,6 +4198,13 @@ mod perf_secrets_cache {
 
     use super::*;
 
+    fn kept_as_settled(secrets: &FileSecrets) {
+        let read = secrets.read_cached().unwrap().unwrap();
+        *secrets.cache.lock().unwrap() = Some(read.clone());
+        let again = secrets.read_cached().unwrap().unwrap();
+        assert!(Arc::ptr_eq(&again.entries, &read.entries));
+    }
+
     #[test]
     fn file_secrets_cache_invalidates_on_change_mode_and_removal_and_hider_matches_hide_known() {
         let dir = tempfile::tempdir().unwrap();
@@ -4223,6 +4230,7 @@ mod perf_secrets_cache {
             assert_eq!(hider.hide(sample), hide_known(sample, &secrets));
         }
 
+        kept_as_settled(&secrets);
         let updated = "ghp_replaced0externally0123456789abc";
         let tmp = dir.path().join("ext.json");
         fs::write(
@@ -4238,12 +4246,15 @@ mod perf_secrets_cache {
         );
         assert_eq!(hide_known(&format!("new {updated}"), &secrets), "new ***");
 
+        kept_as_settled(&secrets);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(matches!(
             secrets.hidden(),
             Err(SecretsError::TooOpen { .. })
         ));
 
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        kept_as_settled(&secrets);
         fs::remove_file(&path).unwrap();
         assert!(secrets.hidden().unwrap().is_empty());
     }
@@ -4258,6 +4269,7 @@ mod perf_secrets_cache {
         secrets.set("github:acme", old).unwrap();
         assert_eq!(secrets.get("github:acme").unwrap().as_deref(), Some(old));
         assert_eq!(hide_known(&format!("t {old}"), &secrets), "t ***");
+        kept_as_settled(&secrets);
         let ino = fs::metadata(&path).unwrap().ino();
         let len = fs::metadata(&path).unwrap().len();
 
