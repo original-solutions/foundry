@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { placementPreview, type FactoryStatus, type HostSession, type ManualWorkspace, type Room, type SharedSettings } from "./api";
 import { Link } from "@tanstack/react-router";
-import { rows, type MachineView } from "./fleet";
+import { rows, type LiveMachine } from "./fleet";
 import { plural, urgency, type Glyph } from "./labels";
 import { NextTaskHead, RoomLine } from "./MachineRoom";
 import { checkMachine, isPaused, limitsText, machineLink } from "./machineApi";
@@ -29,7 +29,7 @@ const loadTone = (load: number) => (load >= 1 ? "text-red-400" : load >= 0.7 ? "
 const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 
 interface Props {
-  machines: MachineView[];
+  machines: LiveMachine[];
   history: History;
   here?: string;
   connected: boolean;
@@ -61,7 +61,7 @@ export function Machines({ machines, history, here, connected, onCreate, factory
   const { data: next } = useQuery({ queryKey: ["placement-preview", facts], queryFn: placementPreview, retry: false, placeholderData: (previous) => previous });
   const roomOf = (id: string): Room => next?.room[id] ?? { kind: "unknown" };
   const roomy = machines.filter((m) => ["pick", "room"].includes(roomOf(m.id).kind)).length;
-  const createOn = (machine: MachineView) =>
+  const createOn = (machine: LiveMachine) =>
     onCreate && machine.status === "online" && (machine.id === here || (machine.listed && here !== undefined)) ? () => onCreate(machine.id === here ? undefined : machine.id) : undefined;
   return (
     <section aria-label="Machines" className="flex flex-col gap-6">
@@ -113,7 +113,7 @@ function MachineCard({
   several,
   onCreate,
 }: {
-  machine: MachineView;
+  machine: LiveMachine;
   orderOf: number;
   points: Point[];
   heard?: number;

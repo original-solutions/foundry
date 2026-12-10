@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { UiMessage } from "./api";
-import { apply, emptyState } from "./fleet";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { AnyRecord, UiMessage } from "./api";
+import { applyBatch, emptyState, newerSample, sameFacts, sampleFacts, type LatestSamples, type SampleFacts } from "./fleet";
 import { reloadIfStale } from "./fresh";
 import { remember, type History } from "./samples";
 import { Backoff, socketUrl } from "./socket";
@@ -13,20 +13,94 @@ export interface Link {
   retry: () => void;
 }
 
+export interface TelemetrySnapshot {
+  samples: History;
+  latest: LatestSamples;
+}
+
+export interface TelemetryStore {
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: () => TelemetrySnapshot;
+}
+
+const EMPTY_TELEMETRY: TelemetrySnapshot = { samples: {}, latest: {} };
+
+const BATCH_WINDOW_MS = 4;
+
+interface SampleMeta {
+  version: number;
+  facts: SampleFacts;
+}
+
+function createTelemetryStore() {
+  let snapshot: TelemetrySnapshot = EMPTY_TELEMETRY;
+  const listeners = new Set<() => void>();
+  const store: TelemetryStore = {
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    getSnapshot: () => snapshot,
+  };
+  const update = (records: AnyRecord[], now: number, reset: boolean) => {
+    if (!reset && records.length === 0) return;
+    const nextSamples = remember(snapshot.samples, records, now);
+    let nextLatest = reset ? {} : snapshot.latest;
+    let latestChanged = reset;
+    for (const r of records) {
+      if (r.kind !== "machine_sample") continue;
+      if (newerSample(nextLatest[r.owner], r)) {
+        if (!latestChanged) {
+          nextLatest = { ...nextLatest };
+          latestChanged = true;
+        }
+        nextLatest[r.owner] = { version: r.version, body: r.body };
+      }
+    }
+    if (nextSamples === snapshot.samples && !latestChanged) return;
+    snapshot = { samples: nextSamples, latest: nextLatest };
+    for (const listener of listeners) listener();
+  };
+  return { store, update };
+}
+
 export function useFleet() {
   const [state, setState] = useState(emptyState);
-  const [samples, setSamples] = useState<History>({});
   const [connected, setConnected] = useState(false);
   const [link, setLink] = useState<Omit<Link, "retry">>({ tries: 0 });
   const retryNow = useRef(() => {});
   const retry = useCallback(() => retryNow.current(), []);
+  const telemetry = useMemo(() => createTelemetryStore(), []);
 
   useEffect(() => {
     let stopped = false;
     let socket: WebSocket | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let flushTimer: ReturnType<typeof setTimeout> | undefined;
+    let pending: UiMessage[] = [];
+    let pendingSamples: AnyRecord[] = [];
+    const knownMeta = new Map<string, SampleMeta>();
     const backoff = new Backoff();
     let opened = false;
+
+    const commit = (messages: UiMessage[], sampleRecords: AnyRecord[], resetSamples: boolean) => {
+      if (messages.length > 0) {
+        setState((current) => applyBatch(current, messages));
+      }
+      if (resetSamples || sampleRecords.length > 0) {
+        telemetry.update(sampleRecords, Date.now(), resetSamples);
+      }
+    };
+
+    const flush = () => {
+      flushTimer = undefined;
+      if (pending.length === 0 && pendingSamples.length === 0) return;
+      const messages = pending;
+      const sampleRecords = pendingSamples;
+      pending = [];
+      pendingSamples = [];
+      commit(messages, sampleRecords, false);
+    };
 
     const open = () => {
       timer = undefined;
@@ -45,10 +119,49 @@ export function useFleet() {
         });
         try {
           const message = JSON.parse(String(event.data)) as UiMessage;
-          setState((current) => apply(current, message));
-          const records = message.type === "state" ? message.records : message.type === "record" ? [message.record] : [];
-          const now = Date.now();
-          setSamples((history) => remember(history, records, now));
+          if (message.type === "state") {
+            if (flushTimer !== undefined) {
+              clearTimeout(flushTimer);
+              flushTimer = undefined;
+            }
+            pending = [];
+            pendingSamples = [];
+            knownMeta.clear();
+            const sampleRecords: AnyRecord[] = [];
+            for (const r of message.records) {
+              if (r.kind !== "machine_sample") continue;
+              sampleRecords.push(r);
+              if (newerSample(knownMeta.get(r.owner), r)) {
+                knownMeta.set(r.owner, { version: r.version, facts: sampleFacts(r.body) });
+              }
+            }
+            commit([message], sampleRecords, true);
+            return;
+          }
+
+          let structural: UiMessage | undefined = message;
+          let sampleRecord: AnyRecord | undefined;
+          if (message.type === "record" && message.record.kind === "machine_sample") {
+            const r = message.record;
+            const prev = knownMeta.get(r.owner);
+            if (!newerSample(prev, r)) return;
+            sampleRecord = r;
+            const facts = sampleFacts(r.body);
+            if (prev && sameFacts(prev.facts, facts)) {
+              prev.version = r.version;
+              structural = undefined;
+            } else {
+              knownMeta.set(r.owner, { version: r.version, facts });
+            }
+          }
+
+          if (flushTimer === undefined) {
+            commit(structural ? [structural] : [], sampleRecord ? [sampleRecord] : [], false);
+            flushTimer = setTimeout(flush, BATCH_WINDOW_MS);
+            return;
+          }
+          if (structural) pending.push(structural);
+          if (sampleRecord) pendingSamples.push(sampleRecord);
         } catch {}
       };
       socket.onclose = () => {
@@ -71,9 +184,11 @@ export function useFleet() {
     return () => {
       stopped = true;
       clearTimeout(timer);
+      if (flushTimer !== undefined) clearTimeout(flushTimer);
       socket?.close();
     };
-  }, []);
+  }, [telemetry]);
 
-  return { state, connected, samples, link: { ...link, retry } };
+  const linkValue = useMemo<Link>(() => ({ ...link, retry }), [link, retry]);
+  return { state, connected, link: linkValue, telemetry: telemetry.store };
 }

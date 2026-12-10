@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { keep, MEMORY_KEY, recall } from "./memory";
-import { ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
+import { keep, MEMORY_KEY, recall, withLatest } from "./memory";
+import type { MachineSample } from "./api";
+import { ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 
 afterEach(() => {
   localStorage.clear();
@@ -14,6 +15,13 @@ describe("memory", () => {
     expect(recall()).toBeUndefined();
     keep({ records, settings: settings(), synced: true, held: {}, capabilities: {} }, 1_000);
     expect(recall()).toEqual({ at: 1_000, records, settings: settings() });
+  });
+
+  it("keeps the newest live sample in place of an older one the records hold, and leaves a newer record alone", () => {
+    const live = sample(ME, 5, { load: 0.9 });
+    const older = sample(OTHER, 4);
+    const latest = { [ME]: { version: 5, body: live.body as MachineSample }, [OTHER]: { version: 2, body: sample(OTHER, 2, { load: 3 }).body as MachineSample } };
+    expect(withLatest([...records, older], latest)).toEqual([live, ...records.slice(1), older]);
   });
 
   it("keeps nothing before the first full state, when an empty list does not mean an empty fleet", () => {
