@@ -38,7 +38,7 @@ type SinceFrames = Arc<Vec<(u64, Arc<String>)>>;
 type BelievedMap = Arc<BTreeMap<ProjectId, (MachineId, FactoryStatus)>>;
 
 pub(super) struct SharedEvents {
-    revision: (u64, i64),
+    revision: Option<(u64, i64)>,
     versions: BTreeMap<MachineId, u64>,
     settings: Arc<SharedSettings>,
     factory_at: BTreeMap<MachineId, u64>,
@@ -265,7 +265,7 @@ async fn send_factory(
     let cached_read = revision.and_then(|rev| {
         lock(&api.events_cache)
             .as_ref()
-            .filter(|shared| shared.revision == rev)
+            .filter(|shared| shared.revision == Some(rev))
             .and_then(|shared| shared.believed.get(online).cloned())
     });
     let read = match cached_read {
@@ -281,7 +281,7 @@ async fn send_factory(
             );
             if let Some(rev) = revision {
                 let mut cache = lock(&api.events_cache);
-                if let Some(shared) = cache.as_mut().filter(|s| s.revision == rev) {
+                if let Some(shared) = cache.as_mut().filter(|s| s.revision == Some(rev)) {
                     shared.believed.insert(online.clone(), Arc::clone(&loaded));
                 }
             }
@@ -427,7 +427,7 @@ async fn load_events_meta(api: &Api) -> Result<EventsMeta, StoreError> {
     if let Some(revision) = rev
         && let Some(shared) = lock(&api.events_cache)
             .as_ref()
-            .filter(|s| s.revision == revision)
+            .filter(|s| s.revision == Some(revision))
     {
         return Ok(EventsMeta {
             revision: Some(revision),
@@ -438,32 +438,43 @@ async fn load_events_meta(api: &Api) -> Result<EventsMeta, StoreError> {
             helds: Arc::clone(&shared.helds),
         });
     }
+    let last = lock(&api.events_cache)
+        .as_ref()
+        .map(|s| (Arc::clone(&s.settings), Arc::clone(&s.helds)));
     let (versions, settings, factory_at, relay_at, helds) = on_store(&api.store, |store| {
         let versions = store.versions()?;
-        let settings = Arc::new(store.settings()?);
+        let (last_settings, last_helds) = last.unzip();
+        let settings = match last_settings {
+            Some(last) => match store.settings_since(Some(last.seq))? {
+                Some(newer) => Arc::new(newer),
+                None => last,
+            },
+            None => Arc::new(store.settings()?),
+        };
         let factory_at = store.factory_versions()?;
         let relay_at = store.relay_versions()?;
-        let helds = Arc::new(read_helds(store)?);
+        let helds = match last_helds {
+            Some(last) if last.0 == factory_at => last,
+            _ => Arc::new(read_helds(store)?),
+        };
         Ok((versions, settings, factory_at, relay_at, helds))
     })
     .await?;
     let rev_after = store_revision(&api.store).await?;
     let cached_rev = match (rev, rev_after) {
-        (Some(before), Some(after)) if before == after => {
-            *lock(&api.events_cache) = Some(SharedEvents {
-                revision: after,
-                versions: versions.clone(),
-                settings: Arc::clone(&settings),
-                factory_at: factory_at.clone(),
-                relay_at: relay_at.clone(),
-                helds: Arc::clone(&helds),
-                since_frames: BTreeMap::new(),
-                believed: BTreeMap::new(),
-            });
-            Some(after)
-        }
+        (Some(before), Some(after)) if before == after => Some(after),
         _ => None,
     };
+    *lock(&api.events_cache) = Some(SharedEvents {
+        revision: cached_rev,
+        versions: versions.clone(),
+        settings: Arc::clone(&settings),
+        factory_at: factory_at.clone(),
+        relay_at: relay_at.clone(),
+        helds: Arc::clone(&helds),
+        since_frames: BTreeMap::new(),
+        believed: BTreeMap::new(),
+    });
     Ok(EventsMeta {
         revision: cached_rev,
         versions,
@@ -483,7 +494,7 @@ async fn cached_since_frames(
     if let Some(rev) = revision
         && let Some(frames) = lock(&api.events_cache)
             .as_ref()
-            .filter(|s| s.revision == rev)
+            .filter(|s| s.revision == Some(rev))
             .and_then(|s| s.since_frames.get(&(owner, from)).cloned())
     {
         return Ok(frames);
@@ -504,7 +515,7 @@ async fn cached_since_frames(
     let frames = Arc::new(frames);
     if let Some(rev) = revision {
         let mut cache = lock(&api.events_cache);
-        if let Some(shared) = cache.as_mut().filter(|s| s.revision == rev) {
+        if let Some(shared) = cache.as_mut().filter(|s| s.revision == Some(rev)) {
             shared
                 .since_frames
                 .insert((owner, from), Arc::clone(&frames));
@@ -722,6 +733,7 @@ mod factory_events {
         secrets: Arc<Switch>,
         store: Arc<Mutex<Store>>,
         peers: Peers,
+        api: Api,
         addr: SocketAddr,
         server: tokio::task::JoinHandle<()>,
         _dir: TempDir,
@@ -802,14 +814,16 @@ mod factory_events {
         api.events_every = every;
         let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let served_api = api.clone();
         let server = tokio::spawn(async move {
-            axum::serve(listener, router(api)).await.unwrap();
+            axum::serve(listener, router(served_api)).await.unwrap();
         });
         Served {
             me,
             secrets,
             store,
             peers,
+            api,
             addr,
             server,
             _dir: dir,
@@ -1437,6 +1451,102 @@ mod factory_events {
         next_workspace(&mut socket, first).await;
         let second = write_workspace(&served);
         next_workspace(&mut socket, second).await;
+    }
+
+    async fn next_record(socket: &mut Socket) -> WorkspaceId {
+        loop {
+            let text = next_text(socket).await;
+            if let Ok(UiMessage::Record {
+                record: foundry_proto::record::AnyRecord::Workspace(w),
+                ..
+            }) = serde_json::from_str(&text)
+            {
+                return w.body.id;
+            }
+        }
+    }
+
+    fn records_in(texts: &[String]) -> usize {
+        texts
+            .iter()
+            .filter(|text| {
+                matches!(
+                    serde_json::from_str::<UiMessage>(text),
+                    Ok(UiMessage::Record { .. })
+                )
+            })
+            .count()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_sockets_each_get_every_record_after_their_own_version_once() {
+        let served = serve().await;
+        let mut ahead = served.events().await;
+        for _ in 0..2 {
+            let id = write_workspace(&served);
+            assert_eq!(next_record(&mut ahead).await, id);
+        }
+        let mut joined = served.events().await;
+        let third = write_workspace(&served);
+        assert_eq!(next_record(&mut ahead).await, third);
+        assert_eq!(next_record(&mut joined).await, third);
+
+        let fourth = write_workspace(&served);
+        assert_eq!(next_record(&mut joined).await, fourth);
+        let fifth = write_workspace(&served);
+        assert_eq!(next_record(&mut joined).await, fifth);
+        assert_eq!(next_record(&mut ahead).await, fourth);
+        assert_eq!(next_record(&mut ahead).await, fifth);
+        for socket in [&mut ahead, &mut joined] {
+            let more = texts_within(socket, 4 * EVENTS_EVERY).await;
+            assert_eq!(records_in(&more), 0, "{more:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn record_frames_cached_at_one_revision_are_kept_apart_by_the_version_read_from() {
+        let served = serve().await;
+        let written: Vec<WorkspaceId> = (0..3).map(|_| write_workspace(&served)).collect();
+        let meta = load_events_meta(&served.api).await.unwrap();
+        assert!(meta.revision.is_some());
+        let from_start = cached_since_frames(&served.api, meta.revision, served.me, 0)
+            .await
+            .unwrap();
+        let after_two = from_start[1].0;
+        let from_two = cached_since_frames(&served.api, meta.revision, served.me, after_two)
+            .await
+            .unwrap();
+        assert_eq!(from_start.len(), written.len());
+        assert_eq!(from_two.len(), 1);
+        assert_eq!(from_two[0], from_start[2]);
+        let again = cached_since_frames(&served.api, meta.revision, served.me, 0)
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&again, &from_start));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_uncached_events_read_reuses_settings_and_helds_that_did_not_change() {
+        let served = serve().await;
+        crate::sync::lock(&served.store).fail(crate::store::Op::Since, usize::MAX);
+        let first = load_events_meta(&served.api).await.unwrap();
+        assert_eq!(first.revision, None);
+        let second = load_events_meta(&served.api).await.unwrap();
+        assert!(Arc::ptr_eq(&first.settings, &second.settings));
+        assert!(Arc::ptr_eq(&first.helds, &second.helds));
+        served.write_status(served.me, holding(1, None));
+        let third = load_events_meta(&served.api).await.unwrap();
+        assert!(Arc::ptr_eq(&second.settings, &third.settings));
+        assert!(!Arc::ptr_eq(&second.helds, &third.helds));
+        {
+            let mut store = crate::sync::lock(&served.store);
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            store.apply_settings(settings).unwrap();
+        }
+        let fourth = load_events_meta(&served.api).await.unwrap();
+        assert!(!Arc::ptr_eq(&third.settings, &fourth.settings));
+        assert_eq!(fourth.settings.seq, third.settings.seq + 1);
     }
 
     mod heard_without_a_write {

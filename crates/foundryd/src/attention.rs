@@ -3,8 +3,8 @@
 //! An item is not stored. It is read from what holds now, so it is raised as soon as its rule
 //! holds and cleared as soon as it no longer does. The UI polls the list, so a read loads only
 //! the records written since the read before it, never the whole store again. The factory
-//! statuses are the exception: each read takes in full the ones held of each project whose
-//! factory is on, one row per project and writing machine:
+//! statuses are the exception: a read after a store write takes in full the ones held of each
+//! project whose factory is on, one row per project and writing machine:
 //!
 //! | Item | Raised while | Read from |
 //! |---|---|---|
@@ -1304,8 +1304,8 @@ impl Attention {
     }
 
     /// Every item that stands now, ordered by kind and then id. Only the records written since
-    /// the last read are loaded, but the factory statuses of each project whose factory is on
-    /// are read in full on every call. Records are shown as [`Peers::state`] shows them, so an offline
+    /// the last read are loaded, and the factory statuses of each project whose factory is on are
+    /// read in full only when the store was written since. Records are shown as [`Peers::state`] shows them, so an offline
     /// machine's sessions and terminals are unreachable and raise nothing but its "machine
     /// offline" item.
     pub async fn items(&self) -> Result<Vec<Item>, StoreError> {
