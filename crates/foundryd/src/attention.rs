@@ -334,11 +334,10 @@ impl Quiet {
 }
 
 /// What the factory's rows read beside the [`Fleet`].
-#[derive(Default)]
 pub struct FactoryFleet<'a> {
     /// Every status held of each project whose factory is on, from every writer, online or
     /// not. A project left out has none.
-    pub statuses: BTreeMap<ProjectId, Vec<(MachineId, FactoryStatus)>>,
+    pub statuses: &'a BTreeMap<ProjectId, Vec<(MachineId, FactoryStatus)>>,
     /// This machine's quiet, when it keeps one. Without it "factory idle" is raised only for a
     /// reason a status gives.
     pub quiet: Option<&'a Quiet>,
@@ -1354,7 +1353,7 @@ impl Attention {
         };
 
         let factory = FactoryFleet {
-            statuses: statuses.as_ref().clone(),
+            statuses: &statuses,
             quiet: self.quiet.as_deref(),
             marks: self.marks.as_deref(),
         };
@@ -1831,7 +1830,7 @@ mod tests {
                 online: self.online.clone(),
             };
             let factory = FactoryFleet {
-                statuses: self.statuses.clone(),
+                statuses: &self.statuses,
                 quiet: self.quiet.as_ref().map(|(_, q)| q),
                 marks: Some(&self.marked),
             };
