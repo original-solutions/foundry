@@ -288,9 +288,15 @@ mod send_exits {
     use super::*;
 
     fn finished(code: i32) -> Reply {
-        Reply::ok(
-            json!({"id": format!("op_send_{code}"), "status": "succeeded", "exitCode": code})
-                .to_string(),
+        Reply::exit(
+            code,
+            crate::factory::vims::fake::real::exec_streamed(
+                &format!("op_send_{code}"),
+                WS,
+                "",
+                code,
+            ),
+            "",
         )
     }
 

@@ -2153,15 +2153,22 @@ mod review_three {
     }
 
     fn exits(rig: &Rig, step: &str, code: i32, logs: &str) {
-        rig.vims.when(
-            "exec",
-            &format!("foundry-relay-{step}"),
-            Reply::ok(
-                json!({"id": format!("op_{step}"), "status": "succeeded", "exitCode": code})
-                    .to_string(),
-            ),
-        );
+        rig.vims
+            .when("exec", &format!("foundry-relay-{step}"), ended(step, code));
         rig.vims.on("operation logs", Reply::ok(logs.to_owned()));
+    }
+
+    fn ended(step: &str, code: i32) -> Reply {
+        let id = format!("op_{step}");
+        if ["launch", "prompt", "send"].contains(&step) {
+            Reply::exit(
+                code,
+                crate::factory::vims::fake::real::exec_streamed(&id, WS, "", code),
+                "",
+            )
+        } else {
+            Reply::ok(json!({"id": id, "status": "succeeded", "exitCode": code}).to_string())
+        }
     }
 
     fn restarted(plan: Plan) -> Owner {
@@ -5986,7 +5993,19 @@ mod log_reads {
 
     fn exits(rig: &Rig, step: &str, operation: &str, code: i32) {
         let ended = json!({"id": operation, "status": "succeeded", "exitCode": code}).to_string();
-        rig.vims.when("exec", step, Reply::ok(ended.clone()));
+        let streams = ["launch", "prompt", "send"]
+            .iter()
+            .any(|kind| step.ends_with(&format!("-{kind}")));
+        let answer = if streams {
+            Reply::exit(
+                code,
+                crate::factory::vims::fake::real::exec_streamed(operation, WS, "", code),
+                "",
+            )
+        } else {
+            Reply::ok(ended.clone())
+        };
+        rig.vims.when("exec", step, answer);
         for _ in 0..4 {
             rig.vims
                 .when("operation show", operation, Reply::ok(ended.clone()));

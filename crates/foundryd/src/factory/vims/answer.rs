@@ -116,7 +116,6 @@ impl Operation {
         })
     }
 
-    /// The operation `stdout` answers: whole, or as the `operation` event of a stream.
     pub(super) fn read(stdout: &str) -> Option<Self> {
         match json(stdout) {
             Some(value) if text(&value, &[&["type"]]).is_none() => Self::from_value(&value),

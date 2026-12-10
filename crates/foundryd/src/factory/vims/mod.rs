@@ -183,9 +183,6 @@ impl Call {
         argv
     }
 
-    /// Whether what `vims` prints can hold the output of the command it runs: an `exec` that
-    /// waits. A code in that output may be the command's, so it is Vims's refusal only when the
-    /// exec carries stdin and streamed no operation.
     pub fn runs_attached(&self) -> bool {
         self.command == "exec" && !self.args.iter().any(|arg| arg == "--no-wait")
     }
@@ -374,7 +371,6 @@ pub struct Exec {
     pub cwd: Option<String>,
     /// How long it may run, in seconds.
     pub timeout_seconds: Option<u64>,
-    /// `--no-wait`: answer with the operation at once. An exec built with stdin waits.
     pub no_wait: bool,
     /// The argv, run with no shell.
     pub argv: Vec<String>,
@@ -428,7 +424,10 @@ impl Exec {
     }
 
     pub fn no_wait(self, no_wait: bool) -> Exec {
-        Exec { no_wait, ..self }
+        Exec {
+            no_wait: no_wait && self.stdin.is_empty(),
+            ..self
+        }
     }
 
     fn of(argv: Vec<String>) -> Exec {
@@ -738,7 +737,7 @@ pub fn tty_args(workspace: &str, exec: &Exec) -> Vec<String> {
 /// The `exec` call for `exec` in `workspace`, with no key.
 fn exec_call(workspace: &str, exec: &Exec) -> Call {
     let mut call = Call::new("exec").arg(workspace);
-    if exec.no_wait {
+    if exec.no_wait && exec.stdin.is_empty() {
         call = call.arg("--no-wait");
     }
     if let Some(cwd) = &exec.cwd {
@@ -2906,6 +2905,24 @@ mod tests {
                     "{what}: {argv:?}"
                 );
                 assert_eq!(call.stdin(), exec.stdin.as_slice(), "{what}");
+            }
+        }
+
+        #[test]
+        fn an_exec_with_stdin_is_never_sent_with_no_wait_however_it_was_built() {
+            let literal = Exec {
+                cwd: None,
+                timeout_seconds: Some(30),
+                no_wait: true,
+                argv: vec!["cat".to_owned()],
+                stdin: b"x".to_vec(),
+            };
+            let chained = Exec::script_with_stdin("s", "n", Vec::new(), b"x".to_vec(), Vec::new())
+                .no_wait(true);
+            assert!(!chained.no_wait);
+            for exec in [literal, chained] {
+                let argv = exec_call(WS, &exec).keyed(KEY).argv();
+                assert!(!argv.iter().any(|arg| arg == "--no-wait"), "{argv:?}");
             }
         }
 
