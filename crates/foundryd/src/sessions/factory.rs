@@ -6175,6 +6175,22 @@ exec "$agent" "$@""#;
             let w = WorkspaceId::random();
             let id = f.start_factory(w, ProjectId::random()).await;
             let live = f.sessions.inner.live(id).unwrap();
+            let (entered, keeping) = tokio::sync::oneshot::channel::<()>();
+            let (release, held) = tokio::sync::oneshot::channel::<()>();
+            let kept = tokio::spawn({
+                let terminals = f.terminals.clone();
+                let terminal = f.terminal_of(id);
+                async move {
+                    terminals
+                        .keep_file(terminal, move |folder| async move {
+                            entered.send(()).unwrap();
+                            held.await.unwrap();
+                            Ok(folder)
+                        })
+                        .await
+                }
+            });
+            keeping.await.unwrap();
 
             let mut end = Box::pin(f.sessions.end_factory(w));
             let mut raised = false;
@@ -6183,7 +6199,7 @@ exec "$agent" "$@""#;
                     std::future::poll_fn(|cx| std::task::Poll::Ready(end.as_mut().poll(cx))).await;
                 assert!(
                     polled.is_pending(),
-                    "end_factory ended before the count was raised"
+                    "end_factory ended while its close was held"
                 );
                 if live.ending_on_purpose.load(Ordering::SeqCst) > 0 {
                     raised = true;
@@ -6193,6 +6209,9 @@ exec "$agent" "$@""#;
             }
             assert!(raised, "end_factory never raised the count");
             drop(end);
+            assert_eq!(live.ending_on_purpose.load(Ordering::SeqCst), 1);
+            release.send(()).unwrap();
+            kept.await.unwrap().unwrap().unwrap();
 
             assert_eq!(ended(&f, id).await, Some(SessionState::Finished));
             until("the count to fall back", || {
