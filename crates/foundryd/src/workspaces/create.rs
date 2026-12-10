@@ -322,12 +322,11 @@ impl Inner {
             return Ok(env);
         };
         let secrets = self.secrets.clone();
-        let key = tokio::task::spawn_blocking(move || match secrets {
-            Some(secrets) => secrets.get(crate::secrets::GATEWAY),
-            None => Ok(None),
+        match tokio::task::spawn_blocking(move || {
+            crate::sessions::stored_gateway(Some(url), secrets.as_deref())
         })
-        .await?;
-        match crate::sessions::gateway(Some(url), key) {
+        .await?
+        {
             Ok(Some(gateway)) => {
                 env.push(("ANTHROPIC_BASE_URL".into(), gateway.base_url));
                 env.push(("ANTHROPIC_AUTH_TOKEN".into(), gateway.key));

@@ -1208,3 +1208,98 @@ mod one_rule_owners {
         }
     }
 }
+
+fn production_strings(source: &str) -> Vec<String> {
+    let mut code = String::with_capacity(source.len());
+    let mut held = Vec::new();
+    let mut at = 0;
+    for span in lex(source).into_iter().filter(|s| s.kind != Kind::Word) {
+        code.push_str(&source[at..span.start]);
+        let text = &source[span.start..span.end];
+        match span.kind {
+            Kind::Str => {
+                code.push_str(&format!(" __str_{}__ ", held.len()));
+                held.push(string_content(text).to_owned());
+            }
+            Kind::Char => code.push_str("' '"),
+            Kind::Comment | Kind::Word => {}
+        }
+        code.extend(text.chars().filter(|c| *c == '\n'));
+        at = span.end;
+    }
+    code.push_str(&source[at..]);
+    tokens(&strip_test_items(&code))
+        .iter()
+        .filter_map(|token| {
+            token
+                .strip_prefix("__str_")?
+                .strip_suffix("__")?
+                .parse()
+                .ok()
+        })
+        .map(|i: usize| held[i].clone())
+        .collect()
+}
+
+mod session_credentials {
+    use super::*;
+
+    const GATEWAY_KEY_NAMERS: &[(&str, &str)] = &[
+        (
+            "daemon.rs",
+            "reads the key once at start to say whether it is used",
+        ),
+        (
+            "factory/held.rs",
+            "reports whether the key is set, never its value",
+        ),
+        ("secrets.rs", "holds the key and defines GATEWAY"),
+        (
+            "sessions/mod.rs",
+            "stored_gateway reads the key each start uses, a session's and a review terminal's, and given_or_write fills an older session's given file",
+        ),
+    ];
+
+    fn listed(pins: &[(&str, &str)]) -> BTreeSet<String> {
+        pins.iter().map(|(path, _)| path.to_string()).collect()
+    }
+
+    #[test]
+    fn only_the_listed_files_name_the_gateway_key() {
+        let found: BTreeSet<String> = production_files()
+            .into_keys()
+            .filter(|path| names(path, "GATEWAY"))
+            .collect();
+        assert_eq!(found, listed(GATEWAY_KEY_NAMERS));
+        let named: BTreeSet<String> = production_files()
+            .into_keys()
+            .filter(|path| {
+                production_strings(&fs::read_to_string(src().join(path)).unwrap())
+                    .iter()
+                    .any(|text| text == "gateway")
+            })
+            .collect();
+        assert_eq!(named, set(&["secrets.rs"]));
+    }
+
+    #[test]
+    fn production_strings_hold_code_strings_only() {
+        let strings = production_strings(concat!(
+            "const A: &str = \"ANTHROPIC_BASE_URL\";\n",
+            "fn f() { env.push((\"GITHUB_TOKEN\".into(), t)); let r = r#\"raw \"x\" GH\"#; }\n",
+            "// \"in a comment\"\n",
+            "/// \"in a doc\"\n",
+            "#[cfg(test)]\nmod tests {\n    const B: &str = \"in a test\";\n}\n",
+            "fn last() -> char { let _ = '\"'; \"after\".len() as u8 as char }\n",
+        ));
+        assert_eq!(
+            strings,
+            vec![
+                "ANTHROPIC_BASE_URL".to_string(),
+                "GITHUB_TOKEN".to_string(),
+                "raw \"x\" GH".to_string(),
+                "after".to_string(),
+            ]
+        );
+    }
+}
