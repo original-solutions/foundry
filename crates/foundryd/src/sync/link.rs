@@ -1293,11 +1293,13 @@ mod tests {
 
 #[cfg(test)]
 mod perf_drain {
+    use std::time::Duration;
+
     use tokio::time::Instant;
 
-    use super::{DRAIN_POLL, drained};
+    use super::drained;
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn drained_wakes_immediately_when_receiver_pops_without_waiting_a_poll_interval() {
         let (send, mut recv) = tokio::sync::mpsc::channel::<String>(4);
         send.send("batch".to_owned()).await.unwrap();
@@ -1310,8 +1312,8 @@ mod perf_drain {
         let elapsed = start.elapsed();
         let _recv = popper.await.unwrap();
         assert!(
-            elapsed < DRAIN_POLL / 2,
-            "drained took {elapsed:?}, expected well below {DRAIN_POLL:?}"
+            elapsed < Duration::from_micros(200),
+            "drained took {elapsed:?}, so it slept instead of yielding"
         );
     }
 }
