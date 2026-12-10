@@ -392,8 +392,7 @@ impl StoreView {
         unreachable: BTreeMap<MachineId, Duration>,
     ) -> Result<StoreView, StoreError> {
         let revision = store.fleet_revision()?;
-        if let Some(revision) = revision
-            && let Some((at, owner, view)) = &kept.0
+        if let Some((at, owner, view)) = &kept.0
             && *at == revision
             && *owner == me
         {
@@ -403,9 +402,7 @@ impl StoreView {
             return Ok(view);
         }
         let (view, whole) = Self::read_whole(store, me, online, unreachable)?;
-        kept.0 = revision
-            .filter(|_| whole)
-            .map(|revision| (revision, me, view.clone()));
+        kept.0 = whole.then(|| (revision, me, view.clone()));
         Ok(view)
     }
 

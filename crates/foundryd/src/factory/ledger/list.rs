@@ -192,20 +192,28 @@ fn unreadable(id: RunId) -> RunInfo {
 fn unfinished(
     ids: Vec<RunId>,
     read: impl Fn(&RunId) -> Result<Option<Vec<RunEvent>>, StoreError>,
-) -> Vec<RunInfo> {
-    let (mut readable, mut rest) = (Vec::new(), Vec::new());
+) -> ListedRuns {
+    let (mut readable, mut rest, mut events) = (Vec::new(), Vec::new(), Vec::new());
     for id in ids {
         match read(&id) {
             Ok(None) => {}
-            Ok(Some(events)) => readable.push(Facts::of(&events).info(id)),
+            Ok(Some(read)) => {
+                readable.push(Facts::of(&read).info(id.clone()));
+                events.push((id, read));
+            }
             Err(error) => {
                 tracing::warn!(run = %id, %error, "a run whose events cannot be read is listed as unreadable");
                 rest.push(unreadable(id));
             }
         }
     }
+    let has_unreadable = !rest.is_empty();
     readable.extend(rest);
-    readable
+    ListedRuns {
+        runs: readable,
+        events,
+        has_unreadable,
+    }
 }
 
 /// `store`, locked. A task that panicked while holding it leaves it consistent.
@@ -239,34 +247,14 @@ fn runs_with_events(store: &Mutex<Store>, repo: &str) -> Result<ListedRuns, Stor
         let st = locked(store);
         not_finished(&st, st.runs_of(repo)?, repo)?
     };
-    let (mut readable, mut rest) = (Vec::new(), Vec::new());
-    let mut kept = Vec::new();
-    for id in pending {
-        let got = unless_finished(&locked(store), &id);
-        match got {
-            Ok(None) => {}
-            Ok(Some(evs)) => {
-                readable.push(Facts::of(&evs).info(id.clone()));
-                kept.push((id, evs));
-            }
-            Err(error) => {
-                tracing::warn!(run = %id, %error, "a run whose events cannot be read is listed as unreadable");
-                rest.push(unreadable(id));
-            }
-        }
-    }
-    let has_unreadable = !rest.is_empty();
-    readable.extend(rest);
-    Ok(ListedRuns {
-        runs: readable,
-        events: kept,
-        has_unreadable,
-    })
+    Ok(unfinished(pending, |id| {
+        unless_finished(&locked(store), id)
+    }))
 }
 
 pub fn runs_in(store: &Store, repo: &str) -> Result<Vec<RunInfo>, StoreError> {
     let pending = not_finished(store, store.runs_of(repo)?, repo)?;
-    Ok(unfinished(pending, |id| unless_finished(store, id)))
+    Ok(unfinished(pending, |id| unless_finished(store, id)).runs)
 }
 
 fn not_finished(store: &Store, ids: Vec<RunId>, repo: &str) -> Result<Vec<RunId>, StoreError> {
@@ -296,9 +284,7 @@ pub fn issue_runs(
         let st = locked(store);
         not_finished(&st, of_issue(st.runs_of(repo)?, issue), repo)?
     };
-    Ok(unfinished(pending, |id| {
-        unless_finished(&locked(store), id)
-    }))
+    Ok(unfinished(pending, |id| unless_finished(&locked(store), id)).runs)
 }
 
 /// The runs among `ids` of `issue`.

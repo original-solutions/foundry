@@ -292,7 +292,7 @@ impl Ledger {
             let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
             match (before, after) {
                 (Some(before), Some(after)) if cache.at(before).is_some() => {
-                    let cache = cache.at_mut(after);
+                    cache.revision = Some(after);
                     cache.events.remove(run);
                     cache.runs.remove(&run.repo().to_ascii_lowercase());
                 }
@@ -3002,5 +3002,28 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![run(9)]
         );
+    }
+
+    #[test]
+    fn a_write_keeps_what_the_ledger_has_read_of_other_runs() {
+        let (_dir, store) = open_store();
+        let ledger = ledger(&store, MachineId::random(), 1, ticking(T0, 1000));
+        ledger
+            .write(&run(8), &step("build"), &test_cause())
+            .unwrap();
+        ledger
+            .write(&run(9), &step("build"), &test_cause())
+            .unwrap();
+        let other = RunId::new("rawphp/other", 1, 1).unwrap();
+        ledger.write(&other, &step("build"), &test_cause()).unwrap();
+        let nine = ledger.read(&run(9)).unwrap();
+        let others = ledger.runs("rawphp/other").unwrap();
+        ledger
+            .write(&run(8), &gate(1, "cargo test"), &test_cause())
+            .unwrap();
+        let before = Store::run_rows_read();
+        assert_eq!(ledger.read(&run(9)).unwrap(), nine);
+        assert_eq!(ledger.runs("rawphp/other").unwrap(), others);
+        assert_eq!(Store::run_rows_read(), before);
     }
 }
