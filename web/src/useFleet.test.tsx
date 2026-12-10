@@ -1,9 +1,10 @@
 import { act, render, screen } from "@testing-library/react";
+import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord, MachineSample, UiMessage } from "./api";
 import { sample, settings, workspace, ME } from "./test-fixtures";
 import { FakeSocket } from "./test-utils";
-import { useFleet } from "./useFleet";
+import { useFleetCore as useFleet } from "./useFleet";
 import { reloadIfStale } from "./fresh";
 
 vi.mock("./fresh", () => ({ reloadIfStale: vi.fn(async () => {}) }));
@@ -31,9 +32,16 @@ afterEach(() => {
 });
 
 function SamplesProbe() {
-  const { samples } = useFleet();
+  const { telemetry } = useFleet();
+  const { samples, latest } = useSyncExternalStore(telemetry.subscribe, telemetry.getSnapshot);
   const trace = samples[ME];
-  return <p>{trace ? `${trace.points.length} points, ${trace.heard === undefined ? "not heard" : "heard"}` : "no samples"}</p>;
+  const last = latest[ME];
+  return (
+    <>
+      <p>{trace ? `${trace.points.length} points, ${trace.heard === undefined ? "not heard" : "heard"}` : "no samples"}</p>
+      <p>{last ? `latest v${last.version} load ${last.body.load_per_core}` : "no latest"}</p>
+    </>
+  );
 }
 
 function LinkProbe() {
@@ -219,6 +227,49 @@ describe("useFleet", () => {
       vi.advanceTimersByTime(10);
     });
     expect(seen.at(-1)).toBe(afterRefused);
+  });
+
+  it("hands every sample held for the end of a burst to the telemetry store", () => {
+    render(<SamplesProbe />);
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.deliver(stateMessage([sample(ME, 1, { load: 0.1 })])));
+    act(() => {
+      socket.deliver(JSON.stringify({ type: "record", protocol: 1, record: sample(ME, 2, { load: 0.3 }) } satisfies UiMessage));
+      socket.deliver(JSON.stringify({ type: "record", protocol: 1, record: sample(ME, 3, { load: 0.6 }) } satisfies UiMessage));
+      socket.deliver(JSON.stringify({ type: "record", protocol: 1, record: sample(ME, 4, { load: 0.9 }) } satisfies UiMessage));
+    });
+    expect(screen.getByText("latest v2 load 0.3")).toBeDefined();
+    act(() => vi.advanceTimersByTime(10));
+    expect(screen.getByText("4 points, heard")).toBeDefined();
+    expect(screen.getByText("latest v4 load 0.9")).toBeDefined();
+  });
+
+  it("drops records still waiting in a burst when a full state arrives inside the window", () => {
+    const records: AnyRecord[][] = [];
+    function StateProbe() {
+      const { state } = useFleet();
+      records.push(state.records);
+      return <p>{state.records.length} records</p>;
+    }
+    render(<StateProbe />);
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.deliver(stateMessage([workspace(ME, "w1", "a")])));
+    const fresh = [workspace(ME, "w1", "a", { version: 2 })];
+    act(() => {
+      socket.deliver(JSON.stringify({ type: "record", protocol: 1, record: workspace(ME, "w5", "five") } satisfies UiMessage));
+      socket.deliver(JSON.stringify({ type: "record", protocol: 1, record: workspace(ME, "w6", "six") } satisfies UiMessage));
+      socket.deliver(stateMessage(fresh));
+      vi.advanceTimersByTime(10);
+    });
+    expect(records.at(-1)).toEqual(fresh);
+    const after = workspace(ME, "w7", "seven");
+    act(() => {
+      socket.deliver(JSON.stringify({ type: "record", protocol: 1, record: after } satisfies UiMessage));
+      vi.advanceTimersByTime(10);
+    });
+    expect(records.at(-1)).toEqual([...fresh, after]);
   });
 
   it("keeps the link object stable across record updates and coalesces rapid record bursts", () => {

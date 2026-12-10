@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { AnyRecord, MachineSample, UiMessage } from "./api";
-import { applyBatch, emptyState, sameFacts, sampleFacts, type SampleFacts } from "./fleet";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { AnyRecord, UiMessage } from "./api";
+import { applyBatch, emptyState, sameFacts, sampleFacts, type LatestSamples, type SampleFacts } from "./fleet";
 import { reloadIfStale } from "./fresh";
 import { remember, type History } from "./samples";
 import { Backoff, socketUrl } from "./socket";
@@ -15,7 +15,7 @@ export interface Link {
 
 export interface TelemetrySnapshot {
   samples: History;
-  latest: Record<string, { version: number; body: MachineSample }>;
+  latest: LatestSamples;
 }
 
 export interface TelemetryStore {
@@ -193,10 +193,4 @@ export function useFleetCore() {
 
   const linkValue = useMemo<Link>(() => ({ ...link, retry }), [link, retry]);
   return { state, connected, link: linkValue, telemetry: telemetry.store };
-}
-
-export function useFleet() {
-  const { state, connected, link, telemetry } = useFleetCore();
-  const snap = useSyncExternalStore(telemetry.subscribe, telemetry.getSnapshot);
-  return { state, connected, samples: snap.samples, link };
 }
