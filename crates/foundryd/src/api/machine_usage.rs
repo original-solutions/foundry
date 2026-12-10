@@ -50,11 +50,17 @@ pub(super) async fn usage(
         return refused();
     };
     let now = usage::unix_now();
+    let Some(size) = usage::bucket_seconds(days) else {
+        return refused();
+    };
     let Some(from) = usage::range_from(days, now) else {
         return refused();
     };
-    let rows = on_store(&api.store, move |store| store.usage_since(from)).await?;
-    match usage::buckets(days, &rows, now) {
+    let buckets = on_store(&api.store, move |store| {
+        store.usage_buckets_since(from, now, size)
+    })
+    .await?;
+    match usage::from_buckets(days, buckets, now) {
         Some(usage) => Ok(Json(usage).into_response()),
         None => refused(),
     }

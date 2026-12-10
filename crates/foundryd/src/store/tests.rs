@@ -682,6 +682,7 @@ fn a_store_in_the_rollback_journal_keeps_its_records_and_moves_to_the_write_ahea
         migrate(&mut conn, MIGRATIONS.len()).unwrap();
         let mut old = Store {
             conn,
+            usage_rollup: RefCell::new(None),
             faults: Default::default(),
         };
         assert_eq!(
@@ -2671,6 +2672,7 @@ fn the_factory_migration_runs_on_a_p1_database_and_leaves_records_untouched() {
         migrate(&mut conn, 1).unwrap();
         let mut p1 = Store {
             conn,
+            usage_rollup: RefCell::new(None),
             faults: Default::default(),
         };
         for record in every_kind(owner, 5) {
@@ -4512,5 +4514,134 @@ mod failed_fence_rank {
             .unwrap();
 
         assert_eq!(read, [below]);
+    }
+}
+
+mod perf_indexes {
+    use super::*;
+    use crate::usage;
+
+    fn plan(store: &Store, sql: &str) -> String {
+        let mut stmt = store
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap();
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        rows.join("\n")
+    }
+
+    #[test]
+    fn hot_store_queries_use_dedicated_indexes() {
+        let (_dir, store) = open();
+
+        let relay = plan(
+            &store,
+            "SELECT owner, MAX(version) FROM factory_records \
+             INDEXED BY factory_records_relay_by_owner \
+             WHERE kind IN ('host_session', 'host_workspace') GROUP BY owner ORDER BY owner",
+        );
+        assert!(
+            relay.contains("factory_records_relay_by_owner") && !relay.contains("TEMP B-TREE"),
+            "relay_versions plan: {relay}"
+        );
+
+        let has_event = plan(
+            &store,
+            "SELECT EXISTS (SELECT 1 FROM factory_records WHERE kind = 'run_event' \
+             AND id >= 'a/' AND id < 'a0' \
+             AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS 'finished')",
+        );
+        assert!(
+            has_event.contains("factory_records_run_event_name"),
+            "HAS_EVENT plan: {has_event}"
+        );
+
+        let live_ws = plan(
+            &store,
+            "SELECT record FROM records INDEXED BY records_live_workspaces \
+             WHERE kind = 'workspace' \
+             AND CASE WHEN json_valid(record) THEN json_extract(record, '$.deleted') END IS NOT 1 \
+             ORDER BY version",
+        );
+        assert!(
+            live_ws.contains("records_live_workspaces") && !live_ws.contains("TEMP B-TREE"),
+            "live_workspaces plan: {live_ws}"
+        );
+
+        let live_sess = plan(
+            &store,
+            "SELECT COUNT(*) FROM records INDEXED BY records_live_sessions_by_owner \
+             WHERE kind = 'session' AND owner = 'x' \
+             AND json_valid(record) AND json_extract(record, '$.deleted') = 0 \
+             AND json_extract(record, '$.body.state') NOT IN ('finished', 'failed')",
+        );
+        assert!(
+            live_sess.contains("records_live_sessions_by_owner"),
+            "live_session_count plan: {live_sess}"
+        );
+    }
+
+    #[test]
+    fn usage_buckets_since_matches_in_memory_bucketing() {
+        let (_dir, mut store) = open();
+        let now = 1_730_000_000i64;
+        for i in 0..360 {
+            let at = now - (359 - i) * 60;
+            store
+                .record_usage(at, 10.0 + (i % 50) as f64, 30.0 + (i % 40) as f64)
+                .unwrap();
+        }
+        for days in [1u32, 7, 30, 90] {
+            let from = usage::range_from(days, now).unwrap();
+            let size = usage::bucket_seconds(days).unwrap();
+            let rows = store.usage_since(from).unwrap();
+            let expected = usage::buckets(days, &rows, now).unwrap();
+            let sql_buckets = store.usage_buckets_since(from, now, size).unwrap();
+            let got = usage::from_buckets(days, sql_buckets, now).unwrap();
+            assert_eq!(got.bucket_seconds, expected.bucket_seconds);
+            assert_eq!(got.from, expected.from);
+            assert_eq!(got.to, expected.to);
+            assert_eq!(got.points.len(), expected.points.len());
+            for (g, e) in got.points.iter().zip(expected.points.iter()) {
+                assert_eq!(g.at, e.at);
+                assert_eq!(g.minutes, e.minutes);
+                assert!((g.cpu_mean - e.cpu_mean).abs() < 1e-9);
+                assert!((g.cpu_max - e.cpu_max).abs() < 1e-9);
+                assert!((g.memory_mean - e.memory_mean).abs() < 1e-9);
+                assert!((g.memory_max - e.memory_max).abs() < 1e-9);
+            }
+        }
+
+        store.record_usage(now + 60, 95.0, 88.0).unwrap();
+        let after_now = now + 60;
+        let from = usage::range_from(1, after_now).unwrap();
+        let size = usage::bucket_seconds(1).unwrap();
+        let expected = usage::buckets(1, &store.usage_since(from).unwrap(), after_now).unwrap();
+        let got = usage::from_buckets(
+            1,
+            store.usage_buckets_since(from, after_now, size).unwrap(),
+            after_now,
+        )
+        .unwrap();
+        assert_eq!(got.points.len(), expected.points.len());
+        assert_eq!(got.points.last().unwrap().cpu_max, 95.0);
+
+        store.forget_usage_before(now - 3600).unwrap();
+        let expected = usage::buckets(1, &store.usage_since(from).unwrap(), after_now).unwrap();
+        let got = usage::from_buckets(
+            1,
+            store.usage_buckets_since(from, after_now, size).unwrap(),
+            after_now,
+        )
+        .unwrap();
+        assert_eq!(got.points.len(), expected.points.len());
+        assert_eq!(
+            got.points.first().unwrap().at,
+            expected.points.first().unwrap().at
+        );
     }
 }

@@ -18,7 +18,7 @@ use serde::Serialize;
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 use tokio::time::MissedTickBehavior;
 
-use crate::store::{Store, UsageRow};
+use crate::store::{Store, UsageBucket, UsageRow};
 
 /// How often this machine records its utilisation.
 pub const USAGE_EVERY: Duration = Duration::from_secs(60);
@@ -262,6 +262,28 @@ pub fn buckets(days: u32, rows: &[UsageRow], now: i64) -> Option<Usage> {
                 memory_mean: sums.memory / minutes,
                 memory_max: sums.memory_max,
             }
+        })
+        .collect();
+    Some(Usage {
+        bucket_seconds: size,
+        from,
+        to: now,
+        points,
+    })
+}
+
+pub fn from_buckets(days: u32, buckets: Vec<UsageBucket>, now: i64) -> Option<Usage> {
+    let size = bucket_seconds(days)?;
+    let from = range_from(days, now)?;
+    let points = buckets
+        .into_iter()
+        .map(|b| Point {
+            at: b.at,
+            minutes: b.minutes,
+            cpu_mean: b.cpu_mean,
+            cpu_max: b.cpu_max,
+            memory_mean: b.memory_mean,
+            memory_max: b.memory_max,
         })
         .collect();
     Some(Usage {
