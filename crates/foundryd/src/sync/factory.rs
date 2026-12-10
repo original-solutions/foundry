@@ -42,9 +42,9 @@ use std::collections::BTreeMap;
 
 use foundry_proto::factory::{FactoryBody, FactoryRecord};
 use foundry_proto::ids::MachineId;
-#[cfg(test)]
-use foundry_proto::messages::PeerMessage;
-use foundry_proto::messages::{FACTORY_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, PROTOCOL};
+use foundry_proto::messages::{
+    FACTORY_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
+};
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
 
@@ -356,13 +356,18 @@ fn encode_fitting(
     records: &[FactoryRecord],
     budget: usize,
 ) -> serde_json::Result<(usize, String)> {
-    use std::io::Write as _;
-
+    const NO_RECORDS: &[u8] = br#""records":[]"#;
+    let envelope = serde_json::to_vec(&PeerMessage::FactoryRecords {
+        protocol,
+        records: Vec::new(),
+    })?;
+    let at = envelope
+        .windows(NO_RECORDS.len())
+        .position(|window| window == NO_RECORDS)
+        .map(|start| start + NO_RECORDS.len() - 1)
+        .ok_or_else(|| <serde_json::Error as serde::ser::Error>::custom("no records array"))?;
     let mut buf = Vec::with_capacity((records.len() * 384).min(budget + 1024));
-    let _ = write!(
-        buf,
-        r#"{{"type":"factory_records","protocol":{protocol},"records":["#
-    );
+    buf.extend_from_slice(&envelope[..at]);
     let mut used = 0usize;
     let mut count = 0usize;
     for (i, record) in records.iter().enumerate() {
@@ -383,7 +388,7 @@ fn encode_fitting(
             break;
         }
     }
-    buf.extend_from_slice(b"]}");
+    buf.extend_from_slice(&envelope[at..]);
     let text = String::from_utf8(buf).expect("serde_json emits valid utf-8");
     Ok((count, text))
 }
