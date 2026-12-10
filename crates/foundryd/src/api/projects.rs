@@ -298,6 +298,13 @@ async fn propose_config(
         Ok(proposed) => Ok(Json(proposed).into_response()),
         Err(Proposing::Refused(refused)) => Err(refused),
         Err(Proposing::Failed(e)) => Err(tracker_refused(retrier, &e)),
+        Err(Proposing::Unopened { branch, failed }) => Err(ApiError::Rejected(
+            status_of(&failed),
+            retrier.hide(&format!(
+                "{failed}: no pull request was opened, and branch {branch} may have been made: \
+                 look for it on GitHub before proposing again"
+            )),
+        )),
         Err(Proposing::Left { branch, failed }) => Err(ApiError::Rejected(
             status_of(&failed),
             retrier.hide(&format!(
@@ -407,6 +414,10 @@ fn read_at_tip(tracker: &dyn Tracker, repo: &str) -> Result<FactoryConfig, Track
 enum Proposing {
     Refused(ApiError),
     Failed(TrackerError),
+    Unopened {
+        branch: String,
+        failed: TrackerError,
+    },
     Left {
         branch: String,
         failed: TrackerError,
@@ -476,16 +487,18 @@ fn propose_at(
         "Proposed from Foundry's settings: changes `{}` on `{base}`.",
         config::PATH
     );
+    if let Err(failed) = tracker.put_file(
+        repo,
+        &tip,
+        &branch,
+        config::PATH,
+        &proposal.text,
+        CONFIG_MESSAGE,
+    ) {
+        return Err(Proposing::Unopened { branch, failed });
+    }
     tracker
-        .put_file(
-            repo,
-            &tip,
-            &branch,
-            config::PATH,
-            &proposal.text,
-            CONFIG_MESSAGE,
-        )
-        .and_then(|()| tracker.open_pull_request(repo, &branch, &base, CONFIG_MESSAGE, &body))
+        .open_pull_request(repo, &branch, &base, CONFIG_MESSAGE, &body)
         .map(|(number, url)| ConfigProposed { url, number })
         .map_err(|failed| Proposing::Left { branch, failed })
 }
@@ -1908,6 +1921,11 @@ mod tests {
             let (status, body) = served.propose(CHANGED, HEAD).await;
             assert_eq!(status, 502, "{body}");
             assert!(error_of(&body).contains(&branch_made(&served)), "{body}");
+            assert!(
+                error_of(&body).contains("no pull request was opened"),
+                "{body}"
+            );
+            assert!(!error_of(&body).contains("may be open"), "{body}");
             no_deletes_or_pulls_after(&served, 2);
         }
 
@@ -1923,6 +1941,7 @@ mod tests {
             let (status, body) = served.propose(CHANGED, HEAD).await;
             assert_eq!(status, 502, "{body}");
             assert!(error_of(&body).contains(&branch_made(&served)), "{body}");
+            assert!(error_of(&body).contains("may be open"), "{body}");
             no_deletes_or_pulls_after(&served, 3);
         }
 
@@ -1977,6 +1996,41 @@ mod tests {
                     .on(["api", "repos/rawphp/softfac"], Answer::fail(1, refused));
                 let (status, body) = served.read().await;
                 assert_eq!(status, 502, "{body}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_config_github_gives_no_answer_for_is_504_and_never_read_as_missing() {
+            for unanswered in [
+                Answer::fail(1, "gh: Server Error (HTTP 500)\n"),
+                Answer::TimedOut,
+            ] {
+                let served = Config::new(Setup::default()).await;
+                served.on_github(HEAD);
+                served
+                    .fake
+                    .on([String::from("api"), contents_at(HEAD)], unanswered);
+                let (status, body) = served.read().await;
+                assert_eq!(status, 504, "{body}");
+                assert!(!body.contains("missing"), "{body}");
+                assert!(!body.contains("\"text\""), "{body}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_proposal_whose_config_github_gives_no_answer_for_is_504_and_writes_nothing() {
+            for unanswered in [
+                Answer::fail(1, "gh: Server Error (HTTP 500)\n"),
+                Answer::TimedOut,
+            ] {
+                let served = Config::new(Setup::default()).await;
+                served.on_github(HEAD);
+                served
+                    .fake
+                    .on([String::from("api"), contents_at(HEAD)], unanswered);
+                let (status, body) = served.propose(CHANGED, HEAD).await;
+                assert_eq!(status, 504, "{body}");
+                assert!(served.writes().is_empty(), "{:?}", served.writes());
             }
         }
 
