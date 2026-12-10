@@ -9376,4 +9376,166 @@ mod perf_workspace_create {
             "{calls:?}"
         );
     }
+
+    async fn a_moved_main_over_a_packed_line_starts_the_next_workspace(token: bool) {
+        let setup = if token {
+            Setup::with_secrets(secrets_with_token())
+        } else {
+            Setup::new()
+        };
+        let remote = setup.project(&[("FILE.txt", "v1\n")]);
+        let create = async |run: &str| {
+            if token {
+                factory_create(&setup.workspaces, remote.project, run)
+                    .await
+                    .unwrap()
+            } else {
+                setup.create(&remote, "main", run).await
+            }
+        };
+        if token {
+            setup.factory_on(remote.project, "rawphp");
+        }
+        create("warm").await;
+        let clone = setup.clone_of(remote.project);
+        let old = setup.remote_at(&remote, "refs/heads/main");
+        git(&clone, &["pack-refs", "--all"]);
+        remote.push("main", &[("FILE.txt", "v2\n")]);
+        let new = setup.remote_at(&remote, "refs/heads/main");
+        setup.past_the_last_fetch();
+
+        let id = create("next").await;
+
+        let worktree = setup.workspaces.worktree(id).await.unwrap();
+        assert_eq!(git(&worktree, &["rev-parse", "HEAD"]).trim(), new);
+        assert_eq!(
+            git(&clone, &["rev-parse", "refs/remotes/origin/main"]).trim(),
+            new
+        );
+        let packed = std::fs::read_to_string(clone.join("packed-refs")).unwrap();
+        assert!(
+            packed.contains(&format!("{old} refs/remotes/origin/main")),
+            "{packed}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_loose_origin_ref_over_an_older_packed_line_is_where_a_create_starts() {
+        a_moved_main_over_a_packed_line_starts_the_next_workspace(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_loose_origin_ref_over_an_older_packed_line_is_where_a_token_create_starts() {
+        a_moved_main_over_a_packed_line_starts_the_next_workspace(true).await;
+    }
+
+    async fn asks_git_for_the_origin_url(planted: impl Fn(&str) -> String) {
+        let setup = Setup::with_git_log(None);
+        let remote = setup.project(&[("FILE.txt", "v1\n")]);
+        let warm = setup.create(&remote, "main", "warm").await;
+        setup.workspaces.archive(warm, false).await.unwrap();
+        let clone = setup.clone_of(remote.project);
+        let url = git(&clone, &["config", "--get", "remote.origin.url"]);
+        let config = std::fs::read_to_string(clone.join("config")).unwrap();
+        std::fs::write(
+            clone.join("config"),
+            format!("{config}{}", planted(url.trim())),
+        )
+        .unwrap();
+        let mark = setup.git_calls().len();
+
+        setup.create(&remote, "main", "next").await;
+
+        let calls = &setup.git_calls()[mark..];
+        assert!(
+            calls
+                .iter()
+                .any(|(_, _, args, _, _)| args.contains("--get remote.origin.url")),
+            "{calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_clone_config_with_an_include_reads_the_origin_url_from_git() {
+        asks_git_for_the_origin_url(|_| "[include]\n\tpath = missing.inc\n".to_owned()).await;
+    }
+
+    #[tokio::test]
+    async fn a_quoted_origin_url_is_read_from_git() {
+        asks_git_for_the_origin_url(|url| format!("[remote \"origin\"]\n\turl = \"{url}\"\n"))
+            .await;
+    }
+
+    #[tokio::test]
+    async fn an_origin_section_in_the_dotted_form_is_read_from_git() {
+        asks_git_for_the_origin_url(|url| format!("[remote.origin]\n\turl = {url}\n")).await;
+    }
+
+    #[tokio::test]
+    async fn an_origin_section_in_another_case_is_read_from_git() {
+        asks_git_for_the_origin_url(|url| format!("[Remote \"origin\"]\n\turl = {url}\n")).await;
+    }
+
+    #[tokio::test]
+    async fn a_continued_line_in_the_origin_section_is_read_from_git() {
+        asks_git_for_the_origin_url(|url| {
+            format!("[remote \"origin\"]\n\tdummy = x\\\n\turl = {url}\n")
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn slashed_refs_are_read_natively_for_the_branch_check_and_the_base() {
+        let setup = Setup::with_git_log(None);
+        let remote = setup.project(&[("FILE.txt", "v1\n")]);
+        remote.push("release/1.0", &[("FILE.txt", "release\n")]);
+        let seed = setup.create(&remote, "main", "seed").await;
+        setup.workspaces.archive(seed, false).await.unwrap();
+        let clone = setup.clone_of(remote.project);
+        let main = setup.remote_at(&remote, "refs/heads/main");
+        git(&clone, &["branch", "team/fix-login", &main]);
+        assert!(clone.join("refs/heads/team/fix-login").is_file());
+        assert!(clone.join("refs/remotes/origin/release/1.0").is_file());
+        let mark = setup.git_calls().len();
+
+        let err = setup
+            .workspaces
+            .create_with(
+                remote.project,
+                "taken",
+                Checkout::NewBranch {
+                    base: "main".into(),
+                    branch: Some("Team/Fix-Login".into()),
+                },
+                crate::workspaces::Setup::None,
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, WorkspaceError::BranchExists(b) if b == "Team/Fix-Login"),
+            "{err}"
+        );
+        let taken_calls = setup.git_calls()[mark..].to_vec();
+        let id = setup.create(&remote, "release/1.0", "rel").await;
+
+        let worktree = setup.workspaces.worktree(id).await.unwrap();
+        assert_eq!(
+            git(&worktree, &["rev-parse", "HEAD"]).trim(),
+            setup.remote_at(&remote, "refs/heads/release/1.0")
+        );
+        assert!(
+            !taken_calls
+                .iter()
+                .any(|(_, _, args, _, _)| args.starts_with("branch ")),
+            "{taken_calls:?}"
+        );
+        let calls = &setup.git_calls()[mark..];
+        assert!(
+            !calls.iter().any(|(_, _, args, _, _)| {
+                args.contains("for-each-ref") || args.contains("origin/release/1.0^{commit}")
+            }),
+            "{calls:?}"
+        );
+    }
 }
