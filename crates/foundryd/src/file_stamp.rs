@@ -1,5 +1,5 @@
 use std::fs::Metadata;
-use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileStamp {
@@ -10,6 +10,7 @@ pub struct FileStamp {
     mtime_nsec: i64,
     ctime_sec: i64,
     ctime_nsec: i64,
+    mode: u32,
 }
 
 impl FileStamp {
@@ -22,11 +23,16 @@ impl FileStamp {
             mtime_nsec: meta.mtime_nsec(),
             ctime_sec: meta.ctime(),
             ctime_nsec: meta.ctime_nsec(),
+            mode: meta.permissions().mode() & 0o777,
         }
     }
 
-    pub fn bytes(&self) -> [u8; 56] {
-        let mut out = [0u8; 56];
+    pub fn mode(&self) -> u32 {
+        self.mode
+    }
+
+    pub fn bytes(&self) -> [u8; 60] {
+        let mut out = [0u8; 60];
         let fields = [
             self.dev.to_le_bytes(),
             self.ino.to_le_bytes(),
@@ -39,6 +45,7 @@ impl FileStamp {
         for (at, field) in fields.iter().enumerate() {
             out[at * 8..at * 8 + 8].copy_from_slice(field);
         }
+        out[56..].copy_from_slice(&self.mode.to_le_bytes());
         out
     }
 }

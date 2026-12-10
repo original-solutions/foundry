@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -23,6 +23,8 @@ use std::time::{Duration, Instant, SystemTime};
 use foundry_proto::factory::HostKind;
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
+
+use crate::file_stamp::FileStamp;
 
 /// How long a set or an update waits on the secrets lock with no other change getting through
 /// before it gives up with [`SecretsError::Locked`]. A waiter behind holders that keep finishing
@@ -977,6 +979,10 @@ impl<S: Secrets + ?Sized> Secrets for Arc<S> {
         (**self).hidden()
     }
 
+    fn hider(&self) -> Result<Arc<Hider>, SecretsError> {
+        (**self).hider()
+    }
+
     fn hold(&self, holder: &str, values: Vec<String>) {
         (**self).hold(holder, values);
     }
@@ -1313,33 +1319,6 @@ fn set_app_from(secrets: &dyn Secrets, name: &str, mut input: impl Read) -> Resu
     Ok(secrets.set(name, &app.held())?)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct FileStamp {
-    dev: u64,
-    ino: u64,
-    len: u64,
-    mtime_sec: i64,
-    mtime_nsec: i64,
-    ctime_sec: i64,
-    ctime_nsec: i64,
-    mode: u32,
-}
-
-impl FileStamp {
-    fn of(meta: &fs::Metadata) -> Self {
-        Self {
-            dev: meta.dev(),
-            ino: meta.ino(),
-            len: meta.len(),
-            mtime_sec: meta.mtime(),
-            mtime_nsec: meta.mtime_nsec(),
-            ctime_sec: meta.ctime(),
-            ctime_nsec: meta.ctime_nsec(),
-            mode: meta.permissions().mode() & 0o777,
-        }
-    }
-}
-
 type Entries = BTreeMap<String, String>;
 
 #[derive(Clone)]
@@ -1421,10 +1400,10 @@ impl FileSecrets {
         };
         // The mode of the file opened, not of whatever the path names a moment later.
         let stamp = FileStamp::of(&file.metadata().map_err(|e| self.io(e))?);
-        if stamp.mode & 0o077 != 0 {
+        if stamp.mode() & 0o077 != 0 {
             return Err(SecretsError::TooOpen {
                 path: self.path.clone(),
-                mode: stamp.mode,
+                mode: stamp.mode(),
             });
         }
         let mut text = String::new();
@@ -4209,7 +4188,7 @@ mod tests {
 #[cfg(test)]
 mod perf_secrets_cache {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     use super::*;
 
@@ -4293,6 +4272,24 @@ mod perf_secrets_cache {
 
         assert_eq!(secrets.get("github:acme").unwrap().as_deref(), Some(new));
         assert_eq!(hide_known(&format!("t {new}"), &secrets), "t ***");
+    }
+
+    #[test]
+    fn a_kept_shared_store_reuses_the_file_hider_until_a_value_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.json");
+        FileSecrets::new(&path)
+            .set("github:acme", "ghp_shared0test0token0value0123456789")
+            .unwrap();
+        let secrets = Kept::new(Arc::new(FileSecrets::new(&path)) as Arc<dyn Secrets>);
+        let h1 = secrets.hider().unwrap();
+        let h2 = secrets.hider().unwrap();
+        assert!(Arc::ptr_eq(&h1, &h2));
+
+        let given = "gho_given0session0value0abcdef0123456";
+        assert_eq!(h2.hide(given), given);
+        secrets.hold("session-1", vec![given.to_owned()]);
+        assert_eq!(secrets.hider().unwrap().hide(given), "***");
     }
 
     #[test]
