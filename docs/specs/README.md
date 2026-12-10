@@ -24,6 +24,7 @@ A status is one of:
 | [P2b: The review stage](P2b-review-stage.md) | building | none | `crates/foundryd/src/factory/runs/gating.rs`, `crates/foundryd/src/workspaces/` |
 | [CI as the gate](ci-gate.md) | built | none | `crates/foundryd/src/factory/gate.rs`, `crates/foundryd/src/factory/config.rs`, `.github/workflows/check.yml` |
 | [The gate session](gate-session.md) | approved | none | `crates/foundryd/src/factory/runs/gating.rs`, `crates/foundryd/src/factory/messages.rs`, `crates/foundryd/src/workspaces/` |
+| [Flow board](flow-board.md) | approved | none | `web/src/App.tsx`, `web/src/Board.tsx`, `web/src/FactoryView.tsx`, `crates/foundry-proto/src/factory.rs`, `crates/foundryd/src/factory/pass.rs` |
 | [Long skill prompts](long-skill-prompts.md) | built | [skills-plan.md](skills-plan.md) | `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/sessions/mod.rs` |
 | [Manual updates](manual-updates.md) | built | none | `crates/foundryd/src/update.rs`, `web/src/UpdateChecklist.tsx` |
 | [Optional gateway](optional-gateway.md) | built | none | `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/gateway.rs`, `crates/foundryd/src/daemon.rs` |

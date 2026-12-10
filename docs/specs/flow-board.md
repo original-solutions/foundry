@@ -1,5 +1,7 @@
 # Flow board
 
+Status: approved 2026-12-10 after five review rounds by three persona reviewers (pixel-parity QA, foundryd engineer, fleet operator), with final scores of 95, 96 and 95 and no blocking items; the rounds are in [flow-board/review-log.md](flow-board/review-log.md). Merged as a spec in #1252. See [docs/specs/README.md](README.md) for build status.
+
 The home page becomes a pipeline of work. It has five columns that follow an issue from the moment it needs you to the moment its pull request waits for merge. It replaces the Board, the Factory page, the Sessions dock and the Shipping and Timeline lenses.
 
 ## Targets
