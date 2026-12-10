@@ -8863,12 +8863,6 @@ mod perf_workspace_create {
         assert!(
             !new_calls
                 .iter()
-                .any(|(_, _, args, _, _)| args.starts_with("branch ")),
-            "should combine branch creation into worktree add -b: {new_calls:?}"
-        );
-        assert!(
-            !new_calls
-                .iter()
                 .any(|(_, _, args, _, _)| args.starts_with("symbolic-ref HEAD")),
             "should read worktree HEAD directly without git symbolic-ref: {new_calls:?}"
         );
@@ -8966,6 +8960,39 @@ mod perf_workspace_create {
         );
         assert_nothing_left(&setup, &remote);
         setup.create(&remote, "main", "broken").await;
+    }
+
+    #[tokio::test]
+    async fn a_branch_packed_by_another_worktree_after_the_plan_is_refused_and_kept() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        setup.create(&remote, "main", "warm").await;
+        let racing = scripted_git(
+            setup.remotes.path(),
+            "branch --quiet --no-track -- broken",
+            "\"$REAL\" branch --no-track broken origin/main && \"$REAL\" pack-refs --all",
+        );
+
+        let err = setup
+            .workspaces_as(setup.me, setup.store.clone())
+            .with_git(&racing)
+            .create(remote.project, "main", "broken")
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(&err, WorkspaceError::BranchExists(b) if b == "broken"),
+            "{err}"
+        );
+        let clone = setup.clone_of(remote.project);
+        assert!(
+            !clone.join("refs/heads/broken").exists(),
+            "the branch should be packed"
+        );
+        assert_eq!(
+            git(&clone, &["rev-parse", "--verify", "refs/heads/broken"]).trim(),
+            setup.remote_at(&remote, "refs/heads/main")
+        );
     }
 
     #[tokio::test]

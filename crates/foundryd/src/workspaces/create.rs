@@ -135,48 +135,45 @@ impl Inner {
                     start,
                     base,
                 } => {
-                    let reference = format!("refs/heads/{branch}");
-                    let existed = matches!(
-                        tokio::fs::try_exists(clone.join(&reference)).await,
-                        Ok(true)
-                    );
-                    let added = self
+                    let branch_made = self
                         .git(
                             &clone,
-                            "-c",
-                            [
-                                OsStr::new(ONE_WORKER_PER_CORE),
-                                OsStr::new("worktree"),
-                                OsStr::new("add"),
-                                OsStr::new("--quiet"),
-                                OsStr::new("--no-track"),
-                                OsStr::new("-b"),
-                                OsStr::new(branch),
-                                OsStr::new("--"),
-                                folder.as_os_str(),
-                                OsStr::new(start),
-                            ],
+                            "branch",
+                            ["--quiet", "--no-track", "--", branch, start],
                         )
-                        .await
-                        .map_err(as_worktree);
-                    if let Err(error) = added {
-                        if existed {
-                            return Err(WorkspaceError::BranchExists(branch.clone()));
-                        }
-                        if self.has_ref(&clone, &reference).await? {
-                            branched = Some(Branched {
-                                reference,
-                                made_at: start.clone(),
-                                was: None,
-                            });
-                        }
-                        return Err(error);
+                        .await;
+                    if let Err(error) = branch_made {
+                        return Err(
+                            if self
+                                .has_ref(&clone, &format!("refs/heads/{branch}"))
+                                .await?
+                            {
+                                WorkspaceError::BranchExists(branch.clone())
+                            } else {
+                                error
+                            },
+                        );
                     }
                     branched = Some(Branched {
-                        reference,
+                        reference: format!("refs/heads/{branch}"),
                         made_at: start.clone(),
                         was: None,
                     });
+                    self.git(
+                        &clone,
+                        "-c",
+                        [
+                            OsStr::new(ONE_WORKER_PER_CORE),
+                            OsStr::new("worktree"),
+                            OsStr::new("add"),
+                            OsStr::new("--quiet"),
+                            OsStr::new("--"),
+                            folder.as_os_str(),
+                            OsStr::new(branch),
+                        ],
+                    )
+                    .await
+                    .map_err(as_worktree)?;
                     (Some(branch.as_str()), base.as_str())
                 }
                 Plan::Existing {
