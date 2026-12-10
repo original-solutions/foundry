@@ -394,7 +394,7 @@ impl StoreView {
         let revision = if store.has_faults() {
             None
         } else {
-            Some(store.store_view_revision()?)
+            Some(store.fleet_revision()?)
         };
         if let Some(revision) = revision
             && let Some((at, owner, view)) = &kept.0

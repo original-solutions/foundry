@@ -4329,4 +4329,24 @@ mod perf_secrets_cache {
         fs::remove_file(&path).unwrap();
         assert!(secrets.hidden().unwrap().is_empty());
     }
+
+    #[test]
+    fn hider_hides_a_text_exactly_as_long_as_a_held_value_and_redacts_a_shorter_one() {
+        let values = vec![
+            "ghp_cache0test0token0value0123456789".to_owned(),
+            "a b c d e f g h i j k l m n o p".to_owned(),
+        ];
+        let hider = Hider::from_values(&values);
+        for value in &values {
+            assert_eq!(hider.hide(value), "***", "{value}");
+            let kept: String = value.chars().filter(|c| !is_gap(*c)).collect();
+            if value.chars().count() >= SPLIT_MIN {
+                assert_eq!(hider.hide(&kept), "***", "{kept}");
+            }
+        }
+        let url = "a://u:p@h";
+        assert!(url.len() < hider.min_bytes);
+        assert_ne!(hider.hide(url), url);
+        assert_eq!(hider.hide(url), redact(url));
+    }
 }

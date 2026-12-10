@@ -8,17 +8,18 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::watch;
+
+use db::{Db, Touched};
 
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session, Terminal, Workspace};
 use foundry_proto::settings::SharedSettings;
-use rusqlite::hooks::Wal;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
+mod db;
 pub mod factory;
 #[cfg(test)]
 mod settings_tests;
@@ -234,44 +235,11 @@ type CachedSettings = ((u64, i64), Arc<SharedSettings>);
 
 /// One machine's SQLite database.
 pub struct Store {
-    conn: Connection,
+    db: Db,
     usage_rollup: RefCell<Option<UsageRollup>>,
-    writes: Arc<Writes>,
-    store_view_gen: AtomicU64,
     settings_cache: RefCell<Option<CachedSettings>>,
-    settings_gen: AtomicU64,
     #[cfg(test)]
     faults: std::cell::RefCell<BTreeMap<Op, usize>>,
-}
-
-struct Writes {
-    count: AtomicU64,
-    changed: watch::Sender<u64>,
-    counted: bool,
-}
-
-const WAL_CHECKPOINT_PAGES: i32 = 1000;
-
-impl Writes {
-    fn watch(conn: &mut Connection, wal: bool) -> Result<Arc<Self>, StoreError> {
-        let writes = Arc::new(Self {
-            count: AtomicU64::new(1),
-            changed: watch::Sender::new(1),
-            counted: wal,
-        });
-        if wal {
-            let committed = Arc::clone(&writes);
-            conn.wal_hook(Some(move |log: &mut Wal, pages: i32| {
-                let next = committed.count.fetch_add(1, Ordering::AcqRel) + 1;
-                let _ = committed.changed.send(next);
-                if pages >= WAL_CHECKPOINT_PAGES {
-                    let _ = log.checkpoint();
-                }
-                Ok(())
-            }))?;
-        }
-        Ok(writes)
-    }
 }
 
 #[derive(Clone)]
@@ -330,8 +298,7 @@ impl Store {
         // already hold.
         let journal: String =
             conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
-        let wal = journal.eq_ignore_ascii_case("wal");
-        if !wal {
+        if !journal.eq_ignore_ascii_case("wal") {
             // The store still opens, in the journal SQLite kept.
             tracing::warn!(journal, "the store could not move to the write-ahead log");
         }
@@ -340,27 +307,32 @@ impl Store {
             "PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -32768;",
         )?;
         migrate(&mut conn, MIGRATIONS.len())?;
-        let writes = Writes::watch(&mut conn, wal)?;
         Ok(Self {
-            conn,
+            db: Db::new(conn),
             usage_rollup: RefCell::new(None),
-            writes,
-            store_view_gen: AtomicU64::new(1),
             settings_cache: RefCell::new(None),
-            settings_gen: AtomicU64::new(1),
             #[cfg(test)]
             faults: std::cell::RefCell::default(),
         })
+    }
+
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.db.changes()
+    }
+
+    pub fn revision(&self) -> Result<(u64, i64), StoreError> {
+        self.db.revision()
+    }
+
+    pub(crate) fn fleet_revision(&self) -> Result<(u64, i64), StoreError> {
+        self.db.fleet_revision()
     }
 
     pub fn settings_shared(&self) -> Result<Arc<SharedSettings>, StoreError> {
         if self.has_faults() {
             return Ok(Arc::new(self.settings()?));
         }
-        let data_version: i64 = self
-            .conn
-            .pragma_query_value(None, "data_version", |row| row.get(0))?;
-        let rev = (self.settings_gen.load(Ordering::Acquire), data_version);
+        let rev = self.db.settings_revision()?;
         if let Some(hit) = self
             .settings_cache
             .borrow()
@@ -373,34 +345,6 @@ impl Store {
         let loaded = Arc::new(self.settings()?);
         *self.settings_cache.borrow_mut() = Some((rev, Arc::clone(&loaded)));
         Ok(loaded)
-    }
-
-    pub(crate) fn note_store_view_write(&self) {
-        self.store_view_gen.fetch_add(1, Ordering::AcqRel);
-    }
-
-    pub(crate) fn store_view_revision(&self) -> Result<(u64, i64), StoreError> {
-        let data_version: i64 = self
-            .conn
-            .pragma_query_value(None, "data_version", |row| row.get(0))?;
-        Ok((self.store_view_gen.load(Ordering::Acquire), data_version))
-    }
-
-    pub fn changes(&self) -> watch::Receiver<u64> {
-        self.writes.changed.subscribe()
-    }
-
-    pub fn revision(&self) -> Result<Option<(u64, i64)>, StoreError> {
-        if !self.writes.counted {
-            return Ok(None);
-        }
-        let data_version: i64 = self
-            .conn
-            .pragma_query_value(None, "data_version", |row| row.get(0))?;
-        Ok(Some((
-            self.writes.count.load(Ordering::Acquire),
-            data_version,
-        )))
     }
 
     pub(crate) fn has_faults(&self) -> bool {
@@ -444,7 +388,10 @@ impl Store {
     /// stay open beside the store.
     #[cfg(test)]
     pub(crate) fn refuse_writes(&self, on: bool) {
-        self.conn.pragma_update(None, "query_only", on).unwrap();
+        self.db
+            .conn()
+            .pragma_update(None, "query_only", on)
+            .unwrap();
     }
 
     /// Stores `record`, received from machine `from`, when `from` owns it and its version is
@@ -456,13 +403,8 @@ impl Store {
         }
         #[cfg(test)]
         self.fault(Op::Apply(key(record).0))?;
-        let tx = self.conn.transaction()?;
-        let applied = apply_in_tx(&tx, record, from)?;
-        if applied == Applied::Stored {
-            tx.commit()?;
-            self.note_store_view_write();
-        }
-        Ok(applied)
+        self.db
+            .write(Touched::Fleet, |tx| apply_in_tx(tx, record, from))
     }
 
     /// Stores a slice of records from `from` in one SQLite transaction, calling `on_not_owner`
@@ -477,36 +419,29 @@ impl Store {
         if records.is_empty() {
             return Ok(());
         }
-        let tx = self.conn.transaction()?;
-        let mut stored_any = false;
-        for record in records {
-            match apply_in_tx(&tx, record, from) {
-                Ok(Applied::Stored) => stored_any = true,
-                Ok(Applied::Stale) => {}
-                Ok(Applied::NotOwner) => on_not_owner(record),
-                Err(error) => {
-                    if stored_any {
-                        tx.commit()?;
-                        self.note_store_view_write();
-                    }
-                    return Err(error);
+        self.db.write(Touched::Fleet, |tx| {
+            let mut stored_any = false;
+            for record in records {
+                match apply_in_tx(tx, record, from) {
+                    Ok(Applied::Stored) => stored_any = true,
+                    Ok(Applied::Stale) => {}
+                    Ok(Applied::NotOwner) => on_not_owner(record),
+                    Err(error) if stored_any => return Ok(Err(error)),
+                    Err(error) => return Err(error),
                 }
             }
-        }
-        if stored_any {
-            tx.commit()?;
-            self.note_store_view_write();
-        }
-        Ok(())
+            Ok(Ok(()))
+        })?
     }
 
     /// The version for this machine's next write of one of its own records. Each call gives
     /// a higher number than the last, across restarts too.
     pub fn own_next_version(&mut self) -> Result<u64, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("UPDATE own_version SET version = version + 1 RETURNING version")?;
-        let version: i64 = stmt.query_row([], |row| row.get(0))?;
+        let version: i64 = self.db.write(Touched::Local, |tx| {
+            Ok(tx
+                .prepare_cached("UPDATE own_version SET version = version + 1 RETURNING version")?
+                .query_row([], |row| row.get(0))?)
+        })?;
         Ok(from_sql(version))
     }
 
@@ -516,22 +451,16 @@ impl Store {
     ) -> Result<(u64, Applied), StoreError> {
         #[cfg(test)]
         let faults = &self.faults;
-        let tx = self.conn.transaction()?;
-        let version = {
-            let mut stmt = tx
-                .prepare_cached("UPDATE own_version SET version = version + 1 RETURNING version")?;
-            let version: i64 = stmt.query_row([], |row| row.get(0))?;
-            from_sql(version)
-        };
-        let record = make(version);
-        #[cfg(test)]
-        fault_on(faults, Op::Apply(key(&record).0))?;
-        let applied = apply_in_tx(&tx, &record, record.owner())?;
-        tx.commit()?;
-        if applied == Applied::Stored {
-            self.note_store_view_write();
-        }
-        Ok((version, applied))
+        self.db.write(Touched::Fleet, |tx| {
+            let version: i64 = tx
+                .prepare_cached("UPDATE own_version SET version = version + 1 RETURNING version")?
+                .query_row([], |row| row.get(0))?;
+            let version = from_sql(version);
+            let record = make(version);
+            #[cfg(test)]
+            fault_on(faults, Op::Apply(key(&record).0))?;
+            Ok((version, apply_in_tx(tx, &record, record.owner())?))
+        })
     }
 
     /// Every record held from `owner` with a version above `version`, lowest version first.
@@ -556,7 +485,7 @@ impl Store {
         // Nothing stored is above i64::MAX, so a larger `version` correctly finds nothing.
         let version = i64::try_from(version).unwrap_or(i64::MAX);
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let mut query = self.conn.prepare_cached(
+        let mut query = self.db.read(
             "SELECT record FROM records WHERE owner = ?1 AND version > ?2 ORDER BY version \
              LIMIT ?3",
         )?;
@@ -575,8 +504,8 @@ impl Store {
         #[cfg(test)]
         self.fault(Op::Workspace)?;
         let mut query = self
-            .conn
-            .prepare_cached("SELECT record FROM records WHERE kind = 'workspace' AND id = ?1")?;
+            .db
+            .read("SELECT record FROM records WHERE kind = 'workspace' AND id = ?1")?;
         let json: Option<String> = query
             .query_row(params![id.to_string()], |row| row.get(0))
             .optional()?;
@@ -593,8 +522,8 @@ impl Store {
     /// The terminal record with `id`, deleted or not, read by its key without the rest.
     pub fn terminal(&self, id: TerminalId) -> Result<Option<Record<Terminal>>, StoreError> {
         let mut query = self
-            .conn
-            .prepare_cached("SELECT record FROM records WHERE kind = 'terminal' AND id = ?1")?;
+            .db
+            .read("SELECT record FROM records WHERE kind = 'terminal' AND id = ?1")?;
         let json: Option<String> = query
             .query_row(params![id.to_string()], |row| row.get(0))
             .optional()?;
@@ -612,7 +541,7 @@ impl Store {
     /// workspace rows are parsed, so a row of another kind this build cannot read does not stop
     /// it.
     pub fn live_workspaces(&self) -> Result<Vec<Record<Workspace>>, StoreError> {
-        let mut query = self.conn.prepare_cached(LIVE_WORKSPACES)?;
+        let mut query = self.db.read(LIVE_WORKSPACES)?;
         let rows = query.query_map([], |row| row.get::<_, String>(0))?;
         let mut records = Vec::new();
         for json in rows {
@@ -632,7 +561,7 @@ impl Store {
         owner: MachineId,
         workspace: WorkspaceId,
     ) -> Result<Vec<Record<Terminal>>, StoreError> {
-        let mut query = self.conn.prepare_cached(
+        let mut query = self.db.read(
             "SELECT record FROM records WHERE owner = ?1 AND kind = 'terminal' \
              AND json_extract(record, '$.body.workspace') = ?2 ORDER BY version",
         )?;
@@ -652,7 +581,7 @@ impl Store {
         &self,
         owner: MachineId,
     ) -> Result<HashMap<WorkspaceId, Vec<Record<Terminal>>>, StoreError> {
-        let mut query = self.conn.prepare_cached(
+        let mut query = self.db.read(
             "SELECT record FROM records WHERE owner = ?1 AND kind = 'terminal' ORDER BY version",
         )?;
         let rows = query.query_map(params![owner.to_string()], |row| row.get::<_, String>(0))?;
@@ -671,7 +600,7 @@ impl Store {
     /// Live sessions owned by `owner`, as [`Record::is_live`] decides. Only the session rows
     /// of `owner` are read, by `records_by_owner_kind`.
     pub fn live_session_count(&self, owner: MachineId) -> Result<u32, StoreError> {
-        let mut query = self.conn.prepare_cached(LIVE_SESSION_COUNT)?;
+        let mut query = self.db.read(LIVE_SESSION_COUNT)?;
         let rows = query.query_map(params![owner.to_string()], |row| row.get::<_, String>(0))?;
         let mut live: usize = 0;
         for json in rows {
@@ -690,7 +619,7 @@ impl Store {
     pub fn sessions_of(&self, owner: MachineId) -> Result<Vec<Record<Session>>, StoreError> {
         #[cfg(test)]
         self.fault(Op::SessionsOf)?;
-        let mut query = self.conn.prepare_cached(
+        let mut query = self.db.read(
             "SELECT version, record FROM records WHERE owner = ?1 AND kind = 'session' \
              ORDER BY version",
         )?;
@@ -736,7 +665,7 @@ impl Store {
     /// The first session record `sql` gives for `key` that this build can read. The rows after
     /// it are never read.
     fn first_session(&self, sql: &str, key: String) -> Result<Option<Record<Session>>, StoreError> {
-        let mut query = self.conn.prepare_cached(sql)?;
+        let mut query = self.db.read(sql)?;
         let mut rows = query.query(params![key])?;
         while let Some(row) = rows.next()? {
             let (version, json): (i64, String) = (row.get(0)?, row.get(1)?);
@@ -755,8 +684,8 @@ impl Store {
     /// The highest version held from each owner.
     pub fn versions(&self) -> Result<BTreeMap<MachineId, u64>, StoreError> {
         let mut query = self
-            .conn
-            .prepare_cached("SELECT owner, MAX(version) FROM records GROUP BY owner")?;
+            .db
+            .read("SELECT owner, MAX(version) FROM records GROUP BY owner")?;
         let rows = query.query_map([], |row| {
             let owner: String = row.get(0)?;
             let owner = owner.parse().map_err(|e| {
@@ -769,14 +698,14 @@ impl Store {
 
     /// The `seq` of the held shared settings, or `0` before any arrive, without parsing JSON.
     pub fn settings_seq(&self) -> Result<u64, StoreError> {
-        let mut query = self.conn.prepare_cached("SELECT seq FROM settings")?;
+        let mut query = self.db.read("SELECT seq FROM settings")?;
         let seq: Option<i64> = query.query_row([], |row| row.get(0)).optional()?;
         Ok(seq.map_or(0, from_sql))
     }
 
     /// The shared settings held, or empty settings with `seq` 0 before any arrive.
     pub fn settings(&self) -> Result<SharedSettings, StoreError> {
-        let mut query = self.conn.prepare_cached("SELECT settings FROM settings")?;
+        let mut query = self.db.read("SELECT settings FROM settings")?;
         let json: Option<String> = query.query_row([], |row| row.get(0)).optional()?;
         match json {
             Some(json) => match serde_json::from_str(&json) {
@@ -807,33 +736,35 @@ impl Store {
     pub fn apply_settings(&mut self, settings: SharedSettings) -> Result<bool, StoreError> {
         let seq = to_sql("settings seq", settings.seq)?;
 
-        let tx = self.conn.transaction()?;
-        let held: i64 = tx
-            .prepare_cached("SELECT seq FROM settings")?
-            .query_row([], |row| row.get(0))
-            .optional()?
-            .unwrap_or(0);
-        if seq <= held {
-            return Ok(false);
-        }
-        let json = serde_json::to_string(&settings)?;
-        tx.prepare_cached(
-            "INSERT INTO settings (only, seq, settings) VALUES (1, ?1, ?2)
-             ON CONFLICT (only) DO UPDATE SET seq = excluded.seq, settings = excluded.settings",
-        )?
-        .execute(params![seq, json])?;
-        tx.commit()?;
-        self.settings_gen.fetch_add(1, Ordering::AcqRel);
-        Ok(true)
+        self.db.write(Touched::Settings, |tx| {
+            let held: i64 = tx
+                .prepare_cached("SELECT seq FROM settings")?
+                .query_row([], |row| row.get(0))
+                .optional()?
+                .unwrap_or(0);
+            if seq <= held {
+                return Ok(false);
+            }
+            let json = serde_json::to_string(&settings)?;
+            tx.prepare_cached(
+                "INSERT INTO settings (only, seq, settings) VALUES (1, ?1, ?2)
+                 ON CONFLICT (only) DO UPDATE SET seq = excluded.seq, settings = excluded.settings",
+            )?
+            .execute(params![seq, json])?;
+            Ok(true)
+        })
     }
 
     /// Stores this machine's utilisation for the minute `at`. A second row for the same
     /// minute is ignored.
     pub fn record_usage(&mut self, at: i64, cpu: f64, memory: f64) -> Result<(), StoreError> {
-        let changed = self
-            .conn
-            .prepare_cached("INSERT OR IGNORE INTO usage (at, cpu, memory) VALUES (?1, ?2, ?3)")?
-            .execute(params![at, cpu, memory])?;
+        let changed = self.db.write(Touched::Local, |tx| {
+            Ok(tx
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO usage (at, cpu, memory) VALUES (?1, ?2, ?3)",
+                )?
+                .execute(params![at, cpu, memory])?)
+        })?;
         let slot = self.usage_rollup.get_mut();
         if changed > 0
             && let Some(rollup) = slot
@@ -853,8 +784,8 @@ impl Store {
     #[cfg(test)]
     pub fn usage_since(&self, from: i64) -> Result<Vec<UsageRow>, StoreError> {
         let mut query = self
-            .conn
-            .prepare_cached("SELECT at, cpu, memory FROM usage WHERE at >= ?1 ORDER BY at")?;
+            .db
+            .read("SELECT at, cpu, memory FROM usage WHERE at >= ?1 ORDER BY at")?;
         let rows = query.query_map(params![from], |row| {
             Ok(UsageRow {
                 at: row.get(0)?,
@@ -872,9 +803,7 @@ impl Store {
         if from.rem_euclid(USAGE_ROLLUP_STEP) != 0 {
             return self.usage_sums(from, to);
         }
-        let data_version: i64 = self
-            .conn
-            .pragma_query_value(None, "data_version", |row| row.get(0))?;
+        let data_version: i64 = self.db.pragma("data_version")?;
         let mut slot = self.usage_rollup.borrow_mut();
         if slot
             .as_ref()
@@ -896,9 +825,9 @@ impl Store {
     }
 
     fn usage_sums(&self, from: i64, to: i64) -> Result<Vec<(i64, Sums)>, StoreError> {
-        let mut query = self.conn.prepare_cached(
-            "SELECT at, cpu, memory FROM usage WHERE at >= ?1 AND at <= ?2 ORDER BY at",
-        )?;
+        let mut query = self
+            .db
+            .read("SELECT at, cpu, memory FROM usage WHERE at >= ?1 AND at <= ?2 ORDER BY at")?;
         let mut rows = query.query(params![from, to])?;
         let mut out: Vec<(i64, Sums)> = Vec::new();
         while let Some(row) = rows.next()? {
@@ -915,10 +844,11 @@ impl Store {
 
     /// Deletes this machine's utilisation rows from before `before`.
     pub fn forget_usage_before(&mut self, before: i64) -> Result<(), StoreError> {
-        let changed = self
-            .conn
-            .prepare_cached("DELETE FROM usage WHERE at < ?1")?
-            .execute(params![before])?;
+        let changed = self.db.write(Touched::Local, |tx| {
+            Ok(tx
+                .prepare_cached("DELETE FROM usage WHERE at < ?1")?
+                .execute(params![before])?)
+        })?;
         if changed == 0 || self.usage_rollup.get_mut().is_none() {
             return Ok(());
         }
@@ -942,7 +872,8 @@ impl Store {
     /// How many steps of [`MIGRATIONS`] the file has had.
     #[cfg(test)]
     fn schema_version(&self) -> Result<usize, StoreError> {
-        user_version(&self.conn)
+        let version: i64 = self.db.pragma("user_version")?;
+        Ok(usize::try_from(version).unwrap_or(0))
     }
 }
 

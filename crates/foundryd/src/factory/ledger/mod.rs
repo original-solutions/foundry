@@ -109,7 +109,7 @@ pub(super) fn cache_revision(store: &Store) -> Result<Option<(u64, i64)>, StoreE
     if store.has_faults() {
         return Ok(None);
     }
-    store.revision()
+    store.revision().map(Some)
 }
 
 /// What a ledger has read of one run's events: all a write needs, so the run's history is read
