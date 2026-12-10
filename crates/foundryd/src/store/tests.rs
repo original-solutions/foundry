@@ -4973,7 +4973,7 @@ mod perf_store_changes {
 
     #[test]
     fn reads_that_note_warnings_in_temp_tables_leave_the_revision_alone() {
-        let (_dir, store) = open();
+        let (_dir, mut store) = open();
         let owner = MachineId::random();
         let mut body = serde_json::to_value(held_body(&["a"])).unwrap();
         body["logins"] = serde_json::json!("from a newer build");
@@ -4995,6 +4995,14 @@ mod perf_store_changes {
         run["generation"] = serde_json::json!("from a newer build");
         let key = format!("{}/{}", bad.run, bad.generation);
         insert_unreadable_factory(&store, owner, 2, "host_run", &key, run);
+        let ended = foundry_proto::factory::HostRun {
+            run: run_id("acme/tools", 2, 1),
+            generation: 1,
+            body: foundry_proto::factory::HostRunBody::Vims(Default::default()),
+        };
+        store
+            .apply_factory(&fr(owner, 3, FactoryBody::HostRun(ended)), owner)
+            .unwrap();
         let mut rx = store.changes();
         rx.borrow_and_update();
         let before = store.revision().unwrap();
@@ -5007,5 +5015,14 @@ mod perf_store_changes {
         }
         assert_eq!(store.revision().unwrap(), before);
         assert!(!rx.has_changed().unwrap());
+        let remembered: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM temp.factory_host_runs_ended",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remembered, 1);
     }
 }
