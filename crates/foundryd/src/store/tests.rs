@@ -4986,6 +4986,52 @@ mod perf_store_changes {
     }
 
     #[test]
+    fn a_batch_that_stores_records_and_then_fails_publishes_what_it_stored() {
+        in_each_journal(|_, mut store| {
+            let owner = MachineId::random();
+            let mut rx = store.changes();
+            rx.borrow_and_update();
+            let (count, _) = store.revision().unwrap();
+
+            let batch = [workspace(owner, 1), session(owner, u64::MAX)];
+            assert!(store.apply_batch(&batch, owner, |_| {}).is_err());
+            assert_eq!(store.since(owner, 0).unwrap(), vec![workspace(owner, 1)]);
+            assert!(rx.has_changed().unwrap());
+            rx.borrow_and_update();
+            assert_eq!(store.revision().unwrap().0, count + 1);
+
+            let sid = SessionId::random();
+            let batch = [
+                turn_record(owner, 1, sid, 1),
+                turn_record(owner, u64::MAX, sid, 2),
+            ];
+            let mut stored = Vec::new();
+            assert!(
+                store
+                    .apply_factory_batch(&batch, owner, |r| stored.push(r.version), |_| {})
+                    .is_err()
+            );
+            assert_eq!(stored, [1]);
+            assert!(rx.has_changed().unwrap());
+            rx.borrow_and_update();
+            assert_eq!(store.revision().unwrap().0, count + 2);
+
+            assert!(
+                store
+                    .apply_batch(&[session(owner, u64::MAX)], owner, |_| {})
+                    .is_err()
+            );
+            assert!(
+                store
+                    .apply_factory_batch(&batch[1..], owner, |_| {}, |_| {})
+                    .is_err()
+            );
+            assert!(!rx.has_changed().unwrap());
+            assert_eq!(store.revision().unwrap().0, count + 2);
+        });
+    }
+
+    #[test]
     fn a_rolled_back_write_or_one_that_changes_nothing_publishes_nothing() {
         in_each_journal(|_, mut store| {
             let owner = MachineId::random();
