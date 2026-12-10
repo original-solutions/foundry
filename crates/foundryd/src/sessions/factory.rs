@@ -26,7 +26,7 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::record::{Record, Session};
 use foundry_proto::state::SessionState;
 
-use super::{Inner, SessionError, Sessions, blocking, claude, lock, turns};
+use super::{Inner, SessionError, Sessions, blocking, claude, has_ended, lock, turns};
 use crate::factory::messages::Message;
 use crate::git_auth::{self, GitAuth};
 use crate::terminals::TerminalError;
@@ -905,13 +905,26 @@ impl Sessions {
                 continue;
             }
             if body.workspace == workspace {
-                live.ended_on_purpose.store(true, Ordering::Release);
-                terminals.push(body.terminal);
+                terminals.push((live.clone(), body.terminal));
             }
         }
         let mut failed = None;
-        for terminal in terminals {
-            match self.inner.terminals.close(terminal).await {
+        for (live, terminal) in terminals {
+            let running = matches!(
+                self.inner.on_store(move |store| store.terminal(terminal)).await,
+                Ok(Some(record)) if !has_ended(&record)
+            );
+            if running {
+                live.ending_on_purpose.fetch_add(1, Ordering::SeqCst);
+            }
+            let closed = self.inner.terminals.close(terminal).await;
+            if running {
+                if closed.is_ok() {
+                    live.ended_on_purpose.store(true, Ordering::SeqCst);
+                }
+                live.ending_on_purpose.fetch_sub(1, Ordering::SeqCst);
+            }
+            match closed {
                 Ok(()) | Err(TerminalError::Gone(_) | TerminalError::Unknown(_)) => {}
                 Err(error) => {
                     failed.get_or_insert(error);

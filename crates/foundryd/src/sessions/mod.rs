@@ -24,7 +24,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -291,6 +291,7 @@ struct Live {
     first_pending: Arc<AtomicBool>,
     first_typed: AtomicBool,
     ended_on_purpose: AtomicBool,
+    ending_on_purpose: AtomicU32,
     /// What the session is for and doing, from its hooks' payloads.
     brief: Mutex<brief::Brief>,
     tasks: Mutex<Vec<AbortHandle>>,
@@ -704,6 +705,7 @@ impl Inner {
             first_pending: Arc::new(AtomicBool::new(prompt.is_some())),
             first_typed: AtomicBool::new(false),
             ended_on_purpose: AtomicBool::new(false),
+            ending_on_purpose: AtomicU32::new(0),
             brief: Mutex::default(),
             tasks: Mutex::default(),
             harvesting: Arc::default(),
@@ -1006,6 +1008,7 @@ impl Inner {
             first_pending: Arc::new(AtomicBool::new(hold)),
             first_typed: AtomicBool::new(false),
             ended_on_purpose: AtomicBool::new(false),
+            ending_on_purpose: AtomicU32::new(0),
             brief: Mutex::default(),
             tasks: Mutex::default(),
             harvesting: Arc::default(),
@@ -1164,7 +1167,10 @@ impl Inner {
             live.activity.send_replace(Instant::now());
         }
         let event = match event {
-            Event::Exited(_) if live.ended_on_purpose.load(Ordering::Acquire) => {
+            Event::Exited(_)
+                if live.ending_on_purpose.load(Ordering::SeqCst) > 0
+                    || live.ended_on_purpose.load(Ordering::SeqCst) =>
+            {
                 Event::Exited(Some(0))
             }
             event => event,
