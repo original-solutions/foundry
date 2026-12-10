@@ -461,7 +461,9 @@ function useMenuTrigger(child: ReactElement<TriggerProps>, extraClass: string, t
       if (event.pointerType !== "mouse" && take(event)) {
         const { clientX, clientY } = event;
         const from = event.currentTarget as HTMLElement;
-        opener?.startHold(() => open({ x: clientX, y: clientY, from, by }));
+        opener?.startHold(() => {
+          if (from.isConnected) open({ x: clientX, y: clientY, from, by });
+        });
       }
       props.onPointerDown?.(event);
     },

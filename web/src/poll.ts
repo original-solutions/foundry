@@ -42,20 +42,17 @@ export function useRereadOnChange(queryKey: readonly unknown[], signal: string, 
   }, [signal, enabled, client, queryKey]);
 }
 
-export function useRereadOnStateChange(states: string, keysOf: (id: string) => readonly (readonly unknown[])[]) {
+export function useRereadOnStateChange(states: ReadonlyMap<string, string>, keysOf: (id: string) => readonly (readonly unknown[])[]) {
   const client = useQueryClient();
-  const last = useRef(new Map<string, string>());
+  const last = useRef<ReadonlyMap<string, string>>(new Map());
   useEffect(() => {
-    const next = new Map<string, string>();
-    for (const line of states ? states.split("\n") : []) {
-      const [id, state] = line.split("=", 2) as [string, string];
-      next.set(id, state);
+    for (const [id, state] of states) {
       const before = last.current.get(id);
       if (before === undefined || before === state) continue;
       for (const queryKey of keysOf(id)) if (!gone(client.getQueryState(queryKey)?.error)) void client.invalidateQueries({ queryKey, exact: true });
     }
-    last.current = next;
-  }, [states, keysOf, client]);
+    last.current = states;
+  });
 }
 
 const seen = new WeakMap<Query, string>();

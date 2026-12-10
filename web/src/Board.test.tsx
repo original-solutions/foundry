@@ -1712,6 +1712,31 @@ describe("A card's pull request", () => {
     expect(prOf("w8")).toBe(1);
   });
 
+  it("reads a pull request again when a terminal's change moves its card to another lane", async () => {
+    const { update } = await show(fleet(peer("working"), two()), vi.fn(), {}, true);
+    expect(await within(card("on the laptop")).findByRole("link", { name: "PR #7" })).toBeDefined();
+    const working = () => {
+      const lane = screen.queryByRole("region", { name: /^Working/ });
+      return lane && within(lane).queryByRole("article", { name: "on the laptop" });
+    };
+    expect(working()).not.toBeNull();
+    answers["/api/workspaces/w8/pr"] = () => json(200, shipping(pr(9, "open")));
+    update(fleet(peer("idle"), two()));
+    expect(await within(card("on the laptop")).findByRole("link", { name: "PR #9" })).toBeDefined();
+    expect(working()).toBeNull();
+    expect(prOf("w8")).toBe(2);
+  });
+
+  it("opens no menu for a touch hold whose card moves to another lane before the hold ends", async () => {
+    const { update } = await show(fleet(peer("working"), two()), vi.fn(), {}, true);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    fireEvent.pointerDown(within(card("on the laptop")).getByText("on the laptop"), { pointerType: "touch", clientX: 10, clientY: 10 });
+    update(fleet(peer("idle"), two()));
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(card("on the laptop")).toBeDefined();
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
   it("links a draft pull request too", async () => {
     answers["/api/workspaces/w8/pr"] = () => json(200, shipping(pr(8, "open", true)));
     await show(fleet(peer(), two()), vi.fn(), {}, true);

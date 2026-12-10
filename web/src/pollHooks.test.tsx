@@ -91,10 +91,12 @@ describe("keepGone", () => {
 describe("useRereadOnStateChange", () => {
   const keysOf = (id: string) => [["shipping", id], ["changes", id]];
 
+  const of = (states: string) => new Map(states ? states.split("\n").map((line) => line.split("=") as [string, string]) : []);
+
   function watchAll(client: QueryClient, states: string) {
     const invalidate = vi.spyOn(client, "invalidateQueries").mockResolvedValue();
     const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
-    const view = renderHook(({ states }: { states: string }) => useRereadOnStateChange(states, keysOf), { wrapper, initialProps: { states } });
+    const view = renderHook(({ states }: { states: string }) => useRereadOnStateChange(of(states), keysOf), { wrapper, initialProps: { states } });
     return { invalidate, move: (states: string) => view.rerender({ states }) };
   }
 
@@ -105,6 +107,13 @@ describe("useRereadOnStateChange", () => {
     expect(invalidate).not.toHaveBeenCalled();
     move("w1=t1:waiting_for_you\nw2=t2:idle\nw3=t3:working");
     expect(invalidate.mock.calls).toEqual([[{ queryKey: ["shipping", "w1"], exact: true }], [{ queryKey: ["changes", "w1"], exact: true }]]);
+  });
+
+  it("reads nothing again on a render whose states did not change", () => {
+    const { invalidate, move } = watchAll(new QueryClient(), "w1=t1:working");
+    move("w1=t1:working");
+    move("w1=t1:working");
+    expect(invalidate).not.toHaveBeenCalled();
   });
 
   it("does not read again a workspace that left the states and came back changed", () => {

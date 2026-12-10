@@ -159,13 +159,7 @@ export function Board({
       select: (m) => String(m.options.mutationKey?.[1]),
     }),
   );
-  useRereadOnStateChange(
-    all
-      .filter((card) => !leaving.has(card.workspace.id))
-      .map((card) => `${card.workspace.id}=${cardStates(card)}`)
-      .join("\n"),
-    cardQueries,
-  );
+  useRereadOnStateChange(new Map(all.filter((card) => !leaving.has(card.workspace.id)).map((card) => [card.workspace.id, cardStates(card)])), cardQueries);
   const terminals = useTerminalActions();
   const here = terminals?.here;
   const staged = useStaged(
