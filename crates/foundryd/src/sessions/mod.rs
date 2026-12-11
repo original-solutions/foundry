@@ -1135,7 +1135,11 @@ impl Inner {
         }
         let mut env: Vec<(String, String)> = gateway.into_iter().flat_map(Gateway::env).collect();
         if let Some(factory) = factory {
-            argv.extend(claude::local_factory_args(&factory.effort, skill_stage));
+            argv.extend(if factory.watch_only {
+                claude::watching_factory_args(&factory.effort)
+            } else {
+                claude::local_factory_args(&factory.effort, skill_stage)
+            });
             env.extend(factory.env.iter().cloned());
         }
         let terminal = self

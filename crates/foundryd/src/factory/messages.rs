@@ -597,7 +597,7 @@ pub fn regate(
 pub fn review_session_first(report: &str) -> Message {
     Message {
         line: format!(
-            "Foundry is running a review round in this workspace and ends this session when it is done. Watch its live report, {report}: read it, run sleep 60, and repeat, replying with the report's last line each time. Run no other command, edit no file and make no commit."
+            "Foundry is running a review round in this workspace and ends this session when it is done. Read its live report, {report}, and reply with the report's last line. Edit no file and make no commit."
         ),
         body: None,
     }

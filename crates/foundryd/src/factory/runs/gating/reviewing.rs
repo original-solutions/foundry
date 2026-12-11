@@ -253,11 +253,14 @@ impl Gate<'_, '_> {
             machine.and_then(|machine| ctx.view.protocol(Target::Machine(machine)))
             && speaks < REVIEW_SESSION_SINCE
         {
-            return Ok(GateStep::Waiting {
-                reason: format!(
-                    "the gate's machine speaks protocol {speaks}, below REVIEW_SESSION_SINCE"
-                ),
-            });
+            return self.could_not_run_as(
+                ReqKind::Review,
+                log,
+                req.attempt,
+                req.k,
+                &format!("the gate's machine speaks protocol {speaks}, below REVIEW_SESSION_SINCE"),
+                None,
+            );
         }
         let review = match self.review_setup(req) {
             Ok(Ok(review)) => review,

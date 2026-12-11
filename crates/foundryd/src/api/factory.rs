@@ -624,25 +624,6 @@ async fn review(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Ap
     }
     api.rounds.stop(id);
     api.sessions.end_factory(id).await?;
-    let running = api.sessions.all_factory_sessions();
-    let busy = on_store(&api.store, move |store| {
-        for session in running {
-            if store
-                .session(session)?
-                .is_some_and(|record| runs_in(&record, me, id))
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    })
-    .await?;
-    if busy {
-        return Err(ApiError::Rejected(
-            StatusCode::CONFLICT,
-            "a factory session still runs in this workspace".to_owned(),
-        ));
-    }
     api.rounds.begin(
         id,
         ReviewStart {

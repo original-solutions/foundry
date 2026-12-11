@@ -123,7 +123,7 @@ impl RoundHost for LiveHost {
             workspaces
                 .start_in(workspace, move |worktree| async move {
                     sessions
-                        .start_gate_session(workspace, &worktree, start, first)
+                        .start_review_session(workspace, &worktree, start, first)
                         .await
                         .map_err(Failed::Session)
                 })

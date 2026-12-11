@@ -14320,6 +14320,7 @@ mod review_session {
             let mut flow = Flow::ci();
             flow.started();
             flow.show(SessionState::Finished);
+            let before = ends(&flow.rig, 1);
             flow.rig.worker.on_review_state(Ok(state));
             flow.rig.worker.on_factory_file(Ok(FileRead {
                 status: vec!["src/lib.rs".into()],
@@ -14328,6 +14329,7 @@ mod review_session {
             }));
             assert!(matches!(flow.go(), GateStep::Stuck { .. }), "{state:?}");
             assert_eq!(stuck_code(&flow.rig, &flow.run), "gate-session-wrote");
+            assert!(ends(&flow.rig, 1) > before, "{state:?}");
         }
     }
 
@@ -14555,26 +14557,27 @@ mod review_session {
     }
 
     #[test]
-    fn a_gate_machine_below_review_session_since_waits_with_no_start_and_no_could_not_run() {
+    fn a_gate_machine_below_review_session_since_is_a_could_not_run_with_no_start() {
         let mut flow = Flow::ci();
         flow.accepted();
         for _ in 0..4 {
             flow.show(SessionState::Finished);
             flow.rig.view = std::mem::take(&mut flow.rig.view)
                 .speaking(machine(), foundry_proto::messages::REVIEW_SESSION_SINCE - 1);
-            if let GateStep::Waiting { reason } = flow.go() {
-                assert!(reason.contains("REVIEW_SESSION_SINCE"), "{reason}");
+            flow.go();
+            if has_step(&flow.rig, &flow.run, "review-could-not-run") {
                 assert!(flow.rig.worker.review_starts().is_empty());
-                assert!(!has_step(&flow.rig, &flow.run, "review-could-not-run"));
-                flow.show(SessionState::Finished);
-                for _ in 0..4 {
-                    flow.go();
-                }
-                assert_eq!(flow.rig.worker.review_starts().len(), 1);
+                let events = flow.rig.events(&flow.run);
+                assert!(
+                    events
+                        .iter()
+                        .any(|e| e.data.to_string().contains("REVIEW_SESSION_SINCE")),
+                    "{events:?}"
+                );
                 return;
             }
         }
-        panic!("never waited: {:?}", flow.rig.events(&flow.run));
+        panic!("no could-not-run: {:?}", flow.rig.events(&flow.run));
     }
 
     #[test]
