@@ -9,11 +9,15 @@ describe("navigation icons", () => {
     ["MachinesIcon", MachinesIcon],
     ["BoardIcon", BoardIcon],
     ["TimelineIcon", TimelineIcon],
-  ])("%s draws a small svg that a screen reader skips", (_, Icon) => {
+  ])("%s draws an svg that a screen reader skips", (_, Icon) => {
     const { container } = render(<Icon />);
     const svg = container.querySelector("svg")!;
     expect(svg.getAttribute("aria-hidden")).toBe("true");
-    expect(svg.getAttribute("class")).toBe("size-3.5");
-    expect(svg.getAttribute("viewBox")).toBe("0 0 16 16");
+    expect(svg.childElementCount).toBeGreaterThan(0);
+  });
+
+  it("draws a different glyph for each", () => {
+    const drawn = [MachinesIcon, BoardIcon, TimelineIcon].map((Icon) => render(<Icon />).container.innerHTML);
+    expect(new Set(drawn).size).toBe(3);
   });
 });

@@ -1,12 +1,10 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord } from "./api";
 import { fleet, withFactory, type MachineView } from "./fleet";
 import { cards } from "./lanes";
 import { factoryStatus, ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
-import { json } from "./test-utils";
+import { json, renderApp } from "./test-utils";
 import { WorkspaceCard } from "./WorkspaceCard";
 
 const records: AnyRecord[] = [sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "working")];
@@ -25,19 +23,7 @@ afterEach(() => {
 
 async function show(machines: MachineView[]) {
   const [card] = cards(machines);
-  const root = createRootRoute({
-    component: () => <WorkspaceCard card={card} showMachine={false} onChanges={() => {}} leaving={false} knownHere onNavigate={() => {}} />,
-  });
-  const router = createRouter({
-    routeTree: root.addChildren([createRoute({ getParentRoute: () => root, path: "/terminals/$terminalId" })]),
-    history: createMemoryHistory({ initialEntries: ["/"] }),
-  });
-  await router.load();
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  await renderApp(<WorkspaceCard card={card} showMachine={false} onChanges={() => {}} leaving={false} knownHere onNavigate={() => {}} />);
 }
 
 describe("WorkspaceCard on its own", () => {
