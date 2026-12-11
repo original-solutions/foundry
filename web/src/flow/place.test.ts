@@ -267,6 +267,16 @@ describe("card identity", () => {
       expect(card(board, RUN).feedbackWaiting).toBe(true);
     });
 
+    it("marks a run's card through an entry with no run by its issue number", () => {
+      const board = build({ statuses: statuses(status("p1", { runs: [liveRun({ run: RUN, pr_url: "https://github.com/o/r/pull/3" })], feedback_waiting: [waitingIssue({ issue: 12 })] })) });
+      expect(card(board, RUN).feedbackWaiting).toBe(true);
+    });
+
+    it("does not mark a run's card through an entry with no run for another issue", () => {
+      const board = build({ statuses: statuses(status("p1", { runs: [liveRun({ run: RUN, pr_url: "https://github.com/o/r/pull/3" })], feedback_waiting: [waitingIssue({ issue: 13 })] })) });
+      expect(card(board, RUN).feedbackWaiting).toBe(false);
+    });
+
     it("leaves other cards unmarked", () => {
       const board = build({ statuses: runs(liveRun({ run: RUN })) });
       expect(card(board, RUN).feedbackWaiting).toBe(false);
@@ -313,6 +323,8 @@ describe("joins", () => {
     });
     expect(card(board, RUN).items.map((i) => i.id)).toEqual(["session_stuck:vs1"]);
     expect(card(board, RUN).column).toBe("need");
+    expect(card(board, RUN).terminals.map((t) => t.terminal)).toEqual(["vs1"]);
+    expect(card(board, RUN).lead?.terminal).toBe("vs1");
     expect(all(board)).toHaveLength(1);
   });
 
@@ -486,6 +498,13 @@ describe("placement", () => {
     expect(card(board, RUN).waitsForGateSlot).toBe(false);
   });
 
+  it("does not mark the gateUnsaid case as waiting for a gate slot, since its run is not gating", () => {
+    const records = [workspace(ME, "w1", "fac/12-1"), workspace(OTHER, "g1", "fac/12-1-g1")];
+    const board = build({ records, statuses: runs(liveRun({ run: RUN, workspaces: ["w1"] })) });
+    expect(card(board, RUN).column).toBe("gate");
+    expect(card(board, RUN).waitsForGateSlot).toBe(false);
+  });
+
   it("keeps the gateUnsaid case in Building while its gate machine is offline", () => {
     const records = [workspace(ME, "w1", "fac/12-1"), workspace(OTHER, "g1", "fac/12-1-g1")];
     const board = build({ online: [ME], records, statuses: runs(liveRun({ run: RUN, workspaces: ["w1"], holds_gate: true })) });
@@ -642,7 +661,7 @@ describe("order", () => {
 
     it("merges projects by simulated claims", () => {
       const board = build({
-        statuses: statuses(status("p2", { ready: ready("b", 1, 2, 3), runs: [slot("o__s__90__1")] }), status("p1", { ready: ready("a", 1, 2, 3) })),
+        statuses: statuses(status("p2", { ready: ready("b", 1, 2, 3), runs: [slot("o__s__90__1"), liveRun({ run: "o__s__91__1" })] }), status("p1", { ready: ready("a", 1, 2, 3) })),
         projectFactory: { p1: factory("normal"), p2: factory("high") },
       });
       expect(board.columns.next.map((c) => c.title)).toEqual(["a1", "b1", "b2", "a2", "b3", "a3"]);
