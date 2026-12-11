@@ -875,6 +875,24 @@ pub struct Waiting {
     pub reason: String,
     #[serde(default)]
     pub run: Option<RunId>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub high_priority: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<IssueRef>>"))]
+    pub blocked_by: Vec<IssueRef>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub blockers_read: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct IssueRef {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub repo: Option<String>,
+    pub number: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1649,12 +1667,18 @@ pub(crate) mod tests {
                 title: "feat: the clock".into(),
                 reason: "no room".into(),
                 run: None,
+                high_priority: false,
+                blocked_by: vec![],
+                blockers_read: false,
             }],
             feedback_waiting: vec![Waiting {
                 issue: 130,
                 title: "feat: the store".into(),
                 reason: "every run slot is held".into(),
                 run: Some(other.clone()),
+                high_priority: false,
+                blocked_by: vec![],
+                blockers_read: false,
             }],
             runs: vec![LiveRun {
                 run: id.clone(),
