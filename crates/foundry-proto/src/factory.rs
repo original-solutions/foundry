@@ -875,6 +875,24 @@ pub struct Waiting {
     pub reason: String,
     #[serde(default)]
     pub run: Option<RunId>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub high_priority: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<IssueRef>>"))]
+    pub blocked_by: Vec<IssueRef>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub blockers_read: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct IssueRef {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub repo: Option<String>,
+    pub number: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1649,12 +1667,18 @@ pub(crate) mod tests {
                 title: "feat: the clock".into(),
                 reason: "no room".into(),
                 run: None,
+                high_priority: false,
+                blocked_by: vec![],
+                blockers_read: false,
             }],
             feedback_waiting: vec![Waiting {
                 issue: 130,
                 title: "feat: the store".into(),
                 reason: "every run slot is held".into(),
                 run: Some(other.clone()),
+                high_priority: false,
+                blocked_by: vec![],
+                blockers_read: false,
             }],
             runs: vec![LiveRun {
                 run: id.clone(),
@@ -2143,6 +2167,70 @@ pub(crate) mod tests {
         });
         for record in records() {
             assert_round_trip(&record);
+        }
+    }
+
+    mod flow_board_fields {
+        use super::*;
+
+        const TODAYS_WAITING: &str =
+            r#"{"issue":131,"title":"feat: the clock","reason":"no room","run":null}"#;
+
+        fn todays_waiting() -> Waiting {
+            Waiting {
+                issue: 131,
+                title: "feat: the clock".into(),
+                reason: "no room".into(),
+                run: None,
+                high_priority: false,
+                blocked_by: vec![],
+                blockers_read: false,
+            }
+        }
+
+        #[test]
+        fn a_waiting_with_every_new_field_set_round_trips() {
+            let waiting = Waiting {
+                high_priority: true,
+                blocked_by: vec![
+                    IssueRef {
+                        repo: None,
+                        number: 12,
+                    },
+                    IssueRef {
+                        repo: Some("other/repo".into()),
+                        number: 3,
+                    },
+                ],
+                blockers_read: true,
+                ..todays_waiting()
+            };
+            assert_round_trip(&waiting);
+            let json = serde_json::to_value(&waiting).unwrap();
+            assert_eq!(json["high_priority"], true, "{json}");
+            assert_eq!(json["blockers_read"], true, "{json}");
+            assert_eq!(
+                json["blocked_by"],
+                serde_json::json!([{"number": 12}, {"repo": "other/repo", "number": 3}]),
+                "{json}"
+            );
+        }
+
+        #[test]
+        fn a_waiting_written_before_the_new_fields_reads_them_as_false_and_empty() {
+            let read: Waiting = serde_json::from_str(TODAYS_WAITING).unwrap();
+            assert_eq!(read, todays_waiting());
+            assert!(!read.high_priority);
+            assert!(read.blocked_by.is_empty());
+            assert!(!read.blockers_read);
+        }
+
+        #[test]
+        fn a_waiting_whose_new_fields_are_all_default_writes_todays_bytes() {
+            assert_eq!(
+                serde_json::to_string(&todays_waiting()).unwrap(),
+                TODAYS_WAITING
+            );
         }
     }
 

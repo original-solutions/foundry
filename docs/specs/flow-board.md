@@ -34,7 +34,7 @@ Other frames in the .pen are out of scope: Machines view, issue and task workspa
 - Web copy matches the references exactly, as AGENTS.md requires.
 - Dark theme only. Light theme and motion are out of scope: the progress sweep, typing reveal, pulsing dots, spinner and transitions. The references are static for this reason, so progress fills, stage lines and dots are solid. Nothing on the page animates.
 - Fonts are Inter (400, 500, 600) and JetBrains Mono (400, 600). They ship as woff2 files checked in under `web/src/fonts/`, at pinned versions recorded in `web/src/fonts/VERSIONS`. No font CDN: a browser on the tailnet may have no internet. The app and the test's reference render load the same files.
-- Icons are the lucide icons the export names (`factory`, `search`, `plus`, `sparkles`, `maximize-2`, `square`, `x`, `terminal`, `square-terminal`, `loader`, `git-merge`), drawn with the inline SVG paths the export contains, at its size and stroke width. No icon package is added.
+- Icons are the lucide icons the export names (`factory`, `search`, `plus`, `sparkles`, `maximize-2`, `square`, `x`, `terminal`, `square-terminal`, `loader`), drawn with the inline SVG paths the export contains, at its size and stroke width. No icon package is added.
 - New dev dependencies: none. The test uses Playwright's `toHaveScreenshot`.
 - Colours come from the frames' tokens, which become CSS custom properties named as in the .pen:
 

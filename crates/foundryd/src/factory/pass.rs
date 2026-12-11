@@ -200,7 +200,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{
     ActingAs, FactoryBody, FactoryStatus, FinishedRun, ForeignClaim, HeldUp, HeldUpKind, HostKind,
-    LiveRun, NotHolding, RunId, RunOnHost, RunOutcome, TurnMode, Waiting,
+    IssueRef, LiveRun, NotHolding, RunId, RunOnHost, RunOutcome, TurnMode, Waiting,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
@@ -208,7 +208,7 @@ use foundry_proto::settings::SharedSettings;
 use super::config::{self, ProjectConfig};
 use super::github::write::post_comment_if;
 use super::github::{
-    Claim, Commenting, IssueSnapshot, IssueSummary, Listing, TrackerError, newest_claim,
+    Blocker, Claim, Commenting, IssueSnapshot, IssueSummary, Listing, TrackerError, newest_claim,
 };
 use super::lease::LeaseState;
 use super::ledger::Ledger;
@@ -356,12 +356,10 @@ pub struct Memo {
     /// tracker has made a label write of the repo since. Dropped with the memo when this
     /// machine stops acting. Shared with each run step's context for the pass.
     snapshot: Option<Arc<IssueSnapshot>>,
-    /// The ready issues last read as blocked, by issue number. A verdict is reused while the
-    /// issue's `updatedAt` in the snapshot is the one it was read at, for [`BLOCKERS_EVERY`].
-    /// An issue read clear has no entry: it goes on to its claim, which reads it live whatever
-    /// a kept verdict says, so a clear one would never be used. An issue that leaves the ready
-    /// list loses its entry.
-    blockers: BTreeMap<u64, KeptRead<String>>,
+    /// The ready issues' blockers as last read, by issue number. A blocked verdict is reused
+    /// while the issue's `updatedAt` in the snapshot is the one it was read at, for
+    /// [`BLOCKERS_EVERY`]. An issue that leaves the ready list loses its entry.
+    blockers: BTreeMap<u64, KeptRead<BlockerRead>>,
     /// What the run steps keep from one pass to the next, by run: each run's context shares
     /// it. A run that is no longer unfinished loses its entry.
     reads: Arc<Mutex<RunReads>>,
@@ -378,12 +376,27 @@ pub struct Memo {
     held_said: BTreeSet<(u64, u32)>,
 }
 
+#[derive(Clone, Debug)]
+struct BlockerRead {
+    blockers: Vec<Blocker>,
+    from_text: bool,
+}
+
+impl BlockerRead {
+    fn reason(&self, repo: &str) -> Option<String> {
+        let suffix = if self.from_text { FROM_TEXT } else { "" };
+        (!self.blockers.is_empty()).then(|| blocked_by(repo, &self.blockers, suffix))
+    }
+}
+
 impl Memo {
-    fn kept_blocked(&self, issue: u64, now: Duration) -> Option<String> {
+    fn kept_blocked(&self, repo: &str, issue: u64, now: Duration) -> Option<String> {
         let snapped = self.snapshot.as_ref()?.issue(issue)?;
         let kept = self.blockers.get(&issue)?;
-        kept.holds(&snapped.updated_at, now, BLOCKERS_EVERY)
-            .then(|| kept.found.clone())
+        if !kept.holds(&snapped.updated_at, now, BLOCKERS_EVERY) {
+            return None;
+        }
+        kept.found.reason(repo)
     }
 
     /// The claim kept for `issue`, when the snapshot holds the issue at the `updatedAt` its
@@ -1658,6 +1671,9 @@ impl<'a, 'w> Pass<'a, 'w> {
                 title: self.title(run.issue()),
                 reason: reason.clone(),
                 run: Some(run.clone()),
+                high_priority: false,
+                blocked_by: vec![],
+                blockers_read: false,
             };
             self.results.feedback_waiting.push(waiting);
         }
@@ -1718,15 +1734,26 @@ impl<'a, 'w> Pass<'a, 'w> {
             let n = issue.number;
             self.titles.insert(n, issue.title.clone());
             let of_issue: Vec<&Known> = known.iter().filter(|k| k.info.id.issue() == n).collect();
-            let wait = |pass: &mut Self, reason: String| {
+            let wait_on = |pass: &mut Self, reason: String, blockers: Option<&[Blocker]>| {
                 let waiting = Waiting {
                     issue: n,
                     title: issue.title.clone(),
                     reason,
                     run: None,
+                    high_priority: high_priority(&issue),
+                    blocked_by: blockers.map_or_else(Vec::new, |found| issue_refs(&repo, found)),
+                    blockers_read: blockers.is_some(),
                 };
                 pass.report.waiting.push(waiting.clone());
                 pass.results.ready.push(waiting);
+            };
+            let wait = |pass: &mut Self, reason: String| {
+                let read = pass
+                    .memo
+                    .blockers
+                    .get(&n)
+                    .map(|kept| kept.found.blockers.clone());
+                wait_on(pass, reason, read.as_deref());
             };
             // The issue waits for want of a slot or a machine: the one way to set `left`.
             let mut leave = |pass: &mut Self, reason: String| {
@@ -1802,7 +1829,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                 wall,
                 zone,
             ) {
-                let why = self.memo.kept_blocked(n, world.clock.now()).unwrap_or(why);
+                let why = self
+                    .memo
+                    .kept_blocked(&repo, n, world.clock.now())
+                    .unwrap_or(why);
                 wait(self, why);
                 continue;
             }
@@ -1826,7 +1856,11 @@ impl<'a, 'w> Pass<'a, 'w> {
             // issue counts as unblocked for the waiting mark, unless a verdict kept from an
             // earlier read, which costs none, still says it is blocked.
             if freed == 0 && book.runs_free(max) == 0 {
-                if self.memo.kept_blocked(n, world.clock.now()).is_some() {
+                if self
+                    .memo
+                    .kept_blocked(&repo, n, world.clock.now())
+                    .is_some()
+                {
                     wait(self, NO_SLOT.into());
                 } else {
                     leave(self, NO_SLOT.into());
@@ -1843,7 +1877,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             // Else, once room was refused this pass, it waits with that refusal and no read. Else
             // it is read live, once. The body is the snapshot's, as #412 asks; #463 has the claim
             // check its live body's Depends on.
-            let kept = self.memo.kept_blocked(n, now);
+            let kept = self.memo.kept_blocked(&repo, n, now);
             if kept.is_none()
                 && let Some(why) = &no_room
             {
@@ -1853,16 +1887,10 @@ impl<'a, 'w> Pass<'a, 'w> {
             let blocked = match kept {
                 Some(blocked) => Some(blocked),
                 None => {
-                    let blocked = read_blockers(world.tracker, &repo, n, &snapped.body)?;
-                    match &blocked {
-                        Some(text) => {
-                            let read = KeptRead::new(text.clone(), &snapped.updated_at, now);
-                            self.memo.blockers.insert(n, read);
-                        }
-                        None => {
-                            self.memo.blockers.remove(&n);
-                        }
-                    }
+                    let read = read_blockers(world.tracker, &repo, n, &snapped.body)?;
+                    let blocked = read.reason(&repo);
+                    let kept = KeptRead::new(read, &snapped.updated_at, now);
+                    self.memo.blockers.insert(n, kept);
                     blocked
                 }
             };
@@ -1974,6 +2002,11 @@ impl<'a, 'w> Pass<'a, 'w> {
                     book.unclaimed(ticket);
                     give_back(book);
                     wait(self, reason);
+                }
+                ClaimOutcome::Blocked { reason, blockers } => {
+                    book.unclaimed(ticket);
+                    give_back(book);
+                    wait_on(self, reason, Some(&blockers));
                 }
                 ClaimOutcome::Refused { .. } | ClaimOutcome::Abandoned { .. } => {
                     book.unclaimed(ticket);
@@ -2537,29 +2570,48 @@ fn high_priority(issue: &IssueSummary) -> bool {
 }
 
 /// What `repo`'s issue `issue`, whose body is `body`, waits for: its open linked blockers, else
-/// the open issues its `## Depends on` text names; `None` when nothing open blocks it.
+/// the open issues its `## Depends on` text names; no blockers when nothing open blocks it.
 fn read_blockers(
     tracker: &dyn Commenting,
     repo: &str,
     issue: u64,
     body: &str,
-) -> Result<Option<String>, TrackerError> {
+) -> Result<BlockerRead, TrackerError> {
     let linked = tracker.open_blockers(repo, issue)?;
     if !linked.is_empty() {
-        return Ok(Some(blocked_by(repo, &linked, "")));
+        return Ok(BlockerRead {
+            blockers: linked,
+            from_text: false,
+        });
     }
     let text = tracker.text_blockers(repo, issue, body)?;
-    Ok((!text.is_empty()).then(|| blocked_by(repo, &text, FROM_TEXT)))
+    Ok(BlockerRead {
+        blockers: text,
+        from_text: true,
+    })
+}
+
+fn issue_refs(repo: &str, blockers: &[Blocker]) -> Vec<IssueRef> {
+    blockers
+        .iter()
+        .map(|blocker| IssueRef {
+            repo: (!blocker.repo.eq_ignore_ascii_case(repo)).then(|| blocker.repo.clone()),
+            number: blocker.number,
+        })
+        .collect()
 }
 
 /// What a blocker the `## Depends on` text names carries after it.
 pub(crate) const FROM_TEXT: &str = " (from Depends on, add the GitHub link)";
+
+const UNREADABLE: &str = " (from Depends on, not readable by the factory's credential)";
 
 /// "blocked by #2, other/repo#3", each blocker followed by `suffix`, as the runner says it.
 pub(crate) fn blocked_by(repo: &str, blockers: &[super::github::Blocker], suffix: &str) -> String {
     let named: Vec<String> = blockers
         .iter()
         .map(|blocker| {
+            let suffix = if blocker.readable { suffix } else { UNREADABLE };
             if blocker.repo.eq_ignore_ascii_case(repo) {
                 format!("#{}{suffix}", blocker.number)
             } else {
@@ -2630,6 +2682,7 @@ pub(crate) mod testing {
         /// Whether the snapshot's search answers newest first, as GitHub's need not answer by
         /// number: a claim order the pass owes then cannot come from the fake's.
         pub(crate) search_newest_first: bool,
+        pub(crate) hidden: Vec<String>,
     }
 
     /// GitHub as one login sees one repo, every issue kept, every call recorded.
@@ -2937,6 +2990,15 @@ pub(crate) mod testing {
                         row.3 = body;
                     }
                     Ok(String::new())
+                }
+                (Some("api"), Some(path))
+                    if state.hidden.iter().any(|repo| path.starts_with(&format!("repos/{repo}/"))) =>
+                {
+                    Err(TrackerError::NotFound {
+                        command: format!("gh {}", args.join(" ")),
+                        status: 1,
+                        stderr: "gh: Not Found (HTTP 404)".into(),
+                    })
                 }
                 (Some("api"), Some(path)) if path.starts_with("repos/") && !path.starts_with(&format!("repos/{REPO}")) => {
                     // An issue of another repo, named by a Depends on: open.
