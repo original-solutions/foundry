@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::ids::MachineId;
-use foundry_proto::record::{AnyRecord, MachineSample, Record};
+use foundry_proto::record::{AnyRecord, ArchiveRefused, MachineSample, Record};
 use foundry_proto::settings::Limits;
 use foundry_proto::units::Bytes;
 use nix::sys::statvfs::statvfs;
@@ -21,6 +21,7 @@ use tokio::time::MissedTickBehavior;
 
 use crate::store::{Store, StoreError};
 use crate::update;
+use crate::workspaces::tidy::ArchiveRefusals;
 
 /// How often this machine writes its sample.
 pub const SAMPLE_EVERY: Duration = Duration::from_secs(5);
@@ -181,8 +182,9 @@ pub fn write_sample(
     store: &Mutex<Store>,
     me: MachineId,
     data_dir: &Path,
+    refusals: &ArchiveRefusals,
 ) -> Result<Record<MachineSample>, MachineError> {
-    write_sample_with(&mut None, store, me, data_dir)
+    write_sample_with(&mut None, store, me, data_dir, refusals)
 }
 
 /// [`write_sample`] with a System kept from the sample before, as [`run`] keeps one: built on
@@ -192,6 +194,7 @@ fn write_sample_with(
     store: &Mutex<Store>,
     me: MachineId,
     data_dir: &Path,
+    refusals: &ArchiveRefusals,
 ) -> Result<Record<MachineSample>, MachineError> {
     let machine = match system {
         Some(sys) => read_with(sys, data_dir, 0, true)?,
@@ -204,7 +207,14 @@ fn write_sample_with(
     };
     let update_refused = update_refused(data_dir);
     let update_ready = update_ready(data_dir);
-    store_sample(store, me, machine, update_refused, update_ready)
+    store_sample(
+        store,
+        me,
+        machine,
+        update_refused,
+        update_ready,
+        refusals.latest(),
+    )
 }
 
 fn store_sample(
@@ -213,16 +223,27 @@ fn store_sample(
     machine: MachineSample,
     update_refused: Option<String>,
     update_ready: Option<String>,
+    archive_refused: Vec<ArchiveRefused>,
 ) -> Result<Record<MachineSample>, MachineError> {
     // A task that panicked while holding the store leaves it consistent: SQLite rolls back
     // a transaction that was not committed. Stopping here would freeze this machine's last
     // sample while it still looks online.
     let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut kept = Vec::new();
+    for refused in archive_refused {
+        if store
+            .workspace(refused.workspace)?
+            .is_some_and(|w| w.owner == me && !w.deleted)
+        {
+            kept.push(refused);
+        }
+    }
     let body = MachineSample {
         sessions: store.live_session_count(me)?,
         update_refused,
         version: Some(env!("CARGO_PKG_VERSION").to_owned()),
         update_ready,
+        archive_refused: kept,
         ..machine
     };
     let mut record = Record {
@@ -276,16 +297,22 @@ fn update_ready_with(home: &Path, exe: &Path, running: &str) -> Option<String> {
 /// Writes a sample every [`SAMPLE_EVERY`], the first at once, each on the blocking pool so a
 /// slow disk read or a busy store never stalls an async worker. A sample that cannot be read
 /// or stored is logged and the next one is tried on time.
-pub async fn run(store: Arc<Mutex<Store>>, me: MachineId, data_dir: PathBuf) {
+pub async fn run(
+    store: Arc<Mutex<Store>>,
+    me: MachineId,
+    data_dir: PathBuf,
+    refusals: ArchiveRefusals,
+) {
     let mut every = tokio::time::interval(SAMPLE_EVERY);
     every.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let system = Arc::new(Mutex::new(None::<System>));
     loop {
         every.tick().await;
         let (store, data_dir, system) = (store.clone(), data_dir.clone(), system.clone());
+        let refusals = refusals.clone();
         match tokio::task::spawn_blocking(move || {
             let mut sys = system.lock().unwrap_or_else(PoisonError::into_inner);
-            write_sample_with(&mut sys, &store, me, &data_dir)
+            write_sample_with(&mut sys, &store, me, &data_dir, &refusals)
         })
         .await
         {
@@ -1000,7 +1027,12 @@ mod tests {
             Store::open(dir.path().join("foundry.db")).unwrap(),
         ));
         let me = MachineId::random();
-        let task = tokio::spawn(run(store.clone(), me, dir.path().to_path_buf()));
+        let task = tokio::spawn(run(
+            store.clone(),
+            me,
+            dir.path().to_path_buf(),
+            ArchiveRefusals::default(),
+        ));
 
         let first = sample_after(&store, me, None)
             .await
@@ -1026,7 +1058,12 @@ mod tests {
             Store::open(dir.path().join("foundry.db")).unwrap(),
         ));
         let me = MachineId::random();
-        let task = tokio::spawn(run(store.clone(), me, dir.path().to_path_buf()));
+        let task = tokio::spawn(run(
+            store.clone(),
+            me,
+            dir.path().to_path_buf(),
+            ArchiveRefusals::default(),
+        ));
         let first = sample_after(&store, me, None)
             .await
             .expect("a sample at once");
@@ -1050,7 +1087,12 @@ mod tests {
         ));
         let me = MachineId::random();
         let data = dir.path().join("data");
-        let task = tokio::spawn(run(store.clone(), me, data.clone()));
+        let task = tokio::spawn(run(
+            store.clone(),
+            me,
+            data.clone(),
+            ArchiveRefusals::default(),
+        ));
 
         // The first pass fails on the missing directory. Waiting out the 5 s also lets it end.
         assert_eq!(sample_after(&store, me, None).await, None);
@@ -1078,7 +1120,12 @@ mod tests {
         assert!(store.is_poisoned());
 
         let me = MachineId::random();
-        let task = tokio::spawn(run(store.clone(), me, dir.path().to_path_buf()));
+        let task = tokio::spawn(run(
+            store.clone(),
+            me,
+            dir.path().to_path_buf(),
+            ArchiveRefusals::default(),
+        ));
         let first = sample_after(&store, me, None)
             .await
             .expect("a sample at once");
@@ -1108,6 +1155,7 @@ mod tests {
             store.clone(),
             MachineId::random(),
             dir.path().to_path_buf(),
+            ArchiveRefusals::default(),
         ));
         // This test's runtime has one thread. A pass that waits for the store on it stalls
         // this 20 ms sleep until the holder lets go.

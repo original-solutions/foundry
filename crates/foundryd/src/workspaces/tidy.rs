@@ -1,10 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::ids::{SessionId, WorkspaceId};
-use foundry_proto::record::{Record, Terminal};
+use foundry_proto::record::{ArchiveRefused, Record, Terminal};
 use foundry_proto::state::{SessionState, TerminalState};
 
 use super::{Inner, PrState, WorkspaceError, Workspaces, delete_in_background};
@@ -15,6 +15,7 @@ use crate::store::{Store, StoreError};
 pub const TIDY_EVERY: Duration = Duration::from_secs(10 * 60);
 pub const MERGED_QUIET_FOR: Duration = Duration::from_secs(60 * 60);
 pub const BUILD_QUIET_FOR: Duration = Duration::from_secs(12 * 60 * 60);
+pub const UNSHIPPED_QUIET_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 
 const CACHE_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
@@ -45,9 +46,33 @@ impl Running for Sessions {
     }
 }
 
-pub(super) struct MergedQuiet {
-    pub(super) last_change: u64,
-    pub(super) head: String,
+pub(super) enum QuietArchive {
+    Merged { last_change: u64, head: String },
+    Unshipped { last_change: u64 },
+}
+
+#[derive(Clone, Default)]
+pub struct ArchiveRefusals(Arc<Mutex<Vec<ArchiveRefused>>>);
+
+impl ArchiveRefusals {
+    pub fn latest(&self) -> Vec<ArchiveRefused> {
+        super::lock(&self.0).clone()
+    }
+
+    fn replace(&self, refused: Vec<ArchiveRefused>) {
+        *super::lock(&self.0) = refused;
+    }
+}
+
+struct Found {
+    last_change: u64,
+    bare: bool,
+}
+
+enum Settled {
+    Archived,
+    Kept,
+    Refused(String),
 }
 
 struct Quiet {
@@ -61,6 +86,7 @@ pub struct Tidy {
     running: Arc<dyn Running>,
     clock: Arc<dyn Clock>,
     quiet: HashMap<WorkspaceId, Quiet>,
+    refusals: ArchiveRefusals,
 }
 
 impl Tidy {
@@ -68,12 +94,14 @@ impl Tidy {
         workspaces: Arc<Workspaces>,
         running: Arc<dyn Running>,
         clock: Arc<dyn Clock>,
+        refusals: ArchiveRefusals,
     ) -> Self {
         Self {
             workspaces,
             running,
             clock,
             quiet: HashMap::new(),
+            refusals,
         }
     }
 
@@ -93,9 +121,13 @@ impl Tidy {
             }
         };
         let now = self.clock.now();
-        self.quiet
-            .retain(|id, quiet| found.get(id) == Some(&quiet.last_change));
-        for (id, last_change) in found {
+        self.quiet.retain(|id, quiet| {
+            found
+                .get(id)
+                .is_some_and(|f| f.last_change == quiet.last_change)
+        });
+        let mut refused = Vec::new();
+        for (id, Found { last_change, bare }) in found {
             let quiet = self.quiet.entry(id).or_insert(Quiet {
                 since: now,
                 last_change,
@@ -103,9 +135,19 @@ impl Tidy {
             });
             let quiet_for = now.saturating_sub(quiet.since);
             let clear = quiet_for >= BUILD_QUIET_FOR && !quiet.caches_cleared;
-            if quiet_for >= MERGED_QUIET_FOR && self.archive_if_merged(id, last_change).await {
-                self.quiet.remove(&id);
-                continue;
+            if quiet_for >= MERGED_QUIET_FOR {
+                let unshipped = bare && quiet_for >= UNSHIPPED_QUIET_FOR;
+                match self.archive_if_done(id, last_change, unshipped).await {
+                    Settled::Archived => {
+                        self.quiet.remove(&id);
+                        continue;
+                    }
+                    Settled::Refused(reason) => refused.push(ArchiveRefused {
+                        workspace: id,
+                        reason,
+                    }),
+                    Settled::Kept => {}
+                }
             }
             if clear
                 && self.cleared(id, last_change).await
@@ -114,9 +156,11 @@ impl Tidy {
                 quiet.caches_cleared = true;
             }
         }
+        refused.sort_by_key(|r| r.workspace);
+        self.refusals.replace(refused);
     }
 
-    async fn quiet_workspaces(&self) -> Result<HashMap<WorkspaceId, u64>, WorkspaceError> {
+    async fn quiet_workspaces(&self) -> Result<HashMap<WorkspaceId, Found>, WorkspaceError> {
         let me = self.workspaces.inner.me;
         let factory: HashSet<WorkspaceId> = super::lock(&self.workspaces.inner.factory)
             .keys()
@@ -129,17 +173,25 @@ impl Tidy {
             .with_store(move |store| {
                 let mut quiet = HashMap::new();
                 let mut terminals = store.terminals_by_workspace(me)?;
+                let with_sessions: HashSet<WorkspaceId> = store
+                    .sessions_of(me)?
+                    .into_iter()
+                    .filter(|s| !s.deleted)
+                    .map(|s| s.body.workspace)
+                    .collect();
                 for workspace in store.live_workspaces()? {
                     let id = workspace.body.id;
                     if workspace.owner != me || factory.contains(&id) {
                         continue;
                     }
                     let mut busy = false;
+                    let mut bare = !with_sessions.contains(&id);
                     let terminals = terminals.remove(&id).unwrap_or_default();
                     for terminal in &terminals {
                         if terminal.deleted || terminal.body.state != TerminalState::Running {
                             continue;
                         }
+                        bare = false;
                         let idle = store.session_on(terminal.body.id)?.is_some_and(|s| {
                             s.owner == me
                                 && !s.deleted
@@ -153,7 +205,8 @@ impl Tidy {
                         }
                     }
                     if !busy {
-                        quiet.insert(id, last_change(store, id, &terminals)?);
+                        let last_change = last_change(store, id, &terminals)?;
+                        quiet.insert(id, Found { last_change, bare });
                     }
                 }
                 Ok(quiet)
@@ -161,21 +214,76 @@ impl Tidy {
             .await
     }
 
-    async fn archive_if_merged(&self, id: WorkspaceId, last_change: u64) -> bool {
+    async fn archive_if_done(&self, id: WorkspaceId, last_change: u64, unshipped: bool) -> Settled {
         let shipping = match self.workspaces.shipping(id).await {
             Ok(shipping) => shipping,
             Err(error) => {
                 tracing::debug!(workspace = %id, %error, "a quiet workspace's pull request could not be read");
-                return false;
+                return self.refused(id, unshipped, error);
             }
         };
+        match shipping.pr.as_ref().map(|pr| pr.state) {
+            Some(PrState::Merged) => {
+                return self.archive_if_merged(id, last_change, shipping).await;
+            }
+            Some(PrState::Open) => return Settled::Kept,
+            Some(PrState::Closed) | None => {}
+        }
+        if !unshipped {
+            return Settled::Kept;
+        }
+        if shipping.unreachable {
+            return self.refused(
+                id,
+                unshipped,
+                WorkspaceError::PullRequestUnknown(shipping.branch),
+            );
+        }
+        let running = self.running.clone();
+        match self
+            .workspaces
+            .archive_quiet(id, QuietArchive::Unshipped { last_change }, move || {
+                running.factory_sessions()
+            })
+            .await
+        {
+            Ok(()) => {
+                tracing::info!(
+                    workspace = %id,
+                    branch = %shipping.branch,
+                    "archived a workspace with nothing left in it after a quiet day; its branch is kept"
+                );
+                Settled::Archived
+            }
+            Err(error) => self.refused(id, unshipped, error),
+        }
+    }
+
+    fn refused(&self, id: WorkspaceId, unshipped: bool, error: WorkspaceError) -> Settled {
+        if !unshipped {
+            return Settled::Kept;
+        }
+        tracing::info!(
+            workspace = %id,
+            %error,
+            "a workspace with nothing left in it is kept after a quiet day"
+        );
+        Settled::Refused(error.to_string())
+    }
+
+    async fn archive_if_merged(
+        &self,
+        id: WorkspaceId,
+        last_change: u64,
+        shipping: super::Shipping,
+    ) -> Settled {
         let Some(pr) = shipping.pr.filter(|pr| pr.state == PrState::Merged) else {
-            return false;
+            return Settled::Kept;
         };
         if !shipping.pushed || shipping.unpushed > 0 {
-            return false;
+            return Settled::Kept;
         }
-        let quiet = MergedQuiet {
+        let quiet = QuietArchive::Merged {
             last_change,
             head: pr.head,
         };
@@ -191,7 +299,7 @@ impl Tidy {
                     branch = %shipping.branch,
                     "archived a quiet workspace whose pull request is merged; its branch is kept"
                 );
-                true
+                Settled::Archived
             }
             Err(error) => {
                 tracing::info!(
@@ -199,7 +307,7 @@ impl Tidy {
                     %error,
                     "a quiet workspace whose pull request is merged is kept"
                 );
-                false
+                Settled::Kept
             }
         }
     }
@@ -223,7 +331,7 @@ impl Workspaces {
     pub(super) async fn archive_quiet(
         &self,
         id: WorkspaceId,
-        quiet: MergedQuiet,
+        quiet: QuietArchive,
         running: impl FnOnce() -> Vec<SessionId> + Send + 'static,
     ) -> Result<(), WorkspaceError> {
         let inner = self.inner.clone();
@@ -310,6 +418,28 @@ impl Inner {
                 branch: branch.to_owned(),
                 head: head.to_owned(),
             })
+        }
+    }
+
+    pub(super) async fn refuse_off_upstream(
+        &self,
+        worktree: &Path,
+        branch: &str,
+    ) -> Result<(), WorkspaceError> {
+        let on = self
+            .git(worktree, "rev-parse", ["--symbolic-full-name", "HEAD"])
+            .await?;
+        let ahead = self
+            .git(
+                worktree,
+                "rev-list",
+                ["--count", "HEAD", "--not", "--remotes", "--"],
+            )
+            .await?;
+        if on.trim() == format!("refs/heads/{branch}") && ahead.trim() == "0" {
+            Ok(())
+        } else {
+            Err(WorkspaceError::OffUpstream(branch.to_owned()))
         }
     }
 
