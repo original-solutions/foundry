@@ -3129,3 +3129,129 @@ mod field_lessons {
         assert_eq!(lesson.session.to_string(), session);
     }
 }
+
+mod settled_sessions {
+    use super::*;
+
+    const PROMPTED: &str = "- hook: {event: SessionStart}\n- hook: {event: UserPromptSubmit, prompt: \"tidy up\", session_id: conv-settle, transcript_path: /t/settle.jsonl}\n- sleep_ms: 600000\n";
+
+    fn paths_naming(root: &Path, names: &[&str]) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut left = vec![root.to_path_buf()];
+        while let Some(dir) = left.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if names.iter().any(|n| name.contains(n)) {
+                    found.push(path.clone());
+                }
+                if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    left.push(path);
+                }
+            }
+        }
+        found
+    }
+
+    fn assert_settled(fixture: &Fixture, session: &str) {
+        let ended = wait_for_session(
+            fixture,
+            session,
+            &[SessionState::Finished, SessionState::Failed],
+        );
+        wait_for_no_sessions_after(fixture, ended.version);
+        let record = wait_for_session(
+            fixture,
+            session,
+            &[SessionState::Finished, SessionState::Failed],
+        );
+        assert!(!record.deleted, "the session record was deleted");
+        assert_eq!(record.body.conversation.as_deref(), Some("conv-settle"));
+        assert_eq!(record.body.transcript.as_deref(), Some("/t/settle.jsonl"));
+        assert!(record.body.folder.is_some());
+        assert_eq!(
+            paths_naming(fixture.home.path(), &[session, "conv-settle"]),
+            Vec::<PathBuf>::new()
+        );
+    }
+
+    #[test]
+    fn end_on_a_running_session_keeps_its_record_ended_with_its_conversation() {
+        let mut fixture = Fixture::new();
+        fake_claude(&mut fixture, PROMPTED);
+        let session = started_session(&mut fixture);
+        let working = wait_for_session(&fixture, &session, &[SessionState::Working]);
+        assert_eq!(
+            working.body.conversation.as_deref(),
+            Some("conv-settle"),
+            "{}",
+            fixture.log()
+        );
+
+        let terminal = working.body.terminal;
+        let (status, body) =
+            fixture.call("POST", &format!("/api/terminals/{terminal}/close"), None);
+        assert_eq!(status, 204, "{body}");
+
+        assert_settled(&fixture, &session);
+    }
+
+    #[test]
+    fn clear_of_an_exited_session_keeps_its_record_ended_with_its_conversation() {
+        let mut fixture = Fixture::new();
+        fake_claude(
+            &mut fixture,
+            "- hook: {event: SessionStart}\n- hook: {event: UserPromptSubmit, prompt: \"tidy up\", session_id: conv-settle, transcript_path: /t/settle.jsonl}\n- exit: 0\n",
+        );
+        let session = started_session(&mut fixture);
+        let ended = wait_for_session(
+            &fixture,
+            &session,
+            &[SessionState::Finished, SessionState::Failed],
+        );
+
+        let terminal = ended.body.terminal;
+        let (status, body) =
+            fixture.call("POST", &format!("/api/terminals/{terminal}/close"), None);
+        assert_eq!(status, 204, "{body}");
+        wait_for("the terminal record to be deleted", || {
+            fixture
+                .state()?
+                .into_iter()
+                .find_map(|record| match record {
+                    AnyRecord::Terminal(r) if r.body.id == terminal && r.deleted => Some(()),
+                    _ => None,
+                })
+        });
+
+        assert_settled(&fixture, &session);
+    }
+
+    #[test]
+    fn a_sessions_conversation_and_folder_survive_a_daemon_restart_and_its_end() {
+        let mut fixture = Fixture::new();
+        fake_claude(&mut fixture, PROMPTED);
+        let session = started_session(&mut fixture);
+        let working = wait_for_session(&fixture, &session, &[SessionState::Working]);
+        assert_eq!(working.body.conversation.as_deref(), Some("conv-settle"));
+
+        assert_eq!(fixture.stop(), Some(0));
+        fixture.start();
+        let after = wait_for_session(&fixture, &session, &[SessionState::Idle]);
+        assert_eq!(after.body.folder, working.body.folder);
+        assert_eq!(after.body.conversation, working.body.conversation);
+
+        close_and_wait_for_the_end(&fixture, &session, after.body.terminal);
+        let ended = wait_for_session(
+            &fixture,
+            &session,
+            &[SessionState::Finished, SessionState::Failed],
+        );
+        assert_eq!(ended.body.folder, working.body.folder);
+        assert_eq!(ended.body.conversation.as_deref(), Some("conv-settle"));
+        assert_eq!(ended.body.transcript.as_deref(), Some("/t/settle.jsonl"));
+    }
+}

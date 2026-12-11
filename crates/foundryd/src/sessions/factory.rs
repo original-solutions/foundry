@@ -6407,4 +6407,46 @@ exec "$agent" "$@""#;
             assert!(!state.gate.contains(&id));
         }
     }
+
+    mod settled_sessions {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_factory_session_records_no_folder_and_no_conversation() {
+            let f = Fx::new(
+                "
+- hook: {event: SessionStart}
+- hook: {event: UserPromptSubmit, session_id: conv-a, transcript_path: /t/a.jsonl}
+- exit: 0
+",
+            )
+            .await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+
+            until("the session to end", || {
+                f.state(id).is_some_and(SessionState::is_ended)
+            })
+            .await;
+
+            let store = f.store.lock().unwrap();
+            let bodies: Vec<Session> = store
+                .since(f.me, 0)
+                .unwrap()
+                .into_iter()
+                .filter_map(|record| match record {
+                    AnyRecord::Session(r) if r.body.id == id => Some(r.body),
+                    _ => None,
+                })
+                .collect();
+            assert!(!bodies.is_empty());
+            for body in bodies {
+                assert_eq!(
+                    (body.folder, body.conversation, body.transcript),
+                    (None, None, None)
+                );
+            }
+        }
+    }
 }
