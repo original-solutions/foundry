@@ -8147,6 +8147,83 @@ mod widened_archive {
             assert!(worktree.exists());
         }
     }
+
+    async fn moved_on_elsewhere(t: &Widening, name: &str) -> (WorkspaceId, PathBuf, String) {
+        let (id, worktree, _) = t.pushed(name).await;
+        git(&worktree, &["commit", "-q", "--allow-empty", "-m", "later"]);
+        git(&worktree, &["push", "-q", "origin", "HEAD"]);
+        let later = git(&worktree, &["rev-parse", "HEAD"]).trim().to_owned();
+        git(&worktree, &["reset", "-q", "--hard", "HEAD~1"]);
+        (id, worktree, later)
+    }
+
+    #[tokio::test]
+    async fn an_open_pull_request_whose_head_moved_past_this_worktree_keeps_it() {
+        let t = Widening::new();
+        let (id, worktree, later) = moved_on_elsewhere(&t, "behind").await;
+        let mut tidy = t.tidy(&pr("OPEN", &later));
+
+        t.quiet(&mut tidy, UNSHIPPED_QUIET_FOR * 2).await;
+
+        assert!(t.live(id), "archived under an open pull request");
+        assert!(worktree.exists());
+        assert!(t.refused().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_open_pull_request_on_a_head_this_machine_has_not_fetched_keeps_it() {
+        let t = Widening::new();
+        let (id, worktree, _) = t.pushed("stale").await;
+        let mut tidy = t.tidy(&pr("OPEN", &"f".repeat(40)));
+
+        t.quiet(&mut tidy, UNSHIPPED_QUIET_FOR * 2).await;
+
+        assert!(t.live(id), "archived under an open pull request");
+        assert!(worktree.exists());
+        assert!(t.refused().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_branch_on_a_remote_github_could_not_answer_for_is_refused() {
+        let t = Widening::new();
+        let (id, worktree, _) = moved_on_elsewhere(&t, "unanswered").await;
+        let mut tidy = t.tidy("not json");
+
+        t.quiet(&mut tidy, UNSHIPPED_QUIET_FOR).await;
+
+        assert!(t.live(id), "archived without knowing its pull request");
+        assert!(worktree.exists());
+        assert_eq!(t.refused(), [id]);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_reason_has_no_credentials_in_it() {
+        let t = Widening::new();
+        let (id, worktree) = t.unshipped("leaky").await;
+        git(
+            &worktree,
+            &[
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "from https://someone:hunter2@example.com/x",
+            ],
+        );
+        let mut tidy = t.tidy("[]");
+
+        t.quiet(&mut tidy, UNSHIPPED_QUIET_FOR).await;
+
+        let sampled = t.sampled();
+        assert_eq!(sampled.len(), 1);
+        assert!(
+            sampled[0].reason.contains("https://***@example.com/x"),
+            "{}",
+            sampled[0].reason
+        );
+        assert!(!sampled[0].reason.contains("hunter2"));
+        assert!(t.live(id));
+    }
 }
 
 mod fetch_ahead {

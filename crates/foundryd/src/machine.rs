@@ -644,6 +644,46 @@ mod tests {
         assert_eq!(written.body.archive_refused, [refused(live)]);
     }
 
+    #[test]
+    fn a_sample_lists_twenty_refusals_at_most_each_cut_to_240_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+        let me = MachineId::random();
+        let mut workspaces: Vec<WorkspaceId> =
+            (0..25).map(|_| put_workspace(&mut store, me, false)).collect();
+        workspaces.sort();
+        let long = format!("archive refused: uncommitted files {}", "é".repeat(400));
+        let store = Mutex::new(store);
+        let machine = read(dir.path(), 0).unwrap();
+
+        let written = store_sample(
+            &store,
+            me,
+            machine,
+            None,
+            None,
+            workspaces
+                .iter()
+                .map(|&workspace| ArchiveRefused {
+                    workspace,
+                    reason: long.clone(),
+                })
+                .collect(),
+        )
+        .unwrap();
+
+        let listed = written.body.archive_refused;
+        assert_eq!(
+            listed.iter().map(|r| r.workspace).collect::<Vec<_>>(),
+            workspaces[..20]
+        );
+        for refused in &listed {
+            assert!(refused.reason.len() <= 240, "{}", refused.reason.len());
+            assert!(refused.reason.ends_with('…'), "{}", refused.reason);
+            assert!(long.starts_with(refused.reason.trim_end_matches('…')));
+        }
+    }
+
     fn held_sample(store: &Store, me: MachineId) -> Option<Record<MachineSample>> {
         store
             .since(me, 0)
