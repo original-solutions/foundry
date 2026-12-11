@@ -1,7 +1,7 @@
 import { createLink, useRouterState } from "@tanstack/react-router";
 import type { AnchorHTMLAttributes, ReactNode, Ref } from "react";
 import type { FactoryStatus } from "./api";
-import { BoardIcon, MachinesIcon } from "./Board";
+import { BoardIcon, MachinesIcon } from "./icons";
 import { FactoryIcon } from "./FactoryMark";
 import type { MachineView } from "./fleet";
 import { SessionsIcon } from "./SessionList";
