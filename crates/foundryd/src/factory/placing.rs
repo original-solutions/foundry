@@ -376,13 +376,12 @@ fn pick(
         }
         return Ok(narrowest(view, settings, &passing).unwrap_or(first));
     }
-    let busy = !reasons.is_empty()
-        && reasons.iter().all(|reason| match &reason.why {
-            placement::Why::Over(over) => {
-                !over.is_empty() && over.iter().all(|over| !matches!(over, Over::Disk { .. }))
-            }
-            placement::Why::Offline => false,
-        });
+    let busy = reasons.iter().any(|reason| match &reason.why {
+        placement::Why::Over(over) => {
+            !over.is_empty() && over.iter().all(|over| !matches!(over, Over::Disk { .. }))
+        }
+        placement::Why::Offline => false,
+    });
     for reason in reasons {
         refused.insert(reason.machine, reason.text(&name(settings, reason.machine)));
     }

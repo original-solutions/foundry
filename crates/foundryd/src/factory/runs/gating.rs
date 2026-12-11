@@ -51,8 +51,8 @@
 //!    exited with no code) is not a failure: its slot is freed and it is tried again after
 //!    `gate::backoff` passes (1, 2, 4, 8), the fifth failure being stuck. It records
 //!    `gate-could-not-run <attempt> <k> <failures> <wait> <reason>`, and each pass of the wait
-//!    records `gate-waiting <failures>` and is [`GateStep::BackingOff`]. A refusal only because
-//!    every machine is at its session or load limit is no failure: the gate is
+//!    records `gate-waiting <failures>` and is [`GateStep::BackingOff`]. A refusal while a machine
+//!    that could take the gate is only at its session or load limit is no failure: the gate is
 //!    [`GateStep::Waiting`]. It never spends `gate_retries`, and the attempt keeps its number. A
 //!    gate that could not run and whose workspace exists on a machine that is not gone is archived
 //!    by force before another is placed; a gone machine's (unreachable for `MACHINE_GONE_AFTER`) is
@@ -426,7 +426,7 @@ pub enum GateStep {
         passes_left: u32,
     },
     /// The gate waits: its workspace waits on its host (the build workspace's pause is not done,
-    /// or no room), or every machine that could take it is only busy. Nothing was asked, nothing
+    /// or no room), or a machine that could take it is only busy. Nothing was asked, nothing
     /// was written, and no retry was spent.
     Waiting {
         reason: String,
