@@ -661,6 +661,8 @@ const isProblem = (value: unknown): value is ConfigProblem => typeof value === "
 
 const unanswered = "the answer did not arrive, so a pull request may have been opened: look for a foundry/config-* branch and its pull request on GitHub before proposing again";
 
+const unnamed = "the answer did not name the pull request it opened: look for a foundry/config-* branch and its pull request on GitHub before proposing again";
+
 class ConfigRefusal extends Error {
   readonly lines: string[];
   readonly status: number | undefined;
@@ -685,7 +687,9 @@ type Proposing = Pick<MutationState<ConfigProposed, Error, Proposal>, "status" |
 const proposeKey = (project: string) => ["factory-config-propose", project];
 
 async function readFactoryConfig(project: string): Promise<FactoryConfig> {
-  return (await get(configPath(project))) as unknown as FactoryConfig;
+  const json = await get(configPath(project));
+  if (typeof json.text !== "string" || typeof json.head !== "string" || typeof json.branch !== "string") throw new Error("This daemon gives no factory config.");
+  return { text: json.text, head: json.head, branch: json.branch, errors: Array.isArray(json.errors) ? json.errors.filter(isProblem) : [] };
 }
 
 async function proposeFactoryConfig(project: string, proposal: Proposal): Promise<ConfigProposed> {
@@ -696,7 +700,10 @@ async function proposeFactoryConfig(project: string, proposal: Proposal): Promis
     throw new ConfigRefusal([unanswered], undefined);
   }
   const { status, json } = answer;
-  if (status === 200) return json as unknown as ConfigProposed;
+  if (status === 200) {
+    if (typeof json.url !== "string" || typeof json.number !== "number") throw new ConfigRefusal([unnamed], status, "may_have_run");
+    return { url: json.url, number: json.number };
+  }
   const problems = Array.isArray(json.errors) ? json.errors.filter(isProblem) : [];
   const refusal = refusedBy(status, json);
   throw new ConfigRefusal(problems.length > 0 ? problems.map(problemLine) : [refusal.message], status, refusal.reason);

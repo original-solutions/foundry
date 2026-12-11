@@ -1613,6 +1613,27 @@ describe("SettingsProjects: factory config", () => {
     expect(within(block("foundry")).getByText("the .dw/config.yml on main is missing")).toBeDefined();
   });
 
+  it.each([
+    ["no errors list", { text: loaded.text, head: "abc123", branch: "main" }, loaded.text],
+    ["errors that are not problems", { ...loaded, errors: [{ field: "factory.gate" }, "is not a branch", null] }, loaded.text],
+  ])("reads a config answer with %s as a config with no errors", async (_, answer, text) => {
+    await showConfig({ [`GET ${path}`]: () => json(200, answer) });
+    expect(area().value).toBe(text);
+    expect(within(block("foundry")).queryByText("This config does not load:")).toBeNull();
+  });
+
+  it.each([
+    ["no text", { head: "abc123", branch: "main", errors: [] }],
+    ["no head", { text: loaded.text, branch: "main", errors: [] }],
+    ["no branch", { text: loaded.text, head: "abc123", errors: [] }],
+  ])("says the daemon gives no factory config for an answer with %s, and shows no textarea", async (_, answer) => {
+    fakeDaemon({ [`GET ${path}`]: () => json(200, answer) });
+    await show();
+    openRuns("foundry");
+    await waitFor(() => expect(within(block("foundry")).getByRole("alert").textContent).toBe("This daemon gives no factory config."));
+    expect(screen.queryByRole("textbox", { name: "Factory config for foundry" })).toBeNull();
+  });
+
   it("shows why the config could not be read when the read is refused", async () => {
     fakeDaemon({ [`GET ${path}`]: () => json(409, { error: "foundry has no factory login, so its factory config cannot be read or changed: add one in its factory settings" }) });
     await show();
@@ -1775,6 +1796,20 @@ describe("SettingsProjects: factory config", () => {
     await waitFor(() => expect(area().value).toBe(loaded.text));
     expect(within(block("foundry")).queryByText("nothing changed")).toBeNull();
     edit();
+    expect(propose().disabled).toBe(false);
+  });
+
+  it.each([
+    ["no url", { number: 42 }],
+    ["no number", { url: "https://github.com/o/foundry/pull/42" }],
+  ])("says a 200 with %s may have opened a pull request, links nothing, and holds Propose change for that text", async (_, answer) => {
+    await showConfig({ [`POST ${path}`]: () => json(200, answer) });
+    edit();
+    fireEvent.click(propose());
+    before(area(), await within(block("foundry")).findByText("the answer did not name the pull request it opened: look for a foundry/config-* branch and its pull request on GitHub before proposing again"));
+    expect(within(block("foundry")).queryByText("Pull request opened:")).toBeNull();
+    expect(propose().disabled).toBe(true);
+    edit(`${edited}# more\n`);
     expect(propose().disabled).toBe(false);
   });
 
