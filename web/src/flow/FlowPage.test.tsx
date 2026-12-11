@@ -1,13 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Launch } from "../Composer";
 import { machineQuery, type FactoryStatus, type FactoryWaiting, type HeldUp, type LiveRun, type UiMessage } from "../api";
 import { routeTree } from "../App";
-import { emptyState, type FleetState, type MachineView } from "../fleet";
+import { emptyState, type FleetState, type MachineView, type WorkspaceView } from "../fleet";
 import type { FleetViewValue } from "../FleetView";
 import type { FactoryOverview } from "../generated/rest";
-import type { MachineHeld } from "../generated/wire";
+import type { ManualWorkspace, MachineHeld } from "../generated/wire";
 import { Shell, type ShellValue } from "../pages";
 import { heldUp, liveRun, ME, sample, session, settings, terminal, workspace } from "../test-fixtures";
 import { fakeDaemon, FakeSocket, json, renderApp, withFleet } from "../test-utils";
@@ -19,7 +21,15 @@ const launchpads = vi.hoisted(() => ({ seen: [] as Record<string, unknown>[] }))
 vi.mock("../Launchpad", () => ({
   Launchpad: (props: Record<string, unknown>) => {
     launchpads.seen.push(props);
-    return <h2>What should Claude work on?</h2>;
+    const launch = props.launch as Launch;
+    return (
+      <>
+        <h2>What should Claude work on?</h2>
+        <button type="button" onClick={() => launch.create.mutate({ project: "p1", base: "", name: "first", where: { on: "here" }, model: "sonnet" })}>
+          Launch first
+        </button>
+      </>
+    );
   },
 }));
 
@@ -58,7 +68,11 @@ vi.mock("@xterm/xterm", () => ({
     dispose() {}
   },
 }));
-vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
+vi.mock("@xterm/addon-fit", () => ({
+  FitAddon: class {
+    fit() {}
+  },
+}));
 
 const sockets = (path: string) => FakeSocket.all.filter((s) => s.url.split("?")[0].endsWith(path));
 
@@ -110,6 +124,8 @@ const holding = (issue: number, machine = ME, extra: Partial<LiveRun> = {}): Liv
 
 const machine = (id: string, name: string, extra: Partial<MachineView> = {}): MachineView => ({ id, name, listed: true, status: "online", sample: null, workspaces: [], ...extra });
 
+const workspaceView = (): WorkspaceView => ({ id: "w9", name: "first", branch: "first", base: "abc1234", project: "demo", projectId: "p1", sessions: [], shells: [] });
+
 const bot: MachineHeld = { logins: ["bot"], skill: true, default: null, gateway: null, vims: null };
 
 const busy = { p1: status("p1", { runs: [holding(1)] }) };
@@ -128,8 +144,8 @@ function fleet(state: Partial<FleetState>, over: Partial<FleetViewValue> = {}): 
   return { state: full, sent: full, machines: [machine(ME, "studio")], here: ME, ...over };
 }
 
-async function showFlow(over: Partial<FleetViewValue>, answer: () => Response = () => json(200, overview()), shell: Partial<ShellValue> = {}) {
-  fakeDaemon({ "GET /api/factory": answer });
+async function showFlow(over: Partial<FleetViewValue>, answer: () => Response = () => json(200, overview()), shell: Partial<ShellValue> = {}, routes: Parameters<typeof fakeDaemon>[0] = {}) {
+  fakeDaemon({ "GET /api/factory": answer, ...routes });
   return renderApp(
     withFleet(
       <Shell.Provider value={{ ...noShell, ...shell }}>
@@ -163,6 +179,23 @@ describe("flow page", () => {
     expect(box.id).toBe("flow-task");
     expect(box.getAttribute("placeholder")).toBe("Give Claude a new task…");
     expect(screen.getByText("↵ start")).toBeDefined();
+  });
+
+  it("starts a task typed into the New task box and opens its session", async () => {
+    const started = vi.fn();
+    await showFlow(fleet({ factory: busy }), undefined, { started }, { "POST /api/workspaces": () => json(201, { id: "w9" }), "POST /api/workspaces/:id/sessions": () => json(201, { id: "s9" }) });
+    const box = screen.getByRole("textbox", { name: "New task" });
+    fireEvent.change(box, { target: { value: "Fix the login" } });
+    fireEvent.keyDown(box, { key: "Enter", metaKey: true });
+    await waitFor(() => expect(started).toHaveBeenCalledWith("s9", null));
+  });
+
+  it("scrolls as one page inside the outlet", async () => {
+    await showFlow(fleet({ factory: busy }));
+    const page = strip().closest(".overflow-y-auto");
+    expect(page?.className).toMatch(/\babsolute\b/);
+    expect(page?.className).toMatch(/\binset-0\b/);
+    expect(page?.contains(screen.getByRole("region", { name: "READY FOR MERGE" }))).toBe(true);
   });
 });
 
@@ -317,6 +350,62 @@ describe("flow launchpad", () => {
     expect(props.held).toBe(bot);
   });
 
+  it("places the launchpad in its own positioned area below the strip and task box", async () => {
+    await showFlow(fleet({ factory: { p1: status("p1") } }));
+    const area = screen.getByRole("heading", { name: "What should Claude work on?" }).parentElement!;
+    expect(area.className).toMatch(/\brelative\b/);
+    expect(area.className).toMatch(/\bflex-1\b/);
+    expect(area.contains(strip())).toBe(false);
+    expect(area.contains(screen.getByRole("textbox", { name: "New task" }))).toBe(false);
+  });
+
+  const manual = (extra: Partial<ManualWorkspace> = {}): ManualWorkspace => ({ workspace: "h1", owner: ME, name: "by hand", project: "p1", branch: "by-hand", source: "", power: "running", ...extra });
+
+  it("shows the columns when the only workspace is a host workspace", async () => {
+    await showFlow(fleet({ hostWorkspaces: [manual()] }));
+    expect(screen.queryByRole("heading", { name: "What should Claude work on?" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "NEED YOU" })).toBeDefined();
+  });
+
+  it("keeps the launchpad when every host workspace is removed", async () => {
+    await showFlow(fleet({ hostWorkspaces: [manual({ removed: true })] }));
+    expect(screen.getByRole("heading", { name: "What should Claude work on?" })).toBeDefined();
+  });
+
+  function Arriving({ before, after, routes }: { before: Partial<FleetViewValue>; after: Partial<FleetViewValue>; routes: Parameters<typeof fakeDaemon>[0] }) {
+    const [arrived, setArrived] = useState(false);
+    fakeDaemon({ "GET /api/factory": () => json(200, overview()), ...routes });
+    return (
+      <>
+        <button type="button" onClick={() => setArrived(true)}>
+          Workspace arrives
+        </button>
+        {withFleet(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+          </Shell.Provider>,
+          arrived ? after : before,
+        )}
+      </>
+    );
+  }
+
+  it.each([
+    ["while the first launch is pending", () => new Promise<Response>(() => {})],
+    ["when the first launch fails after its workspace is made", () => json(500, { error: "no" })],
+  ])("keeps the launchpad %s, even once a workspace record arrives", async (_, sessionReply) => {
+    const routes = { "POST /api/workspaces": () => json(201, { id: "w9" }), "POST /api/workspaces/:id/sessions": sessionReply };
+    const before = fleet({});
+    const after = fleet({}, { machines: [machine(ME, "studio", { workspaces: [workspaceView()] })] });
+    await renderApp(<Arriving before={before} after={after} routes={routes} />, "/flow");
+    fireEvent.click(screen.getByRole("button", { name: "Launch first" }));
+    await waitFor(() => expect(launchpads.seen.at(-1)!.launch).toHaveProperty("name", "first"));
+    fireEvent.click(screen.getByRole("button", { name: "Workspace arrives" }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByRole("heading", { name: "What should Claude work on?" })).toBeDefined();
+    expect(screen.queryByRole("heading", { name: "NEED YOU" })).toBeNull();
+  });
+
   it("passes no held when the page has no machine of its own", async () => {
     await showFlow(fleet({}, { here: undefined }));
     expect(launchpads.seen.at(-1)!.held).toBeUndefined();
@@ -381,6 +470,15 @@ describe("flow in the layout", () => {
     document.body.innerHTML = "";
     await open("/flow");
     expect(screen.queryByRole("link", { name: /Next that needs you/ })).toBeNull();
+  });
+
+  it("hides a docked sessions list on /flow that other pages keep", async () => {
+    localStorage.setItem("foundry.sessions", "docked");
+    await open("/machines");
+    expect(screen.getByRole("region", { name: "Sessions" })).toBeDefined();
+    document.body.innerHTML = "";
+    await open("/flow");
+    expect(screen.queryByRole("region", { name: "Sessions" })).toBeNull();
   });
 
   it("follows the top bar's links", async () => {
