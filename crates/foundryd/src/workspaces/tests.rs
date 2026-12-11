@@ -8167,6 +8167,25 @@ mod widened_archive {
         }
     }
 
+    #[tokio::test]
+    async fn the_off_upstream_guard_refuses_a_worktree_on_its_branch_with_a_commit_on_no_remote() {
+        let t = Widening::new();
+        let (_, worktree, _) = t.pushed("ahead").await;
+        let inner = &t.setup.workspaces.inner;
+        inner.refuse_off_upstream(&worktree, "ahead").await.unwrap();
+
+        git(&worktree, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+        let refused = inner
+            .refuse_off_upstream(&worktree, "ahead")
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(&refused, WorkspaceError::OffUpstream(branch) if branch == "ahead"),
+            "{refused}"
+        );
+    }
+
     async fn moved_on_elsewhere(t: &Widening, name: &str) -> (WorkspaceId, PathBuf, String) {
         moved_on(t.pushed(name).await)
     }
