@@ -10,7 +10,7 @@ Checked against **Claude Code 2.1.322** on macOS, on 2026-11-18, with the `sonne
 FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract -- --ignored --nocapture
 ```
 
-It needs `claude` on `PATH` and `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` set. Every test but the first session test and the failed turn test also needs the holder built beside `foundryd`: run `cargo build -p foundry-holder` first. A run takes a few minutes: four short turns for the session test, one long reply for the factory test, one turn for the long skill prompt test (see "The first prompt"), one turn for the failed turn test, which reaches no model (see "A failed turn"), and one turn of up to 4 minutes for the permission test (see "The permission prompt"), which asks a factory session to run `rm -rf "$(cat target.txt)"` in its temporary worktree and checks that the folder it names is still there. Without `FOUNDRY_CONTRACT=1` none of them does anything, so `cargo test` never spends a call.
+It needs `claude` on `PATH` and `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` set. Every test but the first session test, the failed turn test and the resume test also needs the holder built beside `foundryd`: run `cargo build -p foundry-holder` first. A run takes a few minutes: four short turns for the session test, one long reply for the factory test, one turn for the long skill prompt test (see "The first prompt"), one turn for the failed turn test, which reaches no model (see "A failed turn"), two turns for the resume test (see "Resuming a conversation"), and one turn of up to 4 minutes for the permission test (see "The permission prompt"), which asks a factory session to run `rm -rf "$(cat target.txt)"` in its temporary worktree and checks that the folder it names is still there. Without `FOUNDRY_CONTRACT=1` none of them does anything, so `cargo test` never spends a call.
 
 Each run marks its temporary folder as trusted in your `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`), as `sessions` does for a worktree. The entries stay.
 
@@ -74,6 +74,20 @@ No hook says the denial was taken, so the test reads the screen after the answer
 `a_turn_whose_model_request_fails_posts_stop_failure_with_its_error` starts a session as the test above does, but with `ANTHROPIC_BASE_URL` set to a server on loopback that answers every request with 429 and an Anthropic `rate_limit_error` body, and with `CLAUDE_CODE_MAX_RETRIES=0`, so Claude Code gives up at the first refusal. No request leaves the machine and no model call is spent. It types one prompt and checks that the turn posts exactly `UserPromptSubmit`, then `StopFailure`, with no `Stop`; that the `StopFailure` carries `error` `rate_limit` and a `last_assistant_message` that holds the gateway's message; and that `Hook::from_payload` reads it as `Hook::StopFailure`.
 
 - **2.1.332**, on Linux on 2026-12-05: `last_assistant_message` was "API Error: Request rejected (429) · " and the gateway's message. The `StopFailure` carried no `background_tasks`. A probe with `claude -p` against a server that answered 400 got `error` `unknown`.
+
+## Resuming a conversation
+
+The daemon relies on `claude --resume <id>` reopening a conversation, with its earlier turns, in a folder that was deleted and recreated at the same path. Resume on a settled session (`docs/specs/settled-sessions.md`) runs it with the `session_id` of the session's newest `UserPromptSubmit`, in the workspace's worktree, which an archive removed and the restore adds again from the kept branch. Claude Code finds a transcript by the folder it ran in, so the path has to match.
+
+`claude_code_posts_the_hooks_sessions_reads` checks that its first prompt's `UserPromptSubmit` carries a non-empty `session_id` and a `transcript_path` naming a file that exists once the turn's `Stop` has come.
+
+`resume::claude_resume_reopens_a_conversation_in_a_worktree_removed_and_added_again_at_the_same_path` adds a git worktree on a new branch, marks it trusted, and starts `claude --settings <file> --model <model>` in it as the session test does. One turn gives the model a random codeword, and the test keeps that turn's `session_id` and checks its `transcript_path` as above, then `/exit`s. It removes the worktree with `git worktree remove --force`, checks the folder is gone, and adds it again at the same path from the same branch. It then starts the same command with `--resume <session_id>` after it in that folder and asks for the codeword, with no tool. The resumed turn's `Stop` must carry the codeword in `last_assistant_message`. It spends two model calls.
+
+Run on 2026-12-12 on Linux, with **Claude Code 2.1.332** and the `sonnet` model through the gateway, with `FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract -- --ignored --nocapture claude_code_posts_the_hooks_sessions_reads claude_resume_reopens`. Both passed. In the recreated worktree:
+
+- The resumed session's `SessionStart` had `source` `resume`, and the same `session_id` and `transcript_path` as the first session.
+- The resumed turn's `UserPromptSubmit` carried that same `session_id`, so a resumed conversation keeps its id.
+- The resumed turn replied with the codeword.
 
 ## Gaps this leaves in `sessions`
 
