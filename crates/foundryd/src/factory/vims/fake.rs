@@ -417,6 +417,7 @@ impl Vims for FakeVims {
     }
 
     fn tty(&self, workspace: &str, exec: &Exec) -> Result<Tty, VimsError> {
+        super::tty_args(workspace, exec)?;
         let mut state = self.lock();
         state.ttys.push((workspace.to_owned(), exec.clone()));
         if state.tty_fails {
