@@ -2276,6 +2276,43 @@ mod resume {
         }
     }
 
+    fn delivered(data: &Path, into: &Path) -> Vec<String> {
+        let made = foundryd::skills::bundle::canonical(&skill_archive(&[(
+            "SKILL.md",
+            "---\nname: contract-note\ndescription: Gives Foundry's contract note. Use this \
+             skill only when someone asks for the contract note.\n---\n\nReply with the words \
+             contract note and nothing else.\n",
+        )]))
+        .unwrap();
+        foundryd::skills::bundle::store(data, &made.digest, &made.tar).unwrap();
+        let skill = foundry_proto::settings::Skill {
+            id: foundry_proto::ids::SkillId::random(),
+            name: made.name.clone(),
+            description: made.description.clone(),
+            digest: made.digest.clone(),
+            size: made.size,
+            files: made.files,
+        };
+        let settings = foundry_proto::settings::SharedSettings {
+            seq: 1,
+            skills: [(skill.id, skill)].into(),
+            ..Default::default()
+        };
+        let delivery = foundryd::skills::deliver::deliver_now(data, into, &settings, None)
+            .unwrap()
+            .expect("the skill is delivered");
+        vec![
+            "--plugin-dir".to_string(),
+            delivery.plugin().to_string_lossy().into_owned(),
+            "--append-system-prompt".to_string(),
+            foundryd::lessons::lessons_prompt(&delivery.folder),
+        ]
+    }
+
+    fn args(person: &[String]) -> Vec<&str> {
+        person.iter().map(String::as_str).collect()
+    }
+
     fn turn(run: &Run<'_>, session: &Session, prompt: &str) -> (Value, Value) {
         let mark = run.posted.len();
         session.prompt(prompt);
@@ -2357,7 +2394,8 @@ mod resume {
             &uuid::Uuid::new_v4().simple().to_string()[..12]
         );
         let (conversation, transcript) = {
-            let session = Session::start(&folder, &settings, &gateway);
+            let person = delivered(data.path(), &data.path().join("skills-first"));
+            let session = Session::launch(&folder, &settings, &gateway, &[], &args(&person));
             let run = Run {
                 posted: &posted,
                 session: &session,
@@ -2394,27 +2432,38 @@ mod resume {
         );
 
         let mark = posted.len();
-        let session = Session::launch(
-            &folder,
-            &settings,
-            &gateway,
-            &[],
-            &["--resume", &conversation],
-        );
+        let person = delivered(data.path(), &data.path().join("skills-resumed"));
+        let mut resume = args(&person);
+        resume.extend(["--resume", &conversation]);
+        let session = Session::launch(&folder, &settings, &gateway, &[], &resume);
         let run = Run {
             posted: &posted,
             session: &session,
         };
         let started = run.wait_for(mark, "SessionStart", STARTUP);
-        eprintln!("resumed SessionStart: {}", posted.all()[started]);
+        let start = &posted.all()[started];
+        eprintln!("resumed SessionStart: {start}");
+        assert_eq!(
+            start["source"], "resume",
+            "the SessionStart says it resumed"
+        );
+        assert_eq!(
+            start["session_id"], conversation,
+            "the resumed SessionStart names the earlier conversation"
+        );
         let (submitted, stop) = turn(
             &run,
             &session,
             "What is the codeword I gave you earlier in this conversation? Reply with only the \
              codeword. Do not use any tool.",
         );
-        let (resumed, _) = assert_conversation_named(&submitted);
+        let (resumed, resumed_transcript) = assert_conversation_named(&submitted);
         eprintln!("resumed turn's session_id: {resumed}");
+        assert_eq!(resumed, conversation, "a resumed conversation keeps its id");
+        assert_eq!(
+            resumed_transcript, transcript,
+            "a resumed conversation keeps its transcript"
+        );
         let said = stop["last_assistant_message"].as_str().unwrap_or_default();
         assert!(
             said.contains(&word),
