@@ -20,19 +20,19 @@ type Goes = "factory" | "machine" | "fleet" | "machines";
 interface Row {
   tone: Tone;
   word?: "project" | "machine" | "fleet";
-  opensLead?: true;
+  opens?: "lead" | "never";
   changes?: "primary" | "secondary";
   goes?: Goes;
 }
 
 const NEED: Record<AttentionKind, Row> = {
-  session_waiting: { tone: "warn", opensLead: true },
-  session_stuck: { tone: "err", opensLead: true },
-  session_failed: { tone: "err", opensLead: true },
-  run_stuck: { tone: "err", changes: "secondary" },
-  run_needs_info: { tone: "warn", changes: "primary" },
-  setup_failed: { tone: "err", opensLead: true },
-  keyboard_held: { tone: "warn", opensLead: true },
+  session_waiting: { tone: "warn", opens: "lead" },
+  session_stuck: { tone: "err", opens: "lead" },
+  session_failed: { tone: "err", opens: "lead" },
+  run_stuck: { tone: "err", opens: "never", changes: "secondary" },
+  run_needs_info: { tone: "warn", opens: "never", changes: "primary" },
+  setup_failed: { tone: "err", opens: "lead" },
+  keyboard_held: { tone: "warn", opens: "lead" },
   factory_idle: { tone: "err", word: "project", goes: "factory" },
   gate_infra: { tone: "err", word: "project", goes: "factory" },
   foreign_claim: { tone: "err", word: "project", goes: "factory" },
@@ -139,7 +139,7 @@ interface Offered {
 function actsOf(card: Placed, item: AttentionItem | undefined): Offered[] {
   const row = item ? rowOf(item.kind) : undefined;
   const acts: Offered[] = [];
-  const terminal = item ? (item.terminal ?? (row?.opensLead ? card.lead?.terminal : undefined)) : card.lead?.terminal;
+  const terminal = !item ? card.lead?.terminal : row?.opens === "never" ? undefined : (item.terminal ?? (row?.opens === "lead" ? card.lead?.terminal : undefined));
   const workspace = row?.changes ? fleetWorkspace(card) : undefined;
   const retry = item !== undefined && retryable(item);
   const otherPrimary = retry || row?.goes !== undefined || (row?.changes === "primary" && workspace !== undefined);
