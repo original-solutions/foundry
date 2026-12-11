@@ -4,6 +4,7 @@ export const paths = [
   "/timeline",
   "/terminals/$terminalId",
   "/machines",
+  "/flow",
   "/factory",
   "/settings",
   "/settings/$category",

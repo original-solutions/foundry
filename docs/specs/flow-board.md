@@ -84,7 +84,7 @@ From top to bottom, as in `pipeline-v1.png`:
 **Empty and error states.**
 - With no workspace, no run and no ready entry anywhere, the board shows today's launchpad (`What should Claude work on?`) in place of the columns. The top bar and slots strip stay.
 - A column with no cards shows its header and nothing under it.
-- While the event stream is not connected, the strip shows today's disconnected notice above the board.
+- While the event stream is not connected, today's disconnected notice shows, as on every page.
 - When `/api/factory` cannot be read, Up next shows `Could not read the factory` in `flow-err`.
 - When `/api/attention` cannot be read, Need you shows `Could not read what needs you` in `flow-err` under its header. Cards that come from sessions alone still show. The `Flow` badge shows `!` and is named `Flow , could not read what needs you`, never a lower count.
 

@@ -12,6 +12,7 @@ import { Shell, type ShellValue } from "../pages";
 import { heldUp, liveRun, ME, sample, session, settings, terminal, workspace } from "../test-fixtures";
 import { fakeDaemon, FakeSocket, json, renderApp, withFleet } from "../test-utils";
 import { FlowRoute } from "./FlowPage";
+import { FlowTopBar } from "./FlowTopBar";
 
 const launchpads = vi.hoisted(() => ({ seen: [] as Record<string, unknown>[] }));
 
@@ -165,6 +166,35 @@ describe("flow page", () => {
   });
 });
 
+describe("flow top bar marks", () => {
+  const facts = { version: "0.9.0", update_refused: null };
+
+  async function showBar(machines: MachineView[]) {
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <FlowTopBar />
+        </Shell.Provider>,
+        { machines },
+      ),
+      "/flow",
+    );
+  }
+
+  it("marks Machines with the offline count and Settings with a waiting release", async () => {
+    await showBar([machine(ME, "studio", { sample: { ...facts, update_ready: "v0.9.1" } }), machine("m2", "trilogy-mac", { status: "offline" }), machine("m3", "personal", { status: "offline" })]);
+    expect(screen.getByRole("link", { name: "Machines, 2 offline" })).toBeDefined();
+    expect(screen.getByRole("link", { name: "Settings, release waiting" })).toBeDefined();
+    expect(screen.getByRole("link", { name: "Flow" })).toBeDefined();
+  });
+
+  it("shows neither mark when every machine is online and current", async () => {
+    await showBar([machine(ME, "studio", { sample: { ...facts, update_ready: null } })]);
+    expect(screen.getByRole("link", { name: "Machines" })).toBeDefined();
+    expect(screen.getByRole("link", { name: "Settings" })).toBeDefined();
+  });
+});
+
 describe("slots strip", () => {
   it("shows the slots held against max_runs, amber only when they are equal", async () => {
     const two = { p1: status("p1", { runs: [holding(1), holding(2), liveRun({ run: "o__r__3__1", holds_slot: false })] }) };
@@ -307,9 +337,11 @@ describe("flow in the layout", () => {
   const live: UiMessage & { type: "state" } = {
     type: "state",
     protocol: 1,
-    records: [sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1", "running"), session(ME, "s1", "w1", "t1", "waiting", { model: "sonnet" })],
+    records: [sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1", "running"), session(ME, "s1", "w1", "t1", "waiting_for_you", { model: "sonnet" })],
     settings: settings(),
   };
+
+  const topBar = () => within(screen.getByRole("navigation", { name: "Foundry" }).closest("header") as HTMLElement);
 
   async function open(path: string) {
     fakeDaemon({ "GET /api/factory": () => json(200, overview()), "/api/machines": () => json(200, { me: ME, machines: [] }) });
@@ -343,8 +375,8 @@ describe("flow in the layout", () => {
     expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["NEED YOU", "UP NEXT", "BUILDING", "GATE", "READY FOR MERGE"]);
   });
 
-  it("hides the next-up strip on /flow that the board shows", async () => {
-    await open("/");
+  it("hides the next-up strip on /flow that other pages show", async () => {
+    await open("/machines");
     expect(screen.getByRole("link", { name: /Next that needs you/ })).toBeDefined();
     document.body.innerHTML = "";
     await open("/flow");
@@ -356,8 +388,20 @@ describe("flow in the layout", () => {
     const bar = within(document.querySelector("header") as HTMLElement);
     fireEvent.click(bar.getByRole("link", { name: "Machines" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/machines"));
-    expect(document.querySelectorAll("header")).toHaveLength(1);
-    expect(within(document.querySelector("header") as HTMLElement).getByRole("link", { name: "Board" })).toBeDefined();
+    expect(screen.getAllByRole("navigation", { name: "Foundry" })).toHaveLength(1);
+    expect(topBar().getByRole("link", { name: /^Board/ })).toBeDefined();
+  });
+
+  it("goes to settings and back to /flow from the top bar", async () => {
+    const router = await open("/flow");
+    fireEvent.click(topBar().getByRole("link", { name: "Settings" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/settings"));
+    await router.navigate({ to: "/flow" });
+    fireEvent.click(topBar().getByRole("link", { name: "Foundry" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/flow"));
+    fireEvent.click(topBar().getByRole("link", { name: "Flow" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/flow"));
+    expect(topBar().getByRole("link", { name: "Flow" })).toBeDefined();
   });
 
   it("opens Jump to and New task from the top bar", async () => {
@@ -379,9 +423,8 @@ describe("flow in the layout", () => {
 
   it("still renders today's Board and TopBar on /", async () => {
     await open("/");
-    const headers = document.querySelectorAll("header");
-    expect(headers).toHaveLength(1);
-    const bar = within(headers[0] as HTMLElement);
+    expect(screen.getAllByRole("navigation", { name: "Foundry" })).toHaveLength(1);
+    const bar = topBar();
     expect(bar.getByRole("link", { name: /^Board/ })).toBeDefined();
     expect(bar.getByRole("button", { name: /Sessions/ })).toBeDefined();
     expect(screen.queryByText("SLOTS")).toBeNull();

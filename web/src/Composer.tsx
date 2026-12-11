@@ -5,6 +5,7 @@ import { cannotFetch, listMachines, MAX_CARRIED_FILE, type MachineHeld, type Pro
 import { useComposerDraft, useComposerDrafts, type Draft } from "./composerDraft";
 import { composerPlan, filesNeedMachine, filesNeedTask, filesTooBig, machineOf } from "./composerPlan";
 import { sendKey, SparkIcon } from "./FirstPrompt";
+import { LucideSparkles } from "./flow/icons";
 import type { WorkspaceView } from "./fleet";
 import { jumpKey, SearchIcon } from "./JumpPalette";
 import { inlineField, primaryButton } from "./Modal";
@@ -53,6 +54,7 @@ export function Composer({
   settings,
   held,
   backRef,
+  look,
 }: {
   mode: "page" | "bar";
   id: string;
@@ -72,6 +74,7 @@ export function Composer({
   settings?: SharedSettings;
   held?: MachineHeld;
   backRef?: MutableRefObject<() => boolean>;
+  look?: "flow";
 }) {
   const drafts = useComposerDrafts();
   const [draft, change] = useComposerDraft(id, { task: initialTask, machine: initialMachine }, keep);
@@ -155,6 +158,7 @@ export function Composer({
   });
   const filesHint = startOff === filesNeedTask || startOff === filesNeedMachine || (tooBig && startOff === filesTooBig(tooBig.name)) ? startOff : undefined;
   const bar = mode === "bar";
+  const flow = bar && look === "flow";
   const open = !bar || focused || managing || task !== "" || name !== "" || busy || create.isError || each.run.isSuccess || sched.settled;
   const ended = each.run.data;
   const trouble = ended && (ended.missed.length > 0 || ended.warned.length > 0) ? ended : undefined;
@@ -291,12 +295,17 @@ export function Composer({
         className={bar ? "space-y-2" : "space-y-3"}
       >
         <div
-          className={`rounded-2xl border bg-neutral-900 focus-within:border-neutral-400 ${
-            bar ? "border-neutral-700/70 shadow-lg shadow-black/40 hover:border-neutral-500" : "border-neutral-700 shadow-2xl shadow-black/30"
-          }`}
+          className={
+            flow
+              ? "rounded-lg border border-(--flow-border) bg-(--flow-card) font-[Inter] focus-within:border-(--flow-muted) hover:border-(--flow-muted)"
+              : `rounded-2xl border bg-neutral-900 focus-within:border-neutral-400 ${
+                  bar ? "border-neutral-700/70 shadow-lg shadow-black/40 hover:border-neutral-500" : "border-neutral-700 shadow-2xl shadow-black/30"
+                }`
+          }
         >
-          <div className="flex items-start">
-            {bar && <SparkIcon className={`mt-3.5 ml-4 size-5 shrink-0 ${task.trim() ? "text-emerald-400" : "text-neutral-500"}`} />}
+          <div className={flow ? "flex items-center gap-2.5 px-3.5" : "flex items-start"}>
+            {flow && <LucideSparkles className={`size-4 shrink-0 ${task.trim() ? "text-(--flow-accent)" : "text-(--flow-dim)"}`} />}
+            {bar && !flow && <SparkIcon className={`mt-3.5 ml-4 size-5 shrink-0 ${task.trim() ? "text-emerald-400" : "text-neutral-500"}`} />}
             <textarea
               ref={box}
               id={id}
@@ -325,10 +334,19 @@ export function Composer({
                 }
               }}
               placeholder={bar ? "Give Claude a new task…" : "Fix the login redirect, add a dark mode, tidy the README…"}
-              className={`block w-full min-w-0 flex-1 resize-none bg-transparent text-base leading-relaxed text-neutral-100 outline-none [field-sizing:content] placeholder:text-neutral-600 ${
-                bar ? `max-h-60 px-3 py-3 ${focused ? "placeholder:text-neutral-500" : "placeholder:text-neutral-400"}` : "max-h-72 min-h-28 rounded-t-2xl px-5 pt-4 pb-2 sm:text-lg"
-              }`}
+              className={
+                flow
+                  ? "block max-h-60 min-h-11 w-full min-w-0 flex-1 resize-none bg-transparent py-3 text-sm leading-5 text-(--flow-text) outline-none [field-sizing:content] placeholder:text-(--flow-dim)"
+                  : `block w-full min-w-0 flex-1 resize-none bg-transparent text-base leading-relaxed text-neutral-100 outline-none [field-sizing:content] placeholder:text-neutral-600 ${
+                      bar ? `max-h-60 px-3 py-3 ${focused ? "placeholder:text-neutral-500" : "placeholder:text-neutral-400"}` : "max-h-72 min-h-28 rounded-t-2xl px-5 pt-4 pb-2 sm:text-lg"
+                    }`
+              }
             />
+            {flow && (
+              <span aria-hidden className="shrink-0 font-['JetBrains_Mono'] text-[11px] text-(--flow-dim)">
+                ↵ start
+              </span>
+            )}
             {attachable && !repeating && <AttachButton onFiles={attach} disabled={busy || made} />}
             {bar && onJump && (
               <button
