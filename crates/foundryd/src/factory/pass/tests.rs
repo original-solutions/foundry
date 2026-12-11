@@ -2056,6 +2056,10 @@ mod following_a_building_run {
     use super::*;
 
     pub(super) fn building_with_report(rig: &mut Rig) -> RunId {
+        building_with_report_on(rig, sample(builder_machine(), 1))
+    }
+
+    pub(super) fn building_with_report_on(rig: &mut Rig, builder: Record<MachineSample>) -> RunId {
         let run = rig.run_in(5, 1, State::Building);
         let workspace = WorkspaceId(uuid::Uuid::from_u128(0x55));
         let session = SessionId(uuid::Uuid::from_u128(0x56));
@@ -2089,7 +2093,7 @@ mod following_a_building_run {
         rig.view = StoreView::builder()
             .online(me())
             .online(builder_machine())
-            .sample(sample(builder_machine(), 1))
+            .sample(builder)
             .held(
                 builder_machine(),
                 MachineHeld {
@@ -2813,6 +2817,48 @@ mod a_reported_pull_request_cut_off_at_work {
         let said = said_of(&report, &run);
         assert!(said.iter().any(|s| s.starts_with("gate: ")), "{said:?}");
         assert!(!said.iter().any(|s| s.starts_with("resume: ")), "{said:?}");
+    }
+}
+
+mod a_gate_no_machine_can_take {
+    use super::following_a_building_run::building_with_report_on;
+    use super::*;
+
+    fn ready_for_its_gate_on(change: impl FnOnce(&mut MachineSample)) -> (Vec<String>, Vec<RunId>) {
+        let mut rig = Rig::new();
+        let run = building_with_report_on(&mut rig, sample(builder_machine(), 1).with(change));
+        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+        rig.worker.inner.on_turn(Ok(TurnText {
+            message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
+            question: None,
+            api_error: None,
+        }));
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = report
+            .runs
+            .iter()
+            .filter(|(r, _)| *r == run)
+            .map(|(_, s)| s.clone())
+            .collect();
+        (said, rig.status().gate_infra)
+    }
+
+    #[test]
+    fn only_busy_it_waits_and_raises_no_gate_infra() {
+        let (said, gate_infra) = ready_for_its_gate_on(|s| s.load_per_core = 5.0);
+        assert!(said.iter().any(|s| s.contains("gate: Waiting")), "{said:?}");
+        assert!(gate_infra.is_empty(), "{gate_infra:?}");
+    }
+
+    #[test]
+    fn over_its_disk_limit_it_could_not_run_and_raises_gate_infra() {
+        let (said, gate_infra) = ready_for_its_gate_on(|s| s.free_data_volume = Bytes(1));
+        assert!(
+            said.iter().any(|s| s.contains("gate: BackingOff")),
+            "{said:?}"
+        );
+        assert_eq!(gate_infra.len(), 1, "{gate_infra:?}");
     }
 }
 

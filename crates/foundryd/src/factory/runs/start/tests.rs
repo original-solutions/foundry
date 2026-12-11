@@ -551,6 +551,7 @@ mod a_fresh_ready_issue {
                     .map(|&(repo, number)| Blocker {
                         repo: repo.into(),
                         number,
+                        readable: true,
                     })
                     .collect(),
             }
@@ -604,7 +605,7 @@ mod a_fresh_ready_issue {
     }
 
     #[test]
-    fn a_live_body_whose_blocker_github_hides_is_skipped_as_unreadable() {
+    fn a_live_body_whose_blocker_github_hides_is_blocked_as_unreadable() {
         let mut rig = Rig::new();
         rig.sim
             .set_body("## Depends on\n- Trilogy-Care/tc-review-gate#42\n- #9\n");
@@ -616,11 +617,21 @@ mod a_fresh_ready_issue {
             attempts: Default::default(),
         });
         rig.tracker = Hiding::new(issues.clone(), Arc::new(|t: &str| t.to_string()));
-        skipped_for(
-            &rig,
-            "blocked by Trilogy-Care/tc-review-gate#42 (from Depends on, not readable by the \
-             factory's credential)",
+        assert_eq!(
+            claim_it(&rig).unwrap(),
+            ClaimOutcome::Blocked {
+                reason: "blocked by Trilogy-Care/tc-review-gate#42 (from Depends on, not readable \
+                         by the factory's credential)"
+                    .into(),
+                blockers: vec![Blocker {
+                    repo: "Trilogy-Care/tc-review-gate".into(),
+                    number: 42,
+                    readable: false,
+                }],
+            }
         );
+        assert!(rig.sim.writes().is_empty());
+        assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
         assert_eq!(issues.reads.lock().unwrap().len(), 1);
     }
 

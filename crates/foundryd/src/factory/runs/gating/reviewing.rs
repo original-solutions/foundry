@@ -92,8 +92,12 @@ impl Gate<'_, '_> {
         let target =
             match placing::place_review(self.ctx.view, self.shared, &self.ctx.project.login) {
                 Ok(target) => target,
-                Err(reasons) => {
-                    let reason = format!("no machine can review now: {}", reasons.join("; "));
+                Err(refused) => {
+                    let reason =
+                        format!("no machine can review now: {}", refused.reasons.join("; "));
+                    if refused.busy {
+                        return Ok(GateStep::Waiting { reason });
+                    }
                     return self.could_not_run_as(ReqKind::Review, &now, attempt, k, &reason, None);
                 }
             };
