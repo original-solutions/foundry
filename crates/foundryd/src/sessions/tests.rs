@@ -3789,6 +3789,33 @@ mod settled_sessions {
         );
     }
 
+    #[tokio::test]
+    async fn a_prompt_after_a_clear_records_the_new_conversation() {
+        let f = Fixture::new(
+            "
+- hook: {event: SessionStart}
+- hook: {event: UserPromptSubmit, session_id: conv-a, transcript_path: /t/a.jsonl}
+- hook: {event: SessionEnd, reason: clear, session_id: conv-a}
+- hook: {event: SessionStart, source: clear, session_id: conv-b, transcript_path: /t/b.jsonl}
+- print: CLEARED
+- wait_input
+- hook: {event: UserPromptSubmit, session_id: conv-b, transcript_path: /t/b.jsonl}
+- wait_input
+",
+        )
+        .await;
+        let id = f.start().await;
+        until_printed(&f, id, "CLEARED").await;
+        assert_eq!(conversation(&f, id).as_deref(), Some("conv-a"));
+
+        f.enter(id).await;
+        until_conversation(&f, id, "conv-b").await;
+        assert_eq!(
+            f.record(id).unwrap().body.transcript.as_deref(),
+            Some("/t/b.jsonl")
+        );
+    }
+
     async fn started_without_a_folder(f: &Fixture, workspace: WorkspaceId) -> SessionId {
         let id = f
             .sessions
@@ -3828,6 +3855,18 @@ mod settled_sessions {
             f.record(id).unwrap().body.folder.as_deref(),
             Some(want.to_string_lossy().as_ref())
         );
+    }
+
+    #[tokio::test]
+    async fn a_session_with_no_folder_and_no_workspace_record_still_records_its_conversation() {
+        let f = Fixture::new(PROMPT_LATER).await;
+        let id = started_without_a_folder(&f, WorkspaceId::random()).await;
+        f.until_state(id, SessionState::Idle).await;
+
+        f.enter(id).await;
+        until_conversation(&f, id, "conv-a").await;
+
+        assert_eq!(f.record(id).unwrap().body.folder, None);
     }
 
     #[tokio::test]

@@ -3137,6 +3137,8 @@ mod settled_sessions {
 
     const PROMPTED: &str = "- hook: {event: SessionStart}\n- hook: {event: UserPromptSubmit, prompt: \"tidy up\", session_id: conv-settle, transcript_path: /t/settle.jsonl}\n- sleep_ms: 600000\n";
 
+    const PROMPTED_LATE: &str = "- hook: {event: SessionStart}\n- sleep_ms: 8000\n- hook: {event: UserPromptSubmit, session_id: conv-settle, transcript_path: /t/settle.jsonl}\n- sleep_ms: 600000\n";
+
     fn paths_naming(root: &Path, names: &[&str]) -> Vec<PathBuf> {
         let mut found = Vec::new();
         let mut left = vec![root.to_path_buf()];
@@ -3230,6 +3232,29 @@ mod settled_sessions {
         });
 
         assert_settled(&fixture, &session);
+    }
+
+    #[test]
+    fn a_session_adopted_with_no_folder_takes_its_workspaces_folder_at_its_next_prompt() {
+        let mut fixture = Fixture::new();
+        fake_claude(&mut fixture, PROMPTED_LATE);
+        let session = started_session(&mut fixture);
+        let idle = wait_for_session(&fixture, &session, &[SessionState::Idle]);
+        assert!(idle.body.folder.is_some());
+
+        assert_eq!(fixture.stop(), Some(0));
+        let mut store = Store::open(fixture.home.path().join("store.sqlite")).unwrap();
+        let mut record = store.session(idle.body.id).unwrap().unwrap();
+        record.body.folder = None;
+        store
+            .write_own(|version| AnyRecord::Session(Record { version, ..record }))
+            .unwrap();
+        drop(store);
+        fixture.start();
+
+        let working = wait_for_session(&fixture, &session, &[SessionState::Working]);
+        assert_eq!(working.body.conversation.as_deref(), Some("conv-settle"));
+        assert_eq!(working.body.folder, idle.body.folder);
     }
 
     #[test]
