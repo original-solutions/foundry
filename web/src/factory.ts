@@ -125,7 +125,21 @@ export interface Tally {
   finished: number;
 }
 
-export const inReview = (run: { step?: string }): boolean => run.step === "pr-open";
+export const PR_OPEN = "pr-open";
+
+export const inReview = (run: { step?: string }): boolean => run.step === PR_OPEN;
+
+export const atBuildingStep = (run: { step?: string; gating?: boolean }): boolean => run.step === "building";
+
+export type StepStage = "triage" | "building" | "gate" | "review";
+
+export function stepStage(run: { step?: string; gating?: boolean }): StepStage | undefined {
+  if (inReview(run)) return "review";
+  if (atBuildingStep(run)) return run.gating ? "gate" : "building";
+  return run.step === "claimed" || run.step === "triage" ? "triage" : undefined;
+}
+
+export const buildingNow = (run: { step?: string; gating?: boolean } | undefined): boolean => run !== undefined && stepStage(run) === "building";
 
 export function tally(statuses: (FactoryStatus | undefined)[]): Tally {
   const sum: Tally = { ready: 0, building: 0, review: 0, held: 0, finished: 0 };

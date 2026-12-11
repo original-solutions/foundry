@@ -3,6 +3,7 @@ import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useTerminalActions } from "./TerminalMenu";
 import { Children, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { cards, emptyLane, glance, hostRuns, laneOf, laneOrder, laneSize, lanes, openPrs, type Lane, type OpenPr } from "./lanes";
+import { PR_OPEN } from "./factory";
 import { HostRunCard, RelayCard, RunCard } from "./HostRunCard";
 import { buttonShape, viewLook } from "./Modal";
 import { needing } from "./needing";
@@ -249,7 +250,7 @@ export function Board({
 }
 
 function PrRun({ pr, machine, list }: { pr: OpenPr; machine?: string; list: boolean }) {
-  const mark: FactoryRun = { run: pr.run, issue: pr.issue, url: pr.url, step: "pr-open", ...(pr.pr && { prUrl: pr.pr.url }) };
+  const mark: FactoryRun = { run: pr.run, issue: pr.issue, url: pr.url, step: PR_OPEN, ...(pr.pr && { prUrl: pr.pr.url }) };
   return (
     <RunCard mark={mark} title={pr.title} project={pr.project} minutes={pr.minutes} machine={machine} list={list} accent="bg-emerald-500/70">
       {pr.pr && (

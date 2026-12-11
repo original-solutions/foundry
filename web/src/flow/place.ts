@@ -1,6 +1,6 @@
 import type { AnyRecord, FactoryStatus, FactoryWaiting, HeldUp, HostSession, LiveRun, ManualWorkspace, Priority, Project, ProjectFactory, SessionState, Shipping, TerminalState } from "../api";
 import type { AttentionItem } from "../attention/attention";
-import { gateWorkspace, issueUrl, runParts } from "../factory";
+import { gateWorkspace, issueUrl, runParts, stepStage, type StepStage } from "../factory";
 import { gateUnsaid, type MachineView, newestHostSessions, type WorkspaceView } from "../fleet";
 import { githubRepo } from "../integrations";
 import { type Glyph, sessionGlyph, terminalGlyph, urgency } from "../labels";
@@ -70,7 +70,7 @@ export interface Header {
 const NEEDING: SessionState[] = ["waiting_for_you", "stuck", "failed"];
 const QUIET: SessionState[] = ["idle", "finished", "unreachable"];
 const ACTIVE: SessionState[] = ["starting", "working"];
-const BUILDING_STEPS = ["claimed", "triage", "building"];
+const COLUMN_OF: Record<StepStage, Column> = { triage: "building", building: "building", gate: "gate", review: "merge" };
 const WEIGHT: Record<Priority, number> = { high: 4, normal: 2, low: 1 };
 
 type Draft = Omit<FlowCard, "column" | "lead"> & { column?: Column; gating?: boolean };
@@ -253,9 +253,8 @@ function placeOf(card: Draft, prs: FlowInput["prs"]): Column | undefined {
   }
   const run = card.run as FlowRun;
   if (run.held !== undefined) return "need";
-  if (card.gating) return "gate";
-  if (BUILDING_STEPS.includes(run.item.step)) return "building";
-  return run.item.step === "pr-open" ? "merge" : undefined;
+  const stage = stepStage({ step: run.item.step, gating: card.gating });
+  return stage && COLUMN_OF[stage];
 }
 
 function runOrder(projects: Project[]): (a: FlowCard, b: FlowCard) => number {

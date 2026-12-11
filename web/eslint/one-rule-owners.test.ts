@@ -72,6 +72,52 @@ tester.run("one-rule-owners: factory workspace names", rule, {
   ],
 });
 
+const runStep = [{ messageId: "runStep" }];
+
+tester.run("one-rule-owners: run lifecycle steps", rule, {
+  valid: [
+    { code: "const lane = stepStage(run);", filename: elsewhere },
+    { code: "const busy = card.column !== 'building' && card.column !== 'gate';", filename: elsewhere },
+    { code: "const order = ['needs', 'working', 'triage', 'building', 'gate', 'review', 'quiet'];", filename: elsewhere },
+    { code: "if (step === 'branch') go();", filename: elsewhere },
+    { code: "const named = ATTEMPT_STEP.exec(data.step);", filename: elsewhere },
+    { code: "const words = { building: 'Building', triage: 'Triage' };", filename: elsewhere },
+    { code: "const lane = lanes.includes(card.lane);", filename: elsewhere },
+    { code: "const steps = run.steps === 'building' || stepper.step2 === 'triage';", filename: elsewhere },
+    { code: "const label = <span title='claims paused' />;", filename: "/repo/web/src/Board.tsx" },
+    { code: "export const PR_OPEN = 'pr-open'; export const inReview = (run) => run.step === PR_OPEN; const x = run.step === 'building'; switch (run.step) { case 'claimed': case 'triage': return 1; }", filename: "/repo/web/src/factory.ts" },
+  ],
+  invalid: [
+    { code: "if (row.run.step === 'building') stop();", filename: elsewhere, errors: runStep },
+    { code: "const dead = rows.filter((r) => r.dead && r.run.step === \"building\");", filename: elsewhere, errors: runStep },
+    { code: "const now = run?.step === 'building' && !run.gating;", filename: elsewhere, errors: runStep },
+    { code: "const now = 'triage' !== run.item.step;", filename: elsewhere, errors: runStep },
+    { code: "const now = run.item.step == `building`;", filename: elsewhere, errors: runStep },
+    { code: "const step = run.step; const now = step === 'triage';", filename: elsewhere, errors: runStep },
+    { code: "const r = run.item.step === 'pr-open' ? 'merge' : undefined;", filename: elsewhere, errors: [{ messageId: "runStep" }] },
+    { code: "switch (run.step) { case 'triage': return 'triage'; }", filename: elsewhere, errors: runStep },
+    { code: "switch (run.step) { case 'claimed': case 'triage': return 'triage'; }", filename: elsewhere, errors: [{ messageId: "runStep" }, { messageId: "runStep" }] },
+    { code: "const BUILDING_STEPS = ['claimed', 'triage', 'building'];", filename: elsewhere, errors: runStep },
+    { code: "const mark = { run: id, step: 'pr-open' };", filename: elsewhere, errors: runStep },
+    { code: "const mark = { run: id, step: `pr-open` };", filename: elsewhere, errors: runStep },
+    { code: "const words = { 'pr-open': 'Waiting for merge' };", filename: elsewhere, errors: runStep },
+    { code: "const lane = BUILDING_STEPS.includes(run.item.step);", filename: elsewhere, errors: runStep },
+    { code: "const lane = STEPS.has(run?.step);", filename: elsewhere, errors: runStep },
+    { code: "const lane = STEPS.indexOf(r.run.step) >= 0;", filename: elsewhere, errors: runStep },
+    { code: "const word = stepWords[run.step];", filename: elsewhere, errors: runStep },
+    { code: "const word = stepWords[run?.step ?? ''];", filename: elsewhere, errors: runStep },
+    { code: "const lane = STEPS.includes(run.step ?? '');", filename: elsewhere, errors: runStep },
+    { code: "const now = (run.step ?? '') === 'building';", filename: elsewhere, errors: runStep },
+    { code: "const now = run.step! === 'building';", filename: elsewhere, errors: runStep },
+    { code: "const now = (run.step as string) === 'triage';", filename: elsewhere, errors: runStep },
+    { code: "const now = run['step'] === 'building';", filename: elsewhere, errors: runStep },
+    { code: "const known = run.step in WORDS;", filename: elsewhere, errors: runStep },
+    { code: "const known = Object.hasOwn(WORDS, run.step);", filename: elsewhere, errors: runStep },
+    { code: "if (run.step === 'building') stop();", filename: "/repo/web/src/factory.test.ts", errors: runStep },
+    { code: "if (run.step === 'building') stop();", filename: "/repo/web/src/flow/factory.ts", errors: runStep },
+  ],
+});
+
 const web = join(import.meta.dirname, "..");
 const sources = (dir: string): string[] =>
   readdirSync(join(web, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? sources(`${dir}${e.name}/`) : /\.tsx?$/.test(e.name) ? [`${dir}${e.name}`] : []));

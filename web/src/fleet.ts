@@ -1,6 +1,6 @@
 import type { AnyRecord, Capabilities, FactoryStatus, HeldUp, HostSession, MachineStatus, ManualWorkspace, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
 import { STUCK_AFTER_SECONDS } from "./generated/limits";
-import { gateWorkspace, issueUrl, runParts, runWorkspace } from "./factory";
+import { atBuildingStep, gateWorkspace, inReview, issueUrl, runParts, runWorkspace, stepStage } from "./factory";
 import { busy, needsYou, sessionEnded, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, type Glyph } from "./labels";
 
 export interface FleetState {
@@ -425,7 +425,7 @@ export function factoryRuns(statuses: Record<string, FactoryStatus> | undefined)
 
 const shellWord = (workspace: string): string => (gateWorkspace(workspace) ? "gate" : "shell");
 
-export const gateUnsaid = (run: FactoryRun): boolean => run.step === "building" && !run.gating && run.prUrl === undefined;
+export const gateUnsaid = (run: FactoryRun): boolean => stepStage(run) === "building" && run.prUrl === undefined;
 
 export const tendedByFactory = (run: FactoryRun | undefined): boolean => run !== undefined && !run.held;
 
@@ -576,8 +576,6 @@ function cut(text: string, room: number): string {
   return `${(space > room / 2 ? head.slice(0, space) : head).trimEnd()}…`;
 }
 
-const stepWords: Record<string, string> = { "pr-open": "Waiting for merge" };
-
 export function runStage(run: FactoryRun): { label: string; full: string } | undefined {
   if (run.held) {
     const kind = run.held === "stuck" ? "Stuck" : "Needs info";
@@ -587,12 +585,12 @@ export function runStage(run: FactoryRun): { label: string; full: string } | und
     return { label: head + cut(why.split("\n")[0].trim(), LABEL_ROOM - head.length), full: head + why };
   }
   if (!run.step) return undefined;
-  const step = stepWords[run.step] ?? `${run.step.charAt(0).toUpperCase()}${run.step.slice(1).replaceAll("-", " ")}`;
+  const step = inReview(run) ? "Waiting for merge" : `${run.step.charAt(0).toUpperCase()}${run.step.slice(1).replaceAll("-", " ")}`;
   if (run.gating) {
     const label = run.gateTries ? `Gate · attempt ${run.gateTries + 1}` : "Gate";
     return { label, full: label };
   }
-  const label = run.gateTries && run.step === "building" ? `${step} · gate attempt ${run.gateTries + 1}` : step;
+  const label = run.gateTries && atBuildingStep(run) ? `${step} · gate attempt ${run.gateTries + 1}` : step;
   return { label, full: label };
 }
 

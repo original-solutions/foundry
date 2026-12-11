@@ -1,8 +1,24 @@
-export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts" };
+export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts" };
 
 const ENDED = ["finished", "failed"];
 const WORKSPACE_NAME = /(^|\W)fac\\?\//;
 const EQUALITY = new Set(["===", "!==", "==", "!="]);
+const STEP_ONLY = new Set(["claimed", "pr-open"]);
+const SHARED_STEPS = new Set(["triage", "building"]);
+const MEMBERSHIP = new Set(["includes", "has", "indexOf", "hasOwn"]);
+const WRAPPERS = new Set(["ChainExpression", "TSAsExpression", "TSNonNullExpression", "TSSatisfiesExpression"]);
+
+const unwrap = (node) => {
+  if (node.type === "LogicalExpression") return unwrap(node.left);
+  return WRAPPERS.has(node.type) ? unwrap(node.expression) : node;
+};
+
+const isStep = (node) => {
+  const subject = unwrap(node);
+  if (subject.type === "Identifier") return subject.name === "step";
+  if (subject.type !== "MemberExpression") return false;
+  return subject.computed ? stringOf(subject.property) === "step" : subject.property.name === "step";
+};
 
 const stringOf = (node) => {
   if (node.type === "Literal" && typeof node.value === "string") return node.value;
@@ -37,6 +53,7 @@ export default {
     messages: {
       ended: `Whether a session has ended is decided by sessionEnded in ${OWNERS.ended}.`,
       workspaceName: `Factory workspace names are written and read by runWorkspace and gateWorkspace in ${OWNERS.workspaceName}.`,
+      runStep: `A run's lifecycle step is read by stepStage, atBuildingStep, buildingNow and inReview in ${OWNERS.runStep}.`,
     },
     schema: [],
   },
@@ -50,12 +67,21 @@ export default {
     const ended = (node, values) => {
       if (!owns("ended") && holdsEnded(values)) context.report({ node, messageId: "ended" });
     };
+    const step = (node) => {
+      if (!owns("runStep")) context.report({ node, messageId: "runStep" });
+    };
+    const stepOnly = (node, text) => {
+      if (STEP_ONLY.has(text)) step(node);
+    };
     const named = (node, texts) => {
       if (!owns("workspaceName") && texts.some((text) => WORKSPACE_NAME.test(text))) context.report({ node, messageId: "workspaceName" });
     };
     return {
       Literal(node) {
-        if (typeof node.value === "string") named(node, [node.value]);
+        if (typeof node.value === "string") {
+          named(node, [node.value]);
+          stepOnly(node, node.value);
+        }
         if (node.regex) named(node, [node.regex.pattern]);
       },
       JSXText(node) {
@@ -63,6 +89,23 @@ export default {
       },
       TemplateLiteral(node) {
         named(node, node.quasis.map((quasi) => quasi.value.cooked ?? quasi.value.raw));
+        const text = stringOf(node);
+        if (text !== undefined) stepOnly(node, text);
+      },
+      BinaryExpression(node) {
+        if (node.operator === "in" && isStep(node.left)) return step(node);
+        if (!EQUALITY.has(node.operator)) return;
+        const left = stringOf(node.left);
+        const right = stringOf(node.right);
+        if ((SHARED_STEPS.has(left) && isStep(node.right)) || (SHARED_STEPS.has(right) && isStep(node.left))) step(node);
+      },
+      CallExpression(node) {
+        const callee = node.callee;
+        if (callee.type === "MemberExpression" && !callee.computed && MEMBERSHIP.has(callee.property.name) && node.arguments.some(isStep)) step(node);
+      },
+      MemberExpression(node) {
+        if (!node.computed) return;
+        if (isStep(node.property)) step(node);
       },
       LogicalExpression(node) {
         if (node.parent.type === "LogicalExpression" && node.parent.operator === node.operator) return;
@@ -76,6 +119,7 @@ export default {
         ended(node, node.elements.map((element) => (element ? stringOf(element) : undefined)));
       },
       SwitchStatement(node) {
+        if (isStep(node.discriminant) && node.cases.some((branch) => branch.test && SHARED_STEPS.has(stringOf(branch.test)))) step(node);
         let run = [];
         for (const branch of node.cases) {
           run.push(branch.test ? stringOf(branch.test) : undefined);
