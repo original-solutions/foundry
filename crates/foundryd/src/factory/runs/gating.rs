@@ -51,37 +51,37 @@
 //!    exited with no code) is not a failure: its slot is freed and it is tried again after
 //!    `gate::backoff` passes (1, 2, 4, 8), the fifth failure being stuck. It records
 //!    `gate-could-not-run <attempt> <k> <failures> <wait> <reason>`, and each pass of the wait
-//!    records `gate-waiting <failures>` and is [`GateStep::BackingOff`]. It never spends
-//!    `gate_retries`, and the attempt keeps its number. A gate that could not run and whose
-//!    workspace exists on a machine that is not gone is archived by force before another is
-//!    placed; a gone machine's (unreachable for `MACHINE_GONE_AFTER`) is left to
-//!    `resume::orphans`, and its slot is free all the same. A gate created whose workspace or
-//!    setup terminal the fleet does not show while its machine is online is given
-//!    `UNSEEN_PASSES` passes (`gate-unseen <k>`) for the record to arrive, and then could
-//!    not run. A terminal that exited is read once: the worker's tail is cut to its last
-//!    64 KB and kept in the `error` of a `gate_cleanup_failed` event whose `dir` is the gate's
-//!    workspace name (the one event with a text field of its own, which the ledger cuts and
-//!    hides on its own, so nothing done to the tail can reach the verdict), then
-//!    `gate-ended <k> <exit code>` records the verdict, a short step. Then the gate's workspace
-//!    is archived by force by one rule (`archive_gate`): only `archive` is called, never a
-//!    create (which would start the pull request's commands). `gate-archiving <k>`, the call,
-//!    then `gate-archived <k>`, written only after a call answered Ok or P1's "is not a live
-//!    workspace of this machine", never from what the view shows or does not. A recorded id
-//!    is always archived by call; with none (a create that failed or got no answer may have
-//!    made one) every live workspace the view shows under the gate's name is, and with none
-//!    shown the gate waits the unseen grace (blocking the next gate: nothing is placed until
-//!    it is archived or left), then is recorded `gate-left <k> <id or -> <why>` (fixed words)
-//!    for `resume::orphans` or a person. On an exit path (stuck, stop, abandon, end) a refused
-//!    or unreachable archive is recorded left at once and the run goes on, as the runner notes
-//!    a leftover checkout it cannot remove; while placing gates, after `ARCHIVE_TRIES`
-//!    refusals. Before `pr-open` it departs from the runner, because the issue's acceptance
-//!    criterion (no workspace of the run is left) requires it: every gate on a machine that
-//!    is not gone, one recorded left included, is archived first, a refusal is asked again
-//!    next pass and the run does not move, and after `ARCHIVE_TRIES` refusals the run is
-//!    stuck ("a gate workspace could not be archived"). A gate of a gone machine is recorded
-//!    left and holds nothing; the spec has that machine archive it when heard from again. A
-//!    sweep of `gate-left` workspaces on an online machine belongs to tasks 28 and 30 (a
-//!    follow-up), the spec keeping a stuck run's workspaces for a person anyway.
+//!    records `gate-waiting <failures>` and is [`GateStep::BackingOff`]. A refusal while a machine
+//!    that could take the gate is only at its session or load limit is no failure: the gate is
+//!    [`GateStep::Waiting`]. It never spends `gate_retries`, and the attempt keeps its number. A
+//!    gate that could not run and whose workspace exists on a machine that is not gone is archived
+//!    by force before another is placed; a gone machine's (unreachable for `MACHINE_GONE_AFTER`) is
+//!    left to `resume::orphans`, and its slot is free all the same. A gate created whose workspace
+//!    or setup terminal the fleet does not show while its machine is online is given
+//!    `UNSEEN_PASSES` passes (`gate-unseen <k>`) for the record to arrive, and then could not run.
+//!    A terminal that exited is read once: the worker's tail is cut to its last 64 KB and kept in
+//!    the `error` of a `gate_cleanup_failed` event whose `dir` is the gate's workspace name (the
+//!    one event with a text field of its own, which the ledger cuts and hides on its own, so
+//!    nothing done to the tail can reach the verdict), then `gate-ended <k> <exit code>` records
+//!    the verdict, a short step. Then the gate's workspace is archived by force by one rule
+//!    (`archive_gate`): only `archive` is called, never a create (which would start the pull
+//!    request's commands). `gate-archiving <k>`, the call, then `gate-archived <k>`, written only
+//!    after a call answered Ok or P1's "is not a live workspace of this machine", never from what
+//!    the view shows or does not. A recorded id is always archived by call; with none (a create
+//!    that failed or got no answer may have made one) every live workspace the view shows under the
+//!    gate's name is, and with none shown the gate waits the unseen grace (blocking the next gate:
+//!    nothing is placed until it is archived or left), then is recorded `gate-left <k> <id or ->
+//!    <why>` (fixed words) for `resume::orphans` or a person. On an exit path (stuck, stop,
+//!    abandon, end) a refused or unreachable archive is recorded left at once and the run goes on,
+//!    as the runner notes a leftover checkout it cannot remove; while placing gates, after
+//!    `ARCHIVE_TRIES` refusals. Before `pr-open` it departs from the runner, because the issue's
+//!    acceptance criterion (no workspace of the run is left) requires it: every gate on a machine
+//!    that is not gone, one recorded left included, is archived first, a refusal is asked again
+//!    next pass and the run does not move, and after `ARCHIVE_TRIES` refusals the run is stuck ("a
+//!    gate workspace could not be archived"). A gate of a gone machine is recorded left and holds
+//!    nothing; the spec has that machine archive it when heard from again. A sweep of `gate-left`
+//!    workspaces on an online machine belongs to tasks 28 and 30 (a follow-up), the spec keeping a
+//!    stuck run's workspaces for a person anyway.
 //!
 //!    The build and the gate workspaces follow one rule, the gate's with the spec's 5 minutes
 //!    for an unreachable gate machine (`gate::MACHINE_GONE_AFTER`) and the build's with its
@@ -425,9 +425,9 @@ pub enum GateStep {
     BackingOff {
         passes_left: u32,
     },
-    /// The gate's workspace waits on its host: the build workspace's pause is not done, or the
-    /// host has no room for the gate's machine. Nothing was asked of the host's workspaces,
-    /// nothing was written, and no retry was spent.
+    /// The gate waits. On a busy fleet nothing was placed or written. At a host the gate was
+    /// placed and recorded but no workspace was made, and the build workspace may have been asked
+    /// to rest again (its pause is not done, or the host has no room). No retry was spent.
     Waiting {
         reason: String,
     },
@@ -2199,8 +2199,14 @@ impl Gate<'_, '_> {
             Ok,
         ) {
             Ok(target) => target,
-            Err(reasons) => {
-                let reason = format!("no machine can take the gate: {}", reasons.join("; "));
+            Err(refused) => {
+                let reason = format!(
+                    "no machine can take the gate: {}",
+                    refused.reasons.join("; ")
+                );
+                if refused.busy {
+                    return Ok(GateStep::Waiting { reason });
+                }
                 return self.could_not_run(log, attempt, k, &reason);
             }
         };
