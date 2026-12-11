@@ -8197,6 +8197,96 @@ mod widened_archive {
     }
 
     #[tokio::test]
+    async fn a_workspace_whose_pull_request_cannot_be_read_is_refused() {
+        let t = Widening::new();
+        let (id, worktree) = t.unshipped("unreadable").await;
+        let mut tidy = t.tidy("[]");
+        tidy.pass().await;
+        std::fs::write(worktree.join(".git"), "not a worktree").unwrap();
+
+        t.clock.advance(UNSHIPPED_QUIET_FOR);
+        tidy.pass().await;
+
+        assert!(t.live(id), "archived without reading its branch");
+        assert_eq!(t.refused(), [id]);
+    }
+
+    #[tokio::test]
+    async fn a_working_factory_session_keeps_its_workspace_without_a_refusal() {
+        let t = Widening::new();
+        let (id, worktree) = t.unshipped("building").await;
+        let terminal = t.setup.sleeper(id, &worktree).await;
+        let session = t.session(id, terminal, SessionState::Working);
+        t.factory.0.lock().unwrap().push(session);
+        let mut tidy = t.tidy("[]");
+
+        t.quiet(&mut tidy, UNSHIPPED_QUIET_FOR * 2).await;
+
+        assert!(t.live(id), "archived under a factory session");
+        assert!(t.setup.terminals_of(id).iter().all(|r| !r.deleted));
+        assert!(t.refused().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_workspace_used_after_the_pass_found_it_quiet_for_a_day_is_not_archived() {
+        let t = Widening::new();
+        let (id, worktree) = t.unshipped("used").await;
+        let inner = &t.setup.workspaces.inner;
+        let quiet = inner.last_change(id).await.unwrap();
+
+        t.exited(id, &worktree).await;
+        let refused = t
+            .setup
+            .workspaces
+            .archive_quiet(id, QuietArchive::Unshipped { last_change: quiet }, Vec::new)
+            .await
+            .unwrap_err();
+        assert!(matches!(refused, WorkspaceError::Used(w) if w == id));
+        assert!(t.live(id));
+        assert!(worktree.exists());
+
+        let quiet = inner.last_change(id).await.unwrap();
+        t.setup
+            .workspaces
+            .archive_quiet(id, QuietArchive::Unshipped { last_change: quiet }, Vec::new)
+            .await
+            .unwrap();
+        assert!(!t.live(id));
+    }
+
+    #[tokio::test]
+    async fn a_workspace_whose_session_ended_is_archived_after_a_quiet_day() {
+        let t = Widening::new();
+        let (id, worktree) = t.unshipped("ended").await;
+        let terminal = t.exited(id, &worktree).await;
+        let session = t.session(id, terminal, SessionState::Finished);
+        {
+            let mut store = t.setup.store.lock().unwrap();
+            let ended = AnyRecord::Session(Record {
+                owner: t.setup.me,
+                version: store.own_next_version().unwrap(),
+                deleted: true,
+                body: Session {
+                    id: session,
+                    workspace: id,
+                    terminal,
+                    model: "claude-opus-5-5".into(),
+                    state: SessionState::Finished,
+                    name: None,
+                    since: None,
+                },
+            });
+            store.apply(&ended, t.setup.me).unwrap();
+        }
+        let mut tidy = t.tidy("[]");
+
+        t.quiet(&mut tidy, UNSHIPPED_QUIET_FOR).await;
+
+        assert!(!t.live(id), "an ended session kept its workspace");
+        assert!(t.refused().is_empty());
+    }
+
+    #[tokio::test]
     async fn a_refusal_reason_has_no_credentials_in_it() {
         let t = Widening::new();
         let (id, worktree) = t.unshipped("leaky").await;
