@@ -32,18 +32,18 @@
 //!    (`end_run`). One merged or closed after the pass is recorded has the pass finished as it
 //!    stands, with nothing marked ready or posted, and the run left to feedback and stop.
 //! 4. **Place.** With no gate in flight, the pass places one while a gate slot is free
-//!    (`slots.gates_free`, which this pass takes: two runs in one pass do not both take the
-//!    last). With none free it is [`GateStep::Queued`] and nothing is asked (ADR 0109). A
-//!    pull request GitHub says conflicts with its base is a failed attempt at once, sent back
-//!    with the conflict message and taking no slot. Otherwise the pass reads the pull
-//!    request's head and the base branch's tip, picks a machine through `placing::GateRoom` (a
-//!    run claimed at a host gates at that host, and no machine is asked),
-//!    and writes `gate-requested <attempt> <k> <head> <base-tip> <machine>` (the commit gated,
-//!    recorded before the create) and then asks for the workspace
-//!    `gate::request` builds from the config the context carries (the default branch's, never
-//!    the worktree's). The answer is recorded as `gate-created <k> <workspace>` with a
-//!    `gate_checkout` event (the time a gate runs is not the run's, `Seen::worked_ms`). A
-//!    workspace the view already shows under the gate's name is not asked for again.
+//!    (`slots.gates_free`, which this pass takes: two runs in one pass do not both take the last).
+//!    With none free it is [`GateStep::Queued`] and nothing is asked. Gates waiting for room go
+//!    before every new claim, first in, first out (ADR 0109). A pull request GitHub says conflicts
+//!    with its base is a failed attempt at once, sent back with the conflict message and taking no
+//!    slot. Otherwise the pass reads the pull request's head and the base branch's tip, picks a
+//!    machine through `placing::GateRoom` (a run claimed at a host gates at that host, and no
+//!    machine is asked), and writes `gate-requested <attempt> <k> <head> <base-tip> <machine>` (the
+//!    commit gated, recorded before the create) and then asks for the workspace `gate::request`
+//!    builds from the config the context carries (the default branch's, never the worktree's). The
+//!    answer is recorded as `gate-created <k> <workspace>` with a `gate_checkout` event (the time a
+//!    gate runs is not the run's, `Seen::worked_ms`). A workspace the view already shows under the
+//!    gate's name is not asked for again.
 //! 5. **Read.** On later passes the gate's setup terminal is read from the fleet view
 //!    (`Workspace::setup`, then `FleetView::terminal`). While it runs the pass is
 //!    [`GateStep::Running`]. A gate that `gate::could_not_run` (the create failed, no

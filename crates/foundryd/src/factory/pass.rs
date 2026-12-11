@@ -80,7 +80,7 @@
 //! samples do not count yet. A claim, a gate and a feedback round take their slot in the book,
 //! under its lock, only while the fleet's count is under its limit, and give it back when they
 //! did not spend it, so two passes never both take the last slot. Every pick of a machine, a
-//! claim's, a resume's or a feedback round's, is made under the same lock, counting every run
+//! claim's, a gate's, a resume's or a round's, is made under the same lock, counting every run
 //! the book holds on each machine, and the book holds the run there from that moment
 //! ([`Booking`]), so two passes never both take a machine's last session either. The run is
 //! held until its claim makes no run, or, before the session it was placed for is launched, its
@@ -90,7 +90,7 @@
 //! session: the machine writes its records in order and each sample counts its live sessions,
 //! so that sample counts the session. The ledger names the machine of every placement whose
 //! session has not launched, a claim's or a round's, so a book seeded after a restart holds
-//! those again.
+//! those again. Gates waiting for room are served first in, first out (ADR 0109).
 //!
 //! The book also decides who has the stronger claim to the next run. A project's score is
 //! `(runs + 1) / weight`, where `runs` is what it holds across the fleet and the weight comes
