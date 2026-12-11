@@ -121,7 +121,7 @@ describe("SettingsFactoryStatus", () => {
   it("shows the lease and idle lines", async () => {
     const region = await show(overview({ name: "foundry", status: status({ idle: "no issue is ready" }) }));
     const foundry = await project(region, "foundry");
-    expect(within(foundry).getByText("Holds the lease at generation 7")).toBeDefined();
+    expect(within(foundry).getByText("Holds the lease at generation 7, on studio")).toBeDefined();
     expect(within(foundry).getByText("Idle: no issue is ready")).toBeDefined();
   });
 

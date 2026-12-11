@@ -7,6 +7,7 @@ import { couldNot } from "./labels";
 import { field } from "./Modal";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
+import { SettingsFactoryStatus } from "./SettingsFactoryStatus";
 import { Page, Row, type PageProps } from "./SettingsRow";
 
 function texts(s: FactorySettings) {
@@ -63,6 +64,7 @@ export const SettingsFactory: FC<PageProps> = () => {
       )}
       {!overview && !error && <p className="text-sm text-neutral-500">Loading…</p>}
       {overview && <Form saved={overview.settings} />}
+      <SettingsFactoryStatus />
     </Page>
   );
 };
