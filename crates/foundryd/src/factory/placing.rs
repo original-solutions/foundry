@@ -1722,7 +1722,9 @@ mod tests {
 
     mod gate_session {
         use super::*;
-        use foundry_proto::messages::{CREATE_LOGIN_SINCE, GATE_SESSION_SINCE};
+        use foundry_proto::messages::{
+            CREATE_LOGIN_SINCE, GATE_SESSION_SINCE, REVIEW_SESSION_SINCE,
+        };
 
         fn reviewing() -> MachineHeld {
             MachineHeld {
@@ -1741,8 +1743,8 @@ mod tests {
                 .held(vps, reviewing())
                 .online(mac)
                 .online(vps)
-                .speaks(mac, CREATE_LOGIN_SINCE)
-                .speaks(vps, CREATE_LOGIN_SINCE)
+                .speaks(mac, REVIEW_SESSION_SINCE)
+                .speaks(vps, REVIEW_SESSION_SINCE)
                 .build();
             assert_eq!(
                 place_gate(&view, &settings, LOGIN, true),
@@ -1761,7 +1763,7 @@ mod tests {
                 .sample(sample(mac, 4, 0.1))
                 .held(mac, reviewing())
                 .online(mac)
-                .speaks(mac, CREATE_LOGIN_SINCE)
+                .speaks(mac, REVIEW_SESSION_SINCE)
                 .build();
             assert_eq!(
                 place_gate(&full, &settings, LOGIN, true),
@@ -1771,7 +1773,7 @@ mod tests {
                 .sample(sample(mac, 3, 0.1))
                 .held(mac, reviewing())
                 .online(mac)
-                .speaks(mac, CREATE_LOGIN_SINCE)
+                .speaks(mac, REVIEW_SESSION_SINCE)
                 .build();
             assert_eq!(
                 place_gate(&free, &settings, LOGIN, true),
@@ -1813,7 +1815,7 @@ mod tests {
                 ])
             );
             assert_eq!(
-                place_gate(&view(Some(CREATE_LOGIN_SINCE)), &settings, LOGIN, true),
+                place_gate(&view(Some(REVIEW_SESSION_SINCE)), &settings, LOGIN, true),
                 Ok(Target::Machine(vps))
             );
         }
@@ -1837,6 +1839,24 @@ mod tests {
         }
 
         #[test]
+        fn with_review_gate_a_gate_goes_to_no_machine_older_than_review_session_since() {
+            let (_, vps, settings) = two();
+            let view = StoreView::builder()
+                .sample(sample(vps, 0, 0.1))
+                .held(vps, reviewing())
+                .online(vps)
+                .speaks(vps, REVIEW_SESSION_SINCE - 1)
+                .build();
+            assert_eq!(
+                place_gate(&view, &settings, LOGIN, true),
+                Err(vec![format!(
+                    "vps: speaks protocol {}, below REVIEW_SESSION_SINCE",
+                    REVIEW_SESSION_SINCE - 1
+                )])
+            );
+        }
+
+        #[test]
         fn with_review_gate_a_gate_lists_each_machine_it_refused() {
             let (mac, vps, settings) = two();
             let view = StoreView::builder()
@@ -1846,8 +1866,8 @@ mod tests {
                 .held(vps, reviewing())
                 .online(mac)
                 .online(vps)
-                .speaks(mac, CREATE_LOGIN_SINCE)
-                .speaks(vps, CREATE_LOGIN_SINCE)
+                .speaks(mac, REVIEW_SESSION_SINCE)
+                .speaks(vps, REVIEW_SESSION_SINCE)
                 .build();
             assert_eq!(
                 place_gate(&view, &settings, LOGIN, true),

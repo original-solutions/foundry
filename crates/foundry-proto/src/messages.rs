@@ -532,7 +532,18 @@ mod tests {
         fn a_carried_factory_config_call_needs_the_protocol_after_the_create_login_and_this_build_speaks_it()
          {
             assert_eq!(FACTORY_CONFIG_SINCE, CREATE_LOGIN_SINCE + 1);
-            assert_eq!(PROTOCOL, FACTORY_CONFIG_SINCE);
+            const { assert!(PROTOCOL >= FACTORY_CONFIG_SINCE) };
+        }
+    }
+
+    mod review_session {
+        use super::super::*;
+
+        #[test]
+        fn a_review_session_in_the_gate_workspace_needs_the_protocol_after_the_factory_config_and_this_build_speaks_it()
+         {
+            assert_eq!(REVIEW_SESSION_SINCE, FACTORY_CONFIG_SINCE + 1);
+            assert_eq!(PROTOCOL, REVIEW_SESSION_SINCE);
         }
     }
 
