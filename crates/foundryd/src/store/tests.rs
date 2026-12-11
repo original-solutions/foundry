@@ -80,6 +80,7 @@ fn sample(owner: MachineId, version: u64) -> AnyRecord {
             update_refused: None,
             version: None,
             update_ready: None,
+            archive_refused: Vec::new(),
         },
     })
 }
@@ -1664,6 +1665,7 @@ fn status_body(project: ProjectId, pass: u64, generation: u64) -> FactoryStatus 
         to_remove: vec![],
         credential: None,
         pool: None,
+        typical_minutes: None,
     }
 }
 

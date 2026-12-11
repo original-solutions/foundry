@@ -1431,6 +1431,7 @@ async fn the_daemons_peer_route_takes_a_keyed_peer_and_syncs_its_records() {
             update_refused: None,
             version: None,
             update_ready: None,
+            archive_refused: Vec::new(),
         },
     });
     let records = PeerMessage::Records {
@@ -2840,6 +2841,8 @@ async fn a_holders_status_received_at_9_minutes_keeps_factory_idle_away_at_10() 
         retryable: true,
         approved_at: Some("2026-11-20T10:00:00Z".into()),
         machine: None,
+        held_since: None,
+        title: None,
     });
     send(
         &conn,

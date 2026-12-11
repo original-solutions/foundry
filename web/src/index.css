@@ -122,6 +122,8 @@ body {
 
 @theme {
   --spacing-peek: min(60rem, 62vw);
+  --font-flow: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-flow-mono: "JetBrains Mono", ui-monospace, monospace;
   --animate-state-in: state-in 450ms ease-out;
   --animate-ripple: ripple 1.2s ease-in-out infinite;
   --animate-sheet-in: sheet-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1);

@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 
 use super::cli::{Outcome, TOKEN_VAR, finish};
 use super::keys::accepted;
-use super::{Call, Exec, KEY_FLAG, Tty, Vims, VimsError};
+use super::{ARGUMENT_LIMIT, ARGUMENT_RULE, Call, Exec, KEY_FLAG, Tty, Vims, VimsError, unsplit};
 
 mod workspace;
 
@@ -378,12 +378,37 @@ impl State {
     }
 }
 
+impl FakeVims {
+    fn unusable(call: &Call) -> bool {
+        call.after
+            .iter()
+            .any(|arg| arg.is_empty() || arg.len() > ARGUMENT_LIMIT)
+    }
+
+    fn usage() -> Outcome {
+        let error = json!({"error": {"code": "USAGE", "message": ARGUMENT_RULE}});
+        Reply::exit(2, "", error.to_string()).outcome
+    }
+
+    fn joined(call: &Call) -> Call {
+        let mut joined = call.clone();
+        if let Some(after) = unsplit(&call.after) {
+            joined.after = after;
+        }
+        joined
+    }
+}
+
 impl Vims for FakeVims {
     fn call(&self, call: &Call) -> Result<String, VimsError> {
         let outcome = {
             let mut state = self.lock();
             state.calls.push(call.clone());
-            state.answer(call)
+            if call.command() == "exec" && Self::unusable(call) {
+                Some(Self::usage())
+            } else {
+                state.answer(&Self::joined(call))
+            }
         };
         let outcome = outcome.unwrap_or_else(|| {
             Outcome::NotStarted(format!("no answer scripted for `{}`", call.command()))
@@ -392,6 +417,7 @@ impl Vims for FakeVims {
     }
 
     fn tty(&self, workspace: &str, exec: &Exec) -> Result<Tty, VimsError> {
+        super::tty_args(workspace, exec)?;
         let mut state = self.lock();
         state.ttys.push((workspace.to_owned(), exec.clone()));
         if state.tty_fails {
@@ -1122,6 +1148,115 @@ mod tests {
                 .unwrap();
             assert_eq!(made.workspace.as_deref(), Some("wsp_1"));
             assert_eq!(fake.operations_by_key(&longest).unwrap().len(), 1);
+        }
+    }
+
+    mod long_arguments {
+        use super::*;
+        use crate::factory::vims::{ARGUMENT_LIMIT, SPLIT_NAME, bootstrap};
+
+        fn refused(call: &Call) {
+            let fake = FakeVims::new();
+            let error = fake.call(call).unwrap_err();
+            assert!(
+                matches!(
+                    &error,
+                    VimsError::Unknown {
+                        code: Some(code),
+                        status: Some(2),
+                        reason,
+                        ..
+                    } if code == "USAGE" && reason.contains("at most 4096 bytes")
+                ),
+                "{error:?}"
+            );
+            assert_eq!(fake.calls().len(), 1);
+        }
+
+        #[test]
+        fn an_exec_with_an_argument_over_4096_bytes_is_refused_as_vims_0_1_0_does() {
+            refused(&Call::new("exec").arg("wsp_1").after([
+                "bash",
+                "-lc",
+                &"x".repeat(ARGUMENT_LIMIT + 1),
+            ]));
+        }
+
+        #[test]
+        fn an_exec_with_an_empty_argument_is_refused_as_vims_0_1_0_does() {
+            refused(
+                &Call::new("exec")
+                    .arg("wsp_1")
+                    .after(["bash", "-lc", "true", ""]),
+            );
+        }
+
+        #[test]
+        fn a_tty_exec_with_an_empty_or_over_limit_argument_is_refused_and_not_recorded() {
+            let fake = FakeVims::new();
+            for argument in [String::new(), "x".repeat(ARGUMENT_LIMIT + 1)] {
+                let exec = Exec::of(vec!["python3".into(), "-c".into(), argument]);
+                let error = fake.tty("wsp_1", &exec).unwrap_err();
+                let refusal = error.refusal().unwrap_or_else(|| panic!("{error:?}"));
+                assert_eq!(refusal.code, "USAGE", "{error}");
+                assert!(refusal.message.contains("4096"), "{error}");
+            }
+            assert!(fake.ttys().is_empty());
+        }
+
+        #[test]
+        fn a_tty_exec_with_a_split_sized_script_is_accepted() {
+            let fake = FakeVims::new();
+            let exec = Exec::shell(&"x".repeat(ARGUMENT_LIMIT + 1));
+            assert!(fake.tty("wsp_1", &exec).is_ok());
+            assert_eq!(fake.ttys().len(), 1);
+        }
+
+        #[test]
+        fn a_refused_exec_takes_no_key_and_spends_no_script() {
+            let fake = FakeVims::new();
+            fake.on("exec", Reply::ok(real::exec_op("op_1", "wsp_1")));
+            let call = Call::new("exec")
+                .arg("wsp_1")
+                .keyed("foundry:test:k1")
+                .after(["bash", "-lc", &"x".repeat(ARGUMENT_LIMIT + 1)]);
+            assert!(fake.call(&call).is_err());
+            let fine = Call::new("exec")
+                .arg("wsp_1")
+                .keyed("foundry:test:k1")
+                .after(["bash", "-lc", "true"]);
+            assert!(fake.call(&fine).is_ok());
+        }
+
+        #[test]
+        fn a_split_script_is_matched_by_its_marker_and_by_a_needle_across_the_cut() {
+            let mut script = String::from("# foundry:test-split\n");
+            script.push_str(&"a".repeat(ARGUMENT_LIMIT - script.len() - 5));
+            script.push_str("ACROSSTHECUT");
+            script.push_str(&"b".repeat(100));
+            assert!(script.len() > ARGUMENT_LIMIT);
+            for needle in ["# foundry:test-split", "ACROSSTHECUT"] {
+                let fake = FakeVims::new();
+                fake.when("exec", needle, Reply::ok(real::exec_op("op_9", "wsp_1")));
+                let exec = Exec::shell(&script);
+                let operation = fake.exec("wsp_1", &exec, "foundry:test:k1").unwrap();
+                assert_eq!(operation.id, "op_9", "{needle}");
+                let sent = fake.calls().remove(0);
+                assert_eq!(sent.after[..2], ["bash", "-c"]);
+                assert_eq!(sent.after[2], bootstrap(2));
+                assert_eq!(sent.after[3], SPLIT_NAME);
+            }
+        }
+
+        #[test]
+        fn a_split_script_is_kept_by_its_key_like_any_other() {
+            let fake = FakeVims::new();
+            fake.on("exec", Reply::ok(real::exec_op("op_1", "wsp_1")))
+                .on("exec", Reply::ok(real::exec_op("op_2", "wsp_1")));
+            let exec = Exec::shell(&"#".repeat(ARGUMENT_LIMIT * 2));
+            let first = fake.exec("wsp_1", &exec, "foundry:test:k1").unwrap();
+            let again = fake.exec("wsp_1", &exec, "foundry:test:k1").unwrap();
+            assert_eq!(again, first);
         }
     }
 }

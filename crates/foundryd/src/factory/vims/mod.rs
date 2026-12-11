@@ -492,7 +492,7 @@ pub trait Vims: Send + Sync {
 
     /// `vims exec <workspace>`: runs `exec`'s argv, with its input on standard input.
     fn exec(&self, workspace: &str, exec: &Exec, key: &str) -> Result<Operation, VimsError> {
-        let call = exec_call(workspace, exec).keyed(key);
+        let call = exec_call(workspace, exec)?.keyed(key);
         read(&call, self.call(&call)?, Operation::read, "an operation")
     }
 
@@ -500,12 +500,12 @@ pub trait Vims: Send + Sync {
     /// [`hold`](Vims::hold) is. It makes nothing, so a repeat is a new operation that reads the
     /// same thing again.
     fn run(&self, workspace: &str, exec: &Exec) -> Result<Operation, VimsError> {
-        let call = exec_call(workspace, exec);
+        let call = exec_call(workspace, exec)?;
         read(&call, self.call(&call)?, Operation::read, "an operation")
     }
 
     fn output(&self, workspace: &str, exec: &Exec) -> Result<String, VimsError> {
-        self.call(&exec_call(workspace, exec))
+        self.call(&exec_call(workspace, exec)?)
     }
 
     fn tty(&self, workspace: &str, exec: &Exec) -> Result<Tty, VimsError> {
@@ -724,7 +724,89 @@ pub trait Vims: Send + Sync {
     }
 }
 
-pub fn tty_args(workspace: &str, exec: &Exec) -> Vec<String> {
+const ARGUMENT_LIMIT: usize = 4096;
+
+const ARGUMENT_RULE: &str = "Each execution argument must be non-empty and at most 4096 bytes.";
+
+const SPLIT_NAME: &str = "foundry-split";
+
+fn bootstrap(pieces: usize) -> String {
+    let joined: String = (1..=pieces).map(|n| format!("${{{n}}}")).collect();
+    format!("exec bash -lc \"{joined}\" \"${{@:{}}}\"", pieces + 1)
+}
+
+fn pieces_of(script: &str) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut rest = script;
+    while !rest.is_empty() {
+        let mut end = rest.len().min(ARGUMENT_LIMIT);
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        let (piece, tail) = rest.split_at(end);
+        pieces.push(piece);
+        rest = tail;
+    }
+    pieces
+}
+
+fn is_split_script(argv: &[String]) -> bool {
+    matches!(argv, [shell, flag, script, ..]
+        if shell == "bash" && flag == "-lc" && script.len() > ARGUMENT_LIMIT)
+}
+
+fn wire(workspace: &str, argv: &[String]) -> Result<Vec<String>, VimsError> {
+    let splits = is_split_script(argv);
+    if let Some((at, arg)) = argv
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| !(splits && *at == 2))
+        .find(|(_, arg)| arg.is_empty() || arg.len() > ARGUMENT_LIMIT)
+    {
+        return Err(VimsError::Refused {
+            command: format!("vims exec {workspace}"),
+            refusal: Refusal::new(
+                "USAGE",
+                format!(
+                    "Argument {at} of the exec is {} bytes. {ARGUMENT_RULE}",
+                    arg.len()
+                ),
+            ),
+        });
+    }
+    if !splits {
+        return Ok(argv.to_vec());
+    }
+    let pieces = pieces_of(&argv[2]);
+    let mut sent = vec![
+        "bash".to_owned(),
+        "-c".to_owned(),
+        bootstrap(pieces.len()),
+        SPLIT_NAME.to_owned(),
+    ];
+    sent.extend(pieces.into_iter().map(str::to_owned));
+    sent.extend(argv[3..].iter().cloned());
+    Ok(sent)
+}
+
+fn unsplit(after: &[String]) -> Option<Vec<String>> {
+    let [shell, flag, boot, name, rest @ ..] = after else {
+        return None;
+    };
+    if shell != "bash" || flag != "-c" || name != SPLIT_NAME {
+        return None;
+    }
+    let pieces = (1..=rest.len()).find(|k| *boot == bootstrap(*k))?;
+    let script = rest[..pieces].concat();
+    Some(
+        ["bash".to_owned(), "-lc".to_owned(), script]
+            .into_iter()
+            .chain(rest[pieces..].iter().cloned())
+            .collect(),
+    )
+}
+
+pub fn tty_args(workspace: &str, exec: &Exec) -> Result<Vec<String>, VimsError> {
     let mut args = vec!["exec".to_owned(), workspace.to_owned(), "--tty".to_owned()];
     if let Some(cwd) = &exec.cwd {
         args.push("--cwd".into());
@@ -735,12 +817,12 @@ pub fn tty_args(workspace: &str, exec: &Exec) -> Vec<String> {
         args.push(seconds.to_string());
     }
     args.push("--".into());
-    args.extend(exec.argv.iter().cloned());
-    args
+    args.extend(wire(workspace, &exec.argv)?);
+    Ok(args)
 }
 
 /// The `exec` call for `exec` in `workspace`, with no key.
-fn exec_call(workspace: &str, exec: &Exec) -> Call {
+fn exec_call(workspace: &str, exec: &Exec) -> Result<Call, VimsError> {
     let mut call = Call::new("exec").arg(workspace);
     if exec.sends_no_wait() {
         call = call.arg("--no-wait");
@@ -751,8 +833,9 @@ fn exec_call(workspace: &str, exec: &Exec) -> Call {
     if let Some(seconds) = exec.timeout_seconds {
         call = call.arg("--timeout").arg(seconds.to_string());
     }
-    call.after(exec.argv.iter().cloned())
-        .input(exec.stdin.clone())
+    Ok(call
+        .after(wire(workspace, &exec.argv)?)
+        .input(exec.stdin.clone()))
 }
 
 /// `vims <command> <workspace>` with `key`, for a change with no other argument.
@@ -2825,6 +2908,288 @@ mod tests {
         }
     }
 
+    mod long_arguments {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        use foundry_proto::ids::{MachineId, SessionId};
+        use uuid::Uuid;
+
+        use super::*;
+        use crate::factory::vims::relay::scripts::{
+            Access, Caller, Kind, Launch, Owner, attach_exec, capture_exec, check_exec, fence_exec,
+            kill_exec, launch_exec, prompt_exec, read_exec, seed_exec, send_exec,
+        };
+        use crate::factory::vims::turns;
+        use crate::skills::deliver::vims_exec;
+
+        const WS: &str = "wsp_1";
+
+        fn caller() -> Caller {
+            Caller::new(
+                SessionId(Uuid::from_u128(1)),
+                Owner {
+                    generation: 1,
+                    machine: MachineId(Uuid::from_u128(3)),
+                },
+            )
+        }
+
+        fn after_dashes(argv: &[String]) -> Vec<String> {
+            let at = argv.iter().position(|arg| arg == "--").expect("a --");
+            argv[at + 1..].to_vec()
+        }
+
+        fn long_script() -> String {
+            let mut script = String::from(
+                "# foundry:test-split\n\
+                 cleanup() { echo \"cleanup $1\"; }\n\
+                 trap 'echo trapped \"$0\" \"$#\"' EXIT\n\
+                 cat <<'EOF'\n\
+                 heredoc line one\n\
+                 heredoc $not_expanded 日本\n\
+                 EOF\n\
+                 read -r first\n\
+                 echo \"read $first\"\n",
+            );
+            let lead = "v='";
+            let pad = 4095 - script.len() - lead.len();
+            script.push_str(lead);
+            script.push_str(&"p".repeat(pad));
+            assert_eq!(script.len(), 4095);
+            script.push_str("é'\n");
+            assert!(!script.is_char_boundary(4096), "é straddles byte 4096");
+            script.push_str("echo \"$v\"\ncleanup \"$1\"\n");
+            while script.len() < 9000 {
+                script.push_str(&format!("# {}\n", "z".repeat(70)));
+            }
+            script.push_str("echo \"$0\" \"$@\"\nexit 3\n");
+            script
+        }
+
+        fn run(argv: &[String], stdin: &[u8]) -> (String, Option<i32>) {
+            let mut child = Command::new(&argv[0])
+                .args(&argv[1..])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("bash starts");
+            child
+                .stdin
+                .take()
+                .expect("stdin")
+                .write_all(stdin)
+                .expect("stdin written");
+            let output = child.wait_with_output().expect("bash ends");
+            (
+                String::from_utf8(output.stdout).expect("utf-8 output"),
+                output.status.code(),
+            )
+        }
+
+        #[test]
+        fn a_long_script_split_and_joined_behaves_as_the_whole_script_does_under_real_bash() {
+            let script = long_script();
+            assert!(script.len() > 8192);
+            let exec = Exec::script_with_stdin(
+                &script,
+                "foundry-test",
+                ["first arg".to_owned()],
+                b"typed\n".to_vec(),
+                ["second".to_owned(), "third one".to_owned()],
+            );
+            let whole = run(&exec.argv, &exec.stdin);
+            assert_eq!(whole.1, Some(3), "{}", whole.0);
+            assert!(whole.0.contains("read typed"), "{}", whole.0);
+            let wire = after_dashes(&exec_call(WS, &exec).unwrap().argv());
+            assert_ne!(wire, exec.argv);
+            for arg in &wire {
+                assert!(
+                    !arg.is_empty() && arg.len() <= ARGUMENT_LIMIT,
+                    "{}",
+                    arg.len()
+                );
+            }
+            assert_eq!(run(&wire, &exec.stdin), whole);
+        }
+
+        #[test]
+        fn a_script_of_exactly_4096_bytes_is_sent_whole_and_one_byte_more_is_split() {
+            let whole = Exec::shell(&":".repeat(ARGUMENT_LIMIT));
+            assert_eq!(
+                after_dashes(&exec_call(WS, &whole).unwrap().argv()),
+                whole.argv
+            );
+            let more = Exec::shell(&":".repeat(ARGUMENT_LIMIT + 1));
+            let wire = after_dashes(&exec_call(WS, &more).unwrap().argv());
+            assert_eq!(wire[..2], ["bash", "-c"]);
+            assert_eq!(wire[2], bootstrap(2));
+            assert_eq!(wire[3], SPLIT_NAME);
+            assert_eq!(wire[4..].concat(), more.argv[2]);
+        }
+
+        #[test]
+        fn a_piece_never_cuts_a_character() {
+            let script = format!("{}日本{}", "a".repeat(4094), "b".repeat(10));
+            let wire = after_dashes(&exec_call(WS, &Exec::shell(&script)).unwrap().argv());
+            assert_eq!(wire[4].len(), 4094);
+            assert_eq!(wire[4..].concat(), script);
+        }
+
+        #[test]
+        fn the_bootstrap_joins_every_piece_and_hands_on_the_rest() {
+            assert_eq!(bootstrap(2), r#"exec bash -lc "${1}${2}" "${@:3}""#);
+            assert_eq!(bootstrap(3), r#"exec bash -lc "${1}${2}${3}" "${@:4}""#);
+        }
+
+        #[test]
+        fn an_argument_that_is_not_a_script_and_is_over_the_limit_fails_before_the_call() {
+            let exec = Exec::script("true", "n", ["x".repeat(ARGUMENT_LIMIT + 1)]);
+            let error = exec_call(WS, &exec).unwrap_err();
+            assert_usage(&error);
+            assert!(!error.to_string().contains("xxxxxxxx"), "{error}");
+            let fake = FakeVims::new();
+            let error = fake.exec(WS, &exec, "foundry:test:k1").unwrap_err();
+            assert_usage(&error);
+            assert!(fake.calls().is_empty());
+        }
+
+        fn assert_usage(error: &VimsError) {
+            let refusal = error.refusal().unwrap_or_else(|| panic!("{error:?}"));
+            assert_eq!(refusal.code, "USAGE", "{error}");
+            assert!(refusal.message.contains("4096"), "{error}");
+        }
+
+        #[test]
+        fn an_empty_argument_fails_before_the_call() {
+            let exec = Exec::script("true", "n", [String::new()]);
+            let error = exec_call(WS, &exec).unwrap_err();
+            assert_usage(&error);
+            let fake = FakeVims::new();
+            let error = fake.run(WS, &exec).unwrap_err();
+            assert_usage(&error);
+            assert!(fake.calls().is_empty());
+            let error = fake.exec(WS, &exec, "foundry:test:k1").unwrap_err();
+            assert_usage(&error);
+            assert!(fake.calls().is_empty());
+        }
+
+        #[test]
+        fn an_empty_shell_script_is_refused_naming_its_place() {
+            let exec = Exec::shell("");
+            let error = exec_call(WS, &exec).unwrap_err();
+            assert_usage(&error);
+            assert!(error.to_string().contains("Argument 2 "), "{error}");
+        }
+
+        #[test]
+        fn a_long_third_argument_that_is_not_a_bash_script_is_refused_not_split() {
+            for (shell, flag) in [("python3", "-c"), ("sh", "-lc"), ("bash", "-c")] {
+                let exec = Exec::of(vec![shell.into(), flag.into(), "x".repeat(5000)]);
+                let error = exec_call(WS, &exec).unwrap_err();
+                assert_usage(&error);
+                assert!(
+                    error.to_string().contains("Argument 2 "),
+                    "{shell} {flag}: {error}"
+                );
+                assert!(wire(WS, &exec.argv).is_err(), "{shell} {flag}");
+            }
+        }
+
+        #[test]
+        fn the_argument_named_is_its_place_in_the_exec_not_in_the_split_call() {
+            let exec = Exec::script(&"#".repeat(5000), "name", [String::new()]);
+            assert_eq!(exec.argv.len(), 5);
+            let error = exec_call(WS, &exec).unwrap_err();
+            assert_usage(&error);
+            assert!(error.to_string().contains("Argument 4 "), "{error}");
+        }
+
+        #[test]
+        fn unsplit_gives_back_the_argv_wire_split_and_none_for_one_sent_whole() {
+            let long = Exec::script(
+                &format!("{}日本", "é".repeat(3000)),
+                "n",
+                ["a b".to_owned()],
+            );
+            let sent = wire(WS, &long.argv).unwrap();
+            assert_ne!(sent, long.argv);
+            assert_eq!(unsplit(&sent), Some(long.argv.clone()));
+            let short = Exec::script("true", "n", ["a".to_owned()]);
+            assert_eq!(unsplit(&wire(WS, &short.argv).unwrap()), None);
+        }
+
+        fn builders() -> Vec<(&'static str, Exec)> {
+            let me = caller();
+            let launch = |kind| Launch {
+                checkout: "/workspace/repo".into(),
+                model: "opus".into(),
+                resume: Some("abc".into()),
+                kind,
+                hooks: r#"{"hooks":{}}"#.into(),
+            };
+            let dir = "/workspace/.foundry/s";
+            vec![
+                ("relay fence", fence_exec(&me)),
+                ("relay launch", launch_exec(&me, &launch(Kind::Manual))),
+                (
+                    "relay factory launch",
+                    launch_exec(
+                        &me,
+                        &launch(Kind::Factory {
+                            effort: "high".into(),
+                            extra: vec!["--flag".into()],
+                        }),
+                    ),
+                ),
+                ("relay prompt", prompt_exec(&me, "go")),
+                ("relay send", send_exec(&me, 1, 1, "next", Some("body"))),
+                ("relay attach", attach_exec(&me, Access::ReadWrite)),
+                ("relay capture", capture_exec(&me)),
+                ("relay seed", seed_exec(&me)),
+                ("relay kill", kill_exec(&me)),
+                ("relay read", read_exec(&me, 0)),
+                ("relay check", check_exec(&me, "/workspace/repo", "fac/1-1")),
+                ("turn body", turns::body_exec(dir, 1, "body")),
+                (
+                    "turn launch",
+                    turns::launch_exec(dir, 2, "/workspace/repo", "opus", "high", Some("id"), "go"),
+                ),
+                ("turn probe", turns::probe_exec(dir, 1)),
+                ("turn harvest", turns::harvest_exec(dir)),
+                ("turn read", turns::read_exec(dir, 1)),
+                ("turn end", turns::end_exec(dir, 1)),
+                (
+                    "skills delivery",
+                    vims_exec("/workspace/.foundry/skills", "skills-1", b"tar".to_vec()),
+                ),
+            ]
+        }
+
+        #[test]
+        fn every_production_script_goes_on_the_wire_with_no_argument_empty_or_over_the_limit() {
+            for (what, exec) in builders() {
+                let call = exec_call(WS, &exec).unwrap_or_else(|error| panic!("{what}: {error}"));
+                for arg in call.argv() {
+                    assert!(
+                        !arg.is_empty() && arg.len() <= ARGUMENT_LIMIT,
+                        "{what}: an argument of {} bytes",
+                        arg.len()
+                    );
+                }
+                let tty = tty_args(WS, &exec).unwrap_or_else(|error| panic!("{what}: {error}"));
+                for arg in tty {
+                    assert!(
+                        !arg.is_empty() && arg.len() <= ARGUMENT_LIMIT,
+                        "{what} on a terminal: an argument of {} bytes",
+                        arg.len()
+                    );
+                }
+            }
+        }
+    }
+
     mod stdin_reaches_the_command {
         use foundry_proto::ids::{MachineId, SessionId};
         use uuid::Uuid;
@@ -2892,7 +3257,7 @@ mod tests {
             for (what, exec) in carrying_stdin() {
                 assert!(!exec.stdin.is_empty(), "{what}");
                 assert!(!exec.no_wait, "{what}");
-                let call = exec_call(WS, &exec).keyed(KEY);
+                let call = exec_call(WS, &exec).unwrap().keyed(KEY);
                 let argv = call.argv();
                 assert!(
                     !argv.iter().any(|arg| arg == "--no-wait"),
@@ -2925,7 +3290,7 @@ mod tests {
             let chained = Exec::script_with_stdin("s", "n", Vec::new(), b"x".to_vec(), Vec::new())
                 .no_wait(true);
             for exec in [literal, chained] {
-                let argv = exec_call(WS, &exec).keyed(KEY).argv();
+                let argv = exec_call(WS, &exec).unwrap().keyed(KEY).argv();
                 assert!(!argv.iter().any(|arg| arg == "--no-wait"), "{argv:?}");
             }
         }
@@ -2934,7 +3299,7 @@ mod tests {
         fn an_exec_with_no_stdin_that_asks_not_to_wait_is_still_sent_with_no_wait() {
             let exec = fence_exec(&caller());
             assert!(exec.stdin.is_empty() && exec.no_wait);
-            let argv = exec_call(WS, &exec).argv();
+            let argv = exec_call(WS, &exec).unwrap().argv();
             assert!(argv.iter().any(|arg| arg == "--no-wait"), "{argv:?}");
         }
 

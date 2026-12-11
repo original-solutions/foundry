@@ -772,6 +772,9 @@ pub struct FactoryStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub pool: Option<PoolLine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub typical_minutes: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -921,6 +924,15 @@ pub struct LiveRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub pr_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub claimed_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub built_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub gate_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -963,6 +975,12 @@ pub struct HeldUp {
     #[serde(default, deserialize_with = "known_target")]
     #[cfg_attr(any(test, feature = "ts"), ts(type = "string | null"))]
     pub machine: Option<Target>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub held_since: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub title: Option<String>,
 }
 
 mod last_session {
@@ -1695,6 +1713,9 @@ pub(crate) mod tests {
                 host: None,
                 gating: false,
                 pr_url: None,
+                built_at: None,
+                claimed_at: None,
+                gate_at: None,
             }],
             held_up: vec![
                 HeldUp {
@@ -1707,6 +1728,8 @@ pub(crate) mod tests {
                     retryable: true,
                     approved_at: Some("2026-11-20T10:00:00Z".into()),
                     machine: None,
+                    held_since: None,
+                    title: None,
                 },
                 HeldUp {
                     run: id.clone(),
@@ -1718,6 +1741,8 @@ pub(crate) mod tests {
                     retryable: false,
                     approved_at: None,
                     machine: None,
+                    held_since: None,
+                    title: None,
                 },
             ],
             gate_infra: vec![other.clone()],
@@ -1736,6 +1761,7 @@ pub(crate) mod tests {
             to_remove: vec![],
             credential: None,
             pool: None,
+            typical_minutes: None,
         }
     }
 
@@ -2232,6 +2258,125 @@ pub(crate) mod tests {
                 TODAYS_WAITING
             );
         }
+
+        const RUN_KEYS: &[&str] = &["claimed_at", "built_at", "gate_at"];
+        const HELD_KEYS: &[&str] = &["held_since", "title"];
+        const STATUS_KEYS: &[&str] = &["typical_minutes"];
+
+        fn has_none_of(value: &serde_json::Value, keys: &[&str]) -> bool {
+            let fields = value.as_object().unwrap();
+            keys.iter().all(|key| !fields.contains_key(*key))
+        }
+
+        fn bare_run() -> LiveRun {
+            LiveRun {
+                claimed_at: None,
+                built_at: None,
+                gate_at: None,
+                ..status().runs[0].clone()
+            }
+        }
+
+        fn bare_held() -> HeldUp {
+            HeldUp {
+                held_since: None,
+                title: None,
+                ..status().held_up[0].clone()
+            }
+        }
+
+        fn bare_status() -> FactoryStatus {
+            FactoryStatus {
+                typical_minutes: None,
+                runs: vec![bare_run()],
+                held_up: vec![bare_held()],
+                ..status()
+            }
+        }
+
+        #[test]
+        fn a_live_run_with_its_stage_times_set_round_trips() {
+            let run = LiveRun {
+                claimed_at: Some(1_000),
+                built_at: Some(2_000),
+                gate_at: Some(3_000),
+                ..bare_run()
+            };
+            assert_round_trip(&run);
+            let json = serde_json::to_value(&run).unwrap();
+            assert_eq!(json["claimed_at"], 1_000, "{json}");
+            assert_eq!(json["built_at"], 2_000, "{json}");
+            assert_eq!(json["gate_at"], 3_000, "{json}");
+        }
+
+        #[test]
+        fn a_held_run_with_its_start_and_title_set_round_trips() {
+            let held = HeldUp {
+                held_since: Some(4_000),
+                title: Some("feat: the clock".into()),
+                ..bare_held()
+            };
+            assert_round_trip(&held);
+            let json = serde_json::to_value(&held).unwrap();
+            assert_eq!(json["held_since"], 4_000, "{json}");
+            assert_eq!(json["title"], "feat: the clock", "{json}");
+        }
+
+        #[test]
+        fn a_status_with_its_typical_minutes_set_round_trips() {
+            let status = FactoryStatus {
+                typical_minutes: Some(53),
+                ..bare_status()
+            };
+            assert_round_trip(&status);
+            let json = serde_json::to_value(&status).unwrap();
+            assert_eq!(json["typical_minutes"], 53, "{json}");
+        }
+
+        const TODAYS_RUN: &str = r#"{"run":"original-solutions__foundry__129__1","title":"feat: the shared types","step":"building","machine":"2adbf5e7-c151-48fb-a4c4-476578179f16","gate_retries_used":1,"minutes_used":42,"workspaces":[],"sessions":[],"holds_slot":true,"holds_gate":false,"relaunching":false}"#;
+        const TODAYS_HELD: &str =
+            r#"{"run":"original-solutions__foundry__130__2","kind":"stuck","reason":"no"}"#;
+
+        fn todays_status() -> String {
+            format!(
+                r#"{{"project":"d61d4e76-6be5-4d1b-b609-1f62d2a1faad","pass":41,"holds":true,"generation":3,"not_holding":null,"idle":null,"owner_ignored":false,"ready":[],"feedback_waiting":[],"runs":[{TODAYS_RUN}],"held_up":[{TODAYS_HELD}],"gate_infra":[],"finished":[],"foreign":[],"credential":null}}"#
+            )
+        }
+
+        #[test]
+        fn json_written_before_the_stage_fields_reads_them_as_none() {
+            let read: LiveRun = serde_json::from_str(TODAYS_RUN).unwrap();
+            assert_eq!(
+                (read.claimed_at, read.built_at, read.gate_at),
+                (None, None, None)
+            );
+            assert_eq!(read.title, "feat: the shared types");
+
+            let read: HeldUp = serde_json::from_str(TODAYS_HELD).unwrap();
+            assert_eq!((read.held_since, read.title), (None, None));
+            assert_eq!(read.reason, "no");
+
+            let read: FactoryStatus = serde_json::from_str(&todays_status()).unwrap();
+            assert_eq!(read.typical_minutes, None);
+            assert_eq!(read.runs[0].claimed_at, None);
+            assert_eq!(read.held_up[0].held_since, None);
+        }
+
+        #[test]
+        fn values_whose_stage_fields_are_none_write_none_of_their_keys() {
+            assert!(has_none_of(
+                &serde_json::to_value(bare_run()).unwrap(),
+                RUN_KEYS
+            ));
+            assert!(has_none_of(
+                &serde_json::to_value(bare_held()).unwrap(),
+                HELD_KEYS
+            ));
+            assert!(has_none_of(
+                &serde_json::to_value(bare_status()).unwrap(),
+                STATUS_KEYS
+            ));
+        }
     }
 
     #[test]
@@ -2440,6 +2585,7 @@ pub(crate) mod tests {
                         to_remove: vec![],
                         credential: None,
                         pool: None,
+                        typical_minutes: None,
                     }),
                 },
             ),
@@ -2627,6 +2773,8 @@ pub(crate) mod tests {
             retryable: false,
             approved_at: None,
             machine,
+            held_since: None,
+            title: None,
         }
     }
 

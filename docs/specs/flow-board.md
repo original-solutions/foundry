@@ -84,7 +84,7 @@ From top to bottom, as in `pipeline-v1.png`:
 **Empty and error states.**
 - With no workspace, no run and no ready entry anywhere, the board shows today's launchpad (`What should Claude work on?`) in place of the columns. The top bar and slots strip stay.
 - A column with no cards shows its header and nothing under it.
-- While the event stream is not connected, the strip shows today's disconnected notice above the board.
+- While the event stream is not connected, today's disconnected notice shows, as on every page.
 - When `/api/factory` cannot be read, Up next shows `Could not read the factory` in `flow-err`.
 - When `/api/attention` cannot be read, Need you shows `Could not read what needs you` in `flow-err` under its header. Cards that come from sessions alone still show. The `Flow` badge shows `!` and is named `Flow , could not read what needs you`, never a lower count.
 
@@ -139,7 +139,7 @@ Nothing uses wall-clock time.
 | Gate | cards | `gates {held} of {max}`: runs with `holds_gate` against the fleet's `max_gates` |
 | Ready for merge | cards | `oldest {age}`: the oldest `built_at` among the column's runs. Left out when none has one. |
 
-An Up next entry is blocked when its `blocked_by` is not empty. Ages are measured from the browser's clock. They read `{n}m` under an hour and `{h}h {mm}m` after that, or `{h} h` in a qualifier. They are display only.
+An Up next entry is blocked when its `blocked_by` is not empty. Ages are measured from the browser's clock. They read `{n}m` under an hour and `{h}h {mm}m` after that. Only the Need you qualifier reads `{h} h` after an hour; Ready for merge's qualifier uses the card form. They are display only.
 
 ### Card anatomy
 
@@ -245,10 +245,11 @@ Every field is additive: `#[serde(default)]` on the Rust side, skipped when empt
 | `LiveRun` | `built_at: Option<u64>` | `ms` of the run's first `PrOpened` event, or of its `PrAdopted` event when it adopted its pull request |
 | `LiveRun` | `gate_at: Option<u64>` | `ms` of the run's latest `GateCheckout` event |
 | `HeldUp` | `held_since: Option<u64>` | `ms` of the latest `Stuck` event for a stuck run, or of the latest `QuestionsPosted` event for a needs-info run, as `ledger/list.rs` already reads the reason |
+| `HeldUp` | `title: Option<String>` | the issue's title, as `LiveRun.title` reads it for a live run, or the finished run's recorded title; `None` when it is empty |
 | `Waiting` | `high_priority: bool` | the issue has `priority:high`, as `high_priority()` in `pass.rs` reads it |
 | `Waiting` | `blocked_by: Vec<IssueRef>` | the blockers from the last read of this issue's blockers, fresh or not, on every wait, including `NO_SLOT` and the pause, host, stale-snapshot and no-machine waits. Display may be stale; claiming still reads live, as today. An entry stays blocked until the issue leaves the ready list or a later read finds it clear. Each is `{ repo: Option<String>, number: u64 }`, with `repo` set only when it is not the project's own. The memo keeps `Vec<Blocker>`, not the formatted text, and `blocked_by()` formats from it. Its text for the runner, including the `FROM_TEXT` suffix for `## Depends on` blockers, is unchanged. `IssueRef` drops that distinction, which display does not need. |
 | `Waiting` | `blockers_read: bool` | true once the pass has read this issue's blockers at least once. The memo keeps every read, including a read that found the issue clear (stored with no blockers), so this has a source. An entry with `false` counts as unblocked and shows its priority. |
-| `FactoryStatus` | `typical_minutes: Option<u32>` | median of `total_ms / 60000` (rounded) over the project's last 20 runs whose `Finished` outcome is `pr-open`. "Last" means highest run id (issue, then attempt), counting runs from every machine in the synced ledger. `None` with fewer than 3. |
+| `FactoryStatus` | `typical_minutes: Option<u32>` | median of `total_ms / 60000` (rounded) over the project's last 20 finished runs whose outcome reads `pr-open`, which `read_finished` gives every run whose last state is neither `stuck` nor `needs-info`, and whose `total_ms` is set. "Last" means newest by where each run's `finished` event stands in the ledger (lease generation, then record version, then writer), the order the finished list uses, so the issue number plays no part. It counts runs from every machine in the synced ledger. `None` with fewer than 3. |
 
 A pass test advances the clock past `BLOCKERS_EVERY` with no free run slot and checks that a blocked entry still carries its `blocked_by`.
 
@@ -289,7 +290,7 @@ A workspace with a finished or idle session is never archived by this rule. It s
 | Factory: Held up | Need you |
 | Factory: Finished (last 20) | dropped |
 | Factory: runs on Vims | cards (Meta) |
-| Factory: workspaces still to be removed, GitHub credential line, lease and `owner_ignored` lines, foreign claims | Settings · Factory, as read-only lines in a `Status` section (own issue) |
+| Factory: workspaces still to be removed, GitHub credential line, lease and `owner_ignored` lines, model pool line, foreign claims | Settings · Factory, as read-only lines in a `Status` section (own issue) |
 | (new) workspaces the widened auto-archive refuses | the same `Status` section: each with its machine and the refusal |
 | Factory: `Could not read the factory` | Up next error state |
 | Board: Shipping, Timeline, Cards/List, Sessions dock, phone Sessions page, Quiet lane and tidy buttons, `?machine=` filter | dropped. The Machines page's workspace link opens `/` instead of the filtered board. |

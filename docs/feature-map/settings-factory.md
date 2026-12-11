@@ -1,8 +1,8 @@
 # Settings: Factory
 
-A user sets the factory's fleet-wide settings: whether claims are paused, what to do while the model pool is spent, the model and effort a run starts with, how many runs and gates go at once, and how often it polls for issues and for feedback. Edits wait in a bar at the foot of the page until saved.
+A user sets the factory's fleet-wide settings: whether claims are paused, what to do while the model pool is spent, the model and effort a run starts with, how many runs and gates go at once, and how often it polls for issues and for feedback. Edits wait in a bar at the foot of the page until saved. Below the form, a read-only `Status` section shows what the factory is doing in each project.
 
-Source: web/src/SettingsFactory.tsx, web/src/ReviewBar.tsx, web/src/SettingsPage.tsx, web/src/settingsNav.ts
+Source: web/src/SettingsFactory.tsx, web/src/SettingsFactoryStatus.tsx, web/src/ReviewBar.tsx, web/src/SettingsPage.tsx, web/src/settingsNav.ts
 
 ## Sub-features
 
@@ -17,6 +17,7 @@ Source: web/src/SettingsFactory.tsx, web/src/ReviewBar.tsx, web/src/SettingsPage
 - **Feedback interval**: spinbutton `Feedback seconds` (its row reads `Feedback interval`).
 - **Review bar**: region `Unsaved changes` lists each edit as `<row label> old → new`, with buttons `Save N change(s)` and `Discard`.
 - **Refusal**: the daemon's reason for a refused value shows beside its row and in the bar; the edit stays.
+- **Status**: region `Status` (heading `Status`) inside region `Factory`, after the form, read-only and never in the review bar. Each project in the factory overview has its own region named for it, holding its status lines (`Factory off`, `No status yet`, the lease and idle lines), the `factory.owner` note when its status carries it, `GitHub credential: …` while its factory is on, `Model pool: …` when the status carries a pool, list `Workspaces still to be removed` and list `Foreign claims` (`#<issue> <title> · <state>`) when its status names any. List `Workspaces the tidy will not archive` follows, one line per refusal in each machine's newest sample, as `<workspace name> on <machine name>: <reason>`, and is left out when empty. With no project and no refusal the section reads `No factory status yet.`
 - **Leave guard**: leaving the page with unsaved edits asks `You have unsaved changes. Leave and lose them?`.
 
 ## How to get to it (user POV)
@@ -47,6 +48,7 @@ Preconditions:
 - **Refusal.** Fill spinbutton `Poll seconds` with `5`, click `Save 1 change`. Text `the poll interval is a whole number of seconds from 10 to 60` shows beside the `Poll interval` row and as an alert in the bar, which keeps the change (`Poll interval 20 → 5`). Fix by filling `20` again; the bar then clears (value equals the saved one).
 - **Discard.** Fill textbox `Model` with `fm-settings-factory-discard`, click button `Discard`. The bar goes and `Model` shows the saved value.
 - **Leave guard.** Fill `Model` with `fm-settings-factory-leave`, click link `Projects` in navigation `Settings` (its accessible name is `Projects 1 project · factory on 0`, so match by prefix). A confirm dialog reads `You have unsaved changes. Leave and lose them?`; dismiss it (`"$PWCLI" -s=<session> dialog-dismiss`). The URL stays `/settings/factory`, `Model` still holds the typed text. Click `Discard`.
+- **Status.** Inside region `Factory`, after the form, region `Status` holds heading `Status` and region `demo`, which reads `Factory off` and nothing else: no `GitHub credential` line, no `Model pool` line, no lists. List `Workspaces the tidy will not archive` is absent. The region has no textbox, checkbox or button. Fill textbox `Model` with `fm-settings-factory-status`: region `Unsaved changes` lists only the `Model` line and never mentions Status. Click `Discard`.
 - **Persistence.** Reload `/settings/factory`. Every saved value from the steps above is still in its field, and no bar shows. Open `/factory`: its settings line reads the same values (the same coordinator state as Settings), and while `Pause claims` is on it shows `Claims are paused for every project`.
 - **Cleanup.** Set `Pause claims` off, `Model` and `Effort` to their starting values, `Runs at once` `3`, `Max gates` `2`, `Poll seconds` `30`, `Feedback seconds` `600` and the pool choice to `Claim as usual`, then click `Save N changes`. Reload: every row shows its starting value and the settings line on `/factory` is back to `opus · high effort · 3 runs at once · 2 gates at once · looks every 30s · feedback every 600s`. Reverting all eight rows at once reads `Save 8 changes`.
 
@@ -65,3 +67,5 @@ Preconditions:
 - Pause claims and the pool setting have no visible effect without a project whose factory is on, which needs GitHub and a labelled issue. Only the saved value is provable here. The pool choice saves on the single-machine stack here; it may be refused if the acting coordinator is an older version.
 - If the factory overview cannot be read (`Could not read the factory settings: …`), the form is absent. That depends on the daemon answering, not on GitHub; this is not expected in the fresh stack but the page shows `Loading…` first.
 - The `Factory` nav line and `/factory` view are separate areas; the per-project switches are in Settings → Projects.
+- Most of region `Status` needs what this stack lacks. A project whose factory is on (GitHub logins and a labelled issue) shows `GitHub credential: …`, the lease line (`Holds the lease at generation N, on <machine>` or `Idle here: <machine> holds the lease at generation N`), `Model pool: …`, `Workspaces still to be removed`, `Foreign claims` and the `factory.owner` note. A refusal in `Workspaces the tidy will not archive` needs the tidy to refuse a workspace, which needs GitHub to answer about its branch. A second machine's lines need a second machine. None of these was driven here; the unit tests in `web/src/SettingsFactoryStatus.test.tsx` cover them.
+- `No factory status yet.` shows only with no project and no refusal. The stack always adds `demo`, so it does not show here.

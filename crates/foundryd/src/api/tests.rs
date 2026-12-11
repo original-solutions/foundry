@@ -5112,6 +5112,7 @@ impl Daemon {
                 update_refused: None,
                 version: None,
                 update_ready: None,
+                archive_refused: Vec::new(),
             },
         });
         assert_eq!(
