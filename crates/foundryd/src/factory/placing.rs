@@ -1905,7 +1905,7 @@ mod tests {
 
     mod busy_refusals {
         use super::*;
-        use foundry_proto::messages::{CREATE_LOGIN_SINCE, GATE_SESSION_SINCE};
+        use foundry_proto::messages::{CREATE_LOGIN_SINCE, REVIEW_SESSION_SINCE};
 
         fn reviewing() -> MachineHeld {
             MachineHeld {
@@ -1929,7 +1929,7 @@ mod tests {
             let view = StoreView::builder()
                 .sample(sample)
                 .held(owner, held)
-                .speaks(owner, GATE_SESSION_SINCE.max(CREATE_LOGIN_SINCE));
+                .speaks(owner, REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE));
             let view = if online { view.online(owner) } else { view };
             (view.build(), settings(&[(owner, "vps")]))
         }
@@ -2031,8 +2031,8 @@ mod tests {
                 .held(vps, reviewing())
                 .online(mac)
                 .online(vps)
-                .speaks(mac, CREATE_LOGIN_SINCE)
-                .speaks(vps, CREATE_LOGIN_SINCE)
+                .speaks(mac, REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE))
+                .speaks(vps, REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE))
                 .build();
             let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
             assert!(refused.busy);
@@ -2051,8 +2051,8 @@ mod tests {
                 .held(mac, reviewing())
                 .held(vps, reviewing())
                 .online(vps)
-                .speaks(mac, CREATE_LOGIN_SINCE)
-                .speaks(vps, CREATE_LOGIN_SINCE)
+                .speaks(mac, REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE))
+                .speaks(vps, REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE))
                 .build();
             assert!(place_gate(&view, &settings, LOGIN, true).unwrap_err().busy);
         }
@@ -2067,8 +2067,8 @@ mod tests {
                 .held(vps, reviewing())
                 .online(mac)
                 .online(vps)
-                .speaks(mac, CREATE_LOGIN_SINCE)
-                .speaks(vps, CREATE_LOGIN_SINCE)
+                .speaks(mac, REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE))
+                .speaks(vps, REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE))
                 .build();
             let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
             assert!(refused.busy);
@@ -2098,8 +2098,8 @@ mod tests {
                 .held(vps, reviewing())
                 .online(mac)
                 .online(vps)
-                .speaks(mac, CREATE_LOGIN_SINCE)
-                .speaks(vps, CREATE_LOGIN_SINCE)
+                .speaks(mac, REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE))
+                .speaks(vps, REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE))
                 .build();
             assert!(place_gate(&view, &settings, LOGIN, true).unwrap_err().busy);
         }
