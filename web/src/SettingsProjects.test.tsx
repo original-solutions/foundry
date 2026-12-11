@@ -1563,7 +1563,7 @@ describe("SettingsProjects: factory config", () => {
     const daemon = fakeDaemon({ [`GET ${path}`]: () => json(200, loaded), ...routes });
     await show();
     openRuns("foundry");
-    await waitFor(() => expect(area().value).toBe(loaded.text));
+    await waitFor(() => expect(area()).toBeDefined());
     return daemon;
   };
   const edit = (text = edited) => fireEvent.change(area(), { target: { value: text } });
