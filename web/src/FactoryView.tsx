@@ -13,7 +13,7 @@ import { Stop } from "./FactoryStop";
 import { Issue, RunPlace } from "./FactoryRun";
 import { Slots, SlotCounts } from "./FactorySlots";
 import { slotCounts, slotRows } from "./slots";
-import { credentialWords, List, PoolStatus, ToRemove } from "./SettingsFactoryStatus";
+import { credentialWords, List, OWNER_IGNORED, PoolStatus, ToRemove } from "./SettingsFactoryStatus";
 
 const FINISHED_SHOWN = 20;
 
@@ -155,7 +155,7 @@ function Body({ status, repo, machines, name, onChanges, mode }: { status: Facto
   const anything = status.ready.length + status.feedback_waiting.length + status.runs.length + status.held_up.length + status.finished.length > 0;
   return (
     <>
-      {status.owner_ignored && <p className="mt-1 text-xs text-amber-200">This repo sets factory.owner, which Foundry ignores: the lease decides which machine acts.</p>}
+      {status.owner_ignored && <p className="mt-1 text-xs text-amber-200">{OWNER_IGNORED}</p>}
       {status.pool && <PoolStatus pool={status.pool} mode={mode} />}
       {anything && (
         <div className="@container mt-3">

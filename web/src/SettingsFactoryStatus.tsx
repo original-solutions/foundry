@@ -1,7 +1,7 @@
 import { type ReactNode } from "react";
 import { type ActingAs, type AnyRecord, type FactoryOverview, type FactoryStatus, type PoolLine, type PoolMode, type PoolState, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
 import { projectLine, useFactoryOverview } from "./factory";
-import { machineName, newerSample, type HeldSample, type LatestSamples } from "./fleet";
+import { liveMachines, machineName, type LiveMachine } from "./fleet";
 import { useFleetView, useTelemetry } from "./FleetView";
 
 export function List({ label, children, quiet = false, cards = false }: { label: string; children: ReactNode; quiet?: boolean; cards?: boolean }) {
@@ -70,30 +70,22 @@ interface Refusal {
   line: string;
 }
 
-function refusals(records: AnyRecord[], latest: LatestSamples, name: (id: string) => string): Refusal[] {
-  const newest = new Map<string, HeldSample>();
-  for (const r of records) {
-    if (r.kind === "machine_sample" && newerSample(newest.get(r.owner), r)) newest.set(r.owner, r);
-  }
-  for (const [owner, held] of Object.entries(latest)) {
-    if (newerSample(newest.get(owner), held)) newest.set(owner, held);
-  }
+function refusals(live: LiveMachine[], records: AnyRecord[], name: (id: string) => string): Refusal[] {
   const workspaceName = (owner: string, id: string) => {
     const found = records.find((r) => r.kind === "workspace" && !r.deleted && r.owner === owner && r.body.id === id);
     return found?.kind === "workspace" ? found.body.name : id;
   };
-  return [...newest].flatMap(([owner, held]) =>
-    (held.body.archive_refused ?? []).map((refused) => ({
-      key: `${owner}:${refused.workspace}`,
-      line: `${workspaceName(owner, refused.workspace)} on ${name(owner)}: ${refused.reason}`,
+  return live.flatMap((machine) =>
+    (machine.sample?.archive_refused ?? []).map((refused) => ({
+      key: `${machine.id}:${refused.workspace}`,
+      line: `${workspaceName(machine.id, refused.workspace)} on ${name(machine.id)}: ${refused.reason}`,
     })),
   );
 }
 
 function Project({ entry, status, settings, mode, name }: { entry: FactoryOverview["projects"][number]; status: FactoryStatus | undefined; settings: SharedSettings; mode: PoolMode; name: (id: string) => string }) {
-  const onHost = settings.project_host?.[entry.id]?.on === true;
-  const factory = { ...entry.factory, on: entry.factory.on || onHost, paused: entry.factory.on ? entry.factory.paused : settings.project_host?.[entry.id]?.paused === true };
-  const foreign = status?.foreign ?? [];
+  const factory = { ...entry.factory, on: entry.factory.on || settings.project_host?.[entry.id]?.on === true };
+  const foreign = factory.on ? (status?.foreign ?? []) : [];
   return (
     <section aria-label={entry.name} className="mt-3 rounded-lg border border-neutral-800 p-3">
       <h3 className="font-medium text-neutral-100">{entry.name}</h3>
@@ -102,9 +94,9 @@ function Project({ entry, status, settings, mode, name }: { entry: FactoryOvervi
           {line}
         </p>
       ))}
-      {status?.owner_ignored && <p className="mt-1 text-xs text-amber-200">{OWNER_IGNORED}</p>}
+      {factory.on && status?.owner_ignored && <p className="mt-1 text-xs text-amber-200">{OWNER_IGNORED}</p>}
       {factory.on && <p className="mt-2 text-sm text-neutral-300">{`GitHub credential: ${credentialWords(status?.credential)}`}</p>}
-      {status?.pool && <PoolStatus pool={status.pool} mode={mode} />}
+      {factory.on && status?.pool && <PoolStatus pool={status.pool} mode={mode} />}
       {status && <ToRemove items={status.to_remove ?? []} />}
       {foreign.length > 0 && (
         <div className="mt-3">
@@ -125,12 +117,12 @@ export function SettingsFactoryStatus() {
   const { data: overview } = useFactoryOverview(state.factory, state.settings.seq);
   const name = machineName(machines, state.settings);
   const projects = overview?.projects ?? [];
-  const refused = refusals(state.records, telemetry?.latest ?? {}, name);
+  const refused = refusals(liveMachines(machines, state.records, telemetry?.latest), state.records, name);
   const mode = overview?.settings.pool ?? "ignore";
   return (
     <section aria-label="Status" className="mt-8 pb-8">
       <h2 className="text-sm font-semibold text-neutral-100">Status</h2>
-      {projects.length === 0 && refused.length === 0 && <p className="mt-2 text-sm text-neutral-500">No factory status yet.</p>}
+      {overview && projects.length === 0 && refused.length === 0 && <p className="mt-2 text-sm text-neutral-500">No factory status yet.</p>}
       {projects.map((entry) => (
         <Project key={entry.id} entry={entry} status={state.factory?.[entry.id] ?? entry.status ?? undefined} settings={state.settings} mode={mode} name={name} />
       ))}
