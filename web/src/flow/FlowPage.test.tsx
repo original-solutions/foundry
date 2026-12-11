@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Launch } from "../Composer";
-import { machineQuery, type FactoryStatus, type FactoryWaiting, type HeldUp, type LiveRun, type UiMessage } from "../api";
+import { machineQuery, type FactoryStatus, type FactoryWaiting, type HeldUp, type LiveRun, type Shipping, type UiMessage } from "../api";
 import { routeTree } from "../App";
 import { emptyState, type FleetState, type MachineView, type WorkspaceView } from "../fleet";
 import type { FleetViewValue } from "../FleetView";
@@ -15,6 +15,7 @@ import { heldUp, liveRun, ME, sample, session, settings, terminal, workspace } f
 import { fakeDaemon, FakeSocket, json, renderApp, withFleet } from "../test-utils";
 import { FlowRoute } from "./FlowPage";
 import { FlowTopBar } from "./FlowTopBar";
+import { useFlowBoard } from "./useFlowBoard";
 
 const launchpads = vi.hoisted(() => ({ seen: [] as Record<string, unknown>[] }));
 
@@ -167,10 +168,10 @@ describe("flow page", () => {
 
   it("gives the Need you column the accent wash and line", async () => {
     await showFlow(fleet({ factory: busy }));
-    const need = screen.getByRole("region", { name: "NEED YOU" });
+    const need = screen.getByRole("region", { name: "Need you" });
     expect(need.className).toContain("bg-(--flow-accent-wash)");
     expect(need.className).toContain("border-(--flow-accent-line)");
-    expect(screen.getByRole("region", { name: "UP NEXT" }).className).not.toContain("bg-(--flow-accent-wash)");
+    expect(screen.getByRole("region", { name: "Up next" }).className).not.toContain("bg-(--flow-accent-wash)");
   });
 
   it("shows the New task box in the flow look, with its start hint", async () => {
@@ -195,7 +196,7 @@ describe("flow page", () => {
     const page = strip().closest(".overflow-y-auto");
     expect(page?.className).toMatch(/\babsolute\b/);
     expect(page?.className).toMatch(/\binset-0\b/);
-    expect(page?.contains(screen.getByRole("region", { name: "READY FOR MERGE" }))).toBe(true);
+    expect(page?.contains(screen.getByRole("region", { name: "Ready for merge" }))).toBe(true);
   });
 });
 
@@ -320,7 +321,7 @@ describe("slots strip", () => {
 describe("flow factory error", () => {
   it("says Up next could not read the factory and shows the held count with no max", async () => {
     await showFlow(fleet({ factory: busy }), () => json(500, { error: "down" }));
-    const upNext = screen.getByRole("region", { name: "UP NEXT" });
+    const upNext = screen.getByRole("region", { name: "Up next" });
     const said = await within(upNext).findByText("Could not read the factory");
     expect(said.className).toContain("text-(--flow-err)");
     expect(within(strip()).getByText("1")).toBeDefined();
@@ -564,5 +565,158 @@ describe("flow in the layout", () => {
     expect(screen.queryByText("SLOTS")).toBeNull();
     expect(screen.queryByText("↵ start")).toBeNull();
     expect(screen.getAllByText("fix login").length).toBeGreaterThan(0);
+  });
+});
+
+const shipping = (): Shipping => ({
+  branch: "first",
+  pushed: true,
+  unpushed: 0,
+  pr: { number: 5, title: "t", url: "https://github.com/o/r/pull/5", state: "open", draft: false, checks: "none", review: "none" },
+  unreachable: false,
+});
+
+const manualView = (id: string, name: string, state: "idle" | "working" = "idle", extra: Partial<WorkspaceView> = {}): WorkspaceView => ({
+  id,
+  name,
+  branch: name,
+  base: "abc1234",
+  project: "demo",
+  projectId: "p1",
+  sessions: [{ id: `s-${id}`, model: "opus", name: `s-${id}`, state, terminal: `t-${id}` }],
+  shells: [],
+  ...extra,
+});
+
+describe("flow cards", () => {
+  const column = (name: string) => screen.getByRole("region", { name });
+  const cards = (name: string) => within(column(name)).queryAllByRole("article");
+  const many = (from: number, count: number, blocked: number[] = []) => Array.from({ length: count }, (_, i) => ready(from + i, blocked));
+
+  it("fills each column with its cards and its header from the board", async () => {
+    const factory = {
+      p1: status("p1", {
+        runs: [holding(1, ME, { title: "one", minutes_used: 10 }), holding(2, ME, { title: "two", minutes_used: 20 }), holding(3, ME, { title: "three", gating: true, holds_gate: true })],
+        ready: [ready(10), ready(11, [3])],
+      }),
+    };
+    await showFlow(fleet({ factory }));
+    expect(cards("Building").map((c) => c.getAttribute("aria-label"))).toEqual(["one", "two"]);
+    expect(within(column("Building")).getByText("2")).toBeDefined();
+    expect(within(column("Building")).getByText("avg 15 min")).toBeDefined();
+    expect(cards("Up next").map((c) => c.getAttribute("aria-label"))).toEqual(["issue 10", "issue 11"]);
+    expect(within(column("Up next")).getByText("+1 blocked")).toBeDefined();
+    expect(cards("Gate").map((c) => c.getAttribute("aria-label"))).toEqual(["three"]);
+    expect(cards("Need you")).toHaveLength(0);
+  });
+
+  it("leaves the Gate qualifier out until the factory settings answer", async () => {
+    let release = () => {};
+    const answered = new Promise<Response>((resolve) => (release = () => resolve(json(200, overview()))));
+    const factory = { p1: status("p1", { runs: [holding(3, ME, { title: "three", gating: true, holds_gate: true })] }) };
+    await showFlow(fleet({ factory }), undefined, {}, { "GET /api/factory": () => answered });
+    expect(cards("Gate")).toHaveLength(1);
+    expect(within(column("Gate")).queryByText(/gates/)).toBeNull();
+    await act(async () => release());
+    expect(await within(column("Gate")).findByText("gates 1 of 3")).toBeDefined();
+  });
+
+  it("shows five Up next cards and a dashed More row that expands the column", async () => {
+    const factory = { p1: status("p1", { runs: [holding(1)], ready: [...many(10, 8), ...many(30, 3, [2])] }) };
+    await showFlow(fleet({ factory }));
+    expect(cards("Up next")).toHaveLength(5);
+    const more = within(column("Up next")).getByRole("button", { name: "3 more ready · 3 blocked" });
+    expect(more.className).toContain("border-dashed");
+    fireEvent.click(more);
+    expect(cards("Up next")).toHaveLength(11);
+    expect(within(column("Up next")).queryByRole("button", { name: /more/ })).toBeNull();
+  });
+
+  it.each([
+    ["no blocked part", [...many(10, 7)], "2 more ready"],
+    ["no ready part", [...many(10, 5), ...many(30, 2, [2])], "2 blocked"],
+  ])("leaves a zero part out of the More row: %s", async (_, waiting, said) => {
+    await showFlow(fleet({ factory: { p1: status("p1", { runs: [holding(1)], ready: waiting }) } }));
+    expect(within(column("Up next")).getByRole("button", { name: said })).toBeDefined();
+  });
+
+  it("shows six Building cards and a More row for the rest", async () => {
+    const runs = Array.from({ length: 8 }, (_, i) => holding(i + 1, ME, { title: `run ${i + 1}` }));
+    await showFlow(fleet({ factory: { p1: status("p1", { runs }) } }));
+    expect(cards("Building")).toHaveLength(6);
+    fireEvent.click(within(column("Building")).getByRole("button", { name: "2 more building" }));
+    expect(cards("Building")).toHaveLength(8);
+  });
+
+  it("shows every card in the other columns", async () => {
+    const runs = Array.from({ length: 8 }, (_, i) => holding(i + 1, ME, { title: `gate ${i + 1}`, gating: true, holds_gate: true }));
+    await showFlow(fleet({ factory: { p1: status("p1", { runs }) } }));
+    expect(cards("Gate")).toHaveLength(8);
+    expect(within(column("Gate")).queryByRole("button", { name: /more/ })).toBeNull();
+  });
+
+  it("moves an idle manual workspace to Ready for merge once its PR read says open", async () => {
+    const machines = [machine(ME, "studio", { workspaces: [manualView("w1", "first")] })];
+    const records = [workspace(ME, "w1", "first"), terminal(ME, "t-w1", "w1"), session(ME, "s-w1", "w1", "t-w1", "idle")];
+    await showFlow(fleet({ factory: busy, records }, { machines }), undefined, {}, { "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
+    expect(await within(column("Ready for merge")).findByRole("article", { name: "first" })).toBeDefined();
+    expect(cards("Need you")).toHaveLength(0);
+  });
+});
+
+describe("flow PR reads", () => {
+  function Probe() {
+    useFlowBoard();
+    return null;
+  }
+
+  function Harness() {
+    const [version, setVersion] = useState(1);
+    const [, setTick] = useState(0);
+    const machines = [machine(ME, "studio", { workspaces: [manualView("w1", "first"), manualView("w2", "fac", "working", { factory: { run: "o__r__1__1" } })] })];
+    const records = [
+      workspace(ME, "w1", "first"),
+      terminal(ME, "t-w1", "w1"),
+      session(ME, "s-w1", "w1", "t-w1", "idle", { version }),
+      workspace(ME, "w2", "fac"),
+      terminal(ME, "t-w2", "w2"),
+      session(ME, "s-w2", "w2", "t-w2", "working"),
+    ];
+    return (
+      <>
+        <button type="button" onClick={() => setVersion((v) => v + 1)}>
+          Bump
+        </button>
+        <button type="button" onClick={() => setTick((t) => t + 1)}>
+          Rerender
+        </button>
+        {withFleet(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+            <Probe />
+          </Shell.Provider>,
+          fleet({ factory: busy, records }, { machines }),
+        )}
+      </>
+    );
+  }
+
+  afterEach(() => vi.useRealTimers());
+
+  it("reads a manual workspace's PR once for every caller, and again only when its records' version changes", async () => {
+    const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
+    const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
+    await renderApp(<Harness />, "/flow");
+    await waitFor(() => expect(reads("w1")).toBe(1));
+    fireEvent.click(screen.getByRole("button", { name: "Rerender" }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(reads("w1")).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: "Bump" }));
+    await waitFor(() => expect(reads("w1")).toBe(2));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    act(() => vi.advanceTimersByTime(30 * 60_000));
+    await act(async () => {});
+    expect(reads("w1")).toBe(2);
+    expect(reads("w2")).toBe(0);
   });
 });

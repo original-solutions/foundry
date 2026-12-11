@@ -1,0 +1,344 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FactoryWaiting, HeldUp, LiveRun, Project, SessionState, TerminalState } from "../api";
+import type { MachineView, SessionView, WorkspaceView } from "../fleet";
+import { TerminalActions } from "../TerminalMenu";
+import { heldUp, liveRun, ME } from "../test-fixtures";
+import { fakeDaemon } from "../test-utils";
+import { FlowCard } from "./FlowCard";
+import type { Column, FlowCard as Placed, FlowTerminal } from "./place";
+
+const NOW = 1_800_000_000_000;
+const MIN = 60_000;
+
+const projects: Project[] = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"].map((name, i) => ({ id: `p${i}`, name, repo: "https://github.com/o/r" }));
+
+const studio: MachineView = { id: ME, name: "foundry-studio", listed: true, status: "online", sample: null, workspaces: [] };
+
+function view(extra: Partial<WorkspaceView> = {}): WorkspaceView {
+  return { id: "w1", name: "login-fix", branch: "login-fix", base: "main", project: "alpha", projectId: "p0", sessions: [], shells: [], ...extra };
+}
+
+function placed(extra: Partial<Placed> = {}): Placed {
+  return { key: "k", kind: "manual", column: "building", project: "p0", title: "login-fix", workspaces: [], terminals: [], items: [], feedbackWaiting: false, dead: false, waitsForGateSlot: false, blocked: false, ...extra };
+}
+
+function runCard(item: LiveRun, column: Column, extra: Partial<Placed> = {}): Placed {
+  return placed({ key: item.run, kind: "run", column, issue: 42, issueUrl: "https://github.com/o/r/issues/42", title: item.title, run: { item }, ...extra });
+}
+
+const held = (item: HeldUp, extra: Partial<Placed> = {}): Placed =>
+  placed({ key: item.run, kind: "run", column: "need", issue: 42, issueUrl: "https://github.com/o/r/issues/42", title: item.title ?? "", run: { item, held: item.kind }, ...extra });
+
+const readyCard = (entry: FactoryWaiting, blocked = false): Placed =>
+  placed({ key: `p0#${entry.issue}`, kind: "ready", column: "next", issue: entry.issue, issueUrl: `https://github.com/o/r/issues/${entry.issue}`, title: entry.title, ready: entry, blocked });
+
+const sessionRow = (state: SessionState, extra: Partial<Extract<FlowTerminal, { kind: "session" }>> = {}): FlowTerminal => ({
+  kind: "session",
+  terminal: "t1",
+  session: "s1",
+  state,
+  since: NOW - 14 * MIN,
+  model: "opus",
+  machine: studio,
+  workspace: "w1",
+  ...extra,
+});
+
+const shellRow = (state: TerminalState, exitCode: number | null = null): FlowTerminal => ({ kind: "shell", terminal: "t2", state, exitCode, machine: studio, workspace: "w1" });
+
+function client() {
+  return new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false } } });
+}
+
+function show(card: Placed, opts: { typical?: number; machines?: MachineView[]; wrap?: (ui: ReactNode) => ReactNode } = {}) {
+  const ui = <FlowCard card={card} now={NOW} projects={projects} machines={opts.machines ?? [studio]} typical={opts.typical} />;
+  render(<QueryClientProvider client={client()}>{opts.wrap ? opts.wrap(ui) : ui}</QueryClientProvider>);
+  return screen.getByRole("article");
+}
+
+const rows = (card: HTMLElement) => within(card).getAllByRole("listitem");
+const dot = (row: HTMLElement) => row.querySelector("[data-dot]") as HTMLElement;
+
+beforeEach(() => {
+  fakeDaemon({});
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("flow card box", () => {
+  it("is an article named by its title with the card padding, radius, fill and stroke", () => {
+    const card = show(placed());
+    expect(screen.getByRole("article", { name: "login-fix" })).toBe(card);
+    for (const c of ["p-3", "rounded-lg", "bg-(--flow-card)", "border-(--flow-border)"]) expect(card.className).toContain(c);
+  });
+});
+
+describe("flow card session rows", () => {
+  const cases: [SessionState, string, string, string][] = [
+    ["working", "Working", "bg-(--flow-accent)", "text-(--flow-accent)"],
+    ["starting", "Starting", "bg-(--flow-accent)", "text-(--flow-accent)"],
+    ["waiting_for_you", "Waiting for you", "bg-(--flow-warn)", "text-(--flow-warn)"],
+    ["failed", "Failed", "bg-(--flow-err)", "text-(--flow-err)"],
+    ["stuck", "Stuck", "bg-(--flow-err)", "text-(--flow-err)"],
+    ["idle", "Idle", "bg-(--flow-dim)", "text-(--flow-muted)"],
+    ["finished", "Ended", "bg-(--flow-dim)", "text-(--flow-muted)"],
+  ];
+
+  it.each(cases)("shows %s as %s with its colours and its age", (state, label, dotColour, labelColour) => {
+    const card = show(placed({ terminals: [sessionRow(state)] }));
+    const row = rows(card)[0];
+    expect(within(row).getByText("claude")).toBeDefined();
+    expect(within(row).getByText(label).className).toContain(labelColour);
+    expect(dot(row).className).toContain(dotColour);
+    expect(within(row).getByText("14m")).toBeDefined();
+  });
+
+  it("shows an unreachable session with a dim dot, a muted label and no age", () => {
+    const row = rows(show(placed({ terminals: [sessionRow("unreachable")] })))[0];
+    expect(within(row).getByText("Unreachable").className).toContain("text-(--flow-muted)");
+    expect(dot(row).className).toContain("bg-(--flow-dim)");
+    expect(within(row).queryByText("14m")).toBeNull();
+  });
+
+  it("shows the gate attempt for a session of a run that holds a gate slot", () => {
+    const item = liveRun({ step: "pr-open", gating: true, holds_gate: true, gate_retries_used: 1 });
+    const row = rows(show(runCard(item, "gate", { terminals: [sessionRow("idle")] })))[0];
+    expect(within(row).getByText("Gate · attempt 2").className).toContain("text-(--flow-muted)");
+    expect(dot(row).className).toContain("bg-(--flow-warn)");
+  });
+
+  it("shows the session's own label while its run waits for a gate slot", () => {
+    const item = liveRun({ step: "pr-open", gating: true, holds_gate: false });
+    const row = rows(show(runCard(item, "gate", { terminals: [sessionRow("idle")], waitsForGateSlot: true })))[0];
+    expect(within(row).getByText("Idle")).toBeDefined();
+    expect(within(row).queryByText(/Gate · attempt/)).toBeNull();
+  });
+
+  it("shows Done for an idle session of a run in Ready for merge", () => {
+    const row = rows(show(runCard(liveRun({ step: "pr-open" }), "merge", { terminals: [sessionRow("idle")] })))[0];
+    expect(within(row).getByText("Done").className).toContain("text-(--flow-ok)");
+    expect(dot(row).className).toContain("bg-(--flow-ok)");
+  });
+
+  it("shows the model in mono dim, hidden by a container query under 200px", () => {
+    const card = show(placed({ terminals: [sessionRow("working", { model: "sonnet" })] }));
+    expect(card.className).toContain("@container");
+    const model = within(card).getByText("sonnet");
+    for (const c of ["font-flow-mono", "text-[10px]", "text-(--flow-dim)", "@max-[200px]:hidden"]) expect(model.className).toContain(c);
+  });
+});
+
+describe("flow card shell rows", () => {
+  it.each([
+    ["running", "Open"],
+    ["exited", "Ended"],
+    ["unreachable", "Unreachable"],
+  ] as [TerminalState, string][])("shows a %s shell as %s with no age", (state, label) => {
+    const row = rows(show(placed({ terminals: [shellRow(state, state === "exited" ? 1 : null)] })))[0];
+    expect(within(row).getByText("shell").className).toContain("text-(--flow-muted)");
+    expect(within(row).getByText(label).className).toContain("text-(--flow-muted)");
+    expect(dot(row).className).toContain("bg-(--flow-dim)");
+    expect(row.textContent).not.toMatch(/\d+m/);
+  });
+
+  it("gives a ready card no terminal rows", () => {
+    expect(within(show(readyCard({ issue: 7, title: "Ship it", reason: "ready", run: null }))).queryAllByRole("listitem")).toEqual([]);
+  });
+});
+
+describe("flow card head", () => {
+  it.each([
+    [0, "text-[#E8618C]", "bg-[#E8618C26]", "AL"],
+    [4, "text-[#5B8DEF]", "bg-[#5B8DEF26]", "EP"],
+    [5, "text-[#E8618C]", "bg-[#E8618C26]", "ZE"],
+  ])("colours the chip of the project at position %i", (at, text, fill, initials) => {
+    const chip = within(show(placed({ project: `p${at}` }))).getByText(initials);
+    expect(chip.className).toContain(text);
+    expect(chip.className).toContain(fill);
+  });
+
+  it("links the issue in muted and the PR in ok, in a new tab, underlined on hover only", () => {
+    const card = show(runCard(liveRun({ title: "Fix login", pr_url: "https://github.com/o/r/pull/77" }), "merge", { prUrl: "https://github.com/o/r/pull/77" }));
+    const issue = within(card).getByRole("link", { name: "#42" });
+    expect(issue.getAttribute("href")).toBe("https://github.com/o/r/issues/42");
+    expect(issue.getAttribute("target")).toBe("_blank");
+    expect(issue.className).toContain("text-(--flow-muted)");
+    expect(issue.className).toContain("hover:underline");
+    const pr = within(card).getByRole("link", { name: "PR #77" });
+    expect(pr.getAttribute("href")).toBe("https://github.com/o/r/pull/77");
+    expect(pr.getAttribute("target")).toBe("_blank");
+    expect(pr.className).toContain("text-(--flow-ok)");
+    expect(pr.className).toContain("hover:underline");
+  });
+
+  it("shows only the chip on a manual card whose branch names no issue", () => {
+    const card = show(placed({ workspaces: [{ workspace: view(), machine: studio }] }));
+    expect(within(card).queryByRole("link")).toBeNull();
+    expect(within(card).getByText("AL")).toBeDefined();
+  });
+
+  it.each([
+    ["t3/1262", "1262"],
+    ["fac/1262-1", "1262"],
+  ])("links the issue a manual card's branch %s names", (branch, issue) => {
+    const card = show(placed({ workspaces: [{ workspace: view({ branch }), machine: studio }] }));
+    expect(within(card).getByRole("link", { name: `#${issue}` }).getAttribute("href")).toBe(`https://github.com/o/r/issues/${issue}`);
+  });
+});
+
+describe("flow card title", () => {
+  it("shows a run's title, in Inter 13 on an 18px line", () => {
+    const title = within(show(runCard(liveRun({ title: "Fix login" }), "building"))).getByRole("heading", { name: "Fix login" });
+    expect(title.className).toContain("text-[13px]");
+    expect(title.className).toContain("leading-[18px]");
+  });
+
+  it("shows a held run's title, else its issue", () => {
+    expect(within(show(held(heldUp({ title: "Held work" })))).getByRole("heading", { name: "Held work" })).toBeDefined();
+  });
+
+  it("falls back to the issue number when a held run has no title", () => {
+    expect(within(show(held(heldUp()))).getByRole("heading", { name: "#42" })).toBeDefined();
+  });
+
+  it("shows a manual card's lead session title, else its workspace name", () => {
+    const sessions: SessionView[] = [{ id: "s1", model: "opus", name: "claude", state: "working", terminal: "t1", title: "Tidy the login page" }];
+    const lead = sessionRow("working");
+    expect(within(show(placed({ workspaces: [{ workspace: view({ sessions }), machine: studio }], terminals: [lead], lead }))).getByRole("heading", { name: "Tidy the login page" })).toBeDefined();
+  });
+
+  it("shows the workspace name when the lead session has no title", () => {
+    const sessions: SessionView[] = [{ id: "s1", model: "opus", name: "claude", state: "working", terminal: "t1" }];
+    const lead = sessionRow("working");
+    expect(within(show(placed({ workspaces: [{ workspace: view({ sessions }), machine: studio }], terminals: [lead], lead }))).getByRole("heading", { name: "login-fix" })).toBeDefined();
+  });
+});
+
+describe("flow card meta", () => {
+  const meta = (card: HTMLElement) => card.querySelector("[data-meta]") as HTMLElement;
+
+  it("shows the machine's full name and the minutes used, all in dim", () => {
+    const m = meta(show(runCard(liveRun({ minutes_used: 75 }), "building")));
+    expect(within(m).getByText("foundry-studio").className).toContain("text-(--flow-dim)");
+    expect(within(m).getByText("1h 15m").className).toContain("text-(--flow-dim)");
+  });
+
+  it("shows a Vims run's host workspace and what it waits on", () => {
+    const m = meta(show(runCard(liveRun({ host: { kind: "vims", workspace: "vw-3", unreachable: false, waits_on: "a template" } }), "building")));
+    expect(within(m).getByText("vw-3 waits on a template")).toBeDefined();
+  });
+
+  it("adds the attempt while gating", () => {
+    const m = meta(show(runCard(liveRun({ step: "pr-open", gating: true, holds_gate: true, gate_retries_used: 2, minutes_used: 9 }), "gate")));
+    expect(within(m).getByText("foundry-studio · attempt 3")).toBeDefined();
+  });
+
+  it("adds gate passed in Ready for merge", () => {
+    expect(within(meta(show(runCard(liveRun({ step: "pr-open" }), "merge")))).getByText("foundry-studio · gate passed")).toBeDefined();
+  });
+
+  it("says it waits for a gate slot, with a dash for the time", () => {
+    const m = meta(show(runCard(liveRun({ step: "pr-open", gating: true, minutes_used: 9 }), "gate", { waitsForGateSlot: true })));
+    expect(within(m).getByText("waiting for a gate slot")).toBeDefined();
+    expect(within(m).getByText("—")).toBeDefined();
+    expect(within(m).queryByText("9m")).toBeNull();
+  });
+
+  it("says it waits for a feedback slot", () => {
+    expect(within(meta(show(runCard(liveRun({ step: "pr-open" }), "merge", { feedbackWaiting: true })))).getByText("waiting for a feedback slot")).toBeDefined();
+  });
+
+  it("marks a dead run in err before the time", () => {
+    const m = meta(show(runCard(liveRun({ minutes_used: 5 }), "building", { dead: true })));
+    expect(within(m).getByText("dead").className).toContain("text-(--flow-err)");
+    expect(m.textContent).toMatch(/dead.*5m/);
+  });
+
+  it("shows a ready entry's priority", () => {
+    expect(within(meta(show(readyCard({ issue: 7, title: "a", reason: "r", run: null, high_priority: true })))).getByText("high priority")).toBeDefined();
+  });
+
+  it("shows normal for a ready entry without high priority", () => {
+    expect(within(meta(show(readyCard({ issue: 7, title: "a", reason: "r", run: null })))).getByText("normal")).toBeDefined();
+  });
+
+  it("names one blocker", () => {
+    expect(within(meta(show(readyCard({ issue: 7, title: "a", reason: "r", run: null, blocked_by: [{ number: 3 }] }, true)))).getByText("after #3 lands")).toBeDefined();
+  });
+
+  it("names several blockers, one in another repo", () => {
+    const entry = { issue: 7, title: "a", reason: "r", run: null, blocked_by: [{ number: 3 }, { repo: "acme/tools", number: 9 }] };
+    expect(within(meta(show(readyCard(entry, true)))).getByText("after #3, acme/tools#9 land")).toBeDefined();
+  });
+
+  it("leaves the meta out of a Need you card", () => {
+    expect(meta(show(runCard(liveRun({ minutes_used: 5 }), "need")))).toBeNull();
+  });
+});
+
+describe("flow card progress", () => {
+  const bar = (card: HTMLElement) => within(card).queryByRole("progressbar");
+
+  it("fills to the share of the typical time in accent", () => {
+    const fill = bar(show(runCard(liveRun({ minutes_used: 15 }), "building"), { typical: 60 }))?.firstElementChild as HTMLElement;
+    expect(fill.style.width).toBe("25%");
+    expect(fill.className).toContain("bg-(--flow-accent)");
+  });
+
+  it("caps at full in warn past the typical time", () => {
+    const fill = bar(show(runCard(liveRun({ minutes_used: 90 }), "building"), { typical: 60 }))?.firstElementChild as HTMLElement;
+    expect(fill.style.width).toBe("100%");
+    expect(fill.className).toContain("bg-(--flow-warn)");
+  });
+
+  it("is always warn in Gate", () => {
+    const fill = bar(show(runCard(liveRun({ step: "pr-open", gating: true, holds_gate: true, minutes_used: 6 }), "gate"), { typical: 60 }))?.firstElementChild as HTMLElement;
+    expect(fill.style.width).toBe("10%");
+    expect(fill.className).toContain("bg-(--flow-warn)");
+  });
+
+  it("has no bar when the project has no typical time", () => {
+    expect(bar(show(runCard(liveRun({ minutes_used: 15 }), "building")))).toBeNull();
+  });
+});
+
+describe("flow card menu", () => {
+  const actions = (ui: ReactNode) => (
+    <TerminalActions machines={[studio]} stale={false} onOpen={() => {}} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => {}} onNewSession={() => {}}>
+      {ui}
+    </TerminalActions>
+  );
+  const fleetWorkspace = view({ id: "w1", name: "login-fix" });
+  const onFleet: MachineView = { ...studio, workspaces: [fleetWorkspace] };
+  const entries = () => screen.getAllByRole("menuitem").map((m) => m.textContent);
+
+  it("offers today's workspace entries on a manual card", () => {
+    const card = show(placed({ workspaces: [{ workspace: fleetWorkspace, machine: onFleet }] }), { machines: [onFleet], wrap: actions });
+    fireEvent.contextMenu(card);
+    expect(entries()).toEqual(["Changes in login-fix", "New session in login-fix", "New shell in login-fix", "Archive login-fix"]);
+  });
+
+  it("adds Stop for a live run, which asks before it stops", () => {
+    const card = show(runCard(liveRun({ run: "o__r__42__1" }), "building", { workspaces: [{ workspace: fleetWorkspace, machine: onFleet }] }), { machines: [onFleet], wrap: actions });
+    fireEvent.contextMenu(card);
+    expect(entries()).toEqual(["Changes in login-fix", "New session in login-fix", "New shell in login-fix", "Archive login-fix", "Stop"]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Stop" }));
+    fireEvent.click(screen.getByRole("button", { name: "Stop #42" }));
+    expect(screen.getByText("Stop run #42? It goes stuck on the holder's next pass.")).toBeDefined();
+  });
+
+  it("offers only Stop for a run with no fleet workspace", () => {
+    const card = show(runCard(liveRun({ run: "o__r__42__1" }), "building"), { wrap: actions });
+    fireEvent.contextMenu(card);
+    expect(entries()).toEqual(["Stop"]);
+  });
+
+  it("opens no menu on a ready card", () => {
+    const card = show(readyCard({ issue: 7, title: "a", reason: "r", run: null }), { wrap: actions });
+    fireEvent.contextMenu(card);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+});
