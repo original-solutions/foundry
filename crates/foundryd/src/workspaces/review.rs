@@ -22,12 +22,14 @@ use serde_json::Value;
 
 const LIMIT: Duration = Duration::from_secs(50 * 60);
 const POST_TIME: Duration = Duration::from_secs(2 * 60);
+const PREPARE_TIME: Duration = Duration::from_secs(10 * 60);
 const ARGUMENT_LIMIT: usize = 128 * 1024 - 1;
 const POLL: Duration = Duration::from_millis(10);
 const SCRATCH: &str = ".factory";
 const PYTHON: &str = "python3";
 const GIT: &str = "git";
 const RESULT: &str = ".factory/review-result.txt";
+const REVIEWED: &str = ".factory/review-reviewed.txt";
 const STATE: &str = ".factory/review-state.json";
 const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
 const REVIEW_FILE: &str = ".review.md";
@@ -67,6 +69,13 @@ impl Tools {
             token: std::env::var(REVIEW_TOKEN_VAR)
                 .ok()
                 .filter(|token| !token.is_empty()),
+        }
+    }
+
+    fn tokenless() -> Self {
+        Tools {
+            token: None,
+            ..Tools::system()
         }
     }
 
@@ -190,11 +199,63 @@ struct Posted {
     last: String,
 }
 
-pub fn command(request: &Path) -> ExitCode {
-    ExitCode::from(round_here(request, &Tools::system()))
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    Whole,
+    Prepare,
+    Review,
+    Post,
 }
 
-fn round_here(request: &Path, tools: &Tools) -> u8 {
+impl Mode {
+    fn reserve(self) -> Duration {
+        match self {
+            Mode::Whole | Mode::Review => POST_TIME,
+            Mode::Prepare | Mode::Post => Duration::ZERO,
+        }
+    }
+
+    fn tools(self) -> Tools {
+        let tools = match self {
+            Mode::Review => Tools::tokenless(),
+            _ => Tools::system(),
+        };
+        let limit = match self {
+            Mode::Whole | Mode::Review => LIMIT,
+            Mode::Prepare => PREPARE_TIME,
+            Mode::Post => POST_TIME,
+        };
+        Tools { limit, ..tools }
+    }
+}
+
+fn parse_args(args: &[String]) -> Result<(Mode, PathBuf), String> {
+    match args {
+        [request] => Ok((Mode::Whole, PathBuf::from(request))),
+        [mode, request] => {
+            let mode = match mode.as_str() {
+                "prepare" => Mode::Prepare,
+                "review" => Mode::Review,
+                "post" => Mode::Post,
+                other => return Err(format!("{other} is not a mode: prepare, review or post")),
+            };
+            Ok((mode, PathBuf::from(request)))
+        }
+        _ => Err("expected a request file, or a mode and a request file".to_string()),
+    }
+}
+
+pub fn command(args: &[String]) -> ExitCode {
+    match parse_args(args) {
+        Ok((mode, request)) => ExitCode::from(round_here(mode, &request, &mode.tools())),
+        Err(why) => {
+            eprintln!("foundryd review-round: {why}");
+            ExitCode::from(NOT_STARTED)
+        }
+    }
+}
+
+fn round_here(mode: Mode, request: &Path, tools: &Tools) -> u8 {
     let dir = match std::env::current_dir() {
         Ok(dir) => dir,
         Err(error) => {
@@ -206,7 +267,7 @@ fn round_here(request: &Path, tools: &Tools) -> u8 {
         eprintln!("foundryd review-round: the watchdog cannot be started: {error}");
         return NOT_STARTED;
     }
-    run(request, &dir, tools, &mut std::io::stdout().lock())
+    run_mode(mode, request, &dir, tools, &mut std::io::stdout().lock())
 }
 
 fn watch() -> nix::Result<()> {
@@ -267,15 +328,29 @@ fn report(group: u32) {
     }
 }
 
+#[cfg(test)]
 fn run(request: &Path, dir: &Path, tools: &Tools, out: &mut dyn Write) -> u8 {
+    run_mode(Mode::Whole, request, dir, tools, out)
+}
+
+fn run_mode(mode: Mode, request: &Path, dir: &Path, tools: &Tools, out: &mut dyn Write) -> u8 {
     if let Err(error) = plain_dir(dir, Path::new(SCRATCH)) {
         eprintln!("foundryd review-round: {SCRATCH} is not a plain folder: {error}");
         return WRITE_FAILED;
     }
     let result = dir.join(RESULT);
-    if let Err(error) = remove(&result) {
-        eprintln!("foundryd review-round: an earlier result cannot be removed: {error}");
-        return WRITE_FAILED;
+    let reviewed = dir.join(REVIEWED);
+    let stale: &[&Path] = match mode {
+        Mode::Whole => &[&result],
+        Mode::Prepare => &[&result, &reviewed],
+        Mode::Review => &[&reviewed],
+        Mode::Post => &[],
+    };
+    for path in stale {
+        if let Err(error) = remove(path) {
+            eprintln!("foundryd review-round: an earlier result cannot be removed: {error}");
+            return WRITE_FAILED;
+        }
     }
     let request = match read_request(&dir.join(request)) {
         Ok(request) => request,
@@ -288,11 +363,32 @@ fn run(request: &Path, dir: &Path, tools: &Tools, out: &mut dyn Write) -> u8 {
         request: &request,
         dir,
         tools,
+        mode,
         started: tools.clock.now(),
     };
-    let ended = round.steps();
-    let text = tools.hide(ended.render(&request.head));
-    if let Err(error) = write_result(&result, &text) {
+    let (code, text, target) = match mode {
+        Mode::Whole => {
+            let ended = round.steps();
+            (ended.code, ended.render(&request.head), Some(&result))
+        }
+        Mode::Prepare => match round.prepare() {
+            Ok(()) => (DONE, "ready\n".to_string(), None),
+            Err(ended) => (ended.code, ended.render(&request.head), Some(&result)),
+        },
+        Mode::Review => {
+            let code = round.reviewing();
+            let text = format!("commit: {}\nexit: {code}\n", request.head);
+            (code, text, Some(&reviewed))
+        }
+        Mode::Post => match round.posting() {
+            Ok(ended) => (ended.code, ended.render(&request.head), Some(&result)),
+            Err(code) => return code,
+        },
+    };
+    let text = tools.hide(text);
+    if let Some(target) = target
+        && let Err(error) = write_result(target, &text)
+    {
         eprintln!("foundryd review-round: the result cannot be written: {error}");
         return WRITE_FAILED;
     }
@@ -300,7 +396,7 @@ fn run(request: &Path, dir: &Path, tools: &Tools, out: &mut dyn Write) -> u8 {
         eprintln!("foundryd review-round: the result cannot be printed: {error}");
         return WRITE_FAILED;
     }
-    ended.code
+    code
 }
 
 fn read_request(path: &Path) -> Result<Request, String> {
@@ -405,33 +501,17 @@ struct Round<'a> {
     request: &'a Request,
     dir: &'a Path,
     tools: &'a Tools,
+    mode: Mode,
     started: Duration,
 }
 
 impl Round<'_> {
     fn steps(&self) -> Ended {
-        match self.review_file_changed() {
-            Ok(false) => {}
-            Ok(true) => return Ended::before_state(FILE_CHANGED),
-            Err(code) => return Ended::before_state(code),
-        }
-        let state = match self.pr_state() {
+        let state = match self.gate() {
             Ok(state) => state,
-            Err(code) => return Ended::before_state(code),
+            Err(ended) => return ended,
         };
-        let line = match &state {
-            Some(state) => format!(
-                "round {} head {} settled {}",
-                state.round,
-                one_line(&state.head),
-                state
-                    .findings
-                    .iter()
-                    .filter(|f| f.status == "settled")
-                    .count()
-            ),
-            None => "none".to_string(),
-        };
+        let line = state_line(state.as_ref());
         let (code, findings, last) = match self.after_state(state.as_ref()) {
             Ok(posted) => (posted.code, posted.findings, Some(posted.last)),
             Err(code) => (code, Vec::new(), None),
@@ -444,7 +524,23 @@ impl Round<'_> {
         }
     }
 
-    fn after_state(&self, state: Option<&State>) -> Result<Posted, u8> {
+    fn gate(&self) -> Result<Option<State>, Ended> {
+        match self.review_file_changed() {
+            Ok(false) => {}
+            Ok(true) => return Err(Ended::before_state(FILE_CHANGED)),
+            Err(code) => return Err(Ended::before_state(code)),
+        }
+        self.pr_state().map_err(Ended::before_state)
+    }
+
+    fn branch(&self) -> String {
+        format!(
+            "review/{}-{}-{}",
+            self.request.issue, self.request.attempt, self.request.k
+        )
+    }
+
+    fn unchanged(&self, state: Option<&State>) -> Result<(), u8> {
         if let Some(state) = state
             && state.head.eq_ignore_ascii_case(&self.request.head)
             && state
@@ -454,21 +550,104 @@ impl Round<'_> {
         {
             return Err(NO_CHANGE);
         }
-        let branch = format!(
-            "review/{}-{}-{}",
-            self.request.issue, self.request.attempt, self.request.k
-        );
+        Ok(())
+    }
+
+    fn prepare(&self) -> Result<(), Ended> {
+        let state = self.gate()?;
+        let line = state_line(state.as_ref());
+        self.unchanged(state.as_ref())
+            .and_then(|()| self.make_branch(&self.branch()))
+            .map_err(|code| Ended {
+                code,
+                state: Some(line),
+                findings: Vec::new(),
+                last: None,
+            })
+    }
+
+    fn reviewing(&self) -> u8 {
+        let branch = self.branch();
+        let outcome = self
+            .resolve(&branch, BRANCH_FAILED)
+            .and_then(|head| {
+                if head == self.request.head {
+                    Ok(())
+                } else {
+                    eprintln!(
+                        "foundryd review-round: {branch} names something other than the head"
+                    );
+                    Err(BRANCH_FAILED)
+                }
+            })
+            .and_then(|()| self.review(&branch))
+            .and_then(|verdict| verdict_code(&verdict));
+        outcome.unwrap_or_else(|code| code)
+    }
+
+    fn posting(&self) -> Result<Ended, u8> {
+        let text = fs::read_to_string(self.dir.join(REVIEWED)).map_err(|error| {
+            eprintln!("foundryd review-round: the reviewed file cannot be read: {error}");
+            NOT_STARTED
+        })?;
+        let reviewed = parse_reviewed(&text, &self.request.head).ok_or_else(|| {
+            eprintln!("foundryd review-round: the reviewed file is not for this head");
+            NOT_STARTED
+        })?;
+        let state = match self.saved_state() {
+            Ok(state) => state,
+            Err(code) => return Ok(Ended::before_state(code)),
+        };
+        let line = state_line(state.as_ref());
+        let (code, findings, last) = match self.after_review(reviewed) {
+            Ok(posted) => (posted.code, posted.findings, Some(posted.last)),
+            Err(code) => (code, Vec::new(), None),
+        };
+        Ok(Ended {
+            code,
+            state: Some(line),
+            findings,
+            last,
+        })
+    }
+
+    fn after_review(&self, reviewed: u8) -> Result<Posted, u8> {
+        if !matches!(reviewed, DONE | OPEN | INCOMPLETE) {
+            return Err(reviewed);
+        }
+        if reviewed == INCOMPLETE {
+            return Err(INCOMPLETE);
+        }
+        let verdict = self.read_verdict()?;
+        verdict_code(&verdict)?;
+        let (url, moved) = self.post()?;
+        Ok(summary(
+            &verdict,
+            if moved { STALE } else { reviewed },
+            &url,
+        ))
+    }
+
+    fn saved_state(&self) -> Result<Option<State>, u8> {
+        let bytes = fs::read(self.dir.join(STATE)).map_err(|error| {
+            eprintln!("foundryd review-round: the state file cannot be read: {error}");
+            STATE_FAILED
+        })?;
+        if bytes.iter().all(u8::is_ascii_whitespace) {
+            return Ok(None);
+        }
+        serde_json::from_slice::<Option<State>>(&bytes).map_err(|error| {
+            eprintln!("foundryd review-round: the state file does not parse: {error}");
+            STATE_FAILED
+        })
+    }
+
+    fn after_state(&self, state: Option<&State>) -> Result<Posted, u8> {
+        self.unchanged(state)?;
+        let branch = self.branch();
         self.make_branch(&branch)?;
         let verdict = self.review(&branch)?;
-        let code = match verdict.status.as_str() {
-            "done" => DONE,
-            "open" => OPEN,
-            "incomplete" => return Err(INCOMPLETE),
-            _ => {
-                eprintln!("foundryd review-round: review wrote an unknown status");
-                return Err(REVIEW_FAILED);
-            }
-        };
+        let code = verdict_code(&verdict)?;
         let (url, moved) = self.post()?;
         Ok(summary(&verdict, if moved { STALE } else { code }, &url))
     }
@@ -596,14 +775,17 @@ impl Round<'_> {
             eprintln!("foundryd review-round: review exited {code:?}");
             return Err(REVIEW_FAILED);
         }
-        let bytes = fs::read(&verdict).map_err(|error| {
-            eprintln!("foundryd review-round: review wrote no verdict: {error}");
-            REVIEW_FAILED
-        })?;
-        serde_json::from_slice(&bytes).map_err(|error| {
-            eprintln!("foundryd review-round: the verdict does not parse: {error}");
-            REVIEW_FAILED
-        })
+        read_verdict_file(&verdict)
+    }
+
+    fn read_verdict(&self) -> Result<Verdict, u8> {
+        let path = plain_dir(self.dir, &self.request.out)
+            .map(|out| out.join("verdict.json"))
+            .map_err(|error| {
+                eprintln!("foundryd review-round: the output folder cannot be read: {error}");
+                REVIEW_FAILED
+            })?;
+        read_verdict_file(&path)
     }
 
     fn post(&self) -> Result<(String, bool), u8> {
@@ -666,7 +848,7 @@ impl Round<'_> {
         let budget = if last {
             self.tools.limit
         } else {
-            self.tools.limit.saturating_sub(POST_TIME)
+            self.tools.limit.saturating_sub(self.mode.reserve())
         };
         let spent = self.tools.clock.now().saturating_sub(self.started);
         let left = budget.saturating_sub(spent);
@@ -680,6 +862,9 @@ impl Round<'_> {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0);
+        if self.mode == Mode::Review {
+            command.env_remove(REVIEW_TOKEN_VAR);
+        }
         let child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
@@ -706,6 +891,54 @@ impl Round<'_> {
             }
         }
     }
+}
+
+fn read_verdict_file(path: &Path) -> Result<Verdict, u8> {
+    let bytes = fs::read(path).map_err(|error| {
+        eprintln!("foundryd review-round: review wrote no verdict: {error}");
+        REVIEW_FAILED
+    })?;
+    serde_json::from_slice(&bytes).map_err(|error| {
+        eprintln!("foundryd review-round: the verdict does not parse: {error}");
+        REVIEW_FAILED
+    })
+}
+
+fn verdict_code(verdict: &Verdict) -> Result<u8, u8> {
+    match verdict.status.as_str() {
+        "done" => Ok(DONE),
+        "open" => Ok(OPEN),
+        "incomplete" => Err(INCOMPLETE),
+        _ => {
+            eprintln!("foundryd review-round: review wrote an unknown status");
+            Err(REVIEW_FAILED)
+        }
+    }
+}
+
+fn state_line(state: Option<&State>) -> String {
+    match state {
+        Some(state) => format!(
+            "round {} head {} settled {}",
+            state.round,
+            one_line(&state.head),
+            state
+                .findings
+                .iter()
+                .filter(|f| f.status == "settled")
+                .count()
+        ),
+        None => "none".to_string(),
+    }
+}
+
+fn parse_reviewed(text: &str, head: &str) -> Option<u8> {
+    let rest = text.strip_prefix(&format!("commit: {head}\nexit: "))?;
+    let code = rest.strip_suffix('\n')?;
+    if code.is_empty() || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    code.parse().ok()
 }
 
 enum Waited {
@@ -1717,7 +1950,11 @@ exit 0
             {
                 tools.limit = Duration::from_millis(ms);
             }
-            std::process::exit(i32::from(round_here(Path::new("request.json"), &tools)));
+            std::process::exit(i32::from(round_here(
+                Mode::Whole,
+                Path::new("request.json"),
+                &tools,
+            )));
         }
 
         #[test]
@@ -2240,7 +2477,7 @@ exit 0
                 crate::Cli::try_parse_from(["foundryd", "review-round", "req.json"]).unwrap();
             assert!(matches!(
                 parsed.command,
-                crate::Command::ReviewRound { request } if request == Path::new("req.json")
+                crate::Command::ReviewRound { args } if args == ["req.json"]
             ));
             let cli = crate::Cli::command();
             let sub = cli
