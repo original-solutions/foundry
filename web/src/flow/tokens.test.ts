@@ -7,8 +7,8 @@ import { describe, expect, it } from "vitest";
 
 const flowDir = import.meta.dirname;
 const fontsDir = join(flowDir, "..", "fonts");
-const css = existsSync(join(flowDir, "flow.css")) ? readFileSync(join(flowDir, "flow.css"), "utf8") : "";
-const versionsText = existsSync(join(fontsDir, "VERSIONS")) ? readFileSync(join(fontsDir, "VERSIONS"), "utf8") : "";
+const css = readFileSync(join(flowDir, "flow.css"), "utf8");
+const versionsText = readFileSync(join(fontsDir, "VERSIONS"), "utf8");
 
 const SPEC_TOKENS: Record<string, string> = {
   "flow-bg": "#0E0F11",
@@ -31,6 +31,14 @@ const SPEC_TOKENS: Record<string, string> = {
   "flow-accent-line": "#C8F06033",
   "flow-shadow": "#00000099",
   "flow-term-ok": "#6FD39B",
+};
+
+const RELEASES: Record<string, { tag: string; url: string }> = {
+  Inter: { tag: "v4.1", url: "https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip" },
+  "JetBrains Mono": {
+    tag: "v2.304",
+    url: "https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip",
+  },
 };
 
 const SPEC_FACES = ["Inter 400", "Inter 500", "Inter 600", "JetBrains Mono 400", "JetBrains Mono 600"];
@@ -121,8 +129,7 @@ describe("the Flow fonts", () => {
     expect(new Set(versions.map((v) => v.file)).size).toBe(5);
     for (const v of versions) {
       expect(v.file).toMatch(/\.woff2$/);
-      expect(v.tag).toMatch(/^v\d/);
-      expect(v.url).toMatch(new RegExp(`^https://github\\.com/[^/]+/[^/]+/releases/download/${v.tag.replace(/\./g, "\\.")}/[^/]+\\.zip$`));
+      expect({ tag: v.tag, url: v.url }, v.file).toEqual(RELEASES[v.family]);
       expect(v.sha256).toMatch(/^[0-9a-f]{64}$/);
       const path = join(fontsDir, v.file);
       expect(existsSync(path), v.file).toBe(true);
