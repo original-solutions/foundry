@@ -478,6 +478,33 @@ describe("need you review fixes", () => {
     expect(primary(within(card).getByRole("button", { name: "Changes" }))).toBe(true);
   });
 
+  it("run_stuck whose item names a terminal shows Retry primary, Changes, and no Open", async () => {
+    fakeDaemon({});
+    const card = await showCard(heldWithLead(heldUp({ run: "o__r__42__1" }), [item("run_stuck", { retryable: true, terminal: "t7" })]));
+    expect(actionsOf(card)).toEqual(["Retry", "Changes"]);
+    expect(primary(within(card).getByRole("button", { name: "Retry" }))).toBe(true);
+  });
+
+  it("run_needs_info whose item names a terminal shows only Changes, primary", async () => {
+    fakeDaemon({});
+    const card = await showCard(heldWithLead(heldUp({ run: "o__r__42__1", kind: "needs_info" }), [item("run_needs_info", { terminal: "t7" })]));
+    expect(actionsOf(card)).toEqual(["Changes"]);
+    expect(primary(within(card).getByRole("button", { name: "Changes" }))).toBe(true);
+  });
+
+  it("marks the Board's attention list stale after a Dismiss", async () => {
+    fakeDaemon({ "POST /api/attention/:id/dismiss": ok });
+    const { client } = await renderApp(
+      <Shell.Provider value={noShell}>
+        <FlowCard card={alertCard(item("setting_overwritten", { id: "d1" }))} now={NOW} projects={projects} machines={[]} typical={undefined} />
+      </Shell.Provider>,
+      "/flow",
+    );
+    client.setQueryData(["attention"], []);
+    fireEvent.click(within(screen.getByRole("article")).getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(client.getQueryState(["attention"])?.isInvalidated).toBe(true));
+  });
+
   it("keeps the second item's Retry, with only the first item's action primary", async () => {
     fakeDaemon({});
     const card = await showCard(heldWithLead(heldUp({ run: "o__r__42__1" }), [item("keyboard_held", { id: "a", terminal: "t7" }), item("run_stuck", { id: "b", retryable: true })]));
