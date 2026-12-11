@@ -633,7 +633,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                         </td>
                       </tr>
                     )}
-                    {isOpen && vimsIds.has(p.id) && (
+                    {isOpen && onGithub(p.repo) && (
                       <tr className="bg-neutral-900/70">
                         <td colSpan={7} className="px-3 pb-3">
                           <FactoryConfigBlock project={p} />
@@ -659,23 +659,38 @@ const problemLine = (problem: ConfigProblem) => (problem.field ? `${problem.fiel
 
 const isProblem = (value: unknown): value is ConfigProblem => typeof value === "object" && value !== null && typeof (value as ConfigProblem).message === "string";
 
+const unanswered = "the answer did not arrive, so a pull request may have been opened: look for a foundry/config-* branch and its pull request on GitHub before proposing again";
+
 class ConfigRefusal extends Error {
   readonly lines: string[];
-  constructor(lines: string[]) {
+  readonly status: number | undefined;
+  constructor(lines: string[], status: number | undefined) {
     super(lines.join("\n"));
     this.lines = lines;
+    this.status = status;
+  }
+  get mayHaveRun() {
+    return this.status === undefined || (this.status >= 500 && this.status !== 503);
   }
 }
+
+type Proposal = { text: string; head: string };
 
 async function readFactoryConfig(project: string): Promise<FactoryConfig> {
   return (await get(configPath(project))) as unknown as FactoryConfig;
 }
 
-async function proposeFactoryConfig(project: string, text: string, head: string): Promise<ConfigProposed> {
-  const { status, json } = await post(configPath(project), { text, head });
+async function proposeFactoryConfig(project: string, proposal: Proposal): Promise<ConfigProposed> {
+  let answer: Awaited<ReturnType<typeof post>>;
+  try {
+    answer = await post(configPath(project), proposal);
+  } catch {
+    throw new ConfigRefusal([unanswered], undefined);
+  }
+  const { status, json } = answer;
   if (status === 200) return json as unknown as ConfigProposed;
   const problems = Array.isArray(json.errors) ? json.errors.filter(isProblem) : [];
-  throw new ConfigRefusal(problems.length > 0 ? problems.map(problemLine) : [refusedBy(status, json).message]);
+  throw new ConfigRefusal(problems.length > 0 ? problems.map(problemLine) : [refusedBy(status, json).message], status);
 }
 
 function FactoryConfigBlock({ project }: { project: Project }) {
@@ -685,29 +700,44 @@ function FactoryConfigBlock({ project }: { project: Project }) {
     retry: false,
     gcTime: 0,
     staleTime: Infinity,
+    refetchOnMount: "always",
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
   return (
     <div data-testid="factory-config-block" className="mt-1 border-t border-neutral-800 pt-3">
       <h4 className="text-xs font-semibold tracking-wide text-neutral-400 uppercase">Factory config</h4>
-      {read.isPending ? (
-        <p className="mt-2 text-xs text-neutral-500">Loading…</p>
-      ) : read.isError ? (
+      {read.isError && (
         <p role="alert" className="mt-2 text-xs text-red-400">
           {read.error.message}
         </p>
+      )}
+      {read.data ? (
+        <ConfigEditor project={project} loaded={read.data} onMoved={() => void read.refetch()} />
       ) : (
-        <ConfigEditor key={read.data.head} project={project} loaded={read.data} />
+        read.isPending && <p className="mt-2 text-xs text-neutral-500">Loading…</p>
       )}
     </div>
   );
 }
 
-function ConfigEditor({ project, loaded }: { project: Project; loaded: FactoryConfig }) {
+function ConfigEditor({ project, loaded, onMoved }: { project: Project; loaded: FactoryConfig; onMoved: () => void }) {
   const [text, setText] = useState(loaded.text);
-  const propose = useMutation({ mutationFn: (sent: string) => proposeFactoryConfig(project.id, sent, loaded.head) });
-  const proposed = propose.isSuccess && propose.variables === text;
+  const [seen, setSeen] = useState(loaded);
+  const [held, setHeld] = useState<string | undefined>(undefined);
+  if (seen !== loaded) {
+    setSeen(loaded);
+    if (text === seen.text) setText(loaded.text);
+  }
+  const propose = useMutation({
+    mutationFn: (proposal: Proposal) => proposeFactoryConfig(project.id, proposal),
+    onSuccess: (_, proposal) => setHeld(proposal.text),
+    onError: (error, proposal) => {
+      if (!(error instanceof ConfigRefusal)) return;
+      if (error.mayHaveRun) setHeld(proposal.text);
+      if (error.status === 409) onMoved();
+    },
+  });
   const refusal = propose.error ? (propose.error instanceof ConfigRefusal ? propose.error.lines : [propose.error.message]) : [];
   return (
     <>
@@ -744,7 +774,12 @@ function ConfigEditor({ project, loaded }: { project: Project; loaded: FactoryCo
         </p>
       )}
       <div className="mt-2 flex justify-end">
-        <button type="button" disabled={text === loaded.text || propose.isPending || proposed} onClick={() => propose.mutate(text)} className={primaryButton}>
+        <button
+          type="button"
+          disabled={text === loaded.text || propose.isPending || text === held}
+          onClick={() => propose.mutate({ text, head: loaded.head })}
+          className={primaryButton}
+        >
           Propose change
         </button>
       </div>
