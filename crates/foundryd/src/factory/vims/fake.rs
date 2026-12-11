@@ -1191,6 +1191,27 @@ mod tests {
         }
 
         #[test]
+        fn a_tty_exec_with_an_empty_or_over_limit_argument_is_refused_and_not_recorded() {
+            let fake = FakeVims::new();
+            for argument in [String::new(), "x".repeat(ARGUMENT_LIMIT + 1)] {
+                let exec = Exec::of(vec!["python3".into(), "-c".into(), argument]);
+                let error = fake.tty("wsp_1", &exec).unwrap_err();
+                let refusal = error.refusal().unwrap_or_else(|| panic!("{error:?}"));
+                assert_eq!(refusal.code, "USAGE", "{error}");
+                assert!(refusal.message.contains("4096"), "{error}");
+            }
+            assert!(fake.ttys().is_empty());
+        }
+
+        #[test]
+        fn a_tty_exec_with_a_split_sized_script_is_accepted() {
+            let fake = FakeVims::new();
+            let exec = Exec::shell(&"x".repeat(ARGUMENT_LIMIT + 1));
+            assert!(fake.tty("wsp_1", &exec).is_ok());
+            assert_eq!(fake.ttys().len(), 1);
+        }
+
+        #[test]
         fn a_refused_exec_takes_no_key_and_spends_no_script() {
             let fake = FakeVims::new();
             fake.on("exec", Reply::ok(real::exec_op("op_1", "wsp_1")));
