@@ -217,7 +217,6 @@ fn write_sample_with(
     )
 }
 
-const REFUSALS_AT_MOST: usize = 20;
 const REASON_AT_MOST: usize = 240;
 
 fn cut(reason: String) -> String {
@@ -245,9 +244,6 @@ fn store_sample(
     let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
     let mut kept = Vec::new();
     for refused in archive_refused {
-        if kept.len() == REFUSALS_AT_MOST {
-            break;
-        }
         if store
             .workspace(refused.workspace)?
             .is_some_and(|w| w.owner == me && !w.deleted)

@@ -232,8 +232,9 @@ impl Tidy {
         last_change: u64,
         unattended: bool,
     ) -> Settled {
-        let mut shipping = match self.workspaces.shipping(id).await {
-            Ok(shipping) => shipping,
+        let (mut shipping, open_by_name) = match self.workspaces.read_shipping(id, unattended).await
+        {
+            Ok(read) => read,
             Err(error) if unattended => return self.refused(id, &error),
             Err(error) => {
                 tracing::debug!(workspace = %id, %error, "a quiet workspace's pull request could not be read");
@@ -249,13 +250,11 @@ impl Tidy {
             Some(pr) if pr.state == PrState::Open => return Settled::Kept,
             _ => {}
         }
-        if !unattended {
+        if !unattended || open_by_name {
             return Settled::Kept;
         }
-        match self.workspaces.open_by_name(id).await {
-            Ok(false) => {}
-            Ok(true) => return Settled::Kept,
-            Err(error) => return self.refused(id, &error),
+        if shipping.unreachable {
+            return self.refused(id, &WorkspaceError::PullRequestUnknown(shipping.branch));
         }
         let running = self.running.clone();
         match self
@@ -350,18 +349,6 @@ impl Workspaces {
             inner.archive(id, false, running, Some(quiet)).await
         })
         .await
-    }
-
-    pub(super) async fn open_by_name(&self, id: WorkspaceId) -> Result<bool, WorkspaceError> {
-        let body = self.inner.live(id).await?;
-        let worktree = self.inner.folder(&body).await;
-        if !self.inner.on_a_remote(&worktree, &body.branch).await? {
-            return Ok(false);
-        }
-        match self.inner.gh_pull_requests(&worktree, &body.branch).await {
-            Some(listed) => Ok(listed.iter().any(|pr| pr.state == PrState::Open)),
-            None => Err(WorkspaceError::PullRequestUnknown(body.branch)),
-        }
     }
 
     pub(super) async fn clear_caches(

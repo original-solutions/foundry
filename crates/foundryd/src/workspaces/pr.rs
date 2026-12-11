@@ -104,9 +104,17 @@ impl Workspaces {
     /// Like the changes read, an archive that removes the worktree meanwhile makes it
     /// [`WorkspaceError::Unknown`], never a half-read of a half-removed worktree.
     pub async fn shipping(&self, id: WorkspaceId) -> Result<Shipping, WorkspaceError> {
+        Ok(self.read_shipping(id, false).await?.0)
+    }
+
+    pub(super) async fn read_shipping(
+        &self,
+        id: WorkspaceId,
+        by_name: bool,
+    ) -> Result<(Shipping, bool), WorkspaceError> {
         let body = self.inner.live(id).await?;
         let worktree = self.inner.folder(&body).await;
-        let read = self.shipping_of(&worktree, body).await;
+        let read = self.shipping_of(&worktree, body, by_name).await;
         self.read(id, &worktree, read).await
     }
 
@@ -114,7 +122,8 @@ impl Workspaces {
         &self,
         worktree: &std::path::Path,
         body: foundry_proto::record::Workspace,
-    ) -> Result<Shipping, WorkspaceError> {
+        by_name: bool,
+    ) -> Result<(Shipping, bool), WorkspaceError> {
         let remote = format!("refs/remotes/origin/{}^{{commit}}", body.branch);
         let own = self.inner.own_commits(worktree, &body.base).await?;
         let pushed = match self
@@ -135,25 +144,30 @@ impl Workspaces {
             Err(_) => false,
         };
         let unpushed = self.inner.unpushed(worktree).await?.unwrap_or(0);
-        let (pr, unreachable) = if pushed {
+        let asked = pushed || (by_name && self.inner.on_a_remote(worktree, &body.branch).await?);
+        let (pr, open_by_name, unreachable) = if asked {
             match self.inner.gh_pull_requests(worktree, &body.branch).await {
-                Some(listed) if listed.is_empty() => (None, false),
                 Some(listed) => {
-                    let pr = listed.into_iter().find(|pr| own.contains(&pr.head));
-                    (pr, false)
+                    let open = listed.iter().any(|pr| pr.state == PrState::Open);
+                    let pr = listed
+                        .into_iter()
+                        .filter(|_| pushed)
+                        .find(|pr| own.contains(&pr.head));
+                    (pr, open, false)
                 }
-                None => (None, true),
+                None => (None, false, true),
             }
         } else {
-            (None, false)
+            (None, false, false)
         };
-        Ok(Shipping {
+        let shipping = Shipping {
             branch: body.branch,
             pushed,
             unpushed,
             pr,
             unreachable,
-        })
+        };
+        Ok((shipping, open_by_name))
     }
 }
 
@@ -208,8 +222,6 @@ impl super::Inner {
         Ok(listed.lines().map(str::to_owned).collect())
     }
 
-    /// The pull requests whose head branch is named `branch`, newest first, each with its head
-    /// commit, asked of GitHub with `gh` in `worktree`: `None` when `gh` could not answer.
     pub(super) async fn unpushed(
         &self,
         worktree: &std::path::Path,
@@ -226,7 +238,7 @@ impl super::Inner {
             .ok())
     }
 
-    pub(super) async fn on_a_remote(
+    async fn on_a_remote(
         &self,
         worktree: &std::path::Path,
         branch: &str,
@@ -245,7 +257,9 @@ impl super::Inner {
         }))
     }
 
-    pub(super) async fn gh_pull_requests(
+    /// The pull requests whose head branch is named `branch`, newest first, each with its head
+    /// commit, asked of GitHub with `gh` in `worktree`: `None` when `gh` could not answer.
+    async fn gh_pull_requests(
         &self,
         worktree: &std::path::Path,
         branch: &str,
