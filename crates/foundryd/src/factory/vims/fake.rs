@@ -22,10 +22,7 @@ use serde_json::{Value, json};
 
 use super::cli::{Outcome, TOKEN_VAR, finish};
 use super::keys::accepted;
-use super::{
-    ARGUMENT_LIMIT, ARGUMENT_RULE, Call, Exec, KEY_FLAG, SPLIT_NAME, Tty, Vims, VimsError,
-    bootstrap,
-};
+use super::{ARGUMENT_LIMIT, ARGUMENT_RULE, Call, Exec, KEY_FLAG, Tty, Vims, VimsError, unsplit};
 
 mod workspace;
 
@@ -395,17 +392,8 @@ impl FakeVims {
 
     fn joined(call: &Call) -> Call {
         let mut joined = call.clone();
-        if let [shell, flag, boot, name, rest @ ..] = call.after.as_slice()
-            && shell == "bash"
-            && flag == "-c"
-            && name == SPLIT_NAME
-            && let Some(pieces) = (1..=rest.len()).find(|k| *boot == bootstrap(*k))
-        {
-            let script = rest[..pieces].concat();
-            joined.after = ["bash".to_owned(), "-lc".to_owned(), script]
-                .into_iter()
-                .chain(rest[pieces..].iter().cloned())
-                .collect();
+        if let Some(after) = unsplit(&call.after) {
+            joined.after = after;
         }
         joined
     }

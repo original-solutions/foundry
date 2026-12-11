@@ -724,13 +724,13 @@ pub trait Vims: Send + Sync {
     }
 }
 
-pub const ARGUMENT_LIMIT: usize = 4096;
+const ARGUMENT_LIMIT: usize = 4096;
 
 const ARGUMENT_RULE: &str = "Each execution argument must be non-empty and at most 4096 bytes.";
 
-pub(crate) const SPLIT_NAME: &str = "foundry-split";
+const SPLIT_NAME: &str = "foundry-split";
 
-pub(crate) fn bootstrap(pieces: usize) -> String {
+fn bootstrap(pieces: usize) -> String {
     let joined: String = (1..=pieces).map(|n| format!("${{{n}}}")).collect();
     format!("exec bash -lc \"{joined}\" \"${{@:{}}}\"", pieces + 1)
 }
@@ -750,38 +750,60 @@ fn pieces_of(script: &str) -> Vec<&str> {
     pieces
 }
 
+fn is_split_script(argv: &[String]) -> bool {
+    matches!(argv, [shell, flag, script, ..]
+        if shell == "bash" && flag == "-lc" && script.len() > ARGUMENT_LIMIT)
+}
+
 fn wire(workspace: &str, argv: &[String]) -> Result<Vec<String>, VimsError> {
-    let sent = match argv {
-        [shell, flag, script, rest @ ..]
-            if shell == "bash" && flag == "-lc" && script.len() > ARGUMENT_LIMIT =>
-        {
-            let pieces = pieces_of(script);
-            let mut sent = vec![
-                "bash".to_owned(),
-                "-c".to_owned(),
-                bootstrap(pieces.len()),
-                SPLIT_NAME.to_owned(),
-            ];
-            sent.extend(pieces.into_iter().map(str::to_owned));
-            sent.extend(rest.iter().cloned());
-            sent
-        }
-        _ => argv.to_vec(),
-    };
-    if let Some((at, arg)) = sent
+    let splits = is_split_script(argv);
+    if let Some((at, arg)) = argv
         .iter()
         .enumerate()
+        .filter(|(at, _)| !(splits && *at == 2))
         .find(|(_, arg)| arg.is_empty() || arg.len() > ARGUMENT_LIMIT)
     {
-        return Err(VimsError::NotRun {
+        return Err(VimsError::Refused {
             command: format!("vims exec {workspace}"),
-            reason: format!(
-                "argument {at} of the exec is {} bytes. {ARGUMENT_RULE}",
-                arg.len()
+            refusal: Refusal::new(
+                "USAGE",
+                format!(
+                    "Argument {at} of the exec is {} bytes. {ARGUMENT_RULE}",
+                    arg.len()
+                ),
             ),
         });
     }
+    if !splits {
+        return Ok(argv.to_vec());
+    }
+    let pieces = pieces_of(&argv[2]);
+    let mut sent = vec![
+        "bash".to_owned(),
+        "-c".to_owned(),
+        bootstrap(pieces.len()),
+        SPLIT_NAME.to_owned(),
+    ];
+    sent.extend(pieces.into_iter().map(str::to_owned));
+    sent.extend(argv[3..].iter().cloned());
     Ok(sent)
+}
+
+pub(crate) fn unsplit(after: &[String]) -> Option<Vec<String>> {
+    let [shell, flag, boot, name, rest @ ..] = after else {
+        return None;
+    };
+    if shell != "bash" || flag != "-c" || name != SPLIT_NAME {
+        return None;
+    }
+    let pieces = (1..=rest.len()).find(|k| *boot == bootstrap(*k))?;
+    let script = rest[..pieces].concat();
+    Some(
+        ["bash".to_owned(), "-lc".to_owned(), script]
+            .into_iter()
+            .chain(rest[pieces..].iter().cloned())
+            .collect(),
+    )
 }
 
 pub fn tty_args(workspace: &str, exec: &Exec) -> Result<Vec<String>, VimsError> {
@@ -3059,7 +3081,7 @@ mod tests {
             assert_eq!(exec.argv.len(), 5);
             let error = exec_call(WS, &exec).unwrap_err();
             assert_usage(&error);
-            assert!(error.to_string().contains("argument 4 "), "{error}");
+            assert!(error.to_string().contains("Argument 4 "), "{error}");
         }
 
         #[test]
