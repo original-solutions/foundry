@@ -298,33 +298,21 @@ async fn propose_config(
         Ok(proposed) => Ok(Json(proposed).into_response()),
         Err(Proposing::Refused(refused)) => Err(refused),
         Err(Proposing::Failed(e)) => Err(tracker_refused(retrier, &e)),
-        Err(Proposing::Unopened { branch, failed }) => Ok(may_have_run(
+        Err(Proposing::Unopened { branch, failed }) => Err(ApiError::MayHaveRun(
             status_of(&failed),
-            &retrier.hide(&format!(
+            retrier.hide(&format!(
                 "{failed}: no pull request was opened, and branch {branch} may have been made: \
                  look for it on GitHub before proposing again"
             )),
         )),
-        Err(Proposing::Left { branch, failed }) => Ok(may_have_run(
+        Err(Proposing::Left { branch, failed }) => Err(ApiError::MayHaveRun(
             status_of(&failed),
-            &retrier.hide(&format!(
+            retrier.hide(&format!(
                 "{failed}: branch {branch} may hold the change, and a pull request from it may \
                  be open: look for both on GitHub before proposing again"
             )),
         )),
     }
-}
-
-fn may_have_run(status: StatusCode, message: &str) -> Response {
-    let message = redact(message);
-    if status.is_server_error() {
-        tracing::warn!("api: {message}");
-    }
-    (
-        status,
-        Json(serde_json::json!({ "error": message, "reason": "may_have_run" })),
-    )
-        .into_response()
 }
 
 async fn config_target(configs: &Configs, id: &str) -> Result<Target, ApiError> {
@@ -384,14 +372,15 @@ async fn reach(
                 .await
             {
                 Ok(answer) => answered(answer),
-                Err(CallError::Lost(name)) if body.is_some() => may_have_run(
+                Err(CallError::Lost(name)) if body.is_some() => ApiError::MayHaveRun(
                     StatusCode::GATEWAY_TIMEOUT,
-                    &format!(
+                    format!(
                         "the link to {name} went down before it answered, so the proposal may have \
                      run there: a foundry/config-* branch and a pull request from it may be open; \
                      look for both on GitHub before proposing again"
                     ),
-                ),
+                )
+                .into_response(),
                 Err(refused) => not_carried(&refused),
             };
             return Ok(Reached::Carried(answer));

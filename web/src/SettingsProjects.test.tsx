@@ -1786,6 +1786,47 @@ describe("SettingsProjects: factory config", () => {
     expect(propose().disabled).toBe(true);
   });
 
+  it.each([
+    [422, { error: "nothing changed" }],
+    [503, { error: "this machine no longer acts as coordinator, so nothing was read or changed; send it again" }],
+  ])("keeps holding a text that opened a pull request after a later proposal of another text gets a %i, here and after the row reopens", async (status, refusal) => {
+    const other = "factory:\n  base: trunk\n";
+    const daemon = await showConfig({
+      [`POST ${path}`]: (init) =>
+        (JSON.parse(init.body as string) as { text: string }).text === edited ? json(200, { url: "https://github.com/o/foundry/pull/42", number: 42 }) : json(status, refusal),
+    });
+    edit();
+    fireEvent.click(propose());
+    await within(block("foundry")).findByText("Pull request opened:");
+    edit(other);
+    fireEvent.click(propose());
+    await within(block("foundry")).findByText(refusal.error);
+    edit();
+    expect(propose().disabled).toBe(true);
+    openRuns("foundry");
+    openRuns("foundry");
+    await waitFor(() => expect(area().value).toBe(loaded.text));
+    edit();
+    expect(propose().disabled).toBe(true);
+    fireEvent.click(propose());
+    expect(posts(configReads(daemon.reads))).toHaveLength(2);
+  });
+
+  it("keeps holding a text that may have opened a pull request after a later proposal of another text is refused", async () => {
+    const other = "factory:\n  base: trunk\n";
+    await showConfig({
+      [`POST ${path}`]: (init) => ((JSON.parse(init.body as string) as { text: string }).text === edited ? json(500, { error: "github said: Internal Server Error" }) : json(422, { error: "nothing changed" })),
+    });
+    edit();
+    fireEvent.click(propose());
+    await within(block("foundry")).findByText("github said: Internal Server Error");
+    edit(other);
+    fireEvent.click(propose());
+    await within(block("foundry")).findByText("nothing changed");
+    edit();
+    expect(propose().disabled).toBe(true);
+  });
+
   it("drops a refusal that says nothing ran once the row closes and opens again", async () => {
     await showConfig({ [`POST ${path}`]: () => json(422, { error: "nothing changed" }) });
     edit();

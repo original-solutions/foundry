@@ -763,10 +763,11 @@ function ConfigEditor({ project, loaded, onMoved }: { project: Project; loaded: 
       if (error instanceof ConfigRefusal && error.status === 409 && !error.mayHaveRun) onMoved();
     },
   });
-  const latest = useMutationState<Proposing>({ filters: { mutationKey }, select: ({ state }) => state as Proposing }).at(-1);
+  const proposals = useMutationState<Proposing>({ filters: { mutationKey }, select: ({ state }) => state as Proposing });
+  const latest = proposals.at(-1);
+  const opened = new Set(proposals.filter((p) => p.status === "success" || mayHaveRun(p.error)).map((p) => p.variables?.text));
   const lasting = latest && (latest.status === "pending" || latest.status === "success" || (latest.status === "error" && mayHaveRun(latest.error)));
   const shown: Proposing | undefined = propose.status !== "idle" ? propose : lasting ? latest : undefined;
-  const proposed = shown && (shown.status === "success" || mayHaveRun(shown.error)) ? shown.variables?.text : undefined;
   const refusal = shown?.error ? (shown.error instanceof ConfigRefusal ? shown.error.lines : [shown.error.message]) : [];
   return (
     <>
@@ -813,7 +814,7 @@ function ConfigEditor({ project, loaded, onMoved }: { project: Project; loaded: 
       <div className="mt-2 flex justify-end">
         <button
           type="button"
-          disabled={text === loaded.text || shown?.status === "pending" || text === held || text === proposed}
+          disabled={text === loaded.text || shown?.status === "pending" || text === held || opened.has(text)}
           onClick={() => propose.mutate({ text, head: loaded.head })}
           className={primaryButton}
         >
