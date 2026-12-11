@@ -3599,4 +3599,36 @@ mod stored_gateway {
             );
         }
     }
+
+    #[test]
+    fn a_taken_up_session_with_no_given_file_writes_one_only_from_a_set_key() {
+        let set = MemorySecrets::default();
+        set.set(GATEWAY, KEY).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("set.given");
+        assert_eq!(
+            given_or_write(&SessionId::random(), &path, Some(&set)),
+            [KEY]
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(claude::read_given(&path).unwrap(), [KEY]);
+
+        let empty = MemorySecrets::default();
+        empty.set(GATEWAY, "").unwrap();
+        for (name, secrets) in [
+            ("empty", Some(&empty as &dyn Secrets)),
+            ("broken", Some(&Broken as &dyn Secrets)),
+            ("none", None),
+        ] {
+            let path = dir.path().join(format!("{name}.given"));
+            assert!(
+                given_or_write(&SessionId::random(), &path, secrets).is_empty(),
+                "{name}"
+            );
+            assert!(!path.exists(), "{name} wrote a given file");
+        }
+    }
 }

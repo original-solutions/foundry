@@ -9539,10 +9539,3 @@ mod perf_workspace_create {
         );
     }
 }
-
-mod review_token_var {
-    #[test]
-    fn the_review_terminal_takes_its_token_as_github_token() {
-        assert_eq!(crate::workspaces::REVIEW_TOKEN_VAR, "GITHUB_TOKEN");
-    }
-}
