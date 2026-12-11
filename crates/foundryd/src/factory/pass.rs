@@ -2555,11 +2555,9 @@ fn read_blockers(
 /// What a blocker the `## Depends on` text names carries after it.
 pub(crate) const FROM_TEXT: &str = " (from Depends on, add the GitHub link)";
 
-/// What a blocker carries after it when GitHub answered 404 for it, in place of any suffix.
 const UNREADABLE: &str = " (from Depends on, not readable by the factory's credential)";
 
-/// "blocked by #2, other/repo#3", each blocker followed by `suffix`, or by [`UNREADABLE`] when it
-/// could not be read, as the runner says it.
+/// "blocked by #2, other/repo#3", each blocker followed by `suffix`, as the runner says it.
 pub(crate) fn blocked_by(repo: &str, blockers: &[super::github::Blocker], suffix: &str) -> String {
     let named: Vec<String> = blockers
         .iter()
@@ -2635,7 +2633,6 @@ pub(crate) mod testing {
         /// Whether the snapshot's search answers newest first, as GitHub's need not answer by
         /// number: a claim order the pass owes then cannot come from the fake's.
         pub(crate) search_newest_first: bool,
-        /// Repos the login cannot see: GitHub answers 404 for any issue in them.
         pub(crate) hidden: Vec<String>,
     }
 

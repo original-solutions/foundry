@@ -476,7 +476,6 @@ mod a_fresh_ready_issue {
     struct Issues {
         sim: Arc<Sim>,
         known: Vec<(&'static str, u64, &'static str)>,
-        /// Issues GitHub answers 404 for, as for a repo the credential cannot see.
         hidden: Vec<(&'static str, u64)>,
         reads: std::sync::Mutex<Vec<String>>,
         attempts: std::sync::Mutex<Vec<String>>,

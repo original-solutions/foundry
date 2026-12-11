@@ -197,8 +197,6 @@ pub struct Blocker {
     /// `owner/name` of the repo the blocking issue is in.
     pub repo: String,
     pub number: u64,
-    /// False when GitHub answered 404 for it: the credential cannot tell a closed issue from one
-    /// it cannot see, so it blocks until it can be read.
     pub readable: bool,
 }
 
@@ -924,8 +922,7 @@ pub fn open_blockers<G: Gh + ?Sized>(
 }
 
 /// The issues the `## Depends on` section of `body`, the body of `repo`'s issue `issue`, names
-/// that are not closed. The body is the caller's; each named issue's state is read by REST. One
-/// GitHub answers 404 for is kept as an unreadable blocker; any other failed read is an error.
+/// that are not closed. The body is the caller's; each named issue's state is read by REST.
 pub fn text_blockers<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
