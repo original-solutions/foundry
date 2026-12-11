@@ -1207,15 +1207,14 @@ impl Inner {
     async fn workspace_folder(&self, workspace: WorkspaceId) -> Option<String> {
         let folder_of = *self.folders.get()?;
         let data = std::path::absolute(&self.data).unwrap_or_else(|_| self.data.clone());
-        self.on_store(move |store| {
-            Ok(store
-                .workspace(workspace)?
-                .map(|record| folder_of(&data, &record.body)))
-        })
-        .await
-        .ok()
-        .flatten()
-        .map(|folder| folder.to_string_lossy().into_owned())
+        let record = self
+            .on_store(move |store| store.workspace(workspace))
+            .await
+            .ok()??;
+        let folder = tokio::task::spawn_blocking(move || folder_of(&data, &record.body))
+            .await
+            .ok()?;
+        Some(folder.to_string_lossy().into_owned())
     }
 
     /// [`Inner::event`] for a caller that holds the session's lock, with `body` behind it.
@@ -1435,10 +1434,10 @@ async fn remove_files(dir: &Path, secrets: Option<&dyn Secrets>, id: SessionId) 
     .await;
 }
 
-/// This machine's sessions to adopt, each with its terminal's exit code when the terminal is
-/// gone, and this machine's newest version.
 pub type FolderOf = fn(&Path, &Workspace) -> PathBuf;
 
+/// This machine's sessions to adopt, each with its terminal's exit code when the terminal is
+/// gone, and this machine's newest version.
 type OpenSessions = (Vec<(Session, Option<Option<i32>>)>, u64);
 
 /// Follows the session's terminal: each chunk of output is an [`Event::Output`], and the end of

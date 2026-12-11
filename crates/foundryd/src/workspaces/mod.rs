@@ -1160,7 +1160,10 @@ impl Inner {
     /// and the one P1 named by its branch is. P1's folders were always [`safe_branch`] names,
     /// so a branch that is not one never names a folder, and cannot lead out of the project's.
     async fn folder(&self, body: &Workspace) -> PathBuf {
-        folder_in(&self.data, body)
+        let (data, owned) = (self.data.clone(), body.clone());
+        tokio::task::spawn_blocking(move || folder_in(&data, &owned))
+            .await
+            .unwrap_or_else(|_| self.id_folder(body.project, body.id))
     }
 
     fn lock(&self, project: ProjectId) -> Arc<tokio::sync::Mutex<()>> {
