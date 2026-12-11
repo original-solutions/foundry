@@ -85,7 +85,7 @@ function Activity({ card, now }: { card: Placed; now: number }) {
   return (
     <div role="status" aria-label={age === undefined ? text : `${text}, ${age}`} className="flex min-w-0 items-center gap-1.5 text-xs">
       {checks && live.pr_url ? (
-        <a href={`${live.pr_url}/checks`} target="_blank" rel="noreferrer" className="flex min-w-0 items-center gap-1.5 hover:underline">
+        <a href={`${live.pr_url}/checks`} target="_blank" rel="noreferrer" className="flex min-w-0 items-center gap-1.5 text-(--flow-muted) hover:underline">
           {parts}
         </a>
       ) : (
