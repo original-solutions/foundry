@@ -3,10 +3,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord, FactoryOverview, FactorySettings, FactoryStatus, ProjectFactory, SharedSettings, UiMessage } from "./api";
 import { emptyState, fleet } from "./fleet";
 import type { ArchiveRefused } from "./generated/wire";
-import { FleetViewProvider } from "./FleetView";
+import { FleetViewProvider, useFleetView } from "./FleetView";
 import { SettingsFactoryStatus } from "./SettingsFactoryStatus";
 import { ME, OTHER, sample, settings, workspace } from "./test-fixtures";
-import { FakeSocket, json, mockFetch, renderApp, withFleet } from "./test-utils";
+import { FakeSocket, json, renderApp } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -68,8 +68,7 @@ function refusing(owner: string, version: number, refused: ArchiveRefused[]): An
 }
 
 async function show(answer: FactoryOverview, records: AnyRecord[] = [], given: SharedSettings = shared, factory?: Record<string, FactoryStatus>) {
-  mockFetch(json(200, answer));
-  await renderApp(withFleet(<SettingsFactoryStatus />, { state: { ...emptyState, synced: true, records, settings: given, factory }, machines: fleet(records, given) }));
+  await renderApp(<SettingsFactoryStatus state={{ ...emptyState, synced: true, records, settings: given, factory }} machines={fleet(records, given)} overview={answer} />);
   const region = await screen.findByRole("region", { name: "Status" });
   return region;
 }
@@ -208,6 +207,12 @@ describe("SettingsFactoryStatus", () => {
     expect(within(region).queryByText("No factory status yet.")).toBeNull();
   });
 
+  it("names a refused workspace by its id when only another machine has a workspace with that id", async () => {
+    const region = await show(overview(), [workspace(ME, "w1", "fix login"), refusing(OTHER, 5, [{ workspace: "w1", reason: "it has uncommitted changes" }])]);
+    const list = await within(region).findByRole("list", { name: "Workspaces the tidy will not archive" });
+    expect(within(list).getByRole("listitem").textContent).toBe("w1 on laptop: it has uncommitted changes");
+  });
+
   it("names a refused workspace by its id when its record is gone", async () => {
     const region = await show(overview(), [workspace(ME, "w-gone", "old name", { deleted: true }), refusing(ME, 3, [{ workspace: "w-gone", reason: "it has uncommitted changes" }])]);
     const list = await within(region).findByRole("list", { name: "Workspaces the tidy will not archive" });
@@ -253,8 +258,7 @@ describe("SettingsFactoryStatus", () => {
   });
 
   it("does not claim there is no status while the overview is still loading", async () => {
-    vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
-    await renderApp(withFleet(<SettingsFactoryStatus />, { state: { ...emptyState, synced: true, settings: shared } }));
+    await renderApp(<SettingsFactoryStatus state={{ ...emptyState, synced: true, settings: shared }} machines={[]} overview={undefined} />);
     const region = await screen.findByRole("region", { name: "Status" });
     expect(within(region).getByRole("heading", { name: "Status" })).toBeDefined();
     expect(within(region).queryByText("No factory status yet.")).toBeNull();
@@ -274,13 +278,16 @@ describe("SettingsFactoryStatus", () => {
       "fetch",
       vi.fn(async (url: string) => {
         if (url === "/api/machine") return json(200, { id: ME });
-        if (url === "/api/factory") return json(200, overview());
         return json(200, {});
       }),
     );
+    function Live() {
+      const { state, machines } = useFleetView();
+      return <SettingsFactoryStatus state={state} machines={machines} overview={overview()} />;
+    }
     await renderApp(
       <FleetViewProvider>
-        <SettingsFactoryStatus />
+        <Live />
       </FleetViewProvider>,
     );
     const events = FakeSocket.all.filter((s) => s.url.endsWith("/api/events")).at(-1)!;

@@ -13,7 +13,7 @@ import { Stop } from "./FactoryStop";
 import { Issue, RunPlace } from "./FactoryRun";
 import { Slots, SlotCounts } from "./FactorySlots";
 import { slotCounts, slotRows } from "./slots";
-import { credentialWords, effectiveFactory, List, OWNER_IGNORED, PoolStatus, ToRemove } from "./SettingsFactoryStatus";
+import { credentialWords, effectiveFactory, hostOn, List, OWNER_IGNORED, PoolStatus, ToRemove } from "./SettingsFactoryStatus";
 
 const FINISHED_SHOWN = 20;
 
@@ -219,11 +219,10 @@ function Overview({
   onChanges: (workspace: string) => void;
 }) {
   const statusOf = (entry: FactoryOverview["projects"][number]) => statuses?.[entry.id] ?? entry.status ?? undefined;
-  const vimsOn = (id: string) => settings.project_host?.[id]?.on === true;
-  const on = overview.projects.filter((p) => p.factory.on || vimsOn(p.id));
+  const on = overview.projects.filter((p) => p.factory.on || hostOn(settings, p.id));
   const idle = useFactoryIdle();
   const slots = slotRows(
-    overview.projects.map((entry) => ({ name: entry.name, status: statusOf(entry), onHost: vimsOn(entry.id) })),
+    overview.projects.map((entry) => ({ name: entry.name, status: statusOf(entry), onHost: hostOn(settings, entry.id) })),
     records,
     synced,
   );

@@ -1,11 +1,13 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { QueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FactoryOverview, FactorySettings } from "./api";
+import type { FactoryOverview, FactorySettings, FactoryStatus } from "./api";
 import { factoryKey } from "./factory";
+import { emptyState } from "./fleet";
 import { POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
 import { SettingsFactory } from "./SettingsFactory";
-import { json, mockFetch, pageProps, renderApp, withFleet } from "./test-utils";
+import { json, mockFetch, pageProps, renderApp } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -19,7 +21,7 @@ const type = (label: string, value: string) => fireEvent.change(control(label), 
 
 async function show(...answers: Response[]) {
   const calls = mockFetch(json(200, overview()), ...answers);
-  const view = await renderApp(withFleet(<SettingsFactory {...pageProps()} />));
+  const view = await renderApp(<SettingsFactory {...pageProps()} />);
   await screen.findByLabelText("Runs at once");
   return { calls, client: view.client as QueryClient };
 }
@@ -37,7 +39,7 @@ async function showHeld() {
   const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
   const first = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation(async (url: string, init?: RequestInit) => (init?.method === "POST" ? pending : first(url, init)));
-  const view = await renderApp(withFleet(<SettingsFactory {...pageProps()} />));
+  const view = await renderApp(<SettingsFactory {...pageProps()} />);
   await screen.findByLabelText("Runs at once");
   return { answer: (r: Response) => act(async () => answer(r)), client: view.client as QueryClient };
 }
@@ -66,6 +68,28 @@ describe("SettingsFactory", () => {
     type("Runs at once", "4");
     expect(within(bar()!).queryByText(/Status/)).toBeNull();
     expect(status.contains(bar())).toBe(false);
+  });
+
+  it("keeps the overview it read, and an unsaved edit, when a live status or settings change arrives", async () => {
+    const calls = mockFetch(json(200, overview()), json(200, overview({ model: "sonnet" })));
+    const live = { project: "p1", pass: 4, holds: true, generation: 1, not_holding: null, idle: null, owner_ignored: false, ready: [], feedback_waiting: [], runs: [], held_up: [], gate_infra: [], finished: [], foreign: [], credential: null } as FactoryStatus;
+    function Live() {
+      const [state, setState] = useState({ ...emptyState, synced: true });
+      const tick = () => setState((s) => ({ ...s, factory: { p1: live }, settings: { ...s.settings, seq: s.settings.seq + 1 } }));
+      return (
+        <>
+          <button onClick={tick}>tick</button>
+          <SettingsFactory {...pageProps({ state })} />
+        </>
+      );
+    }
+    await renderApp(<Live />);
+    await screen.findByLabelText("Runs at once");
+    type("Model", "fable");
+    fireEvent.click(screen.getByRole("button", { name: "tick" }));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(calls.filter((c) => c.url === "/api/factory")).toHaveLength(1);
+    expect(control("Model").value).toBe("fable");
   });
 
   it("says each interval's unit", async () => {
@@ -167,7 +191,7 @@ describe("SettingsFactory", () => {
 
     it("shows defer_bulk when the overview holds it", async () => {
       mockFetch(json(200, overview({ pool: "defer_bulk" })));
-      await renderApp(withFleet(<SettingsFactory {...pageProps()} />));
+      await renderApp(<SettingsFactory {...pageProps()} />);
       await screen.findByLabelText("Runs at once");
       expect(select().value).toBe("defer_bulk");
     });
@@ -193,7 +217,7 @@ describe("SettingsFactory", () => {
 
     it("turns holding back off: Claim as usual joins the bar and Save sends ignore", async () => {
       const calls = mockFetch(json(200, overview({ pool: "defer_bulk" })), json(200, { settings: saved }), json(200, overview()));
-      await renderApp(withFleet(<SettingsFactory {...pageProps()} />));
+      await renderApp(<SettingsFactory {...pageProps()} />);
       await screen.findByLabelText("Runs at once");
       fireEvent.change(select(), { target: { value: "ignore" } });
       expect(select().value).toBe("ignore");
@@ -207,7 +231,7 @@ describe("SettingsFactory", () => {
     it("sends the held pool with an edit to another field", async () => {
       const { calls } = await (async () => {
         const made = mockFetch(json(200, overview({ pool: "defer_bulk" })), json(200, { settings: { ...saved, pool: "defer_bulk", max_runs: 4 } }), json(200, overview({ pool: "defer_bulk", max_runs: 4 })));
-        await renderApp(withFleet(<SettingsFactory {...pageProps()} />));
+        await renderApp(<SettingsFactory {...pageProps()} />);
         await screen.findByLabelText("Runs at once");
         return { calls: made };
       })();
@@ -268,7 +292,7 @@ describe("SettingsFactory", () => {
 
   it("says why when the overview cannot be read, with no form and no Loading", async () => {
     mockFetch(json(500, { error: "the factory could not be read" }));
-    await renderApp(withFleet(<SettingsFactory {...pageProps()} />));
+    await renderApp(<SettingsFactory {...pageProps()} />);
     expect((await screen.findByRole("alert")).textContent).toBe("Could not read the factory settings: the factory could not be read.");
     expect(screen.queryByText("Loading…")).toBeNull();
     expect(screen.queryByLabelText("Runs at once")).toBeNull();
@@ -439,7 +463,7 @@ describe("SettingsFactory", () => {
     const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
     const first = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => (init?.method === "POST" ? pending : first(url, init)));
-    const view = await renderApp(withFleet(<SettingsFactory {...pageProps()} />));
+    const view = await renderApp(<SettingsFactory {...pageProps()} />);
     await screen.findByLabelText("Runs at once");
 
     type("Runs at once", "5");
@@ -490,7 +514,7 @@ describe("SettingsFactory", () => {
     const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
     const first = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => (init?.method === "POST" ? pending : first(url, init)));
-    const view = await renderApp(withFleet(<SettingsFactory {...pageProps()} />));
+    const view = await renderApp(<SettingsFactory {...pageProps()} />);
     await screen.findByLabelText("Runs at once");
 
     type("Runs at once", "4");

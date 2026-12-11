@@ -1,8 +1,8 @@
 import { type ReactNode } from "react";
 import { type ActingAs, type AnyRecord, type FactoryOverview, type FactoryStatus, type PoolLine, type PoolMode, type PoolState, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
-import { projectLine, useFactoryOverview } from "./factory";
-import { liveMachines, machineName, type LiveMachine } from "./fleet";
-import { useFleetView, useTelemetry } from "./FleetView";
+import { projectLine } from "./factory";
+import { liveMachines, machineName, type FleetState, type LiveMachine, type MachineView } from "./fleet";
+import { useTelemetry } from "./FleetView";
 
 export function List({ label, children, quiet = false, cards = false }: { label: string; children: ReactNode; quiet?: boolean; cards?: boolean }) {
   return (
@@ -83,9 +83,10 @@ function refusals(live: LiveMachine[], records: AnyRecord[], name: (id: string) 
   );
 }
 
+export const hostOn = (settings: SharedSettings, id: string) => settings.project_host?.[id]?.on === true;
+
 export function effectiveFactory(entry: FactoryOverview["projects"][number], settings: SharedSettings) {
-  const host = settings.project_host?.[entry.id];
-  return { ...entry.factory, on: entry.factory.on || host?.on === true, paused: entry.factory.on ? entry.factory.paused : host?.paused === true };
+  return { ...entry.factory, on: entry.factory.on || hostOn(settings, entry.id), paused: entry.factory.on ? entry.factory.paused : settings.project_host?.[entry.id]?.paused === true };
 }
 
 function Project({ entry, status, settings, mode, name }: { entry: FactoryOverview["projects"][number]; status: FactoryStatus | undefined; settings: SharedSettings; mode: PoolMode; name: (id: string) => string }) {
@@ -116,10 +117,8 @@ function Project({ entry, status, settings, mode, name }: { entry: FactoryOvervi
   );
 }
 
-export function SettingsFactoryStatus() {
-  const { state, machines } = useFleetView();
+export function SettingsFactoryStatus({ state, machines, overview }: { state: FleetState; machines: MachineView[]; overview: FactoryOverview | undefined }) {
   const telemetry = useTelemetry();
-  const { data: overview } = useFactoryOverview(state.factory, state.settings.seq);
   const name = machineName(machines, state.settings);
   const projects = overview?.projects ?? [];
   const refused = refusals(liveMachines(machines, state.records, telemetry?.latest), state.records, name);

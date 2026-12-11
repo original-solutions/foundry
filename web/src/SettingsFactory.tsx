@@ -53,7 +53,7 @@ const defs: Def[] = [
   { key: "feedback_seconds", label: "Feedback interval", name: "Feedback seconds", help: "How long it waits between looks for feedback on a pull request, in seconds.", numeric: true },
 ];
 
-export const SettingsFactory: FC<PageProps> = () => {
+export const SettingsFactory: FC<PageProps> = ({ state, machines }) => {
   const { data: overview, error } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, retry: false });
   return (
     <Page title="Factory">
@@ -64,7 +64,7 @@ export const SettingsFactory: FC<PageProps> = () => {
       )}
       {!overview && !error && <p className="text-sm text-neutral-500">Loading…</p>}
       {overview && <Form saved={overview.settings} />}
-      <SettingsFactoryStatus />
+      <SettingsFactoryStatus state={state} machines={machines} overview={overview} />
     </Page>
   );
 };
