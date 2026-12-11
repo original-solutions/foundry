@@ -3816,6 +3816,47 @@ mod settled_sessions {
         );
     }
 
+    #[tokio::test]
+    async fn a_prompt_with_an_empty_or_missing_transcript_records_none() {
+        let f = Fixture::new(
+            "
+- hook: {event: SessionStart}
+- hook: {event: UserPromptSubmit, session_id: conv-a, transcript_path: /t/a.jsonl}
+- print: FIRST
+- wait_input
+- hook: {event: UserPromptSubmit, session_id: conv-b, transcript_path: ''}
+- print: SECOND
+- wait_input
+- hook: {event: UserPromptSubmit, session_id: conv-a, transcript_path: /t/a.jsonl}
+- print: THIRD
+- wait_input
+- hook: {event: UserPromptSubmit, session_id: conv-c}
+- wait_input
+",
+        )
+        .await;
+        let id = f.start().await;
+        until_printed(&f, id, "FIRST").await;
+        until_conversation(&f, id, "conv-a").await;
+
+        f.enter(id).await;
+        until_conversation(&f, id, "conv-b").await;
+        assert_eq!(f.record(id).unwrap().body.transcript, None);
+
+        until_printed(&f, id, "SECOND").await;
+        f.enter(id).await;
+        until_conversation(&f, id, "conv-a").await;
+        assert_eq!(
+            f.record(id).unwrap().body.transcript.as_deref(),
+            Some("/t/a.jsonl")
+        );
+
+        until_printed(&f, id, "THIRD").await;
+        f.enter(id).await;
+        until_conversation(&f, id, "conv-c").await;
+        assert_eq!(f.record(id).unwrap().body.transcript, None);
+    }
+
     async fn started_without_a_folder(f: &Fixture, workspace: WorkspaceId) -> SessionId {
         let id = f
             .sessions
