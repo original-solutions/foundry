@@ -1124,4 +1124,92 @@ mod tests {
             assert_eq!(fake.operations_by_key(&longest).unwrap().len(), 1);
         }
     }
+
+    mod long_arguments {
+        use super::*;
+        use crate::factory::vims::{ARGUMENT_LIMIT, SPLIT_NAME, bootstrap};
+
+        fn refused(call: &Call) {
+            let fake = FakeVims::new();
+            let error = fake.call(call).unwrap_err();
+            assert!(
+                matches!(
+                    &error,
+                    VimsError::Unknown {
+                        code: Some(code),
+                        status: Some(2),
+                        reason,
+                        ..
+                    } if code == "USAGE" && reason.contains("at most 4096 bytes")
+                ),
+                "{error:?}"
+            );
+            assert_eq!(fake.calls().len(), 1);
+        }
+
+        #[test]
+        fn an_exec_with_an_argument_over_4096_bytes_is_refused_as_vims_0_1_0_does() {
+            refused(&Call::new("exec").arg("wsp_1").after([
+                "bash",
+                "-lc",
+                &"x".repeat(ARGUMENT_LIMIT + 1),
+            ]));
+        }
+
+        #[test]
+        fn an_exec_with_an_empty_argument_is_refused_as_vims_0_1_0_does() {
+            refused(
+                &Call::new("exec")
+                    .arg("wsp_1")
+                    .after(["bash", "-lc", "true", ""]),
+            );
+        }
+
+        #[test]
+        fn a_refused_exec_takes_no_key_and_spends_no_script() {
+            let fake = FakeVims::new();
+            fake.on("exec", Reply::ok(real::exec_op("op_1", "wsp_1")));
+            let call = Call::new("exec")
+                .arg("wsp_1")
+                .keyed("foundry:test:k1")
+                .after(["bash", "-lc", &"x".repeat(ARGUMENT_LIMIT + 1)]);
+            assert!(fake.call(&call).is_err());
+            let fine = Call::new("exec")
+                .arg("wsp_1")
+                .keyed("foundry:test:k1")
+                .after(["bash", "-lc", "true"]);
+            assert!(fake.call(&fine).is_ok());
+        }
+
+        #[test]
+        fn a_split_script_is_matched_by_its_marker_and_by_a_needle_across_the_cut() {
+            let mut script = String::from("# foundry:test-split\n");
+            script.push_str(&"a".repeat(ARGUMENT_LIMIT - script.len() - 5));
+            script.push_str("ACROSSTHECUT");
+            script.push_str(&"b".repeat(100));
+            assert!(script.len() > ARGUMENT_LIMIT);
+            for needle in ["# foundry:test-split", "ACROSSTHECUT"] {
+                let fake = FakeVims::new();
+                fake.when("exec", needle, Reply::ok(real::exec_op("op_9", "wsp_1")));
+                let exec = Exec::shell(&script);
+                let operation = fake.exec("wsp_1", &exec, "foundry:test:k1").unwrap();
+                assert_eq!(operation.id, "op_9", "{needle}");
+                let sent = fake.calls().remove(0);
+                assert_eq!(sent.after[..2], ["bash", "-c"]);
+                assert_eq!(sent.after[2], bootstrap(2));
+                assert_eq!(sent.after[3], SPLIT_NAME);
+            }
+        }
+
+        #[test]
+        fn a_split_script_is_kept_by_its_key_like_any_other() {
+            let fake = FakeVims::new();
+            fake.on("exec", Reply::ok(real::exec_op("op_1", "wsp_1")))
+                .on("exec", Reply::ok(real::exec_op("op_2", "wsp_1")));
+            let exec = Exec::shell(&"#".repeat(ARGUMENT_LIMIT * 2));
+            let first = fake.exec("wsp_1", &exec, "foundry:test:k1").unwrap();
+            let again = fake.exec("wsp_1", &exec, "foundry:test:k1").unwrap();
+            assert_eq!(again, first);
+        }
+    }
 }
