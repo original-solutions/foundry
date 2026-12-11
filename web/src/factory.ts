@@ -82,7 +82,7 @@ export function branchIssue(branch: string): number | undefined {
   return found === undefined ? undefined : Number(found);
 }
 
-export function runName(name: string): boolean {
+export function namesRun(name: string): boolean {
   return RUN_NAME.test(name);
 }
 

@@ -769,8 +769,8 @@ describe("flow PR reads", () => {
     screen.getByText("first");
   });
 
-  it("reads no PR for, and shows no card of, a factory-on project's run workspace while the board is drawn from remembered state, but shows one made by hand", async () => {
-    const machines = [machine(ME, "studio", { workspaces: [manualView("w1", "first", "idle", { projectId: "p2" }), manualView("w4", "fac/12-1-g1", "idle", { branch: null }), manualView("w8", "fac/8-1-f1", "idle", { branch: "feat/pr-12" }), manualView("w5", "by hand")] })];
+  it("reads no PR for, and shows no card of, a factory-on project's run workspace while the board is drawn from remembered state, but shows one made by hand or in a project without the factory", async () => {
+    const machines = [machine(ME, "studio", { workspaces: [manualView("w1", "fac/30-1", "idle", { projectId: "p2" }), manualView("w4", "fac/12-1-g1", "idle", { branch: null }), manualView("w8", "fac/8-1-f1", "idle", { branch: "feat/pr-12" }), manualView("w5", "by hand")] })];
     const on = settings({ project_factory: { p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" } } });
     const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
     const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
@@ -790,7 +790,7 @@ describe("flow PR reads", () => {
     expect(reads("w8")).toBe(0);
     expect(screen.queryByText("fac/12-1-g1")).toBeNull();
     expect(screen.queryByText("fac/8-1-f1")).toBeNull();
-    screen.getByText("first");
+    screen.getByText("fac/30-1");
     screen.getByText("by hand");
   });
 

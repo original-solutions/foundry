@@ -1,7 +1,7 @@
 import { type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
 import type { AnyRecord, FactoryStatus, HostSession, ManualWorkspace, SharedSettings } from "../api";
-import { runName } from "../factory";
+import { namesRun } from "../factory";
 import { type MachineView, newestHostSessions } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { hostOn } from "../SettingsFactoryStatus";
@@ -34,7 +34,7 @@ function manualWorkspaces(machines: MachineView[], statuses: Record<string, Fact
 }
 
 function settled(machines: MachineView[], statuses: Record<string, FactoryStatus> | undefined, settings: SharedSettings): MachineView[] {
-  const waits = (w: MachineView["workspaces"][number]) => runName(w.name) && (w.statusUnknown === true || (statuses === undefined && settings.project_factory?.[w.projectId]?.on === true));
+  const waits = (w: MachineView["workspaces"][number]) => namesRun(w.name) && (w.statusUnknown === true || (statuses === undefined && settings.project_factory?.[w.projectId]?.on === true));
   return machines.map((m) => ({ ...m, workspaces: m.workspaces.filter((w) => !waits(w)) }));
 }
 
