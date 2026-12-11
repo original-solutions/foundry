@@ -416,9 +416,7 @@ function Tidy({ over, empty, stale, sweep }: { over: string[]; empty: string[]; 
   );
 }
 
-
 const cardQueries = (workspace: string) => [shippingQuery(workspace).queryKey, changesQuery(workspace).queryKey];
-
 
 function MachineChip({ machine, lens }: { machine: MachineView; lens: Lens }) {
   const navigate = useNavigate();
