@@ -433,6 +433,10 @@ fn build_heavy_fleet(
                     state: sstate,
                     name: Some(format!("session-{i}-{s}")),
                     since: Some(1_730_000_000_000),
+                    folder: None,
+                    conversation: None,
+                    transcript: None,
+                    resumed_from: None,
                 },
             }));
         }
@@ -915,6 +919,10 @@ async fn bench_s3_api_ws_event_fanout(scale: usize) -> BenchResult {
                     state: SessionState::Working,
                     name: Some(sentinel.clone()),
                     since: Some(1_730_000_000_000 + (iter as u64)),
+                    folder: None,
+                    conversation: None,
+                    transcript: None,
+                    resumed_from: None,
                 },
             });
             st.apply(&rec, me).expect("apply sentinel");

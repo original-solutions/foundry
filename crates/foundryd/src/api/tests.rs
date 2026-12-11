@@ -3489,6 +3489,10 @@ fn peer_session(owner: MachineId, version: u64, state: SessionState) -> AnyRecor
             state,
             name: None,
             since: None,
+            folder: None,
+            conversation: None,
+            transcript: None,
+            resumed_from: None,
         },
     })
 }

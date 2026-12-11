@@ -60,6 +60,18 @@ pub struct Session {
     pub name: Option<String>,
     #[serde(default)]
     pub since: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub conversation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub transcript: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub resumed_from: Option<SessionId>,
 }
 
 impl Record<Session> {
@@ -262,6 +274,10 @@ pub(crate) mod tests {
                 state: SessionState::WaitingForYou,
                 name: Some("tidy the cart".into()),
                 since: Some(1_764_547_200_000),
+                folder: None,
+                conversation: None,
+                transcript: None,
+                resumed_from: None,
             },
         }
     }
@@ -369,6 +385,68 @@ pub(crate) mod tests {
         let mut record = session();
         record.body.name = None;
         assert_round_trip(&record);
+    }
+
+    mod settled_sessions {
+        use super::*;
+
+        fn resumable() -> Record<Session> {
+            let mut record = session();
+            record.body.folder = Some("/home/tom/.local/share/foundry/worktrees/p/w".into());
+            record.body.conversation = Some("2f1c9a4e-7b3d-4e8f-9a21-5c6d7e8f9a0b".into());
+            record.body.transcript = Some(
+                "/home/tom/.claude/projects/p/2f1c9a4e-7b3d-4e8f-9a21-5c6d7e8f9a0b.jsonl".into(),
+            );
+            record.body.resumed_from = Some(SessionId::random());
+            record
+        }
+
+        #[test]
+        fn a_session_with_a_folder_a_conversation_a_transcript_and_the_session_it_resumed_round_trips()
+         {
+            let record = resumable();
+            assert_round_trip(&record);
+            let json = serde_json::to_value(&record.body).unwrap();
+            assert_eq!(
+                json["folder"],
+                "/home/tom/.local/share/foundry/worktrees/p/w"
+            );
+            assert_eq!(json["conversation"], "2f1c9a4e-7b3d-4e8f-9a21-5c6d7e8f9a0b");
+            assert_eq!(
+                json["transcript"],
+                "/home/tom/.claude/projects/p/2f1c9a4e-7b3d-4e8f-9a21-5c6d7e8f9a0b.jsonl"
+            );
+            assert_eq!(
+                json["resumed_from"],
+                serde_json::json!(record.body.resumed_from.unwrap())
+            );
+        }
+
+        #[test]
+        fn a_session_written_before_the_fields_reads_with_none_of_them() {
+            let json = serde_json::json!({
+                "id": SessionId::random(),
+                "workspace": WorkspaceId::random(),
+                "terminal": TerminalId::random(),
+                "model": "claude-opus-5-5",
+                "state": "working",
+                "name": null,
+                "since": null,
+            });
+            let older: Session = serde_json::from_value(json).unwrap();
+            assert_eq!(older.folder, None);
+            assert_eq!(older.conversation, None);
+            assert_eq!(older.transcript, None);
+            assert_eq!(older.resumed_from, None);
+        }
+
+        #[test]
+        fn a_session_without_the_fields_writes_none_of_their_keys() {
+            let json = serde_json::to_value(session().body).unwrap();
+            for key in ["folder", "conversation", "transcript", "resumed_from"] {
+                assert!(json.get(key).is_none(), "{key}");
+            }
+        }
     }
 
     #[test]
@@ -543,6 +621,10 @@ pub(crate) mod tests {
                         state: SessionState::WaitingForYou,
                         name: None,
                         since: None,
+                        folder: None,
+                        conversation: None,
+                        transcript: None,
+                        resumed_from: None,
                     },
                 }),
             ),

@@ -1855,6 +1855,10 @@ mod tests {
                 state,
                 name: None,
                 since: None,
+                folder: None,
+                conversation: None,
+                transcript: None,
+                resumed_from: None,
             };
             self.put_session(owner, body.clone(), false);
             body
@@ -4329,6 +4333,10 @@ mod tests {
             state: SessionState::Working,
             name: None,
             since: None,
+            folder: None,
+            conversation: None,
+            transcript: None,
+            resumed_from: None,
         };
         world.put_session(me, session.clone(), false);
         assert_eq!(world.of(Kind::SetupFailed).len(), 1);
@@ -4754,6 +4762,10 @@ mod tests {
                 state: SessionState::Stuck,
                 name: None,
                 since: None,
+                folder: None,
+                conversation: None,
+                transcript: None,
+                resumed_from: None,
             },
         });
         {
@@ -4791,6 +4803,10 @@ mod tests {
             state: SessionState::Stuck,
             name: None,
             since: None,
+            folder: None,
+            conversation: None,
+            transcript: None,
+            resumed_from: None,
         };
         let record = AnyRecord::Session(Record {
             owner: me,
