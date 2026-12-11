@@ -4879,6 +4879,27 @@ mod issues_whose_depends_on_text_names_an_open_issue_more {
     }
 
     #[test]
+    fn an_issue_whose_depends_on_names_an_issue_github_hides_waits_and_the_next_is_claimed() {
+        let mut rig = Rig::new();
+        rig.hub.lock().hidden.push("Trilogy-Care/tc-review-gate".into());
+        rig.hub.ready(5);
+        rig.hub.edit(5, |i| {
+            i.body = "Do it.\n\n## Depends on\n\n- Trilogy-Care/tc-review-gate#42\n".into()
+        });
+        rig.hub.ready(6);
+        let report = rig.pass();
+        assert!(report.failed.is_none(), "{report:?}");
+        assert_eq!(
+            waiting_reason(&report, 5).as_deref(),
+            Some(
+                "blocked by Trilogy-Care/tc-review-gate#42 (from Depends on, not readable by the \
+                 factory's credential)"
+            )
+        );
+        assert_eq!(rig.claimed_issues(), vec![6]);
+    }
+
+    #[test]
     fn an_issue_whose_depends_on_cannot_be_read_is_not_claimed_and_the_pass_goes_on() {
         let mut rig = Rig::new();
         rig.hub.ready(5);

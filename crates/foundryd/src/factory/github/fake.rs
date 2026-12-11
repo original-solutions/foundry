@@ -1948,6 +1948,7 @@ mod fake_github {
         let blocker = Blocker {
             repo: REPO.into(),
             number: 2,
+            readable: true,
         };
         hub.put_issue(
             REPO,
@@ -2013,6 +2014,7 @@ mod fake_github {
                 blocked_by: vec![Blocker {
                     repo: REPO.into(),
                     number: 2,
+                    readable: true,
                 }],
                 ..labelled("t", &[])
             },
@@ -2045,13 +2047,18 @@ mod fake_github {
             hub.text_blockers(REPO, 1, body).unwrap(),
             [Blocker {
                 repo: REPO.into(),
-                number: 7
+                number: 7,
+                readable: true,
             }]
         );
-        assert!(is_not_found(
-            &hub.text_blockers(REPO, 1, "## Depends on\n- #99\n")
-                .unwrap_err()
-        ));
+        assert_eq!(
+            hub.text_blockers(REPO, 1, "## Depends on\n- #99\n").unwrap(),
+            [Blocker {
+                repo: REPO.into(),
+                number: 99,
+                readable: false,
+            }]
+        );
     }
 
     #[test]

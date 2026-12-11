@@ -4668,6 +4668,7 @@ mod tests {
         Blocker {
             repo: repo.into(),
             number,
+            readable: true,
         }
     }
 
@@ -4859,14 +4860,31 @@ mod tests {
     }
 
     #[test]
-    fn a_named_issue_that_cannot_be_read_is_an_error_not_a_resolved_blocker() {
-        let body = "## Depends on\n#13, #5\n";
+    fn a_named_issue_that_cannot_be_read_is_an_open_blocker_not_an_error() {
+        let body = "## Depends on\n#5, #13\n";
         let missing = FakeTracker::answering([
-            Answer::ok("{\"state\":\"closed\"}"),
             Answer::fail(1, "gh: Not Found (HTTP 404)"),
+            Answer::ok("{\"state\":\"closed\"}"),
         ]);
-        let error = text_blockers(&missing, REPO, 14, body).unwrap_err();
-        assert!(matches!(error, TrackerError::NotFound { .. }), "{error}");
+        assert_eq!(
+            text_blockers(&missing, REPO, 14, body).unwrap(),
+            vec![Blocker {
+                repo: REPO.into(),
+                number: 5,
+                readable: false,
+            }]
+        );
+        assert_eq!(
+            missing.calls(),
+            vec![
+                args(&["api", &format!("repos/{REPO}/issues/5")]),
+                args(&["api", &format!("repos/{REPO}/issues/13")]),
+            ]
+        );
+
+        let failed = FakeTracker::answering([Answer::fail(1, "gh: Server Error (HTTP 502)")]);
+        let error = text_blockers(&failed, REPO, 14, body).unwrap_err();
+        assert!(!matches!(error, TrackerError::NotFound { .. }), "{error}");
 
         let oops = FakeTracker::answering([Answer::ok("oops")]);
         assert!(is_parse(&text_blockers(&oops, REPO, 14, body).unwrap_err()));

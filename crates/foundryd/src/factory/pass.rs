@@ -2630,6 +2630,8 @@ pub(crate) mod testing {
         /// Whether the snapshot's search answers newest first, as GitHub's need not answer by
         /// number: a claim order the pass owes then cannot come from the fake's.
         pub(crate) search_newest_first: bool,
+        /// Repos the login cannot see: GitHub answers 404 for any issue in them.
+        pub(crate) hidden: Vec<String>,
     }
 
     /// GitHub as one login sees one repo, every issue kept, every call recorded.
@@ -2937,6 +2939,15 @@ pub(crate) mod testing {
                         row.3 = body;
                     }
                     Ok(String::new())
+                }
+                (Some("api"), Some(path))
+                    if state.hidden.iter().any(|repo| path.starts_with(&format!("repos/{repo}/"))) =>
+                {
+                    Err(TrackerError::NotFound {
+                        command: format!("gh {}", args.join(" ")),
+                        status: 1,
+                        stderr: "gh: Not Found (HTTP 404)".into(),
+                    })
                 }
                 (Some("api"), Some(path)) if path.starts_with("repos/") && !path.starts_with(&format!("repos/{REPO}")) => {
                     // An issue of another repo, named by a Depends on: open.
