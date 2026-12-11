@@ -108,3 +108,4 @@
 - [106. Live machine samples stay out of the fleet state](0106-live-machine-samples-stay-out-of-the-fleet-state.md)
 - [107. One shared menu opens for every row and card](0107-one-shared-menu-opens-for-every-row-and-card.md)
 - [108. Workspaces read git state from disk and fall back to git](0108-workspaces-read-git-state-from-disk-and-fall-back-to-git.md)
+- [109. A gate waiting for room goes before every new claim](0109-a-gate-waiting-for-room-goes-before-every-new-claim.md)
