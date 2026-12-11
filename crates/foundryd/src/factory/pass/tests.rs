@@ -1847,6 +1847,110 @@ mod flow_board_fields {
             assert!(live.claimed_at.is_some(), "{live:?}");
         }
 
+        mod run_activity {
+            use super::*;
+            use foundry_proto::factory::RunActivity;
+
+            const SESSION: &str = "5b0f8a52-7c4e-4a8e-9d55-0b5e8f1f6a10";
+            const HEAD: &str = "cb6b77800000000000000000000000000000000a";
+
+            fn step(rig: &mut Rig, run: &RunId, back: u64, text: &str) -> u64 {
+                wall(rig, back);
+                stamped(rig, run, &Event::StepChanged { step: text.into() })
+            }
+
+            fn activity_of(live: &LiveRun) -> (Option<RunActivity>, Option<u64>) {
+                (live.activity, live.activity_since)
+            }
+
+            #[test]
+            fn a_ci_attempt_whose_gate_session_passed_its_receipt_is_at_its_checks_since_the_receipt()
+             {
+                let mut rig = Rig::new();
+                let run = building_run(&mut rig);
+                step(
+                    &mut rig,
+                    &run,
+                    BASE - 1_000,
+                    &format!("ci-waiting 1 {HEAD} 6 3827778 main"),
+                );
+                step(
+                    &mut rig,
+                    &run,
+                    BASE - 2_000,
+                    &format!("gate-session-started 1 {SESSION}"),
+                );
+                let receipt = step(&mut rig, &run, BASE - 3_000, "gate-receipt-passed 1");
+                let live = live_of(&mut rig, &run);
+                assert_eq!(
+                    activity_of(&live),
+                    (Some(RunActivity::Checks), Some(receipt)),
+                    "{live:?}"
+                );
+            }
+
+            #[test]
+            fn two_checks_steps_in_a_row_are_at_the_checks_since_the_first() {
+                let mut rig = Rig::new();
+                let run = building_run(&mut rig);
+                let first = step(
+                    &mut rig,
+                    &run,
+                    BASE - 1_000,
+                    &format!("ci-waiting 1 {HEAD} 6 3827778 main"),
+                );
+                step(&mut rig, &run, BASE - 2_000, "checks-waiting 6 3827778");
+                let live = live_of(&mut rig, &run);
+                assert_eq!(
+                    activity_of(&live),
+                    (Some(RunActivity::Checks), Some(first)),
+                    "{live:?}"
+                );
+            }
+
+            #[test]
+            fn a_run_whose_newest_step_maps_to_nothing_has_no_activity_even_after_a_passed_gate() {
+                let mut rig = Rig::new();
+                let run = building_run(&mut rig);
+                step(
+                    &mut rig,
+                    &run,
+                    BASE - 1_000,
+                    &format!("gate-passed {HEAD} 1"),
+                );
+                step(&mut rig, &run, BASE - 2_000, "feedback-read 6 3827778");
+                let live = live_of(&mut rig, &run);
+                assert_eq!(activity_of(&live), (None, None), "{live:?}");
+            }
+
+            #[test]
+            fn a_run_sent_back_by_its_gate_and_typing_again_is_building() {
+                let mut rig = Rig::new();
+                let run = building_run(&mut rig);
+                step(&mut rig, &run, BASE - 1_000, "gate-failing 1 gate");
+                let typed = step(
+                    &mut rig,
+                    &run,
+                    BASE - 2_000,
+                    &format!("send-typed {SESSION}"),
+                );
+                let live = live_of(&mut rig, &run);
+                assert_eq!(
+                    activity_of(&live),
+                    (Some(RunActivity::Building), Some(typed)),
+                    "{live:?}"
+                );
+            }
+
+            #[test]
+            fn a_run_with_no_step_has_no_activity() {
+                let mut rig = Rig::new();
+                let run = building_run(&mut rig);
+                let live = live_of(&mut rig, &run);
+                assert_eq!(activity_of(&live), (None, None), "{live:?}");
+            }
+        }
+
         fn held_live(rig: &mut Rig, label: &str, to: State, said: &Event) -> (RunId, u64) {
             if !label.is_empty() {
                 rig.hub.issue(5, &[label]);
