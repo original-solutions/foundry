@@ -725,13 +725,21 @@ function ConfigEditor({ project, loaded, onMoved }: { project: Project; loaded: 
   const [text, setText] = useState(loaded.text);
   const [seen, setSeen] = useState(loaded);
   const [held, setHeld] = useState<string | undefined>(undefined);
+  const [changed, setChanged] = useState<FactoryConfig | undefined>(undefined);
   if (seen !== loaded) {
     setSeen(loaded);
     if (text === seen.text) setText(loaded.text);
+    else if (loaded.text !== seen.text) {
+      setChanged(loaded);
+      setHeld(text);
+    }
   }
   const propose = useMutation({
     mutationFn: (proposal: Proposal) => proposeFactoryConfig(project.id, proposal),
-    onSuccess: (_, proposal) => setHeld(proposal.text),
+    onSuccess: (_, proposal) => {
+      setHeld(proposal.text);
+      setChanged(undefined);
+    },
     onError: (error, proposal) => {
       if (!(error instanceof ConfigRefusal)) return;
       if (error.mayHaveRun) setHeld(proposal.text);
@@ -766,6 +774,14 @@ function ConfigEditor({ project, loaded, onMoved }: { project: Project; loaded: 
             <li key={i}>{line}</li>
           ))}
         </ul>
+      )}
+      {changed === loaded && (
+        <div className="mt-1 text-xs text-amber-300">
+          <p>{`The config on ${loaded.branch} changed since you read it, and your edit does not have those changes. Propose change waits until you edit it again. It now reads:`}</p>
+          <pre aria-label={`Factory config on ${loaded.branch}`} className="mt-1 max-h-64 overflow-auto rounded border border-neutral-800 bg-neutral-950 p-2 font-mono whitespace-pre text-neutral-300">
+            {loaded.text}
+          </pre>
+        </div>
       )}
       {propose.isSuccess && (
         <p className="mt-1 flex items-center gap-1.5 text-xs text-neutral-300">
