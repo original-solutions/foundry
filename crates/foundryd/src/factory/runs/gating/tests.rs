@@ -11210,7 +11210,10 @@ mod gate_session_in_ci {
     }
 
     pub(super) fn on() -> (Rig, RunId, Arc<Hub>) {
-        on_with(gate_machine(), foundry_proto::messages::REVIEW_SESSION_SINCE)
+        on_with(
+            gate_machine(),
+            foundry_proto::messages::REVIEW_SESSION_SINCE,
+        )
     }
 
     fn on_with(held: MachineHeld, protocol: u16) -> (Rig, RunId, Arc<Hub>) {
