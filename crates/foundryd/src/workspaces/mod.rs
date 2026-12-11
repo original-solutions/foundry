@@ -620,6 +620,20 @@ fn is_commit_id(sha: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+pub(crate) fn folder_in(data: &Path, body: &Workspace) -> PathBuf {
+    let project = data.join("worktrees").join(body.project.to_string());
+    let by_id = project.join(body.id.to_string());
+    if !matches!(by_id.try_exists(), Ok(false)) || !legacy_able(&body.branch) {
+        return by_id;
+    }
+    let legacy = project.join(&body.branch);
+    if matches!(legacy.try_exists(), Ok(true)) {
+        legacy
+    } else {
+        by_id
+    }
+}
+
 /// Whether a folder `worktrees/<project>/<branch>` is one a P1 create could have made for a
 /// workspace on `branch`: P1's folders were always [`safe_branch`] names.
 fn legacy_able(branch: &str) -> bool {
@@ -1146,16 +1160,7 @@ impl Inner {
     /// and the one P1 named by its branch is. P1's folders were always [`safe_branch`] names,
     /// so a branch that is not one never names a folder, and cannot lead out of the project's.
     async fn folder(&self, body: &Workspace) -> PathBuf {
-        let by_id = self.id_folder(body.project, body.id);
-        if !matches!(tokio::fs::try_exists(&by_id).await, Ok(false)) || !legacy_able(&body.branch) {
-            return by_id;
-        }
-        let legacy = self.legacy_folder(body.project, &body.branch);
-        if matches!(tokio::fs::try_exists(&legacy).await, Ok(true)) {
-            legacy
-        } else {
-            by_id
-        }
+        folder_in(&self.data, body)
     }
 
     fn lock(&self, project: ProjectId) -> Arc<tokio::sync::Mutex<()>> {

@@ -32,7 +32,7 @@ use axum::Router;
 use axum::routing::post;
 use bytes::Bytes;
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::record::{AnyRecord, Record, Session, Terminal};
+use foundry_proto::record::{AnyRecord, Record, Session, Terminal, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
 use futures::StreamExt as _;
 use tokio::sync::watch;
@@ -278,6 +278,7 @@ struct Inner {
     git_home: OnceLock<PathBuf>,
     #[cfg(test)]
     inherited: OnceLock<Vec<(String, String)>>,
+    folders: OnceLock<FolderOf>,
     /// The factory sessions and the ends asked for, under one lock so a start and an end are
     /// ordered: whichever takes it first wins.
     factory: Mutex<factory::FactoryState>,
@@ -347,6 +348,7 @@ impl Sessions {
                 git_home: OnceLock::new(),
                 #[cfg(test)]
                 inherited: OnceLock::new(),
+                folders: OnceLock::new(),
                 factory: Mutex::default(),
                 login: Arc::new(claude::Login::new(
                     config.claude.clone(),
@@ -379,6 +381,11 @@ impl Sessions {
 
     pub fn with_lessons(self, sender: crate::lessons::Sender) -> Self {
         let _ = self.inner.lessons.set(sender);
+        self
+    }
+
+    pub fn with_folders(self, folder_of: FolderOf) -> Self {
+        let _ = self.inner.folders.set(folder_of);
         self
     }
 
@@ -721,7 +728,9 @@ impl Inner {
                 state: SessionState::Starting,
                 name: None,
                 since: Some(wall_ms()),
-                folder: None,
+                folder: factory
+                    .is_none()
+                    .then(|| worktree.to_string_lossy().into_owned()),
                 conversation: None,
                 transcript: None,
                 resumed_from: None,
@@ -1164,6 +1173,51 @@ impl Inner {
         self.event_locked(live, &mut body, event).await
     }
 
+    async fn prompted(
+        &self,
+        live: &Arc<Live>,
+        conversation: &str,
+        transcript: Option<&str>,
+    ) -> Result<SessionState, SessionError> {
+        let event = Event::Hook(Hook::UserPromptSubmit);
+        let mut body = live.body.lock().await;
+        if !self.is_live(live) {
+            return Ok(body.state);
+        }
+        let kept = body.clone();
+        body.conversation = Some(conversation.to_owned());
+        body.transcript = transcript.map(str::to_owned);
+        if body.folder.is_none() {
+            body.folder = self.workspace_folder(body.workspace).await;
+        }
+        if *body != kept
+            && next_state(kept.state, event) == kept.state
+            && let Err(error) = self.write(body.clone()).await
+        {
+            *body = kept;
+            return Err(error);
+        }
+        let answer = self.event_locked(live, &mut body, event).await;
+        if answer.is_err() {
+            *body = kept;
+        }
+        answer
+    }
+
+    async fn workspace_folder(&self, workspace: WorkspaceId) -> Option<String> {
+        let folder_of = *self.folders.get()?;
+        let data = std::path::absolute(&self.data).unwrap_or_else(|_| self.data.clone());
+        self.on_store(move |store| {
+            Ok(store
+                .workspace(workspace)?
+                .map(|record| folder_of(&data, &record.body)))
+        })
+        .await
+        .ok()
+        .flatten()
+        .map(|folder| folder.to_string_lossy().into_owned())
+    }
+
     /// [`Inner::event`] for a caller that holds the session's lock, with `body` behind it.
     async fn event_locked(
         &self,
@@ -1383,6 +1437,8 @@ async fn remove_files(dir: &Path, secrets: Option<&dyn Secrets>, id: SessionId) 
 
 /// This machine's sessions to adopt, each with its terminal's exit code when the terminal is
 /// gone, and this machine's newest version.
+pub type FolderOf = fn(&Path, &Workspace) -> PathBuf;
+
 type OpenSessions = (Vec<(Session, Option<Option<i32>>)>, u64);
 
 /// Follows the session's terminal: each chunk of output is an [`Event::Output`], and the end of

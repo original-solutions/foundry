@@ -3133,6 +3133,8 @@ mod field_lessons {
 mod settled_sessions {
     use super::*;
 
+    const PROMPTED_THEN_STOPPED: &str = "- hook: {event: SessionStart}\n- hook: {event: UserPromptSubmit, session_id: conv-settle, transcript_path: /t/settle.jsonl}\n- sleep_ms: 8000\n- hook: {event: Stop}\n- sleep_ms: 600000\n";
+
     const PROMPTED: &str = "- hook: {event: SessionStart}\n- hook: {event: UserPromptSubmit, prompt: \"tidy up\", session_id: conv-settle, transcript_path: /t/settle.jsonl}\n- sleep_ms: 600000\n";
 
     fn paths_naming(root: &Path, names: &[&str]) -> Vec<PathBuf> {
@@ -3233,7 +3235,7 @@ mod settled_sessions {
     #[test]
     fn a_sessions_conversation_and_folder_survive_a_daemon_restart_and_its_end() {
         let mut fixture = Fixture::new();
-        fake_claude(&mut fixture, PROMPTED);
+        fake_claude(&mut fixture, PROMPTED_THEN_STOPPED);
         let session = started_session(&mut fixture);
         let working = wait_for_session(&fixture, &session, &[SessionState::Working]);
         assert_eq!(working.body.conversation.as_deref(), Some("conv-settle"));
