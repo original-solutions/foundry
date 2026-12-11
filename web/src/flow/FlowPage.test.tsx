@@ -181,6 +181,51 @@ describe("flow page", () => {
     expect(screen.getByText("↵ start")).toBeDefined();
   });
 
+  it("keeps the New task box in the flow palette while it is open, with its options and skills", async () => {
+    const skill = { id: "weekly-deps", name: "weekly-deps", description: "Bump every dependency.", digest: "a".repeat(64), size: 10, files: 1 };
+    const other = { ...skill, id: "tidy-up", name: "tidy-up", description: "Tidy the repo." };
+    const projects = [...settings().projects, { id: "p9", name: "api", repo: "git@github.com:o/api.git" }];
+    await showFlow(fleet({ factory: busy, settings: settings({ projects, skills: { [skill.id]: skill, [other.id]: other } }) }), undefined, {}, {
+      "/api/machines": () => json(200, { me: ME, machines: [{ id: "m2", name: "laptop", online: true }] }),
+    });
+    const box = screen.getByRole("textbox", { name: "New task" });
+    fireEvent.focus(box);
+    fireEvent.change(box, { target: { value: "/" } });
+    const listbox = screen.getByRole("listbox", { name: "Skills" });
+    const row = screen.getByRole("button", { name: "Projects" }).parentElement!;
+    const chip = (screen.getByRole("radio", { name: "demo" }) as HTMLInputElement).closest("label")!;
+    const start = screen.getByRole("button", { name: "Start" });
+    const board = (el: Element) => [el, ...el.querySelectorAll("*")].flatMap((e) => (e.getAttribute("class") ?? "").split(/\s+/)).filter((c) => /(^|:)(\w+-)?(neutral|emerald)-/.test(c));
+    expect(board(listbox)).toEqual([]);
+    expect(board(row)).toEqual([]);
+    expect(board(chip)).toEqual([]);
+    expect(board(start)).toEqual([]);
+    expect(row.className).toContain("border-(--flow-border)");
+    expect(row.className).toContain("text-(--flow-muted)");
+    expect(chip.className).toContain("border-(--flow-accent-line)");
+    expect(chip.className).toContain("text-(--flow-accent)");
+    expect(start.className).toContain("bg-(--flow-accent)");
+    expect(start.className).toContain("text-(--flow-on-accent)");
+    expect(listbox.querySelector("code")?.className).toContain("text-(--flow-accent)");
+    expect(listbox.querySelector("span")?.className).toContain("text-(--flow-muted)");
+    expect(within(listbox).getAllByRole("option")).toHaveLength(2);
+    const machine = await screen.findByRole("combobox", { name: "Machine" });
+    const unchosen = (screen.getByRole("radio", { name: "api" }) as HTMLInputElement).closest("label")!;
+    expect(board(machine)).toEqual([]);
+    expect(board(unchosen)).toEqual([]);
+    expect(board(row)).toEqual([]);
+    expect(machine.className).toContain("bg-(--flow-card)");
+    expect(machine.className.split(/\s+/)).toContain("font-flow");
+    expect(machine.className.split(/\s+/)).not.toContain("font-flow-mono");
+    expect(unchosen.className).toContain("border-(--flow-border)");
+    expect(unchosen.className).toContain("text-(--flow-text)");
+    const base = screen.getByRole("textbox", { name: "Base" });
+    expect(base.className).toContain("bg-(--flow-card)");
+    expect(base.className.split(/\s+/)).toContain("font-flow-mono");
+    expect(screen.getByRole("button", { name: "Projects" }).className).toContain("border-(--flow-border)");
+    expect(row.querySelector("kbd")?.className).toContain("text-(--flow-dim)");
+  });
+
   it("starts a task typed into the New task box and opens its session", async () => {
     const started = vi.fn();
     await showFlow(fleet({ factory: busy }), undefined, { started }, { "POST /api/workspaces": () => json(201, { id: "w9" }), "POST /api/workspaces/:id/sessions": () => json(201, { id: "s9" }) });
