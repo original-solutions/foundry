@@ -1474,14 +1474,15 @@ impl Attention {
             .acting()
             .await
             .map_err(|e| Refusal::Failed(e.to_string()))?;
-        if acting != self.me {
-            if carried {
+        match acting_for(acting, self.me, carried) {
+            Acting::Here => {}
+            Acting::Carry(acting) => return Ok(Retry::Carry(acting)),
+            Acting::NoLonger => {
                 return Err(Refusal::Unavailable(
                     "this machine no longer acts as coordinator, so nothing was changed; retry again"
                         .to_owned(),
                 ));
             }
-            return Ok(Retry::Carry(acting));
         }
         self.retry_here(&run, &approved_at)
             .await
@@ -1496,6 +1497,41 @@ pub trait Retrier: Send + Sync {
     fn tracker(&self, login: &str) -> Option<Arc<dyn Tracker>>;
     /// `text` with this machine's known secrets hidden.
     fn hide(&self, text: &str) -> String;
+}
+
+/// Whether `e` means GitHub gave no answer, as against refusing: the change may or may not
+/// have landed, so a caller answers 504 and not 502.
+pub fn no_answer(e: &TrackerError) -> bool {
+    matches!(
+        e,
+        TrackerError::Timeout { .. }
+            | TrackerError::Other {
+                kind: OtherKind::NoAnswer,
+                ..
+            }
+    )
+}
+
+/// Where a request that only the acting coordinator serves goes.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Acting {
+    /// This machine acts: serve it here.
+    Here,
+    /// Carry it to the acting machine, once.
+    Carry(MachineId),
+    /// It was carried here and this machine no longer acts: refuse it with a 503 rather than
+    /// carry it again.
+    NoLonger,
+}
+
+/// Where a request goes when `acting` is the acting coordinator, `me` is this machine and
+/// `carried` says another machine already carried it here.
+pub fn acting_for(acting: MachineId, me: MachineId, carried: bool) -> Acting {
+    match (acting == me, carried) {
+        (true, _) => Acting::Here,
+        (false, false) => Acting::Carry(acting),
+        (false, true) => Acting::NoLonger,
+    }
 }
 
 impl Attention {
@@ -1561,13 +1597,10 @@ impl Attention {
             ))),
             Ok(Some(Err(e))) => {
                 let message = retrier.hide(&e.to_string());
-                Err(match e {
-                    TrackerError::Timeout { .. }
-                    | TrackerError::Other {
-                        kind: OtherKind::NoAnswer,
-                        ..
-                    } => Refusal::NoAnswer(message),
-                    _ => Refusal::Upstream(message),
+                Err(if no_answer(&e) {
+                    Refusal::NoAnswer(message)
+                } else {
+                    Refusal::Upstream(message)
                 })
             }
             Err(e) => Err(Refusal::Failed(format!("the retry did not finish: {e}"))),
@@ -1596,6 +1629,39 @@ mod tests {
     };
     use futures::future::BoxFuture;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    #[test]
+    fn only_a_timeout_or_no_answer_from_github_is_a_no_answer() {
+        let timeout = TrackerError::Timeout {
+            command: "gh api".to_owned(),
+            seconds: 30,
+        };
+        let silent = TrackerError::Other {
+            kind: OtherKind::NoAnswer,
+            message: "no answer".to_owned(),
+        };
+        let refused = TrackerError::Other {
+            kind: OtherKind::Failed,
+            message: "refused".to_owned(),
+        };
+        let auth = TrackerError::Auth {
+            command: "gh api".to_owned(),
+            stderr: "bad credentials".to_owned(),
+        };
+        assert!(no_answer(&timeout));
+        assert!(no_answer(&silent));
+        assert!(!no_answer(&refused));
+        assert!(!no_answer(&auth));
+    }
+
+    #[test]
+    fn a_request_runs_here_carries_once_or_is_refused_once_carried() {
+        let (me, other) = (MachineId::random(), MachineId::random());
+        assert_eq!(acting_for(me, me, false), Acting::Here);
+        assert_eq!(acting_for(me, me, true), Acting::Here);
+        assert_eq!(acting_for(other, me, false), Acting::Carry(other));
+        assert_eq!(acting_for(other, me, true), Acting::NoLonger);
+    }
 
     use foundry_proto::factory::{
         FactoryBody, FactoryRecord, FactoryStatus, ForeignClaim, HeldUp, HeldUpKind, HostKind,

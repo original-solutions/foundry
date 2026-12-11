@@ -42,11 +42,11 @@ use serde::{Deserialize, Serialize};
 use super::{
     ApiError, Body, answered, created, edit_status, not_carried, on_store, parse_id, unprocessable,
 };
-use crate::attention::Retrier;
+use crate::attention::{Acting, Retrier, acting_for, no_answer};
 use crate::coordinator::{Coordinator, holding};
 use crate::factory::config::{self, ConfigErrors};
 use crate::factory::github::read::MAX_FILE_BYTES;
-use crate::factory::github::{OtherKind, Tracker, TrackerError};
+use crate::factory::github::{Tracker, TrackerError};
 use crate::factory::github_repo;
 use crate::secrets::redact;
 use crate::store::Store;
@@ -349,10 +349,15 @@ async fn reach(
     path: &str,
     body: Option<&[u8]>,
 ) -> Result<Reached, ApiError> {
-    let acting = configs.coordinator.acting().await?;
     let me = configs.peers.me();
-    if acting != me {
-        if headers.contains_key(CARRIED) {
+    let acting = match acting_for(
+        configs.coordinator.acting().await?,
+        me,
+        headers.contains_key(CARRIED),
+    ) {
+        Acting::Here => None,
+        Acting::Carry(acting) => Some(acting),
+        Acting::NoLonger => {
             return Err(ApiError::Rejected(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "this machine no longer acts as coordinator, so nothing was read or changed; \
@@ -360,6 +365,8 @@ async fn reach(
                     .to_owned(),
             ));
         }
+    };
+    if let Some(acting) = acting {
         let content_type = body.map(|_| "application/json");
         let answer = match configs
             .peers
@@ -517,11 +524,7 @@ fn does_not_load(refused: &ConfigErrors) -> Response {
 fn status_of(e: &TrackerError) -> StatusCode {
     match e {
         TrackerError::Auth { .. } => StatusCode::CONFLICT,
-        TrackerError::Timeout { .. }
-        | TrackerError::Other {
-            kind: OtherKind::NoAnswer,
-            ..
-        } => StatusCode::GATEWAY_TIMEOUT,
+        e if no_answer(e) => StatusCode::GATEWAY_TIMEOUT,
         _ => StatusCode::BAD_GATEWAY,
     }
 }
