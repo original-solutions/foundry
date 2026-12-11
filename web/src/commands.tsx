@@ -1,5 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
-import { BoardIcon, MachinesIcon, TimelineIcon } from "./Board";
+import { BoardIcon, MachinesIcon, TimelineIcon } from "./icons";
 import { sessionsKey } from "./collapsed";
 import { SparkIcon } from "./FirstPrompt";
 import type { Command } from "./jump";
