@@ -50,7 +50,7 @@ describe("the Flow icons", () => {
   for (const { file, name, svg } of drawn) {
     it(`${ICONS[name]} draws ${file}'s ${name} icon`, () => {
       const Icon = icons[ICONS[name]] as ComponentType<{ className?: string }>;
-      const { container } = render(<Icon className="size-4 text-red-500" />);
+      const { container } = render(<Icon className="size-4" />);
       const rendered = container.querySelector("svg");
       expect(rendered).not.toBeNull();
       expect(container.children).toHaveLength(1);
@@ -58,7 +58,7 @@ describe("the Flow icons", () => {
       expect(children(rendered!)).toBe(children(svg));
       expect(children(rendered!)).not.toBe("");
       expect(rendered?.getAttribute("aria-hidden")).toBe("true");
-      expect(rendered?.getAttribute("class")).toBe("size-4 text-red-500");
+      expect(rendered?.getAttribute("class")).toBe("size-4");
       expect(rendered?.hasAttribute("width")).toBe(false);
       expect(rendered?.hasAttribute("height")).toBe(false);
     });
