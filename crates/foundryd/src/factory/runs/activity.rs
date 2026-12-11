@@ -1,3 +1,130 @@
+use foundry_proto::factory::{RunActivity, RunEvent};
+
+use super::progress::step_text;
+use crate::factory::ledger::steps::Step;
+
+pub fn activity_now(events: &[RunEvent]) -> (Option<RunActivity>, Option<u64>) {
+    let mut steps = events
+        .iter()
+        .rev()
+        .filter_map(|event| Some((activity_of(&Step::parse(&step_text(event)?)), event.ms)));
+    let Some((Some(activity), mut since)) = steps.next() else {
+        return (None, None);
+    };
+    for (older, ms) in steps {
+        if older != Some(activity) {
+            break;
+        }
+        since = ms;
+    }
+    (Some(activity), Some(since))
+}
+
+pub fn activity_of(step: &Step) -> Option<RunActivity> {
+    match step {
+        Step::Approved { .. }
+        | Step::ApprovalRechecked
+        | Step::WorkspaceRequested { .. }
+        | Step::WorkspaceCreated { .. }
+        | Step::LaunchBase { .. }
+        | Step::LaunchModel { .. }
+        | Step::LaunchSending
+        | Step::LaunchSendingResumed { .. }
+        | Step::LaunchResuming { .. }
+        | Step::LaunchResending { .. }
+        | Step::LaunchResent { .. }
+        | Step::LaunchTaken { .. }
+        | Step::LaunchEndingSessions
+        | Step::ClaimAssigning
+        | Step::ClaimMoved { .. }
+        | Step::RoundArchiving { .. }
+        | Step::RoundArchiveAsked { .. }
+        | Step::RoundMachine { .. }
+        | Step::RoundMachineGivenUp { .. }
+        | Step::RoundRequested { .. }
+        | Step::RoundWorkspace { .. }
+        | Step::RoundEndingSessions { .. }
+        | Step::RoundSending { .. }
+        | Step::RoundResending { .. } => Some(RunActivity::SettingUp),
+        Step::LaunchPullRequest { .. }
+        | Step::TurnRead { .. }
+        | Step::TurnModeRelay
+        | Step::SendIntent { .. }
+        | Step::SendTyped { .. }
+        | Step::SendRefused { .. }
+        | Step::ResultLineReminding { .. }
+        | Step::ResultLineReminded
+        | Step::InterruptionSent { .. }
+        | Step::RateLimitedSent { .. }
+        | Step::AgentDiedResumed { .. }
+        | Step::ResumeTurnFailing { .. }
+        | Step::ResumeTurnAnswered { .. }
+        | Step::ResumeTurnWaiting { .. }
+        | Step::ResumeTurnShown { .. } => Some(RunActivity::Building),
+        Step::GateRequested { .. }
+        | Step::GateCreated { .. }
+        | Step::GateUnseen { .. }
+        | Step::GateCouldNotRun { .. }
+        | Step::GateHeadMoved { .. }
+        | Step::GateMovedWhilePending { .. } => Some(RunActivity::GateRunning),
+        Step::GateWaiting { .. } => Some(RunActivity::GateSlot),
+        Step::GateSessionRequested { .. }
+        | Step::GateSessionStarted { .. }
+        | Step::GateSessionRetried { .. } => Some(RunActivity::GateSession),
+        Step::CiWaiting { .. } | Step::ChecksWaiting { .. } | Step::GateReceiptPassed { .. } => {
+            Some(RunActivity::Checks)
+        }
+        Step::ReviewRequested { .. }
+        | Step::ReviewWaiting { .. }
+        | Step::ReviewSaved { .. }
+        | Step::ReviewCouldNotRun { .. } => Some(RunActivity::Reviewing),
+        Step::GateReceiptFailed { .. }
+        | Step::GateFailing { .. }
+        | Step::GateSending { .. }
+        | Step::GateSessionStuck { .. } => Some(RunActivity::SendingBack),
+        Step::GatePassed { .. }
+        | Step::ReviewPassed { .. }
+        | Step::GateReadyMarked { .. }
+        | Step::GateResultsCommenting { .. }
+        | Step::GateResultsPosted
+        | Step::GateEnded { .. }
+        | Step::GateArchiving { .. }
+        | Step::GateArchived { .. }
+        | Step::GateArchiveWaiting { .. }
+        | Step::GateArchiveFailed { .. }
+        | Step::GateLeft { .. }
+        | Step::BuildSessionEnded
+        | Step::BuildSessionWaiting { .. }
+        | Step::BuildSessionLeft { .. }
+        | Step::BuildArchiving
+        | Step::BuildArchived
+        | Step::BuildArchiveFailed
+        | Step::BuildArchiveWaiting { .. }
+        | Step::BuildLeft { .. } => Some(RunActivity::Finishing),
+        Step::ReconcileSessionEnded
+        | Step::ReconcileArchiving { .. }
+        | Step::ReconcileArchived { .. }
+        | Step::ReconcileLeft { .. }
+        | Step::FeedbackRead { .. }
+        | Step::ClaimMovedGivenUp { .. }
+        | Step::ApprovalWithdrawn
+        | Step::StuckCommenting { .. }
+        | Step::StuckStop { .. }
+        | Step::StuckDetail { .. }
+        | Step::QuestionsCommenting { .. }
+        | Step::ForwardWait { .. }
+        | Step::ForwardWaitCancelled { .. }
+        | Step::CommentRefused { .. }
+        | Step::CommentDropped { .. }
+        | Step::BodyEditRefused { .. }
+        | Step::BodyEditDropped { .. }
+        | Step::BodyEditForwarded { .. }
+        | Step::ClaimRepairedFinished
+        | Step::ClaimRepairedReleased
+        | Step::Unknown(_) => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use foundry_proto::factory::{RunActivity, RunEvent, RunId};

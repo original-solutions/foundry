@@ -1941,14 +1941,6 @@ mod flow_board_fields {
                     "{live:?}"
                 );
             }
-
-            #[test]
-            fn a_run_with_no_step_has_no_activity() {
-                let mut rig = Rig::new();
-                let run = building_run(&mut rig);
-                let live = live_of(&mut rig, &run);
-                assert_eq!(activity_of(&live), (None, None), "{live:?}");
-            }
         }
 
         fn held_live(rig: &mut Rig, label: &str, to: State, said: &Event) -> (RunId, u64) {

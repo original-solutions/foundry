@@ -4094,6 +4094,8 @@ mod tests {
             built_at: None,
             claimed_at: None,
             gate_at: None,
+            activity: None,
+            activity_since: None,
         });
         status
     }
@@ -4735,6 +4737,8 @@ mod tests {
             built_at: None,
             claimed_at: None,
             gate_at: None,
+            activity: None,
+            activity_since: None,
         });
         let record = FactoryRecord {
             owner: served.me,
