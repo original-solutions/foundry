@@ -1687,4 +1687,83 @@ describe("SettingsProjects: factory config", () => {
     expect(within(block("foundry")).queryByText("Pull request opened:")).toBeNull();
     expect(area().value).toBe(edited);
   });
+
+  it("holds Propose change while a proposal is in flight, so a second click sends nothing", async () => {
+    let answer: (response: Response) => void = () => {};
+    const daemon = await showConfig({ [`POST ${path}`]: () => new Promise<Response>((resolve) => (answer = resolve)) });
+    edit();
+    fireEvent.click(propose());
+    await waitFor(() => expect(propose().disabled).toBe(true));
+    fireEvent.click(propose());
+    expect(posts(configReads(daemon.reads) as { url: string; method: string; body: unknown }[])).toHaveLength(1);
+    await act(async () => answer(json(200, { url: "https://github.com/o/foundry/pull/42", number: 42 })));
+    expect(await within(block("foundry")).findByText("Pull request opened:")).toBeDefined();
+  });
+
+  it("holds Propose change for the same text after an answer that says the proposal may have run, until it is edited", async () => {
+    const lost = "the link to w2 went down before it answered, so the proposal may have run there: a foundry/config-* branch and a pull request from it may be open; look for both on GitHub before proposing again";
+    await showConfig({ [`POST ${path}`]: () => json(504, { error: lost }) });
+    edit();
+    fireEvent.click(propose());
+    before(area(), await within(block("foundry")).findByText(lost));
+    expect(propose().disabled).toBe(true);
+    edit(`${edited}# more\n`);
+    expect(propose().disabled).toBe(false);
+  });
+
+  it("says a proposal whose answer never arrived may have opened a pull request, and holds Propose change for that text", async () => {
+    await showConfig({
+      [`POST ${path}`]: () => {
+        throw new TypeError("Failed to fetch");
+      },
+    });
+    edit();
+    fireEvent.click(propose());
+    expect(await within(block("foundry")).findByText("the answer did not arrive, so a pull request may have been opened: look for a foundry/config-* branch and its pull request on GitHub before proposing again")).toBeDefined();
+    expect(within(block("foundry")).queryByText("Failed to fetch")).toBeNull();
+    expect(propose().disabled).toBe(true);
+  });
+
+  it("offers Propose change again for the same text after an answer that says nothing ran", async () => {
+    const daemon = await showConfig({
+      [`POST ${path}`]: () => json(503, { error: "this machine no longer acts as coordinator, so nothing was read or changed; send it again" }),
+    });
+    edit();
+    fireEvent.click(propose());
+    await within(block("foundry")).findByText("this machine no longer acts as coordinator, so nothing was read or changed; send it again");
+    expect(propose().disabled).toBe(false);
+    fireEvent.click(propose());
+    await waitFor(() => expect(posts(configReads(daemon.reads) as { url: string; method: string; body: unknown }[])).toHaveLength(2));
+  });
+
+  it("reads the config again after the default branch moved, keeps the edit, and proposes it on the new head", async () => {
+    let current: FactoryConfig = loaded;
+    let refuse = true;
+    const daemon = await showConfig({
+      [`GET ${path}`]: () => json(200, current),
+      [`POST ${path}`]: () => (refuse ? json(409, { error: "the default branch moved since you read the config: look again" }) : json(200, { url: "https://github.com/o/foundry/pull/43", number: 43 })),
+    });
+    edit();
+    current = { ...loaded, text: "factory:\n  base: main\n  gate: [x]\n", head: "def456" };
+    fireEvent.click(propose());
+    await within(block("foundry")).findByText("the default branch moved since you read the config: look again");
+    await waitFor(() => expect(daemon.reads.filter((c) => c.url === path && c.method === "GET")).toHaveLength(2));
+    expect(area().value).toBe(edited);
+    await waitFor(() => expect(propose().disabled).toBe(false));
+    refuse = false;
+    fireEvent.click(propose());
+    await within(block("foundry")).findByText("Pull request opened:");
+    expect(posts(configReads(daemon.reads) as { url: string; method: string; body: unknown }[]).at(-1)).toEqual({ url: path, method: "POST", body: { text: edited, head: "def456" } });
+  });
+
+  it("reads the config afresh when the row is closed and opened again", async () => {
+    let current: FactoryConfig = loaded;
+    const daemon = await showConfig({ [`GET ${path}`]: () => json(200, current) });
+    current = { ...loaded, text: "factory:\n  base: trunk\n", head: "def456" };
+    openRuns("foundry");
+    expect(screen.queryByRole("textbox", { name: "Factory config for foundry" })).toBeNull();
+    openRuns("foundry");
+    await waitFor(() => expect(area().value).toBe("factory:\n  base: trunk\n"));
+    expect(configReads(daemon.reads)).toHaveLength(2);
+  });
 });
