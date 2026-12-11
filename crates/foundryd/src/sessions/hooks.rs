@@ -168,10 +168,8 @@ fn note(inner: &Inner, live: &Live, payload: &serde_json::Value) {
     lock(&live.brief).note(payload, &secrets, super::wall_ms());
 }
 
-/// Applies `hook` to the session, trying again for [`KEEP_TRYING_FOR`] while the store does not
-/// take it, and gives the answer for the hook command. A factory session's hook is prepared
-/// once, whatever the tries; a person's session takes the event, and its prompt also records
-/// the Claude conversation, its transcript, and the workspace's folder when it has none.
+/// Applies `hook` to the session until the store takes it, for [`KEEP_TRYING_FOR`]. A factory
+/// session's hook is prepared once; a person's prompt also records its conversation and folder.
 async fn apply(
     inner: &Inner,
     live: &Arc<Live>,
