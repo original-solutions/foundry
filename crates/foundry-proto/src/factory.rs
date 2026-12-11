@@ -772,6 +772,9 @@ pub struct FactoryStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub pool: Option<PoolLine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub typical_minutes: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -921,6 +924,15 @@ pub struct LiveRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub pr_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub claimed_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub built_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub gate_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -963,6 +975,12 @@ pub struct HeldUp {
     #[serde(default, deserialize_with = "known_target")]
     #[cfg_attr(any(test, feature = "ts"), ts(type = "string | null"))]
     pub machine: Option<Target>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub held_since: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub title: Option<String>,
 }
 
 mod last_session {
@@ -1695,6 +1713,9 @@ pub(crate) mod tests {
                 host: None,
                 gating: false,
                 pr_url: None,
+                built_at: None,
+                claimed_at: None,
+                gate_at: None,
             }],
             held_up: vec![
                 HeldUp {
@@ -1707,6 +1728,8 @@ pub(crate) mod tests {
                     retryable: true,
                     approved_at: Some("2026-11-20T10:00:00Z".into()),
                     machine: None,
+                    held_since: None,
+                    title: None,
                 },
                 HeldUp {
                     run: id.clone(),
@@ -1718,6 +1741,8 @@ pub(crate) mod tests {
                     retryable: false,
                     approved_at: None,
                     machine: None,
+                    held_since: None,
+                    title: None,
                 },
             ],
             gate_infra: vec![other.clone()],
@@ -1736,6 +1761,7 @@ pub(crate) mod tests {
             to_remove: vec![],
             credential: None,
             pool: None,
+            typical_minutes: None,
         }
     }
 
@@ -2233,25 +2259,20 @@ pub(crate) mod tests {
             );
         }
 
-        const STAGE_KEYS: [&str; 6] = [
-            "claimed_at",
-            "built_at",
-            "gate_at",
-            "held_since",
-            "title",
-            "typical_minutes",
-        ];
+        const RUN_KEYS: &[&str] = &["claimed_at", "built_at", "gate_at"];
+        const HELD_KEYS: &[&str] = &["held_since", "title"];
+        const STATUS_KEYS: &[&str] = &["typical_minutes"];
 
-        fn without_stage_keys(value: &mut serde_json::Value) {
+        fn without_keys(value: &mut serde_json::Value, keys: &[&str]) {
             let fields = value.as_object_mut().unwrap();
-            for key in STAGE_KEYS {
-                fields.remove(key);
+            for key in keys {
+                fields.remove(*key);
             }
         }
 
-        fn has_no_stage_keys(value: &serde_json::Value) -> bool {
+        fn has_none_of(value: &serde_json::Value, keys: &[&str]) -> bool {
             let fields = value.as_object().unwrap();
-            STAGE_KEYS.iter().all(|key| !fields.contains_key(*key))
+            keys.iter().all(|key| !fields.contains_key(*key))
         }
 
         fn bare_run() -> LiveRun {
@@ -2321,38 +2342,44 @@ pub(crate) mod tests {
 
         #[test]
         fn json_written_before_the_stage_fields_reads_them_as_none() {
-            let mut run = serde_json::to_value(bare_run()).unwrap();
-            without_stage_keys(&mut run);
+            let bare = bare_run();
+            let mut run = serde_json::to_value(&bare).unwrap();
+            without_keys(&mut run, RUN_KEYS);
             let read: LiveRun = serde_json::from_value(run).unwrap();
-            assert_eq!(read, bare_run());
+            assert_eq!(read, bare);
             assert_eq!(
                 (read.claimed_at, read.built_at, read.gate_at),
                 (None, None, None)
             );
 
-            let mut held = serde_json::to_value(bare_held()).unwrap();
-            without_stage_keys(&mut held);
+            let bare = bare_held();
+            let mut held = serde_json::to_value(&bare).unwrap();
+            without_keys(&mut held, HELD_KEYS);
             let read: HeldUp = serde_json::from_value(held).unwrap();
-            assert_eq!(read, bare_held());
+            assert_eq!(read, bare);
             assert_eq!((read.held_since, read.title), (None, None));
 
-            let mut status = serde_json::to_value(bare_status()).unwrap();
-            without_stage_keys(&mut status);
+            let bare = bare_status();
+            let mut status = serde_json::to_value(&bare).unwrap();
+            without_keys(&mut status, STATUS_KEYS);
             let read: FactoryStatus = serde_json::from_value(status).unwrap();
-            assert_eq!(read, bare_status());
+            assert_eq!(read, bare);
             assert_eq!(read.typical_minutes, None);
         }
 
         #[test]
         fn values_whose_stage_fields_are_none_write_none_of_their_keys() {
-            assert!(has_no_stage_keys(
-                &serde_json::to_value(bare_run()).unwrap()
+            assert!(has_none_of(
+                &serde_json::to_value(bare_run()).unwrap(),
+                RUN_KEYS
             ));
-            assert!(has_no_stage_keys(
-                &serde_json::to_value(bare_held()).unwrap()
+            assert!(has_none_of(
+                &serde_json::to_value(bare_held()).unwrap(),
+                HELD_KEYS
             ));
-            assert!(has_no_stage_keys(
-                &serde_json::to_value(bare_status()).unwrap()
+            assert!(has_none_of(
+                &serde_json::to_value(bare_status()).unwrap(),
+                STATUS_KEYS
             ));
         }
     }
@@ -2563,6 +2590,7 @@ pub(crate) mod tests {
                         to_remove: vec![],
                         credential: None,
                         pool: None,
+                        typical_minutes: None,
                     }),
                 },
             ),
@@ -2750,6 +2778,8 @@ pub(crate) mod tests {
             retryable: false,
             approved_at: None,
             machine,
+            held_since: None,
+            title: None,
         }
     }
 

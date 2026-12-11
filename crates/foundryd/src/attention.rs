@@ -3136,6 +3136,8 @@ mod tests {
             retryable: true,
             approved_at: Some(APPROVED.into()),
             machine: None,
+            held_since: None,
+            title: None,
         }
     }
 
@@ -4081,6 +4083,9 @@ mod tests {
             host: None,
             gating: false,
             pr_url: None,
+            built_at: None,
+            claimed_at: None,
+            gate_at: None,
         });
         status
     }
@@ -4719,6 +4724,9 @@ mod tests {
             host: None,
             gating: false,
             pr_url: None,
+            built_at: None,
+            claimed_at: None,
+            gate_at: None,
         });
         let record = FactoryRecord {
             owner: served.me,

@@ -97,6 +97,7 @@ pub struct PassResults {
     /// The project's workspaces on a host still to be removed, as the worker gives them once
     /// the pass has acted.
     pub to_remove: Vec<HostWorkspace>,
+    pub typical_minutes: Option<u32>,
 }
 
 impl PassResults {
@@ -116,6 +117,7 @@ impl PassResults {
             finished: Vec::new(),
             foreign: Vec::new(),
             to_remove: Vec::new(),
+            typical_minutes: None,
         }
     }
 }
@@ -138,6 +140,7 @@ pub fn build(results: PassResults) -> FactoryStatus {
         mut finished,
         foreign,
         to_remove,
+        typical_minutes,
     } = results;
     finished.truncate(FINISHED_KEPT);
     FactoryStatus {
@@ -158,6 +161,7 @@ pub fn build(results: PassResults) -> FactoryStatus {
         to_remove,
         credential: None,
         pool: None,
+        typical_minutes,
     }
 }
 
@@ -189,6 +193,7 @@ pub fn not_holding(project: ProjectId, why: NotHolding) -> FactoryStatus {
         to_remove: Vec::new(),
         credential: None,
         pool: None,
+        typical_minutes: None,
     }
 }
 
@@ -696,6 +701,9 @@ mod tests {
             host: None,
             gating: false,
             pr_url: None,
+            built_at: None,
+            claimed_at: None,
+            gate_at: None,
         }];
         let held_up = vec![HeldUp {
             run: run(7),
@@ -707,6 +715,8 @@ mod tests {
             retryable: true,
             approved_at: Some("2026-11-20T10:00:00Z".into()),
             machine: None,
+            held_since: None,
+            title: None,
         }];
         let foreign = vec![ForeignClaim {
             issue: 8,
@@ -728,6 +738,7 @@ mod tests {
             finished: vec![finished(10)],
             foreign: foreign.clone(),
             to_remove: Vec::new(),
+            typical_minutes: None,
         });
 
         assert_eq!(
@@ -750,6 +761,7 @@ mod tests {
                 to_remove: vec![],
                 credential: None,
                 pool: None,
+                typical_minutes: None,
             }
         );
     }
@@ -813,6 +825,7 @@ mod tests {
                 to_remove: vec![],
                 credential: None,
                 pool: None,
+                typical_minutes: None,
             }
         );
     }

@@ -200,6 +200,11 @@ pub struct Seen {
     pub claimed: bool,
     /// When the first `claimed` line was written, in Unix epoch milliseconds; `None` before the claim.
     pub claimed_ms: Option<u64>,
+    pub pr_opened_ms: Option<u64>,
+    pub pr_adopted_ms: Option<u64>,
+    pub gate_checkout_ms: Option<u64>,
+    pub stuck_ms: Option<u64>,
+    pub questions_ms: Option<u64>,
     /// The `github_user` of the first `claimed` line; `None` when there is none or it is not text.
     pub github_user: Option<String>,
     /// The `machine` of the first `claimed` line: the machine the build workspace is asked of.
@@ -1139,6 +1144,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
             }
             names::WORKTREE_REMOVED | names::WORKTREE_REMOVE_FAILED => seen.worktree_done = true,
             names::STUCK => {
+                seen.stuck_ms = Some(ms);
                 seen.stuck = Some(match decoded() {
                     Some(Event::Stuck { reason, .. }) => reason,
                     _ => String::new(),
@@ -1152,10 +1158,12 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.idle_forward_wait = None;
             }
             names::QUESTIONS_POSTED => {
+                seen.questions_ms = Some(ms);
                 seen.questions_posted = true;
                 seen.questions_commenting = None;
             }
             names::PR_OPENED => {
+                seen.pr_opened_ms.get_or_insert(ms);
                 if let Some(Event::PrOpened { pr, url }) = decoded() {
                     if !seen.opened.contains(&pr) {
                         seen.opened.push(pr);
@@ -1166,6 +1174,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     // stop it. Only a gate that runs or checks that are waited for do.
                 }
             }
+            names::PR_ADOPTED => seen.pr_adopted_ms = Some(ms),
             names::PR_LEFT => {
                 if let Some(Event::PrLeft { pr, url }) = decoded() {
                     seen.left.push(PullRequest { pr, url });
@@ -1245,6 +1254,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 });
             }
             names::GATE_CHECKOUT => {
+                seen.gate_checkout_ms = Some(ms);
                 let Some(Event::GateCheckout {
                     attempt, base_sha, ..
                 }) = decoded()

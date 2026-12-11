@@ -738,6 +738,7 @@ mod tests {
             to_remove: vec![],
             credential,
             pool: None,
+            typical_minutes: None,
         });
         serde_json::json!({
             "id": id,

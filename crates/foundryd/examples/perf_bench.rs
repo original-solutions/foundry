@@ -212,6 +212,7 @@ fn empty_factory_status(project: ProjectId, pass: u64) -> FactoryStatus {
         to_remove: Vec::new(),
         credential: None,
         pool: None,
+        typical_minutes: None,
     }
 }
 

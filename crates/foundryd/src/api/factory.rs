@@ -2594,6 +2594,7 @@ mod view_tests {
             to_remove: Vec::new(),
             credential: None,
             pool: None,
+            typical_minutes: None,
         }
     }
 

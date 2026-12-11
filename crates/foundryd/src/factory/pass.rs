@@ -434,6 +434,7 @@ struct Done {
     run: FinishedRun,
     /// Why a run that finished `stuck` or `needs-info` waits for a person.
     reason: Option<String>,
+    total_ms: Option<u64>,
 }
 
 /// What one pass did.
@@ -2160,7 +2161,6 @@ impl<'a, 'w> Pass<'a, 'w> {
                         HeldUpKind::NeedsInfo
                     };
                     self.results.held_up.push(HeldUp {
-                        run,
                         kind,
                         reason: k.seen.stuck.clone().unwrap_or_default(),
                         workspaces: workspaces_of(&k.seen),
@@ -2169,6 +2169,9 @@ impl<'a, 'w> Pass<'a, 'w> {
                         retryable: super::runs::retryable(&k.seen),
                         approved_at: k.seen.approved_at.clone(),
                         machine: stuck_machine(&k.seen),
+                        held_since: held_since(kind, &k.seen),
+                        title: Some(self.title(run.issue())),
+                        run,
                     });
                 }
                 _ if k.info.unreadable || !k.info.confirmed => {}
@@ -2218,6 +2221,9 @@ impl<'a, 'w> Pass<'a, 'w> {
                         host,
                         gating: state == Some(State::Building) && k.seen.pr_reported,
                         pr_url: k.seen.last_pr.as_ref().map(|pr| pr.url.clone()),
+                        claimed_at: k.seen.claimed_ms,
+                        built_at: k.seen.pr_adopted_ms.or(k.seen.pr_opened_ms),
+                        gate_at: k.seen.gate_checkout_ms,
                         run,
                     });
                 }
@@ -2310,6 +2316,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                         retryable: progress.as_ref().is_some_and(super::runs::retryable),
                         approved_at: progress.as_ref().and_then(|seen| seen.approved_at.clone()),
                         machine: progress.as_ref().and_then(stuck_machine),
+                        held_since: progress.as_ref().and_then(|seen| held_since(kind, seen)),
+                        title: Some(done.run.title.clone()).filter(|title| !title.is_empty()),
                     });
                 }
             }
@@ -2318,6 +2326,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         // Newest first by where the `finished` event stands, then by run id for a tie.
         done.sort_by(|a, b| (&b.at, &b.run.run).cmp(&(&a.at, &a.run.run)));
         self.results.finished = done.into_iter().map(|done| done.run.clone()).collect();
+        self.results.typical_minutes = typical_minutes(self.memo.finished.values().flatten());
         Ok(known)
     }
 
@@ -2363,6 +2372,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             let (at, ms) = found.map_or((None, None), |f| (Some(f.at), Some(f.ms)));
             let id = summary.id.clone();
             let reason = summary.reason.clone();
+            let total_ms = summary.total_ms;
             let run = summary.state.map(|state| FinishedRun {
                 title: summary.title.clone().unwrap_or_default(),
                 outcome: match state {
@@ -2381,6 +2391,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                     ms,
                     run,
                     reason,
+                    total_ms,
                 }),
             );
         }
@@ -3143,6 +3154,40 @@ fn relaunching(seen: &Seen, events: &[foundry_proto::factory::RunEvent]) -> bool
 /// `progress::worked_ms_at`, the measure `building::time_limit_at` holds a run to.
 fn minutes_used(seen: &Seen, now_ms: u64, excused: &[(u64, u64)]) -> u64 {
     super::runs::progress::worked_ms_at(seen, now_ms, excused) / 60_000
+}
+
+fn held_since(kind: HeldUpKind, seen: &Seen) -> Option<u64> {
+    match kind {
+        HeldUpKind::Stuck => seen.stuck_ms,
+        HeldUpKind::NeedsInfo => seen.questions_ms,
+    }
+}
+
+const TYPICAL_OF: usize = 20;
+const TYPICAL_FROM: usize = 3;
+
+fn typical_minutes<'a>(finished: impl Iterator<Item = &'a Done>) -> Option<u32> {
+    let mut built: Vec<(&RunId, u64)> = finished
+        .filter(|done| done.run.outcome == RunOutcome::PrOpen)
+        .filter_map(|done| Some((&done.run.run, done.total_ms?)))
+        .collect();
+    built.sort_by(|a, b| b.0.cmp(a.0));
+    built.truncate(TYPICAL_OF);
+    if built.len() < TYPICAL_FROM {
+        return None;
+    }
+    let mut minutes: Vec<u64> = built
+        .into_iter()
+        .map(|(_, total_ms)| total_ms.saturating_add(30_000) / 60_000)
+        .collect();
+    minutes.sort_unstable();
+    let middle = minutes.len() / 2;
+    let median = if minutes.len() % 2 == 1 {
+        minutes[middle]
+    } else {
+        (minutes[middle - 1] + minutes[middle]).div_ceil(2)
+    };
+    u32::try_from(median).ok()
 }
 
 pub(crate) fn claim_mode(shared: &SharedSettings, host: Option<HostKind>) -> TurnMode {

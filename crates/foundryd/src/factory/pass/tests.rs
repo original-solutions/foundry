@@ -1770,12 +1770,12 @@ mod flow_board_fields {
                 .unwrap_or_else(|| panic!("the run is live: {status:?}"))
         }
 
-        fn pr_open_run(rig: &mut Rig) -> RunId {
-            rig.hub.issue(7, &["factory:pr-open"]);
+        fn building_run(rig: &mut Rig) -> RunId {
+            rig.hub.issue(7, &["factory:building"]);
             rig.hub
                 .edit(7, |issue| issue.assignees = vec![LOGIN.into()]);
             wall(rig, BASE);
-            rig.run_in(7, 1, State::PrOpen)
+            rig.run_in(7, 1, State::Building)
         }
 
         fn opened() -> Event {
@@ -1805,7 +1805,7 @@ mod flow_board_fields {
         #[test]
         fn a_live_run_names_when_it_was_claimed_built_and_gated() {
             let mut rig = Rig::new();
-            let run = pr_open_run(&mut rig);
+            let run = building_run(&mut rig);
             let claimed = claimed_ms(&rig, &run);
             wall(&mut rig, BASE - 1_000);
             let built = stamped(&rig, &run, &opened());
@@ -1828,7 +1828,7 @@ mod flow_board_fields {
         #[test]
         fn a_live_run_that_adopted_a_pull_request_was_built_when_it_adopted_it() {
             let mut rig = Rig::new();
-            let run = pr_open_run(&mut rig);
+            let run = building_run(&mut rig);
             wall(&mut rig, BASE - 1_000);
             stamped(&rig, &run, &opened());
             wall(&mut rig, BASE - 2_000);
@@ -1840,7 +1840,7 @@ mod flow_board_fields {
         #[test]
         fn a_live_run_with_no_pull_request_or_gate_names_neither() {
             let mut rig = Rig::new();
-            let run = pr_open_run(&mut rig);
+            let run = building_run(&mut rig);
             let live = live_of(&mut rig, &run);
             assert_eq!(live.built_at, None, "{live:?}");
             assert_eq!(live.gate_at, None, "{live:?}");
@@ -1850,7 +1850,21 @@ mod flow_board_fields {
         fn held_live(rig: &mut Rig, label: &str, to: State, said: &Event) -> (RunId, u64) {
             rig.hub.issue(5, &[label]);
             wall(rig, BASE);
-            let run = rig.run_in(5, 1, State::Building);
+            let run = RunId::new(REPO, 5, 1).unwrap();
+            stamped(
+                rig,
+                &run,
+                &Event::Claimed {
+                    machine: builder_machine().to_string(),
+                    github_user: LOGIN.into(),
+                },
+            );
+            for (from, to) in [
+                (State::Ready, State::Triage),
+                (State::Triage, State::Building),
+            ] {
+                stamped(rig, &run, &Event::StateChanged { from, to });
+            }
             wall(rig, BASE - 1_000);
             stamped(rig, &run, said);
             wall(rig, BASE - 2_000);
@@ -1982,8 +1996,15 @@ mod flow_board_fields {
     mod typical_minutes {
         use super::*;
         use crate::factory::ledger::events::Outcome;
+        use crate::factory::ledger::system_ms;
 
-        fn finished(rig: &Rig, issue: u64, outcome: Outcome, total_ms: u64) {
+        fn at(rig: &mut Rig, ms: u64) {
+            rig.ledger = rig.ledger.at(1).with_wall(Arc::new(move || ms));
+        }
+
+        fn finished(rig: &mut Rig, issue: u64, outcome: Outcome, total_ms: u64) {
+            let begun = system_ms() - 24 * 60 * 60 * 1000;
+            at(rig, begun);
             let run = rig.run_in(issue, 1, State::Building);
             let to = match outcome {
                 Outcome::Stuck => Some(State::Stuck),
@@ -2003,12 +2024,13 @@ mod flow_board_fields {
                     )
                     .unwrap();
             }
+            at(rig, begun + total_ms);
             rig.ledger
                 .write(
                     &run,
                     &Event::Finished {
                         outcome,
-                        total_ms,
+                        total_ms: 0,
                         gate_attempts: 0,
                         review_cycles: None,
                         pr_url: None,
@@ -2017,12 +2039,13 @@ mod flow_board_fields {
                     &cause,
                 )
                 .unwrap();
+            rig.ledger = rig.ledger.at(1).with_wall(Arc::new(system_ms));
         }
 
         fn typical_of(totals: &[u64]) -> Option<u32> {
             let mut rig = Rig::new();
             for (issue, total) in (1..).zip(totals) {
-                finished(&rig, issue, Outcome::PrOpen, *total);
+                finished(&mut rig, issue, Outcome::PrOpen, *total);
             }
             let report = rig.pass();
             assert_eq!(report.failed, None, "{report:?}");
@@ -2060,11 +2083,11 @@ mod flow_board_fields {
         fn a_stuck_or_needs_info_run_is_never_counted() {
             let mut rig = Rig::new();
             for (issue, total) in [(1, 2_400_000), (2, 3_150_000), (3, 3_660_000)] {
-                finished(&rig, issue, Outcome::PrOpen, total);
+                finished(&mut rig, issue, Outcome::PrOpen, total);
             }
-            finished(&rig, 4, Outcome::Stuck, 0);
-            finished(&rig, 5, Outcome::NeedsInfo, 0);
-            finished(&rig, 6, Outcome::Stuck, 60_000);
+            finished(&mut rig, 4, Outcome::Stuck, 0);
+            finished(&mut rig, 5, Outcome::NeedsInfo, 0);
+            finished(&mut rig, 6, Outcome::Stuck, 60_000);
             let report = rig.pass();
             assert_eq!(report.failed, None, "{report:?}");
             assert_eq!(rig.status().typical_minutes, Some(53));
@@ -8543,6 +8566,11 @@ mod the_held_up_runs_of_the_status {
         ))
     }
 
+    fn said_at(rig: &Rig, run: &RunId, name: &str) -> Option<u64> {
+        let events = rig.store.lock().unwrap().run_events(run).unwrap();
+        events.iter().rev().find(|e| e.event == name).map(|e| e.ms)
+    }
+
     pub(super) fn held_up_run(
         rig: &Rig,
         issue: u64,
@@ -8603,7 +8631,7 @@ mod the_held_up_runs_of_the_status {
         assert_eq!(
             rig.status().held_up,
             vec![HeldUp {
-                run,
+                run: run.clone(),
                 kind: HeldUpKind::Stuck,
                 reason: "the gate failed 3 times".into(),
                 workspaces: vec![workspace_of(5, 1)],
@@ -8612,6 +8640,8 @@ mod the_held_up_runs_of_the_status {
                 retryable: false,
                 approved_at: Some(LABELED_AT.into()),
                 machine: None,
+                held_since: said_at(&rig, &run, "stuck"),
+                title: None,
             }]
         );
     }
@@ -8625,7 +8655,7 @@ mod the_held_up_runs_of_the_status {
         assert_eq!(
             rig.status().held_up,
             vec![HeldUp {
-                run,
+                run: run.clone(),
                 kind: HeldUpKind::NeedsInfo,
                 reason: "Which login?".into(),
                 workspaces: vec![workspace_of(5, 1)],
@@ -8634,6 +8664,8 @@ mod the_held_up_runs_of_the_status {
                 retryable: false,
                 approved_at: Some(LABELED_AT.into()),
                 machine: None,
+                held_since: said_at(&rig, &run, "questions_posted"),
+                title: None,
             }]
         );
     }
@@ -8659,6 +8691,8 @@ mod the_held_up_runs_of_the_status {
                 retryable: false,
                 approved_at: None,
                 machine: None,
+                held_since: None,
+                title: None,
             }]
         );
     }
@@ -9354,7 +9388,7 @@ mod the_held_up_runs_of_the_status {
         assert_eq!(
             rig.status().held_up,
             vec![HeldUp {
-                run,
+                run: run.clone(),
                 kind: HeldUpKind::Stuck,
                 reason: "the gate failed 3 times".into(),
                 workspaces: vec![workspace_of(300, 1)],
@@ -9363,6 +9397,8 @@ mod the_held_up_runs_of_the_status {
                 retryable: false,
                 approved_at: Some(LABELED_AT.into()),
                 machine: None,
+                held_since: said_at(&rig, &run, "stuck"),
+                title: None,
             }]
         );
     }
