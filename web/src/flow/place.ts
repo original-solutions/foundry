@@ -308,14 +308,15 @@ export function flowBoard(input: FlowInput): FlowBoard {
   const columns: Record<Column, FlowCard[]> = { need: [], next: [], building: [], gate: [], merge: [] };
   for (const draft of [...runs, ...manual, ...alerts, ...ready]) {
     const column = placeOf(draft, input.prs);
-    const { gating, ...rest } = draft;
+    const rest = { ...draft };
+    delete rest.gating;
     if (column === undefined) {
       offBoard.push(...(draft.workspaces.length > 0 ? draft.workspaces.map((w) => w.workspace.id) : [draft.key]));
       continue;
     }
     const lead = leadOf(rest.terminals, input.versions);
     const live = rest.run?.held === undefined ? rest.run?.item : undefined;
-    columns[column].push({ ...rest, column, ...(lead && { lead }), waitsForGateSlot: column === "gate" && gating === true && live?.holds_gate !== true });
+    columns[column].push({ ...rest, column, ...(lead && { lead }), waitsForGateSlot: column === "gate" && live?.gating === true && live.holds_gate !== true });
   }
   for (const column of COLUMNS) columns[column] = ordered(column, columns[column], input);
   return { columns, offBoard };
