@@ -181,6 +181,30 @@ describe("flow page", () => {
     expect(screen.getByText("↵ start")).toBeDefined();
   });
 
+  it("keeps the New task box in the flow palette while it is open, with its options and skills", async () => {
+    const skill = { id: "weekly-deps", name: "weekly-deps", description: "Bump every dependency.", digest: "a".repeat(64), size: 10, files: 1 };
+    await showFlow(fleet({ factory: busy, settings: settings({ skills: { [skill.id]: skill } }) }));
+    const box = screen.getByRole("textbox", { name: "New task" });
+    fireEvent.focus(box);
+    fireEvent.change(box, { target: { value: "/" } });
+    const listbox = screen.getByRole("listbox", { name: "Skills" });
+    const row = screen.getByRole("button", { name: "Projects" }).parentElement!;
+    const chip = (screen.getByRole("radio", { name: "demo" }) as HTMLInputElement).closest("label")!;
+    const start = screen.getByRole("button", { name: "Start" });
+    const board = (el: Element) => [el, ...el.querySelectorAll("*")].flatMap((e) => (e.getAttribute("class") ?? "").split(/\s+/)).filter((c) => /(^|:)(\w+-)?(neutral|emerald)-/.test(c));
+    expect(board(listbox)).toEqual([]);
+    expect(board(row)).toEqual([]);
+    expect(board(chip)).toEqual([]);
+    expect(board(start)).toEqual([]);
+    expect(row.className).toContain("border-(--flow-border)");
+    expect(row.className).toContain("text-(--flow-muted)");
+    expect(chip.className).toContain("border-(--flow-accent-line)");
+    expect(chip.className).toContain("text-(--flow-accent)");
+    expect(start.className).toContain("bg-(--flow-accent)");
+    expect(start.className).toContain("text-(--flow-on-accent)");
+    expect(listbox.querySelector("code")?.className).toContain("text-(--flow-accent)");
+  });
+
   it("starts a task typed into the New task box and opens its session", async () => {
     const started = vi.fn();
     await showFlow(fleet({ factory: busy }), undefined, { started }, { "POST /api/workspaces": () => json(201, { id: "w9" }), "POST /api/workspaces/:id/sessions": () => json(201, { id: "s9" }) });
