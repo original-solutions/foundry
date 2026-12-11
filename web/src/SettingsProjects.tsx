@@ -1,8 +1,8 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Popover } from "radix-ui";
 import { Fragment, useId, useRef, useState, type FC, type FormEvent, type ReactNode, type Ref } from "react";
-import { ApiError, type FactoryStatus, type Priority, type UnendedRun, type Project, type ProjectFactory, type ProjectHost, type RunParts } from "./api";
+import { ApiError, get, post, refused as refusedBy, type FactoryStatus, type Priority, type UnendedRun, type Project, type ProjectFactory, type ProjectHost, type RunParts } from "./api";
 import { useComposerDrafts } from "./composerDraft";
 import { coverage } from "./coverage";
 import { PrLink } from "./FactoryMark";
@@ -10,6 +10,7 @@ import { Issue, RunPlace } from "./FactoryRun";
 import { FACTORY_OFF, factoryKey, keepAnswer, prNumber, runParts, stillKept, useProjectFactory, type KeptAnswer } from "./factory";
 import { machineName, type MachineView } from "./fleet";
 import { RunWorkspace, WorkspaceLink } from "./FactoryView";
+import type { ConfigProblem, ConfigProposed, FactoryConfig } from "./generated/rest";
 import { button, dangerButton, field, inlineField, Modal, primaryButton } from "./Modal";
 import { integrationOf, onGithub } from "./integrations";
 import { addProject, factoryRefusalField, hostRefusalField, newId, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type HostField, type Removal } from "./projectApi";
@@ -632,6 +633,13 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                         </td>
                       </tr>
                     )}
+                    {isOpen && vimsIds.has(p.id) && (
+                      <tr className="bg-neutral-900/70">
+                        <td colSpan={7} className="px-3 pb-3">
+                          <FactoryConfigBlock project={p} />
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 );
               })}
@@ -641,6 +649,105 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
         </>
       )}
       <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={look} />
+    </>
+  );
+}
+
+const configPath = (project: string) => `/api/projects/${project}/factory-config`;
+
+const problemLine = (problem: ConfigProblem) => (problem.field ? `${problem.field}: ${problem.message}` : problem.message);
+
+const isProblem = (value: unknown): value is ConfigProblem => typeof value === "object" && value !== null && typeof (value as ConfigProblem).message === "string";
+
+class ConfigRefusal extends Error {
+  readonly lines: string[];
+  constructor(lines: string[]) {
+    super(lines.join("\n"));
+    this.lines = lines;
+  }
+}
+
+async function readFactoryConfig(project: string): Promise<FactoryConfig> {
+  return (await get(configPath(project))) as unknown as FactoryConfig;
+}
+
+async function proposeFactoryConfig(project: string, text: string, head: string): Promise<ConfigProposed> {
+  const { status, json } = await post(configPath(project), { text, head });
+  if (status === 200) return json as unknown as ConfigProposed;
+  const problems = Array.isArray(json.errors) ? json.errors.filter(isProblem) : [];
+  throw new ConfigRefusal(problems.length > 0 ? problems.map(problemLine) : [refusedBy(status, json).message]);
+}
+
+function FactoryConfigBlock({ project }: { project: Project }) {
+  const read = useQuery({
+    queryKey: ["factory-config", project.id],
+    queryFn: () => readFactoryConfig(project.id),
+    retry: false,
+    gcTime: 0,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  return (
+    <div data-testid="factory-config-block" className="mt-1 border-t border-neutral-800 pt-3">
+      <h4 className="text-xs font-semibold tracking-wide text-neutral-400 uppercase">Factory config</h4>
+      {read.isPending ? (
+        <p className="mt-2 text-xs text-neutral-500">Loading…</p>
+      ) : read.isError ? (
+        <p role="alert" className="mt-2 text-xs text-red-400">
+          {read.error.message}
+        </p>
+      ) : (
+        <ConfigEditor key={read.data.head} project={project} loaded={read.data} />
+      )}
+    </div>
+  );
+}
+
+function ConfigEditor({ project, loaded }: { project: Project; loaded: FactoryConfig }) {
+  const [text, setText] = useState(loaded.text);
+  const propose = useMutation({ mutationFn: (sent: string) => proposeFactoryConfig(project.id, sent, loaded.head) });
+  const proposed = propose.isSuccess && propose.variables === text;
+  const refusal = propose.error ? (propose.error instanceof ConfigRefusal ? propose.error.lines : [propose.error.message]) : [];
+  return (
+    <>
+      {loaded.errors.length > 0 && (
+        <div className="mt-2 text-xs text-amber-300">
+          <p>This config does not load:</p>
+          <ul className="mt-1 space-y-0.5 font-mono">
+            {loaded.errors.map((problem, i) => (
+              <li key={i}>{problemLine(problem)}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <textarea
+        aria-label={`Factory config for ${project.name}`}
+        autoComplete="off"
+        spellCheck={false}
+        rows={16}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        className={`${field} font-mono text-xs`}
+      />
+      {refusal.length > 0 && (
+        <ul role="alert" className="mt-1 space-y-0.5 text-xs text-red-400">
+          {refusal.map((line, i) => (
+            <li key={i}>{line}</li>
+          ))}
+        </ul>
+      )}
+      {propose.isSuccess && (
+        <p className="mt-1 flex items-center gap-1.5 text-xs text-neutral-300">
+          <span>Pull request opened:</span>
+          <PrLink url={propose.data.url} number={propose.data.number} />
+        </p>
+      )}
+      <div className="mt-2 flex justify-end">
+        <button type="button" disabled={text === loaded.text || propose.isPending || proposed} onClick={() => propose.mutate(text)} className={primaryButton}>
+          Propose change
+        </button>
+      </div>
     </>
   );
 }
