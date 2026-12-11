@@ -3749,3 +3749,33 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod review_session_first {
+    use super::*;
+
+    #[test]
+    fn it_names_the_review_command_alone_and_nothing_secret() {
+        let message = review_session_first("/opt/foundry/foundryd");
+        assert!(message.body.is_none());
+        assert!(
+            message.line.chars().count() <= LINE_LIMIT,
+            "{}",
+            message.line
+        );
+        assert!(
+            message
+                .line
+                .contains("/opt/foundry/foundryd review-round review .factory/review-request.json"),
+            "{}",
+            message.line
+        );
+        let lower = message.line.to_lowercase();
+        for word in ["token", "github", "title"] {
+            assert!(!lower.contains(word), "{word} in {}", message.line);
+        }
+        assert!(lower.contains("once"), "{}", message.line);
+        assert!(lower.contains("last line"), "{}", message.line);
+        assert!(lower.contains("nothing else"), "{}", message.line);
+    }
+}

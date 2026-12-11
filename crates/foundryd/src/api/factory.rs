@@ -2242,6 +2242,162 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod review_session {
+    use axum::http::StatusCode;
+    use futures::future::BoxFuture;
+
+    use super::*;
+    use crate::sessions::{self, Sessions};
+    use crate::sync::Conn;
+    use crate::terminals::Terminals;
+    use crate::workspaces::Workspaces;
+
+    const TOKEN: &str = "ghs_routeTokenValue0123456789abcdefXYZ";
+    const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    struct NoDial;
+
+    impl crate::sync::Dialer for NoDial {
+        fn dial(
+            &self,
+            _: &foundry_proto::settings::Machine,
+        ) -> BoxFuture<'static, std::io::Result<Conn>> {
+            Box::pin(async { Err(std::io::Error::other("no peers in these tests")) })
+        }
+    }
+
+    fn api(dir: &std::path::Path) -> Api {
+        let me = MachineId::random();
+        let store = Arc::new(Mutex::new(
+            Store::open(dir.join("foundry.db")).expect("a store opens"),
+        ));
+        let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+        let terminals = Arc::new(Terminals::new(
+            me,
+            store.clone(),
+            dir,
+            dir.join("no-holder"),
+        ));
+        let workspaces = Arc::new(Workspaces::new(me, store.clone(), dir, terminals.clone()));
+        let sessions = Arc::new(Sessions::new(
+            me,
+            store.clone(),
+            terminals.clone(),
+            dir,
+            sessions::Config {
+                claude: vec!["claude".into()],
+                claude_json: dir.join(".claude.json"),
+                hook_port: 9,
+                gateway_url: None,
+            },
+        ));
+        Api::new(store, peers, terminals, workspaces, sessions, Vec::new())
+    }
+
+    fn start_body(head: &str, token: &str, model: &str) -> Bytes {
+        Bytes::from(
+            serde_json::json!({
+                "project": uuid::Uuid::from_u128(5).to_string(),
+                "model": model,
+                "effort": "high",
+                "review": {
+                    "repo": "rawphp/softfac", "pr": 12, "issue": 9, "attempt": 1, "k": 1,
+                    "base": "main", "head": head, "title": "t", "body": "b",
+                    "poster": "bot", "token": token,
+                },
+            })
+            .to_string(),
+        )
+    }
+
+    async fn answer(api: &Api, worker: Worker, body: Bytes) -> (StatusCode, String) {
+        let response = here(api, worker, body).await;
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[tokio::test]
+    async fn a_malformed_body_is_refused_with_a_fixed_sentence_that_quotes_nothing_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = api(dir.path());
+        let id = WorkspaceId::random();
+        for body in [
+            serde_json::json!({"project": 1, "model": TOKEN, "effort": "high", "review": {}}),
+            serde_json::json!({TOKEN: "x"}),
+            serde_json::json!({"project": uuid::Uuid::from_u128(5).to_string(), "model": "m", "effort": "e", "review": {"token": [TOKEN]}}),
+        ] {
+            let (status, said) =
+                answer(&api, Worker::Review(id), Bytes::from(body.to_string())).await;
+            assert!(status.is_client_error(), "{status}");
+            assert!(!said.contains(TOKEN), "{said}");
+            let (status, said) =
+                answer(&api, Worker::ReviewState(id), Bytes::from(body.to_string())).await;
+            assert!(status.is_client_error(), "{status}");
+            assert!(!said.contains(TOKEN), "{said}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_workspace_this_machine_does_not_own_is_404() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = api(dir.path());
+        let (status, said) = answer(
+            &api,
+            Worker::Review(WorkspaceId::random()),
+            start_body(HEAD, TOKEN, "opus"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{said}");
+        assert!(!said.contains(TOKEN), "{said}");
+    }
+
+    #[tokio::test]
+    async fn an_empty_token_a_bad_head_and_a_model_of_two_words_are_422() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = api(dir.path());
+        let id = WorkspaceId::random();
+        for body in [
+            start_body(HEAD, "", "opus"),
+            start_body("abc123", TOKEN, "opus"),
+            start_body(HEAD, TOKEN, "two words"),
+            start_body(HEAD, TOKEN, "-opus"),
+        ] {
+            let (status, said) = answer(&api, Worker::Review(id), body).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+            assert!(!said.contains(TOKEN), "{said}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_state_of_a_commit_with_no_round_is_lost_and_a_bad_commit_is_422() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = api(dir.path());
+        let id = WorkspaceId::random();
+        let (status, said) = answer(
+            &api,
+            Worker::ReviewState(id),
+            Bytes::from(serde_json::json!({"commit": HEAD}).to_string()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&said).unwrap(),
+            serde_json::json!({"state": "lost"})
+        );
+        let (status, _) = answer(
+            &api,
+            Worker::ReviewState(id),
+            Bytes::from(serde_json::json!({"commit": "HEAD"}).to_string()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+}
+
 /// The Factory view's routes, served for one or more machines on loopback ports over peers
 /// linked in memory, and called the way the UI calls them.
 #[cfg(test)]
