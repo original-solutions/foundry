@@ -378,7 +378,10 @@ fn pick(
     }
     let busy = reasons.iter().any(|reason| match &reason.why {
         placement::Why::Over(over) => {
-            !over.is_empty() && over.iter().all(|over| !matches!(over, Over::Disk { .. }))
+            !over.is_empty()
+                && over.iter().all(|over| {
+                    !matches!(over, Over::Disk { .. } | Over::Sessions { limit: 0, .. })
+                })
         }
         placement::Why::Offline => false,
     });

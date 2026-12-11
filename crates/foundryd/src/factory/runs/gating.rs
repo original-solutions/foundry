@@ -426,7 +426,7 @@ pub enum GateStep {
         passes_left: u32,
     },
     /// The gate waits: its workspace waits on its host (the build workspace's pause is not done,
-    /// or no room), or a machine that could take it is only busy. Nothing was asked, nothing
+    /// or no room), or a machine that could take it is only busy. No machine was asked, nothing
     /// was written, and no retry was spent.
     Waiting {
         reason: String,
