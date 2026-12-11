@@ -23,6 +23,7 @@ pub(super) enum ApiError {
     Terminal(TerminalError),
     Store(StoreError),
     Rejected(StatusCode, String),
+    MayHaveRun(StatusCode, String),
     Refused {
         status: StatusCode,
         message: String,
@@ -147,7 +148,9 @@ impl IntoResponse for ApiError {
             Self::NotFound(message) => (StatusCode::NOT_FOUND, message.clone()),
             Self::Terminal(e) => (terminal_status(e), e.to_string()),
             Self::Store(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-            Self::Rejected(status, message) => (*status, message.clone()),
+            Self::Rejected(status, message) | Self::MayHaveRun(status, message) => {
+                (*status, message.clone())
+            }
             Self::Refused {
                 status, message, ..
             } => (*status, message.clone()),
@@ -162,6 +165,11 @@ impl IntoResponse for ApiError {
             }) => (
                 status,
                 Json(serde_json::json!({ "error": message, "reason": "git_fetch" })),
+            )
+                .into_response(),
+            Self::MayHaveRun(..) => (
+                status,
+                Json(serde_json::json!({ "error": message, "reason": "may_have_run" })),
             )
                 .into_response(),
             Self::Refused {
