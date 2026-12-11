@@ -151,9 +151,7 @@ pub(super) enum Worker {
     /// The end of a workspace's factory sessions.
     End(WorkspaceId),
     File(WorkspaceId),
-    /// The start of a review round in a workspace.
     Review(WorkspaceId),
-    /// A read of the state of a workspace's review round.
     ReviewState(WorkspaceId),
     /// A message to a factory session.
     Message(SessionId),
