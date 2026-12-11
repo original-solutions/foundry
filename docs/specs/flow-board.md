@@ -32,7 +32,7 @@ Other frames in the .pen are out of scope: Machines view, issue and task workspa
 ## Constraints
 
 - Web copy matches the references exactly, as AGENTS.md requires.
-- Dark theme only. Light theme and motion are out of scope: the progress sweep, typing reveal, pulsing dots, spinner and transitions. The references are static for this reason, so progress fills, stage lines and dots are solid. Nothing on the page animates.
+- Dark theme only. Light theme and motion are out of scope: the progress sweep, typing reveal, pulsing dots, spinner and transitions. The references are static for this reason, so progress fills, stage lines and dots are solid. Nothing on the page animates, except the activity row's spinner, which turns once per second and stops under `prefers-reduced-motion: reduce`.
 - Fonts are Inter (400, 500, 600) and JetBrains Mono (400, 600). They ship as woff2 files checked in under `web/src/fonts/`, at pinned versions recorded in `web/src/fonts/VERSIONS`. No font CDN: a browser on the tailnet may have no internet. The app and the test's reference render load the same files.
 - Icons are the lucide icons the export names (`factory`, `search`, `plus`, `sparkles`, `maximize-2`, `square`, `x`, `terminal`, `square-terminal`, `loader`), drawn with the inline SVG paths the export contains, at its size and stroke width. No icon package is added.
 - New dev dependencies: none. The test uses Playwright's `toHaveScreenshot`.
@@ -163,12 +163,29 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
    | its run is in Ready for merge and the session is idle | `Done` | `flow-ok` |
    | `idle`, `finished`, `unreachable` | `Idle`, `Ended`, `Unreachable` | dot `flow-dim`, label `flow-muted` |
 
-5. **Meta** (left out on Need you cards).
+5. **Activity** (Building and Gate runs). What the run is doing now, from `LiveRun.activity`, and for how long, from `LiveRun.activity_since`. A run whose `activity` is absent, `building` (its session rows already say so) or `unknown` has no row, and Ready for merge, Need you, Up next, manual and alert cards never show it.
+   - A 12 px loader in `flow-accent` turns once per second before the text. For `checks`, a 12 px GitHub mark (Primer's `mark-github` octicon) in `flow-muted` comes before the loader, and the row links to `{pr_url}/checks` in a new tab, underlined on hover only. It is plain text when the run has no `pr_url`.
+   - The text is Inter 12 in `flow-muted`. Right-aligned comes the age of `activity_since` in `flow-dim`, left out when `activity_since` is absent.
+   - The row is a `status`, named by its text and its age, such as `Waiting for GitHub checks, 4m`.
+
+   | `activity` | Text |
+   |------------|------|
+   | `setting_up` | `Setting up the build` |
+   | `gate_running` | `Running the gate` |
+   | `gate_slot` | `Waiting for a gate machine` |
+   | `gate_session` | `Gate session checking the receipt` |
+   | `checks` | `Waiting for GitHub checks` |
+   | `reviewing` | `Reviewing the pull request` |
+   | `sending_back` | `Sending findings back to the build` |
+   | `finishing` | `Marking the pull request ready` |
+   | `building`, `unknown` | no row |
+
+6. **Meta** (left out on Need you cards).
    - Left: the machine's full name. A Vims run uses its host workspace name and, while it waits, `waits on {…}`. While gating this adds ` · attempt {n}`, and in Ready for merge ` · gate passed`. All in `flow-dim`.
    - Right: `minutes_used` as an age, or `—` while the run waits for a gate slot, when the left reads `waiting for a gate slot`. A dead run, one whose sessions have all failed or finished while it holds a slot, adds `dead` in `flow-err` before the time.
    - Ready-entry cards show `high priority` or `normal` on the left. Blocked ones show `after #{n} lands`, or `after #{a}, #{b} land` for several blockers. A blocker in another repo is written `owner/repo#n`.
-6. **Progress** (Building and Gate runs). A 3 px bar on `flow-raised`, filled to `minutes_used / typical_minutes` and capped at full. It is `flow-accent` while at or under the project's typical time and `flow-warn` past it. Gate cards always use `flow-warn`. There is no bar when the project has no typical time.
-7. **Actions** (Need you only). Per the Need you table, styled as the reference's buttons: primary is `flow-accent` on `flow-on-accent`, secondary is `flow-raised`.
+7. **Progress** (Building and Gate runs). A 3 px bar on `flow-raised`, filled to `minutes_used / typical_minutes` and capped at full. It is `flow-accent` while at or under the project's typical time and `flow-warn` past it. Gate cards always use `flow-warn`. There is no bar when the project has no typical time.
+8. **Actions** (Need you only). Per the Need you table, styled as the reference's buttons: primary is `flow-accent` on `flow-on-accent`, secondary is `flow-raised`.
 
 The Need you column has the `flow-accent-wash` fill and a `flow-accent-line` stroke. A card in it whose reason is `flow-err` takes a `flow-err-line` stroke.
 
