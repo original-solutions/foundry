@@ -789,7 +789,7 @@ fn wire(workspace: &str, argv: &[String]) -> Result<Vec<String>, VimsError> {
     Ok(sent)
 }
 
-pub(crate) fn unsplit(after: &[String]) -> Option<Vec<String>> {
+fn unsplit(after: &[String]) -> Option<Vec<String>> {
     let [shell, flag, boot, name, rest @ ..] = after else {
         return None;
     };
