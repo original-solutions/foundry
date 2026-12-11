@@ -7726,6 +7726,25 @@ mod widened_archive {
 
         async fn pushed(&self, name: &str) -> (WorkspaceId, PathBuf, String) {
             let (id, worktree) = self.unshipped(name).await;
+            Self::push(id, worktree)
+        }
+
+        async fn pushed_on(&self, branch: &str) -> (WorkspaceId, PathBuf, String) {
+            let checkout = Checkout::NewBranch {
+                base: "main".into(),
+                branch: Some(branch.into()),
+            };
+            let id = self
+                .setup
+                .make(&self.remote, branch, checkout, Provision::Own, None)
+                .await
+                .unwrap();
+            let worktree = self.setup.workspaces.worktree(id).await.unwrap();
+            self.exited(id, &worktree).await;
+            Self::push(id, worktree)
+        }
+
+        fn push(id: WorkspaceId, worktree: PathBuf) -> (WorkspaceId, PathBuf, String) {
             git(&worktree, &["commit", "-q", "--allow-empty", "-m", "done"]);
             git(&worktree, &["push", "-q", "origin", "HEAD"]);
             let head = git(&worktree, &["rev-parse", "HEAD"]).trim().to_owned();
@@ -8149,7 +8168,12 @@ mod widened_archive {
     }
 
     async fn moved_on_elsewhere(t: &Widening, name: &str) -> (WorkspaceId, PathBuf, String) {
-        let (id, worktree, _) = t.pushed(name).await;
+        moved_on(t.pushed(name).await)
+    }
+
+    fn moved_on(
+        (id, worktree, _): (WorkspaceId, PathBuf, String),
+    ) -> (WorkspaceId, PathBuf, String) {
         git(&worktree, &["commit", "-q", "--allow-empty", "-m", "later"]);
         git(&worktree, &["push", "-q", "origin", "HEAD"]);
         let later = git(&worktree, &["rev-parse", "HEAD"]).trim().to_owned();
@@ -8194,6 +8218,71 @@ mod widened_archive {
         assert!(t.live(id), "archived without knowing its pull request");
         assert!(worktree.exists());
         assert_eq!(t.refused(), [id]);
+    }
+
+    #[tokio::test]
+    async fn an_open_pull_request_on_a_slashed_branch_whose_head_moved_past_this_worktree_keeps_it()
+    {
+        let t = Widening::new();
+        let (id, worktree, later) = moved_on(t.pushed_on("feat/behind").await);
+        let mut tidy = t.tidy(&pr("OPEN", &later));
+
+        t.quiet(&mut tidy, UNSHIPPED_QUIET_FOR * 2).await;
+
+        assert!(t.live(id), "archived under an open pull request");
+        assert!(worktree.exists());
+        assert!(t.refused().is_empty());
+    }
+
+    fn github_fails_once(t: &Widening) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = t.setup.remotes.path().join("gh");
+        let asked = dir.join("asked");
+        let failed = dir.join("failed");
+        std::fs::write(
+            dir.join("gh"),
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ ! -e '{}' ]; then : > '{}'; exit 1; fi\necho '[]'\n",
+                asked.display(),
+                failed.display(),
+                failed.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(dir.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        asked
+    }
+
+    #[tokio::test]
+    async fn a_pull_request_read_github_could_not_answer_is_refused_though_it_answers_the_next_ask()
+    {
+        let t = Widening::new();
+        let (id, worktree, _) = t.pushed("flaky").await;
+        let mut tidy = t.tidy("[]");
+        github_fails_once(&t);
+
+        t.quiet(&mut tidy, UNSHIPPED_QUIET_FOR).await;
+
+        assert!(
+            t.live(id),
+            "archived on a second ask after the first went unanswered"
+        );
+        assert!(worktree.exists());
+        assert_eq!(t.refused(), [id]);
+    }
+
+    #[tokio::test]
+    async fn a_quiet_day_asks_github_once_for_a_pushed_branch() {
+        let t = Widening::new();
+        let (id, _, _) = t.pushed("asked once").await;
+        let mut tidy = t.tidy("[]");
+        let asked = t.setup.remotes.path().join("gh").join("asked");
+        let _ = std::fs::remove_file(&asked);
+
+        t.quiet(&mut tidy, UNSHIPPED_QUIET_FOR).await;
+
+        assert!(!t.live(id));
+        assert_eq!(std::fs::read_to_string(&asked).unwrap().lines().count(), 1);
     }
 
     #[tokio::test]

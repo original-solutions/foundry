@@ -665,7 +665,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sample_lists_twenty_refusals_at_most_each_cut_to_240_bytes() {
+    fn a_sample_lists_every_refusal_each_cut_to_240_bytes_on_a_char_boundary() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
         let me = MachineId::random();
@@ -673,7 +673,15 @@ mod tests {
             .map(|_| put_workspace(&mut store, me, false))
             .collect();
         workspaces.sort();
-        let long = format!("archive refused: uncommitted files {}", "é".repeat(400));
+        let reasons: Vec<String> = (0..workspaces.len())
+            .map(|k| {
+                format!(
+                    "archive refused: uncommitted files {}{}",
+                    "x".repeat(k % 4),
+                    "🦀".repeat(100)
+                )
+            })
+            .collect();
         let store = Mutex::new(store);
         let machine = read(dir.path(), 0).unwrap();
 
@@ -685,9 +693,10 @@ mod tests {
             None,
             workspaces
                 .iter()
-                .map(|&workspace| ArchiveRefused {
+                .zip(&reasons)
+                .map(|(&workspace, reason)| ArchiveRefused {
                     workspace,
-                    reason: long.clone(),
+                    reason: reason.clone(),
                 })
                 .collect(),
         )
@@ -696,10 +705,15 @@ mod tests {
         let listed = written.body.archive_refused;
         assert_eq!(
             listed.iter().map(|r| r.workspace).collect::<Vec<_>>(),
-            workspaces[..20]
+            workspaces
         );
-        for refused in &listed {
+        for (refused, long) in listed.iter().zip(&reasons) {
             assert!(refused.reason.len() <= 240, "{}", refused.reason.len());
+            assert!(
+                refused.reason.len() > 240 - 4 - 3,
+                "{}",
+                refused.reason.len()
+            );
             assert!(refused.reason.ends_with('…'), "{}", refused.reason);
             assert!(long.starts_with(refused.reason.trim_end_matches('…')));
         }
