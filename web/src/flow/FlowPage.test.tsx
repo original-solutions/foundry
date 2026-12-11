@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Launch } from "../Composer";
-import { machineQuery, type FactoryStatus, type FactoryWaiting, type HeldUp, type LiveRun, type Shipping, type UiMessage } from "../api";
+import { machineQuery, type FactoryStatus, type FactoryWaiting, type HeldUp, type HostSession, type LiveRun, type Shipping, type UiMessage } from "../api";
 import { routeTree } from "../App";
 import { emptyState, type FleetState, type MachineView, type WorkspaceView } from "../fleet";
 import type { FleetViewValue } from "../FleetView";
@@ -655,6 +655,13 @@ describe("flow cards", () => {
     expect(within(column("Gate")).queryByRole("button", { name: /more/ })).toBeNull();
   });
 
+  it("gives a Building card its project's typical time for the progress bar", async () => {
+    const factory = { p1: { ...status("p1", { runs: [holding(1, ME, { title: "one", minutes_used: 15 })] }), typical_minutes: 60 } };
+    await showFlow(fleet({ factory }));
+    const bar = within(column("Building")).getByRole("progressbar");
+    expect((bar.firstElementChild as HTMLElement).style.width).toBe("25%");
+  });
+
   it("moves an idle manual workspace to Ready for merge once its PR read says open", async () => {
     const machines = [machine(ME, "studio", { workspaces: [manualView("w1", "first")] })];
     const records = [workspace(ME, "w1", "first"), terminal(ME, "t-w1", "w1"), session(ME, "s-w1", "w1", "t-w1", "idle")];
@@ -718,5 +725,39 @@ describe("flow PR reads", () => {
     await act(async () => {});
     expect(reads("w1")).toBe(2);
     expect(reads("w2")).toBe(0);
+  });
+
+  it("reads the PR of a manual task relayed from a host, and not of one being removed", async () => {
+    const relay = (id: string, ws: string): HostSession => ({
+      session: id,
+      generation: 1,
+      owner: ME,
+      workspace: ws,
+      project: "p1",
+      task: { kind: "manual" },
+      state: "idle",
+      offset: 0,
+      prompts: 0,
+      steps: { launch: 0, capture: 0, kill: 0, wake: 0 },
+      keyboard: { holder: "person" },
+      power: "running",
+    });
+    const made = (ws: string, extra: Partial<ManualWorkspace> = {}): ManualWorkspace => ({ workspace: ws, owner: ME, name: `task ${ws}`, project: "p1", branch: "b", source: "main", power: "running", ...extra });
+    const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
+    const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
+    const state = fleet({ factory: busy, hostSessions: [relay("v1", "h1"), relay("v2", "h2"), relay("v3", "h3")], hostWorkspaces: [made("h1"), made("h2", { removed: true }), made("h3", { removal_asked: true })] });
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <FlowRoute />
+        </Shell.Provider>,
+        state,
+      ),
+      "/flow",
+    );
+    await waitFor(() => expect(reads("h1")).toBe(1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(reads("h2")).toBe(0);
+    expect(reads("h3")).toBe(0);
   });
 });

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FactoryWaiting, HeldUp, LiveRun, Project, SessionState, TerminalState } from "../api";
@@ -96,11 +96,17 @@ describe("flow card session rows", () => {
     expect(within(row).getByText("14m")).toBeDefined();
   });
 
-  it("shows an unreachable session with a dim dot, a muted label and no age", () => {
+  it("shows an unreachable session with a dim dot, a muted label and its age", () => {
     const row = rows(show(placed({ terminals: [sessionRow("unreachable")] })))[0];
     expect(within(row).getByText("Unreachable").className).toContain("text-(--flow-muted)");
     expect(dot(row).className).toContain("bg-(--flow-dim)");
-    expect(within(row).queryByText("14m")).toBeNull();
+    expect(within(row).getByText("14m")).toBeDefined();
+  });
+
+  it("shows Idle, not Done, for an idle session of a manual card in Ready for merge", () => {
+    const row = rows(show(placed({ column: "merge", terminals: [sessionRow("idle")] })))[0];
+    expect(within(row).getByText("Idle")).toBeDefined();
+    expect(within(row).queryByText("Done")).toBeNull();
   });
 
   it("shows the gate attempt for a session of a run that holds a gate slot", () => {
@@ -125,7 +131,9 @@ describe("flow card session rows", () => {
 
   it("shows the model in mono dim, hidden by a container query under 200px", () => {
     const card = show(placed({ terminals: [sessionRow("working", { model: "sonnet" })] }));
-    expect(card.className).toContain("@container");
+    const box = card.parentElement as HTMLElement;
+    expect(box.className.split(" ")).toEqual(["@container"]);
+    expect(card.className).not.toContain("@container");
     const model = within(card).getByText("sonnet");
     for (const c of ["font-flow-mono", "text-[10px]", "text-(--flow-dim)", "@max-[200px]:hidden"]) expect(model.className).toContain(c);
   });
@@ -336,9 +344,40 @@ describe("flow card menu", () => {
     expect(entries()).toEqual(["Stop"]);
   });
 
-  it("opens no menu on a ready card", () => {
-    const card = show(readyCard({ issue: 7, title: "a", reason: "r", run: null }), { wrap: actions });
+  it.each([
+    ["a ready card", placed({ key: "p0#7", kind: "ready", column: "next", issue: 7 })],
+    ["an alert card", placed({ key: "a1", kind: "alert", column: "need" })],
+  ])("opens no menu on %s, even with a fleet workspace", (_, base) => {
+    const card = show({ ...base, workspaces: [{ workspace: fleetWorkspace, machine: onFleet }] }, { machines: [onFleet], wrap: actions });
     fireEvent.contextMenu(card);
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("offers no Stop on a held run", () => {
+    const card = show(held(heldUp({ run: "o__r__42__1" }), { workspaces: [{ workspace: fleetWorkspace, machine: onFleet }] }), { machines: [onFleet], wrap: actions });
+    fireEvent.contextMenu(card);
+    expect(entries()).not.toContain("Stop");
+  });
+
+  it("opens no menu on a manual card whose machine does not list its workspace", () => {
+    const card = show(placed({ workspaces: [{ workspace: fleetWorkspace, machine: studio }] }), { wrap: actions });
+    fireEvent.contextMenu(card);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("keeps the release of the right-click from picking an end entry", () => {
+    const card = show(runCard(liveRun({ run: "o__r__42__1" }), "building", { workspaces: [{ workspace: fleetWorkspace, machine: onFleet }] }), { machines: [onFleet], wrap: actions });
+    fireEvent.contextMenu(card);
+    expect(fireEvent.pointerUp(screen.getByRole("menuitem", { name: "Archive login-fix" }))).toBe(false);
+    expect(fireEvent.pointerUp(screen.getByRole("menuitem", { name: "Stop" }))).toBe(false);
+    expect(fireEvent.pointerUp(screen.getByRole("menuitem", { name: "Changes in login-fix" }))).toBe(true);
+  });
+
+  it("returns focus to the card when Escape closes the menu", async () => {
+    const card = show(placed({ workspaces: [{ workspace: fleetWorkspace, machine: onFleet }] }), { machines: [onFleet], wrap: actions });
+    fireEvent.contextMenu(card);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(document.activeElement).toBe(card);
   });
 });

@@ -159,12 +159,12 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
    | `working`, `starting` | `Working`, `Starting` | `flow-accent` |
    | `waiting_for_you` | `Waiting for you` | `flow-warn` |
    | `failed`, `stuck` | `Failed`, `Stuck` | `flow-err` |
-   | its run holds a gate slot (`holds_gate`) | `Gate · attempt {gate_retries_used + 1}` | dot `flow-warn`, label `flow-muted` |
+   | its run holds a gate slot (`holds_gate`) | `Gate · attempt {gate_retries_used + 1}`, with no age | dot `flow-warn`, label `flow-muted` |
    | its run is in Ready for merge and the session is idle | `Done` | `flow-ok` |
    | `idle`, `finished`, `unreachable` | `Idle`, `Ended`, `Unreachable` | dot `flow-dim`, label `flow-muted` |
 
 5. **Meta** (left out on Need you cards).
-   - Left: the machine's short name. A held run uses `HeldUp.machine`; a Vims run uses its host workspace name and, while it waits, `waits on {…}`. While gating this adds ` · attempt {n}`, and in Ready for merge ` · gate passed`. All in `flow-dim`.
+   - Left: the machine's full name. A Vims run uses its host workspace name and, while it waits, `waits on {…}`. While gating this adds ` · attempt {n}`, and in Ready for merge ` · gate passed`. All in `flow-dim`.
    - Right: `minutes_used` as an age, or `—` while the run waits for a gate slot, when the left reads `waiting for a gate slot`. A dead run, one whose sessions have all failed or finished while it holds a slot, adds `dead` in `flow-err` before the time.
    - Ready-entry cards show `high priority` or `normal` on the left. Blocked ones show `after #{n} lands`, or `after #{a}, #{b} land` for several blockers. A blocker in another repo is written `owner/repo#n`.
 6. **Progress** (Building and Gate runs). A 3 px bar on `flow-raised`, filled to `minutes_used / typical_minutes` and capped at full. It is `flow-accent` while at or under the project's typical time and `flow-warn` past it. Gate cards always use `flow-warn`. There is no bar when the project has no typical time.

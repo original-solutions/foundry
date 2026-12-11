@@ -1,4 +1,4 @@
-import { type MouseEvent, type ReactNode, useState } from "react";
+import { type MouseEvent, type ReactNode, useRef, useState } from "react";
 import type { LiveRun, Project, SessionState, TerminalState } from "../api";
 import type { IssueRef } from "../generated/wire";
 import { letters } from "../face";
@@ -48,7 +48,7 @@ function Row({ dot, name, nameLook = "text-(--flow-text)", label, labelLook, mod
 function TerminalRow({ terminal, card, now }: { terminal: FlowTerminal; card: Placed; now: number }) {
   if (terminal.kind === "shell") return <Row dot="bg-(--flow-dim)" name="shell" nameLook="text-(--flow-muted)" label={SHELL[terminal.state]} labelLook="text-(--flow-muted)" />;
   const live = liveOf(card);
-  const age = terminal.state !== "unreachable" && terminal.since !== undefined ? ageText(now - terminal.since) : undefined;
+  const age = terminal.since === undefined ? undefined : ageText(now - terminal.since);
   if (card.column === "gate" && live?.holds_gate === true)
     return <Row dot="bg-(--flow-warn)" name="claude" label={`Gate · attempt ${live.gate_retries_used + 1}`} labelLook="text-(--flow-muted)" model={terminal.model} />;
   if (card.column === "merge" && card.kind === "run" && terminal.state === "idle") return <Row dot="bg-(--flow-ok)" name="claude" label="Done" labelLook="text-(--flow-ok)" model={terminal.model} age={age} />;
@@ -155,6 +155,7 @@ function Head({ card, projects }: { card: Placed; projects: Project[] }) {
 export function FlowCard({ card, now, projects, machines, typical }: { card: Placed; now: number; projects: Project[]; machines: MachineView[]; typical: number | undefined }) {
   const [menuAt, setMenuAt] = useState<{ x: number; y: number }>();
   const [stopping, setStopping] = useState(false);
+  const box = useRef<HTMLElement>(null);
   const acts = useCardActs(card, () => setStopping(true));
   const menu = card.kind !== "ready" && card.kind !== "alert" && acts.length > 0;
   const title = titleOf(card);
@@ -164,20 +165,22 @@ export function FlowCard({ card, now, projects, machines, typical }: { card: Pla
     setMenuAt({ x: event.clientX, y: event.clientY });
   };
   return (
-    <article aria-label={title} onContextMenu={onContextMenu} className="@container flex flex-col gap-2 rounded-lg border border-(--flow-border) bg-(--flow-card) p-3">
-      <Head card={card} projects={projects} />
-      <h3 className="text-[13px] leading-[18px] font-medium text-(--flow-text)">{title}</h3>
-      {card.terminals.length > 0 && (
-        <ul className="flex flex-col gap-1">
-          {card.terminals.map((t) => (
-            <TerminalRow key={t.terminal} terminal={t} card={card} now={now} />
-          ))}
-        </ul>
-      )}
-      <Progress card={card} typical={typical} />
-      <Meta card={card} machines={machines} />
-      {menu && <CardMenu acts={acts} at={menuAt} onClose={() => setMenuAt(undefined)} />}
-      <StopDialog card={card} open={stopping} onOpenChange={setStopping} />
-    </article>
+    <div className="@container">
+      <article ref={box} tabIndex={-1} aria-label={title} onContextMenu={onContextMenu} className="flex flex-col gap-2 rounded-lg border border-(--flow-border) bg-(--flow-card) p-3 outline-none">
+        <Head card={card} projects={projects} />
+        <h3 className="text-[13px] leading-[18px] font-medium text-(--flow-text)">{title}</h3>
+        {card.terminals.length > 0 && (
+          <ul className="flex flex-col gap-1">
+            {card.terminals.map((t) => (
+              <TerminalRow key={t.terminal} terminal={t} card={card} now={now} />
+            ))}
+          </ul>
+        )}
+        <Progress card={card} typical={typical} />
+        <Meta card={card} machines={machines} />
+        {menu && <CardMenu acts={acts} at={menuAt} onClose={() => setMenuAt(undefined)} onEscape={() => box.current?.focus()} />}
+        <StopDialog card={card} open={stopping} onOpenChange={setStopping} />
+      </article>
+    </div>
   );
 }

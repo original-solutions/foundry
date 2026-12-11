@@ -1,5 +1,5 @@
 import { DropdownMenu } from "radix-ui";
-import { Fragment, useState } from "react";
+import { Fragment, type PointerEvent, useRef } from "react";
 import { Stop } from "../FactoryStop";
 import { Modal } from "../Modal";
 import { type Act, Icon, useTerminalActions, workspaceActs } from "../TerminalMenu";
@@ -9,6 +9,7 @@ const menu =
   "z-50 min-w-56 max-w-[min(20rem,calc(100vw-1rem))] overflow-hidden rounded-lg border border-neutral-700 bg-neutral-900 p-1 text-sm text-neutral-200 shadow-xl shadow-black/40";
 const item = "flex cursor-default select-none items-center gap-2.5 rounded-md px-2 py-1.5 outline-none data-highlighted:bg-neutral-800 data-highlighted:text-neutral-50";
 const STOP_ICON = "M4 4h8v8H4z";
+const deliberate = { onPointerUp: (event: PointerEvent) => event.preventDefault() };
 
 export function useCardActs(card: FlowCard, onStop: () => void): Act[] {
   const at = useTerminalActions();
@@ -19,7 +20,8 @@ export function useCardActs(card: FlowCard, onStop: () => void): Act[] {
   return [...shared, ...(live ? [{ key: "stop", label: "Stop", icon: STOP_ICON, run: onStop, group: "end" as const, danger: true }] : [])];
 }
 
-export function CardMenu({ acts, at, onClose }: { acts: Act[]; at: { x: number; y: number } | undefined; onClose: () => void }) {
+export function CardMenu({ acts, at, onClose, onEscape }: { acts: Act[]; at: { x: number; y: number } | undefined; onClose: () => void; onEscape: () => void }) {
+  const escaped = useRef(false);
   if (!at || acts.length === 0) return null;
   return (
     <DropdownMenu.Root
@@ -33,11 +35,24 @@ export function CardMenu({ acts, at, onClose }: { acts: Act[]; at: { x: number; 
         <span aria-hidden="true" style={{ position: "fixed", left: at.x, top: at.y, width: 0, height: 0, pointerEvents: "none" }} />
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content align="start" sideOffset={0} collisionPadding={8} className={menu} onCloseAutoFocus={(event) => event.preventDefault()}>
+        <DropdownMenu.Content
+          align="start"
+          sideOffset={0}
+          collisionPadding={8}
+          className={menu}
+          onEscapeKeyDown={() => {
+            escaped.current = true;
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            if (escaped.current) onEscape();
+            escaped.current = false;
+          }}
+        >
           {acts.map((act, i) => (
             <Fragment key={act.key}>
               {i > 0 && act.group !== acts[i - 1].group && <DropdownMenu.Separator className="my-1 h-px bg-neutral-800" />}
-              <DropdownMenu.Item onSelect={act.run} className={act.danger ? `${item} text-red-400 data-highlighted:bg-red-400/10 data-highlighted:text-red-300` : item}>
+              <DropdownMenu.Item onSelect={act.run} {...(act.group === "end" ? deliberate : {})} className={act.danger ? `${item} text-red-400 data-highlighted:bg-red-400/10 data-highlighted:text-red-300` : item}>
                 <Icon d={act.icon} />
                 {act.label}
               </DropdownMenu.Item>
@@ -58,8 +73,4 @@ export function StopDialog({ card, open, onOpenChange }: { card: FlowCard; open:
       </div>
     </Modal>
   );
-}
-
-export function useStopDialog(): [boolean, (open: boolean) => void] {
-  return useState(false);
 }
