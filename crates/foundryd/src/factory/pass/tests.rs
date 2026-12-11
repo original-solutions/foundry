@@ -1591,6 +1591,22 @@ mod flow_board_fields {
     }
 
     #[test]
+    fn a_blocked_issue_edited_since_its_read_and_left_for_a_slot_still_names_its_blocker() {
+        let mut rig = rig_blocked_by_2();
+        rig.pass();
+
+        rig.fleet_settings(|f| f.max_runs = 0);
+        rig.hub
+            .edit(5, |i| i.updated_at = "2026-10-04T10:30:00Z".into());
+        rig.clock.advance(SNAPSHOT_EVERY);
+        let report = rig.pass();
+        let waiting = waiting_of(&report, 5);
+        assert_eq!(waiting.reason, NO_SLOT, "{report:?}");
+        assert_eq!(waiting.blocked_by, vec![ours(2)], "{report:?}");
+        assert!(waiting.blockers_read, "{report:?}");
+    }
+
+    #[test]
     fn an_issue_read_clear_has_no_blockers_and_says_they_were_read() {
         let mut rig = rig_with_no_builder();
         rig.hub.ready(5);
@@ -1603,11 +1619,8 @@ mod flow_board_fields {
 
     #[test]
     fn an_issue_that_waits_before_any_read_says_its_blockers_were_not_read() {
-        let mut rig = Rig::new();
+        let mut rig = rig_blocked_by_2();
         rig.fleet_settings(|f| f.paused = true);
-        rig.hub.ready(5);
-        rig.hub.issue(2, &[]);
-        rig.hub.edit(5, |i| i.linked = vec![2]);
         let report = rig.pass();
         let waiting = waiting_of(&report, 5);
         assert!(waiting.reason.contains("paused"), "{report:?}");
