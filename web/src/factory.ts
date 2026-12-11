@@ -73,6 +73,19 @@ export function runWorkspace(run: { issue: number; attempt: number }): string {
   return `fac/${run.issue}-${run.attempt}`;
 }
 
+const RUN_NAME = /^fac\/(\d+)-/;
+
+const BRANCH_ISSUE = [/^t3\/(\d+)/, RUN_NAME];
+
+export function branchIssue(branch: string): number | undefined {
+  const found = BRANCH_ISSUE.map((pattern) => pattern.exec(branch)?.[1]).find((n) => n !== undefined);
+  return found === undefined ? undefined : Number(found);
+}
+
+export function namesRun(name: string): boolean {
+  return RUN_NAME.test(name);
+}
+
 const GATE_WORKSPACE = /^(fac\/\d+-\d+)-g(\d+)$/;
 
 export function gateWorkspace(name: string): { run: string; gate: number } | undefined {

@@ -1,5 +1,4 @@
 import "./flow.css";
-import type { ReactNode } from "react";
 import type { FactoryStatus, MachineHeld, ManualWorkspace, SharedSettings } from "../api";
 import { Composer, showsLaunchpad, useCreateWorkspace } from "../Composer";
 import { useFactoryOverview } from "../factory";
@@ -7,24 +6,27 @@ import type { MachineView } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { Launchpad } from "../Launchpad";
 import { useShell } from "../pages";
+import { FlowCard } from "./FlowCard";
+import { FlowColumn } from "./FlowColumn";
+import { type Column, COLUMNS, type FlowCard as Placed, headers } from "./place";
+import { useNow } from "../StepsPanel";
 import { SlotsStrip } from "./SlotsStrip";
+import { useFlowBoard } from "./useFlowBoard";
 
-function Column({ label, dot, need = false, count, qualifier, children }: { label: string; dot: string; need?: boolean; count?: ReactNode; qualifier?: ReactNode; children?: ReactNode }) {
-  return (
-    <section aria-label={label} className={`flex min-w-0 flex-col ${need ? "rounded-[10px] border border-(--flow-accent-line) bg-(--flow-accent-wash) p-2.5" : ""}`}>
-      <div className={`flex flex-col gap-2 ${need ? "px-0.5 pt-0.5 pb-2.5" : "border-b border-(--flow-border) px-0.5 pt-3 pb-2.5"}`}>
-        <div className="flex items-center gap-1.75">
-          <span aria-hidden className={`size-1.5 rounded-full ${dot}`} />
-          <h2 className={`font-flow-mono text-[10px] font-normal tracking-[1.5px] text-(--flow-muted)`}>{label}</h2>
-        </div>
-        <div className="flex min-h-9 items-end gap-2.5">
-          <span className={`font-flow-mono text-[30px] leading-none font-medium text-(--flow-text)`}>{count}</span>
-          <span className="text-xs text-(--flow-dim)">{qualifier}</span>
-        </div>
-      </div>
-      {children}
-    </section>
-  );
+const LOOK: Record<Column, { name: string; label: string; dot: string; shown?: number }> = {
+  need: { name: "Need you", label: "NEED YOU", dot: "bg-(--flow-accent)" },
+  next: { name: "Up next", label: "UP NEXT", dot: "bg-(--flow-muted)", shown: 5 },
+  building: { name: "Building", label: "BUILDING", dot: "bg-(--flow-accent)", shown: 6 },
+  gate: { name: "Gate", label: "GATE", dot: "bg-(--flow-warn)" },
+  merge: { name: "Ready for merge", label: "READY FOR MERGE", dot: "bg-(--flow-ok)" },
+};
+
+function moreText(column: Column, hidden: Placed[]): string | undefined {
+  if (column === "building") return `${hidden.length} more building`;
+  if (column !== "next") return undefined;
+  const blocked = hidden.filter((c) => c.blocked).length;
+  const ready = hidden.length - blocked;
+  return [ready > 0 && `${ready} more ready`, blocked > 0 && `${blocked} blocked`].filter(Boolean).join(" · ");
 }
 
 export function FlowPage({
@@ -52,6 +54,30 @@ export function FlowPage({
   const workspaces = machines.flatMap((m) => m.workspaces);
   const launchpad = showsLaunchpad({ workspaces, hostWorkspaces, factory }, firstLaunch, (s) => s.runs.length > 0 || s.held_up.length > 0 || s.ready.length > 0);
   const mine = here ? held[here] : undefined;
+  const board = useFlowBoard();
+  const now = useNow(30_000);
+  const header = headers(board, now, overview.data?.settings.max_gates);
+  const column = (id: Column) => {
+    const look = LOOK[id];
+    const cards = board.columns[id];
+    return (
+      <FlowColumn
+        key={id}
+        name={look.name}
+        label={look.label}
+        dot={look.dot}
+        need={id === "need"}
+        header={header[id]}
+        shown={look.shown}
+        more={look.shown === undefined ? undefined : moreText(id, cards.slice(look.shown))}
+        notice={id === "next" && overview.isError && <p className="px-0.5 pt-3 text-xs text-(--flow-err)">Could not read the factory</p>}
+      >
+        {cards.map((card) => (
+          <FlowCard key={card.key} card={card} now={now} projects={settings.projects} machines={machines} typical={card.project === undefined ? undefined : factory?.[card.project]?.typical_minutes} />
+        ))}
+      </FlowColumn>
+    );
+  };
   return (
     <div className="absolute inset-0 overflow-y-auto bg-(--flow-bg) font-flow text-(--flow-text)">
       <div className="flex min-h-full flex-col">
@@ -76,13 +102,7 @@ export function FlowPage({
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-3.5 px-6 pt-4.5 pb-6 md:grid-cols-5">
-            <Column label="NEED YOU" dot="bg-(--flow-accent)" need />
-            <Column label="UP NEXT" dot="bg-(--flow-muted)">
-              {overview.isError && <p className="px-0.5 pt-3 text-xs text-(--flow-err)">Could not read the factory</p>}
-            </Column>
-            <Column label="BUILDING" dot="bg-(--flow-accent)" />
-            <Column label="GATE" dot="bg-(--flow-warn)" />
-            <Column label="READY FOR MERGE" dot="bg-(--flow-ok)" />
+            {COLUMNS.map(column)}
           </div>
         )}
       </div>
