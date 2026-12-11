@@ -505,7 +505,11 @@ impl Gate<'_, '_> {
         }
     }
 
-    fn session_stuck(&self, req: &Req, verdict: SessionStuck) -> Result<GateStep, RunError> {
+    pub(super) fn session_stuck(
+        &self,
+        req: &Req,
+        verdict: SessionStuck,
+    ) -> Result<GateStep, RunError> {
         let (_, log) = self.fresh()?;
         if !log.session_stuck.contains_key(&req.k) {
             self.write(

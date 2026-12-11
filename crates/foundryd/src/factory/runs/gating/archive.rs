@@ -106,6 +106,10 @@ impl Gate<'_, '_> {
         if req.left.is_some() && mode != Mode::PrOpen {
             return Ok(Archive::Done);
         }
+        if kind == ReqKind::Review && req.session {
+            self.write(&Step::GateArchived { k: req.k }, "gate-archived", None)?;
+            return Ok(Archive::Done);
+        }
         let ctx = self.ctx;
         let name = kind.workspace_name(self.run, req.k);
         let live = ctx.view.workspaces_named(ctx.project.id, &name);

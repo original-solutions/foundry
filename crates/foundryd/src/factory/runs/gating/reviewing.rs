@@ -1,17 +1,25 @@
-use super::{Archive, Gate, GateStep, Kind, Log, Mode, Req, ReqKind, end_live_in};
+use super::{
+    Archive, Gate, GateStep, Kind, Log, Mode, Req, ReqKind, end_live_in, end_session_in, live,
+    session_shown,
+};
+use foundry_proto::ids::{MachineId, WorkspaceId};
 use foundry_proto::state::TerminalState;
 
 use crate::factory::gate;
 use crate::factory::gate_spend;
 use crate::factory::github::NoPoster;
+use crate::factory::ledger::steps::SessionStuck;
 use crate::factory::ledger::steps::Step;
 use crate::factory::messages::{self, Message, prepare_output_tail};
 use crate::factory::placing::{self, Slots};
+use crate::factory::receipt;
 use crate::factory::review::{self, Outcome, Saved, Stuck};
 use crate::factory::runs::progress::PassRecord;
-use crate::factory::runs::{RunError, Stop};
+use crate::factory::runs::{RunError, Stop, workspace_id};
 use crate::factory::text::short_sha;
-use crate::factory::worker::CreateWorkspace;
+use crate::factory::worker::{
+    CreateWorkspace, FactoryFile, ReviewStart, ReviewState, Target, WorkerError,
+};
 use crate::sessions::factory::BODY_PATH;
 use crate::workspaces::{Checkout, FactoryTag, ReviewSetup, Setup};
 
@@ -65,9 +73,8 @@ impl Gate<'_, '_> {
         if log.passed_review(pass.attempt, &pass.sha).is_some() {
             return self.finish_pass(pass, true);
         }
-        if let Some(req) = log.session_req(pass.attempt) {
-            end_live_in(self.ctx, req)?;
-            return Ok(GateStep::NotReady);
+        if let Some(gate_req) = log.session_req(pass.attempt) {
+            return self.review_in_session(pass, turn, gate_req, &log);
         }
         let attempt = pass.attempt;
         if let Some(req) = log
@@ -118,6 +125,226 @@ impl Gate<'_, '_> {
         self.read_placed(ReqKind::Review, req, slots, true)
     }
 
+    fn review_in_session(
+        &self,
+        pass: &PassRecord,
+        turn: Option<u64>,
+        gate_req: &Req,
+        log: &Log,
+    ) -> Result<GateStep, RunError> {
+        let ctx = self.ctx;
+        let attempt = pass.attempt;
+        if live(session_shown(ctx, gate_req)?) {
+            end_live_in(ctx, gate_req)?;
+            return Ok(GateStep::NotReady);
+        }
+        let Some(req) = log
+            .reviews
+            .reqs
+            .iter()
+            .rev()
+            .find(|req| req.attempt == attempt && req.session && !req.cnr)
+            .cloned()
+        else {
+            if let Some(step) = self.wait_out_could_not_run(ReqKind::Review, log, attempt)? {
+                return Ok(step);
+            }
+            let (_, now) = self.fresh()?;
+            let k = now.max_k + 1;
+            let Some(workspace) = gate_req.created.clone() else {
+                return self.could_not_run_as(
+                    ReqKind::Review,
+                    &now,
+                    attempt,
+                    k,
+                    "the gate session has no workspace to review in",
+                    None,
+                );
+            };
+            self.write(
+                &Step::ReviewSessionRequested {
+                    attempt,
+                    k,
+                    head: pass.sha.clone(),
+                    target: gate_req.machine.clone(),
+                    workspace,
+                },
+                "review-session-requested",
+                Some(attempt),
+            )?;
+            return Ok(GateStep::Running);
+        };
+        if req.ended.is_some() {
+            return self.settle_review(req, turn);
+        }
+        let Some(created) = req.created.clone() else {
+            return Err(RunError::Invalid(
+                "the review session has no workspace".into(),
+            ));
+        };
+        let workspace = workspace_id(&created)?;
+        if !req.review_started {
+            return self.start_review_session(&req, workspace, log);
+        }
+        match ctx.worker()?.review_state(workspace, &pass.sha) {
+            Ok(ReviewState::Running) | Err(WorkerError::Unreachable(_)) => {
+                self.session_machine_gone(&req, log)
+            }
+            Ok(ReviewState::Lost) => self.could_not_run_as(
+                ReqKind::Review,
+                log,
+                attempt,
+                req.k,
+                "the review session ended with no review for this commit",
+                None,
+            ),
+            Ok(ReviewState::TimedOut) => self.could_not_run_as(
+                ReqKind::Review,
+                log,
+                attempt,
+                req.k,
+                "the review session ran for 50 minutes",
+                None,
+            ),
+            Ok(ReviewState::Done) => self.read_review_result(&req, gate_req, workspace, turn),
+            Err(error) => self.could_not_run_as(
+                ReqKind::Review,
+                log,
+                attempt,
+                req.k,
+                &format!("the review session's state could not be read: {error}"),
+                None,
+            ),
+        }
+    }
+
+    fn session_machine_gone(&self, req: &Req, log: &Log) -> Result<GateStep, RunError> {
+        let ctx = self.ctx;
+        let gone = uuid::Uuid::parse_str(&req.machine)
+            .ok()
+            .map(MachineId)
+            .and_then(|machine| {
+                gate::could_not_run(
+                    None,
+                    ctx.view.unreachable_for(Target::Machine(machine)),
+                    None,
+                )
+            });
+        match gone {
+            Some(reason) => {
+                self.could_not_run_as(ReqKind::Review, log, req.attempt, req.k, &reason, None)
+            }
+            None => Ok(GateStep::Running),
+        }
+    }
+
+    fn start_review_session(
+        &self,
+        req: &Req,
+        workspace: WorkspaceId,
+        log: &Log,
+    ) -> Result<GateStep, RunError> {
+        let ctx = self.ctx;
+        let review = match self.review_setup(req) {
+            Ok(Ok(review)) => review,
+            Ok(Err(why)) => {
+                return self.could_not_run_as(ReqKind::Review, log, req.attempt, req.k, &why, None);
+            }
+            Err(RunError::Tracker(error)) => return self.request_waits(req, &error),
+            Err(error) => return Err(error),
+        };
+        let start = ReviewStart {
+            project: ctx.project.id,
+            model: ctx.settings.fleet.model.clone(),
+            effort: ctx.settings.fleet.effort.clone(),
+            review,
+        };
+        match ctx.worker()?.start_review(workspace, start) {
+            Ok(()) => {
+                self.write(
+                    &Step::ReviewSessionStarted { k: req.k },
+                    "review-session-started",
+                    Some(req.attempt),
+                )?;
+                Ok(GateStep::Running)
+            }
+            Err(WorkerError::Unreachable(_)) => self.session_machine_gone(req, log),
+            Err(_) => self.could_not_run_as(
+                ReqKind::Review,
+                log,
+                req.attempt,
+                req.k,
+                "the review session could not be started",
+                None,
+            ),
+        }
+    }
+
+    fn read_review_result(
+        &self,
+        req: &Req,
+        gate_req: &Req,
+        workspace: WorkspaceId,
+        turn: Option<u64>,
+    ) -> Result<GateStep, RunError> {
+        let ctx = self.ctx;
+        let (_, log) = self.fresh()?;
+        let read = match ctx
+            .worker()?
+            .factory_file(workspace, FactoryFile::ReviewResult, &req.sha)
+        {
+            Ok(read) => read,
+            Err(WorkerError::Unreachable(_)) => return self.session_machine_gone(req, &log),
+            Err(error) => {
+                return self.could_not_run_as(
+                    ReqKind::Review,
+                    &log,
+                    req.attempt,
+                    req.k,
+                    &format!("the review result could not be read: {error}"),
+                    None,
+                );
+            }
+        };
+        let committed = !read.head.eq_ignore_ascii_case(&req.sha);
+        let status: Vec<receipt::StatusPath> = read
+            .status
+            .iter()
+            .map(|path| receipt::StatusPath {
+                path: path.clone(),
+                gitignored: false,
+            })
+            .collect();
+        if receipt::gate_session_wrote(committed, &status) {
+            return self.session_stuck(gate_req, SessionStuck::Wrote);
+        }
+        let could_not =
+            |why: &str| self.could_not_run_as(ReqKind::Review, &log, req.attempt, req.k, why, None);
+        let Some(text) = read.text else {
+            return could_not("the review session left no result file");
+        };
+        let Some(file) = review::parse(text.as_bytes()) else {
+            return could_not("the review session's result file could not be read");
+        };
+        let code = i32::try_from(file.exit).unwrap_or(i32::MAX);
+        self.record_end(req, &log, &gate::review_name(self.run, req.k), code, || {
+            Ok(text)
+        })?;
+        let (_, log) = self.fresh()?;
+        let Some(ended) = log
+            .reviews
+            .reqs
+            .iter()
+            .find(|found| found.k == req.k && found.ended.is_some())
+            .cloned()
+        else {
+            return Err(RunError::Invalid(
+                "the review's end is not on record".into(),
+            ));
+        };
+        self.settle_review(ended, turn)
+    }
+
     pub(super) fn drop_reviews(
         &self,
         pass: &PassRecord,
@@ -130,7 +357,9 @@ impl Gate<'_, '_> {
             .iter()
             .filter(|req| req.attempt == pass.attempt && !req.archived && req.left.is_none())
         {
-            if !log.saved.iter().any(|round| round.k == req.k)
+            if req.session {
+                end_session_in(self.ctx, req)?;
+            } else if !log.saved.iter().any(|round| round.k == req.k)
                 && let Some((_, tail)) = self.ended_review(req, log)?
             {
                 let text = self.review_text(&tail)?;
@@ -226,10 +455,7 @@ impl Gate<'_, '_> {
         self.could_not_run(&log, req.attempt, req.k, &reason)
     }
 
-    pub(super) fn review_request(
-        &self,
-        req: &Req,
-    ) -> Result<Result<CreateWorkspace, String>, RunError> {
+    pub(super) fn review_setup(&self, req: &Req) -> Result<Result<ReviewSetup, String>, RunError> {
         let ctx = self.ctx;
         let tracker = ctx.tracker()?;
         let repo = ctx.repo();
@@ -243,25 +469,33 @@ impl Gate<'_, '_> {
                 return Ok(Err(format!("no login can post the review: {why}")));
             }
         };
-        Ok(Ok(CreateWorkspace {
+        Ok(Ok(ReviewSetup {
+            repo: repo.to_owned(),
+            pr: self.pr,
+            issue: self.issue,
+            attempt: req.attempt,
+            k: req.k,
+            base: self.base(&seen).to_owned(),
+            head: req.sha.clone(),
+            title,
+            body: review::request_body(&body, self.issue, &issue.body),
+            poster: poster.login,
+            token: poster.token,
+        }))
+    }
+
+    pub(super) fn review_request(
+        &self,
+        req: &Req,
+    ) -> Result<Result<CreateWorkspace, String>, RunError> {
+        let ctx = self.ctx;
+        Ok(self.review_setup(req)?.map(|review| CreateWorkspace {
             project: ctx.project.id,
             name: gate::review_name(self.run, req.k),
             checkout: Checkout::Commit {
                 sha: req.sha.clone(),
             },
-            setup: Setup::Review(ReviewSetup {
-                repo: repo.to_owned(),
-                pr: self.pr,
-                issue: self.issue,
-                attempt: req.attempt,
-                k: req.k,
-                base: self.base(&seen).to_owned(),
-                head: req.sha.clone(),
-                title,
-                body: review::request_body(&body, self.issue, &issue.body),
-                poster: poster.login,
-                token: poster.token,
-            }),
+            setup: Setup::Review(review),
             tag: FactoryTag {
                 project: ctx.project.id,
                 run: self.run.to_string(),

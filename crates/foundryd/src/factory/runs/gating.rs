@@ -493,7 +493,7 @@ pub fn gate_running(events: &[RunEvent]) -> bool {
 pub fn gate_session_running(events: &[RunEvent]) -> bool {
     Log::read(events)
         .in_flight()
-        .any(|(_, req)| req.session && req.receipt.is_none())
+        .any(|(kind, req)| kind == ReqKind::Gate && req.session && req.receipt.is_none())
 }
 
 pub fn end_gate_sessions(ctx: &RunContext<'_>, events: &[RunEvent]) -> Result<(), RunError> {
@@ -724,7 +724,7 @@ pub fn interrupted(
     if let Some(cnr) = fifth {
         return stuck_path_end(gate.stuck("gate-could-not-run", could_not_run_stop(&cnr.reason))?);
     }
-    if kind == ReqKind::Review && gate.ended_review(&req, &log)?.is_some() {
+    if kind == ReqKind::Review && !req.session && gate.ended_review(&req, &log)?.is_some() {
         return Ok(Interrupted::Clear);
     }
     let gone = uuid::Uuid::parse_str(&req.machine)
@@ -737,7 +737,7 @@ pub fn interrupted(
                 None,
             )
         });
-    if kind == ReqKind::Review {
+    if kind == ReqKind::Review && !req.session {
         if gone.is_none() && gate.review_runs(&req) {
             return Ok(Interrupted::Waiting);
         }
@@ -792,6 +792,7 @@ struct Req {
     /// Passes that found the created gate's workspace or terminal missing from the fleet.
     unseen: u32,
     session: bool,
+    review_started: bool,
     session_id: Option<String>,
     retired: Vec<String>,
     receipt: Option<bool>,
@@ -1437,6 +1438,29 @@ impl Log {
                     machine: target,
                     ..Req::default()
                 });
+            }
+            Step::ReviewSessionRequested {
+                attempt,
+                k,
+                head,
+                target,
+                workspace,
+            } => {
+                self.note(attempt, k);
+                self.reviews.reqs.push(Req {
+                    attempt,
+                    k,
+                    sha: head,
+                    machine: target,
+                    created: Some(workspace),
+                    session: true,
+                    ..Req::default()
+                });
+            }
+            Step::ReviewSessionStarted { k } => {
+                if let Some(req) = self.req(Some(k)) {
+                    req.review_started = true;
+                }
             }
             Step::ReviewCouldNotRun {
                 attempt,

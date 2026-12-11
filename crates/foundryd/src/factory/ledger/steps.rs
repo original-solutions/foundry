@@ -142,6 +142,16 @@ pub enum Step {
         head: String,
         target: String,
     },
+    ReviewSessionRequested {
+        attempt: u32,
+        k: u32,
+        head: String,
+        target: String,
+        workspace: String,
+    },
+    ReviewSessionStarted {
+        k: u32,
+    },
     ReviewCouldNotRun {
         attempt: u32,
         k: u32,
@@ -786,6 +796,25 @@ fn parse_gate(text: &str) -> Option<Step> {
                 target: target.to_owned(),
             })
         }
+        ("review-session-requested", Some(rest)) => {
+            let part: Vec<&str> = rest.split(' ').collect();
+            let [attempt, k, head, target, workspace] = part[..] else {
+                return None;
+            };
+            if !is_commit_id(head) || target.is_empty() || workspace.is_empty() {
+                return None;
+            }
+            Some(Step::ReviewSessionRequested {
+                attempt: canonical(attempt)?,
+                k: canonical(k)?,
+                head: head.to_owned(),
+                target: target.to_owned(),
+                workspace: workspace.to_owned(),
+            })
+        }
+        ("review-session-started", Some(rest)) => Some(Step::ReviewSessionStarted {
+            k: canonical(rest)?,
+        }),
         ("review-could-not-run", Some(rest)) => {
             let mut part = rest.splitn(5, ' ');
             Some(Step::ReviewCouldNotRun {
@@ -1059,6 +1088,17 @@ impl fmt::Display for Step {
                 head,
                 target,
             } => write!(f, "review-requested {attempt} {k} {head} {target}"),
+            Step::ReviewSessionRequested {
+                attempt,
+                k,
+                head,
+                target,
+                workspace,
+            } => write!(
+                f,
+                "review-session-requested {attempt} {k} {head} {target} {workspace}"
+            ),
+            Step::ReviewSessionStarted { k } => write!(f, "review-session-started {k}"),
             Step::ReviewCouldNotRun {
                 attempt,
                 k,
@@ -1921,7 +1961,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 99);
+            assert_eq!(named.len(), 101);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
