@@ -168,6 +168,7 @@ fn read_with(
         update_refused: None,
         version: None,
         update_ready: None,
+        archive_refused: Vec::new(),
     })
 }
 
@@ -346,6 +347,7 @@ mod tests {
                 update_refused: None,
                 version: None,
                 update_ready: None,
+                archive_refused: Vec::new(),
             },
         }
     }

@@ -2,6 +2,8 @@ export type ActingAs = { "kind": "app", slug: string, text?: string, } | { "kind
 
 export type AnyRecord = { "kind": "workspace" } & Rec<Workspace> | { "kind": "terminal" } & Rec<Terminal> | { "kind": "session" } & Rec<Session> | { "kind": "machine_sample" } & Rec<MachineSample>;
 
+export type ArchiveRefused = { workspace: WorkspaceId, reason: string, };
+
 export type Bytes = number;
 
 export type Capabilities = { machine_settings: boolean, hosts: boolean, };
@@ -54,7 +56,7 @@ export type MachineHeld = { logins: Array<string>, skill: boolean, default: stri
 
 export type MachineId = string;
 
-export type MachineSample = { load_per_core: number, free_memory: Bytes, free_disk: Bytes, sessions: number, update_refused: string | null, version: string | null, update_ready: string | null, };
+export type MachineSample = { load_per_core: number, free_memory: Bytes, free_disk: Bytes, sessions: number, update_refused: string | null, version: string | null, update_ready: string | null, archive_refused?: Array<ArchiveRefused>, };
 
 export type MachineStatus = "online" | "offline" | "unknown";
 

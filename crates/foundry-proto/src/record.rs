@@ -83,6 +83,16 @@ pub struct MachineSample {
     pub version: Option<String>,
     #[serde(default)]
     pub update_ready: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<ArchiveRefused>>"))]
+    pub archive_refused: Vec<ArchiveRefused>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct ArchiveRefused {
+    pub workspace: WorkspaceId,
+    pub reason: String,
 }
 
 impl Identity for Workspace {
@@ -266,6 +276,7 @@ pub(crate) mod tests {
                 update_refused: Some("v0.2.0".into()),
                 version: None,
                 update_ready: None,
+                archive_refused: Vec::new(),
             },
         }
     }
@@ -396,6 +407,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_sample_with_archive_refusals_round_trips_under_their_names() {
+        let mut record = machine_sample();
+        let workspace = WorkspaceId::random();
+        record.body.archive_refused = vec![ArchiveRefused {
+            workspace,
+            reason: "unpushed commits abc1234 more".into(),
+        }];
+        assert_round_trip(&record);
+        let json = serde_json::to_value(&record).unwrap();
+        assert_eq!(
+            json["body"]["archive_refused"],
+            serde_json::json!([{
+                "workspace": workspace.to_string(),
+                "reason": "unpushed commits abc1234 more",
+            }])
+        );
+    }
+
+    #[test]
+    fn a_sample_from_before_archive_refusals_reads_with_none_and_writes_none() {
+        let text = r#"{"load_per_core":0.5,"free_memory":1,"free_disk":2,"sessions":3,"update_refused":null,"version":null,"update_ready":null}"#;
+        let sample: MachineSample = serde_json::from_str(text).unwrap();
+        assert_eq!(sample.archive_refused, Vec::new());
+        assert_eq!(serde_json::to_string(&sample).unwrap(), text);
+    }
+
+    #[test]
     fn a_terminal_with_an_unknown_exit_code_round_trips() {
         let mut record = terminal();
         record.body.exit_code = None;
@@ -523,6 +561,7 @@ pub(crate) mod tests {
                         update_refused: None,
                         version: None,
                         update_ready: None,
+                        archive_refused: Vec::new(),
                     },
                 }),
             ),
