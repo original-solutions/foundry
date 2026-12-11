@@ -3085,11 +3085,16 @@ mod tests {
 
         #[test]
         fn a_long_third_argument_that_is_not_a_bash_script_is_refused_not_split() {
-            let exec = Exec::of(vec!["python3".into(), "-c".into(), "x".repeat(5000)]);
-            let error = exec_call(WS, &exec).unwrap_err();
-            assert_usage(&error);
-            assert!(error.to_string().contains("Argument 2 "), "{error}");
-            assert!(wire(WS, &exec.argv).is_err());
+            for (shell, flag) in [("python3", "-c"), ("sh", "-lc"), ("bash", "-c")] {
+                let exec = Exec::of(vec![shell.into(), flag.into(), "x".repeat(5000)]);
+                let error = exec_call(WS, &exec).unwrap_err();
+                assert_usage(&error);
+                assert!(
+                    error.to_string().contains("Argument 2 "),
+                    "{shell} {flag}: {error}"
+                );
+                assert!(wire(WS, &exec.argv).is_err(), "{shell} {flag}");
+            }
         }
 
         #[test]
