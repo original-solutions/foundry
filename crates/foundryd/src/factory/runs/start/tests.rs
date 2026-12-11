@@ -476,6 +476,7 @@ mod a_fresh_ready_issue {
     struct Issues {
         sim: Arc<Sim>,
         known: Vec<(&'static str, u64, &'static str)>,
+        hidden: Vec<(&'static str, u64)>,
         reads: std::sync::Mutex<Vec<String>>,
         attempts: std::sync::Mutex<Vec<String>>,
     }
@@ -491,6 +492,15 @@ mod a_fresh_ready_issue {
                 });
                 if is_issue_read {
                     self.attempts.lock().unwrap().push((*path).to_string());
+                }
+                for (repo, number) in &self.hidden {
+                    if *path == format!("repos/{repo}/issues/{number}") {
+                        return Err(crate::factory::github::TrackerError::NotFound {
+                            command: format!("gh api {path}"),
+                            status: 1,
+                            stderr: "gh: Not Found (HTTP 404)".into(),
+                        });
+                    }
                 }
                 for (repo, number, state) in &self.known {
                     if *path == format!("repos/{repo}/issues/{number}") {
@@ -512,6 +522,7 @@ mod a_fresh_ready_issue {
         let issues = Arc::new(Issues {
             sim: rig.sim.clone(),
             known,
+            hidden: vec![],
             reads: Default::default(),
             attempts: Default::default(),
         });
@@ -566,6 +577,27 @@ mod a_fresh_ready_issue {
         assert!(claim_it(&rig).is_err());
         assert!(rig.sim.writes().is_empty());
         assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_live_body_whose_blocker_github_hides_is_skipped_as_unreadable() {
+        let mut rig = Rig::new();
+        rig.sim
+            .set_body("## Depends on\n- Trilogy-Care/tc-review-gate#42\n- #9\n");
+        let issues = Arc::new(Issues {
+            sim: rig.sim.clone(),
+            known: vec![(REPO, 9, "closed")],
+            hidden: vec![("Trilogy-Care/tc-review-gate", 42)],
+            reads: Default::default(),
+            attempts: Default::default(),
+        });
+        rig.tracker = Hiding::new(issues.clone(), Arc::new(|t: &str| t.to_string()));
+        skipped_for(
+            &rig,
+            "blocked by Trilogy-Care/tc-review-gate#42 (from Depends on, not readable by the \
+             factory's credential)",
+        );
+        assert_eq!(issues.reads.lock().unwrap().len(), 1);
     }
 
     #[test]

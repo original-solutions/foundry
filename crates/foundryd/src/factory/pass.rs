@@ -2555,11 +2555,14 @@ fn read_blockers(
 /// What a blocker the `## Depends on` text names carries after it.
 pub(crate) const FROM_TEXT: &str = " (from Depends on, add the GitHub link)";
 
+const UNREADABLE: &str = " (from Depends on, not readable by the factory's credential)";
+
 /// "blocked by #2, other/repo#3", each blocker followed by `suffix`, as the runner says it.
 pub(crate) fn blocked_by(repo: &str, blockers: &[super::github::Blocker], suffix: &str) -> String {
     let named: Vec<String> = blockers
         .iter()
         .map(|blocker| {
+            let suffix = if blocker.readable { suffix } else { UNREADABLE };
             if blocker.repo.eq_ignore_ascii_case(repo) {
                 format!("#{}{suffix}", blocker.number)
             } else {
@@ -2630,6 +2633,7 @@ pub(crate) mod testing {
         /// Whether the snapshot's search answers newest first, as GitHub's need not answer by
         /// number: a claim order the pass owes then cannot come from the fake's.
         pub(crate) search_newest_first: bool,
+        pub(crate) hidden: Vec<String>,
     }
 
     /// GitHub as one login sees one repo, every issue kept, every call recorded.
@@ -2937,6 +2941,15 @@ pub(crate) mod testing {
                         row.3 = body;
                     }
                     Ok(String::new())
+                }
+                (Some("api"), Some(path))
+                    if state.hidden.iter().any(|repo| path.starts_with(&format!("repos/{repo}/"))) =>
+                {
+                    Err(TrackerError::NotFound {
+                        command: format!("gh {}", args.join(" ")),
+                        status: 1,
+                        stderr: "gh: Not Found (HTTP 404)".into(),
+                    })
                 }
                 (Some("api"), Some(path)) if path.starts_with("repos/") && !path.starts_with(&format!("repos/{REPO}")) => {
                     // An issue of another repo, named by a Depends on: open.
