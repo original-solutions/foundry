@@ -7921,19 +7921,20 @@ mod widened_archive {
         let t = Widening::new();
         let (id, worktree) = t.unshipped("local").await;
         git(&worktree, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+        let hash = git(&worktree, &["rev-parse", "--short", "HEAD"]);
         let mut tidy = t.tidy("[]");
 
         t.quiet(&mut tidy, UNSHIPPED_QUIET_FOR).await;
 
         assert!(t.live(id), "a commit only here went with its workspace");
         assert!(worktree.exists());
-        let reason = t.by_hand(id).await;
-        assert!(reason.contains("mine"), "{reason}");
+        let by_hand = t.by_hand(id).await;
+        assert!(by_hand.contains("mine"), "{by_hand}");
         assert_eq!(
             t.sampled(),
             [ArchiveRefused {
                 workspace: id,
-                reason
+                reason: by_hand.replace(&format!("{} mine", hash.trim()), hash.trim()),
             }]
         );
     }
@@ -8395,7 +8396,7 @@ mod widened_archive {
     }
 
     #[tokio::test]
-    async fn a_refusal_reason_has_no_credentials_in_it() {
+    async fn a_sampled_refusal_names_unpushed_commits_by_hash_without_their_subjects() {
         let t = Widening::new();
         let (id, worktree) = t.unshipped("leaky").await;
         git(
@@ -8405,9 +8406,10 @@ mod widened_archive {
                 "-q",
                 "--allow-empty",
                 "-m",
-                "from https://someone:hunter2@example.com/x",
+                "set API_KEY=sk-live-abc123",
             ],
         );
+        let hash = git(&worktree, &["rev-parse", "--short", "HEAD"]);
         let mut tidy = t.tidy("[]");
 
         t.quiet(&mut tidy, UNSHIPPED_QUIET_FOR).await;
@@ -8415,11 +8417,20 @@ mod widened_archive {
         let sampled = t.sampled();
         assert_eq!(sampled.len(), 1);
         assert!(
-            sampled[0].reason.contains("https://***@example.com/x"),
+            sampled[0].reason.contains(hash.trim()),
             "{}",
             sampled[0].reason
         );
-        assert!(!sampled[0].reason.contains("hunter2"));
+        assert!(
+            !sampled[0].reason.contains("sk-live"),
+            "{}",
+            sampled[0].reason
+        );
+        assert!(
+            !sampled[0].reason.contains("API_KEY"),
+            "{}",
+            sampled[0].reason
+        );
         assert!(t.live(id));
     }
 }

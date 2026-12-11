@@ -277,13 +277,22 @@ impl Tidy {
     }
 
     fn refused(&self, id: WorkspaceId, error: &WorkspaceError) -> Settled {
-        let reason = redact(&error.to_string());
         tracing::info!(
             workspace = %id,
-            %reason,
+            reason = %redact(&error.to_string()),
             "a workspace with nothing left in it is kept after a quiet day"
         );
-        Settled::Refused(reason)
+        let reason = match error {
+            WorkspaceError::Dirty(dirty) => {
+                let mut dirty = dirty.clone();
+                for commit in &mut dirty.unpushed {
+                    commit.truncate(commit.find(' ').unwrap_or(commit.len()));
+                }
+                WorkspaceError::Dirty(dirty).to_string()
+            }
+            error => error.to_string(),
+        };
+        Settled::Refused(redact(&reason))
     }
 
     async fn archive_if_merged(
