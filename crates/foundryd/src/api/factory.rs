@@ -211,6 +211,10 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::Start(id) => start(api, id, &body).await,
         Worker::End(id) => end(api, id).await,
         Worker::File(id) => file(api, id, &body).await,
+        Worker::Review(_) | Worker::ReviewState(_) => Ok(error(
+            StatusCode::NOT_IMPLEMENTED,
+            "this machine does not run review rounds yet".to_owned(),
+        )),
         Worker::Message(id) => message(api, id, &body).await,
         Worker::Turn(id) => turn(api, id, &body).await,
         Worker::Tail(id) => tail(api, id).await,

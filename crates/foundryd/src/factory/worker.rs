@@ -24,7 +24,7 @@ use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::store::{Store, StoreError};
 use crate::sync::as_seen;
-use crate::workspaces::{Checkout, FactoryTag, Setup};
+use crate::workspaces::{Checkout, FactoryTag, ReviewSetup, Setup};
 
 /// What a new workspace is made from. Where it is made is a separate argument of
 /// [`Worker::create`].
@@ -97,6 +97,23 @@ pub struct FileRead {
     pub texts: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub too_large: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReviewStart {
+    pub project: ProjectId,
+    pub model: String,
+    pub effort: String,
+    pub review: ReviewSetup,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewState {
+    Running,
+    Done,
+    Lost,
+    TimedOut,
 }
 
 pub use foundry_proto::factory::Target;
@@ -189,6 +206,14 @@ pub trait Worker: Send + Sync {
         file: FactoryFile,
         commit: &str,
     ) -> Result<FileRead, WorkerError>;
+
+    fn start_review(&self, workspace: WorkspaceId, start: ReviewStart) -> Result<(), WorkerError>;
+
+    fn review_state(
+        &self,
+        workspace: WorkspaceId,
+        commit: &str,
+    ) -> Result<ReviewState, WorkerError>;
 
     /// Sends `message` to `session`, only if it has had no more than `only_if_prompts` prompts
     /// when one is given. Answers the count of prompts before the send. A call that could not
@@ -764,6 +789,18 @@ impl Worker for Routed<'_> {
             .factory_file(workspace, file, commit)
     }
 
+    fn start_review(&self, workspace: WorkspaceId, start: ReviewStart) -> Result<(), WorkerError> {
+        self.of_workspace(workspace).start_review(workspace, start)
+    }
+
+    fn review_state(
+        &self,
+        workspace: WorkspaceId,
+        commit: &str,
+    ) -> Result<ReviewState, WorkerError> {
+        self.of_workspace(workspace).review_state(workspace, commit)
+    }
+
     fn send(
         &self,
         session: SessionId,
@@ -982,6 +1019,14 @@ pub enum Call {
         file: FactoryFile,
         commit: String,
     },
+    StartReview {
+        workspace: WorkspaceId,
+        head: String,
+    },
+    ReviewState {
+        workspace: WorkspaceId,
+        commit: String,
+    },
     /// [`Worker::send`].
     Send {
         session: SessionId,
@@ -1031,6 +1076,8 @@ struct FakeState {
     create: VecDeque<Result<WorkspaceId, WorkerError>>,
     start_session: VecDeque<Result<SessionId, WorkerError>>,
     factory_file: VecDeque<Result<FileRead, WorkerError>>,
+    start_review: VecDeque<Result<(), WorkerError>>,
+    review_state: VecDeque<Result<ReviewState, WorkerError>>,
     send: VecDeque<Result<u64, SendRefused>>,
     turn: VecDeque<Result<TurnText, WorkerError>>,
     tail: VecDeque<Result<String, WorkerError>>,
@@ -1119,6 +1166,16 @@ impl FakeWorker {
 
     pub fn on_factory_file(&self, answer: Result<FileRead, WorkerError>) -> &Self {
         self.lock().factory_file.push_back(answer);
+        self
+    }
+
+    pub fn on_start_review(&self, answer: Result<(), WorkerError>) -> &Self {
+        self.lock().start_review.push_back(answer);
+        self
+    }
+
+    pub fn on_review_state(&self, answer: Result<ReviewState, WorkerError>) -> &Self {
+        self.lock().review_state.push_back(answer);
         self
     }
 
@@ -1350,6 +1407,31 @@ impl Worker for FakeWorker {
             .factory_file
             .pop_front()
             .unwrap_or_else(|| Ok(FileRead::default()))
+    }
+
+    fn start_review(&self, workspace: WorkspaceId, start: ReviewStart) -> Result<(), WorkerError> {
+        let mut state = self.lock();
+        state.calls.push(Call::StartReview {
+            workspace,
+            head: start.review.head,
+        });
+        state.start_review.pop_front().unwrap_or(Ok(()))
+    }
+
+    fn review_state(
+        &self,
+        workspace: WorkspaceId,
+        commit: &str,
+    ) -> Result<ReviewState, WorkerError> {
+        let mut state = self.lock();
+        state.calls.push(Call::ReviewState {
+            workspace,
+            commit: commit.to_owned(),
+        });
+        state
+            .review_state
+            .pop_front()
+            .unwrap_or(Ok(ReviewState::Running))
     }
 
     fn send(
@@ -3137,6 +3219,12 @@ mod tests {
         ) -> Result<crate::factory::worker::FileRead, WorkerError> {
             self.worker.factory_file(w, f, c)
         }
+        fn start_review(&self, w: WorkspaceId, s: ReviewStart) -> Result<(), WorkerError> {
+            self.worker.start_review(w, s)
+        }
+        fn review_state(&self, w: WorkspaceId, c: &str) -> Result<ReviewState, WorkerError> {
+            self.worker.review_state(w, c)
+        }
         fn send(&self, s: SessionId, m: Message, o: Option<u64>) -> Result<u64, SendRefused> {
             self.worker.send(s, m, o)
         }
@@ -3721,6 +3809,12 @@ mod tests {
                 _: crate::factory::worker::FactoryFile,
                 _: &str,
             ) -> Result<crate::factory::worker::FileRead, WorkerError> {
+                Err(bare())
+            }
+            fn start_review(&self, _: WorkspaceId, _: ReviewStart) -> Result<(), WorkerError> {
+                Err(bare())
+            }
+            fn review_state(&self, _: WorkspaceId, _: &str) -> Result<ReviewState, WorkerError> {
                 Err(bare())
             }
             fn send(&self, _: SessionId, _: Message, _: Option<u64>) -> Result<u64, SendRefused> {

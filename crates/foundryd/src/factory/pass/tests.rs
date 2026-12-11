@@ -102,6 +102,21 @@ impl Worker for Watched {
     ) -> Result<crate::factory::worker::FileRead, WorkerError> {
         self.inner.factory_file(w, f, c)
     }
+    fn start_review(
+        &self,
+        w: WorkspaceId,
+        s: crate::factory::worker::ReviewStart,
+    ) -> Result<(), WorkerError> {
+        self.note("start_review");
+        self.inner.start_review(w, s)
+    }
+    fn review_state(
+        &self,
+        w: WorkspaceId,
+        c: &str,
+    ) -> Result<crate::factory::worker::ReviewState, WorkerError> {
+        self.inner.review_state(w, c)
+    }
     fn send(&self, s: SessionId, m: Message, o: Option<u64>) -> Result<u64, SendRefused> {
         self.note("send");
         self.inner.send(s, m, o)

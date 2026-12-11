@@ -23,7 +23,8 @@ use serde_json::Value;
 
 use super::messages::Message;
 use super::worker::{
-    CreateWorkspace, FactoryFile, FileRead, Target, Worker, WorkerError, fleet_machine,
+    CreateWorkspace, FactoryFile, FileRead, ReviewStart, ReviewState, Target, Worker, WorkerError,
+    fleet_machine,
 };
 use crate::api::factory::{NotSent, NotSentReason};
 use crate::api::{self, Api};
@@ -268,6 +269,48 @@ fn file_request(workspace: WorkspaceId, file: FactoryFile, commit: &str) -> Requ
     }
 }
 
+fn review_start_request(workspace: WorkspaceId, start: &ReviewStart) -> Request {
+    Request {
+        path: format!("/api/workspaces/{workspace}/factory/review"),
+        body: Some(serde_json::json!({
+            "project": start.project,
+            "model": start.model,
+            "effort": start.effort,
+            "review": start.review,
+        })),
+    }
+}
+
+fn review_state_request(workspace: WorkspaceId, commit: &str) -> Request {
+    Request {
+        path: format!("/api/workspaces/{workspace}/factory/review/state"),
+        body: Some(serde_json::json!({ "commit": commit })),
+    }
+}
+
+fn review_started(answer: &Answer) -> Result<(), WorkerError> {
+    if success(answer) {
+        Ok(())
+    } else {
+        Err(WorkerError::Failed(reason(answer)))
+    }
+}
+
+fn review_state_read(answer: &Answer) -> Result<ReviewState, WorkerError> {
+    if !success(answer) {
+        return Err(WorkerError::Failed(reason(answer)));
+    }
+    #[derive(serde::Deserialize)]
+    struct Read {
+        state: ReviewState,
+    }
+    serde_json::from_slice::<Read>(&answer.body)
+        .map(|read| read.state)
+        .map_err(|e| {
+            WorkerError::Failed(format!("the machine's answer is not a review state: {e}"))
+        })
+}
+
 fn file_read(answer: &Answer) -> Result<FileRead, WorkerError> {
     if !success(answer) {
         return Err(WorkerError::Failed(reason(answer)));
@@ -351,6 +394,20 @@ impl Worker for FleetWorker {
     ) -> Result<FileRead, WorkerError> {
         let answer = self.answered(file_request(workspace, file, commit))?;
         file_read(&answer)
+    }
+
+    fn start_review(&self, workspace: WorkspaceId, start: ReviewStart) -> Result<(), WorkerError> {
+        let answer = self.answered(review_start_request(workspace, &start))?;
+        review_started(&answer)
+    }
+
+    fn review_state(
+        &self,
+        workspace: WorkspaceId,
+        commit: &str,
+    ) -> Result<ReviewState, WorkerError> {
+        let answer = self.answered(review_state_request(workspace, commit))?;
+        review_state_read(&answer)
     }
 
     fn start_gate_session(
@@ -913,7 +970,8 @@ mod tests {
         const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 
         #[test]
-        fn a_review_start_is_the_review_route_with_the_project_the_model_the_effort_and_the_setup() {
+        fn a_review_start_is_the_review_route_with_the_project_the_model_the_effort_and_the_setup()
+        {
             let id = uuid::Uuid::from_u128(0x55);
             let request = review_start_request(
                 WorkspaceId(id),
