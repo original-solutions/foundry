@@ -183,7 +183,11 @@ describe("flow page", () => {
 
   it("keeps the New task box in the flow palette while it is open, with its options and skills", async () => {
     const skill = { id: "weekly-deps", name: "weekly-deps", description: "Bump every dependency.", digest: "a".repeat(64), size: 10, files: 1 };
-    await showFlow(fleet({ factory: busy, settings: settings({ skills: { [skill.id]: skill } }) }));
+    const other = { ...skill, id: "tidy-up", name: "tidy-up", description: "Tidy the repo." };
+    const projects = [...settings().projects, { id: "p9", name: "api", repo: "git@github.com:o/api.git" }];
+    await showFlow(fleet({ factory: busy, settings: settings({ projects, skills: { [skill.id]: skill, [other.id]: other } }) }), undefined, {}, {
+      "/api/machines": () => json(200, { me: ME, machines: [{ id: "m2", name: "laptop", online: true }] }),
+    });
     const box = screen.getByRole("textbox", { name: "New task" });
     fireEvent.focus(box);
     fireEvent.change(box, { target: { value: "/" } });
@@ -203,6 +207,23 @@ describe("flow page", () => {
     expect(start.className).toContain("bg-(--flow-accent)");
     expect(start.className).toContain("text-(--flow-on-accent)");
     expect(listbox.querySelector("code")?.className).toContain("text-(--flow-accent)");
+    expect(listbox.querySelector("span")?.className).toContain("text-(--flow-muted)");
+    expect(within(listbox).getAllByRole("option")).toHaveLength(2);
+    const machine = await screen.findByRole("combobox", { name: "Machine" });
+    const unchosen = (screen.getByRole("radio", { name: "api" }) as HTMLInputElement).closest("label")!;
+    expect(board(machine)).toEqual([]);
+    expect(board(unchosen)).toEqual([]);
+    expect(board(row)).toEqual([]);
+    expect(machine.className).toContain("bg-(--flow-card)");
+    expect(machine.className.split(/\s+/)).toContain("font-flow");
+    expect(machine.className.split(/\s+/)).not.toContain("font-flow-mono");
+    expect(unchosen.className).toContain("border-(--flow-border)");
+    expect(unchosen.className).toContain("text-(--flow-text)");
+    const base = screen.getByRole("textbox", { name: "Base" });
+    expect(base.className).toContain("bg-(--flow-card)");
+    expect(base.className.split(/\s+/)).toContain("font-flow-mono");
+    expect(screen.getByRole("button", { name: "Projects" }).className).toContain("border-(--flow-border)");
+    expect(row.querySelector("kbd")?.className).toContain("text-(--flow-dim)");
   });
 
   it("starts a task typed into the New task box and opens its session", async () => {
