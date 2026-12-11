@@ -2003,7 +2003,7 @@ mod tests {
         }
 
         #[test]
-        fn a_busy_machine_beside_an_offline_one_is_not_busy() {
+        fn a_busy_machine_beside_an_offline_one_is_busy() {
             let (mac, vps, settings) = two();
             let view = StoreView::builder()
                 .sample(sample(mac, 0, 0.1))
@@ -2014,7 +2014,27 @@ mod tests {
                 .speaks(mac, CREATE_LOGIN_SINCE)
                 .speaks(vps, CREATE_LOGIN_SINCE)
                 .build();
-            assert!(!place_gate(&view, &settings, LOGIN, true).unwrap_err().busy);
+            assert!(place_gate(&view, &settings, LOGIN, true).unwrap_err().busy);
+        }
+
+        #[test]
+        fn a_busy_machine_beside_one_over_its_disk_limit_is_busy() {
+            let (mac, vps, settings) = two();
+            let view = StoreView::builder()
+                .sample(short_of_disk(mac, 0))
+                .sample(sample(vps, 4, 0.5))
+                .held(mac, reviewing())
+                .held(vps, reviewing())
+                .online(mac)
+                .online(vps)
+                .speaks(mac, CREATE_LOGIN_SINCE)
+                .speaks(vps, CREATE_LOGIN_SINCE)
+                .build();
+            let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
+            assert!(refused.busy);
+            assert_eq!(refused.reasons.len(), 2);
+            assert!(refused.reasons[0].starts_with("mac: free disk"));
+            assert_eq!(refused.reasons[1], "vps: sessions 4 at limit 4");
         }
     }
 }

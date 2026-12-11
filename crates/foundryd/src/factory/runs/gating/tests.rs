@@ -14005,6 +14005,27 @@ mod a_busy_fleet_makes_the_gate_wait {
     }
 
     #[test]
+    fn a_machine_at_its_session_limit_beside_an_offline_one_makes_the_gate_wait() {
+        let (mut rig, run, _hub) = on();
+        rig.view = StoreView::builder()
+            .online(machine())
+            .sample(sample(machine(), 4))
+            .held(machine(), gate_machine())
+            .speaks(machine(), CREATE_LOGIN_SINCE)
+            .sample(sample(builder(), 0))
+            .held(builder(), gate_machine())
+            .speaks(builder(), CREATE_LOGIN_SINCE)
+            .build();
+        let mut limits = shared();
+        limits
+            .limits
+            .insert(builder(), limits.limits[&machine()].clone());
+        let step = advance(&rig.ctx(), &run, &limits, &mut open_slots()).unwrap();
+        waits(step, "no machine can take the gate: ");
+        nothing_was_counted_or_placed(&rig, &run);
+    }
+
+    #[test]
     fn every_machine_without_review_gate_could_not_run_as_before() {
         let (mut rig, run, _hub) = on();
         rig.view = fleet(without_review_gate(), 4, 0.1, ROOM, true).build();
