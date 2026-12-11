@@ -29,6 +29,7 @@
 //!   next ([`RunReads`]) lets a read about its issue repeat only when the issue's `updatedAt`
 //!   in the snapshot moves, or when its timer comes due.
 
+pub mod activity;
 mod binding;
 pub mod building;
 mod calls;

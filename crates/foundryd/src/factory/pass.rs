@@ -2202,6 +2202,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                             waits_on: place.and_then(|place| place.waits_on),
                         }
                     });
+                    let (activity, activity_since) = super::runs::activity::activity_now(&k.events);
                     let used = gating::gate_retries_used(
                         &k.events,
                         super::runs::progress::next_gate_attempt(&k.seen),
@@ -2224,6 +2225,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                         claimed_at: k.seen.claimed_ms,
                         built_at: k.seen.pr_adopted_ms.or(k.seen.pr_opened_ms),
                         gate_at: k.seen.gate_checkout_ms,
+                        activity,
+                        activity_since,
                         run,
                     });
                 }

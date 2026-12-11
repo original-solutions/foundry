@@ -704,6 +704,8 @@ mod tests {
             built_at: None,
             claimed_at: None,
             gate_at: None,
+            activity: None,
+            activity_since: None,
         }];
         let held_up = vec![HeldUp {
             run: run(7),
