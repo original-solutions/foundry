@@ -8,7 +8,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = CREATE_LOGIN_SINCE;
+pub const PROTOCOL: u16 = FACTORY_CONFIG_SINCE;
 
 pub const EDITS_SINCE: u16 = 2;
 
@@ -49,6 +49,9 @@ pub const REVIEW_SETUP_SINCE: u16 = 18;
 pub const GATE_SESSION_SINCE: u16 = 19;
 
 pub const CREATE_LOGIN_SINCE: u16 = 20;
+
+/// A project's factory-config read and proposal, carried to the acting coordinator.
+pub const FACTORY_CONFIG_SINCE: u16 = 21;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -519,7 +522,18 @@ mod tests {
         fn a_create_carries_its_login_from_the_protocol_after_the_gate_session_and_this_build_speaks_it()
          {
             assert_eq!(CREATE_LOGIN_SINCE, GATE_SESSION_SINCE + 1);
-            assert_eq!(PROTOCOL, CREATE_LOGIN_SINCE);
+            const { assert!(PROTOCOL >= CREATE_LOGIN_SINCE) };
+        }
+    }
+
+    mod factory_config {
+        use super::super::*;
+
+        #[test]
+        fn a_carried_factory_config_call_needs_the_protocol_after_the_create_login_and_this_build_speaks_it()
+         {
+            assert_eq!(FACTORY_CONFIG_SINCE, CREATE_LOGIN_SINCE + 1);
+            assert_eq!(PROTOCOL, FACTORY_CONFIG_SINCE);
         }
     }
 
