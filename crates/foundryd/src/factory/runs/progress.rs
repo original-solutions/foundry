@@ -200,6 +200,11 @@ pub struct Seen {
     pub claimed: bool,
     /// When the first `claimed` line was written, in Unix epoch milliseconds; `None` before the claim.
     pub claimed_ms: Option<u64>,
+    pub pr_opened_ms: Option<u64>,
+    pub pr_adopted_ms: Option<u64>,
+    pub gate_checkout_ms: Option<u64>,
+    pub stuck_ms: Option<u64>,
+    pub questions_ms: Option<u64>,
     /// The `github_user` of the first `claimed` line; `None` when there is none or it is not text.
     pub github_user: Option<String>,
     /// The `machine` of the first `claimed` line: the machine the build workspace is asked of.
@@ -1139,6 +1144,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
             }
             names::WORKTREE_REMOVED | names::WORKTREE_REMOVE_FAILED => seen.worktree_done = true,
             names::STUCK => {
+                seen.stuck_ms = Some(ms);
                 seen.stuck = Some(match decoded() {
                     Some(Event::Stuck { reason, .. }) => reason,
                     _ => String::new(),
@@ -1152,10 +1158,12 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.idle_forward_wait = None;
             }
             names::QUESTIONS_POSTED => {
+                seen.questions_ms = Some(ms);
                 seen.questions_posted = true;
                 seen.questions_commenting = None;
             }
             names::PR_OPENED => {
+                seen.pr_opened_ms.get_or_insert(ms);
                 if let Some(Event::PrOpened { pr, url }) = decoded() {
                     if !seen.opened.contains(&pr) {
                         seen.opened.push(pr);
@@ -1166,6 +1174,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     // stop it. Only a gate that runs or checks that are waited for do.
                 }
             }
+            names::PR_ADOPTED => seen.pr_adopted_ms = Some(ms),
             names::PR_LEFT => {
                 if let Some(Event::PrLeft { pr, url }) = decoded() {
                     seen.left.push(PullRequest { pr, url });
@@ -1245,6 +1254,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 });
             }
             names::GATE_CHECKOUT => {
+                seen.gate_checkout_ms = Some(ms);
                 let Some(Event::GateCheckout {
                     attempt, base_sha, ..
                 }) = decoded()
@@ -4980,6 +4990,72 @@ mod tests {
             assert_eq!(model.instance_id, "claudeAgent");
             assert_eq!(model.model, "claude-sonnet-5-5");
             assert_eq!(model.options.unwrap().len(), 1);
+        }
+
+        #[test]
+        fn keeps_the_time_of_the_first_pr_opened() {
+            let seen = seen_of(&[
+                line(3, "pr_opened", json!({"pr": 12, "url": "u"})),
+                line(4, "pr_opened", json!({"pr": 13, "url": "v"})),
+            ]);
+            assert_eq!(seen.pr_opened_ms, Some(3));
+            assert_eq!(seen_of(&[]).pr_opened_ms, None);
+        }
+
+        #[test]
+        fn keeps_the_time_of_the_newest_pr_adopted() {
+            let seen = seen_of(&[
+                line(
+                    3,
+                    "pr_adopted",
+                    json!({"pr": 12, "branch": "b", "run": "r"}),
+                ),
+                line(
+                    6,
+                    "pr_adopted",
+                    json!({"pr": 12, "branch": "b", "run": "r"}),
+                ),
+            ]);
+            assert_eq!(seen.pr_adopted_ms, Some(6));
+            assert_eq!(seen_of(&[]).pr_adopted_ms, None);
+        }
+
+        #[test]
+        fn keeps_the_time_of_the_newest_gate_checkout() {
+            let seen = seen_of(&[
+                line(
+                    3,
+                    "gate_checkout",
+                    json!({"attempt": 1, "dir": "/d", "sha": "a1", "base_sha": "b1"}),
+                ),
+                line(
+                    8,
+                    "gate_checkout",
+                    json!({"attempt": 2, "dir": "/d", "sha": "a2", "base_sha": "b1"}),
+                ),
+            ]);
+            assert_eq!(seen.gate_checkout_ms, Some(8));
+            assert_eq!(seen_of(&[]).gate_checkout_ms, None);
+        }
+
+        #[test]
+        fn keeps_the_time_of_the_newest_stuck() {
+            let seen = seen_of(&[
+                line(3, "stuck", json!({"reason": "first"})),
+                line(7, "stuck", json!({"reason": "second"})),
+            ]);
+            assert_eq!(seen.stuck_ms, Some(7));
+            assert_eq!(seen_of(&[]).stuck_ms, None);
+        }
+
+        #[test]
+        fn keeps_the_time_of_the_newest_questions_posted() {
+            let seen = seen_of(&[
+                line(3, "questions_posted", json!({"questions": "q"})),
+                line(9, "questions_posted", json!({"questions": "r"})),
+            ]);
+            assert_eq!(seen.questions_ms, Some(9));
+            assert_eq!(seen_of(&[]).questions_ms, None);
         }
 
         #[test]
