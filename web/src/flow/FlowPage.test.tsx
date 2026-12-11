@@ -1,0 +1,391 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { machineQuery, type FactoryStatus, type FactoryWaiting, type HeldUp, type LiveRun, type UiMessage } from "../api";
+import { routeTree } from "../App";
+import { emptyState, type FleetState, type MachineView } from "../fleet";
+import type { FleetViewValue } from "../FleetView";
+import type { FactoryOverview } from "../generated/rest";
+import type { MachineHeld } from "../generated/wire";
+import { Shell, type ShellValue } from "../pages";
+import { heldUp, liveRun, ME, sample, session, settings, terminal, workspace } from "../test-fixtures";
+import { fakeDaemon, FakeSocket, json, renderApp, withFleet } from "../test-utils";
+import { FlowRoute } from "./FlowPage";
+
+const launchpads = vi.hoisted(() => ({ seen: [] as Record<string, unknown>[] }));
+
+vi.mock("../Launchpad", () => ({
+  Launchpad: (props: Record<string, unknown>) => {
+    launchpads.seen.push(props);
+    return <h2>What should Claude work on?</h2>;
+  },
+}));
+
+vi.mock("@xterm/xterm", () => ({
+  Terminal: class {
+    cols = 80;
+    rows = 24;
+    loadAddon() {}
+    open() {}
+    focus() {}
+    reset() {}
+    write() {}
+    onData() {
+      return { dispose() {} };
+    }
+    onResize() {
+      return { dispose() {} };
+    }
+    onWriteParsed() {
+      return { dispose() {} };
+    }
+    onScroll() {
+      return { dispose() {} };
+    }
+    buffer = { active: { length: 0, viewportY: 0, baseY: 0, cursorY: 0, getLine: () => undefined } };
+    registerLinkProvider() {
+      return { dispose() {} };
+    }
+    registerMarker() {
+      return { dispose() {} };
+    }
+    registerDecoration() {
+      return { dispose() {} };
+    }
+    scrollToLine() {}
+    dispose() {}
+  },
+}));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
+
+const sockets = (path: string) => FakeSocket.all.filter((s) => s.url.split("?")[0].endsWith(path));
+
+beforeEach(() => {
+  localStorage.clear();
+  launchpads.seen = [];
+  FakeSocket.install();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+function overview(extra: { max_runs?: number; paused?: boolean } = {}): FactoryOverview {
+  return {
+    settings: { paused: extra.paused ?? false, poll_seconds: 30, feedback_seconds: 300, max_runs: extra.max_runs ?? 4, max_gates: 3, model: "opus", effort: "high" },
+    projects: [],
+  };
+}
+
+function status(project: string, parts: { runs?: LiveRun[]; held_up?: HeldUp[]; ready?: FactoryWaiting[] } = {}): FactoryStatus {
+  return {
+    project,
+    pass: 1,
+    holds: true,
+    generation: 1,
+    not_holding: null,
+    idle: null,
+    owner_ignored: false,
+    ready: parts.ready ?? [],
+    feedback_waiting: [],
+    runs: parts.runs ?? [],
+    held_up: parts.held_up ?? [],
+    gate_infra: [],
+    finished: [],
+    foreign: [],
+    credential: null,
+  };
+}
+
+const ready = (issue: number, blocked: number[] = []): FactoryWaiting => ({ issue, title: `issue ${issue}`, reason: "ready", run: null, blocked_by: blocked.map((number) => ({ number })) });
+
+const holding = (issue: number, machine = ME, extra: Partial<LiveRun> = {}): LiveRun => liveRun({ run: `o__r__${issue}__1`, machine, holds_slot: true, ...extra });
+
+const machine = (id: string, name: string, extra: Partial<MachineView> = {}): MachineView => ({ id, name, listed: true, status: "online", sample: null, workspaces: [], ...extra });
+
+const bot: MachineHeld = { logins: ["bot"], skill: true, default: null, gateway: null, vims: null };
+
+const busy = { p1: status("p1", { runs: [holding(1)] }) };
+
+const noShell: ShellValue = {
+  openJump: () => {},
+  openCreate: () => {},
+  openChanges: () => {},
+  openSteps: () => {},
+  started: () => {},
+  notify: { notify: { cards: true, desktop: false, away: true }, desktop: "ask", onChoose: () => {} },
+};
+
+function fleet(state: Partial<FleetState>, over: Partial<FleetViewValue> = {}): Partial<FleetViewValue> {
+  const full: FleetState = { ...emptyState, synced: true, settings: settings(), held: { [ME]: bot }, ...state };
+  return { state: full, sent: full, machines: [machine(ME, "studio")], here: ME, ...over };
+}
+
+async function showFlow(over: Partial<FleetViewValue>, answer: () => Response = () => json(200, overview()), shell: Partial<ShellValue> = {}) {
+  fakeDaemon({ "GET /api/factory": answer });
+  return renderApp(
+    withFleet(
+      <Shell.Provider value={{ ...noShell, ...shell }}>
+        <FlowRoute />
+      </Shell.Provider>,
+      over,
+    ),
+    "/flow",
+  );
+}
+
+const strip = () => screen.getByRole("region", { name: "Slots" });
+
+describe("flow page", () => {
+  it("shows the five column headers in order", async () => {
+    await showFlow(fleet({ factory: busy }));
+    expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["NEED YOU", "UP NEXT", "BUILDING", "GATE", "READY FOR MERGE"]);
+  });
+
+  it("gives the Need you column the accent wash and line", async () => {
+    await showFlow(fleet({ factory: busy }));
+    const need = screen.getByRole("region", { name: "NEED YOU" });
+    expect(need.className).toContain("bg-(--flow-accent-wash)");
+    expect(need.className).toContain("border-(--flow-accent-line)");
+    expect(screen.getByRole("region", { name: "UP NEXT" }).className).not.toContain("bg-(--flow-accent-wash)");
+  });
+
+  it("shows the New task box in the flow look, with its start hint", async () => {
+    await showFlow(fleet({ factory: busy }));
+    const box = screen.getByRole("textbox", { name: "New task" });
+    expect(box.id).toBe("flow-task");
+    expect(box.getAttribute("placeholder")).toBe("Give Claude a new task…");
+    expect(screen.getByText("↵ start")).toBeDefined();
+  });
+});
+
+describe("slots strip", () => {
+  it("shows the slots held against max_runs, amber only when they are equal", async () => {
+    const two = { p1: status("p1", { runs: [holding(1), holding(2), liveRun({ run: "o__r__3__1", holds_slot: false })] }) };
+    await showFlow(fleet({ factory: two }), () => json(200, overview({ max_runs: 2 })));
+    const full = await within(strip()).findByText("2/2");
+    expect(full.className).toContain("text-(--flow-warn)");
+  });
+
+  it("does not show amber while a slot is free", async () => {
+    await showFlow(fleet({ factory: busy }), () => json(200, overview({ max_runs: 3 })));
+    const value = await within(strip()).findByText("1/3");
+    expect(value.className).not.toContain("text-(--flow-warn)");
+    expect(within(strip()).getByText("SLOTS")).toBeDefined();
+  });
+
+  it("joins each qualifier part that is not zero", async () => {
+    const waiting = { p1: status("p1", { runs: [holding(1)], ready: [ready(10), ready(11, [10]), ready(12, [3])] }) };
+    await showFlow(fleet({ factory: waiting }), () => json(200, overview({ paused: true })));
+    expect(await within(strip()).findByText("1 start as slots free · 2 wait on other issues · claims paused")).toBeDefined();
+  });
+
+  it("leaves out each qualifier part that is zero", async () => {
+    const unblocked = { p1: status("p1", { runs: [holding(1)], ready: [ready(10), ready(11)] }) };
+    await showFlow(fleet({ factory: unblocked }));
+    expect(await within(strip()).findByText("2 start as slots free")).toBeDefined();
+    expect(within(strip()).queryByText(/wait on other issues/)).toBeNull();
+    expect(within(strip()).queryByText(/claims paused/)).toBeNull();
+  });
+
+  it("shows only claims paused when nothing is ready", async () => {
+    const blocked = { p1: status("p1", { runs: [holding(1)], ready: [ready(10, [1])] }) };
+    await showFlow(fleet({ factory: blocked }), () => json(200, overview({ paused: true })));
+    expect(await within(strip()).findByText("1 wait on other issues · claims paused")).toBeDefined();
+    expect(within(strip()).queryByText(/start as slots free/)).toBeNull();
+  });
+
+  it("shows no qualifier when nothing is ready and claims run", async () => {
+    await showFlow(fleet({ factory: busy }));
+    await within(strip()).findByText("1/4");
+    expect(within(strip()).queryByText(/start as slots free|wait on other issues|claims paused/)).toBeNull();
+  });
+
+  it("leaves out of both counts a ready entry whose issue has a live run or a held-up run in its project", async () => {
+    const dupes = {
+      p1: status("p1", {
+        runs: [holding(5)],
+        held_up: [heldUp({ run: "o__r__6__1" })],
+        ready: [ready(5), ready(6, [2]), ready(7), ready(8, [2])],
+      }),
+      p2: status("p2", { ready: [ready(6)] }),
+    };
+    await showFlow(fleet({ factory: dupes }));
+    expect(await within(strip()).findByText("2 start as slots free · 1 wait on other issues")).toBeDefined();
+  });
+
+  it("labels each machine with its short name, in fleet order, with its slot bars and whether it is offline or paused", async () => {
+    const factory = { p1: status("p1", { runs: [holding(1, "m1"), holding(2, "m1"), holding(3, "m3"), liveRun({ run: "o__r__4__1", machine: "m1", holds_slot: false })] }) };
+    const machines = [
+      machine("m1", "foundry-w1"),
+      machine("m2", "trilogy-mac", { status: "offline" }),
+      machine("m3", "personal"),
+      machine("m4", "foundry-ci-box", { limits: { max_sessions: 0, max_load_per_core: 1, min_free_disk: 0 } }),
+    ];
+    const held = { m1: bot, m2: bot, m3: { ...bot, logins: [] }, m4: bot };
+    await showFlow(fleet({ factory, held }, { machines }));
+    const groups = within(within(strip()).getByRole("list", { name: "Machines" })).getAllByRole("listitem");
+    expect(groups.map((g) => g.textContent)).toEqual(["w1", "trilogyoffline", "personalpaused", "cipaused"]);
+    expect(groups.map((g) => g.querySelectorAll("[data-slot-bar]").length)).toEqual([2, 0, 1, 0]);
+    expect(within(groups[1]).getByText("offline").className).toContain("text-(--flow-dim)");
+    expect(within(groups[2]).getByText("paused").className).toContain("text-(--flow-dim)");
+  });
+
+  it("adds a vims group for a project on Vims, counting its runs on a host that hold a slot", async () => {
+    const host = { kind: "vims" as const, workspace: "vw", unreachable: false };
+    const factory = { p1: status("p1", { runs: [holding(1, ME, { host }), holding(2, ME, { host }), holding(3), liveRun({ run: "o__r__4__1", host, holds_slot: false })] }) };
+    const onVims = settings({ project_host: { p1: { on: true, paused: false, login: "bot", kind: "vims", template: "t", gate_template: "g" } } });
+    await showFlow(fleet({ factory, settings: onVims }));
+    const groups = within(within(strip()).getByRole("list", { name: "Machines" })).getAllByRole("listitem");
+    expect(groups.map((g) => g.textContent)).toEqual(["studio", "vims"]);
+    expect(groups.map((g) => g.querySelectorAll("[data-slot-bar]").length)).toEqual([1, 2]);
+  });
+
+  it("adds no vims group when no project is on Vims", async () => {
+    await showFlow(fleet({ factory: busy }));
+    const groups = within(within(strip()).getByRole("list", { name: "Machines" })).getAllByRole("listitem");
+    expect(groups.map((g) => g.textContent)).toEqual(["studio"]);
+  });
+});
+
+describe("flow factory error", () => {
+  it("says Up next could not read the factory and shows the held count with no max", async () => {
+    await showFlow(fleet({ factory: busy }), () => json(500, { error: "down" }));
+    const upNext = screen.getByRole("region", { name: "UP NEXT" });
+    const said = await within(upNext).findByText("Could not read the factory");
+    expect(said.className).toContain("text-(--flow-err)");
+    expect(within(strip()).getByText("1")).toBeDefined();
+    expect(within(strip()).queryByText(/\//)).toBeNull();
+  });
+});
+
+describe("flow launchpad", () => {
+  it("shows the launchpad in place of the columns on an empty fleet, with its seven props, and keeps the strip and task box", async () => {
+    const started = vi.fn();
+    const openJump = vi.fn();
+    const state = { factory: { p1: status("p1") } };
+    const shown = fleet(state);
+    await showFlow(shown, undefined, { started, openJump });
+    expect(screen.getByRole("heading", { name: "What should Claude work on?" })).toBeDefined();
+    expect(screen.queryByRole("heading", { name: "NEED YOU" })).toBeNull();
+    expect(strip()).toBeDefined();
+    expect(screen.getByRole("textbox", { name: "New task" })).toBeDefined();
+    const props = launchpads.seen.at(-1)!;
+    expect(Object.keys(props).sort()).toEqual(["held", "launch", "onCreated", "onMenu", "projects", "settings", "workspaces"]);
+    expect(props.projects).toBe(shown.state!.settings.projects);
+    expect(props.workspaces).toEqual([]);
+    expect(props.launch).toHaveProperty("create");
+    expect(props.onCreated).toBe(started);
+    expect(props.onMenu).toBe(openJump);
+    expect(props.settings).toBe(shown.state!.settings);
+    expect(props.held).toBe(bot);
+  });
+
+  it("passes no held when the page has no machine of its own", async () => {
+    await showFlow(fleet({}, { here: undefined }));
+    expect(launchpads.seen.at(-1)!.held).toBeUndefined();
+  });
+
+  it.each([
+    ["a ready entry", { factory: { p1: status("p1", { ready: [ready(4)] }) } }],
+    ["a held-up run", { factory: { p1: status("p1", { held_up: [heldUp()] }) } }],
+    ["a live run", { factory: { p1: status("p1", { runs: [liveRun()] }) } }],
+  ])("shows the columns, not the launchpad, with %s", async (_, state) => {
+    await showFlow(fleet(state));
+    expect(screen.queryByRole("heading", { name: "What should Claude work on?" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "NEED YOU" })).toBeDefined();
+  });
+});
+
+describe("flow in the layout", () => {
+  const live: UiMessage & { type: "state" } = {
+    type: "state",
+    protocol: 1,
+    records: [sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1", "running"), session(ME, "s1", "w1", "t1", "waiting", { model: "sonnet" })],
+    settings: settings(),
+  };
+
+  async function open(path: string) {
+    fakeDaemon({ "GET /api/factory": () => json(200, overview()), "/api/machines": () => json(200, { me: ME, machines: [] }) });
+    const fresh = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: [path] }) });
+    await fresh.load();
+    const client = new QueryClient();
+    client.setQueryData(machineQuery.queryKey, ME);
+    render(
+      <QueryClientProvider client={client}>
+        <RouterProvider router={fresh} />
+      </QueryClientProvider>,
+    );
+    const events = sockets("/api/events").at(-1)!;
+    act(() => events.open());
+    act(() => events.deliver(JSON.stringify(live)));
+    return fresh;
+  }
+
+  it("renders one header, the flow top bar, with no Sessions button and no Board link", async () => {
+    await open("/flow");
+    const headers = document.querySelectorAll("header");
+    expect(headers).toHaveLength(1);
+    const bar = within(headers[0] as HTMLElement);
+    expect(bar.getByRole("navigation", { name: "Foundry" })).toBeDefined();
+    expect(bar.queryByRole("button", { name: /Sessions/ })).toBeNull();
+    expect(bar.queryByRole("link", { name: "Board" })).toBeNull();
+    expect(bar.getByRole("link", { name: "Flow" }).getAttribute("href")).toBe("/flow");
+    expect(bar.getByRole("link", { name: "Machines" }).getAttribute("href")).toBe("/machines");
+    expect(bar.getByRole("link", { name: "Settings" }).getAttribute("href")).toBe("/settings");
+    expect(bar.getByRole("button", { name: "Jump to" }).textContent).toContain("Jump to anything");
+    expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["NEED YOU", "UP NEXT", "BUILDING", "GATE", "READY FOR MERGE"]);
+  });
+
+  it("hides the next-up strip on /flow that the board shows", async () => {
+    await open("/");
+    expect(screen.getByRole("link", { name: /Next that needs you/ })).toBeDefined();
+    document.body.innerHTML = "";
+    await open("/flow");
+    expect(screen.queryByRole("link", { name: /Next that needs you/ })).toBeNull();
+  });
+
+  it("follows the top bar's links", async () => {
+    const router = await open("/flow");
+    const bar = within(document.querySelector("header") as HTMLElement);
+    fireEvent.click(bar.getByRole("link", { name: "Machines" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/machines"));
+    expect(document.querySelectorAll("header")).toHaveLength(1);
+    expect(within(document.querySelector("header") as HTMLElement).getByRole("link", { name: "Board" })).toBeDefined();
+  });
+
+  it("opens Jump to and New task from the top bar", async () => {
+    await open("/flow");
+    const bar = within(document.querySelector("header") as HTMLElement);
+    fireEvent.click(bar.getByRole("button", { name: "Jump to" }));
+    expect(await screen.findByRole("dialog", { name: "Jump to" })).toBeDefined();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull());
+    fireEvent.click(bar.getByRole("button", { name: "New task" }));
+    expect(await screen.findByRole("dialog", { name: "New task" })).toBeDefined();
+  });
+
+  it("shows the disconnected notice once on /flow", async () => {
+    await open("/flow");
+    act(() => sockets("/api/events").at(-1)!.end(1006));
+    expect(screen.getAllByText(/Lost the daemon/)).toHaveLength(1);
+  });
+
+  it("still renders today's Board and TopBar on /", async () => {
+    await open("/");
+    const headers = document.querySelectorAll("header");
+    expect(headers).toHaveLength(1);
+    const bar = within(headers[0] as HTMLElement);
+    expect(bar.getByRole("link", { name: /^Board/ })).toBeDefined();
+    expect(bar.getByRole("button", { name: /Sessions/ })).toBeDefined();
+    expect(screen.queryByText("SLOTS")).toBeNull();
+    expect(screen.queryByText("↵ start")).toBeNull();
+    expect(screen.getAllByText("fix login").length).toBeGreaterThan(0);
+  });
+});
