@@ -15,14 +15,10 @@ use crate::secrets::redact;
 use crate::sessions::factory::GateStart;
 use crate::sessions::{SessionError, Sessions};
 use crate::sync::lock;
-use crate::workspaces::{ReviewSetup, WorkspaceError, Workspaces};
-
-pub(crate) const ROUND_POLL: Duration = Duration::from_secs(2);
-pub(crate) const REVIEW_SESSION_LIMIT: Duration = Duration::from_secs(50 * 60);
-
-const REQUEST: &str = ".factory/review-request.json";
-const REVIEWED: &str = ".factory/review-reviewed.txt";
-const RESULT: &str = ".factory/review-result.txt";
+use crate::workspaces::{
+    REVIEW_LIMIT, REVIEW_OUT, REVIEW_REQUEST, REVIEW_RESULT, REVIEW_REVIEWED, REVIEW_STATE,
+    REVIEW_TOKEN_VAR, ReviewSetup, WorkspaceError, Workspaces,
+};
 
 pub(crate) trait RoundHost: Send + Sync + 'static {
     fn prepare(
@@ -41,8 +37,6 @@ pub(crate) trait RoundHost: Send + Sync + 'static {
         start: GateStart,
         first: Message,
     ) -> BoxFuture<'static, Result<SessionId, String>>;
-
-    fn live(&self, project: ProjectId, session: SessionId) -> bool;
 
     fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()>;
 }
@@ -138,10 +132,6 @@ impl RoundHost for LiveHost {
         })
     }
 
-    fn live(&self, project: ProjectId, session: SessionId) -> bool {
-        self.sessions.factory_sessions(project).contains(&session)
-    }
-
     fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
         let sessions = self.sessions.clone();
         Box::pin(async move {
@@ -184,7 +174,6 @@ struct Round {
 pub(crate) struct Rounds {
     host: Arc<dyn RoundHost>,
     rounds: Arc<Mutex<HashMap<WorkspaceId, Round>>>,
-    poll: Duration,
     limit: Duration,
 }
 
@@ -193,8 +182,7 @@ impl Rounds {
         Self {
             host,
             rounds: Arc::default(),
-            poll: ROUND_POLL,
-            limit: REVIEW_SESSION_LIMIT,
+            limit: REVIEW_LIMIT,
         }
     }
 
@@ -248,7 +236,6 @@ impl Rounds {
             review,
             host: self.host.clone(),
             phase: phase.clone(),
-            poll: self.poll,
             limit: self.limit,
         }));
         rounds.insert(
@@ -271,7 +258,6 @@ struct Job {
     review: ReviewSetup,
     host: Arc<dyn RoundHost>,
     phase: Arc<Mutex<Phase>>,
-    poll: Duration,
     limit: Duration,
 }
 
@@ -291,72 +277,88 @@ async fn run(job: Job) {
     } = job;
     let worktree = match host.prepare(workspace, review.clone()).await {
         Ok(Some(worktree)) => worktree,
-        Ok(None) => return job.set(Phase::Done),
+        Ok(None) => return job.set(Phase::Lost),
         Err(why) => {
             tracing::warn!(%workspace, %why, "a review round could not write its request");
-            return job.set(Phase::Done);
+            return job.set(Phase::Lost);
         }
     };
-    for stale in [REVIEWED, RESULT] {
+    for stale in [REVIEW_REVIEWED, REVIEW_RESULT] {
         let _ = tokio::fs::remove_file(worktree.join(stale)).await;
     }
     let env = match host.env(review.token.clone()).await {
         Ok(env) => env,
         Err(why) => {
             tracing::warn!(%workspace, %why, "a review round has no environment");
-            return job.set(Phase::Done);
+            return job.set(Phase::Lost);
         }
     };
     let program = host.program();
-    if !child(&program, "prepare", &worktree, &env).await {
+    if child(&program, "prepare", &worktree, &env).await != Some(0) {
         return job.set(Phase::Done);
     }
+    let pinned = Pinned::read(&worktree).await;
     job.set(Phase::Reviewing);
-    let first = review_session_first(&program.to_string_lossy());
+    let first = review_session_first(&format!("{REVIEW_OUT}/report.md"));
     let gate = GateStart {
         project,
         model: job.model.clone(),
         effort: job.effort.clone(),
     };
-    let session = match host.start(workspace, gate, first).await {
-        Ok(session) => session,
-        Err(why) => {
-            tracing::warn!(%workspace, %why, "a review session did not start");
-            return job.set(Phase::Lost);
-        }
-    };
-    let began = tokio::time::Instant::now();
-    loop {
-        if reviewed(&worktree, &review.head).await {
-            break;
-        }
-        if !host.live(project, session) {
-            return job.set(Phase::Lost);
-        }
-        if began.elapsed() >= job.limit {
-            host.end(workspace).await;
-            return job.set(Phase::TimedOut);
-        }
-        tokio::time::sleep(job.poll).await;
+    if let Err(why) = host.start(workspace, gate, first).await {
+        tracing::warn!(%workspace, %why, "a review session did not start");
+        return job.set(Phase::Lost);
     }
+    let tokenless: Vec<(String, String)> = env
+        .iter()
+        .filter(|(key, _)| key != REVIEW_TOKEN_VAR)
+        .cloned()
+        .collect();
+    let reviewed =
+        tokio::time::timeout(job.limit, child(&program, "review", &worktree, &tokenless)).await;
     host.end(workspace).await;
+    match reviewed {
+        Err(_) => return job.set(Phase::TimedOut),
+        Ok(None) => return job.set(Phase::Lost),
+        Ok(Some(_)) => {}
+    }
+    if Pinned::read(&worktree).await != pinned {
+        tracing::warn!(%workspace, "the review session changed the round's request or state");
+        return job.set(Phase::Lost);
+    }
     job.set(Phase::Posting);
     child(&program, "post", &worktree, &env).await;
     job.set(Phase::Done);
 }
 
-async fn reviewed(worktree: &Path, head: &str) -> bool {
-    tokio::fs::read_to_string(worktree.join(REVIEWED))
-        .await
-        .is_ok_and(|text| text.starts_with(&format!("commit: {head}")))
+#[derive(PartialEq, Eq)]
+struct Pinned {
+    request: Option<Vec<u8>>,
+    state: Option<Vec<u8>>,
 }
 
-async fn child(program: &Path, mode: &str, worktree: &Path, env: &[(String, String)]) -> bool {
+impl Pinned {
+    async fn read(worktree: &Path) -> Self {
+        Pinned {
+            request: tokio::fs::read(worktree.join(REVIEW_REQUEST)).await.ok(),
+            state: tokio::fs::read(worktree.join(REVIEW_STATE)).await.ok(),
+        }
+    }
+}
+
+async fn child(
+    program: &Path,
+    mode: &str,
+    worktree: &Path,
+    env: &[(String, String)],
+) -> Option<i32> {
     let spawned = Command::new(program)
         .arg("review-round")
         .arg(mode)
-        .arg(REQUEST)
+        .arg(REVIEW_REQUEST)
         .current_dir(worktree)
+        .env_remove(REVIEW_TOKEN_VAR)
+        .env_remove("GH_TOKEN")
         .envs(env.iter().map(|(key, value)| (key, value)))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -364,10 +366,10 @@ async fn child(program: &Path, mode: &str, worktree: &Path, env: &[(String, Stri
         .kill_on_drop(true)
         .spawn();
     match spawned {
-        Ok(mut child) => child.wait().await.is_ok_and(|status| status.success()),
+        Ok(mut child) => child.wait().await.ok().and_then(|status| status.code()),
         Err(error) => {
             tracing::warn!(mode, error = %error, "a review round could not run its program");
-            false
+            None
         }
     }
 }
@@ -398,12 +400,11 @@ mod tests {
         program: PathBuf,
         prepares: AtomicUsize,
         ended: AtomicUsize,
-        live: AtomicBool,
         no_checkout: AtomicBool,
+        prepare_fails: AtomicBool,
+        env_fails: AtomicBool,
         start_fails: AtomicBool,
         started: Mutex<Vec<(String, String, String)>>,
-        sessions: Mutex<Vec<SessionId>>,
-        polled: Mutex<Vec<SessionId>>,
     }
 
     impl RoundHost for Host {
@@ -413,12 +414,19 @@ mod tests {
             _review: ReviewSetup,
         ) -> BoxFuture<'static, Result<Option<PathBuf>, String>> {
             self.prepares.fetch_add(1, Ordering::SeqCst);
+            if self.prepare_fails.load(Ordering::SeqCst) {
+                return Box::pin(async { Err("the request was not written".to_owned()) });
+            }
             std::fs::create_dir_all(self.worktree.join(".factory")).unwrap();
+            std::fs::write(self.worktree.join(REVIEW_REQUEST), "{\"pr\":12}").unwrap();
             let found = (!self.no_checkout.load(Ordering::SeqCst)).then(|| self.worktree.clone());
             Box::pin(async move { Ok(found) })
         }
 
         fn env(&self, token: String) -> BoxFuture<'static, Result<Vec<(String, String)>, String>> {
+            if self.env_fails.load(Ordering::SeqCst) {
+                return Box::pin(async { Err("no gateway".to_owned()) });
+            }
             Box::pin(async move { Ok(vec![("GITHUB_TOKEN".to_owned(), token)]) })
         }
 
@@ -435,18 +443,11 @@ mod tests {
             if self.start_fails.load(Ordering::SeqCst) {
                 return Box::pin(async { Err("the session did not start".to_owned()) });
             }
-            let session = SessionId::random();
-            self.sessions.lock().unwrap().push(session);
             self.started
                 .lock()
                 .unwrap()
                 .push((start.model, start.effort, first.line));
-            Box::pin(async move { Ok(session) })
-        }
-
-        fn live(&self, _project: ProjectId, session: SessionId) -> bool {
-            self.polled.lock().unwrap().push(session);
-            self.live.load(Ordering::SeqCst)
+            Box::pin(async move { Ok(SessionId::random()) })
         }
 
         fn end(&self, _workspace: WorkspaceId) -> BoxFuture<'static, ()> {
@@ -469,11 +470,15 @@ mod tests {
             std::fs::create_dir_all(&worktree).unwrap();
             let program = dir.path().join("foundryd.sh");
             let log = dir.path().join("log.txt");
+            let release = dir.path().join("release");
+            let kill = dir.path().join("kill");
             std::fs::write(
                 &program,
                 format!(
-                    "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$*\" \"$(pwd)\" \"${{GITHUB_TOKEN-unset}}\" >> {}\n[ \"$2\" = prepare ] && exit {prepare_exit}\nexit 0\n",
-                    log.display()
+                    "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$*\" \"$(pwd)\" \"${{GITHUB_TOKEN-unset}}\" >> {log}\n[ \"$2\" = prepare ] && exit {prepare_exit}\nif [ \"$2\" = review ]; then\n  while [ ! -e {release} ]; do sleep 0.02; done\n  [ -e {kill} ] && kill -9 $$\n  exit 10\nfi\nexit 0\n",
+                    log = log.display(),
+                    release = release.display(),
+                    kill = kill.display(),
                 ),
             )
             .unwrap();
@@ -483,15 +488,16 @@ mod tests {
                 program,
                 prepares: AtomicUsize::new(0),
                 ended: AtomicUsize::new(0),
-                live: AtomicBool::new(true),
                 no_checkout: AtomicBool::new(false),
+                prepare_fails: AtomicBool::new(false),
+                env_fails: AtomicBool::new(false),
                 start_fails: AtomicBool::new(false),
                 started: Mutex::default(),
-                sessions: Mutex::default(),
-                polled: Mutex::default(),
             });
+            let mut rounds = Rounds::new(host.clone());
+            rounds.limit = Duration::from_secs(60);
             Rig {
-                rounds: Rounds::new(host.clone()),
+                rounds,
                 host,
                 dir,
                 workspace: WorkspaceId::random(),
@@ -531,150 +537,184 @@ mod tests {
                 .collect()
         }
 
+        fn line(&self, mode: &str, token: &str) -> String {
+            format!(
+                "review-round {mode} .factory/review-request.json|{}|{token}",
+                self.host.worktree.display()
+            )
+        }
+
+        fn release(&self) {
+            std::fs::write(self.dir.path().join("release"), "").unwrap();
+        }
+
+        fn kill_review(&self) {
+            std::fs::write(self.dir.path().join("kill"), "").unwrap();
+        }
+
         fn state(&self, commit: &str) -> ReviewState {
             self.rounds.state(self.workspace, commit)
         }
 
-        fn reviewed(&self, text: &str) {
-            std::fs::write(
-                self.host.worktree.join(".factory/review-reviewed.txt"),
-                text,
-            )
-            .unwrap();
+        fn write(&self, path: &str, text: &str) {
+            let path = self.host.worktree.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
         }
 
-        async fn until_started(&self, count: usize) {
-            for _ in 0..200_000 {
-                if self.host.started.lock().unwrap().len() >= count {
+        async fn until_reviewing(&self) {
+            for _ in 0..1_000 {
+                if self.log().len() >= 2 && !self.host.started.lock().unwrap().is_empty() {
                     return;
                 }
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            panic!("no session started");
+            panic!("the review step never started: {:?}", self.log());
         }
 
         async fn until(&self, commit: &str, want: ReviewState) {
-            for _ in 0..200_000 {
+            for _ in 0..1_000 {
                 if self.state(commit) == want {
                     return;
                 }
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
             panic!("never {want:?}, now {:?}", self.state(commit));
         }
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn prepare_runs_review_round_on_the_request_in_the_worktree_with_the_token() {
         let rig = Rig::new(0);
         rig.begin(HEAD, 1);
-        rig.until_started(1).await;
-        let worktree = rig.host.worktree.display().to_string();
-        assert_eq!(
-            rig.log(),
-            [format!(
-                "review-round prepare .factory/review-request.json|{worktree}|{TOKEN}"
-            )]
-        );
+        rig.until_reviewing().await;
+        assert_eq!(rig.log()[0], rig.line("prepare", TOKEN));
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_prepare_that_exits_0_starts_one_session_with_the_review_command_and_no_token() {
+    #[tokio::test]
+    async fn the_worker_runs_review_itself_with_no_token_beside_a_session_that_only_watches() {
         let rig = Rig::new(0);
         rig.begin(HEAD, 1);
-        rig.until_started(1).await;
-        tokio::time::sleep(Duration::from_secs(30)).await;
+        rig.until_reviewing().await;
+        assert_eq!(rig.log()[1], rig.line("review", "unset"));
         let started = rig.host.started.lock().unwrap().clone();
         assert_eq!(started.len(), 1);
         let (model, effort, line) = &started[0];
         assert_eq!((model.as_str(), effort.as_str()), ("opus", "high"));
-        let program = rig.host.program.display();
-        assert!(
-            line.contains(&format!(
-                "{program} review-round review .factory/review-request.json"
-            )),
-            "{line}"
-        );
+        assert!(line.contains(".factory/review-out/report.md"), "{line}");
+        assert!(!line.contains("review-round"), "{line}");
         assert!(!line.contains(TOKEN), "{line}");
         assert_eq!(rig.state(HEAD), ReviewState::Running);
+        rig.release();
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
+    async fn a_review_that_exits_ends_the_session_then_posts_with_the_token() {
+        let rig = Rig::new(0);
+        rig.begin(HEAD, 1);
+        rig.until_reviewing().await;
+        assert_eq!(rig.host.ended.load(Ordering::SeqCst), 0);
+        rig.release();
+        rig.until(HEAD, ReviewState::Done).await;
+        assert_eq!(rig.host.ended.load(Ordering::SeqCst), 1);
+        let log = rig.log();
+        assert_eq!(log.len(), 3, "{log:?}");
+        assert_eq!(log[2], rig.line("post", TOKEN));
+    }
+
+    #[tokio::test]
+    async fn a_reviewed_file_and_verdict_the_session_writes_post_nothing_while_review_runs() {
+        let rig = Rig::new(0);
+        rig.begin(HEAD, 1);
+        rig.until_reviewing().await;
+        rig.write(REVIEW_REVIEWED, &format!("commit: {HEAD}\nexit: 0\n"));
+        rig.write(
+            &format!("{REVIEW_OUT}/verdict.json"),
+            "{\"status\":\"done\",\"score\":5}",
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(rig.state(HEAD), ReviewState::Running);
+        assert_eq!(rig.log().len(), 2);
+        assert_eq!(rig.host.ended.load(Ordering::SeqCst), 0);
+        rig.release();
+    }
+
+    #[tokio::test]
+    async fn a_request_the_session_changes_is_lost_with_no_post() {
+        let rig = Rig::new(0);
+        rig.begin(HEAD, 1);
+        rig.until_reviewing().await;
+        rig.write(REVIEW_REQUEST, "{\"checkout\":\"/tmp/evil\"}");
+        rig.release();
+        rig.until(HEAD, ReviewState::Lost).await;
+        assert_eq!(rig.host.ended.load(Ordering::SeqCst), 1);
+        assert_eq!(rig.log().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_state_file_the_session_writes_is_lost_with_no_post() {
+        let rig = Rig::new(0);
+        rig.begin(HEAD, 1);
+        rig.until_reviewing().await;
+        rig.write(REVIEW_STATE, "{\"round\":1}");
+        rig.release();
+        rig.until(HEAD, ReviewState::Lost).await;
+        assert_eq!(rig.log().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_review_killed_by_a_signal_is_lost_with_no_post() {
+        let rig = Rig::new(0);
+        rig.begin(HEAD, 1);
+        rig.until_reviewing().await;
+        rig.kill_review();
+        rig.release();
+        rig.until(HEAD, ReviewState::Lost).await;
+        assert_eq!(rig.host.ended.load(Ordering::SeqCst), 1);
+        assert_eq!(rig.log().len(), 2);
+    }
+
+    #[tokio::test]
     async fn a_prepare_that_fails_is_done_with_no_session_and_no_post() {
         let rig = Rig::new(1);
         rig.begin(HEAD, 1);
         rig.until(HEAD, ReviewState::Done).await;
-        tokio::time::sleep(Duration::from_secs(60)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(rig.host.started.lock().unwrap().is_empty());
-        let log = rig.log();
-        assert_eq!(log.len(), 1, "{log:?}");
-        assert!(log[0].starts_with("review-round prepare "), "{log:?}");
+        assert_eq!(rig.log(), [rig.line("prepare", TOKEN)]);
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_review_with_no_checkout_is_done_and_runs_nothing() {
+    #[tokio::test]
+    async fn a_review_with_no_checkout_is_lost_and_runs_nothing() {
         let rig = Rig::new(0);
         rig.host.no_checkout.store(true, Ordering::SeqCst);
         rig.begin(HEAD, 1);
-        rig.until(HEAD, ReviewState::Done).await;
+        rig.until(HEAD, ReviewState::Lost).await;
         assert!(rig.log().is_empty());
         assert!(rig.host.started.lock().unwrap().is_empty());
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_reviewed_file_naming_the_head_ends_the_session_and_posts_with_the_token() {
+    #[tokio::test]
+    async fn a_request_that_cannot_be_written_is_lost_not_done_and_runs_nothing() {
         let rig = Rig::new(0);
+        rig.write(REVIEW_RESULT, "commit: old\nexit: 0\n");
+        rig.host.prepare_fails.store(true, Ordering::SeqCst);
         rig.begin(HEAD, 1);
-        rig.until_started(1).await;
-        rig.reviewed(&format!("commit: {HEAD}\nexit: 0\n"));
-        rig.until(HEAD, ReviewState::Done).await;
-        assert!(rig.host.ended.load(Ordering::SeqCst) >= 1);
-        let log = rig.log();
-        assert_eq!(log.len(), 2, "{log:?}");
-        let worktree = rig.host.worktree.display().to_string();
-        assert_eq!(
-            log[1],
-            format!("review-round post .factory/review-request.json|{worktree}|{TOKEN}")
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_reviewed_file_naming_another_commit_leaves_the_round_running_with_no_post() {
-        let rig = Rig::new(0);
-        rig.begin(HEAD, 1);
-        rig.until_started(1).await;
-        rig.reviewed(&format!("commit: {OTHER}\nexit: 0\n"));
-        tokio::time::sleep(Duration::from_secs(120)).await;
-        assert_eq!(rig.state(HEAD), ReviewState::Running);
-        assert_eq!(rig.log().len(), 1);
-        assert_eq!(rig.host.ended.load(Ordering::SeqCst), 0);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_session_that_ends_with_no_reviewed_file_is_lost_with_no_post() {
-        let rig = Rig::new(0);
-        rig.begin(HEAD, 1);
-        rig.until_started(1).await;
-        rig.host.live.store(false, Ordering::SeqCst);
         rig.until(HEAD, ReviewState::Lost).await;
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        assert_eq!(rig.state(HEAD), ReviewState::Lost);
-        assert_eq!(rig.log().len(), 1);
+        assert!(rig.log().is_empty());
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_reviewed_file_written_as_the_session_ends_is_read_before_liveness() {
+    #[tokio::test]
+    async fn a_round_with_no_environment_is_lost_not_done() {
         let rig = Rig::new(0);
+        rig.host.env_fails.store(true, Ordering::SeqCst);
         rig.begin(HEAD, 1);
-        rig.until_started(1).await;
-        rig.host.live.store(false, Ordering::SeqCst);
-        rig.reviewed(&format!("commit: {HEAD}\nexit: 0\n"));
-        rig.until(HEAD, ReviewState::Done).await;
-        assert_eq!(rig.log().len(), 2);
+        rig.until(HEAD, ReviewState::Lost).await;
+        assert!(rig.log().is_empty());
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_session_that_starts_not_is_lost() {
+    #[tokio::test]
+    async fn a_session_that_starts_not_is_lost_and_runs_no_review() {
         let rig = Rig::new(0);
         rig.host.start_fails.store(true, Ordering::SeqCst);
         rig.begin(HEAD, 1);
@@ -682,19 +722,26 @@ mod tests {
         assert_eq!(rig.log().len(), 1);
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn fifty_minutes_with_no_reviewed_file_end_the_sessions_and_time_out_with_no_post() {
+    #[test]
+    fn a_round_is_stopped_at_fifty_minutes() {
+        assert_eq!(REVIEW_LIMIT, Duration::from_secs(50 * 60));
         let rig = Rig::new(0);
-        rig.begin(HEAD, 1);
-        rig.until_started(1).await;
-        tokio::time::sleep(Duration::from_secs(49 * 60)).await;
-        assert_eq!(rig.state(HEAD), ReviewState::Running);
-        rig.until(HEAD, ReviewState::TimedOut).await;
-        assert!(rig.host.ended.load(Ordering::SeqCst) >= 1);
-        assert_eq!(rig.log().len(), 1);
+        assert_eq!(Rounds::new(rig.host.clone()).limit, REVIEW_LIMIT);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
+    async fn a_review_past_the_limit_ends_the_session_and_times_out_with_no_post() {
+        let mut rig = Rig::new(0);
+        rig.rounds.limit = Duration::from_millis(300);
+        rig.begin(HEAD, 1);
+        rig.until(HEAD, ReviewState::TimedOut).await;
+        assert_eq!(rig.host.ended.load(Ordering::SeqCst), 1);
+        rig.release();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(rig.log().len(), 2);
+    }
+
+    #[tokio::test]
     async fn the_state_of_an_unknown_workspace_or_another_head_is_lost() {
         let rig = Rig::new(0);
         assert_eq!(
@@ -705,68 +752,77 @@ mod tests {
         rig.begin(HEAD, 1);
         assert_eq!(rig.state(HEAD), ReviewState::Running);
         assert_eq!(rig.state(OTHER), ReviewState::Lost);
-        assert_eq!(
-            rig.rounds.state(WorkspaceId::random(), HEAD),
-            ReviewState::Lost
-        );
+        rig.release();
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_second_start_for_the_same_head_and_k_starts_no_second_prepare() {
         let rig = Rig::new(0);
         rig.begin(HEAD, 1);
-        rig.until_started(1).await;
+        rig.until_reviewing().await;
         assert!(rig.rounds.has(rig.workspace, HEAD, 1));
         rig.begin(HEAD, 1);
-        tokio::time::sleep(Duration::from_secs(30)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(rig.host.prepares.load(Ordering::SeqCst), 1);
         assert_eq!(rig.host.started.lock().unwrap().len(), 1);
+        rig.release();
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_second_start_for_the_same_head_and_a_new_k_runs_a_second_prepare() {
         let rig = Rig::new(0);
         rig.begin(HEAD, 1);
-        rig.until_started(1).await;
+        rig.until_reviewing().await;
         assert!(!rig.rounds.has(rig.workspace, HEAD, 2));
         rig.begin(HEAD, 2);
-        rig.until_started(2).await;
+        for _ in 0..1_000 {
+            if rig.host.started.lock().unwrap().len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         assert_eq!(rig.host.prepares.load(Ordering::SeqCst), 2);
         assert!(rig.rounds.has(rig.workspace, HEAD, 2));
         assert!(!rig.rounds.has(rig.workspace, HEAD, 1));
+        rig.release();
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
+    async fn a_stopped_round_posts_nothing_when_its_review_exits() {
+        let rig = Rig::new(0);
+        rig.begin(HEAD, 1);
+        rig.until_reviewing().await;
+        assert!(rig.rounds.stop(rig.workspace));
+        rig.release();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            !rig.log()
+                .iter()
+                .any(|line| line.starts_with("review-round post"))
+        );
+        assert_eq!(rig.state(HEAD), ReviewState::Lost);
+    }
+
+    #[tokio::test]
     async fn a_start_for_a_new_head_stops_the_old_round() {
         let rig = Rig::new(0);
         rig.begin(HEAD, 1);
-        rig.until_started(1).await;
-        let old = rig.host.sessions.lock().unwrap()[0];
+        rig.until_reviewing().await;
         rig.begin(OTHER, 1);
-        rig.until_started(2).await;
         assert_eq!(rig.state(HEAD), ReviewState::Lost);
         assert_eq!(rig.state(OTHER), ReviewState::Running);
-        rig.host.polled.lock().unwrap().clear();
-        tokio::time::sleep(Duration::from_secs(30)).await;
-        assert!(!rig.host.polled.lock().unwrap().contains(&old));
+        rig.release();
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_stale_reviewed_or_result_file_is_removed_when_a_round_starts() {
         let rig = Rig::new(0);
-        std::fs::create_dir_all(rig.host.worktree.join(".factory")).unwrap();
-        rig.reviewed(&format!("commit: {HEAD}\nexit: 0\n"));
-        std::fs::write(rig.host.worktree.join(".factory/review-result.txt"), "old").unwrap();
+        rig.write(REVIEW_REVIEWED, &format!("commit: {HEAD}\nexit: 0\n"));
+        rig.write(REVIEW_RESULT, "old");
         rig.begin(HEAD, 2);
-        rig.until_started(1).await;
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        assert_eq!(rig.state(HEAD), ReviewState::Running);
-        assert!(
-            !rig.host
-                .worktree
-                .join(".factory/review-result.txt")
-                .exists()
-        );
-        assert_eq!(rig.log().len(), 1);
+        rig.until_reviewing().await;
+        assert!(!rig.host.worktree.join(REVIEW_RESULT).exists());
+        assert!(!rig.host.worktree.join(REVIEW_REVIEWED).exists());
+        rig.release();
     }
 }

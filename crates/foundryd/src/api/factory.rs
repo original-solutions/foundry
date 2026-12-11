@@ -586,6 +586,7 @@ async fn end(api: &Api, id: WorkspaceId) -> Result<Response, ApiError> {
     if !owned {
         return Err(ApiError::NotFound(format!("no workspace {id} here")));
     }
+    api.rounds.stop(id);
     api.sessions.end_factory(id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -621,9 +622,8 @@ async fn review(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Ap
     if api.rounds.has(id, &ask.review.head, ask.review.k) {
         return Ok(StatusCode::ACCEPTED.into_response());
     }
-    if api.rounds.stop(id) {
-        api.sessions.end_factory(id).await?;
-    }
+    api.rounds.stop(id);
+    api.sessions.end_factory(id).await?;
     let running = api.sessions.all_factory_sessions();
     let busy = on_store(&api.store, move |store| {
         for session in running {
@@ -2448,6 +2448,116 @@ mod review_session {
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
             assert!(!said.contains(TOKEN), "{said}");
         }
+    }
+
+    struct Held {
+        prepares: std::sync::atomic::AtomicUsize,
+    }
+
+    impl crate::api::review_round::RoundHost for Held {
+        fn prepare(
+            &self,
+            _: WorkspaceId,
+            _: crate::workspaces::ReviewSetup,
+        ) -> BoxFuture<'static, Result<Option<std::path::PathBuf>, String>> {
+            self.prepares
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(futures::future::pending())
+        }
+
+        fn env(&self, _: String) -> BoxFuture<'static, Result<Vec<(String, String)>, String>> {
+            Box::pin(futures::future::pending())
+        }
+
+        fn program(&self) -> std::path::PathBuf {
+            "foundryd".into()
+        }
+
+        fn start(
+            &self,
+            _: WorkspaceId,
+            _: crate::sessions::factory::GateStart,
+            _: crate::factory::messages::Message,
+        ) -> BoxFuture<'static, Result<SessionId, String>> {
+            Box::pin(futures::future::pending())
+        }
+
+        fn end(&self, _: WorkspaceId) -> BoxFuture<'static, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    fn owned(dir: &std::path::Path) -> (Api, Arc<Held>, WorkspaceId) {
+        let mut api = api(dir);
+        let held = Arc::new(Held {
+            prepares: std::sync::atomic::AtomicUsize::new(0),
+        });
+        api.rounds = crate::api::review_round::Rounds::new(held.clone());
+        let id = WorkspaceId::random();
+        let me = api.peers.me();
+        let record = foundry_proto::record::AnyRecord::Workspace(foundry_proto::record::Record {
+            owner: me,
+            version: 1,
+            deleted: false,
+            body: foundry_proto::record::Workspace {
+                id,
+                project: ProjectId(uuid::Uuid::from_u128(5)),
+                name: "fac/9-1-g1".into(),
+                branch: String::new(),
+                base: "main".into(),
+                setup: None,
+            },
+        });
+        crate::sync::lock(&api.store).apply(&record, me).unwrap();
+        (api, held, id)
+    }
+
+    fn prepares(held: &Held) -> usize {
+        held.prepares.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[tokio::test]
+    async fn a_start_on_an_owned_workspace_is_202_and_begins_one_round_per_head_and_k() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, held, id) = owned(dir.path());
+        let (status, said) =
+            answer(&api, Worker::Review(id), start_body(HEAD, TOKEN, "opus")).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+        assert!(api.rounds.has(id, HEAD, 1));
+        let (status, _) = answer(&api, Worker::Review(id), start_body(HEAD, TOKEN, "opus")).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        tokio::task::yield_now().await;
+        assert_eq!(prepares(&held), 1);
+    }
+
+    #[tokio::test]
+    async fn a_start_for_a_new_head_stops_the_old_round_and_begins_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, held, id) = owned(dir.path());
+        answer(&api, Worker::Review(id), start_body(HEAD, TOKEN, "opus")).await;
+        let other = "89abcdef0123456789abcdef0123456789abcdef";
+        let (status, said) =
+            answer(&api, Worker::Review(id), start_body(other, TOKEN, "opus")).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+        assert!(api.rounds.has(id, other, 1));
+        assert!(!api.rounds.has(id, HEAD, 1));
+        tokio::task::yield_now().await;
+        assert_eq!(prepares(&held), 2);
+    }
+
+    #[tokio::test]
+    async fn ending_a_workspaces_factory_sessions_stops_its_review_round() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, _held, id) = owned(dir.path());
+        answer(&api, Worker::Review(id), start_body(HEAD, TOKEN, "opus")).await;
+        assert!(api.rounds.has(id, HEAD, 1));
+        let (status, said) = answer(&api, Worker::End(id), Bytes::new()).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
+        assert!(!api.rounds.has(id, HEAD, 1));
+        assert_eq!(
+            api.rounds.state(id, HEAD),
+            crate::factory::worker::ReviewState::Lost
+        );
     }
 
     #[tokio::test]

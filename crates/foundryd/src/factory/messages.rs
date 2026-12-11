@@ -594,10 +594,10 @@ pub fn regate(
     Message::new(skill_line(repo, issue, body_path), format!("{head}{text}"))
 }
 
-pub fn review_session_first(program: &str) -> Message {
+pub fn review_session_first(report: &str) -> Message {
     Message {
         line: format!(
-            "Run exactly this command once, wait for it to exit, then reply with the last line it printed and do nothing else: {program} review-round review .factory/review-request.json. Run no other command, edit no file and make no commit."
+            "Foundry is running a review round in this workspace and ends this session when it is done. Watch its live report, {report}: read it, run sleep 60, and repeat, replying with the report's last line each time. Run no other command, edit no file and make no commit."
         ),
         body: None,
     }
@@ -3764,8 +3764,8 @@ mod review_session_first {
     use super::*;
 
     #[test]
-    fn it_names_the_review_command_alone_and_nothing_secret() {
-        let message = review_session_first("/opt/foundry/foundryd");
+    fn it_points_at_the_live_report_and_runs_no_review_step_and_names_nothing_secret() {
+        let message = review_session_first(".factory/review-out/report.md");
         assert!(message.body.is_none());
         assert!(
             message.line.chars().count() <= LINE_LIMIT,
@@ -3773,18 +3773,15 @@ mod review_session_first {
             message.line
         );
         assert!(
-            message
-                .line
-                .contains("/opt/foundry/foundryd review-round review .factory/review-request.json"),
+            message.line.contains(".factory/review-out/report.md"),
             "{}",
             message.line
         );
         let lower = message.line.to_lowercase();
-        for word in ["token", "github", "title"] {
+        for word in ["token", "github", "title", "review-round", "post"] {
             assert!(!lower.contains(word), "{word} in {}", message.line);
         }
-        assert!(lower.contains("once"), "{}", message.line);
-        assert!(lower.contains("last line"), "{}", message.line);
-        assert!(lower.contains("nothing else"), "{}", message.line);
+        assert!(lower.contains("edit no file"), "{}", message.line);
+        assert!(lower.contains("make no commit"), "{}", message.line);
     }
 }

@@ -355,7 +355,7 @@ impl Inner {
         Ok(vec![
             self.review_program.to_string_lossy().into_owned(),
             "review-round".into(),
-            format!("{REVIEW_SCRATCH}/{REVIEW_REQUEST}"),
+            super::REVIEW_REQUEST.into(),
         ])
     }
 
@@ -651,10 +651,6 @@ impl Inner {
     }
 }
 
-const REVIEW_SCRATCH: &str = ".factory";
-const REVIEW_REQUEST: &str = "review-request.json";
-const REVIEW_OUT: &str = ".factory/review-out";
-
 #[derive(serde::Serialize)]
 struct ReviewRequest<'a> {
     repo: &'a str,
@@ -676,18 +672,19 @@ fn write_request(
     review: &ReviewSetup,
     checkout: PathBuf,
 ) -> Result<(), WorkspaceError> {
-    let scratch = folder.join(REVIEW_SCRATCH);
+    let scratch = folder.join(super::REVIEW_SCRATCH);
     match std::fs::symlink_metadata(&scratch) {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => {
             return Err(WorkspaceError::ReviewNotReady(format!(
-                "{REVIEW_SCRATCH} in the reviewed commit is not a plain folder"
+                "{} in the reviewed commit is not a plain folder",
+                super::REVIEW_SCRATCH
             )));
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => std::fs::create_dir(&scratch)?,
         Err(error) => return Err(error.into()),
     }
-    let path = scratch.join(REVIEW_REQUEST);
+    let path = folder.join(super::REVIEW_REQUEST);
     match std::fs::remove_file(&path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
         _ => {}
@@ -704,7 +701,7 @@ fn write_request(
         body: &review.body,
         login: &review.poster,
         checkout,
-        out: REVIEW_OUT,
+        out: super::REVIEW_OUT,
     };
     let json = serde_json::to_vec(&request).map_err(io::Error::other)?;
     std::fs::OpenOptions::new()

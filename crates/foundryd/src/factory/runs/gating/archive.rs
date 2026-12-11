@@ -107,6 +107,9 @@ impl Gate<'_, '_> {
             return Ok(Archive::Done);
         }
         if kind == ReqKind::Review && req.session {
+            if req.review_started && req.ended.is_none() {
+                super::end_session_in(self.ctx, req)?;
+            }
             self.write(&Step::GateArchived { k: req.k }, "gate-archived", None)?;
             return Ok(Archive::Done);
         }

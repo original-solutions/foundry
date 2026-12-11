@@ -41,7 +41,7 @@ In, only when `review_gate` is on:
 - A gate session in the gate workspace `fac/<N>-<attempt>-g<k>`, detached at the head, with no branch.
 - The acceptance receipt, the factory's check of it, and a worker read that carries it back.
 - The suite, once, either as CI or as the setup terminal.
-- One review session on that workspace after the receipt and the suite have passed. It runs the tokenless `foundryd review-round review`. The worker runs the token steps before and after it.
+- One review session on that workspace after the receipt and the suite have passed. It watches the round's live report. The worker runs every step of the round: `prepare` and `post` with the token, and `review` as its own tokenless child.
 - A last confirmation that the suite is still green on that commit before ready.
 - Send-back of a receipt failure, a red suite, or open findings to the build session.
 - The build session stops running the `factory.gate` list and skips its persona panel.
@@ -60,7 +60,7 @@ Out:
 
 | # | Question | Decision |
 |---|---|---|
-| G1 | Who judges the criteria | One gate session, never the build session, judges the acceptance criteria. It is a P1 session in the gate workspace. It has one turn, the receipt, and then ends. After a passing receipt and a green suite, the review round is a second P1 session in that same workspace, visible in the Foundry UI, never the build session and never the gate session. It is token-free and read-only. It drives review-gate's CLI without a GitHub token. Foundry, not the session's model, posts the round and writes `.factory/review-result.txt`. P2b's separate review workspace is not built |
+| G1 | Who judges the criteria | One gate session, never the build session, judges the acceptance criteria. It is a P1 session in the gate workspace. It has one turn, the receipt, and then ends. After a passing receipt and a green suite, the review round is a second P1 session in that same workspace, visible in the Foundry UI, never the build session and never the gate session. It is token-free and read-only. It watches the round's live report. Foundry's worker, not the session, runs review-gate's `review` as its own tokenless child, posts the round, and writes `.factory/review-result.txt`, so the verdict it posts is never one the session wrote. P2b's separate review workspace is not built |
 | G2 | What the builder runs | With `review_gate` on, the tests for the change it wrote. It does not run the `factory.gate` list and does not run the persona panel |
 | G3 | Where the suite runs | Once. When "Choosing the gate" gates the attempt in CI, the suite is those checks and no setup commands run. Otherwise the setup terminal runs `provision` and then `gate` once, from the default branch's config, and the gate session starts only after that terminal exits 0. The gate session never runs those commands |
 | G4 | Order | On a CI attempt, the push starts the checks and the receipt is written while they run. On a local attempt, the setup terminal finishes first. The review session does not start until the receipt passes and the suite for that commit is green. A failed receipt does not wait for the suite. A red suite does not start the review session |
@@ -83,7 +83,7 @@ flowchart TD
   ac{"Receipt passes"}
   back["Factory sends that failure to the build session and ends the gate session."]
   ci{"Checks for this commit"}
-  rev["Worker runs the token steps, then opens the review session in the gate workspace. No token. Worker posts."]
+  rev["Worker runs prepare with the token, opens the review session to watch, runs review with no token, ends the session, then posts."]
   five{"Result file and posted comment are 5/5 on this commit"}
   still{"Factory reads the checks again. Still green"}
   ready["Factory marks the pull request ready and moves the label to factory:pr-open."]
@@ -118,7 +118,7 @@ With `review_gate` on, a local attempt does not also wait for `required_checks`.
 | Tests for the change | Build session, before the push | Gate session |
 | `provision` and `factory.gate` | CI, or the setup terminal on a local attempt | Build session, gate session |
 | Acceptance receipt | Gate session, one write per commit | Build session |
-| review-gate | The review session, once per commit, after the receipt and the suite have passed: the worker runs `pr-state` and `post`, the session runs `review` | Build session, persona panel, the gate session's model |
+| review-gate | The review session, once per commit, after the receipt and the suite have passed: the worker runs `pr-state`, `review` and `post`, the session watches | Build session, persona panel, the gate session's model |
 | Check-status read | The factory, on a CI attempt | Either session |
 
 A failed receipt does not get a review round. A red suite does not get a review round. The same commit does not get a second receipt or a second round.
@@ -178,17 +178,17 @@ The read is a new worker route. Its `*_SINCE` constant is set to `PROTOCOL + 1` 
 
 The factory does not act on a check result while the receipt turn is still running. A red check that finishes during the turn is held. If the receipt then fails, that held check is dropped and spends nothing. If the receipt passes, the held check is the suite result.
 
-When the receipt has passed and the suite is green, the factory calls the worker's review start with the round's token and poster (P2b R7, R9). One commit has at most one review session. The round is three steps, and only the middle one is in the session:
+When the receipt has passed and the suite is green, the factory calls the worker's review start with the round's token and poster (P2b R7, R9). One commit has at most one review session. The worker runs all three steps of the round, and the session only watches:
 
 1. **Worker, with the token, before the session starts.** `foundryd review-round prepare .factory/review-request.json`: the `.review.md` diff check (exit 13), `pr-state --poster <poster>` into `.factory/review-state.json` (exits 12 and 4), the unchanged-head check (exit 14), and the `review/<N>-<attempt>-<k>` ref (`git branch --force`, no checkout). `.factory/review-request.json` holds no token. A failure writes `.factory/review-result.txt` with its exit and no session opens.
-2. **Session, with no token.** A P1 session in the gate workspace, visible in the Foundry UI. Its environment is `helpers_off_env` plus model access, with no `GH_TOKEN` and no `GITHUB_TOKEN`. The worktree stays detached. Its first message tells it to run one fixed command, `<foundryd> review-round review .factory/review-request.json`, once, wait for it to exit, report its last line, and do nothing else. That mode runs review-gate's `review` with an argument vector, never a shell, so no pull request text is typed or parsed by the model or a shell. It writes `<out>/verdict.json` and `.factory/review-reviewed.txt`, which names the commit and `review`'s exit code.
-3. **Worker, with the token, after the session.** Once `.factory/review-reviewed.txt` names this commit, the worker stops the session and runs `foundryd review-round post .factory/review-request.json`: `post --poster <poster>`, then `.factory/review-result.txt`.
+2. **Worker, with no token, while the session watches.** The worker opens a P1 session in the gate workspace, visible in the Foundry UI. Its environment is `helpers_off_env` plus model access, with no `GH_TOKEN` and no `GITHUB_TOKEN`. The worktree stays detached. Its first message tells it to watch the live report, `.factory/review-out/report.md`, and to run nothing else. Beside it, the worker runs `foundryd review-round review .factory/review-request.json` as its own child, with `GITHUB_TOKEN` and `GH_TOKEN` taken out of its environment. That mode runs review-gate's `review` with an argument vector, never a shell, so no pull request text is typed or parsed by a model or a shell. It writes `<out>/verdict.json` and `.factory/review-reviewed.txt`, which names the commit and `review`'s exit code.
+3. **Worker, with the token, after the session.** When its `review` child exits, the worker ends the session. It posts only when that child exited with a code, not on a signal, and `.factory/review-request.json` and `.factory/review-state.json` still hold what step 1 wrote. Then it runs `foundryd review-round post .factory/review-request.json`: `post --poster <poster>`, then `.factory/review-result.txt`. Otherwise the round is lost.
 
-The worker holds the token from the start call in memory only. A worker restart between steps 1 and 3 loses it, and that is a could-not-run. Every review-gate call is `python3 -P`, the issue body is appended under `## Issue #<N>`, and the exits are 0 and 10 to 15. Reviewers still run with the cut environment from P2b R7, and the factory passes no `--maker-model`. The session's model is the fleet model. A write outside `.factory/`, or a commit in the gate worktree, during the review session sticks the run with `gate-session-wrote`, as it does for the receipt turn.
+The worker holds the token from the start call in memory only. A worker restart between steps 1 and 3 loses it, and that is a could-not-run. Every review-gate call is `python3 -P`, the issue body is appended under `## Issue #<N>`, and the exits are 0 and 10 to 15. The session runs as the same OS user as the worker, so a process it leaves running could still write the round's files; that is the limit #1138 tracks. Reviewers still run with the cut environment from P2b R7, and the factory passes no `--maker-model`. The session's model is the fleet model. A write outside `.factory/`, or a commit in the gate worktree, during the review session sticks the run with `gate-session-wrote`, as it does for the receipt turn.
 
 The worker's `post` step writes `.factory/review-result.txt`. The file holds the commit, the exit code, the `review-gate-state:` line when that exit prints one, the finding lines, and the last line. Exits 12 and 13 have no state line. The worker returns those bytes. Issue #956 parses the file. The send-back's finding text is the finding lines. The factory also reads the posted comment. It does not read either session's turn. Exit 0, a posted 5/5 on this commit, and a result file that names that commit are the only review pass.
 
-Each pass asks the worker to finish the round: still running, done, or lost. Lost, a session that ended with no `.factory/review-reviewed.txt` for this commit, or a session open for 50 minutes is a could-not-run. A moved head, a closed issue, a stop, or an archive ends the session. The stops in P2b for rounds spent, no progress, an unchanged head, a changed `.review.md`, a disputed finding, a handoff, and a round that could not run still apply.
+Each pass asks the worker to finish the round: still running, done, or lost. Lost, a `review` killed by a signal, a request or state file changed while the session watched, or a round open for 50 minutes is a could-not-run. Before it counts one, the factory reads the workspace's status, and a write outside `.factory/` or a commit sticks `gate-session-wrote`. A moved head, a closed issue, a stop, or an archive ends the session and stops the worker's round, so it posts nothing. The stops in P2b for rounds spent, no progress, an unchanged head, a changed `.review.md`, a disputed finding, a handoff, and a round that could not run still apply.
 
 Issue #954's `review-round` subcommand is kept, split into the `prepare`, `review` and `post` modes above. Its separate Review workspace and setup kind stay in the code, unused with this path. Issue #956 parses the result file.
 
@@ -244,10 +244,10 @@ It posts the results comment, including `review-gate: round <n>, 5/5`, moves the
 - An issue with no acceptance-criteria lines stops `needs-info` before placement. The comment is `The issue has no acceptance criteria.`
 - A receipt missing a criterion, naming a path not in the git tree at the commit, or carrying `result: fail` is sent back. The review session is not started. A later red check on that commit spends nothing.
 - A passing receipt and a red suite are sent back. The review session is not started.
-- A passing receipt and a green suite open one review session in the gate workspace, after the gate session has ended. The token is only in the worker's `prepare` and `post` steps. The session environment has no `GH_TOKEN` and no `GITHUB_TOKEN`, and its first message names only `review-round review`. The factory reads `.factory/review-result.txt`, not either session's turn.
-- `review-round review` passes no token to review-gate, and writes `.factory/review-reviewed.txt` naming the commit and the exit. `post` refuses a reviewed file for another commit.
+- A passing receipt and a green suite open one review session in the gate workspace, after the gate session has ended. The token is only in the worker's `prepare` and `post` steps. The session environment has no `GH_TOKEN` and no `GITHUB_TOKEN`, and its first message names only the live report. The factory reads `.factory/review-result.txt`, not either session's turn.
+- The worker runs `review-round review` as its own child with no token, and it writes `.factory/review-reviewed.txt` naming the commit and the exit. `post` refuses a reviewed file for another commit. A reviewed file or verdict the session writes while `review` runs posts nothing, and a request or state file it changes is a lost round.
 - A worker that lost the token, or a review session open for 50 minutes, is a could-not-run and spends no review round.
-- A write outside `.factory/`, or a commit, during the review session sticks `gate-session-wrote`.
+- A write outside `.factory/`, or a commit, during the review session sticks `gate-session-wrote`, whether the round ended done, lost, or timed out.
 - Exit 0 with a posted 5/5, then a green re-read, marks ready on a CI attempt. A red re-read is sent back. A pending re-read waits inside `checks_minutes`.
 - A local attempt runs `provision` and `gate` once. The session starts only after exit 0. Ready does not read GitHub checks.
 - A write outside `.factory/`, or a commit in the gate worktree, sticks `gate-session-wrote`. The workspace is kept.

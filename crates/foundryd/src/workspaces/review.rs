@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use foundryd::clock::{self, Clock};
 use foundryd::process::{drain, kill_group};
-use foundryd::workspaces::REVIEW_TOKEN_VAR;
+use foundryd::workspaces::{
+    REVIEW_LIMIT, REVIEW_RESULT, REVIEW_REVIEWED, REVIEW_SCRATCH, REVIEW_STATE, REVIEW_TOKEN_VAR,
+};
 use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::libc;
@@ -20,17 +22,17 @@ use nix::unistd::{ForkResult, fork, pipe};
 use serde::Deserialize;
 use serde_json::Value;
 
-const LIMIT: Duration = Duration::from_secs(50 * 60);
+const LIMIT: Duration = REVIEW_LIMIT;
 const POST_TIME: Duration = Duration::from_secs(2 * 60);
 const PREPARE_TIME: Duration = Duration::from_secs(10 * 60);
 const ARGUMENT_LIMIT: usize = 128 * 1024 - 1;
 const POLL: Duration = Duration::from_millis(10);
-const SCRATCH: &str = ".factory";
+const SCRATCH: &str = REVIEW_SCRATCH;
 const PYTHON: &str = "python3";
 const GIT: &str = "git";
-const RESULT: &str = ".factory/review-result.txt";
-const REVIEWED: &str = ".factory/review-reviewed.txt";
-const STATE: &str = ".factory/review-state.json";
+const RESULT: &str = REVIEW_RESULT;
+const REVIEWED: &str = REVIEW_REVIEWED;
+const STATE: &str = REVIEW_STATE;
 const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
 const REVIEW_FILE: &str = ".review.md";
 const HIDDEN: &str = "[hidden]";

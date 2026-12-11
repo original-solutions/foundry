@@ -82,7 +82,7 @@ impl FactoryFile {
     pub fn path(self) -> &'static str {
         match self {
             Self::AcReceipt => ".factory/ac-receipt.txt",
-            Self::ReviewResult => ".factory/review-result.txt",
+            Self::ReviewResult => crate::workspaces::REVIEW_RESULT,
         }
     }
 }
@@ -324,6 +324,12 @@ pub struct StoreView {
 pub struct KeptView(Option<((u64, i64), MachineId, StoreView)>);
 
 impl StoreView {
+    #[cfg(test)]
+    pub fn speaking(mut self, machine: MachineId, protocol: u16) -> Self {
+        self.protocols.insert(machine, protocol);
+        self
+    }
+
     /// Reads the snapshot from `store`. `online` is the machines heard from, as P1's
     /// `Peers::online` gives them, and `unreachable` how long each offline machine has been
     /// unreachable, measured by the caller on the sleep-counting clock of [`crate::clock`].

@@ -3,6 +3,7 @@ use super::{
     session_shown,
 };
 use foundry_proto::ids::{MachineId, WorkspaceId};
+use foundry_proto::messages::REVIEW_SESSION_SINCE;
 use foundry_proto::state::TerminalState;
 
 use crate::factory::gate;
@@ -18,7 +19,7 @@ use crate::factory::runs::progress::PassRecord;
 use crate::factory::runs::{RunError, Stop, workspace_id};
 use crate::factory::text::short_sha;
 use crate::factory::worker::{
-    CreateWorkspace, FactoryFile, ReviewStart, ReviewState, Target, WorkerError,
+    CreateWorkspace, FactoryFile, FileRead, ReviewStart, ReviewState, Target, WorkerError,
 };
 use crate::sessions::factory::BODY_PATH;
 use crate::workspaces::{Checkout, FactoryTag, ReviewSetup, Setup};
@@ -194,22 +195,20 @@ impl Gate<'_, '_> {
             Ok(ReviewState::Running) | Err(WorkerError::Unreachable(_)) => {
                 self.session_machine_gone(&req, log)
             }
-            Ok(ReviewState::Lost) => self.could_not_run_as(
-                ReqKind::Review,
-                log,
-                attempt,
-                req.k,
-                "the review session ended with no review for this commit",
-                None,
-            ),
-            Ok(ReviewState::TimedOut) => self.could_not_run_as(
-                ReqKind::Review,
-                log,
-                attempt,
-                req.k,
-                "the review session ran for 50 minutes",
-                None,
-            ),
+            Ok(state @ (ReviewState::Lost | ReviewState::TimedOut)) => {
+                if self.review_session_wrote(&req, workspace)? {
+                    return self.session_stuck(gate_req, SessionStuck::Wrote);
+                }
+                let why = if state == ReviewState::Lost {
+                    "the review session ended with no review for this commit".to_owned()
+                } else {
+                    format!(
+                        "the review session ran for {} minutes",
+                        crate::workspaces::REVIEW_LIMIT.as_secs() / 60
+                    )
+                };
+                self.could_not_run_as(ReqKind::Review, log, attempt, req.k, &why, None)
+            }
             Ok(ReviewState::Done) => self.read_review_result(&req, gate_req, workspace, turn),
             Err(error) => self.could_not_run_as(
                 ReqKind::Review,
@@ -249,6 +248,17 @@ impl Gate<'_, '_> {
         log: &Log,
     ) -> Result<GateStep, RunError> {
         let ctx = self.ctx;
+        let machine = uuid::Uuid::parse_str(&req.machine).ok().map(MachineId);
+        if let Some(speaks) =
+            machine.and_then(|machine| ctx.view.protocol(Target::Machine(machine)))
+            && speaks < REVIEW_SESSION_SINCE
+        {
+            return Ok(GateStep::Waiting {
+                reason: format!(
+                    "the gate's machine speaks protocol {speaks}, below REVIEW_SESSION_SINCE"
+                ),
+            });
+        }
         let review = match self.review_setup(req) {
             Ok(Ok(review)) => review,
             Ok(Err(why)) => {
@@ -284,6 +294,14 @@ impl Gate<'_, '_> {
         }
     }
 
+    fn review_session_wrote(&self, req: &Req, workspace: WorkspaceId) -> Result<bool, RunError> {
+        Ok(self
+            .ctx
+            .worker()?
+            .factory_file(workspace, FactoryFile::ReviewResult, &req.sha)
+            .is_ok_and(|read| wrote(&read, req)))
+    }
+
     fn read_review_result(
         &self,
         req: &Req,
@@ -310,16 +328,7 @@ impl Gate<'_, '_> {
                 );
             }
         };
-        let committed = !read.head.eq_ignore_ascii_case(&req.sha);
-        let status: Vec<receipt::StatusPath> = read
-            .status
-            .iter()
-            .map(|path| receipt::StatusPath {
-                path: path.clone(),
-                gitignored: false,
-            })
-            .collect();
-        if receipt::gate_session_wrote(committed, &status) {
+        if wrote(&read, req) {
             return self.session_stuck(gate_req, SessionStuck::Wrote);
         }
         let could_not =
@@ -732,4 +741,17 @@ impl Gate<'_, '_> {
             room,
         ))
     }
+}
+
+fn wrote(read: &FileRead, req: &Req) -> bool {
+    let committed = !read.head.eq_ignore_ascii_case(&req.sha);
+    let status: Vec<receipt::StatusPath> = read
+        .status
+        .iter()
+        .map(|path| receipt::StatusPath {
+            path: path.clone(),
+            gitignored: false,
+        })
+        .collect();
+    receipt::gate_session_wrote(committed, &status)
 }

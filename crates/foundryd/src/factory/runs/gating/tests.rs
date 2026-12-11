@@ -13998,6 +13998,11 @@ mod review_session {
             self.rig.worker.on_review_state(Ok(state));
             if let Some(text) = text {
                 self.rig.worker.on_factory_file(Ok(file(&text)));
+            } else if matches!(state, ReviewState::Lost | ReviewState::TimedOut) {
+                self.rig.worker.on_factory_file(Ok(FileRead {
+                    text: None,
+                    ..file("")
+                }));
             }
             self.go()
         }
@@ -14310,6 +14315,23 @@ mod review_session {
     }
 
     #[test]
+    fn a_lost_or_timed_out_review_session_that_wrote_outside_the_factory_directory_sticks_wrote() {
+        for state in [ReviewState::Lost, ReviewState::TimedOut] {
+            let mut flow = Flow::ci();
+            flow.started();
+            flow.show(SessionState::Finished);
+            flow.rig.worker.on_review_state(Ok(state));
+            flow.rig.worker.on_factory_file(Ok(FileRead {
+                status: vec!["src/lib.rs".into()],
+                text: None,
+                ..file("")
+            }));
+            assert!(matches!(flow.go(), GateStep::Stuck { .. }), "{state:?}");
+            assert_eq!(stuck_code(&flow.rig, &flow.run), "gate-session-wrote");
+        }
+    }
+
+    #[test]
     fn a_review_whose_result_shows_another_head_sticks_wrote() {
         let mut flow = Flow::ci();
         flow.started();
@@ -14503,6 +14525,56 @@ mod review_session {
                 .iter()
                 .all(|workspace| *workspace != gate_ws(2))
         );
+    }
+
+    #[test]
+    fn an_interruption_while_the_review_session_runs_archives_the_workspace_it_runs_in() {
+        let mut flow = Flow::ci();
+        flow.started();
+        assert!(!archived(&flow.rig).contains(&gate_ws(1)));
+        let events = flow.rig.events(&flow.run);
+        interrupted(&flow.rig.ctx(), &flow.run, &events).unwrap();
+        assert!(archived(&flow.rig).contains(&gate_ws(1)));
+    }
+
+    #[test]
+    fn a_closed_issue_while_the_review_session_runs_ends_it() {
+        let mut flow = Flow::ci();
+        flow.started();
+        let before = ends(&flow.rig, 1);
+        flow.rig.sim.set_closed(true);
+        flow.rig.snapshot = None;
+        flow.rig.worker.on_review_state(Ok(ReviewState::Running));
+        flow.go();
+        assert!(
+            flow.rig.finished(&flow.run),
+            "{:?}",
+            flow.rig.events(&flow.run)
+        );
+        assert!(ends(&flow.rig, 1) > before, "{:?}", calls(&flow.rig));
+    }
+
+    #[test]
+    fn a_gate_machine_below_review_session_since_waits_with_no_start_and_no_could_not_run() {
+        let mut flow = Flow::ci();
+        flow.accepted();
+        for _ in 0..4 {
+            flow.show(SessionState::Finished);
+            flow.rig.view = std::mem::take(&mut flow.rig.view)
+                .speaking(machine(), foundry_proto::messages::REVIEW_SESSION_SINCE - 1);
+            if let GateStep::Waiting { reason } = flow.go() {
+                assert!(reason.contains("REVIEW_SESSION_SINCE"), "{reason}");
+                assert!(flow.rig.worker.review_starts().is_empty());
+                assert!(!has_step(&flow.rig, &flow.run, "review-could-not-run"));
+                flow.show(SessionState::Finished);
+                for _ in 0..4 {
+                    flow.go();
+                }
+                assert_eq!(flow.rig.worker.review_starts().len(), 1);
+                return;
+            }
+        }
+        panic!("never waited: {:?}", flow.rig.events(&flow.run));
     }
 
     #[test]

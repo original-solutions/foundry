@@ -136,6 +136,14 @@ pub use pr::{Checks, PrState, PullRequest, Review, Shipping};
 
 pub const REVIEW_TOKEN_VAR: &str = "GITHUB_TOKEN";
 
+pub const REVIEW_SCRATCH: &str = ".factory";
+pub const REVIEW_REQUEST: &str = ".factory/review-request.json";
+pub const REVIEW_STATE: &str = ".factory/review-state.json";
+pub const REVIEW_REVIEWED: &str = ".factory/review-reviewed.txt";
+pub const REVIEW_RESULT: &str = ".factory/review-result.txt";
+pub const REVIEW_OUT: &str = ".factory/review-out";
+pub const REVIEW_LIMIT: Duration = Duration::from_secs(50 * 60);
+
 /// The longest branch [`safe_branch`] makes, in bytes.
 const BRANCH_AT_MOST: usize = 100;
 
