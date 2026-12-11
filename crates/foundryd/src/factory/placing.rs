@@ -1932,6 +1932,18 @@ mod tests {
         }
 
         #[test]
+        fn a_machine_at_its_session_and_load_limits_is_only_busy() {
+            let vps = MachineId::random();
+            let (view, settings) = one(sample(vps, 4, 1.5), reviewing(), true);
+            let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
+            assert!(refused.busy);
+            assert_eq!(
+                refused.reasons,
+                vec!["vps: sessions 4 at limit 4, load 1.5 over limit 1.0"]
+            );
+        }
+
+        #[test]
         fn a_machine_over_its_disk_limit_is_not_busy() {
             let vps = MachineId::random();
             let (view, settings) = one(short_of_disk(vps, 0), reviewing(), true);
