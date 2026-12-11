@@ -263,7 +263,7 @@ pub fn place_run(
     login: &str,
     reserved: &mut Reserved<'_>,
 ) -> Result<Target, Vec<String>> {
-    place_claim(view, settings, login, reserved, &[], false).map_err(|refused| refused.reasons)
+    place_claim(view, settings, login, reserved, &[]).map_err(|refused| refused.reasons)
 }
 
 /// A machine kept for a stronger waiting project: the login it acts as and the project's name.
@@ -302,11 +302,8 @@ pub fn place_claim(
     login: &str,
     reserved: &mut Reserved<'_>,
     kept: &[Kept],
-    gates: bool,
 ) -> Result<Target, Refused> {
-    let none = ForGates::default();
     let machine = reserved.choose(view, |on, for_gates| {
-        let for_gates = if gates { for_gates } else { &none };
         pick(
             view,
             settings,
@@ -1234,14 +1231,7 @@ mod tests {
             Ok(Target::Machine(vps))
         );
         assert_eq!(
-            place_claim(
-                &view,
-                &settings,
-                LOGIN,
-                &mut Reserved::default(),
-                &[],
-                false
-            ),
+            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[]),
             Ok(Target::Machine(vps))
         );
 
@@ -1256,7 +1246,7 @@ mod tests {
             Err(vec!["mac: sessions 0 at limit 0".to_owned()])
         );
         assert_eq!(
-            place_claim(&alone, &settings, LOGIN, &mut reserved, &[], false).map_err(|r| r.reasons),
+            place_claim(&alone, &settings, LOGIN, &mut reserved, &[]).map_err(|r| r.reasons),
             Err(vec!["mac: sessions 0 at limit 0".to_owned()])
         );
         assert_eq!(reserved, Reserved::default());
@@ -1713,8 +1703,7 @@ mod tests {
         let keep = [kept("other", "alpha")];
         let mut reserved = Reserved::default();
         assert_eq!(
-            place_claim(&view, &settings, LOGIN, &mut reserved, &keep, false)
-                .map_err(|r| r.reasons),
+            place_claim(&view, &settings, LOGIN, &mut reserved, &keep).map_err(|r| r.reasons),
             Ok(Target::Machine(vps))
         );
         // Both kept: each is refused with the project it is kept for, in the samples' order.
@@ -1729,8 +1718,7 @@ mod tests {
         let keep = [kept("other", "alpha"), kept("third", "beta")];
         let mut reserved = Reserved::default();
         assert_eq!(
-            place_claim(&both, &settings, LOGIN, &mut reserved, &keep, false)
-                .map_err(|r| r.reasons),
+            place_claim(&both, &settings, LOGIN, &mut reserved, &keep).map_err(|r| r.reasons),
             Err(vec![
                 "mac: kept for alpha, beta".to_owned(),
                 "vps: kept for alpha".to_owned()
@@ -1739,7 +1727,7 @@ mod tests {
         assert_eq!(reserved, Reserved::default());
         // Nothing kept is today's pick.
         assert_eq!(
-            place_claim(&both, &settings, LOGIN, &mut reserved, &[], false).map_err(|r| r.reasons),
+            place_claim(&both, &settings, LOGIN, &mut reserved, &[]).map_err(|r| r.reasons),
             place_run(&both, &settings, LOGIN, &mut Reserved::default())
         );
     }
@@ -1756,15 +1744,8 @@ mod tests {
             .online(vps)
             .build();
         let keep = [kept("other", "alpha")];
-        let refused = place_claim(
-            &view,
-            &settings,
-            LOGIN,
-            &mut Reserved::default(),
-            &keep,
-            false,
-        )
-        .unwrap_err();
+        let refused =
+            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &keep).unwrap_err();
         assert_eq!(
             refused.reasons,
             vec![
@@ -1789,15 +1770,8 @@ mod tests {
             .online(vps)
             .build();
         let keep = [kept("other", "alpha")];
-        let refused = place_claim(
-            &view,
-            &settings,
-            LOGIN,
-            &mut Reserved::default(),
-            &keep,
-            false,
-        )
-        .unwrap_err();
+        let refused =
+            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &keep).unwrap_err();
         assert_eq!(
             refused.reasons,
             vec![
@@ -1813,27 +1787,13 @@ mod tests {
     fn a_refusal_with_nothing_kept_is_not_all_kept() {
         let (mac, _, settings) = two();
         let view = StoreView::builder().sample(sample(mac, 0, 0.1)).build();
-        let refused = place_claim(
-            &view,
-            &settings,
-            LOGIN,
-            &mut Reserved::default(),
-            &[],
-            false,
-        )
-        .unwrap_err();
+        let refused =
+            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[]).unwrap_err();
         assert!(refused.kept_for.is_empty());
         assert!(!refused.all_kept);
         let none = StoreView::builder().build();
-        let refused = place_claim(
-            &none,
-            &settings,
-            LOGIN,
-            &mut Reserved::default(),
-            &[],
-            false,
-        )
-        .unwrap_err();
+        let refused =
+            place_claim(&none, &settings, LOGIN, &mut Reserved::default(), &[]).unwrap_err();
         assert!(refused.reasons.is_empty());
         assert!(
             !refused.all_kept,

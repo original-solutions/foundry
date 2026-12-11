@@ -488,12 +488,19 @@ pub fn advance(
 /// Whether `events` show a gate in flight, which holds one of the fleet's gate slots: placed
 /// (`gate-requested`) and neither archived (`gate-archived`) nor given up on
 /// (`gate-could-not-run`) since.
+pub fn gate_running(events: &[RunEvent]) -> bool {
+    Log::read(events).in_flight().next().is_some()
+}
+
 pub fn queued(events: &[RunEvent]) -> Option<(u32, bool, u64)> {
     Log::read(events).queued_now
 }
 
-pub fn gate_running(events: &[RunEvent]) -> bool {
-    Log::read(events).in_flight().next().is_some()
+pub fn gate_session_workspace(run: &RunId, events: &[RunEvent]) -> Option<String> {
+    Log::read(events)
+        .in_flight()
+        .find(|(kind, req)| *kind == ReqKind::Gate && req.session)
+        .map(|(_, req)| gate::name(run, req.k))
 }
 
 pub fn gate_session_running(events: &[RunEvent]) -> bool {
@@ -1210,6 +1217,7 @@ impl Log {
                 self.note(attempt, k);
                 self.lines.clear();
                 self.queued_now = None;
+                self.queued.remove(&(attempt, false));
                 self.gates.reqs.push(Req {
                     attempt,
                     k,
@@ -1230,6 +1238,7 @@ impl Log {
                 self.note(attempt, k);
                 self.lines.clear();
                 self.queued_now = None;
+                self.queued.remove(&(attempt, true));
                 self.gates.reqs.push(Req {
                     attempt,
                     k,
@@ -1451,6 +1460,7 @@ impl Log {
             } => {
                 self.note(attempt, k);
                 self.queued_now = None;
+                self.queued.remove(&(attempt, true));
                 self.reviews.reqs.push(Req {
                     attempt,
                     k,
@@ -2709,6 +2719,13 @@ impl Gate<'_, '_> {
                     }
                     if !placed_now {
                         if slots.gates_free == 0 {
+                            let (_, now) = self.fresh()?;
+                            let need = if kind == ReqKind::Review {
+                                placing::Need::Review
+                            } else {
+                                placing::Need::Gate
+                            };
+                            self.queue(&now, req.attempt, need, false)?;
                             return Ok(GateStep::Waiting {
                                 reason: NO_GATE_SLOT.into(),
                             });

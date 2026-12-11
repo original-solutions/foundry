@@ -112,6 +112,7 @@ pub(super) struct Placing {
     pub(super) placements: usize,
     pub(super) given_up: bool,
     pub(super) placed: Option<MachineId>,
+    pub(super) gate: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -236,7 +237,7 @@ impl placing::GateRoom for Queueing<'_> {
             .collect();
         let place = live
             .iter()
-            .position(|entry| &entry.run == wait.run)
+            .position(|entry| entry.project == project && &entry.run == wait.run)
             .map_or(live.len(), |at| at + 1);
         placing::InLine {
             since,
@@ -391,7 +392,7 @@ impl BookState {
             if entry.project == viewer && before.is_some_and(|run| &entry.run == run) {
                 break;
             }
-            if !entry.live_for(viewer) || (before.is_none() && !entry.room) {
+            if !entry.live_for(viewer) || !entry.room {
                 continue;
             }
             gates += 1;
@@ -435,7 +436,10 @@ impl BookState {
                 return true;
             };
             if hold.gate.is_some() {
-                return held.placing.iter().any(|p| &p.run == run);
+                return held
+                    .placing
+                    .iter()
+                    .any(|p| &p.run == run && p.gate == hold.gate);
             }
             let Some(now) = held.placing.iter().find(|p| &p.run == run) else {
                 return false;

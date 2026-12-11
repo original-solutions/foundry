@@ -5945,7 +5945,7 @@ mod the_book {
         let fleet = fleet();
         let shared = SharedSettings::default();
         let mut reserved = Reserved::sharing(&booking);
-        assert!(placing::place_claim(&fleet, &shared, LOGIN, &mut reserved, &[], false).is_ok());
+        assert!(placing::place_claim(&fleet, &shared, LOGIN, &mut reserved, &[]).is_ok());
         book.claimed(ticket, &RunId::new(REPO, 5, 1).unwrap());
         assert!(
             book.lock().counted(&fleet).is_empty(),
@@ -5988,6 +5988,7 @@ mod the_book {
                 placements: 2,
                 given_up,
                 placed: (!given_up).then_some(machine),
+                gate: None,
             }],
             ..Held::default()
         }
@@ -14231,7 +14232,6 @@ mod gate_queue {
             LOGIN,
             &mut Reserved::sharing(&booking),
             &[],
-            true,
         )
     }
 
@@ -14428,6 +14428,7 @@ mod gate_queue {
                 placements: 0,
                 given_up: false,
                 placed: None,
+                gate: None,
             }],
             ..Held::default()
         }
@@ -14525,7 +14526,6 @@ mod gate_queue {
             LOGIN,
             &mut Reserved::sharing(&booking),
             &[],
-            false,
         )
         .unwrap_err();
         assert!(refused.all_gates, "{refused:?}");

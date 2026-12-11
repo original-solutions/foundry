@@ -79,16 +79,16 @@
 //! the slots its runs hold and the machines it placed runs on whose sessions the machines'
 //! samples do not count yet. A claim, a gate and a feedback round take their slot in the book,
 //! under its lock, only while the fleet's count is under its limit, and give it back when they
-//! did not spend it, so two passes never both take the last slot. Every pick of a machine, a
-//! claim's, a gate's, a resume's or a round's, is made under the same lock, counting every run
-//! the book holds on each machine, and the book holds the run there from that moment
-//! ([`Booking`]), so two passes never both take a machine's last session either. The run is
-//! held until its claim makes no run, or, before the session it was placed for is launched, its
-//! ledger records no placement since the pick (the step ended before it wrote the machine), the
-//! round's machine is given up, or the run finishes or stops stuck or for questions; or until
-//! the pick's own view of the fleet holds a sample of the machine newer than the record of that
-//! session: the machine writes its records in order and each sample counts its live sessions,
-//! so that sample counts the session. The ledger names the machine of every placement whose
+//! did not spend it, so two passes never both take the last slot. Every pick of a machine is
+//! made under the same lock, a gate's through [`Queueing`], counting every run the book holds
+//! on each machine, and the book holds the run there from that moment ([`Booking`]), so two
+//! passes never both take a machine's last session either. The run is held until its claim
+//! makes no run, or, before the session it was placed for is launched, its ledger records no
+//! placement since the pick, the round's machine is given up, or the run finishes or stops
+//! stuck or for questions; or until the pick's own view of the fleet holds a sample of the
+//! machine newer than the record of that session, which counts it. A gate session is the only
+//! gate held so, and it is let go when its placement went nowhere: no gate session in flight.
+//! The ledger names the machine of every placement whose
 //! session has not launched, a claim's or a round's, so a book seeded after a restart holds
 //! those again. Gates waiting for room are served first in, first out (ADR 0109).
 //!
@@ -926,8 +926,8 @@ struct Pass<'a, 'w> {
     ticket: Ticket,
 }
 
-/// Why no machine can take a claim: `waiting behind <names>` when every machine was kept for a
-/// stronger waiting project, else the refusals as they are, the kept ones among them.
+/// Why no machine can take a claim: `waiting behind <names>` or `waiting behind <n> gate(s)` when
+/// every machine was kept for a stronger project or a waiting gate, else the refusals as they are.
 fn no_machine_reason(refused: &placing::Refused) -> String {
     if refused.all_gates {
         format!("waiting behind {} gate(s)", refused.gates)
@@ -1007,6 +1007,7 @@ pub fn seed(
     let mut held = Pass::holding(&known, None, None);
     held.queued = known
         .iter()
+        .filter(|k| k.info.state == Some(State::Building))
         .filter_map(|k| {
             let (attempt, review, ms) = gating::queued(&k.events)?;
             Some(Waited {
@@ -1149,6 +1150,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         placements,
                         given_up,
                         placed: Self::placed(k, waiting),
+                        gate: gating::gate_session_workspace(&k.info.id, &k.events),
                     }
                 })
                 .collect(),
@@ -1974,7 +1976,6 @@ impl<'a, 'w> Pass<'a, 'w> {
                     &world.project.login,
                     reserved,
                     &kept,
-                    taken,
                 ),
             };
             let target = match placed {
