@@ -1,13 +1,14 @@
-import { type ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { type ActingAs, type AnyRecord, type FactoryOverview, type FactoryStatus, type PoolLine, type PoolMode, type PoolState, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
 import { projectLine } from "./factory";
 import { liveMachines, machineName, type FleetState, type LiveMachine, type MachineView } from "./fleet";
 import { useTelemetry } from "./FleetView";
 
-export function List({ label, children, quiet = false, cards = false }: { label: string; children: ReactNode; quiet?: boolean; cards?: boolean }) {
+export function List({ label, children, quiet = false, cards = false, level = 3 }: { label: string; children: ReactNode; quiet?: boolean; cards?: boolean; level?: 3 | 4 | 5 }) {
+  const Heading = `h${level}` as const;
   return (
     <div className="mt-2 first:mt-0">
-      <h3 className={quiet ? "sr-only" : "text-[0.6875rem] font-medium uppercase tracking-wide text-neutral-500"}>{label}</h3>
+      <Heading className={quiet ? "sr-only" : "text-[0.6875rem] font-medium uppercase tracking-wide text-neutral-500"}>{label}</Heading>
       <ul aria-label={label} className={`mt-1 space-y-1.5 text-sm text-neutral-300 ${cards ? "[&>li]:rounded-md [&>li]:border [&>li]:border-neutral-800 [&>li]:bg-neutral-950 [&>li]:px-2 [&>li]:py-1.5" : ""}`}>
         {children}
       </ul>
@@ -48,11 +49,11 @@ export function credentialWords(credential: ActingAs | null | undefined): string
   return credential.text ?? (credential.kind === "app" ? `app ${credential.slug}` : `login ${credential.login}`);
 }
 
-export function ToRemove({ items }: { items: ToRemoveItem[] }) {
+export function ToRemove({ items, level }: { items: ToRemoveItem[]; level?: 3 | 5 }) {
   if (items.length === 0) return null;
   return (
     <div className="mt-3">
-      <List label="Workspaces still to be removed">
+      <List label="Workspaces still to be removed" level={level}>
         {items.map((w) => (
           <li key={`${w.run}:${w.name}`} className="font-mono text-xs">
             {w.name}
@@ -94,7 +95,7 @@ function Project({ entry, status, settings, mode, name }: { entry: FactoryOvervi
   const foreign = status?.foreign ?? [];
   return (
     <section aria-label={entry.name} className="mt-3 rounded-lg border border-neutral-800 p-3">
-      <h3 className="font-medium text-neutral-100">{entry.name}</h3>
+      <h4 className="font-medium text-neutral-100">{entry.name}</h4>
       {projectLine({ ...entry, factory }, status, name).map((line) => (
         <p key={line} className="mt-2 text-sm text-neutral-300">
           {line}
@@ -103,10 +104,10 @@ function Project({ entry, status, settings, mode, name }: { entry: FactoryOvervi
       {status?.owner_ignored && <p className="mt-1 text-xs text-amber-200">{OWNER_IGNORED}</p>}
       {factory.on && <p className="mt-2 text-sm text-neutral-300">{`GitHub credential: ${credentialWords(status?.credential)}`}</p>}
       {status?.pool && <PoolStatus pool={status.pool} mode={mode} />}
-      {status && <ToRemove items={status.to_remove ?? []} />}
+      {status && <ToRemove items={status.to_remove ?? []} level={5} />}
       {foreign.length > 0 && (
         <div className="mt-3">
-          <List label="Foreign claims">
+          <List label="Foreign claims" level={5}>
             {foreign.map((claim) => (
               <li key={claim.issue}>{`#${claim.issue} ${claim.title} · ${claim.state}`}</li>
             ))}
@@ -119,20 +120,23 @@ function Project({ entry, status, settings, mode, name }: { entry: FactoryOvervi
 
 export function SettingsFactoryStatus({ state, machines, overview }: { state: FleetState; machines: MachineView[]; overview: FactoryOverview | undefined }) {
   const telemetry = useTelemetry();
+  const heading = useId();
   const name = machineName(machines, state.settings);
   const projects = overview?.projects ?? [];
   const refused = refusals(liveMachines(machines, state.records, telemetry?.latest), state.records, name);
   const mode = overview?.settings.pool ?? "ignore";
   return (
-    <section aria-label="Status" className="mt-8 pb-8">
-      <h2 className="text-sm font-semibold text-neutral-100">Status</h2>
+    <section aria-labelledby={heading} className="mt-8 pb-8">
+      <h3 id={heading} className="text-sm font-semibold text-neutral-100">
+        Status
+      </h3>
       {overview && projects.length === 0 && refused.length === 0 && <p className="mt-2 text-sm text-neutral-500">No factory status yet.</p>}
       {projects.map((entry) => (
         <Project key={entry.id} entry={entry} status={state.factory?.[entry.id] ?? entry.status ?? undefined} settings={state.settings} mode={mode} name={name} />
       ))}
       {refused.length > 0 && (
         <div className="mt-3">
-          <List label="Workspaces the tidy will not archive">
+          <List label="Workspaces the tidy will not archive" level={4}>
             {refused.map((r) => (
               <li key={r.key}>{r.line}</li>
             ))}

@@ -86,6 +86,18 @@ describe("SettingsFactoryStatus", () => {
     expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
   });
 
+  it("nests its headings under the page's: Status h3, each project h4, a project's lists h5, the refusal list h4", async () => {
+    const records = [workspace(ME, "w1", "fix login"), refusing(ME, 3, [{ workspace: "w1", reason: "it has 2 unpushed commits" }])];
+    const kept = status({ foreign: [{ issue: 33, title: "Taken elsewhere", state: "claimed" }], to_remove: [{ kind: "vims", run: "acme__foundry__1__1", name: "fac-1-1" }] });
+    const region = await show(overview({ name: "foundry", status: kept }), records);
+    const level = (name: string) => within(region).getByRole("heading", { name }).tagName;
+    expect(level("Status")).toBe("H3");
+    expect(level("foundry")).toBe("H4");
+    expect(level("Foreign claims")).toBe("H5");
+    expect(level("Workspaces still to be removed")).toBe("H5");
+    expect(level("Workspaces the tidy will not archive")).toBe("H4");
+  });
+
   it("shows No factory status yet. with no project and no refusal", async () => {
     const region = await show(overview());
     expect(await within(region).findByText("No factory status yet.")).toBeDefined();
