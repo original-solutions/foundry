@@ -2250,4 +2250,579 @@ exit 0
             assert!(sub.is_hide_set());
         }
     }
+
+    mod review_modes {
+        use super::*;
+
+        const MODE_CHILD: &str = "FOUNDRY_REVIEW_MODES_CHILD";
+        const MODE_CHILD_TEST: &str = "review::tests::review_modes::a_mode_in_a_child_process";
+
+        fn go(f: &Fixture, mode: Mode) -> (u8, String) {
+            go_with(f, mode, &f.tools())
+        }
+
+        fn go_with(f: &Fixture, mode: Mode, tools: &Tools) -> (u8, String) {
+            let path = f.ws.join(".factory").join("review-request.json");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, f.request().to_string()).unwrap();
+            let mut out = Vec::new();
+            let code = run_mode(
+                mode,
+                Path::new(".factory/review-request.json"),
+                &f.ws,
+                tools,
+                &mut out,
+            );
+            (code, String::from_utf8(out).unwrap())
+        }
+
+        fn reviewed_file(f: &Fixture) -> String {
+            fs::read_to_string(f.ws.join(".factory/review-reviewed.txt")).unwrap()
+        }
+
+        fn reviewed(f: &Fixture) {
+            let (code, _) = go(f, Mode::Prepare);
+            assert_eq!(code, 0);
+            let (code, _) = go(f, Mode::Review);
+            assert_eq!(code, 0);
+        }
+
+        fn open_verdict(f: &Fixture) {
+            f.verdict(json!({
+                "status": "open",
+                "round": 3,
+                "score": 3,
+                "head": f.head,
+                "counts": {"blocker": 1, "action": 0},
+                "findings": [
+                    {"id": "F1", "severity": "blocker", "status": "open", "title": "bad", "fix": "fix it", "sites": ["src/a.rs:1"]},
+                ],
+            }));
+            f.canned("post.out", &format!("{URL}\n"));
+        }
+
+        #[test]
+        fn prepare_runs_the_gate_steps_only_and_prints_ready() {
+            let f = fixture();
+            f.done();
+            let (code, printed) = go(&f, Mode::Prepare);
+            assert_eq!(code, 0);
+            assert_eq!(printed, "ready\n");
+            assert!(!f.ws.join(".factory/review-result.txt").exists());
+            assert!(!f.ws.join(".factory/review-reviewed.txt").exists());
+            assert_eq!(fs::read(f.state_file()).unwrap(), b"");
+            assert_eq!(
+                git(&f.ws, &["rev-parse", "refs/heads/review/954-1-2"]),
+                f.head
+            );
+            assert_eq!(f.subs(), ["pr-state"]);
+        }
+
+        #[test]
+        fn prepare_removes_an_earlier_result_and_reviewed_file() {
+            let f = fixture();
+            f.done();
+            fs::create_dir_all(f.ws.join(".factory")).unwrap();
+            fs::write(f.ws.join(".factory/review-result.txt"), "old\n").unwrap();
+            fs::write(f.ws.join(".factory/review-reviewed.txt"), "old\n").unwrap();
+            let (code, _) = go(&f, Mode::Prepare);
+            assert_eq!(code, 0);
+            assert!(!f.ws.join(".factory/review-result.txt").exists());
+            assert!(!f.ws.join(".factory/review-reviewed.txt").exists());
+        }
+
+        type Failure = (Box<dyn Fn() -> Fixture>, u8, &'static str);
+
+        fn failures() -> Vec<Failure> {
+            fn done(f: Fixture) -> Fixture {
+                f.done();
+                f
+            }
+            vec![
+                (
+                    Box::new(|| {
+                        done(fixture_with(&[], |ws| {
+                            fs::write(ws.join(".review.md"), "x\n").unwrap()
+                        }))
+                    }),
+                    13,
+                    "",
+                ),
+                (
+                    Box::new(|| {
+                        let f = done(fixture());
+                        f.canned("pr-state.code", "3");
+                        f
+                    }),
+                    12,
+                    "",
+                ),
+                (
+                    Box::new(|| {
+                        let f = done(fixture());
+                        f.canned("pr-state.out", "not json");
+                        f
+                    }),
+                    4,
+                    "",
+                ),
+                (
+                    Box::new(|| {
+                        let f = done(fixture());
+                        f.canned(
+                            "pr-state.out",
+                            &json!({
+                                "round": 2,
+                                "head": f.head,
+                                "findings": [{"id": "F1", "severity": "blocker", "status": "open"}],
+                            })
+                            .to_string(),
+                        );
+                        f
+                    }),
+                    14,
+                    "round 2 head",
+                ),
+                (
+                    Box::new(|| {
+                        let f = done(fixture());
+                        git(
+                            &f.ws,
+                            &["tag", "review/954-1-2", "refs/remotes/origin/main"],
+                        );
+                        f
+                    }),
+                    5,
+                    "none",
+                ),
+            ]
+        }
+
+        #[test]
+        fn prepare_failures_write_the_result_the_whole_round_writes() {
+            for (make, expected, state) in failures() {
+                let f = make();
+                let (code, printed) = go(&f, Mode::Prepare);
+                assert_eq!(code, expected);
+                assert_eq!(f.result_file(), printed);
+                assert!(
+                    printed.starts_with(&format!("commit: {}\nexit: {expected}\n", f.head)),
+                    "{printed}"
+                );
+                if state.is_empty() {
+                    assert!(!printed.contains("review-gate-state"), "{printed}");
+                } else {
+                    assert!(
+                        printed.contains(&format!("review-gate-state: {state}")),
+                        "{printed}"
+                    );
+                }
+                assert!(!f.subs().iter().any(|s| s == "review" || s == "post"));
+                let g = make();
+                let (whole_code, whole) = g.run();
+                assert_eq!(whole_code, expected);
+                assert_eq!(printed.replace(&f.head, "H"), whole.replace(&g.head, "H"));
+            }
+        }
+
+        #[test]
+        fn prepare_hides_the_token_in_the_result_file() {
+            let token = "ghs_PLANTEDPREPARETOKEN001";
+            let g = fixture();
+            g.done();
+            g.canned(
+                "pr-state.out",
+                &json!({"round": 1, "head": token, "findings": []}).to_string(),
+            );
+            git(
+                &g.ws,
+                &["tag", "review/954-1-2", "refs/remotes/origin/main"],
+            );
+            let tools = Tools {
+                token: Some(token.to_string()),
+                ..g.tools()
+            };
+            let (code, printed) = go_with(&g, Mode::Prepare, &tools);
+            assert_eq!(code, BRANCH_FAILED);
+            assert!(!printed.contains(token), "{printed}");
+            assert!(
+                printed.contains("review-gate-state: round 1 head [hidden] settled 0"),
+                "{printed}"
+            );
+            assert!(!g.result_file().contains(token));
+        }
+
+        #[test]
+        fn prepare_gets_its_own_time_for_pr_state_and_stops_a_slow_step_with_eight() {
+            let f = fixture();
+            f.done();
+            f.canned("pr-state.sleep", "30");
+            let tools = Tools {
+                limit: Duration::from_secs(2),
+                ..f.tools()
+            };
+            let started = std::time::Instant::now();
+            let (code, printed) = go_with(&f, Mode::Prepare, &tools);
+            assert!(started.elapsed() < Duration::from_secs(20));
+            assert_eq!(code, TIMED_OUT);
+            assert_eq!(printed, format!("commit: {}\nexit: 8\n", f.head));
+            assert_eq!(f.result_file(), printed);
+            assert_eq!(PREPARE_TIME, Duration::from_secs(10 * 60));
+            assert_eq!(Mode::Prepare.tools().limit, PREPARE_TIME);
+        }
+
+        #[test]
+        fn review_runs_only_review_with_todays_argv_and_writes_what_it_prints() {
+            let f = fixture();
+            f.done();
+            let (code, _) = go(&f, Mode::Prepare);
+            assert_eq!(code, 0);
+            let (code, printed) = go(&f, Mode::Review);
+            assert_eq!(code, 0);
+            let expected = format!("commit: {}\nexit: 0\n", f.head);
+            assert_eq!(printed, expected);
+            assert_eq!(reviewed_file(&f), expected);
+            assert!(printed.ends_with("exit: 0\n"));
+            assert!(!f.ws.join(".factory/review-result.txt").exists());
+            assert_eq!(f.subs(), ["pr-state", "review"]);
+            let state = f.state_file();
+            let expected_call: Vec<String> = [
+                "-P",
+                "-m",
+                "review_gate",
+                "review",
+                "--format",
+                "plain",
+                "--base",
+                "origin/main",
+                "--head",
+                "review/954-1-2",
+                "--pr",
+                "7",
+                "--state-file",
+                &state,
+                "--out",
+                ".factory/review-out",
+                "--title=feat: a change",
+                "--body=the body",
+            ]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+            assert_eq!(f.calls()[1], expected_call);
+            assert_eq!(f.call_file(1, "pythonpath").as_deref(), f.checkout.to_str());
+        }
+
+        #[test]
+        fn review_removes_an_earlier_reviewed_file_first() {
+            let f = fixture();
+            f.done();
+            let (code, _) = go(&f, Mode::Prepare);
+            assert_eq!(code, 0);
+            fs::write(f.ws.join(".factory/review-reviewed.txt"), "old\n").unwrap();
+            f.canned("review.code", "0");
+            fs::remove_file(f.stub.join("verdict.json")).unwrap();
+            let (code, _) = go(&f, Mode::Review);
+            assert_eq!(code, REVIEW_FAILED);
+            assert_eq!(reviewed_file(&f), format!("commit: {}\nexit: 6\n", f.head));
+        }
+
+        #[test]
+        fn review_maps_the_verdict_to_a_code() {
+            for (status, expected) in [("open", 10u8), ("incomplete", 11), ("odd", 6)] {
+                let f = fixture();
+                f.verdict(json!({
+                    "status": status,
+                    "round": 1,
+                    "score": 3,
+                    "head": f.head,
+                    "counts": {"blocker": 0, "action": 0},
+                    "findings": [],
+                }));
+                let (code, _) = go(&f, Mode::Prepare);
+                assert_eq!(code, 0);
+                let (code, printed) = go(&f, Mode::Review);
+                assert_eq!(code, expected, "{status}");
+                let text = format!("commit: {}\nexit: {expected}\n", f.head);
+                assert_eq!(printed, text);
+                assert_eq!(reviewed_file(&f), text);
+                assert!(!f.ws.join(".factory/review-result.txt").exists());
+            }
+            let f = fixture();
+            let (code, _) = go(&f, Mode::Prepare);
+            assert_eq!(code, 0);
+            let (code, printed) = go(&f, Mode::Review);
+            assert_eq!(code, REVIEW_FAILED);
+            assert!(printed.ends_with("exit: 6\n"));
+        }
+
+        #[test]
+        fn review_out_of_time_is_eight() {
+            let f = fixture();
+            f.done();
+            f.canned("review.sleep", "30");
+            let (code, _) = go(&f, Mode::Prepare);
+            assert_eq!(code, 0);
+            let tools = Tools {
+                limit: POST_TIME + Duration::from_secs(2),
+                ..f.tools()
+            };
+            let started = std::time::Instant::now();
+            let (code, printed) = go_with(&f, Mode::Review, &tools);
+            assert!(started.elapsed() < Duration::from_secs(20));
+            assert_eq!(code, TIMED_OUT);
+            assert_eq!(printed, format!("commit: {}\nexit: 8\n", f.head));
+        }
+
+        #[test]
+        fn review_of_a_branch_that_names_another_commit_is_five_and_runs_nothing() {
+            let f = fixture();
+            f.done();
+            let (code, _) = go(&f, Mode::Prepare);
+            assert_eq!(code, 0);
+            git(
+                &f.ws,
+                &[
+                    "branch",
+                    "--force",
+                    "review/954-1-2",
+                    "refs/remotes/origin/main",
+                ],
+            );
+            let (code, printed) = go(&f, Mode::Review);
+            assert_eq!(code, BRANCH_FAILED);
+            assert_eq!(printed, format!("commit: {}\nexit: 5\n", f.head));
+            assert_eq!(f.subs(), ["pr-state"]);
+        }
+
+        #[test]
+        fn mode_tools_never_hold_a_token_for_review() {
+            assert!(Tools::tokenless().token.is_none());
+            assert_eq!(Mode::Review.tools().limit, LIMIT);
+            assert_eq!(Mode::Post.tools().limit, POST_TIME);
+        }
+
+        #[test]
+        fn a_mode_in_a_child_process() {
+            let Some(mode) = std::env::var_os(MODE_CHILD) else {
+                return;
+            };
+            let (mode, tools) = match mode.to_str() {
+                Some("prepare") => (Mode::Prepare, Tools::system()),
+                Some("post") => (Mode::Post, Tools::system()),
+                _ => (Mode::Review, Tools::system()),
+            };
+            std::process::exit(i32::from(round_here(
+                mode,
+                Path::new(".factory/review-request.json"),
+                &tools,
+            )));
+        }
+
+        fn child_mode(f: &Fixture, mode: &str, token: &str) -> Option<i32> {
+            let path = format!(
+                "{}:{}",
+                f.python.parent().unwrap().display(),
+                std::env::var("PATH").unwrap_or_default()
+            );
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    MODE_CHILD_TEST,
+                    "--exact",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .current_dir(&f.ws)
+                .env(MODE_CHILD, mode)
+                .env("PATH", path)
+                .env("GITHUB_TOKEN", token)
+                .process_group(0)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .code()
+        }
+
+        #[test]
+        fn review_passes_no_token_to_anything_while_prepare_and_post_pass_it_on() {
+            let f = fixture();
+            f.done();
+            let path = f.ws.join(".factory/review-request.json");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, f.request().to_string()).unwrap();
+            assert_eq!(child_mode(&f, "prepare", "tok-from-env"), Some(0));
+            assert_eq!(child_mode(&f, "review", "tok-from-env"), Some(0));
+            assert_eq!(child_mode(&f, "post", "tok-from-env"), Some(0));
+            assert_eq!(f.subs(), ["pr-state", "review", "post"]);
+            assert_eq!(f.call_file(0, "token").as_deref(), Some("tok-from-env"));
+            assert_eq!(f.call_file(1, "token").as_deref(), Some("unset"));
+            assert_eq!(f.call_file(2, "token").as_deref(), Some("tok-from-env"));
+        }
+
+        #[test]
+        fn post_runs_only_post_and_writes_the_whole_rounds_result() {
+            let f = fixture();
+            f.done();
+            reviewed(&f);
+            let (code, printed) = go(&f, Mode::Post);
+            assert_eq!(code, 0);
+            let expected = format!(
+                "commit: {head}\nexit: 0\nreview-gate-state: none\nlast: review-gate: done round 1 score 5/5 head {head} open 0/0 settled 0 comment {URL}\n",
+                head = f.head
+            );
+            assert_eq!(printed, expected);
+            assert_eq!(f.result_file(), expected);
+            assert_eq!(f.subs(), ["pr-state", "review", "post"]);
+            let out = ".factory/review-out".to_string();
+            let expected_call: Vec<String> = [
+                "-P",
+                "-m",
+                "review_gate",
+                "post",
+                "--repo",
+                "o/r",
+                "--pr",
+                "7",
+                "--poster",
+                "factory-bot",
+                "--out",
+                &out,
+            ]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+            assert_eq!(f.calls()[2], expected_call);
+        }
+
+        #[test]
+        fn post_after_open_findings_is_ten_with_a_line_each() {
+            let f = fixture();
+            open_verdict(&f);
+            let (code, _) = go(&f, Mode::Prepare);
+            assert_eq!(code, 0);
+            let (code, _) = go(&f, Mode::Review);
+            assert_eq!(code, 10);
+            let (code, printed) = go(&f, Mode::Post);
+            assert_eq!(code, 10);
+            assert_eq!(
+                printed,
+                format!(
+                    "commit: {head}\nexit: 10\nreview-gate-state: none\nfinding: F1 | blocker | src/a.rs:1 | bad | fix: fix it\nlast: review-gate: open round 3 score 3/5 head {head} open 1/0 settled 0 comment {URL}\n",
+                    head = f.head
+                )
+            );
+            assert_eq!(f.result_file(), printed);
+        }
+
+        #[test]
+        fn post_of_a_moved_head_is_fifteen() {
+            let f = fixture();
+            f.done();
+            reviewed(&f);
+            f.canned("post.out", "stale the head moved\n");
+            f.canned("post.code", "0");
+            let (code, printed) = go(&f, Mode::Post);
+            assert_eq!(code, 15);
+            assert_eq!(
+                printed,
+                format!("commit: {}\nexit: 15\nreview-gate-state: none\n", f.head)
+            );
+        }
+
+        #[test]
+        fn post_of_an_incomplete_or_failed_review_posts_nothing() {
+            for (exit, status) in [(11u8, "incomplete"), (6, "odd")] {
+                let f = fixture();
+                f.verdict(json!({
+                    "status": status,
+                    "round": 1,
+                    "score": 3,
+                    "head": f.head,
+                    "counts": {"blocker": 0, "action": 0},
+                    "findings": [],
+                }));
+                let (code, _) = go(&f, Mode::Prepare);
+                assert_eq!(code, 0);
+                let (code, _) = go(&f, Mode::Review);
+                assert_eq!(code, exit);
+                let (code, printed) = go(&f, Mode::Post);
+                assert_eq!(code, exit);
+                assert_eq!(
+                    printed,
+                    format!(
+                        "commit: {}\nexit: {exit}\nreview-gate-state: none\n",
+                        f.head
+                    )
+                );
+                assert_eq!(f.result_file(), printed);
+                assert_eq!(f.subs(), ["pr-state", "review"]);
+            }
+        }
+
+        #[test]
+        fn post_without_a_matching_reviewed_file_is_two_and_writes_nothing() {
+            let other = "0".repeat(40);
+            for text in [
+                None,
+                Some("garbage\n".to_string()),
+                Some(format!("commit: {other}\nexit: 0\n")),
+                Some("commit: x\nexit: 0\n".to_string()),
+            ] {
+                let f = fixture();
+                f.done();
+                fs::create_dir_all(f.ws.join(".factory")).unwrap();
+                if let Some(text) = text {
+                    fs::write(f.ws.join(".factory/review-reviewed.txt"), text).unwrap();
+                }
+                let (code, printed) = go(&f, Mode::Post);
+                assert_eq!(code, NOT_STARTED);
+                assert_eq!(printed, "");
+                assert!(!f.ws.join(".factory/review-result.txt").exists());
+                assert!(f.calls().is_empty());
+            }
+        }
+
+        #[test]
+        fn post_with_a_state_file_that_does_not_parse_is_four() {
+            let f = fixture();
+            f.done();
+            reviewed(&f);
+            fs::write(f.state_file(), "not json").unwrap();
+            let (code, printed) = go(&f, Mode::Post);
+            assert_eq!(code, STATE_FAILED);
+            assert_eq!(printed, format!("commit: {}\nexit: 4\n", f.head));
+            assert_eq!(f.subs(), ["pr-state", "review"]);
+        }
+
+        #[test]
+        fn the_modes_parse_from_the_command_line() {
+            for (args, mode) in [
+                (vec!["review-round", "req.json"], Mode::Whole),
+                (vec!["review-round", "prepare", "req.json"], Mode::Prepare),
+                (vec!["review-round", "review", "req.json"], Mode::Review),
+                (vec!["review-round", "post", "req.json"], Mode::Post),
+            ] {
+                let mut argv = vec!["foundryd"];
+                argv.extend(args);
+                let parsed = crate::Cli::try_parse_from(argv).unwrap();
+                let crate::Command::ReviewRound { args } = parsed.command else {
+                    panic!("not review-round");
+                };
+                assert_eq!(parse_args(&args), Ok((mode, PathBuf::from("req.json"))));
+            }
+            assert!(parse_args(&["wat".to_string(), "req.json".to_string()]).is_err());
+            assert!(parse_args(&[]).is_err());
+            assert!(crate::Cli::try_parse_from(["foundryd", "review-round"]).is_err());
+            assert!(
+                crate::Cli::try_parse_from(["foundryd", "review-round", "a", "b", "c"]).is_err()
+            );
+            let cli = crate::Cli::command();
+            let sub = cli
+                .get_subcommands()
+                .find(|c| c.get_name() == "review-round")
+                .unwrap();
+            assert!(sub.is_hide_set());
+        }
+    }
 }
