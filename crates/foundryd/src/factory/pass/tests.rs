@@ -1618,6 +1618,25 @@ mod flow_board_fields {
     }
 
     #[test]
+    fn an_issue_its_claim_finds_blocked_by_a_live_depends_on_names_that_blocker() {
+        let mut rig = rig_with_no_builder();
+        rig.hub.ready(5);
+        rig.hub.issue(2, &[]);
+        rig.pass();
+
+        rig.hub
+            .edit(5, |i| i.body = "Do it.\n\n## Depends on\n\n#2\n".into());
+        rig.view = fleet();
+        rig.clock.advance(Duration::from_secs(30));
+        let report = rig.pass();
+        assert!(rig.claimed_issues().is_empty());
+        let waiting = waiting_of(&report, 5);
+        assert!(waiting.reason.ends_with(FROM_TEXT), "{report:?}");
+        assert_eq!(waiting.blocked_by, vec![ours(2)], "{report:?}");
+        assert!(waiting.blockers_read, "{report:?}");
+    }
+
+    #[test]
     fn an_issue_that_waits_before_any_read_says_its_blockers_were_not_read() {
         let mut rig = rig_blocked_by_2();
         rig.fleet_settings(|f| f.paused = true);

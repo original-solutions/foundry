@@ -46,7 +46,7 @@ use crate::factory::github::read::{
     is_branch_path, is_plain_ref_name, is_safe_branch_name, is_utc_second,
 };
 use crate::factory::github::{
-    Claim, FactoryIdentity, IssueDetail, OtherKind, TrackerError, newest_claim,
+    Blocker, Claim, FactoryIdentity, IssueDetail, OtherKind, TrackerError, newest_claim,
 };
 use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, Outcome, ResumedFrom, names,
@@ -117,6 +117,10 @@ pub enum ClaimOutcome {
     Claimed { run: RunId },
     /// The issue was not ours to take. Nothing was written anywhere.
     Skipped { reason: String },
+    Blocked {
+        reason: String,
+        blockers: Vec<Blocker>,
+    },
     /// The issue was `ready` but not approved, so it went back to `factory:proposed` with one
     /// fixed comment, and no run was made.
     Refused { reason: String },
@@ -170,8 +174,9 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
     // that added a blocker since is not claimed past. No extra call is made for the body.
     let blockers = ctx.tracker()?.text_blockers(repo, issue, &detail.body)?;
     if !blockers.is_empty() {
-        return Ok(ClaimOutcome::Skipped {
+        return Ok(ClaimOutcome::Blocked {
             reason: blocked_by(repo, &blockers, FROM_TEXT),
+            blockers,
         });
     }
     // Before the claim: nothing is written for an issue that is not approved except the

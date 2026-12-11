@@ -1734,20 +1734,26 @@ impl<'a, 'w> Pass<'a, 'w> {
             let n = issue.number;
             self.titles.insert(n, issue.title.clone());
             let of_issue: Vec<&Known> = known.iter().filter(|k| k.info.id.issue() == n).collect();
-            let wait = |pass: &mut Self, reason: String| {
-                let read = pass.memo.blockers.get(&n);
+            let wait_on = |pass: &mut Self, reason: String, blockers: Option<&[Blocker]>| {
                 let waiting = Waiting {
                     issue: n,
                     title: issue.title.clone(),
                     reason,
                     run: None,
                     high_priority: high_priority(&issue),
-                    blocked_by: read
-                        .map_or_else(Vec::new, |kept| issue_refs(&repo, &kept.found.blockers)),
-                    blockers_read: read.is_some(),
+                    blocked_by: blockers.map_or_else(Vec::new, |found| issue_refs(&repo, found)),
+                    blockers_read: blockers.is_some(),
                 };
                 pass.report.waiting.push(waiting.clone());
                 pass.results.ready.push(waiting);
+            };
+            let wait = |pass: &mut Self, reason: String| {
+                let read = pass
+                    .memo
+                    .blockers
+                    .get(&n)
+                    .map(|kept| kept.found.blockers.clone());
+                wait_on(pass, reason, read.as_deref());
             };
             // The issue waits for want of a slot or a machine: the one way to set `left`.
             let mut leave = |pass: &mut Self, reason: String| {
@@ -1996,6 +2002,11 @@ impl<'a, 'w> Pass<'a, 'w> {
                     book.unclaimed(ticket);
                     give_back(book);
                     wait(self, reason);
+                }
+                ClaimOutcome::Blocked { reason, blockers } => {
+                    book.unclaimed(ticket);
+                    give_back(book);
+                    wait_on(self, reason, Some(&blockers));
                 }
                 ClaimOutcome::Refused { .. } | ClaimOutcome::Abandoned { .. } => {
                     book.unclaimed(ticket);
