@@ -2232,6 +2232,129 @@ pub(crate) mod tests {
                 TODAYS_WAITING
             );
         }
+
+        const STAGE_KEYS: [&str; 6] = [
+            "claimed_at",
+            "built_at",
+            "gate_at",
+            "held_since",
+            "title",
+            "typical_minutes",
+        ];
+
+        fn without_stage_keys(value: &mut serde_json::Value) {
+            let fields = value.as_object_mut().unwrap();
+            for key in STAGE_KEYS {
+                fields.remove(key);
+            }
+        }
+
+        fn has_no_stage_keys(value: &serde_json::Value) -> bool {
+            let fields = value.as_object().unwrap();
+            STAGE_KEYS.iter().all(|key| !fields.contains_key(*key))
+        }
+
+        fn bare_run() -> LiveRun {
+            LiveRun {
+                claimed_at: None,
+                built_at: None,
+                gate_at: None,
+                ..status().runs[0].clone()
+            }
+        }
+
+        fn bare_held() -> HeldUp {
+            HeldUp {
+                held_since: None,
+                title: None,
+                ..status().held_up[0].clone()
+            }
+        }
+
+        fn bare_status() -> FactoryStatus {
+            FactoryStatus {
+                typical_minutes: None,
+                runs: vec![bare_run()],
+                held_up: vec![bare_held()],
+                ..status()
+            }
+        }
+
+        #[test]
+        fn a_live_run_with_its_stage_times_set_round_trips() {
+            let run = LiveRun {
+                claimed_at: Some(1_000),
+                built_at: Some(2_000),
+                gate_at: Some(3_000),
+                ..bare_run()
+            };
+            assert_round_trip(&run);
+            let json = serde_json::to_value(&run).unwrap();
+            assert_eq!(json["claimed_at"], 1_000, "{json}");
+            assert_eq!(json["built_at"], 2_000, "{json}");
+            assert_eq!(json["gate_at"], 3_000, "{json}");
+        }
+
+        #[test]
+        fn a_held_run_with_its_start_and_title_set_round_trips() {
+            let held = HeldUp {
+                held_since: Some(4_000),
+                title: Some("feat: the clock".into()),
+                ..bare_held()
+            };
+            assert_round_trip(&held);
+            let json = serde_json::to_value(&held).unwrap();
+            assert_eq!(json["held_since"], 4_000, "{json}");
+            assert_eq!(json["title"], "feat: the clock", "{json}");
+        }
+
+        #[test]
+        fn a_status_with_its_typical_minutes_set_round_trips() {
+            let status = FactoryStatus {
+                typical_minutes: Some(53),
+                ..bare_status()
+            };
+            assert_round_trip(&status);
+            let json = serde_json::to_value(&status).unwrap();
+            assert_eq!(json["typical_minutes"], 53, "{json}");
+        }
+
+        #[test]
+        fn json_written_before_the_stage_fields_reads_them_as_none() {
+            let mut run = serde_json::to_value(bare_run()).unwrap();
+            without_stage_keys(&mut run);
+            let read: LiveRun = serde_json::from_value(run).unwrap();
+            assert_eq!(read, bare_run());
+            assert_eq!(
+                (read.claimed_at, read.built_at, read.gate_at),
+                (None, None, None)
+            );
+
+            let mut held = serde_json::to_value(bare_held()).unwrap();
+            without_stage_keys(&mut held);
+            let read: HeldUp = serde_json::from_value(held).unwrap();
+            assert_eq!(read, bare_held());
+            assert_eq!((read.held_since, read.title), (None, None));
+
+            let mut status = serde_json::to_value(bare_status()).unwrap();
+            without_stage_keys(&mut status);
+            let read: FactoryStatus = serde_json::from_value(status).unwrap();
+            assert_eq!(read, bare_status());
+            assert_eq!(read.typical_minutes, None);
+        }
+
+        #[test]
+        fn values_whose_stage_fields_are_none_write_none_of_their_keys() {
+            assert!(has_no_stage_keys(
+                &serde_json::to_value(bare_run()).unwrap()
+            ));
+            assert!(has_no_stage_keys(
+                &serde_json::to_value(bare_held()).unwrap()
+            ));
+            assert!(has_no_stage_keys(
+                &serde_json::to_value(bare_status()).unwrap()
+            ));
+        }
     }
 
     #[test]

@@ -4983,6 +4983,72 @@ mod tests {
         }
 
         #[test]
+        fn keeps_the_time_of_the_first_pr_opened() {
+            let seen = seen_of(&[
+                line(3, "pr_opened", json!({"pr": 12, "url": "u"})),
+                line(4, "pr_opened", json!({"pr": 13, "url": "v"})),
+            ]);
+            assert_eq!(seen.pr_opened_ms, Some(3));
+            assert_eq!(seen_of(&[]).pr_opened_ms, None);
+        }
+
+        #[test]
+        fn keeps_the_time_of_the_newest_pr_adopted() {
+            let seen = seen_of(&[
+                line(
+                    3,
+                    "pr_adopted",
+                    json!({"pr": 12, "branch": "b", "run": "r"}),
+                ),
+                line(
+                    6,
+                    "pr_adopted",
+                    json!({"pr": 12, "branch": "b", "run": "r"}),
+                ),
+            ]);
+            assert_eq!(seen.pr_adopted_ms, Some(6));
+            assert_eq!(seen_of(&[]).pr_adopted_ms, None);
+        }
+
+        #[test]
+        fn keeps_the_time_of_the_newest_gate_checkout() {
+            let seen = seen_of(&[
+                line(
+                    3,
+                    "gate_checkout",
+                    json!({"attempt": 1, "dir": "/d", "sha": "a1", "base_sha": "b1"}),
+                ),
+                line(
+                    8,
+                    "gate_checkout",
+                    json!({"attempt": 2, "dir": "/d", "sha": "a2", "base_sha": "b1"}),
+                ),
+            ]);
+            assert_eq!(seen.gate_checkout_ms, Some(8));
+            assert_eq!(seen_of(&[]).gate_checkout_ms, None);
+        }
+
+        #[test]
+        fn keeps_the_time_of_the_newest_stuck() {
+            let seen = seen_of(&[
+                line(3, "stuck", json!({"reason": "first"})),
+                line(7, "stuck", json!({"reason": "second"})),
+            ]);
+            assert_eq!(seen.stuck_ms, Some(7));
+            assert_eq!(seen_of(&[]).stuck_ms, None);
+        }
+
+        #[test]
+        fn keeps_the_time_of_the_newest_questions_posted() {
+            let seen = seen_of(&[
+                line(3, "questions_posted", json!({"questions": "q"})),
+                line(9, "questions_posted", json!({"questions": "r"})),
+            ]);
+            assert_eq!(seen.questions_ms, Some(9));
+            assert_eq!(seen_of(&[]).questions_ms, None);
+        }
+
+        #[test]
         fn a_rate_limited_resume_moves_the_model_on_the_same_instance() {
             let seen = seen_of(&[
                 line(
