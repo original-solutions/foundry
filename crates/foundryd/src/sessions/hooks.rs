@@ -170,7 +170,8 @@ fn note(inner: &Inner, live: &Live, payload: &serde_json::Value) {
 
 /// Applies `hook` to the session, trying again for [`KEEP_TRYING_FOR`] while the store does not
 /// take it, and gives the answer for the hook command. A factory session's hook is prepared
-/// once, whatever the tries; a session that is no factory session just takes the event.
+/// once, whatever the tries; a person's session takes the event, and its prompt also records
+/// the Claude conversation, its transcript, and the workspace's folder when it has none.
 async fn apply(
     inner: &Inner,
     live: &Arc<Live>,
