@@ -574,6 +574,10 @@ mod tests {
             at(format!("/api/terminals/{id}/tail")),
             Some(Worker::Tail(t))
         );
+        let review = at(format!("/api/workspaces/{id}/factory/review"));
+        assert_eq!(review, Some(Worker::Review(w)));
+        let state = at(format!("/api/workspaces/{id}/factory/review/state"));
+        assert_eq!(state, Some(Worker::ReviewState(w)));
         for other in [
             "/api/state".to_owned(),
             format!("/api/workspaces/{id}"),
@@ -594,6 +598,10 @@ mod tests {
             "/api/sessions/not-an-id/rename".to_owned(),
             format!("/api/sessions/{id}/rename/more"),
             format!("/api/terminals/{id}/tail/more"),
+            "/api/workspaces/not-an-id/factory/review".to_owned(),
+            "/api/workspaces/not-an-id/factory/review/state".to_owned(),
+            format!("/api/workspaces/{id}/factory/review/more"),
+            format!("/api/workspaces/{id}/factory/review/state/more"),
         ] {
             assert!(target(&other).is_none(), "{other}");
         }
@@ -663,6 +671,13 @@ mod tests {
         ] {
             assert!(!carries(&other), "{other}");
         }
+    }
+
+    #[test]
+    fn the_review_routes_are_mounted_and_read_as_their_workers() {
+        assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review"));
+        assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review/state"));
+        assert_eq!(WORKER_ROUTES.len(), 9);
     }
 
     #[test]

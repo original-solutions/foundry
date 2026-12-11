@@ -905,6 +905,87 @@ mod tests {
         }
     }
 
+    mod review_session {
+        use super::*;
+        use crate::factory::worker::{ReviewStart, ReviewState};
+        use crate::workspaces::ReviewSetup;
+
+        const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+        #[test]
+        fn a_review_start_is_the_review_route_with_the_project_the_model_the_effort_and_the_setup() {
+            let id = uuid::Uuid::from_u128(0x55);
+            let request = review_start_request(
+                WorkspaceId(id),
+                &ReviewStart {
+                    project: foundry_proto::ids::ProjectId(id),
+                    model: "opus".into(),
+                    effort: "high".into(),
+                    review: ReviewSetup {
+                        head: HEAD.into(),
+                        token: "ghs_x".into(),
+                        ..ReviewSetup::default()
+                    },
+                },
+            );
+
+            assert_eq!(request.path, format!("/api/workspaces/{id}/factory/review"));
+            let body = request.body.unwrap();
+            let mut keys: Vec<&String> = body.as_object().unwrap().keys().collect();
+            keys.sort();
+            assert_eq!(keys, ["effort", "model", "project", "review"]);
+            assert_eq!(body["review"]["head"], HEAD);
+            assert_eq!(body["review"]["token"], "ghs_x");
+        }
+
+        #[test]
+        fn a_review_state_read_is_the_state_route_with_the_commit() {
+            let id = uuid::Uuid::from_u128(0x55);
+
+            assert_eq!(
+                review_state_request(WorkspaceId(id), HEAD),
+                Request {
+                    path: format!("/api/workspaces/{id}/factory/review/state"),
+                    body: Some(serde_json::json!({ "commit": HEAD })),
+                }
+            );
+        }
+
+        #[test]
+        fn a_started_round_is_a_2xx_and_any_other_answer_is_a_failure_with_the_owners_words() {
+            assert_eq!(review_started(&answer(202, "")), Ok(()));
+            assert_eq!(
+                review_started(&answer(409, r#"{"error":"a session runs"}"#)),
+                Err(WorkerError::Failed("a session runs".into()))
+            );
+        }
+
+        #[test]
+        fn each_state_is_read_and_a_refusal_or_an_unreadable_answer_is_a_failure() {
+            for (text, state) in [
+                ("running", ReviewState::Running),
+                ("done", ReviewState::Done),
+                ("lost", ReviewState::Lost),
+                ("timed_out", ReviewState::TimedOut),
+            ] {
+                let body = format!(r#"{{"state":"{text}"}}"#);
+                assert_eq!(review_state_read(&answer(200, &body)), Ok(state), "{text}");
+            }
+            assert_eq!(
+                review_state_read(&answer(404, r#"{"error":"no workspace"}"#)),
+                Err(WorkerError::Failed("no workspace".into()))
+            );
+            assert!(matches!(
+                review_state_read(&answer(200, r#"{"state":"odd"}"#)),
+                Err(WorkerError::Failed(_))
+            ));
+            assert!(matches!(
+                review_state_read(&answer(200, "not json")),
+                Err(WorkerError::Failed(_))
+            ));
+        }
+    }
+
     mod factory_file {
         use super::*;
 

@@ -3812,6 +3812,107 @@ mod tests {
         }
     }
 
+    mod review_session {
+        use super::*;
+        use crate::workspaces::ReviewSetup;
+
+        const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+        fn start(token: &str) -> ReviewStart {
+            ReviewStart {
+                project: project(1),
+                model: "m".into(),
+                effort: "high".into(),
+                review: ReviewSetup {
+                    head: HEAD.into(),
+                    token: token.into(),
+                    ..ReviewSetup::default()
+                },
+            }
+        }
+
+        #[test]
+        fn a_review_start_never_prints_its_token() {
+            let shown = format!("{:?}", start("ghs_secret_token_value"));
+
+            assert!(!shown.contains("ghs_secret_token_value"), "{shown}");
+            assert!(shown.contains(HEAD), "{shown}");
+        }
+
+        #[test]
+        fn a_review_state_is_a_snake_case_string() {
+            for (state, text) in [
+                (ReviewState::Running, "running"),
+                (ReviewState::Done, "done"),
+                (ReviewState::Lost, "lost"),
+                (ReviewState::TimedOut, "timed_out"),
+            ] {
+                assert_eq!(serde_json::to_value(state).unwrap(), text);
+                assert_eq!(
+                    serde_json::from_value::<ReviewState>(serde_json::json!(text)).unwrap(),
+                    state
+                );
+            }
+        }
+
+        #[test]
+        fn the_fake_records_a_start_without_its_token_and_answers_from_its_script() {
+            let fake = FakeWorker::new();
+            let ws = WorkspaceId(id(5));
+            fake.on_start_review(Err(WorkerError::Failed("no".into())));
+            fake.on_review_state(Ok(ReviewState::Done));
+
+            let first = fake.start_review(ws, start("ghs_secret_token_value"));
+            let second = fake.start_review(ws, start("ghs_secret_token_value"));
+            let state = fake.review_state(ws, HEAD);
+            let after = fake.review_state(ws, HEAD);
+
+            assert_eq!(first, Err(WorkerError::Failed("no".into())));
+            assert_eq!(second, Ok(()));
+            assert_eq!(state, Ok(ReviewState::Done));
+            assert_eq!(after, Ok(ReviewState::Running));
+            assert_eq!(
+                fake.calls(),
+                vec![
+                    Call::StartReview {
+                        workspace: ws,
+                        head: HEAD.into()
+                    },
+                    Call::StartReview {
+                        workspace: ws,
+                        head: HEAD.into()
+                    },
+                    Call::ReviewState {
+                        workspace: ws,
+                        commit: HEAD.into()
+                    },
+                    Call::ReviewState {
+                        workspace: ws,
+                        commit: HEAD.into()
+                    },
+                ]
+            );
+            assert!(!format!("{:?}", fake.calls()).contains("ghs_secret_token_value"));
+        }
+
+        #[test]
+        fn routed_asks_the_fleet_for_a_workspace_no_host_owns() {
+            let fleet = FakeWorker::new();
+            fleet.on_review_state(Ok(ReviewState::Lost));
+            let routed = Routed {
+                fleet: &fleet,
+                host: None,
+            };
+
+            let started = routed.start_review(WorkspaceId(id(5)), start("t"));
+            let state = routed.review_state(WorkspaceId(id(5)), HEAD);
+
+            assert_eq!(started, Ok(()));
+            assert_eq!(state, Ok(ReviewState::Lost));
+            assert_eq!(fleet.calls().len(), 2);
+        }
+    }
+
     mod factory_file {
         use super::*;
 
