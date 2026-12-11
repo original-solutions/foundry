@@ -114,6 +114,7 @@ describe("flow card session rows", () => {
     const row = rows(show(runCard(item, "gate", { terminals: [sessionRow("idle")] })))[0];
     expect(within(row).getByText("Gate · attempt 2").className).toContain("text-(--flow-muted)");
     expect(dot(row).className).toContain("bg-(--flow-warn)");
+    expect(within(row).queryByText("14m")).toBeNull();
   });
 
   it("shows the session's own label while its run waits for a gate slot", () => {
@@ -239,6 +240,22 @@ describe("flow card meta", () => {
     expect(within(m).getByText("vw-3 waits on a template")).toBeDefined();
   });
 
+  it("shows only a Vims run's host workspace when it waits on nothing", () => {
+    const m = meta(show(runCard(liveRun({ host: { kind: "vims", workspace: "vw-3", unreachable: false } }), "building")));
+    expect(within(m).getByText("vw-3")).toBeDefined();
+  });
+
+  it("shows a manual card's machine on the left and nothing on the right", () => {
+    const m = meta(show(placed({ workspaces: [{ workspace: view(), machine: studio }] })));
+    expect(within(m).getByText("foundry-studio")).toBeDefined();
+    expect(m.children).toHaveLength(1);
+  });
+
+  it("starts with the gate attempt, not a separator, when the run's machine is unknown", () => {
+    const m = meta(show(runCard(liveRun({ machine: "gone", step: "pr-open", gating: true, holds_gate: true, gate_retries_used: 0 }), "gate")));
+    expect(within(m).getByText("attempt 1")).toBeDefined();
+  });
+
   it("adds the attempt while gating", () => {
     const m = meta(show(runCard(liveRun({ step: "pr-open", gating: true, holds_gate: true, gate_retries_used: 2, minutes_used: 9 }), "gate")));
     expect(within(m).getByText("foundry-studio · attempt 3")).toBeDefined();
@@ -306,6 +323,10 @@ describe("flow card progress", () => {
     const fill = bar(show(runCard(liveRun({ step: "pr-open", gating: true, holds_gate: true, minutes_used: 6 }), "gate"), { typical: 60 }))?.firstElementChild as HTMLElement;
     expect(fill.style.width).toBe("10%");
     expect(fill.className).toContain("bg-(--flow-warn)");
+  });
+
+  it("has no bar in Ready for merge", () => {
+    expect(bar(show(runCard(liveRun({ step: "pr-open", minutes_used: 15 }), "merge"), { typical: 60 }))).toBeNull();
   });
 
   it("has no bar when the project has no typical time", () => {

@@ -75,7 +75,8 @@ function Meta({ card, machines }: { card: Placed; machines: MachineView[] }) {
       left = "waiting for a feedback slot";
     } else {
       const where = live.host?.kind === "vims" ? `${live.host.workspace}${live.host.waits_on ? ` waits on ${live.host.waits_on}` : ""}` : (machines.find((m) => m.id === live.machine)?.name ?? "");
-      left = `${where}${card.column === "gate" ? ` · attempt ${live.gate_retries_used + 1}` : card.column === "merge" ? " · gate passed" : ""}`;
+      const step = card.column === "gate" ? `attempt ${live.gate_retries_used + 1}` : card.column === "merge" ? "gate passed" : "";
+      left = [where, step].filter(Boolean).join(" · ");
     }
     if (right === null) right = ageText(live.minutes_used * 60_000);
   } else {

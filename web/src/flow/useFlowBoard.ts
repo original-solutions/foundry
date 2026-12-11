@@ -39,7 +39,7 @@ export function useFlowBoard(): FlowBoard {
   const { ids, byWorkspace } = useMemo(() => recordVersions(records), [records]);
   const manual = useMemo(() => manualWorkspaces(machines, statuses, hostSessions, hostWorkspaces), [machines, statuses, hostSessions, hostWorkspaces]);
   const reads = useQueries({
-    queries: manual.map((ws) => ({ ...shippingQuery(ws), staleTime: Infinity, refetchOnMount: false, refetchOnWindowFocus: false, refetchOnReconnect: false })),
+    queries: manual.map((ws) => ({ ...shippingQuery(ws), staleTime: Infinity, retry: false, refetchOnMount: false, refetchOnWindowFocus: false, refetchOnReconnect: false })),
   });
   const stamp = JSON.stringify(manual.map((ws) => [ws, byWorkspace.get(ws) ?? 0]));
   useEffect(() => {

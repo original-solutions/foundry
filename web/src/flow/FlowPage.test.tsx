@@ -680,6 +680,7 @@ describe("flow PR reads", () => {
   function Harness() {
     const [version, setVersion] = useState(1);
     const [, setTick] = useState(0);
+    const [late, setLate] = useState(false);
     const machines = [machine(ME, "studio", { workspaces: [manualView("w1", "first"), manualView("w2", "fac", "working", { factory: { run: "o__r__1__1" } })] })];
     const records = [
       workspace(ME, "w1", "first"),
@@ -697,10 +698,14 @@ describe("flow PR reads", () => {
         <button type="button" onClick={() => setTick((t) => t + 1)}>
           Rerender
         </button>
+        <button type="button" onClick={() => setLate(true)}>
+          Mount
+        </button>
         {withFleet(
           <Shell.Provider value={noShell}>
             <FlowRoute />
             <Probe />
+            {late && <Probe />}
           </Shell.Provider>,
           fleet({ factory: busy, records }, { machines }),
         )}
@@ -716,6 +721,12 @@ describe("flow PR reads", () => {
     await renderApp(<Harness />, "/flow");
     await waitFor(() => expect(reads("w1")).toBe(1));
     fireEvent.click(screen.getByRole("button", { name: "Rerender" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mount" }));
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("online"));
+    });
     await new Promise((r) => setTimeout(r, 20));
     expect(reads("w1")).toBe(1);
     fireEvent.click(screen.getByRole("button", { name: "Bump" }));
@@ -725,6 +736,18 @@ describe("flow PR reads", () => {
     await act(async () => {});
     expect(reads("w1")).toBe(2);
     expect(reads("w2")).toBe(0);
+  });
+
+  it("reads a failed PR once, with no retry", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(503, { error: "offline" }) });
+    const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
+    await renderApp(<Harness />, "/flow");
+    await waitFor(() => expect(reads("w1")).toBe(1));
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(reads("w1")).toBe(1);
   });
 
   it("reads the PR of a manual task relayed from a host, and not of one being removed", async () => {

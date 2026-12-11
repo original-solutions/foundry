@@ -159,7 +159,7 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
    | `working`, `starting` | `Working`, `Starting` | `flow-accent` |
    | `waiting_for_you` | `Waiting for you` | `flow-warn` |
    | `failed`, `stuck` | `Failed`, `Stuck` | `flow-err` |
-   | its run holds a gate slot (`holds_gate`) | `Gate · attempt {gate_retries_used + 1}`, with no age | dot `flow-warn`, label `flow-muted` |
+   | its run is in Gate and holds a gate slot (`holds_gate`) | `Gate · attempt {gate_retries_used + 1}`, with no age | dot `flow-warn`, label `flow-muted` |
    | its run is in Ready for merge and the session is idle | `Done` | `flow-ok` |
    | `idle`, `finished`, `unreachable` | `Idle`, `Ended`, `Unreachable` | dot `flow-dim`, label `flow-muted` |
 
