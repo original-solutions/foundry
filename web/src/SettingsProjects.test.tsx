@@ -1714,6 +1714,70 @@ describe("SettingsProjects: factory config", () => {
     expect(propose().disabled).toBe(false);
   });
 
+  it("holds Propose change for the same text after a 409 that says the proposal may have run, and does not read the config again", async () => {
+    const said = "gh: Bad credentials (HTTP 401): branch foundry/config-1 may hold the change, and a pull request from it may be open: look for both on GitHub before proposing again";
+    const daemon = await showConfig({ [`POST ${path}`]: () => json(409, { error: said, reason: "may_have_run" }) });
+    edit();
+    fireEvent.click(propose());
+    before(area(), await within(block("foundry")).findByText(said));
+    expect(propose().disabled).toBe(true);
+    expect(daemon.reads.filter((c) => c.url === path && c.method === "GET")).toHaveLength(1);
+    edit(`${edited}# more\n`);
+    expect(propose().disabled).toBe(false);
+  });
+
+  it("still shows a proposal sent before the row closed, and holds its text, when the row opens again", async () => {
+    let answer: (response: Response) => void = () => {};
+    const daemon = await showConfig({ [`POST ${path}`]: () => new Promise<Response>((resolve) => (answer = resolve)) });
+    edit();
+    fireEvent.click(propose());
+    await waitFor(() => expect(posts(configReads(daemon.reads))).toHaveLength(1));
+    openRuns("foundry");
+    openRuns("foundry");
+    await waitFor(() => expect(area().value).toBe(loaded.text));
+    edit();
+    expect(propose().disabled).toBe(true);
+    openRuns("foundry");
+    await act(async () => answer(json(200, { url: "https://github.com/o/foundry/pull/42", number: 42 })));
+    openRuns("foundry");
+    await waitFor(() => expect(area().value).toBe(loaded.text));
+    const opened = within(block("foundry")).getByText("Pull request opened:");
+    expect(within(opened.parentElement!).getByRole("link", { name: "PR #42" })).toBeDefined();
+    edit();
+    expect(propose().disabled).toBe(true);
+    fireEvent.click(propose());
+    expect(posts(configReads(daemon.reads))).toHaveLength(1);
+    edit(`${edited}# more\n`);
+    expect(propose().disabled).toBe(false);
+  });
+
+  it("still says a proposal may have run, and holds its text, after the row closes and opens again", async () => {
+    const lost = "github said: Internal Server Error";
+    await showConfig({ [`POST ${path}`]: () => json(500, { error: lost }) });
+    edit();
+    fireEvent.click(propose());
+    await within(block("foundry")).findByText(lost);
+    openRuns("foundry");
+    openRuns("foundry");
+    await waitFor(() => expect(area().value).toBe(loaded.text));
+    expect(within(block("foundry")).getByText(lost)).toBeDefined();
+    edit();
+    expect(propose().disabled).toBe(true);
+  });
+
+  it("drops a refusal that says nothing ran once the row closes and opens again", async () => {
+    await showConfig({ [`POST ${path}`]: () => json(422, { error: "nothing changed" }) });
+    edit();
+    fireEvent.click(propose());
+    await within(block("foundry")).findByText("nothing changed");
+    openRuns("foundry");
+    openRuns("foundry");
+    await waitFor(() => expect(area().value).toBe(loaded.text));
+    expect(within(block("foundry")).queryByText("nothing changed")).toBeNull();
+    edit();
+    expect(propose().disabled).toBe(false);
+  });
+
   it("says a proposal whose answer never arrived may have opened a pull request, and holds Propose change for that text", async () => {
     await showConfig({
       [`POST ${path}`]: () => {

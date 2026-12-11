@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQuery, useQueryClient, type MutationState } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Popover } from "radix-ui";
 import { Fragment, useId, useRef, useState, type FC, type FormEvent, type ReactNode, type Ref } from "react";
@@ -664,17 +664,25 @@ const unanswered = "the answer did not arrive, so a pull request may have been o
 class ConfigRefusal extends Error {
   readonly lines: string[];
   readonly status: number | undefined;
-  constructor(lines: string[], status: number | undefined) {
+  readonly reason: string | undefined;
+  constructor(lines: string[], status: number | undefined, reason?: string) {
     super(lines.join("\n"));
     this.lines = lines;
     this.status = status;
+    this.reason = reason;
   }
   get mayHaveRun() {
-    return this.status === undefined || (this.status >= 500 && this.status !== 503);
+    return this.reason === "may_have_run" || this.status === undefined || (this.status >= 500 && this.status !== 503);
   }
 }
 
+const mayHaveRun = (error: Error | null) => error instanceof ConfigRefusal && error.mayHaveRun;
+
 type Proposal = { text: string; head: string };
+
+type Proposing = Pick<MutationState<ConfigProposed, Error, Proposal>, "status" | "data" | "error" | "variables">;
+
+const proposeKey = (project: string) => ["factory-config-propose", project];
 
 async function readFactoryConfig(project: string): Promise<FactoryConfig> {
   return (await get(configPath(project))) as unknown as FactoryConfig;
@@ -690,7 +698,8 @@ async function proposeFactoryConfig(project: string, proposal: Proposal): Promis
   const { status, json } = answer;
   if (status === 200) return json as unknown as ConfigProposed;
   const problems = Array.isArray(json.errors) ? json.errors.filter(isProblem) : [];
-  throw new ConfigRefusal(problems.length > 0 ? problems.map(problemLine) : [refusedBy(status, json).message], status);
+  const refusal = refusedBy(status, json);
+  throw new ConfigRefusal(problems.length > 0 ? problems.map(problemLine) : [refusal.message], status, refusal.reason);
 }
 
 function FactoryConfigBlock({ project }: { project: Project }) {
@@ -734,19 +743,24 @@ function ConfigEditor({ project, loaded, onMoved }: { project: Project; loaded: 
       setHeld(text);
     }
   }
+  const mutationKey = proposeKey(project.id);
   const propose = useMutation({
+    mutationKey,
+    gcTime: Infinity,
     mutationFn: (proposal: Proposal) => proposeFactoryConfig(project.id, proposal),
-    onSuccess: (_, proposal) => {
-      setHeld(proposal.text);
+    onSuccess: () => {
+      setHeld(undefined);
       setChanged(undefined);
     },
-    onError: (error, proposal) => {
-      if (!(error instanceof ConfigRefusal)) return;
-      if (error.mayHaveRun) setHeld(proposal.text);
-      if (error.status === 409) onMoved();
+    onError: (error) => {
+      if (error instanceof ConfigRefusal && error.status === 409 && !error.mayHaveRun) onMoved();
     },
   });
-  const refusal = propose.error ? (propose.error instanceof ConfigRefusal ? propose.error.lines : [propose.error.message]) : [];
+  const latest = useMutationState<Proposing>({ filters: { mutationKey }, select: ({ state }) => state as Proposing }).at(-1);
+  const lasting = latest && (latest.status === "pending" || latest.status === "success" || (latest.status === "error" && mayHaveRun(latest.error)));
+  const shown: Proposing | undefined = propose.status !== "idle" ? propose : lasting ? latest : undefined;
+  const proposed = shown && (shown.status === "success" || mayHaveRun(shown.error)) ? shown.variables?.text : undefined;
+  const refusal = shown?.error ? (shown.error instanceof ConfigRefusal ? shown.error.lines : [shown.error.message]) : [];
   return (
     <>
       {loaded.errors.length > 0 && (
@@ -783,16 +797,16 @@ function ConfigEditor({ project, loaded, onMoved }: { project: Project; loaded: 
           </pre>
         </div>
       )}
-      {propose.isSuccess && (
+      {shown?.status === "success" && shown.data && (
         <p className="mt-1 flex items-center gap-1.5 text-xs text-neutral-300">
           <span>Pull request opened:</span>
-          <PrLink url={propose.data.url} number={propose.data.number} />
+          <PrLink url={shown.data.url} number={shown.data.number} />
         </p>
       )}
       <div className="mt-2 flex justify-end">
         <button
           type="button"
-          disabled={text === loaded.text || propose.isPending || text === held}
+          disabled={text === loaded.text || shown?.status === "pending" || text === held || text === proposed}
           onClick={() => propose.mutate({ text, head: loaded.head })}
           className={primaryButton}
         >

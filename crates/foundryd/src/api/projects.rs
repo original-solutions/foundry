@@ -298,21 +298,33 @@ async fn propose_config(
         Ok(proposed) => Ok(Json(proposed).into_response()),
         Err(Proposing::Refused(refused)) => Err(refused),
         Err(Proposing::Failed(e)) => Err(tracker_refused(retrier, &e)),
-        Err(Proposing::Unopened { branch, failed }) => Err(ApiError::Rejected(
+        Err(Proposing::Unopened { branch, failed }) => Ok(may_have_run(
             status_of(&failed),
-            retrier.hide(&format!(
+            &retrier.hide(&format!(
                 "{failed}: no pull request was opened, and branch {branch} may have been made: \
                  look for it on GitHub before proposing again"
             )),
         )),
-        Err(Proposing::Left { branch, failed }) => Err(ApiError::Rejected(
+        Err(Proposing::Left { branch, failed }) => Ok(may_have_run(
             status_of(&failed),
-            retrier.hide(&format!(
+            &retrier.hide(&format!(
                 "{failed}: branch {branch} may hold the change, and a pull request from it may \
                  be open: look for both on GitHub before proposing again"
             )),
         )),
     }
+}
+
+fn may_have_run(status: StatusCode, message: &str) -> Response {
+    let message = redact(message);
+    if status.is_server_error() {
+        tracing::warn!("api: {message}");
+    }
+    (
+        status,
+        Json(serde_json::json!({ "error": message, "reason": "may_have_run" })),
+    )
+        .into_response()
 }
 
 async fn config_target(configs: &Configs, id: &str) -> Result<Target, ApiError> {
@@ -372,15 +384,14 @@ async fn reach(
                 .await
             {
                 Ok(answer) => answered(answer),
-                Err(CallError::Lost(name)) if body.is_some() => ApiError::Rejected(
+                Err(CallError::Lost(name)) if body.is_some() => may_have_run(
                     StatusCode::GATEWAY_TIMEOUT,
-                    redact(&format!(
+                    &format!(
                         "the link to {name} went down before it answered, so the proposal may have \
                      run there: a foundry/config-* branch and a pull request from it may be open; \
                      look for both on GitHub before proposing again"
-                    )),
-                )
-                .into_response(),
+                    ),
+                ),
                 Err(refused) => not_carried(&refused),
             };
             return Ok(Reached::Carried(answer));
@@ -775,6 +786,11 @@ mod tests {
     fn error_of(body: &str) -> String {
         let json: Value = serde_json::from_str(body).unwrap();
         json["error"].as_str().unwrap().to_owned()
+    }
+
+    fn reason_of(body: &str) -> Option<String> {
+        let json: Value = serde_json::from_str(body).unwrap();
+        json["reason"].as_str().map(str::to_owned)
     }
 
     // --- adding ---
@@ -1614,6 +1630,7 @@ mod tests {
                 assert_eq!(status, 409, "{body}");
                 let (status, body) = served.propose(CHANGED, HEAD).await;
                 assert_eq!(status, 409, "{body}");
+                assert_eq!(reason_of(&body), None, "{body}");
                 assert!(served.fake.calls().is_empty());
             }
         }
@@ -1631,6 +1648,7 @@ mod tests {
             let (status, body) = served.propose(CHANGED, HEAD).await;
             assert_eq!(status, 409, "{body}");
             assert!(error_of(&body).contains(LOGIN), "{body}");
+            assert_eq!(reason_of(&body), None, "{body}");
             assert!(served.fake.calls().is_empty());
         }
 
@@ -1655,6 +1673,7 @@ mod tests {
                 error_of(&body),
                 "the default branch moved since you read the config: look again"
             );
+            assert_eq!(reason_of(&body), None, "{body}");
             assert!(served.writes().is_empty(), "{:?}", served.fake.calls());
         }
 
@@ -1835,6 +1854,7 @@ mod tests {
             assert!(said.contains("foundry/config-"), "{said}");
             assert!(said.contains("pull request"), "{said}");
             assert!(said.contains("before proposing again"), "{said}");
+            assert_eq!(reason_of(&body).as_deref(), Some("may_have_run"), "{body}");
             let (status, body) = served.read().await;
             assert_eq!(status, 504, "{body}");
             assert!(!error_of(&body).contains("pull request"), "{body}");
@@ -1933,6 +1953,7 @@ mod tests {
             let (status, body) = served.propose(CHANGED, HEAD).await;
             assert_eq!(status, 504, "{body}");
             assert!(error_of(&body).contains(&branch_made(&served)), "{body}");
+            assert_eq!(reason_of(&body).as_deref(), Some("may_have_run"), "{body}");
             no_deletes_or_pulls_after(&served, 1);
         }
 
@@ -1947,6 +1968,7 @@ mod tests {
             let (status, body) = served.propose(CHANGED, HEAD).await;
             assert_eq!(status, 502, "{body}");
             assert!(error_of(&body).contains(&branch_made(&served)), "{body}");
+            assert_eq!(reason_of(&body).as_deref(), Some("may_have_run"), "{body}");
             assert!(
                 error_of(&body).contains("no pull request was opened"),
                 "{body}"
@@ -1967,6 +1989,7 @@ mod tests {
             let (status, body) = served.propose(CHANGED, HEAD).await;
             assert_eq!(status, 502, "{body}");
             assert!(error_of(&body).contains(&branch_made(&served)), "{body}");
+            assert_eq!(reason_of(&body).as_deref(), Some("may_have_run"), "{body}");
             assert!(error_of(&body).contains("may be open"), "{body}");
             no_deletes_or_pulls_after(&served, 3);
         }
@@ -1989,6 +2012,7 @@ mod tests {
                 let (status, body) = served.propose(CHANGED, HEAD).await;
                 assert_eq!(status, expected, "{body}");
                 assert!(error_of(&body).contains(&branch_made(&served)), "{body}");
+                assert_eq!(reason_of(&body).as_deref(), Some("may_have_run"), "{body}");
                 no_deletes_or_pulls_after(&served, 3);
             }
         }
@@ -2009,6 +2033,11 @@ mod tests {
                 assert_eq!(status, 409, "step {refused_at}: {body}");
                 assert!(
                     error_of(&body).contains(&branch_made(&served)),
+                    "step {refused_at}: {body}"
+                );
+                assert_eq!(
+                    reason_of(&body).as_deref(),
+                    Some("may_have_run"),
                     "step {refused_at}: {body}"
                 );
                 no_deletes_or_pulls_after(&served, refused_at + 1);
