@@ -14153,16 +14153,41 @@ mod a_busy_fleet_makes_the_gate_wait {
         assert!(reason.contains("load 2.0 over limit 1.0"), "{reason}");
         assert_eq!(slots.gates_free, 1);
         nothing_was_counted_or_placed(&rig, &run);
+        rig.view = StoreView::builder()
+            .online(machine())
+            .online(builder())
+            .sample(sample(machine(), 0))
+            .held(
+                machine(),
+                MachineHeld {
+                    logins: vec![LOGIN.into()],
+                    skill: true,
+                    ..Default::default()
+                },
+            )
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
+            .turn(SessionTurn {
+                session: session(),
+                workspace: workspace(),
+                project: project_id(),
+                turn: 1,
+                prompts: 1,
+                question: false,
+            })
+            .build();
+        rig.worker.on_create(Ok(gate_ws(1)));
+        advance(&rig.ctx(), &run, &shared(), &mut open_slots()).unwrap();
+        assert!(has_step(&rig, &run, "gate-requested 1 1 "));
+        assert!(!has_step(&rig, &run, "gate-could-not-run "));
     }
 
-    #[test]
-    fn a_review_waits_when_every_machine_is_over_its_load_limit() {
-        let (mut rig, run, _hub) = super::review_stage::on();
-        rig.worker.on_create(Ok(gate_ws(1)));
-        super::review_stage::view(&mut rig, &run, 1, &[], &[], true);
-        assert_eq!(go(&rig, &run), GateStep::Running);
-        super::review_stage::passed_before_gate_sessions(&rig, &run, 1);
-        rig.view = fleet(
+    fn review_fleet(load: f64) -> StoreView {
+        fleet(
             MachineHeld {
                 logins: vec![LOGIN.into()],
                 skill: true,
@@ -14170,12 +14195,53 @@ mod a_busy_fleet_makes_the_gate_wait {
                 ..Default::default()
             },
             0,
-            2.0,
+            load,
             ROOM,
             true,
         )
         .speaks(machine(), foundry_proto::messages::PROTOCOL)
-        .build();
+        .build()
+    }
+
+    fn ready_for_its_review() -> (Rig, RunId) {
+        let (mut rig, run, _hub) = super::review_stage::on();
+        rig.worker.on_create(Ok(gate_ws(1)));
+        super::review_stage::view(&mut rig, &run, 1, &[], &[], true);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        super::review_stage::passed_before_gate_sessions(&rig, &run, 1);
+        (rig, run)
+    }
+
+    #[test]
+    fn after_a_busy_wait_the_review_is_placed_keeping_its_could_not_run_failures() {
+        let (mut rig, run) = ready_for_its_review();
+        rig.step(&run, "review-could-not-run 1 0 1 1 earlier");
+        rig.view = review_fleet(2.0);
+        let mut step = go(&rig, &run);
+        for _ in 0..4 {
+            if !matches!(step, GateStep::BackingOff { .. }) {
+                break;
+            }
+            step = go(&rig, &run);
+        }
+        waits(step, "no machine can review now: ");
+        waits(go(&rig, &run), "no machine can review now: ");
+        assert_eq!(step_count(&rig, &run, "review-could-not-run "), 1);
+        rig.view = review_fleet(0.1);
+        rig.worker.on_create(Ok(gate_ws(2)));
+        go(&rig, &run);
+        assert!(has_step(
+            &rig,
+            &run,
+            &format!("review-requested 1 2 {HEAD}")
+        ));
+        assert_eq!(step_count(&rig, &run, "review-could-not-run "), 1);
+    }
+
+    #[test]
+    fn a_review_waits_when_every_machine_is_over_its_load_limit() {
+        let (mut rig, run) = ready_for_its_review();
+        rig.view = review_fleet(2.0);
         let mut slots = open_slots();
         let step = advance(&rig.ctx(), &run, &shared(), &mut slots).unwrap();
         let reason = waits(step, "no machine can review now: ");

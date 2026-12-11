@@ -376,11 +376,15 @@ fn pick(
         }
         return Ok(narrowest(view, settings, &passing).unwrap_or(first));
     }
+    // A busy wait has no bound and raises no alert, as #1250 asks; a gate starved by other
+    // claims is #1251's (gate-first priority).
     let busy = reasons.iter().any(|reason| match &reason.why {
         placement::Why::Over(over) => {
             !over.is_empty()
-                && over.iter().all(|over| {
-                    !matches!(over, Over::Disk { .. } | Over::Sessions { limit: 0, .. })
+                && over.iter().all(|over| match over {
+                    Over::Sessions { limit, .. } => *limit > 0,
+                    Over::Load { .. } => true,
+                    Over::Disk { .. } => false,
                 })
         }
         placement::Why::Offline => false,
