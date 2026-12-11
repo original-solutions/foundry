@@ -14330,6 +14330,20 @@ mod gate_queue {
     }
 
     #[test]
+    fn a_gate_session_waiting_for_room_keeps_its_machine_from_a_claim() {
+        let book = Book::default();
+        let a = begun(&book, project_id());
+        let b = begun(&book, other_project());
+        wait(&book, a, &gate(5), Need::GateSession, true, 100);
+        let refused = claim(&book, b, &one_machine(0)).unwrap_err();
+        assert_eq!(
+            refused.reasons,
+            vec!["builder: kept for a waiting gate".to_owned()]
+        );
+        assert!(refused.all_gates, "{refused:?}");
+    }
+
+    #[test]
     fn a_gate_waiting_only_for_a_slot_keeps_no_machine() {
         let book = Book::default();
         let a = begun(&book, project_id());
