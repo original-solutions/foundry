@@ -548,6 +548,7 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     .merge(sessions.router())
     .merge(join::peer_router(peers.clone(), keys.clone()));
 
+    let refusals = crate::workspaces::tidy::ArchiveRefusals::default();
     let services: Vec<(&'static str, BoxFuture<'static, ()>)> = vec![
         (
             "the logins and skill this machine holds",
@@ -559,7 +560,12 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         ),
         (
             "machine sampling",
-            Box::pin(machine::run(store.clone(), me, home.clone())),
+            Box::pin(machine::run(
+                store.clone(),
+                me,
+                home.clone(),
+                refusals.clone(),
+            )),
         ),
         ("usage recording", Box::pin(usage::run(store.clone()))),
         ("peer sync", {
@@ -622,8 +628,13 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         (
             "workspace tidying",
             Box::pin(
-                crate::workspaces::tidy::Tidy::new(workspaces.clone(), sessions.clone(), clock)
-                    .run(),
+                crate::workspaces::tidy::Tidy::new(
+                    workspaces.clone(),
+                    sessions.clone(),
+                    clock,
+                    refusals,
+                )
+                .run(),
             ),
         ),
     ];

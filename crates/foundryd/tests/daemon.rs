@@ -1431,6 +1431,7 @@ async fn the_daemons_peer_route_takes_a_keyed_peer_and_syncs_its_records() {
             update_refused: None,
             version: None,
             update_ready: None,
+            archive_refused: Vec::new(),
         },
     });
     let records = PeerMessage::Records {

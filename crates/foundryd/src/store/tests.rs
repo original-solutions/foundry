@@ -80,6 +80,7 @@ fn sample(owner: MachineId, version: u64) -> AnyRecord {
             update_refused: None,
             version: None,
             update_ready: None,
+            archive_refused: Vec::new(),
         },
     })
 }

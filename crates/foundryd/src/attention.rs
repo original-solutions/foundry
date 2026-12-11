@@ -1874,6 +1874,7 @@ mod tests {
                 update_refused: refused.map(str::to_owned),
                 version: None,
                 update_ready: None,
+                archive_refused: Vec::new(),
             };
             let record = self.record(owner, false, body);
             self.put(AnyRecord::MachineSample(record));
@@ -2143,6 +2144,7 @@ mod tests {
             update_refused: None,
             version: None,
             update_ready: None,
+            archive_refused: Vec::new(),
         };
         let record = world.record(peer, false, body);
         world.put(AnyRecord::MachineSample(record));

@@ -367,6 +367,7 @@ fn build_heavy_fleet(
                     update_refused: None,
                     version: Some("0.36.0".to_owned()),
                     update_ready: None,
+                    archive_refused: Vec::new(),
                 },
             }));
     }
@@ -884,6 +885,7 @@ async fn bench_s3_api_ws_event_fanout(scale: usize) -> BenchResult {
                         update_refused: None,
                         version: Some("0.36.0".to_owned()),
                         update_ready: None,
+                        archive_refused: Vec::new(),
                     },
                 });
                 st.apply(&rec, me).expect("apply sample");
