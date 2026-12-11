@@ -163,6 +163,15 @@ pub struct Gateway {
     pub key: String,
 }
 
+impl Gateway {
+    pub(crate) fn env(&self) -> [(String, String); 2] {
+        [
+            ("ANTHROPIC_BASE_URL".to_string(), self.base_url.clone()),
+            ("ANTHROPIC_AUTH_TOKEN".to_string(), self.key.clone()),
+        ]
+    }
+}
+
 impl fmt::Debug for Gateway {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Gateway")
@@ -207,6 +216,17 @@ pub(crate) fn gateway(
         said: format!("sessions cannot start: {said}"),
         log: format!("sessions cannot start: {log}"),
     })
+}
+
+pub(crate) fn stored_gateway(
+    url: Option<String>,
+    secrets: Option<&dyn Secrets>,
+) -> Result<Option<Gateway>, Missing> {
+    let Some(url) = gateway_url(url) else {
+        return Ok(None);
+    };
+    let key = secrets.map_or(Ok(None), |secrets| secrets.get(GATEWAY));
+    gateway(Some(url), key)
 }
 
 pub(crate) fn gateway_url(url: Option<String>) -> Option<String> {
@@ -1071,15 +1091,12 @@ impl Inner {
             return Ok(None);
         };
         let secrets = self.secrets.get().cloned();
-        let key = blocking(move || match secrets {
-            Some(secrets) => secrets.get(GATEWAY),
-            None => Ok(None),
-        })
-        .await?;
-        gateway(Some(url), key).map_err(|missing| {
-            tracing::warn!("{}", missing.log);
-            SessionError::Refused(missing.said)
-        })
+        blocking(move || stored_gateway(Some(url), secrets.as_deref()))
+            .await?
+            .map_err(|missing| {
+                tracing::warn!("{}", missing.log);
+                SessionError::Refused(missing.said)
+            })
     }
 
     /// Starts the terminal, and gives it with the highest version this machine has written
@@ -1116,15 +1133,7 @@ impl Inner {
         if let Some(prompt) = lessons_prompt {
             argv.extend(["--append-system-prompt".into(), prompt]);
         }
-        let mut env: Vec<(String, String)> = gateway
-            .into_iter()
-            .flat_map(|gateway| {
-                [
-                    ("ANTHROPIC_BASE_URL".to_string(), gateway.base_url.clone()),
-                    ("ANTHROPIC_AUTH_TOKEN".to_string(), gateway.key.clone()),
-                ]
-            })
-            .collect();
+        let mut env: Vec<(String, String)> = gateway.into_iter().flat_map(Gateway::env).collect();
         if let Some(factory) = factory {
             argv.extend(claude::local_factory_args(&factory.effort, skill_stage));
             env.extend(factory.env.iter().cloned());
@@ -1772,9 +1781,11 @@ fn given_or_write(id: &SessionId, path: &Path, secrets: Option<&dyn Secrets>) ->
             Vec::new()
         }
         Err(claude::GivenError::Missing) => {
-            let key = match secrets.map(|secrets| secrets.get(GATEWAY)) {
-                Some(Ok(Some(key))) if !key.is_empty() => key,
-                _ => return Vec::new(),
+            let Some(key) = secrets
+                .and_then(|secrets| secrets.get(GATEWAY).ok())
+                .and_then(gateway_key)
+            else {
+                return Vec::new();
             };
             let json = claude::given_json(Some(&key), None, &[]);
             if let Err(error) = claude::write_new_private(path, json.to_string().as_bytes()) {

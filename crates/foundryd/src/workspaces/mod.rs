@@ -134,6 +134,8 @@ pub mod tidy;
 pub use changes::{Changes, Commit, FileChange, FileStatus};
 pub use pr::{Checks, PrState, PullRequest, Review, Shipping};
 
+pub const REVIEW_TOKEN_VAR: &str = "GITHUB_TOKEN";
+
 /// The longest branch [`safe_branch`] makes, in bytes.
 const BRANCH_AT_MOST: usize = 100;
 
