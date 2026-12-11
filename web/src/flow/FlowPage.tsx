@@ -57,24 +57,39 @@ export function FlowPage({
   const launchpad = empty || firstLaunch.create.isPending || (firstLaunch.made && firstLaunch.create.isError);
   const mine = here ? held[here] : undefined;
   return (
-    <div className="flex min-h-full flex-col bg-(--flow-bg) font-[Inter] text-(--flow-text)">
-      <SlotsStrip factory={factory} machines={machines} held={held} settings={settings} max={overview.data?.settings.max_runs} paused={overview.data?.settings.paused ?? false} />
-      <div className="px-6 pt-4.5">
-        <Composer mode="bar" look="flow" id="flow-task" projects={settings.projects} workspaces={workspaces} settings={settings} held={mine} launch={launch} onCreated={onCreated} doneLabel="Clear" />
-      </div>
-      {launchpad ? (
-        <Launchpad projects={settings.projects} workspaces={workspaces} launch={firstLaunch} onCreated={onCreated} onMenu={onMenu} settings={settings} held={mine} />
-      ) : (
-        <div className="grid grid-cols-1 gap-3.5 px-6 pt-4.5 pb-6 md:grid-cols-5">
-          <Column label="NEED YOU" dot="bg-(--flow-accent)" need />
-          <Column label="UP NEXT" dot="bg-(--flow-muted)">
-            {overview.isError && <p className="px-0.5 pt-3 text-xs text-(--flow-err)">Could not read the factory</p>}
-          </Column>
-          <Column label="BUILDING" dot="bg-(--flow-accent)" />
-          <Column label="GATE" dot="bg-(--flow-warn)" />
-          <Column label="READY FOR MERGE" dot="bg-(--flow-ok)" />
+    <div className="absolute inset-0 overflow-y-auto bg-(--flow-bg) font-[Inter] text-(--flow-text)">
+      <div className="flex min-h-full flex-col">
+        <SlotsStrip factory={factory} machines={machines} held={held} settings={settings} max={overview.data?.settings.max_runs} paused={overview.data?.settings.paused ?? false} />
+        <div className="px-6 pt-4.5">
+          <Composer
+            mode="bar"
+            look="flow"
+            id="flow-task"
+            projects={settings.projects}
+            workspaces={workspaces}
+            settings={settings}
+            held={mine}
+            launch={launch}
+            onCreated={onCreated}
+            doneLabel="Clear"
+          />
         </div>
-      )}
+        {launchpad ? (
+          <div className="relative min-h-80 flex-1">
+            <Launchpad projects={settings.projects} workspaces={workspaces} launch={firstLaunch} onCreated={onCreated} onMenu={onMenu} settings={settings} held={mine} />
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-3.5 px-6 pt-4.5 pb-6 md:grid-cols-5">
+            <Column label="NEED YOU" dot="bg-(--flow-accent)" need />
+            <Column label="UP NEXT" dot="bg-(--flow-muted)">
+              {overview.isError && <p className="px-0.5 pt-3 text-xs text-(--flow-err)">Could not read the factory</p>}
+            </Column>
+            <Column label="BUILDING" dot="bg-(--flow-accent)" />
+            <Column label="GATE" dot="bg-(--flow-warn)" />
+            <Column label="READY FOR MERGE" dot="bg-(--flow-ok)" />
+          </div>
+        )}
+      </div>
     </div>
   );
 }
