@@ -1414,6 +1414,21 @@ mod tests {
         assert!(!format!("{vims:?}").contains(TOKEN));
     }
 
+    mod long_arguments {
+        use super::*;
+
+        #[test]
+        fn a_tty_with_an_empty_argument_is_refused_naming_the_limit() {
+            let cli = vims_at(Path::new("/usr/bin/vims"), Arc::new(FakeClock::new()));
+            let exec = Exec::script("true", "n", [String::new()]);
+
+            let error = cli.tty("wsp_1", &exec).unwrap_err();
+
+            assert!(matches!(error, VimsError::Refused { .. }), "{error:?}");
+            assert!(error.to_string().contains("4096"), "{error}");
+        }
+    }
+
     mod relay_terminal {
         use super::*;
 

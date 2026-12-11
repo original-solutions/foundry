@@ -3025,24 +3025,55 @@ mod tests {
         fn an_argument_that_is_not_a_script_and_is_over_the_limit_fails_before_the_call() {
             let exec = Exec::script("true", "n", ["x".repeat(ARGUMENT_LIMIT + 1)]);
             let error = exec_call(WS, &exec).unwrap_err();
-            assert!(matches!(error, VimsError::NotRun { .. }), "{error:?}");
-            assert!(error.to_string().contains("4096"), "{error}");
+            assert_usage(&error);
             assert!(!error.to_string().contains("xxxxxxxx"), "{error}");
             let fake = FakeVims::new();
             let error = fake.exec(WS, &exec, "foundry:test:k1").unwrap_err();
-            assert!(error.to_string().contains("4096"), "{error}");
+            assert_usage(&error);
             assert!(fake.calls().is_empty());
+        }
+
+        fn assert_usage(error: &VimsError) {
+            let refusal = error.refusal().unwrap_or_else(|| panic!("{error:?}"));
+            assert_eq!(refusal.code, "USAGE", "{error}");
+            assert!(refusal.message.contains("4096"), "{error}");
         }
 
         #[test]
         fn an_empty_argument_fails_before_the_call() {
             let exec = Exec::script("true", "n", [String::new()]);
             let error = exec_call(WS, &exec).unwrap_err();
-            assert!(error.to_string().contains("4096"), "{error}");
+            assert_usage(&error);
             let fake = FakeVims::new();
             let error = fake.run(WS, &exec).unwrap_err();
-            assert!(error.to_string().contains("4096"), "{error}");
+            assert_usage(&error);
             assert!(fake.calls().is_empty());
+            let error = fake.exec(WS, &exec, "foundry:test:k1").unwrap_err();
+            assert_usage(&error);
+            assert!(fake.calls().is_empty());
+        }
+
+        #[test]
+        fn the_argument_named_is_its_place_in_the_exec_not_in_the_split_call() {
+            let exec = Exec::script(&"#".repeat(5000), "name", [String::new()]);
+            assert_eq!(exec.argv.len(), 5);
+            let error = exec_call(WS, &exec).unwrap_err();
+            assert_usage(&error);
+            assert!(error.to_string().contains("argument 4 "), "{error}");
+        }
+
+        #[test]
+        fn unsplit_gives_back_the_argv_wire_split_and_none_for_one_sent_whole() {
+            let long = Exec::script(
+                &format!("{}日本", "é".repeat(3000)),
+                "n",
+                ["a b".to_owned()],
+            );
+            let sent = wire(WS, &long.argv).unwrap();
+            assert_ne!(sent, long.argv);
+            assert_eq!(unsplit(&sent), Some(long.argv.clone()));
+            let short = Exec::script("true", "n", ["a".to_owned()]);
+            assert_eq!(unsplit(&wire(WS, &short.argv).unwrap()), None);
         }
 
         fn builders() -> Vec<(&'static str, Exec)> {
