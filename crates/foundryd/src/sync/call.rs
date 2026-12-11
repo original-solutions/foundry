@@ -18,8 +18,8 @@
 //! for a machine's install, [`MACHINE_SETTINGS_SINCE`] for its secret or default login (a
 //! host's token needs the host's protocol, [`HOSTS_SINCE`], and the machine's own record must
 //! report that host's token flag, which a build that refuses the name never writes),
-//! [`HOSTS_SINCE`] for a project's host setting, [`CALLS_SINCE`] for every other. Any other is
-//! refused before a link opens, so the refusal
+//! [`HOSTS_SINCE`] for a project's host setting, [`FACTORY_CONFIG_SINCE`] for its factory config,
+//! [`CALLS_SINCE`] for every other. Any other is refused before a link opens, so the refusal
 //! changes nothing anywhere and an older machine is never sent one. No end ever logs a body.
 //!
 //! A route whose answer must leave before this daemon stops, a machine's install, asks for the
@@ -41,8 +41,8 @@ use foundry_proto::factory::HostKind;
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    CALLS_SINCE, Call, HOSTS_SINCE, MACHINE_SETTINGS_SINCE, PROTOCOL, PeerMessage, SKILLS_SINCE,
-    UPDATES_SINCE,
+    CALLS_SINCE, Call, FACTORY_CONFIG_SINCE, HOSTS_SINCE, MACHINE_SETTINGS_SINCE, PROTOCOL,
+    PeerMessage, SKILLS_SINCE, UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -99,10 +99,10 @@ fn tokens_in(path: &str, body: &[u8]) -> Vec<HostKind> {
 /// machine's install and [`MACHINE_SETTINGS_SINCE`] for a machine's secret or default login,
 /// which an older machine does not serve, except that a secret that may be a host's token
 /// ([`tokens_in`]) needs that host's protocol ([`HostKind::since`]); [`HOSTS_SINCE`] for a
-/// project's host setting; [`CALLS_SINCE`] for every other route. A secret's body that does not read as `{name}` fails closed: it needs the
-/// highest protocol any host's token needs. A machine at that protocol may still be a build
-/// that refuses the name, so [`Peers::call`] also asks its own record whether it holds the
-/// token's flag.
+/// project's host setting; [`FACTORY_CONFIG_SINCE`] for its factory config; [`CALLS_SINCE`] for
+/// every other route. A secret's body that does not read as `{name}` fails closed: it needs the
+/// highest protocol any host's token needs. A machine at that protocol may still be a build that
+/// refuses the name, so [`Peers::call`] also asks its own record whether it holds the token's flag.
 fn needs(path: &str, body: &[u8]) -> u16 {
     let parts: Vec<&str> = path.split('/').collect();
     match parts.as_slice() {
@@ -114,6 +114,8 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "machines", _, "github", "default"] => MACHINE_SETTINGS_SINCE,
         // A project's host setting, which only a build at the hosts' protocol serves.
         ["", "api", "projects", _, "host"] => HOSTS_SINCE,
+        ["", "api", "projects", _, "factory-config"]
+        | ["", "api", "projects", _, "factory-config", "read"] => FACTORY_CONFIG_SINCE,
         ["", "api", "skills", "bundle"] => SKILLS_SINCE,
         _ => CALLS_SINCE,
     }
@@ -693,6 +695,81 @@ mod tests {
             needs(&format!("/api/projects/{id}/factory"), b""),
             CALLS_SINCE
         );
+    }
+
+    #[test]
+    fn a_projects_factory_config_read_and_proposal_need_factory_config_since() {
+        use foundry_proto::messages::FACTORY_CONFIG_SINCE;
+        let id = uuid::Uuid::new_v4();
+        for path in [
+            format!("/api/projects/{id}/factory-config"),
+            format!("/api/projects/{id}/factory-config/read"),
+        ] {
+            assert_eq!(needs(&path, b"{}"), FACTORY_CONFIG_SINCE, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_factory_config_call_to_a_coordinator_below_factory_config_since_is_older_and_never_dialled()
+     {
+        use foundry_proto::messages::FACTORY_CONFIG_SINCE;
+        let (me, old) = (MachineId::random(), MachineId::random());
+        let (_dir, peers, dialed) = listing(me, old);
+        peers.inner.heard_from(old);
+        let (link, _unread) = mpsc::channel(4);
+        let _open = peers.inner.opened(old, FACTORY_CONFIG_SINCE - 1, link);
+
+        let id = uuid::Uuid::new_v4();
+        for (path, body) in [
+            (format!("/api/projects/{id}/factory-config/read"), &b""[..]),
+            (
+                format!("/api/projects/{id}/factory-config"),
+                &br#"{"text":"factory: {}","head":"abc"}"#[..],
+            ),
+        ] {
+            match peers.call(old, &path, Some("application/json"), body).await {
+                Err(CallError::Older(name)) => assert_eq!(name, "peer", "{path}"),
+                other => panic!("{path} not refused as older: {other:?}"),
+            }
+        }
+        assert!(lock(&dialed).is_empty(), "a factory-config call was sent");
+    }
+
+    #[tokio::test]
+    async fn a_factory_config_call_to_a_coordinator_at_factory_config_since_is_sent() {
+        use foundry_proto::messages::FACTORY_CONFIG_SINCE;
+        let (me, new) = (MachineId::random(), MachineId::random());
+        let (_dir, peers, dialed) = listing(me, new);
+        peers.inner.heard_from(new);
+        let (link, _unread) = mpsc::channel(4);
+        let _open = peers.inner.opened(new, FACTORY_CONFIG_SINCE, link);
+
+        let path = format!("/api/projects/{}/factory-config/read", uuid::Uuid::new_v4());
+        let calling = tokio::spawn({
+            let (peers, path) = (peers.clone(), path.clone());
+            async move { peers.call(new, &path, None, b"").await }
+        });
+        let mut far = loop {
+            if let Some(far) = lock(&dialed).pop() {
+                break far;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        let opened = far.recv.recv().await.unwrap();
+        match serde_json::from_str::<PeerMessage>(&opened).unwrap() {
+            PeerMessage::Call { call, .. } => assert_eq!(call.path, path),
+            other => panic!("not a call: {other:?}"),
+        }
+        let answer = Frame::Answer {
+            status: 200,
+            body: hex(b"{}"),
+            version: 0,
+        };
+        far.send
+            .send(serde_json::to_string(&answer).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(calling.await.unwrap().unwrap().status, 200);
     }
 
     #[test]
