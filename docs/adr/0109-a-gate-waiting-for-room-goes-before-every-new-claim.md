@@ -1,0 +1,28 @@
+# 109. A gate waiting for room goes before every new claim
+
+Status: accepted, 2026-12-11
+
+## Context
+
+A run whose gate found no room, a busy fleet or no free gate slot, waited and asked again next pass. A claim of the same or another project's pass could take the machine or slot that freed in between, so a gate could wait behind any number of new runs, and of two waiting gates the younger could go first. Finishing work already started should come first.
+
+## Decision
+
+The `Book` in `pass/book.rs` keeps a gate queue, shared by every project's pass.
+
+- An entry is one run whose gate or review step waits for room: a busy `Waiting`, or `Queued` for want of a gate slot. It holds the run, whether it needs a machine or only a slot, its login, whether it needs review-gate, and when it began to wait, in milliseconds.
+- The first pass a gate waits for an attempt records `gate-queued <attempt> <gate|review> <ms>` once, and a later attempt records a new step. After a restart the book is seeded from these steps, so the order comes back.
+- The queue is ordered oldest first, ties broken by run id, and a new entry goes behind every entry already in it.
+- An entry leaves when its gate or review is placed, or when the run leaves its gate step any other way. A rival ignores an entry its project has not refreshed across two of the rival's passes, as it does a waiting mark.
+- A claim's placement passes over every machine a waiting gate that needs one could take (it holds the gate's login, review-gate when the gate needs it, and the protocol), as `<machine>: kept for a waiting gate`. When every machine was passed over for that, the issue waits with `waiting behind <n> gate(s)`. A gate waiting only for a slot keeps no machine. Feedback rounds, resumes and claimed runs are not held back for a gate.
+- A gate is placed under the book's lock, counting the placements the book holds, and only on a machine no older live entry could take. A freed gate slot goes to the oldest entry waiting for a slot. A gate placed in a review terminal is held on its machine until a newer sample counts its session.
+- A busy wait says `waiting for room, <k> of <n> in the gate queue`, then why each machine was passed over.
+
+The cost is accepted: every machine a gate waiting for one could use is closed to new claims until that gate is placed or leaves the queue, even when the gate goes to another of those machines, and a claim can wait behind another project's gates.
+
+## Code
+
+- `crates/foundryd/src/factory/pass/book.rs`: `Queueing`, `for_gates`, `enqueue`, `take_gate`, `seed`, `leave`
+- `crates/foundryd/src/factory/placing.rs`: `ForGates`, `GateRoom`, `could_take`, `place_check`, `place_claim`
+- `crates/foundryd/src/factory/runs/gating.rs`: `queued`, `waiting_for_room`
+- `crates/foundryd/src/factory/ledger/steps.rs`: `GateQueued`

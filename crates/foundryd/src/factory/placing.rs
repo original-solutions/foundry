@@ -11,7 +11,7 @@
 //! machine first: of the machines that pass every limit, the one that lists the fewest distinct
 //! logins of projects whose factory is on, so a machine only one project can use is left to it.
 //! Machines tied on that keep the order of `place`. [`place_claim`] is a run that is also told
-//! which machines are [`Kept`] for a stronger waiting project, and passes those over.
+//! which machines are [`Kept`] for a stronger project or a gate (ADR 0109), and passes those over.
 //!
 //! [`place_run`] and [`place_claim`] keep to every limit, the session limit included, and count
 //! each machine they picked earlier with the same [`Reserved`] one session fuller, as the spec's
@@ -24,7 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use foundry_proto::factory::{FactorySettings, MachineHeld};
+use foundry_proto::factory::{FactorySettings, MachineHeld, RunId};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{CREATE_LOGIN_SINCE, GATE_SESSION_SINCE, REVIEW_SETUP_SINCE};
 use foundry_proto::record::{MachineSample, Record};
@@ -73,8 +73,69 @@ pub trait Shares: Sync {
         &self,
         view: &dyn FleetView,
         hold: bool,
-        pick: &mut dyn FnMut(&Count<'_>) -> Option<MachineId>,
+        pick: &mut dyn FnMut(&Count<'_>, &ForGates) -> Option<MachineId>,
     );
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ForGates {
+    pub machines: BTreeSet<MachineId>,
+    pub gates: usize,
+}
+
+pub struct GateWait<'s> {
+    pub run: &'s RunId,
+    pub attempt: u32,
+    pub need: Need,
+    pub room: bool,
+    pub login: &'s str,
+    pub since: Option<u64>,
+    pub now: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InLine {
+    pub since: u64,
+    pub place: usize,
+    pub of: usize,
+}
+
+pub trait GateRoom: Sync {
+    fn wait(&self, wait: GateWait<'_>) -> InLine;
+
+    fn place(
+        &self,
+        view: &dyn FleetView,
+        settings: &SharedSettings,
+        login: &str,
+        need: Need,
+        run: &RunId,
+        name: &str,
+    ) -> Result<MachineId, Refused>;
+}
+
+pub struct Alone;
+
+impl GateRoom for Alone {
+    fn wait(&self, wait: GateWait<'_>) -> InLine {
+        InLine {
+            since: wait.since.unwrap_or(wait.now),
+            place: 1,
+            of: 1,
+        }
+    }
+
+    fn place(
+        &self,
+        view: &dyn FleetView,
+        settings: &SharedSettings,
+        login: &str,
+        need: Need,
+        _: &RunId,
+        _: &str,
+    ) -> Result<MachineId, Refused> {
+        place_check(view, settings, login, need, &|_| 0, &ForGates::default())
+    }
 }
 
 impl<'a> Reserved<'a> {
@@ -125,25 +186,27 @@ impl<'a> Reserved<'a> {
     fn choose<E>(
         &mut self,
         view: &dyn FleetView,
-        pick: impl FnOnce(&Count<'_>) -> Result<MachineId, E>,
+        pick: impl FnOnce(&Count<'_>, &ForGates) -> Result<MachineId, E>,
     ) -> Result<MachineId, E> {
         let Some(sharing) = self.sharing else {
-            let machine = pick(&|machine| self.on(machine))?;
+            let machine = pick(&|machine| self.on(machine), &ForGates::default())?;
             self.hold(machine);
             return Ok(machine);
         };
         let mut pick = Some(pick);
         let mut answer = None;
-        sharing.by.choose(view, sharing.holds, &mut |counts| {
-            let picked = pick.take()?(counts);
-            let machine = picked.as_ref().ok().copied();
-            answer = Some(picked);
-            machine
-        });
+        sharing
+            .by
+            .choose(view, sharing.holds, &mut |counts, for_gates| {
+                let picked = pick.take()?(counts, for_gates);
+                let machine = picked.as_ref().ok().copied();
+                answer = Some(picked);
+                machine
+            });
         match (answer, pick) {
             (Some(picked), _) => picked,
             // A `Shares` that never called back: the pick is made on nothing held.
-            (None, Some(pick)) => pick(&|_| 0),
+            (None, Some(pick)) => pick(&|_| 0, &ForGates::default()),
             (None, None) => unreachable!("a pick that was made answered"),
         }
     }
@@ -200,7 +263,7 @@ pub fn place_run(
     login: &str,
     reserved: &mut Reserved<'_>,
 ) -> Result<Target, Vec<String>> {
-    place_claim(view, settings, login, reserved, &[]).map_err(|refused| refused.reasons)
+    place_claim(view, settings, login, reserved, &[], false).map_err(|refused| refused.reasons)
 }
 
 /// A machine kept for a stronger waiting project: the login it acts as and the project's name.
@@ -221,6 +284,8 @@ pub struct Refused {
     /// There was a refusal, and every one of them was a machine kept for a stronger project.
     pub all_kept: bool,
     pub busy: bool,
+    pub gates: usize,
+    pub all_gates: bool,
 }
 
 /// As [`place_run`], for a claim, told which machines are kept. A machine that qualifies (it
@@ -237,9 +302,21 @@ pub fn place_claim(
     login: &str,
     reserved: &mut Reserved<'_>,
     kept: &[Kept],
+    gates: bool,
 ) -> Result<Target, Refused> {
-    let machine = reserved.choose(view, |on| {
-        pick(view, settings, login, on, &settings.limits, kept, Need::Run)
+    let none = ForGates::default();
+    let machine = reserved.choose(view, |on, for_gates| {
+        let for_gates = if gates { for_gates } else { &none };
+        pick(
+            view,
+            settings,
+            login,
+            on,
+            &settings.limits,
+            kept,
+            for_gates,
+            Need::Run,
+        )
     })?;
     Ok(Target::Machine(machine))
 }
@@ -255,7 +332,7 @@ pub fn place_gate(
     } else {
         Need::Gate
     };
-    place_check(view, settings, login, need)
+    place_check(view, settings, login, need, &|_| 0, &ForGates::default()).map(Target::Machine)
 }
 
 pub fn place_review(
@@ -263,23 +340,45 @@ pub fn place_review(
     settings: &SharedSettings,
     login: &str,
 ) -> Result<Target, Refused> {
-    place_check(view, settings, login, Need::Review)
+    place_check(
+        view,
+        settings,
+        login,
+        Need::Review,
+        &|_| 0,
+        &ForGates::default(),
+    )
+    .map(Target::Machine)
 }
 
-#[derive(Clone, Copy)]
-enum Need {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Need {
     Run,
     Gate,
     Review,
     GateSession,
 }
 
-fn place_check(
+pub fn could_take(view: &dyn FleetView, login: &str, need: Need) -> Vec<MachineId> {
+    newest(view.samples())
+        .iter()
+        .map(|sample| sample.owner)
+        .filter(|machine| {
+            let target = Target::Machine(*machine);
+            view.online(target)
+                && not_held(view.held(target), view.protocol(target), login, need).is_none()
+        })
+        .collect()
+}
+
+pub fn place_check(
     view: &dyn FleetView,
     settings: &SharedSettings,
     login: &str,
     need: Need,
-) -> Result<Target, Refused> {
+    on: &Count<'_>,
+    kept: &ForGates,
+) -> Result<MachineId, Refused> {
     let limits = settings
         .limits
         .iter()
@@ -291,7 +390,7 @@ fn place_check(
             (*machine, limits)
         })
         .collect();
-    pick(view, settings, login, &|_| 0, &limits, &[], need).map(Target::Machine)
+    pick(view, settings, login, on, &limits, &[], kept, need)
 }
 
 /// The run and gate slots free: `max_runs` less the `runs` that hold a slot as
@@ -308,6 +407,7 @@ fn saturated(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn pick(
     view: &dyn FleetView,
     settings: &SharedSettings,
@@ -315,6 +415,7 @@ fn pick(
     on: &Count<'_>,
     limits: &BTreeMap<MachineId, Limits>,
     kept: &[Kept],
+    for_gates: &ForGates,
     need: Need,
 ) -> Result<MachineId, Refused> {
     let samples = newest(view.samples());
@@ -322,6 +423,7 @@ fn pick(
     // The machines refused as kept, with the project names each is kept for.
     let mut kept_on: BTreeMap<MachineId, Vec<String>> = BTreeMap::new();
     let mut candidates = Vec::new();
+    let mut gate_kept: BTreeSet<MachineId> = BTreeSet::new();
     for sample in &samples {
         let machine = sample.owner;
         let target = Target::Machine(machine);
@@ -340,6 +442,12 @@ fn pick(
         };
         if let Some(why) = why {
             refused.insert(machine, format!("{}: {why}", name(settings, machine)));
+        } else if online && for_gates.machines.contains(&machine) {
+            refused.insert(
+                machine,
+                format!("{}: kept for a waiting gate", name(settings, machine)),
+            );
+            gate_kept.insert(machine);
         } else if !names.is_empty() {
             refused.insert(
                 machine,
@@ -376,17 +484,18 @@ fn pick(
         }
         return Ok(narrowest(view, settings, &passing).unwrap_or(first));
     }
-    let busy = reasons.iter().any(|reason| match &reason.why {
-        placement::Why::Over(over) => {
-            !over.is_empty()
-                && over.iter().all(|over| match over {
-                    Over::Sessions { limit, .. } => *limit > 0,
-                    Over::Load { .. } => true,
-                    Over::Disk { .. } => false,
-                })
-        }
-        placement::Why::Offline => false,
-    });
+    let busy = !gate_kept.is_empty()
+        || reasons.iter().any(|reason| match &reason.why {
+            placement::Why::Over(over) => {
+                !over.is_empty()
+                    && over.iter().all(|over| match over {
+                        Over::Sessions { limit, .. } => *limit > 0,
+                        Over::Load { .. } => true,
+                        Over::Disk { .. } => false,
+                    })
+            }
+            placement::Why::Offline => false,
+        });
     for reason in reasons {
         refused.insert(reason.machine, reason.text(&name(settings, reason.machine)));
     }
@@ -404,6 +513,12 @@ fn pick(
         .collect();
     Err(Refused {
         all_kept: !reasons.is_empty() && kept_on.len() == reasons.len(),
+        all_gates: !reasons.is_empty() && gate_kept.len() == reasons.len(),
+        gates: if gate_kept.is_empty() {
+            0
+        } else {
+            for_gates.gates
+        },
         reasons,
         kept_for: kept_names,
         busy,
@@ -821,11 +936,14 @@ mod tests {
             &self,
             _: &dyn FleetView,
             hold: bool,
-            pick: &mut dyn FnMut(&Count<'_>) -> Option<MachineId>,
+            pick: &mut dyn FnMut(&Count<'_>, &ForGates) -> Option<MachineId>,
         ) {
             let mut state = self.state.lock().unwrap();
             let held = state.0.clone();
-            let picked = pick(&|machine| held.get(&machine).copied().unwrap_or(0));
+            let picked = pick(
+                &|machine| held.get(&machine).copied().unwrap_or(0),
+                &ForGates::default(),
+            );
             state.1.push(hold);
             if hold && let Some(machine) = picked {
                 *state.0.entry(machine).or_insert(0) += 1;
@@ -1116,7 +1234,14 @@ mod tests {
             Ok(Target::Machine(vps))
         );
         assert_eq!(
-            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[]),
+            place_claim(
+                &view,
+                &settings,
+                LOGIN,
+                &mut Reserved::default(),
+                &[],
+                false
+            ),
             Ok(Target::Machine(vps))
         );
 
@@ -1131,7 +1256,7 @@ mod tests {
             Err(vec!["mac: sessions 0 at limit 0".to_owned()])
         );
         assert_eq!(
-            place_claim(&alone, &settings, LOGIN, &mut reserved, &[]).map_err(|r| r.reasons),
+            place_claim(&alone, &settings, LOGIN, &mut reserved, &[], false).map_err(|r| r.reasons),
             Err(vec!["mac: sessions 0 at limit 0".to_owned()])
         );
         assert_eq!(reserved, Reserved::default());
@@ -1588,7 +1713,8 @@ mod tests {
         let keep = [kept("other", "alpha")];
         let mut reserved = Reserved::default();
         assert_eq!(
-            place_claim(&view, &settings, LOGIN, &mut reserved, &keep).map_err(|r| r.reasons),
+            place_claim(&view, &settings, LOGIN, &mut reserved, &keep, false)
+                .map_err(|r| r.reasons),
             Ok(Target::Machine(vps))
         );
         // Both kept: each is refused with the project it is kept for, in the samples' order.
@@ -1603,7 +1729,8 @@ mod tests {
         let keep = [kept("other", "alpha"), kept("third", "beta")];
         let mut reserved = Reserved::default();
         assert_eq!(
-            place_claim(&both, &settings, LOGIN, &mut reserved, &keep).map_err(|r| r.reasons),
+            place_claim(&both, &settings, LOGIN, &mut reserved, &keep, false)
+                .map_err(|r| r.reasons),
             Err(vec![
                 "mac: kept for alpha, beta".to_owned(),
                 "vps: kept for alpha".to_owned()
@@ -1612,7 +1739,7 @@ mod tests {
         assert_eq!(reserved, Reserved::default());
         // Nothing kept is today's pick.
         assert_eq!(
-            place_claim(&both, &settings, LOGIN, &mut reserved, &[]).map_err(|r| r.reasons),
+            place_claim(&both, &settings, LOGIN, &mut reserved, &[], false).map_err(|r| r.reasons),
             place_run(&both, &settings, LOGIN, &mut Reserved::default())
         );
     }
@@ -1629,8 +1756,15 @@ mod tests {
             .online(vps)
             .build();
         let keep = [kept("other", "alpha")];
-        let refused =
-            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &keep).unwrap_err();
+        let refused = place_claim(
+            &view,
+            &settings,
+            LOGIN,
+            &mut Reserved::default(),
+            &keep,
+            false,
+        )
+        .unwrap_err();
         assert_eq!(
             refused.reasons,
             vec![
@@ -1655,8 +1789,15 @@ mod tests {
             .online(vps)
             .build();
         let keep = [kept("other", "alpha")];
-        let refused =
-            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &keep).unwrap_err();
+        let refused = place_claim(
+            &view,
+            &settings,
+            LOGIN,
+            &mut Reserved::default(),
+            &keep,
+            false,
+        )
+        .unwrap_err();
         assert_eq!(
             refused.reasons,
             vec![
@@ -1672,13 +1813,27 @@ mod tests {
     fn a_refusal_with_nothing_kept_is_not_all_kept() {
         let (mac, _, settings) = two();
         let view = StoreView::builder().sample(sample(mac, 0, 0.1)).build();
-        let refused =
-            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[]).unwrap_err();
+        let refused = place_claim(
+            &view,
+            &settings,
+            LOGIN,
+            &mut Reserved::default(),
+            &[],
+            false,
+        )
+        .unwrap_err();
         assert!(refused.kept_for.is_empty());
         assert!(!refused.all_kept);
         let none = StoreView::builder().build();
-        let refused =
-            place_claim(&none, &settings, LOGIN, &mut Reserved::default(), &[]).unwrap_err();
+        let refused = place_claim(
+            &none,
+            &settings,
+            LOGIN,
+            &mut Reserved::default(),
+            &[],
+            false,
+        )
+        .unwrap_err();
         assert!(refused.reasons.is_empty());
         assert!(
             !refused.all_kept,

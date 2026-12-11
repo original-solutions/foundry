@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 
 use foundry_proto::factory::{Priority, RunId};
@@ -25,6 +25,35 @@ pub(super) struct BookState {
     pub(super) granted: BTreeMap<ProjectId, u64>,
     pub(super) waiting: BTreeMap<ProjectId, Mark>,
     pub(super) seen: BTreeMap<ProjectId, BTreeMap<ProjectId, (u64, u32)>>,
+    pub(super) queue: Vec<Queued>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Queued {
+    pub(super) project: ProjectId,
+    pub(super) run: RunId,
+    pub(super) attempt: u32,
+    pub(super) need: placing::Need,
+    pub(super) room: bool,
+    pub(super) login: String,
+    pub(super) since: u64,
+    pass: Option<u64>,
+    seen: BTreeMap<ProjectId, u32>,
+}
+
+impl Queued {
+    fn live_for(&self, viewer: ProjectId) -> bool {
+        self.project == viewer || self.seen.get(&viewer).copied().unwrap_or(0) < 2
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Waited {
+    pub(super) run: RunId,
+    pub(super) attempt: u32,
+    pub(super) review: bool,
+    pub(super) ms: u64,
+    pub(super) login: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +89,7 @@ pub(super) struct Held {
     pub(super) runs: u32,
     pub(super) gates: u32,
     pub(super) placing: Vec<Placing>,
+    pub(super) queued: Vec<Waited>,
 }
 
 impl Held {
@@ -93,6 +123,7 @@ pub(super) struct Hold {
     placements: usize,
     session: Option<(WorkspaceId, SessionId)>,
     session_at: Option<u64>,
+    gate: Option<String>,
 }
 
 impl Hold {
@@ -105,6 +136,7 @@ impl Hold {
             placements: 0,
             session: None,
             session_at: None,
+            gate: None,
         }
     }
 
@@ -112,8 +144,19 @@ impl Hold {
         self.session_at = Some(if owner == self.machine { version } else { 0 });
     }
 
-    fn note(&mut self, view: &dyn FleetView) {
+    fn note(&mut self, project: ProjectId, view: &dyn FleetView) {
         if self.session_at.is_some() {
+            return;
+        }
+        if let Some(name) = &self.gate {
+            let Some(workspace) = view.workspace_named(project, name) else {
+                return;
+            };
+            if let Some(record) = view.session_of(workspace.body.id) {
+                self.noted((record.owner, record.version));
+            } else if workspace.deleted || view.archived(workspace.body.id) {
+                self.session_at = Some(0);
+            }
             return;
         }
         let Some((workspace, id)) = self.session else {
@@ -136,6 +179,113 @@ impl Hold {
             _ => true,
         }
     }
+}
+
+pub(super) struct Queueing<'a> {
+    pub(super) book: &'a Book,
+    pub(super) ticket: Ticket,
+    pub(super) pass: u64,
+}
+
+impl placing::GateRoom for Queueing<'_> {
+    fn wait(&self, wait: placing::GateWait<'_>) -> placing::InLine {
+        let mut state = self.book.lock();
+        let alone = placing::InLine {
+            since: wait.since.unwrap_or(wait.now),
+            place: 1,
+            of: 1,
+        };
+        if !state.current(self.ticket) {
+            return alone;
+        }
+        let project = self.ticket.project;
+        let review = reviews(wait.need);
+        let kept = state
+            .queue
+            .iter()
+            .find(|entry| {
+                entry.project == project
+                    && &entry.run == wait.run
+                    && entry.attempt == wait.attempt
+                    && reviews(entry.need) == review
+            })
+            .map(|entry| entry.since);
+        state
+            .queue
+            .retain(|entry| entry.project != project || &entry.run != wait.run);
+        let since = wait.since.or(kept).unwrap_or_else(|| {
+            let last = state.queue.iter().map(|entry| entry.since).max();
+            last.map_or(wait.now, |last| wait.now.max(last.saturating_add(1)))
+        });
+        state.queue.push(Queued {
+            project,
+            run: wait.run.clone(),
+            attempt: wait.attempt,
+            need: wait.need,
+            room: wait.room,
+            login: wait.login.to_owned(),
+            since,
+            pass: Some(self.pass),
+            seen: BTreeMap::new(),
+        });
+        state.order();
+        let live: Vec<&Queued> = state
+            .queue
+            .iter()
+            .filter(|entry| entry.live_for(project))
+            .collect();
+        let place = live
+            .iter()
+            .position(|entry| &entry.run == wait.run)
+            .map_or(live.len(), |at| at + 1);
+        placing::InLine {
+            since,
+            place,
+            of: live.len(),
+        }
+    }
+
+    fn place(
+        &self,
+        view: &dyn FleetView,
+        settings: &SharedSettings,
+        login: &str,
+        need: placing::Need,
+        run: &RunId,
+        name: &str,
+    ) -> Result<MachineId, placing::Refused> {
+        let mut state = self.book.lock();
+        let on = state.counted(view);
+        let kept = state.for_gates(view, self.ticket.project, Some(run));
+        let picked = placing::place_check(
+            view,
+            settings,
+            login,
+            need,
+            &|machine| on.get(&machine).copied().unwrap_or(0),
+            &kept,
+        )?;
+        if state.current(self.ticket) {
+            let project = self.ticket.project;
+            state
+                .queue
+                .retain(|entry| entry.project != project || &entry.run != run);
+            if need == placing::Need::GateSession {
+                let holds = state.holds.entry(self.ticket.project).or_default();
+                holds.retain(|hold| hold.gate.is_none() || hold.run.as_ref() != Some(run));
+                holds.push(Hold {
+                    run: Some(run.clone()),
+                    gate: Some(name.to_owned()),
+                    ..Hold::picked(picked)
+                });
+            }
+        }
+        Ok(picked)
+    }
+}
+
+fn reviews(need: placing::Need) -> bool {
+    matches!(need, placing::Need::Review | placing::Need::GateSession)
 }
 
 pub(super) struct Booking<'a> {
@@ -169,11 +319,19 @@ impl placing::Shares for Booking<'_> {
         &self,
         view: &dyn FleetView,
         hold: bool,
-        choose: &mut dyn FnMut(&placing::Count<'_>) -> Option<MachineId>,
+        choose: &mut dyn FnMut(&placing::Count<'_>, &placing::ForGates) -> Option<MachineId>,
     ) {
         let mut state = self.book.lock();
         let on = state.counted(view);
-        let picked = choose(&|machine| on.get(&machine).copied().unwrap_or(0));
+        let for_gates = if self.step.is_none() {
+            state.for_gates(view, self.ticket.project, None)
+        } else {
+            placing::ForGates::default()
+        };
+        let picked = choose(
+            &|machine| on.get(&machine).copied().unwrap_or(0),
+            &for_gates,
+        );
         if hold
             && state.current(self.ticket)
             && let Some(machine) = picked
@@ -184,7 +342,9 @@ impl placing::Shares for Booking<'_> {
                 return;
             };
             holds.retain(|hold| {
-                hold.run.as_ref() != Some(&step.run) || hold.launches != step.launches
+                hold.gate.is_some()
+                    || hold.run.as_ref() != Some(&step.run)
+                    || hold.launches != step.launches
             });
             holds.push(Hold {
                 run: Some(step.run.clone()),
@@ -214,12 +374,69 @@ impl BookState {
             .fold(0u32, |sum, held| sum.saturating_add(of(held)))
     }
 
+    fn order(&mut self) {
+        self.queue
+            .sort_by(|a, b| (a.since, &a.run).cmp(&(b.since, &b.run)));
+    }
+
+    fn for_gates(
+        &self,
+        view: &dyn FleetView,
+        viewer: ProjectId,
+        before: Option<&RunId>,
+    ) -> placing::ForGates {
+        let mut machines = BTreeSet::new();
+        let mut gates = 0;
+        for entry in &self.queue {
+            if entry.project == viewer && before.is_some_and(|run| &entry.run == run) {
+                break;
+            }
+            if !entry.live_for(viewer) || (before.is_none() && !entry.room) {
+                continue;
+            }
+            gates += 1;
+            machines.extend(placing::could_take(view, &entry.login, entry.need));
+        }
+        placing::ForGates { machines, gates }
+    }
+
+    fn enqueue(&mut self, project: ProjectId, queued: &[Waited]) {
+        for waited in queued {
+            if self
+                .queue
+                .iter()
+                .any(|entry| entry.project == project && entry.run == waited.run)
+            {
+                continue;
+            }
+            self.queue.push(Queued {
+                project,
+                run: waited.run.clone(),
+                attempt: waited.attempt,
+                need: if waited.review {
+                    placing::Need::Review
+                } else {
+                    placing::Need::Gate
+                },
+                room: true,
+                login: waited.login.clone(),
+                since: waited.ms,
+                pass: None,
+                seen: BTreeMap::new(),
+            });
+        }
+        self.order();
+    }
+
     fn follow(&mut self, project: ProjectId, held: &Held) {
         let holds = self.holds.entry(project).or_default();
         holds.retain_mut(|hold| {
             let Some(run) = &hold.run else {
                 return true;
             };
+            if hold.gate.is_some() {
+                return held.placing.iter().any(|p| &p.run == run);
+            }
             let Some(now) = held.placing.iter().find(|p| &p.run == run) else {
                 return false;
             };
@@ -242,7 +459,9 @@ impl BookState {
         });
         for now in &held.placing {
             if let Some(machine) = now.placed
-                && !holds.iter().any(|hold| hold.run.as_ref() == Some(&now.run))
+                && !holds
+                    .iter()
+                    .any(|hold| hold.gate.is_none() && hold.run.as_ref() == Some(&now.run))
             {
                 holds.push(Hold {
                     run: Some(now.run.clone()),
@@ -263,8 +482,10 @@ impl BookState {
 
     pub(super) fn counted(&mut self, view: &dyn FleetView) -> BTreeMap<MachineId, u32> {
         let mut on = BTreeMap::new();
-        for hold in self.holds.values_mut().flatten() {
-            hold.note(view);
+        for (project, holds) in &mut self.holds {
+            for hold in holds {
+                hold.note(*project, view);
+            }
         }
         for hold in self
             .holds
@@ -412,6 +633,41 @@ impl Book {
         if !now.is_empty() {
             state.seen.insert(rival, now);
         }
+        for entry in state
+            .queue
+            .iter_mut()
+            .filter(|entry| entry.project != rival)
+        {
+            let count = entry.seen.entry(rival).or_insert(0);
+            *count = count.saturating_add(1);
+        }
+    }
+
+    pub(super) fn prune(&self, ticket: Ticket, pass: u64) {
+        let mut state = self.lock();
+        if state.current(ticket) {
+            state
+                .queue
+                .retain(|entry| entry.project != ticket.project || entry.pass == Some(pass));
+        }
+    }
+
+    pub(super) fn leave(&self, ticket: Ticket, run: &RunId) {
+        let mut state = self.lock();
+        if state.current(ticket) {
+            state
+                .queue
+                .retain(|entry| entry.project != ticket.project || &entry.run != run);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn queued(&self) -> Vec<(RunId, u64, bool)> {
+        self.lock()
+            .queue
+            .iter()
+            .map(|entry| (entry.run.clone(), entry.since, entry.room))
+            .collect()
     }
 
     pub(super) fn stronger_waiting(
@@ -457,9 +713,21 @@ impl Book {
         }
     }
 
-    pub(super) fn take_gate(&self, ticket: Ticket, max: u32) -> bool {
+    pub(super) fn take_gate(&self, ticket: Ticket, max: u32, run: Option<&RunId>) -> bool {
         let mut state = self.lock();
-        if !state.current(ticket) || state.total(|h| h.gates) >= max {
+        if !state.current(ticket) {
+            return false;
+        }
+        let free = max.saturating_sub(state.total(|h| h.gates));
+        let ahead = state
+            .queue
+            .iter()
+            .take_while(|entry| {
+                entry.project != ticket.project || run.is_none_or(|run| &entry.run != run)
+            })
+            .filter(|entry| !entry.room && entry.live_for(ticket.project))
+            .count();
+        if u32::try_from(ahead).unwrap_or(u32::MAX) >= free {
             return false;
         }
         let held = state.held.entry(ticket.project).or_default();
@@ -480,6 +748,7 @@ impl Book {
         let mut state = self.lock();
         state.between_passes(project);
         state.follow(project, &held);
+        state.enqueue(project, &held.queued);
         state.held.insert(project, held.slots());
         let epoch = state.epochs.entry(project).or_insert(0);
         *epoch = epoch.saturating_add(1);
@@ -494,6 +763,10 @@ impl Book {
         state.seen.remove(&project);
         for seen in state.seen.values_mut() {
             seen.remove(&project);
+        }
+        state.queue.retain(|entry| entry.project != project);
+        for entry in &mut state.queue {
+            entry.seen.remove(&project);
         }
         let epoch = state.epochs.entry(project).or_insert(0);
         *epoch = epoch.saturating_add(1);

@@ -62,7 +62,7 @@
 //!    free slot reads them. A claim that reuses the slot of its own cut-short triage run is not
 //!    held back, even after an earlier claim of the pass kept some machine for a stronger project.
 //!    Feedback rounds, gates and a claimed run that needs a machine are not held back for a waiting
-//!    project: finishing work already started comes first.
+//!    project: finishing work already started comes first; claims wait behind gates (ADR 0109).
 //! 7. A machine heard from again (online now, not at the previous pass) has the orphans of
 //!    task 24 archived by force.
 //! 8. The holding status is written.
@@ -80,7 +80,7 @@
 //! samples do not count yet. A claim, a gate and a feedback round take their slot in the book,
 //! under its lock, only while the fleet's count is under its limit, and give it back when they
 //! did not spend it, so two passes never both take the last slot. Every pick of a machine, a
-//! claim's, a resume's or a feedback round's, is made under the same lock, counting every run
+//! claim's, a gate's, a resume's or a round's, is made under the same lock, counting every run
 //! the book holds on each machine, and the book holds the run there from that moment
 //! ([`Booking`]), so two passes never both take a machine's last session either. The run is
 //! held until its claim makes no run, or, before the session it was placed for is launched, its
@@ -90,7 +90,7 @@
 //! session: the machine writes its records in order and each sample counts its live sessions,
 //! so that sample counts the session. The ledger names the machine of every placement whose
 //! session has not launched, a claim's or a round's, so a book seeded after a restart holds
-//! those again.
+//! those again. Gates waiting for room are served first in, first out (ADR 0109).
 //!
 //! The book also decides who has the stronger claim to the next run. A project's score is
 //! `(runs + 1) / weight`, where `runs` is what it holds across the fleet and the weight comes
@@ -238,7 +238,7 @@ use crate::clock::Clock;
 use crate::gateway::{Pool, PoolView};
 use crate::store::{Applied, Store, StoreError};
 pub use book::Book;
-use book::{Booking, Held, Placing, Step, Ticket};
+use book::{Booking, Held, Placing, Queueing, Step, Ticket, Waited};
 
 /// Passes that fail in a row before the status says the factory is idle.
 pub const IDLE_AFTER_FAILURES: u32 = 3;
@@ -929,7 +929,9 @@ struct Pass<'a, 'w> {
 /// Why no machine can take a claim: `waiting behind <names>` when every machine was kept for a
 /// stronger waiting project, else the refusals as they are, the kept ones among them.
 fn no_machine_reason(refused: &placing::Refused) -> String {
-    if refused.all_kept {
+    if refused.all_gates {
+        format!("waiting behind {} gate(s)", refused.gates)
+    } else if refused.all_kept {
         format!("waiting behind {}", refused.kept_for.join(", "))
     } else {
         format!("no machine can take it now: {}", refused.reasons.join("; "))
@@ -999,8 +1001,23 @@ pub fn seed(
     ledger: &Ledger,
     project: ProjectId,
     repo: &str,
+    login: &str,
 ) -> Result<(), StoreError> {
-    let held = Pass::holding(&known_of(ledger, repo)?, None, None);
+    let known = known_of(ledger, repo)?;
+    let mut held = Pass::holding(&known, None, None);
+    held.queued = known
+        .iter()
+        .filter_map(|k| {
+            let (attempt, review, ms) = gating::queued(&k.events)?;
+            Some(Waited {
+                run: k.info.id.clone(),
+                attempt,
+                review,
+                ms,
+                login: login.to_owned(),
+            })
+        })
+        .collect();
     book.seed(project, held);
     Ok(())
 }
@@ -1135,6 +1152,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                     }
                 })
                 .collect(),
+            queued: Vec::new(),
         }
     }
 
@@ -1251,6 +1269,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         }
 
         // 6. The claims.
+        world.book.prune(ticket, self.results.pass);
         let claims = booking(None);
         self.claims(&known, &mut Reserved::sharing(&claims))?;
 
@@ -1608,16 +1627,24 @@ impl<'a, 'w> Pass<'a, 'w> {
     ) -> Result<String, RunError> {
         let book = self.world.book;
         let ticket = self.ticket();
-        let taken = may_place && book.take_gate(ticket, self.settings.fleet.max_gates);
+        let taken = may_place && book.take_gate(ticket, self.settings.fleet.max_gates, Some(run));
         let mut slots = Slots {
             runs_free: 0,
             gates_free: u32::from(taken),
         };
-        let step = gating::advance(ctx, run, self.world.shared, &mut slots);
+        let room = Queueing {
+            book,
+            ticket,
+            pass: self.results.pass,
+        };
+        let step = gating::advance(ctx, run, self.world.shared, &mut slots, &room);
         if taken && slots.gates_free > 0 {
             book.give_gate(ticket);
         }
         let step = step?;
+        if !matches!(step, GateStep::Queued | GateStep::Waiting { .. }) {
+            book.leave(ticket, run);
+        }
         if let GateStep::BackingOff { .. } = step {
             self.results.gate_infra.push(run.clone());
         }
@@ -1947,6 +1974,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                     &world.project.login,
                     reserved,
                     &kept,
+                    taken,
                 ),
             };
             let target = match placed {
