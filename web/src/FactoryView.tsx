@@ -13,7 +13,7 @@ import { Stop } from "./FactoryStop";
 import { Issue, RunPlace } from "./FactoryRun";
 import { Slots, SlotCounts } from "./FactorySlots";
 import { slotCounts, slotRows } from "./slots";
-import { credentialWords, List, OWNER_IGNORED, PoolStatus, ToRemove } from "./SettingsFactoryStatus";
+import { credentialWords, effectiveFactory, List, OWNER_IGNORED, PoolStatus, ToRemove } from "./SettingsFactoryStatus";
 
 const FINISHED_SHOWN = 20;
 
@@ -251,7 +251,7 @@ function Overview({
         </p>
       )}
       {overview.projects.map((entry) => {
-        const factory = { ...entry.factory, on: entry.factory.on || vimsOn(entry.id), paused: entry.factory.on ? entry.factory.paused : settings.project_host?.[entry.id]?.paused === true };
+        const factory = effectiveFactory(entry, settings);
         const status = statusOf(entry);
         const project = settings.projects.find((p) => p.id === entry.id);
         const repo = githubRepo(project?.repo ?? "");

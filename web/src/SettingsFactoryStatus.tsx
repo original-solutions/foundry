@@ -83,9 +83,14 @@ function refusals(live: LiveMachine[], records: AnyRecord[], name: (id: string) 
   );
 }
 
+export function effectiveFactory(entry: FactoryOverview["projects"][number], settings: SharedSettings) {
+  const host = settings.project_host?.[entry.id];
+  return { ...entry.factory, on: entry.factory.on || host?.on === true, paused: entry.factory.on ? entry.factory.paused : host?.paused === true };
+}
+
 function Project({ entry, status, settings, mode, name }: { entry: FactoryOverview["projects"][number]; status: FactoryStatus | undefined; settings: SharedSettings; mode: PoolMode; name: (id: string) => string }) {
-  const factory = { ...entry.factory, on: entry.factory.on || settings.project_host?.[entry.id]?.on === true };
-  const foreign = factory.on ? (status?.foreign ?? []) : [];
+  const factory = effectiveFactory(entry, settings);
+  const foreign = status?.foreign ?? [];
   return (
     <section aria-label={entry.name} className="mt-3 rounded-lg border border-neutral-800 p-3">
       <h3 className="font-medium text-neutral-100">{entry.name}</h3>
@@ -94,9 +99,9 @@ function Project({ entry, status, settings, mode, name }: { entry: FactoryOvervi
           {line}
         </p>
       ))}
-      {factory.on && status?.owner_ignored && <p className="mt-1 text-xs text-amber-200">{OWNER_IGNORED}</p>}
+      {status?.owner_ignored && <p className="mt-1 text-xs text-amber-200">{OWNER_IGNORED}</p>}
       {factory.on && <p className="mt-2 text-sm text-neutral-300">{`GitHub credential: ${credentialWords(status?.credential)}`}</p>}
-      {factory.on && status?.pool && <PoolStatus pool={status.pool} mode={mode} />}
+      {status?.pool && <PoolStatus pool={status.pool} mode={mode} />}
       {status && <ToRemove items={status.to_remove ?? []} />}
       {foreign.length > 0 && (
         <div className="mt-3">
