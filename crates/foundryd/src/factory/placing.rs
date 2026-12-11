@@ -32,6 +32,7 @@ use foundry_proto::settings::{Limits, SharedSettings};
 
 use crate::factory::ledger::list::{RunInfo, holds_slot};
 use crate::factory::worker::{FleetView, Target};
+use crate::machine::Over;
 use crate::placement;
 
 /// The runs placed on each machine, each counting its machine one session fuller for every
@@ -219,6 +220,7 @@ pub struct Refused {
     pub kept_for: Vec<String>,
     /// There was a refusal, and every one of them was a machine kept for a stronger project.
     pub all_kept: bool,
+    pub busy: bool,
 }
 
 /// As [`place_run`], for a claim, told which machines are kept. A machine that qualifies (it
@@ -247,7 +249,7 @@ pub fn place_gate(
     settings: &SharedSettings,
     login: &str,
     review_gate: bool,
-) -> Result<Target, Vec<String>> {
+) -> Result<Target, Refused> {
     let need = if review_gate {
         Need::GateSession
     } else {
@@ -260,7 +262,7 @@ pub fn place_review(
     view: &dyn FleetView,
     settings: &SharedSettings,
     login: &str,
-) -> Result<Target, Vec<String>> {
+) -> Result<Target, Refused> {
     place_check(view, settings, login, Need::Review)
 }
 
@@ -277,7 +279,7 @@ fn place_check(
     settings: &SharedSettings,
     login: &str,
     need: Need,
-) -> Result<Target, Vec<String>> {
+) -> Result<Target, Refused> {
     let limits = settings
         .limits
         .iter()
@@ -289,9 +291,7 @@ fn place_check(
             (*machine, limits)
         })
         .collect();
-    pick(view, settings, login, &|_| 0, &limits, &[], need)
-        .map(Target::Machine)
-        .map_err(|refused| refused.reasons)
+    pick(view, settings, login, &|_| 0, &limits, &[], need).map(Target::Machine)
 }
 
 /// The run and gate slots free: `max_runs` less the `runs` that hold a slot as
@@ -376,6 +376,17 @@ fn pick(
         }
         return Ok(narrowest(view, settings, &passing).unwrap_or(first));
     }
+    let busy = reasons.iter().any(|reason| match &reason.why {
+        placement::Why::Over(over) => {
+            !over.is_empty()
+                && over.iter().all(|over| match over {
+                    Over::Sessions { limit, .. } => *limit > 0,
+                    Over::Load { .. } => true,
+                    Over::Disk { .. } => false,
+                })
+        }
+        placement::Why::Offline => false,
+    });
     for reason in reasons {
         refused.insert(reason.machine, reason.text(&name(settings, reason.machine)));
     }
@@ -395,6 +406,7 @@ fn pick(
         all_kept: !reasons.is_empty() && kept_on.len() == reasons.len(),
         reasons,
         kept_for: kept_names,
+        busy,
     })
 }
 
@@ -539,6 +551,7 @@ mod tests {
                 update_refused: None,
                 version: None,
                 update_ready: None,
+                archive_refused: Vec::new(),
             },
         }
     }
@@ -622,7 +635,10 @@ mod tests {
             place_run(&view, &settings, LOGIN, &mut reserved),
             Err(reasons.clone())
         );
-        assert_eq!(place_gate(&view, &settings, LOGIN, false), Err(reasons));
+        assert_eq!(
+            place_gate(&view, &settings, LOGIN, false).map_err(|r| r.reasons),
+            Err(reasons)
+        );
     }
 
     #[test]
@@ -671,7 +687,10 @@ mod tests {
             place_run(&alone, &settings, LOGIN, &mut reserved),
             Err(reasons.clone())
         );
-        assert_eq!(place_gate(&alone, &settings, LOGIN, false), Err(reasons));
+        assert_eq!(
+            place_gate(&alone, &settings, LOGIN, false).map_err(|r| r.reasons),
+            Err(reasons)
+        );
     }
 
     #[test]
@@ -960,7 +979,7 @@ mod tests {
             .online(mac)
             .build();
         assert_eq!(
-            place_review(&alone, &settings, LOGIN),
+            place_review(&alone, &settings, LOGIN).map_err(|r| r.reasons),
             Err(vec!["mac: no review-gate".to_owned()])
         );
     }
@@ -1026,7 +1045,7 @@ mod tests {
             host: Some((foundry_proto::factory::HostKind::Vims, &host)),
         };
         assert_eq!(
-            place_review(&hosted, &settings, LOGIN),
+            place_review(&hosted, &settings, LOGIN).map_err(|r| r.reasons),
             Err(vec!["mac: no review-gate".to_owned()])
         );
     }
@@ -1050,14 +1069,15 @@ mod tests {
             .build()
         };
         assert_eq!(
-            place_review(&view(Some(REVIEW_SETUP_SINCE - 1)), &settings, LOGIN),
+            place_review(&view(Some(REVIEW_SETUP_SINCE - 1)), &settings, LOGIN)
+                .map_err(|r| r.reasons),
             Err(vec![format!(
                 "vps: speaks protocol {}, below REVIEW_SETUP_SINCE",
                 REVIEW_SETUP_SINCE - 1
             )])
         );
         assert_eq!(
-            place_review(&view(None), &settings, LOGIN),
+            place_review(&view(None), &settings, LOGIN).map_err(|r| r.reasons),
             Err(vec![
                 "vps: its protocol is not known, so it may be below REVIEW_SETUP_SINCE".to_owned()
             ])
@@ -1067,7 +1087,7 @@ mod tests {
             Ok(Target::Machine(vps))
         );
         assert_eq!(
-            place_gate(&view(None), &settings, LOGIN, false),
+            place_gate(&view(None), &settings, LOGIN, false).map_err(|r| r.reasons),
             Err(vec!["vps: no factory-build skill".to_owned()])
         );
     }
@@ -1147,7 +1167,7 @@ mod tests {
             .online(vps)
             .build();
         assert_eq!(
-            place_gate(&view, &settings, LOGIN, false),
+            place_gate(&view, &settings, LOGIN, false).map_err(|r| r.reasons),
             Err(vec![
                 "mac: load 1.5 over limit 1.0".to_owned(),
                 "vps: free disk 1.0 GB under limit 10.0 GB".to_owned(),
@@ -1764,7 +1784,7 @@ mod tests {
                 .speaks(mac, CREATE_LOGIN_SINCE)
                 .build();
             assert_eq!(
-                place_gate(&full, &settings, LOGIN, true),
+                place_gate(&full, &settings, LOGIN, true).map_err(|r| r.reasons),
                 Err(vec!["mac: sessions 4 at limit 4".to_owned()])
             );
             let free = StoreView::builder()
@@ -1779,7 +1799,7 @@ mod tests {
             );
             assert!(place_gate(&free, &paused(settings.clone(), mac), LOGIN, true).is_err());
             assert_eq!(
-                place_gate(&free, &paused(settings, mac), LOGIN, false),
+                place_gate(&free, &paused(settings, mac), LOGIN, false).map_err(|r| r.reasons),
                 Err(vec!["mac: no factory-build skill".to_owned()])
             );
         }
@@ -1799,14 +1819,15 @@ mod tests {
                 .build()
             };
             assert_eq!(
-                place_gate(&view(Some(GATE_SESSION_SINCE - 1)), &settings, LOGIN, true),
+                place_gate(&view(Some(GATE_SESSION_SINCE - 1)), &settings, LOGIN, true)
+                    .map_err(|r| r.reasons),
                 Err(vec![format!(
                     "vps: speaks protocol {}, below GATE_SESSION_SINCE",
                     GATE_SESSION_SINCE - 1
                 )])
             );
             assert_eq!(
-                place_gate(&view(None), &settings, LOGIN, true),
+                place_gate(&view(None), &settings, LOGIN, true).map_err(|r| r.reasons),
                 Err(vec![
                     "vps: its protocol is not known, so it may be below GATE_SESSION_SINCE"
                         .to_owned()
@@ -1828,7 +1849,7 @@ mod tests {
                 .speaks(vps, CREATE_LOGIN_SINCE - 1)
                 .build();
             assert_eq!(
-                place_gate(&view, &settings, LOGIN, true),
+                place_gate(&view, &settings, LOGIN, true).map_err(|r| r.reasons),
                 Err(vec![format!(
                     "vps: speaks protocol {}, below CREATE_LOGIN_SINCE",
                     CREATE_LOGIN_SINCE - 1
@@ -1850,12 +1871,214 @@ mod tests {
                 .speaks(vps, CREATE_LOGIN_SINCE)
                 .build();
             assert_eq!(
-                place_gate(&view, &settings, LOGIN, true),
+                place_gate(&view, &settings, LOGIN, true).map_err(|r| r.reasons),
                 Err(vec![
                     "mac: no review-gate".to_owned(),
                     "vps: sessions 4 at limit 4".to_owned(),
                 ])
             );
+        }
+    }
+
+    mod busy_refusals {
+        use super::*;
+        use foundry_proto::messages::{CREATE_LOGIN_SINCE, GATE_SESSION_SINCE};
+
+        fn reviewing() -> MachineHeld {
+            MachineHeld {
+                review: true,
+                ..holds(&[LOGIN], true)
+            }
+        }
+
+        fn short_of_disk(owner: MachineId, sessions: u32) -> Record<MachineSample> {
+            let mut sample = sample(owner, sessions, 0.1);
+            sample.body.free_data_volume = Bytes(1_000);
+            sample
+        }
+
+        fn one(
+            sample: Record<MachineSample>,
+            held: MachineHeld,
+            online: bool,
+        ) -> (StoreView, SharedSettings) {
+            let owner = sample.owner;
+            let view = StoreView::builder()
+                .sample(sample)
+                .held(owner, held)
+                .speaks(owner, GATE_SESSION_SINCE.max(CREATE_LOGIN_SINCE));
+            let view = if online { view.online(owner) } else { view };
+            (view.build(), settings(&[(owner, "vps")]))
+        }
+
+        #[test]
+        fn a_machine_at_its_session_limit_is_only_busy() {
+            let vps = MachineId::random();
+            let (view, settings) = one(sample(vps, 4, 0.1), reviewing(), true);
+            let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
+            assert!(refused.busy);
+            assert_eq!(refused.reasons, vec!["vps: sessions 4 at limit 4"]);
+        }
+
+        #[test]
+        fn a_machine_at_its_load_limit_is_only_busy_for_a_gate_and_a_review() {
+            let vps = MachineId::random();
+            let (view, settings) = one(sample(vps, 0, 1.5), reviewing(), true);
+            for refused in [
+                place_gate(&view, &settings, LOGIN, false).unwrap_err(),
+                place_gate(&view, &settings, LOGIN, true).unwrap_err(),
+                place_review(&view, &settings, LOGIN).unwrap_err(),
+            ] {
+                assert!(refused.busy);
+                assert_eq!(refused.reasons, vec!["vps: load 1.5 over limit 1.0"]);
+            }
+        }
+
+        #[test]
+        fn a_machine_at_its_session_and_load_limits_is_only_busy() {
+            let vps = MachineId::random();
+            let (view, settings) = one(sample(vps, 4, 1.5), reviewing(), true);
+            let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
+            assert!(refused.busy);
+            assert_eq!(
+                refused.reasons,
+                vec!["vps: sessions 4 at limit 4, load 1.5 over limit 1.0"]
+            );
+        }
+
+        #[test]
+        fn a_machine_over_its_disk_limit_is_not_busy() {
+            let vps = MachineId::random();
+            let (view, settings) = one(short_of_disk(vps, 0), reviewing(), true);
+            let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
+            assert!(!refused.busy);
+            assert!(!place_review(&view, &settings, LOGIN).unwrap_err().busy);
+            assert!(!place_gate(&view, &settings, LOGIN, false).unwrap_err().busy);
+            assert_eq!(refused.reasons.len(), 1);
+            assert!(refused.reasons[0].starts_with("vps: free disk"));
+        }
+
+        #[test]
+        fn a_machine_at_its_session_limit_and_over_its_disk_limit_is_not_busy() {
+            let vps = MachineId::random();
+            let (view, settings) = one(short_of_disk(vps, 4), reviewing(), true);
+            let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
+            assert!(!refused.busy);
+            assert!(refused.reasons[0].starts_with("vps: sessions 4 at limit 4, "));
+        }
+
+        #[test]
+        fn a_fleet_with_no_review_gate_is_not_busy() {
+            let vps = MachineId::random();
+            let (view, settings) = one(sample(vps, 4, 0.1), holds(&[LOGIN], true), true);
+            let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
+            assert!(!refused.busy);
+            assert_eq!(refused.reasons, vec!["vps: no review-gate"]);
+            assert!(!place_review(&view, &settings, LOGIN).unwrap_err().busy);
+        }
+
+        #[test]
+        fn a_fleet_with_no_token_for_the_login_is_not_busy() {
+            let vps = MachineId::random();
+            let held = MachineHeld {
+                review: true,
+                ..holds(&["someone-else"], true)
+            };
+            let (view, settings) = one(sample(vps, 4, 0.1), held, true);
+            assert!(!place_gate(&view, &settings, LOGIN, true).unwrap_err().busy);
+            assert!(!place_gate(&view, &settings, LOGIN, false).unwrap_err().busy);
+        }
+
+        #[test]
+        fn the_only_qualifying_machine_offline_is_not_busy() {
+            let vps = MachineId::random();
+            let (view, settings) = one(sample(vps, 4, 0.1), reviewing(), false);
+            let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
+            assert!(!refused.busy);
+            assert!(!place_review(&view, &settings, LOGIN).unwrap_err().busy);
+        }
+
+        #[test]
+        fn a_machine_with_no_review_gate_beside_one_at_its_session_limit_is_busy() {
+            let (mac, vps, settings) = two();
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 4, 0.5))
+                .held(mac, holds(&[LOGIN], true))
+                .held(vps, reviewing())
+                .online(mac)
+                .online(vps)
+                .speaks(mac, CREATE_LOGIN_SINCE)
+                .speaks(vps, CREATE_LOGIN_SINCE)
+                .build();
+            let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
+            assert!(refused.busy);
+            assert_eq!(
+                refused.reasons,
+                vec!["mac: no review-gate", "vps: sessions 4 at limit 4"]
+            );
+        }
+
+        #[test]
+        fn a_busy_machine_beside_an_offline_one_is_busy() {
+            let (mac, vps, settings) = two();
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 4, 0.5))
+                .held(mac, reviewing())
+                .held(vps, reviewing())
+                .online(vps)
+                .speaks(mac, CREATE_LOGIN_SINCE)
+                .speaks(vps, CREATE_LOGIN_SINCE)
+                .build();
+            assert!(place_gate(&view, &settings, LOGIN, true).unwrap_err().busy);
+        }
+
+        #[test]
+        fn a_busy_machine_beside_one_over_its_disk_limit_is_busy() {
+            let (mac, vps, settings) = two();
+            let view = StoreView::builder()
+                .sample(short_of_disk(mac, 0))
+                .sample(sample(vps, 4, 0.5))
+                .held(mac, reviewing())
+                .held(vps, reviewing())
+                .online(mac)
+                .online(vps)
+                .speaks(mac, CREATE_LOGIN_SINCE)
+                .speaks(vps, CREATE_LOGIN_SINCE)
+                .build();
+            let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
+            assert!(refused.busy);
+            assert_eq!(refused.reasons.len(), 2);
+            assert!(refused.reasons[0].starts_with("mac: free disk"));
+            assert_eq!(refused.reasons[1], "vps: sessions 4 at limit 4");
+        }
+
+        #[test]
+        fn a_paused_machine_is_not_busy() {
+            let vps = MachineId::random();
+            let (view, settings) = one(sample(vps, 0, 0.1), reviewing(), true);
+            let settings = paused(settings, vps);
+            let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
+            assert!(!refused.busy);
+            assert_eq!(refused.reasons.len(), 1);
+        }
+
+        #[test]
+        fn a_paused_machine_beside_a_busy_one_is_busy() {
+            let (mac, vps, settings) = two();
+            let settings = paused(settings, mac);
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 4, 0.5))
+                .held(mac, reviewing())
+                .held(vps, reviewing())
+                .online(mac)
+                .online(vps)
+                .speaks(mac, CREATE_LOGIN_SINCE)
+                .speaks(vps, CREATE_LOGIN_SINCE)
+                .build();
+            assert!(place_gate(&view, &settings, LOGIN, true).unwrap_err().busy);
         }
     }
 }

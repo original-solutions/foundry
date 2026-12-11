@@ -937,6 +937,7 @@ fn loaded(sessions: u32, load: f64) -> impl FnOnce(MachineId, u64) -> AnyRecord 
                 update_refused: None,
                 version: None,
                 update_ready: None,
+                archive_refused: Vec::new(),
             },
         })
     }

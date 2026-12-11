@@ -862,9 +862,9 @@ fn factory_items(
                     "A gate of the factory's run of {} could not run at all",
                     issue(run)
                 ),
-                "Check that a machine that holds the project's GitHub login is online with free \
-                 disk and can fetch the repo; the factory tries the gate again after 1, 2, 4 and \
-                 8 passes"
+                "Check that a machine that holds the project's GitHub login, and review-gate when \
+                 the project gates with review_gate, is online with free disk and can fetch the \
+                 repo; the factory tries the gate again after 1, 2, 4 and 8 passes"
                     .to_owned(),
             );
             item.issue_url = Some(issue_url(run));
@@ -1874,6 +1874,7 @@ mod tests {
                 update_refused: refused.map(str::to_owned),
                 version: None,
                 update_ready: None,
+                archive_refused: Vec::new(),
             };
             let record = self.record(owner, false, body);
             self.put(AnyRecord::MachineSample(record));
@@ -2143,6 +2144,7 @@ mod tests {
             update_refused: None,
             version: None,
             update_ready: None,
+            archive_refused: Vec::new(),
         };
         let record = world.record(peer, false, body);
         world.put(AnyRecord::MachineSample(record));
@@ -3969,6 +3971,12 @@ mod tests {
         assert_eq!(item.id, format!("gate_infra:{}", run(30)));
         assert_eq!(item.machine, world.peer);
         assert!(item.what.contains("o/foundry#30"), "{}", item.what);
+        assert_eq!(
+            item.todo,
+            "Check that a machine that holds the project's GitHub login, and review-gate when the \
+             project gates with review_gate, is online with free disk and can fetch the repo; the \
+             factory tries the gate again after 1, 2, 4 and 8 passes"
+        );
     }
 
     #[test]

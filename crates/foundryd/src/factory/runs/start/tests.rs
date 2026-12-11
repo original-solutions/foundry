@@ -605,7 +605,7 @@ mod a_fresh_ready_issue {
     }
 
     #[test]
-    fn a_live_body_whose_blocker_github_hides_is_blocked_on_it_as_unreadable() {
+    fn a_live_body_whose_blocker_github_hides_is_blocked_as_unreadable() {
         let mut rig = Rig::new();
         rig.sim
             .set_body("## Depends on\n- Trilogy-Care/tc-review-gate#42\n- #9\n");
@@ -620,8 +620,8 @@ mod a_fresh_ready_issue {
         assert_eq!(
             claim_it(&rig).unwrap(),
             ClaimOutcome::Blocked {
-                reason: "blocked by Trilogy-Care/tc-review-gate#42 (from Depends on, not \
-                         readable by the factory's credential)"
+                reason: "blocked by Trilogy-Care/tc-review-gate#42 (from Depends on, not readable \
+                         by the factory's credential)"
                     .into(),
                 blockers: vec![Blocker {
                     repo: "Trilogy-Care/tc-review-gate".into(),
