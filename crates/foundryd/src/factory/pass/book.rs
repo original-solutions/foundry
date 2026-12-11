@@ -125,6 +125,7 @@ pub(super) struct Hold {
     session: Option<(WorkspaceId, SessionId)>,
     session_at: Option<u64>,
     gate: Option<String>,
+    workspace: Option<WorkspaceId>,
 }
 
 impl Hold {
@@ -138,6 +139,7 @@ impl Hold {
             session: None,
             session_at: None,
             gate: None,
+            workspace: None,
         }
     }
 
@@ -150,12 +152,15 @@ impl Hold {
             return;
         }
         if let Some(name) = &self.gate {
-            let Some(workspace) = view.workspace_named(project, name) else {
+            if let Some(workspace) = view.workspace_named(project, name) {
+                self.workspace = Some(workspace.body.id);
+            }
+            let Some(workspace) = self.workspace else {
                 return;
             };
-            if let Some(record) = view.session_of(workspace.body.id) {
+            if let Some(record) = view.session_of(workspace) {
                 self.noted((record.owner, record.version));
-            } else if workspace.deleted || view.archived(workspace.body.id) {
+            } else if view.archived(workspace) {
                 self.session_at = Some(0);
             }
             return;
@@ -257,7 +262,7 @@ impl placing::GateRoom for Queueing<'_> {
     ) -> Result<MachineId, placing::Refused> {
         let mut state = self.book.lock();
         let on = state.counted(view);
-        let kept = state.for_gates(view, self.ticket.project, Some(run));
+        let kept = state.for_gates(view, self.ticket.project, Some(run), need);
         let picked = placing::place_check(
             view,
             settings,
@@ -325,7 +330,7 @@ impl placing::Shares for Booking<'_> {
         let mut state = self.book.lock();
         let on = state.counted(view);
         let for_gates = if self.step.is_none() {
-            state.for_gates(view, self.ticket.project, None)
+            state.for_gates(view, self.ticket.project, None, placing::Need::GateSession)
         } else {
             placing::ForGates::default()
         };
@@ -385,6 +390,7 @@ impl BookState {
         view: &dyn FleetView,
         viewer: ProjectId,
         before: Option<&RunId>,
+        placing: placing::Need,
     ) -> placing::ForGates {
         let mut machines = BTreeSet::new();
         let mut gates = 0;
@@ -393,6 +399,9 @@ impl BookState {
                 break;
             }
             if !entry.live_for(viewer) || !entry.room {
+                continue;
+            }
+            if entry.need == placing::Need::GateSession && placing != placing::Need::GateSession {
                 continue;
             }
             gates += 1;
