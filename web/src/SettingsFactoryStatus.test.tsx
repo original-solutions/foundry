@@ -1,7 +1,7 @@
 import { act, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord, FactoryOverview, FactorySettings, FactoryStatus, ProjectFactory, SharedSettings, UiMessage } from "./api";
-import { emptyState } from "./fleet";
+import { emptyState, fleet } from "./fleet";
 import type { ArchiveRefused } from "./generated/wire";
 import { FleetViewProvider } from "./FleetView";
 import { SettingsFactoryStatus } from "./SettingsFactoryStatus";
@@ -67,9 +67,9 @@ function refusing(owner: string, version: number, refused: ArchiveRefused[]): An
   return { ...record, body: { ...record.body, archive_refused: refused } };
 }
 
-async function show(answer: FactoryOverview, records: AnyRecord[] = [], given: SharedSettings = shared) {
+async function show(answer: FactoryOverview, records: AnyRecord[] = [], given: SharedSettings = shared, factory?: Record<string, FactoryStatus>) {
   mockFetch(json(200, answer));
-  await renderApp(withFleet(<SettingsFactoryStatus />, { state: { ...emptyState, synced: true, records, settings: given } }));
+  await renderApp(withFleet(<SettingsFactoryStatus />, { state: { ...emptyState, synced: true, records, settings: given, factory }, machines: fleet(records, given) }));
   const region = await screen.findByRole("region", { name: "Status" });
   return region;
 }
@@ -209,9 +209,54 @@ describe("SettingsFactoryStatus", () => {
   });
 
   it("names a refused workspace by its id when its record is gone", async () => {
-    const region = await show(overview(), [refusing(ME, 3, [{ workspace: "w-gone", reason: "it has uncommitted changes" }])]);
+    const region = await show(overview(), [workspace(ME, "w-gone", "old name", { deleted: true }), refusing(ME, 3, [{ workspace: "w-gone", reason: "it has uncommitted changes" }])]);
     const list = await within(region).findByRole("list", { name: "Workspaces the tidy will not archive" });
     expect(within(list).getByRole("listitem").textContent).toBe("w-gone on studio: it has uncommitted changes");
+  });
+
+  it("shows no line of a stale status under Factory off, but still the workspaces to remove", async () => {
+    const stale = status({
+      owner_ignored: true,
+      pool: { state: "spent" },
+      foreign: [{ issue: 33, title: "Taken elsewhere", state: "claimed" }],
+      to_remove: [{ kind: "vims", run: "acme__foundry__1__1", name: "fac-1-1" }],
+    });
+    const region = await show(overview({ name: "foundry", factory: OFF, status: stale }));
+    const foundry = await project(region, "foundry");
+    expect(within(foundry).getByText("Factory off")).toBeDefined();
+    expect(foundry.textContent).not.toContain("factory.owner");
+    expect(foundry.textContent).not.toContain("Model pool");
+    expect(within(foundry).queryByRole("list", { name: "Foreign claims" })).toBeNull();
+    expect(within(foundry).getByRole("list", { name: "Workspaces still to be removed" })).toBeDefined();
+  });
+
+  it("counts a project whose factory runs on Vims as on", async () => {
+    const hosted = settings({ ...shared, project_host: { p1: { kind: "vims", on: true, paused: false, login: "bot", template: "t", gate_template: "" } } });
+    const region = await show(overview({ id: "p1", name: "foundry", factory: OFF, status: null }), [], hosted);
+    const foundry = await project(region, "foundry");
+    expect(within(foundry).getByText("No status yet")).toBeDefined();
+    expect(within(foundry).getByText("GitHub credential: none")).toBeDefined();
+  });
+
+  it("words the model pool line by the fleet's pool setting", async () => {
+    const answer = { ...overview({ name: "foundry", status: status({ pool: { state: "no_accounts" } }) }), settings: { ...fleetSettings, pool: "defer_bulk" as const } };
+    const region = await show(answer);
+    expect(within(await project(region, "foundry")).getByText("Model pool: no enabled accounts · issues without priority:high wait")).toBeDefined();
+  });
+
+  it("prefers the live status on the event stream to the overview's", async () => {
+    const region = await show(overview({ id: "p1", name: "foundry", status: status({ idle: "stale reason" }) }), [], shared, { p1: status({ idle: "live reason" }) });
+    const foundry = await project(region, "foundry");
+    expect(within(foundry).getByText("Idle: live reason")).toBeDefined();
+    expect(foundry.textContent).not.toContain("stale reason");
+  });
+
+  it("does not claim there is no status while the overview is still loading", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+    await renderApp(withFleet(<SettingsFactoryStatus />, { state: { ...emptyState, synced: true, settings: shared } }));
+    const region = await screen.findByRole("region", { name: "Status" });
+    expect(within(region).getByRole("heading", { name: "Status" })).toBeDefined();
+    expect(within(region).queryByText("No factory status yet.")).toBeNull();
   });
 
   it("reads only each machine's newest sample", async () => {
