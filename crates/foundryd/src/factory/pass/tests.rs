@@ -1848,7 +1848,9 @@ mod flow_board_fields {
         }
 
         fn held_live(rig: &mut Rig, label: &str, to: State, said: &Event) -> (RunId, u64) {
-            rig.hub.issue(5, &[label]);
+            if !label.is_empty() {
+                rig.hub.issue(5, &[label]);
+            }
             wall(rig, BASE);
             let run = RunId::new(REPO, 5, 1).unwrap();
             stamped(
@@ -1914,6 +1916,19 @@ mod flow_board_fields {
             let held = held_of(&mut rig, &run);
             assert_eq!(held.held_since, Some(newest), "{held:?}");
             assert_eq!(held.title.as_deref(), Some("Issue 5"), "{held:?}");
+        }
+
+        #[test]
+        fn a_live_held_run_whose_issue_title_is_unknown_names_none() {
+            let mut rig = Rig::new();
+            let stuck = Event::Stuck {
+                reason: "no".into(),
+                branch: None,
+                commits_ahead: None,
+            };
+            let (run, _) = held_live(&mut rig, "", State::Stuck, &stuck);
+            let held = held_of(&mut rig, &run);
+            assert_eq!(held.title, None, "{held:?}");
         }
 
         fn finished_held(rig: &mut Rig, title: Option<&str>) -> (RunId, u64) {
@@ -2077,6 +2092,23 @@ mod flow_board_fields {
             totals.extend([600_000; 10]);
             totals.extend([1_200_000; 10]);
             assert_eq!(typical_of(&totals), Some(15));
+        }
+
+        #[test]
+        fn the_newest_stuck_runs_take_no_place_among_the_twenty() {
+            let mut rig = Rig::new();
+            finished(&mut rig, 1, Outcome::PrOpen, 60_000);
+            for issue in 2..=11 {
+                finished(&mut rig, issue, Outcome::PrOpen, 600_000);
+            }
+            for issue in 12..=21 {
+                finished(&mut rig, issue, Outcome::PrOpen, 1_200_000);
+            }
+            finished(&mut rig, 22, Outcome::Stuck, 60_000);
+            finished(&mut rig, 23, Outcome::Stuck, 60_000);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(rig.status().typical_minutes, Some(15));
         }
 
         #[test]

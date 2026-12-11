@@ -2170,7 +2170,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         approved_at: k.seen.approved_at.clone(),
                         machine: stuck_machine(&k.seen),
                         held_since: held_since(kind, &k.seen),
-                        title: Some(self.title(run.issue())),
+                        title: Some(self.title(run.issue())).filter(|title| !title.is_empty()),
                         run,
                     });
                 }
@@ -2326,7 +2326,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         // Newest first by where the `finished` event stands, then by run id for a tie.
         done.sort_by(|a, b| (&b.at, &b.run.run).cmp(&(&a.at, &a.run.run)));
         self.results.finished = done.into_iter().map(|done| done.run.clone()).collect();
-        self.results.typical_minutes = typical_minutes(self.memo.finished.values().flatten());
+        self.results.typical_minutes = typical_minutes(self.memo.finished.values().rev().flatten());
         Ok(known)
     }
 
@@ -3166,20 +3166,16 @@ fn held_since(kind: HeldUpKind, seen: &Seen) -> Option<u64> {
 const TYPICAL_OF: usize = 20;
 const TYPICAL_FROM: usize = 3;
 
-fn typical_minutes<'a>(finished: impl Iterator<Item = &'a Done>) -> Option<u32> {
-    let mut built: Vec<(&RunId, u64)> = finished
+fn typical_minutes<'a>(newest_first: impl Iterator<Item = &'a Done>) -> Option<u32> {
+    let mut minutes: Vec<u64> = newest_first
         .filter(|done| done.run.outcome == RunOutcome::PrOpen)
-        .filter_map(|done| Some((&done.run.run, done.total_ms?)))
+        .filter_map(|done| done.total_ms)
+        .take(TYPICAL_OF)
+        .map(|total_ms| total_ms.saturating_add(30_000) / 60_000)
         .collect();
-    built.sort_by(|a, b| b.0.cmp(a.0));
-    built.truncate(TYPICAL_OF);
-    if built.len() < TYPICAL_FROM {
+    if minutes.len() < TYPICAL_FROM {
         return None;
     }
-    let mut minutes: Vec<u64> = built
-        .into_iter()
-        .map(|(_, total_ms)| total_ms.saturating_add(30_000) / 60_000)
-        .collect();
     minutes.sort_unstable();
     let middle = minutes.len() / 2;
     let median = if minutes.len() % 2 == 1 {

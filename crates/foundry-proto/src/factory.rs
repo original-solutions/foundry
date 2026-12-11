@@ -2263,13 +2263,6 @@ pub(crate) mod tests {
         const HELD_KEYS: &[&str] = &["held_since", "title"];
         const STATUS_KEYS: &[&str] = &["typical_minutes"];
 
-        fn without_keys(value: &mut serde_json::Value, keys: &[&str]) {
-            let fields = value.as_object_mut().unwrap();
-            for key in keys {
-                fields.remove(*key);
-            }
-        }
-
         fn has_none_of(value: &serde_json::Value, keys: &[&str]) -> bool {
             let fields = value.as_object().unwrap();
             keys.iter().all(|key| !fields.contains_key(*key))
@@ -2340,31 +2333,33 @@ pub(crate) mod tests {
             assert_eq!(json["typical_minutes"], 53, "{json}");
         }
 
+        const TODAYS_RUN: &str = r#"{"run":"original-solutions__foundry__129__1","title":"feat: the shared types","step":"building","machine":"2adbf5e7-c151-48fb-a4c4-476578179f16","gate_retries_used":1,"minutes_used":42,"workspaces":[],"sessions":[],"holds_slot":true,"holds_gate":false,"relaunching":false}"#;
+        const TODAYS_HELD: &str =
+            r#"{"run":"original-solutions__foundry__130__2","kind":"stuck","reason":"no"}"#;
+
+        fn todays_status() -> String {
+            format!(
+                r#"{{"project":"d61d4e76-6be5-4d1b-b609-1f62d2a1faad","pass":41,"holds":true,"generation":3,"not_holding":null,"idle":null,"owner_ignored":false,"ready":[],"feedback_waiting":[],"runs":[{TODAYS_RUN}],"held_up":[{TODAYS_HELD}],"gate_infra":[],"finished":[],"foreign":[],"credential":null}}"#
+            )
+        }
+
         #[test]
         fn json_written_before_the_stage_fields_reads_them_as_none() {
-            let bare = bare_run();
-            let mut run = serde_json::to_value(&bare).unwrap();
-            without_keys(&mut run, RUN_KEYS);
-            let read: LiveRun = serde_json::from_value(run).unwrap();
-            assert_eq!(read, bare);
+            let read: LiveRun = serde_json::from_str(TODAYS_RUN).unwrap();
             assert_eq!(
                 (read.claimed_at, read.built_at, read.gate_at),
                 (None, None, None)
             );
+            assert_eq!(read.title, "feat: the shared types");
 
-            let bare = bare_held();
-            let mut held = serde_json::to_value(&bare).unwrap();
-            without_keys(&mut held, HELD_KEYS);
-            let read: HeldUp = serde_json::from_value(held).unwrap();
-            assert_eq!(read, bare);
+            let read: HeldUp = serde_json::from_str(TODAYS_HELD).unwrap();
             assert_eq!((read.held_since, read.title), (None, None));
+            assert_eq!(read.reason, "no");
 
-            let bare = bare_status();
-            let mut status = serde_json::to_value(&bare).unwrap();
-            without_keys(&mut status, STATUS_KEYS);
-            let read: FactoryStatus = serde_json::from_value(status).unwrap();
-            assert_eq!(read, bare);
+            let read: FactoryStatus = serde_json::from_str(&todays_status()).unwrap();
             assert_eq!(read.typical_minutes, None);
+            assert_eq!(read.runs[0].claimed_at, None);
+            assert_eq!(read.held_up[0].held_since, None);
         }
 
         #[test]
