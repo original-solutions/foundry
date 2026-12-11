@@ -1646,6 +1646,16 @@ describe("SettingsProjects: factory config", () => {
     expect(bar()).toBeNull();
   });
 
+  it("does not offer to propose the text it just opened a pull request for again, until it is edited", async () => {
+    await showConfig({ [`POST ${path}`]: () => json(200, { url: "https://github.com/o/foundry/pull/42", number: 42 }) });
+    edit();
+    fireEvent.click(propose());
+    await within(block("foundry")).findByText("Pull request opened:");
+    expect(propose().disabled).toBe(true);
+    edit(`${edited}# more\n`);
+    expect(propose().disabled).toBe(false);
+  });
+
   it("shows each error of a 422 under the textarea and keeps the text", async () => {
     await showConfig({
       [`POST ${path}`]: () =>
