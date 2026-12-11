@@ -5,7 +5,7 @@ use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::record::Workspace;
 
 use super::sweep::not_moved;
-use super::tidy::MergedQuiet;
+use super::tidy::QuietArchive;
 use super::{
     Dirty, Inner, Removing, WorkspaceError, delete_in_background, legacy_able, remove_any,
 };
@@ -18,7 +18,7 @@ impl Inner {
         id: WorkspaceId,
         force: bool,
         running: impl FnOnce() -> Vec<SessionId>,
-        quiet: Option<MergedQuiet>,
+        quiet: Option<QuietArchive>,
     ) -> Result<(), WorkspaceError> {
         let project = self.live(id).await?.project;
         let lock = self.lock(project);
@@ -49,10 +49,18 @@ impl Inner {
             }
         }
         if let Some(quiet) = quiet {
-            self.refuse_moved_on(&worktree, &body.branch, &quiet.head)
-                .await?;
+            let last_change = match quiet {
+                QuietArchive::Merged { last_change, head } => {
+                    self.refuse_moved_on(&worktree, &body.branch, &head).await?;
+                    last_change
+                }
+                QuietArchive::Unshipped { last_change } => {
+                    self.refuse_off_upstream(&worktree, &body.branch).await?;
+                    last_change
+                }
+            };
             self.refuse_ignored(&worktree).await?;
-            self.refuse_used(id, quiet.last_change).await?;
+            self.refuse_used(id, last_change).await?;
         }
         for terminal in self.terminals_of(id).await? {
             match self.terminals.close(terminal).await {

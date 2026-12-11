@@ -1728,6 +1728,418 @@ mod flow_board_fields {
         rig.pass();
         assert!(!rig.memo.blockers.contains_key(&5));
     }
+
+    mod stage_times {
+        use super::*;
+        use crate::factory::ledger::events::Outcome;
+        use crate::factory::ledger::system_ms;
+
+        const BASE: u64 = 10 * 60 * 1000;
+
+        fn wall(rig: &mut Rig, back: u64) {
+            let at = system_ms() - back;
+            rig.ledger = rig.ledger.at(1).with_wall(Arc::new(move || at));
+        }
+
+        fn stamped(rig: &Rig, run: &RunId, event: &Event) -> u64 {
+            rig.ledger
+                .write(run, event, &Cause::new(CauseStep::Start, "test"))
+                .unwrap()
+                .ms
+        }
+
+        fn claimed_ms(rig: &Rig, run: &RunId) -> u64 {
+            let events = rig.store.lock().unwrap().run_events(run).unwrap();
+            events
+                .iter()
+                .find(|e| e.event == "claimed")
+                .expect("a claimed event")
+                .ms
+        }
+
+        fn live_of(rig: &mut Rig, run: &RunId) -> LiveRun {
+            rig.ledger = rig.ledger.at(1).with_wall(Arc::new(system_ms));
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let status = rig.status();
+            status
+                .runs
+                .iter()
+                .find(|r| r.run == *run)
+                .cloned()
+                .unwrap_or_else(|| panic!("the run is live: {status:?}"))
+        }
+
+        fn building_run(rig: &mut Rig) -> RunId {
+            rig.hub.issue(7, &["factory:building"]);
+            rig.hub
+                .edit(7, |issue| issue.assignees = vec![LOGIN.into()]);
+            wall(rig, BASE);
+            rig.run_in(7, 1, State::Building)
+        }
+
+        fn opened() -> Event {
+            Event::PrOpened {
+                pr: 12,
+                url: format!("https://github.com/{REPO}/pull/12"),
+            }
+        }
+
+        fn adopted() -> Event {
+            Event::PrAdopted {
+                pr: 12,
+                branch: "fac/7-1".into(),
+                run: "o/foundry#7/1".into(),
+            }
+        }
+
+        fn checkout(attempt: u32) -> Event {
+            Event::GateCheckout {
+                attempt,
+                dir: "/d".into(),
+                sha: "a1".into(),
+                base_sha: "b1".into(),
+            }
+        }
+
+        #[test]
+        fn a_live_run_names_when_it_was_claimed_built_and_gated() {
+            let mut rig = Rig::new();
+            let run = building_run(&mut rig);
+            let claimed = claimed_ms(&rig, &run);
+            wall(&mut rig, BASE - 1_000);
+            let built = stamped(&rig, &run, &opened());
+            wall(&mut rig, BASE - 2_000);
+            stamped(&rig, &run, &opened());
+            wall(&mut rig, BASE - 3_000);
+            stamped(&rig, &run, &checkout(1));
+            wall(&mut rig, BASE - 4_000);
+            let gated = stamped(&rig, &run, &checkout(2));
+            let live = live_of(&mut rig, &run);
+            assert_eq!(live.claimed_at, Some(claimed), "{live:?}");
+            assert_eq!(live.built_at, Some(built), "the first pr_opened: {live:?}");
+            assert_eq!(
+                live.gate_at,
+                Some(gated),
+                "the newest gate_checkout: {live:?}"
+            );
+        }
+
+        #[test]
+        fn a_live_run_that_adopted_a_pull_request_was_built_when_it_adopted_it() {
+            let mut rig = Rig::new();
+            let run = building_run(&mut rig);
+            wall(&mut rig, BASE - 1_000);
+            stamped(&rig, &run, &opened());
+            wall(&mut rig, BASE - 2_000);
+            let adopted_at = stamped(&rig, &run, &adopted());
+            let live = live_of(&mut rig, &run);
+            assert_eq!(live.built_at, Some(adopted_at), "{live:?}");
+        }
+
+        #[test]
+        fn a_live_run_with_no_pull_request_or_gate_names_neither() {
+            let mut rig = Rig::new();
+            let run = building_run(&mut rig);
+            let live = live_of(&mut rig, &run);
+            assert_eq!(live.built_at, None, "{live:?}");
+            assert_eq!(live.gate_at, None, "{live:?}");
+            assert!(live.claimed_at.is_some(), "{live:?}");
+        }
+
+        fn held_live(rig: &mut Rig, label: &str, to: State, said: &Event) -> (RunId, u64) {
+            if !label.is_empty() {
+                rig.hub.issue(5, &[label]);
+            }
+            wall(rig, BASE);
+            let run = RunId::new(REPO, 5, 1).unwrap();
+            stamped(
+                rig,
+                &run,
+                &Event::Claimed {
+                    machine: builder_machine().to_string(),
+                    github_user: LOGIN.into(),
+                },
+            );
+            for (from, to) in [
+                (State::Ready, State::Triage),
+                (State::Triage, State::Building),
+            ] {
+                stamped(rig, &run, &Event::StateChanged { from, to });
+            }
+            wall(rig, BASE - 1_000);
+            stamped(rig, &run, said);
+            wall(rig, BASE - 2_000);
+            let newest = stamped(rig, &run, said);
+            stamped(
+                rig,
+                &run,
+                &Event::StateChanged {
+                    from: State::Building,
+                    to,
+                },
+            );
+            rig.ledger = rig.ledger.at(1).with_wall(Arc::new(system_ms));
+            (run, newest)
+        }
+
+        fn held_of(rig: &mut Rig, run: &RunId) -> HeldUp {
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let held = rig.status().held_up;
+            held.into_iter()
+                .find(|h| h.run == *run)
+                .unwrap_or_else(|| panic!("{run} is not held up"))
+        }
+
+        #[test]
+        fn a_live_stuck_run_is_held_since_its_newest_stuck_and_named_by_its_issue() {
+            let mut rig = Rig::new();
+            let stuck = Event::Stuck {
+                reason: "no".into(),
+                branch: None,
+                commits_ahead: None,
+            };
+            let (run, newest) = held_live(&mut rig, "factory:stuck", State::Stuck, &stuck);
+            let held = held_of(&mut rig, &run);
+            assert_eq!(held.held_since, Some(newest), "{held:?}");
+            assert_eq!(held.title.as_deref(), Some("Issue 5"), "{held:?}");
+        }
+
+        #[test]
+        fn a_live_needs_info_run_is_held_since_its_newest_questions() {
+            let mut rig = Rig::new();
+            let asked = Event::QuestionsPosted {
+                questions: "Which login?".into(),
+            };
+            let (run, newest) = held_live(&mut rig, "factory:needs-info", State::NeedsInfo, &asked);
+            let held = held_of(&mut rig, &run);
+            assert_eq!(held.held_since, Some(newest), "{held:?}");
+            assert_eq!(held.title.as_deref(), Some("Issue 5"), "{held:?}");
+        }
+
+        #[test]
+        fn a_live_held_run_whose_issue_title_is_unknown_names_none() {
+            let mut rig = Rig::new();
+            let stuck = Event::Stuck {
+                reason: "no".into(),
+                branch: None,
+                commits_ahead: None,
+            };
+            let (run, _) = held_live(&mut rig, "", State::Stuck, &stuck);
+            let held = held_of(&mut rig, &run);
+            assert_eq!(held.title, None, "{held:?}");
+        }
+
+        fn finished_held(rig: &mut Rig, title: Option<&str>) -> (RunId, u64) {
+            rig.hub.issue(5, &["factory:stuck"]);
+            wall(rig, BASE);
+            let run = rig.run_in(5, 1, State::Building);
+            stamped(
+                rig,
+                &run,
+                &Event::SessionLaunched {
+                    thread_id: SessionId(uuid::Uuid::from_u128(0xe5)).to_string(),
+                    worktree: None,
+                    branch: Some("fac/5-1".into()),
+                    model_instance: None,
+                    model: None,
+                    model_options: None,
+                    resumed_from: None,
+                    base: Some("main".into()),
+                    title: title.map(str::to_owned),
+                },
+            );
+            wall(rig, BASE - 1_000);
+            let stuck_at = stamped(
+                rig,
+                &run,
+                &Event::Stuck {
+                    reason: "the gate failed".into(),
+                    branch: None,
+                    commits_ahead: None,
+                },
+            );
+            for event in [
+                Event::StateChanged {
+                    from: State::Building,
+                    to: State::Stuck,
+                },
+                Event::Finished {
+                    outcome: Outcome::Stuck,
+                    total_ms: 0,
+                    gate_attempts: 0,
+                    review_cycles: None,
+                    pr_url: None,
+                    pr_end: None,
+                },
+            ] {
+                stamped(rig, &run, &event);
+            }
+            rig.ledger = rig.ledger.at(1).with_wall(Arc::new(system_ms));
+            (run, stuck_at)
+        }
+
+        #[test]
+        fn a_finished_held_up_run_is_held_since_its_stuck_and_named_by_its_run_title() {
+            let mut rig = Rig::new();
+            let (run, stuck_at) = finished_held(&mut rig, Some("feat: the clock"));
+            let held = held_of(&mut rig, &run);
+            assert_eq!(held.held_since, Some(stuck_at), "{held:?}");
+            assert_eq!(held.title.as_deref(), Some("feat: the clock"), "{held:?}");
+        }
+
+        #[test]
+        fn a_finished_held_up_run_with_no_title_names_none() {
+            let mut rig = Rig::new();
+            let (run, _) = finished_held(&mut rig, None);
+            let held = held_of(&mut rig, &run);
+            assert_eq!(held.title, None, "{held:?}");
+        }
+
+        #[test]
+        fn a_finished_held_up_run_whose_events_cannot_be_read_is_held_since_none() {
+            let mut rig = Rig::new();
+            let (run, _) = finished_held(&mut rig, Some("feat: the clock"));
+            rig.pass();
+            super::super::a_run_this_build_cannot_read::unreadable_row(&rig, &run);
+            let held = held_of(&mut rig, &run);
+            assert_eq!(held.held_since, None, "{held:?}");
+        }
+    }
+
+    mod typical_minutes {
+        use super::*;
+        use crate::factory::ledger::events::Outcome;
+        use crate::factory::ledger::system_ms;
+
+        fn at(rig: &mut Rig, ms: u64) {
+            rig.ledger = rig.ledger.at(1).with_wall(Arc::new(move || ms));
+        }
+
+        fn finished(rig: &mut Rig, issue: u64, outcome: Outcome, total_ms: u64) {
+            let begun = system_ms() - 24 * 60 * 60 * 1000;
+            at(rig, begun);
+            let run = rig.run_in(issue, 1, State::Building);
+            let to = match outcome {
+                Outcome::Stuck => Some(State::Stuck),
+                Outcome::NeedsInfo => Some(State::NeedsInfo),
+                _ => None,
+            };
+            let cause = Cause::new(CauseStep::Start, "test");
+            if let Some(to) = to {
+                rig.ledger
+                    .write(
+                        &run,
+                        &Event::StateChanged {
+                            from: State::Building,
+                            to,
+                        },
+                        &cause,
+                    )
+                    .unwrap();
+            }
+            at(rig, begun + total_ms);
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::Finished {
+                        outcome,
+                        total_ms: 0,
+                        gate_attempts: 0,
+                        review_cycles: None,
+                        pr_url: None,
+                        pr_end: None,
+                    },
+                    &cause,
+                )
+                .unwrap();
+            rig.ledger = rig.ledger.at(1).with_wall(Arc::new(system_ms));
+        }
+
+        fn typical_of(totals: &[u64]) -> Option<u32> {
+            let mut rig = Rig::new();
+            for (issue, total) in (1..).zip(totals) {
+                finished(&mut rig, issue, Outcome::PrOpen, *total);
+            }
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            rig.status().typical_minutes
+        }
+
+        #[test]
+        fn three_runs_give_the_middle_one_rounded_to_the_minute() {
+            assert_eq!(typical_of(&[2_400_000, 3_150_000, 3_660_000]), Some(53));
+        }
+
+        #[test]
+        fn four_runs_give_the_mean_of_the_middle_two_rounded_up() {
+            assert_eq!(
+                typical_of(&[600_000, 1_200_000, 1_860_000, 2_400_000]),
+                Some(26)
+            );
+        }
+
+        #[test]
+        fn fewer_than_three_runs_give_none() {
+            assert_eq!(typical_of(&[600_000, 1_200_000]), None);
+            assert_eq!(typical_of(&[]), None);
+        }
+
+        #[test]
+        fn of_twenty_one_runs_the_first_to_finish_is_left_out() {
+            let mut totals = vec![60_000];
+            totals.extend([600_000; 10]);
+            totals.extend([1_200_000; 10]);
+            assert_eq!(typical_of(&totals), Some(15));
+        }
+
+        #[test]
+        fn the_twenty_are_the_newest_to_finish_and_not_the_highest_issues() {
+            let mut rig = Rig::new();
+            finished(&mut rig, 21, Outcome::PrOpen, 3_600_000);
+            for issue in 1..=11 {
+                finished(&mut rig, issue, Outcome::PrOpen, 600_000);
+            }
+            for issue in 12..=20 {
+                finished(&mut rig, issue, Outcome::PrOpen, 1_200_000);
+            }
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(rig.status().typical_minutes, Some(10));
+        }
+
+        #[test]
+        fn the_newest_stuck_runs_take_no_place_among_the_twenty() {
+            let mut rig = Rig::new();
+            finished(&mut rig, 1, Outcome::PrOpen, 60_000);
+            for issue in 2..=11 {
+                finished(&mut rig, issue, Outcome::PrOpen, 600_000);
+            }
+            for issue in 12..=21 {
+                finished(&mut rig, issue, Outcome::PrOpen, 1_200_000);
+            }
+            finished(&mut rig, 22, Outcome::Stuck, 60_000);
+            finished(&mut rig, 23, Outcome::Stuck, 60_000);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(rig.status().typical_minutes, Some(15));
+        }
+
+        #[test]
+        fn a_stuck_or_needs_info_run_is_never_counted() {
+            let mut rig = Rig::new();
+            for (issue, total) in [(1, 2_400_000), (2, 3_150_000), (3, 3_660_000)] {
+                finished(&mut rig, issue, Outcome::PrOpen, total);
+            }
+            finished(&mut rig, 4, Outcome::Stuck, 0);
+            finished(&mut rig, 5, Outcome::NeedsInfo, 0);
+            finished(&mut rig, 6, Outcome::Stuck, 60_000);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(rig.status().typical_minutes, Some(53));
+        }
+    }
 }
 
 mod issues_labelled_postponed {
@@ -8253,6 +8665,11 @@ mod the_held_up_runs_of_the_status {
         ))
     }
 
+    fn said_at(rig: &Rig, run: &RunId, name: &str) -> Option<u64> {
+        let events = rig.store.lock().unwrap().run_events(run).unwrap();
+        events.iter().rev().find(|e| e.event == name).map(|e| e.ms)
+    }
+
     pub(super) fn held_up_run(
         rig: &Rig,
         issue: u64,
@@ -8313,7 +8730,7 @@ mod the_held_up_runs_of_the_status {
         assert_eq!(
             rig.status().held_up,
             vec![HeldUp {
-                run,
+                run: run.clone(),
                 kind: HeldUpKind::Stuck,
                 reason: "the gate failed 3 times".into(),
                 workspaces: vec![workspace_of(5, 1)],
@@ -8322,6 +8739,8 @@ mod the_held_up_runs_of_the_status {
                 retryable: false,
                 approved_at: Some(LABELED_AT.into()),
                 machine: None,
+                held_since: said_at(&rig, &run, "stuck"),
+                title: None,
             }]
         );
     }
@@ -8335,7 +8754,7 @@ mod the_held_up_runs_of_the_status {
         assert_eq!(
             rig.status().held_up,
             vec![HeldUp {
-                run,
+                run: run.clone(),
                 kind: HeldUpKind::NeedsInfo,
                 reason: "Which login?".into(),
                 workspaces: vec![workspace_of(5, 1)],
@@ -8344,6 +8763,8 @@ mod the_held_up_runs_of_the_status {
                 retryable: false,
                 approved_at: Some(LABELED_AT.into()),
                 machine: None,
+                held_since: said_at(&rig, &run, "questions_posted"),
+                title: None,
             }]
         );
     }
@@ -8369,6 +8790,8 @@ mod the_held_up_runs_of_the_status {
                 retryable: false,
                 approved_at: None,
                 machine: None,
+                held_since: None,
+                title: None,
             }]
         );
     }
@@ -9064,7 +9487,7 @@ mod the_held_up_runs_of_the_status {
         assert_eq!(
             rig.status().held_up,
             vec![HeldUp {
-                run,
+                run: run.clone(),
                 kind: HeldUpKind::Stuck,
                 reason: "the gate failed 3 times".into(),
                 workspaces: vec![workspace_of(300, 1)],
@@ -9073,6 +9496,8 @@ mod the_held_up_runs_of_the_status {
                 retryable: false,
                 approved_at: Some(LABELED_AT.into()),
                 machine: None,
+                held_since: said_at(&rig, &run, "stuck"),
+                title: None,
             }]
         );
     }

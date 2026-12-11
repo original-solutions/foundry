@@ -19,7 +19,7 @@ interface Options {
   onNext: (terminal: string) => void;
   onCreate: () => void;
   onKeys: () => void;
-  onSessions: () => void;
+  onSessions?: () => void;
   changes?: { workspace: string; open: () => void };
 }
 
@@ -130,16 +130,20 @@ export function useCommands({ screen, next, onNext, onCreate, onKeys, onSessions
           },
         ]
       : []),
-    {
-      key: "sessions",
-      title: "Sessions",
-      group: "Do",
-      about: "Every terminal in the fleet by state, with its machine.",
-      also: "list workspaces",
-      keys: sessionsKey,
-      icon: <SessionsIcon className="size-3.5" />,
-      run: onSessions,
-    },
+    ...(onSessions
+      ? [
+          {
+            key: "sessions",
+            title: "Sessions",
+            group: "Do" as const,
+            about: "Every terminal in the fleet by state, with its machine.",
+            also: "list workspaces",
+            keys: sessionsKey,
+            icon: <SessionsIcon className="size-3.5" />,
+            run: onSessions,
+          },
+        ]
+      : []),
     {
       key: "theme",
       title: `Switch to ${nextTheme} theme`,

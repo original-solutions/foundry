@@ -1,0 +1,62 @@
+import { Link, useRouterState } from "@tanstack/react-router";
+import { useFleetView } from "../FleetView";
+import { useShell } from "../pages";
+import { markWords, releaseWaiting } from "../TopBar";
+import { LucideFactory, LucidePlus, LucideSearch } from "./icons";
+
+const link = (on: boolean) =>
+  `relative flex items-center gap-1.5 rounded px-1 py-1 text-[13px] ${on ? "font-semibold text-(--flow-text)" : "font-normal text-(--flow-muted) hover:text-(--flow-text)"}`;
+
+export function FlowTopBar() {
+  const { machines } = useFleetView();
+  const { openJump, openCreate } = useShell();
+  const path = useRouterState({ select: (s) => s.location.pathname });
+  const offline = machines.filter((m) => m.status === "offline").length;
+  const release = releaseWaiting(machines);
+  return (
+    <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-(--flow-border) bg-(--flow-bg) px-6 font-flow text-(--flow-text)">
+      <nav aria-label="Foundry" className="flex min-w-0 items-center gap-6">
+        <Link to="/flow" aria-label="Foundry" className="flex shrink-0 items-center gap-2 text-[15px] font-semibold text-(--flow-text)">
+          <LucideFactory className="size-5 text-(--flow-accent)" />
+          <span aria-hidden>Foundry</span>
+        </Link>
+        <Link to="/flow" className={link(path === "/flow")}>
+          Flow
+        </Link>
+        <Link to="/machines" className={link(path.startsWith("/machines"))}>
+          Machines
+          {offline > 0 && (
+            <>
+              <span aria-hidden className="size-1.5 rounded-full bg-(--flow-err)" />
+              <span className="sr-only">, {markWords("offline", offline)}</span>
+            </>
+          )}
+        </Link>
+        <Link to="/settings" aria-label={release ? "Settings, release waiting" : "Settings"} className={link(path.startsWith("/settings"))}>
+          Settings
+          {release && <span aria-hidden className="size-1.5 rounded-full bg-(--flow-accent)" />}
+        </Link>
+      </nav>
+      <div className="flex shrink-0 items-center gap-3">
+        <button
+          type="button"
+          aria-label="Jump to"
+          onClick={openJump}
+          className="flex h-8 items-center gap-2 rounded-md border border-(--flow-border) bg-(--flow-card) px-2.5 text-[13px] text-(--flow-dim) hover:text-(--flow-muted) md:w-70"
+        >
+          <LucideSearch className="size-3.5 shrink-0" />
+          <span className="hidden flex-1 text-left md:inline">Jump to anything</span>
+          <kbd className="hidden md:inline font-flow-mono text-[11px]">⌘K</kbd>
+        </button>
+        <button
+          type="button"
+          onClick={() => openCreate()}
+          className="flex h-8 items-center gap-1.5 rounded-md bg-(--flow-accent) px-3 text-[13px] font-semibold text-(--flow-on-accent) hover:opacity-90"
+        >
+          <LucidePlus className="size-3.5" />
+          New task
+        </button>
+      </div>
+    </header>
+  );
+}

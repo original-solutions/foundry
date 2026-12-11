@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::ids::MachineId;
-use foundry_proto::record::{AnyRecord, MachineSample, Record};
+use foundry_proto::record::{AnyRecord, ArchiveRefused, MachineSample, Record};
 use foundry_proto::settings::Limits;
 use foundry_proto::units::Bytes;
 use nix::sys::statvfs::statvfs;
@@ -21,6 +21,7 @@ use tokio::time::MissedTickBehavior;
 
 use crate::store::{Store, StoreError};
 use crate::update;
+use crate::workspaces::tidy::ArchiveRefusals;
 
 /// How often this machine writes its sample.
 pub const SAMPLE_EVERY: Duration = Duration::from_secs(5);
@@ -168,6 +169,7 @@ fn read_with(
         update_refused: None,
         version: None,
         update_ready: None,
+        archive_refused: Vec::new(),
     })
 }
 
@@ -180,8 +182,9 @@ pub fn write_sample(
     store: &Mutex<Store>,
     me: MachineId,
     data_dir: &Path,
+    refusals: &ArchiveRefusals,
 ) -> Result<Record<MachineSample>, MachineError> {
-    write_sample_with(&mut None, store, me, data_dir)
+    write_sample_with(&mut None, store, me, data_dir, refusals)
 }
 
 /// [`write_sample`] with a System kept from the sample before, as [`run`] keeps one: built on
@@ -191,6 +194,7 @@ fn write_sample_with(
     store: &Mutex<Store>,
     me: MachineId,
     data_dir: &Path,
+    refusals: &ArchiveRefusals,
 ) -> Result<Record<MachineSample>, MachineError> {
     let machine = match system {
         Some(sys) => read_with(sys, data_dir, 0, true)?,
@@ -203,7 +207,27 @@ fn write_sample_with(
     };
     let update_refused = update_refused(data_dir);
     let update_ready = update_ready(data_dir);
-    store_sample(store, me, machine, update_refused, update_ready)
+    store_sample(
+        store,
+        me,
+        machine,
+        update_refused,
+        update_ready,
+        refusals.latest(),
+    )
+}
+
+const REASON_AT_MOST: usize = 240;
+
+fn cut(reason: String) -> String {
+    if reason.len() <= REASON_AT_MOST {
+        return reason;
+    }
+    let mut end = REASON_AT_MOST - '…'.len_utf8();
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &reason[..end])
 }
 
 fn store_sample(
@@ -212,16 +236,30 @@ fn store_sample(
     machine: MachineSample,
     update_refused: Option<String>,
     update_ready: Option<String>,
+    archive_refused: Vec<ArchiveRefused>,
 ) -> Result<Record<MachineSample>, MachineError> {
     // A task that panicked while holding the store leaves it consistent: SQLite rolls back
     // a transaction that was not committed. Stopping here would freeze this machine's last
     // sample while it still looks online.
     let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut kept = Vec::new();
+    for refused in archive_refused {
+        if store
+            .workspace(refused.workspace)?
+            .is_some_and(|w| w.owner == me && !w.deleted)
+        {
+            kept.push(ArchiveRefused {
+                reason: cut(refused.reason),
+                ..refused
+            });
+        }
+    }
     let body = MachineSample {
         sessions: store.live_session_count(me)?,
         update_refused,
         version: Some(env!("CARGO_PKG_VERSION").to_owned()),
         update_ready,
+        archive_refused: kept,
         ..machine
     };
     let mut record = Record {
@@ -275,16 +313,22 @@ fn update_ready_with(home: &Path, exe: &Path, running: &str) -> Option<String> {
 /// Writes a sample every [`SAMPLE_EVERY`], the first at once, each on the blocking pool so a
 /// slow disk read or a busy store never stalls an async worker. A sample that cannot be read
 /// or stored is logged and the next one is tried on time.
-pub async fn run(store: Arc<Mutex<Store>>, me: MachineId, data_dir: PathBuf) {
+pub async fn run(
+    store: Arc<Mutex<Store>>,
+    me: MachineId,
+    data_dir: PathBuf,
+    refusals: ArchiveRefusals,
+) {
     let mut every = tokio::time::interval(SAMPLE_EVERY);
     every.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let system = Arc::new(Mutex::new(None::<System>));
     loop {
         every.tick().await;
         let (store, data_dir, system) = (store.clone(), data_dir.clone(), system.clone());
+        let refusals = refusals.clone();
         match tokio::task::spawn_blocking(move || {
             let mut sys = system.lock().unwrap_or_else(PoisonError::into_inner);
-            write_sample_with(&mut sys, &store, me, &data_dir)
+            write_sample_with(&mut sys, &store, me, &data_dir, &refusals)
         })
         .await
         {
@@ -329,8 +373,8 @@ pub fn over_limits(sample: &Record<MachineSample>, limits: &Limits) -> Vec<Reaso
 #[cfg(test)]
 mod tests {
     use super::*;
-    use foundry_proto::ids::{SessionId, TerminalId, WorkspaceId};
-    use foundry_proto::record::Session;
+    use foundry_proto::ids::{ProjectId, SessionId, TerminalId, WorkspaceId};
+    use foundry_proto::record::{Session, Workspace};
     use foundry_proto::state::SessionState;
 
     fn sample(sessions: u32, load_per_core: f64, free_disk: u64) -> Record<MachineSample> {
@@ -346,6 +390,7 @@ mod tests {
                 update_refused: None,
                 version: None,
                 update_ready: None,
+                archive_refused: Vec::new(),
             },
         }
     }
@@ -566,6 +611,110 @@ mod tests {
         store.apply(&record, owner).unwrap();
     }
 
+    fn put_workspace(store: &mut Store, owner: MachineId, deleted: bool) -> WorkspaceId {
+        let id = WorkspaceId::random();
+        let record = AnyRecord::Workspace(Record {
+            owner,
+            version: store.own_next_version().unwrap(),
+            deleted,
+            body: Workspace {
+                id,
+                project: ProjectId::random(),
+                name: "left".into(),
+                branch: "left".into(),
+                base: "main".into(),
+                setup: None,
+            },
+        });
+        store.apply(&record, owner).unwrap();
+        id
+    }
+
+    #[test]
+    fn a_sample_lists_only_the_refusals_of_workspaces_this_machine_still_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+        let (me, peer) = (MachineId::random(), MachineId::random());
+        let live = put_workspace(&mut store, me, false);
+        let archived = put_workspace(&mut store, me, true);
+        let theirs = put_workspace(&mut store, peer, false);
+        let refused = |workspace| ArchiveRefused {
+            workspace,
+            reason: "archive refused: uncommitted files notes.txt".into(),
+        };
+        let store = Mutex::new(store);
+        let machine = read(dir.path(), 0).unwrap();
+
+        let written = store_sample(
+            &store,
+            me,
+            machine,
+            None,
+            None,
+            [live, archived, theirs, WorkspaceId::random()]
+                .map(refused)
+                .to_vec(),
+        )
+        .unwrap();
+
+        assert_eq!(written.body.archive_refused, [refused(live)]);
+    }
+
+    #[test]
+    fn a_sample_lists_every_refusal_each_cut_to_240_bytes_on_a_char_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+        let me = MachineId::random();
+        let mut workspaces: Vec<WorkspaceId> = (0..25)
+            .map(|_| put_workspace(&mut store, me, false))
+            .collect();
+        workspaces.sort();
+        let reasons: Vec<String> = (0..workspaces.len())
+            .map(|k| {
+                format!(
+                    "archive refused: uncommitted files {}{}",
+                    "x".repeat(k % 4),
+                    "🦀".repeat(100)
+                )
+            })
+            .collect();
+        let store = Mutex::new(store);
+        let machine = read(dir.path(), 0).unwrap();
+
+        let written = store_sample(
+            &store,
+            me,
+            machine,
+            None,
+            None,
+            workspaces
+                .iter()
+                .zip(&reasons)
+                .map(|(&workspace, reason)| ArchiveRefused {
+                    workspace,
+                    reason: reason.clone(),
+                })
+                .collect(),
+        )
+        .unwrap();
+
+        let listed = written.body.archive_refused;
+        assert_eq!(
+            listed.iter().map(|r| r.workspace).collect::<Vec<_>>(),
+            workspaces
+        );
+        for (refused, long) in listed.iter().zip(&reasons) {
+            assert!(refused.reason.len() <= 240, "{}", refused.reason.len());
+            assert!(
+                refused.reason.len() > 240 - 4 - 3,
+                "{}",
+                refused.reason.len()
+            );
+            assert!(refused.reason.ends_with('…'), "{}", refused.reason);
+            assert!(long.starts_with(refused.reason.trim_end_matches('…')));
+        }
+    }
+
     fn held_sample(store: &Store, me: MachineId) -> Option<Record<MachineSample>> {
         store
             .since(me, 0)
@@ -599,7 +748,7 @@ mod tests {
         let last_session_version = store.versions().unwrap()[&me];
         let store = Mutex::new(store);
 
-        let written = write_sample(&store, me, dir.path()).unwrap();
+        let written = write_sample(&store, me, dir.path(), &ArchiveRefusals::default()).unwrap();
 
         assert_eq!(written.owner, me);
         assert!(!written.deleted);
@@ -613,7 +762,7 @@ mod tests {
         );
 
         // The sample just stored is this machine's record too, and is not a session.
-        let again = write_sample(&store, me, dir.path()).unwrap();
+        let again = write_sample(&store, me, dir.path(), &ArchiveRefusals::default()).unwrap();
         assert!(again.version > written.version);
         assert_eq!(again.body.sessions, 5);
     }
@@ -625,7 +774,14 @@ mod tests {
         let me = MachineId::random();
         let mut system = None;
         for _ in 0..2 {
-            let written = write_sample_with(&mut system, &store, me, dir.path()).unwrap();
+            let written = write_sample_with(
+                &mut system,
+                &store,
+                me,
+                dir.path(),
+                &ArchiveRefusals::default(),
+            )
+            .unwrap();
             assert_eq!(
                 written.body.version.as_deref(),
                 Some(env!("CARGO_PKG_VERSION"))
@@ -645,13 +801,27 @@ mod tests {
         let store = Mutex::new(store);
         let mut system = None;
 
-        let first = write_sample_with(&mut system, &store, me, dir.path()).unwrap();
+        let first = write_sample_with(
+            &mut system,
+            &store,
+            me,
+            dir.path(),
+            &ArchiveRefusals::default(),
+        )
+        .unwrap();
         assert!(
             system.is_some(),
             "the first sample keeps the System it built"
         );
 
-        let second = write_sample_with(&mut system, &store, me, dir.path()).unwrap();
+        let second = write_sample_with(
+            &mut system,
+            &store,
+            me,
+            dir.path(),
+            &ArchiveRefusals::default(),
+        )
+        .unwrap();
         assert!(second.version > first.version);
         for sample in [&first, &second] {
             assert!(sample.body.free_memory.0 > 0);
@@ -704,7 +874,13 @@ mod tests {
         std::fs::write(dir.path().join("update.json"), "not json").unwrap();
         assert_eq!(update_refused(dir.path()), None);
         let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
-        let written = write_sample(&store, MachineId::random(), dir.path()).unwrap();
+        let written = write_sample(
+            &store,
+            MachineId::random(),
+            dir.path(),
+            &ArchiveRefusals::default(),
+        )
+        .unwrap();
         assert_eq!(written.body.update_refused, None);
     }
 
@@ -714,11 +890,11 @@ mod tests {
         let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
         let me = MachineId::random();
         updated(dir.path(), Some("v0.2.0"), Some("0.1.0"));
-        let written = write_sample(&store, me, dir.path()).unwrap();
+        let written = write_sample(&store, me, dir.path(), &ArchiveRefusals::default()).unwrap();
         assert_eq!(written.body.update_refused.as_deref(), Some("v0.2.0"));
 
         updated(dir.path(), Some("v0.2.0"), Some("0.3.0"));
-        let written = write_sample(&store, me, dir.path()).unwrap();
+        let written = write_sample(&store, me, dir.path(), &ArchiveRefusals::default()).unwrap();
         assert_eq!(written.body.update_refused, None);
     }
 
@@ -822,7 +998,13 @@ mod tests {
         std::fs::write(home.path().join("update.json"), r#"{"ready":"v999.0.0"}"#).unwrap();
         let store = Mutex::new(Store::open(home.path().join("foundry.db")).unwrap());
 
-        let written = write_sample(&store, MachineId::random(), home.path()).unwrap();
+        let written = write_sample(
+            &store,
+            MachineId::random(),
+            home.path(),
+            &ArchiveRefusals::default(),
+        )
+        .unwrap();
 
         assert_eq!(written.body.update_ready.as_deref(), Some("v999.0.0"));
     }
@@ -834,7 +1016,8 @@ mod tests {
         let me = MachineId::random();
         let machine = read(dir.path(), 0).unwrap();
 
-        let written = store_sample(&store, me, machine, None, Some("v9.9.9".into())).unwrap();
+        let written =
+            store_sample(&store, me, machine, None, Some("v9.9.9".into()), Vec::new()).unwrap();
 
         assert_eq!(written.body.update_ready.as_deref(), Some("v9.9.9"));
         assert_eq!(held_sample(&store.lock().unwrap(), me), Some(written));
@@ -861,8 +1044,16 @@ mod tests {
         let missing = dir.path().join("missing");
         let writer = store.clone();
         std::thread::spawn(move || {
-            done.send(write_sample(&writer, MachineId::random(), &missing).is_err())
-                .unwrap();
+            done.send(
+                write_sample(
+                    &writer,
+                    MachineId::random(),
+                    &missing,
+                    &ArchiveRefusals::default(),
+                )
+                .is_err(),
+            )
+            .unwrap();
         });
         let failed = result.recv_timeout(Duration::from_secs(5));
 
@@ -907,7 +1098,12 @@ mod tests {
             Store::open(dir.path().join("foundry.db")).unwrap(),
         ));
         let me = MachineId::random();
-        let task = tokio::spawn(run(store.clone(), me, dir.path().to_path_buf()));
+        let task = tokio::spawn(run(
+            store.clone(),
+            me,
+            dir.path().to_path_buf(),
+            ArchiveRefusals::default(),
+        ));
 
         let first = sample_after(&store, me, None)
             .await
@@ -933,7 +1129,12 @@ mod tests {
             Store::open(dir.path().join("foundry.db")).unwrap(),
         ));
         let me = MachineId::random();
-        let task = tokio::spawn(run(store.clone(), me, dir.path().to_path_buf()));
+        let task = tokio::spawn(run(
+            store.clone(),
+            me,
+            dir.path().to_path_buf(),
+            ArchiveRefusals::default(),
+        ));
         let first = sample_after(&store, me, None)
             .await
             .expect("a sample at once");
@@ -957,7 +1158,12 @@ mod tests {
         ));
         let me = MachineId::random();
         let data = dir.path().join("data");
-        let task = tokio::spawn(run(store.clone(), me, data.clone()));
+        let task = tokio::spawn(run(
+            store.clone(),
+            me,
+            data.clone(),
+            ArchiveRefusals::default(),
+        ));
 
         // The first pass fails on the missing directory. Waiting out the 5 s also lets it end.
         assert_eq!(sample_after(&store, me, None).await, None);
@@ -985,7 +1191,12 @@ mod tests {
         assert!(store.is_poisoned());
 
         let me = MachineId::random();
-        let task = tokio::spawn(run(store.clone(), me, dir.path().to_path_buf()));
+        let task = tokio::spawn(run(
+            store.clone(),
+            me,
+            dir.path().to_path_buf(),
+            ArchiveRefusals::default(),
+        ));
         let first = sample_after(&store, me, None)
             .await
             .expect("a sample at once");
@@ -1015,6 +1226,7 @@ mod tests {
             store.clone(),
             MachineId::random(),
             dir.path().to_path_buf(),
+            ArchiveRefusals::default(),
         ));
         // This test's runtime has one thread. A pass that waits for the store on it stalls
         // this 20 ms sleep until the holder lets go.

@@ -565,7 +565,7 @@ mod tests {
 
         fn attach(&self, caller: &Caller, access: Access) -> bool {
             let exec = attach_exec(caller, access);
-            self.fake.call(&exec_call(WS, &exec)).is_ok()
+            self.fake.call(&exec_call(WS, &exec).unwrap()).is_ok()
         }
 
         fn read(&self, caller: &Caller, offset: u64) -> Seen {
@@ -1048,7 +1048,7 @@ mod tests {
         host.started(&me);
         let mut bad = attach_exec(&me, Access::ReadOnly);
         *bad.argv.last_mut().unwrap() = "write".into();
-        assert!(host.fake.call(&exec_call(WS, &bad)).is_err());
+        assert!(host.fake.call(&exec_call(WS, &bad).unwrap()).is_err());
         assert_eq!(host.relay().clients, 0);
         assert_eq!(host.exit(&kill_exec(&me)), 0);
         assert!(!host.attach(&me, Access::ReadOnly));
@@ -1079,7 +1079,7 @@ mod tests {
             let me = caller(1, MACHINE);
             let fence = fence_exec(&me);
             assert!(fence.no_wait);
-            let call = exec_call(WS, &fence).keyed(host.key());
+            let call = exec_call(WS, &fence).unwrap().keyed(host.key());
             assert!(!call.runs_attached());
             let made = answer(&host, &call);
             assert_eq!(made["kind"], "workspace.execute-interactive");
@@ -1094,7 +1094,9 @@ mod tests {
             assert_eq!(shown["result"]["hostResult"]["exitCode"], 0);
             let refused = answer(
                 &host,
-                &exec_call(WS, &fence_exec(&caller(0, OTHER))).keyed(host.key()),
+                &exec_call(WS, &fence_exec(&caller(0, OTHER)))
+                    .unwrap()
+                    .keyed(host.key()),
             );
             assert_eq!(refused["state"], "pending");
             assert!(refused.get("result").is_none(), "{refused}");

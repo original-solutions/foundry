@@ -330,6 +330,7 @@ mod tests {
                 update_refused: None,
                 version: None,
                 update_ready: None,
+                archive_refused: Vec::new(),
             },
         })
     }
@@ -738,6 +739,7 @@ mod tests {
             to_remove: vec![],
             credential,
             pool: None,
+            typical_minutes: None,
         });
         serde_json::json!({
             "id": id,
