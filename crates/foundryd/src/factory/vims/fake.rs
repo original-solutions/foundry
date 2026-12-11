@@ -22,7 +22,10 @@ use serde_json::{Value, json};
 
 use super::cli::{Outcome, TOKEN_VAR, finish};
 use super::keys::accepted;
-use super::{Call, Exec, KEY_FLAG, Tty, Vims, VimsError};
+use super::{
+    ARGUMENT_LIMIT, ARGUMENT_RULE, Call, Exec, KEY_FLAG, SPLIT_NAME, Tty, Vims, VimsError,
+    bootstrap,
+};
 
 mod workspace;
 
@@ -378,12 +381,46 @@ impl State {
     }
 }
 
+impl FakeVims {
+    fn unusable(call: &Call) -> bool {
+        call.after
+            .iter()
+            .any(|arg| arg.is_empty() || arg.len() > ARGUMENT_LIMIT)
+    }
+
+    fn usage() -> Outcome {
+        let error = json!({"error": {"code": "USAGE", "message": ARGUMENT_RULE}});
+        Reply::exit(2, "", error.to_string()).outcome
+    }
+
+    fn joined(call: &Call) -> Call {
+        let mut joined = call.clone();
+        if let [shell, flag, boot, name, rest @ ..] = call.after.as_slice()
+            && shell == "bash"
+            && flag == "-c"
+            && name == SPLIT_NAME
+            && let Some(pieces) = (1..=rest.len()).find(|k| *boot == bootstrap(*k))
+        {
+            let script = rest[..pieces].concat();
+            joined.after = ["bash".to_owned(), "-lc".to_owned(), script]
+                .into_iter()
+                .chain(rest[pieces..].iter().cloned())
+                .collect();
+        }
+        joined
+    }
+}
+
 impl Vims for FakeVims {
     fn call(&self, call: &Call) -> Result<String, VimsError> {
         let outcome = {
             let mut state = self.lock();
             state.calls.push(call.clone());
-            state.answer(call)
+            if call.command() == "exec" && Self::unusable(call) {
+                Some(Self::usage())
+            } else {
+                state.answer(&Self::joined(call))
+            }
         };
         let outcome = outcome.unwrap_or_else(|| {
             Outcome::NotStarted(format!("no answer scripted for `{}`", call.command()))

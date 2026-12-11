@@ -492,7 +492,7 @@ pub trait Vims: Send + Sync {
 
     /// `vims exec <workspace>`: runs `exec`'s argv, with its input on standard input.
     fn exec(&self, workspace: &str, exec: &Exec, key: &str) -> Result<Operation, VimsError> {
-        let call = exec_call(workspace, exec).keyed(key);
+        let call = exec_call(workspace, exec)?.keyed(key);
         read(&call, self.call(&call)?, Operation::read, "an operation")
     }
 
@@ -500,12 +500,12 @@ pub trait Vims: Send + Sync {
     /// [`hold`](Vims::hold) is. It makes nothing, so a repeat is a new operation that reads the
     /// same thing again.
     fn run(&self, workspace: &str, exec: &Exec) -> Result<Operation, VimsError> {
-        let call = exec_call(workspace, exec);
+        let call = exec_call(workspace, exec)?;
         read(&call, self.call(&call)?, Operation::read, "an operation")
     }
 
     fn output(&self, workspace: &str, exec: &Exec) -> Result<String, VimsError> {
-        self.call(&exec_call(workspace, exec))
+        self.call(&exec_call(workspace, exec)?)
     }
 
     fn tty(&self, workspace: &str, exec: &Exec) -> Result<Tty, VimsError> {
@@ -724,7 +724,67 @@ pub trait Vims: Send + Sync {
     }
 }
 
-pub fn tty_args(workspace: &str, exec: &Exec) -> Vec<String> {
+pub const ARGUMENT_LIMIT: usize = 4096;
+
+const ARGUMENT_RULE: &str = "Each execution argument must be non-empty and at most 4096 bytes.";
+
+pub(crate) const SPLIT_NAME: &str = "foundry-split";
+
+pub(crate) fn bootstrap(pieces: usize) -> String {
+    let joined: String = (1..=pieces).map(|n| format!("${{{n}}}")).collect();
+    format!("exec bash -lc \"{joined}\" \"${{@:{}}}\"", pieces + 1)
+}
+
+fn pieces_of(script: &str) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut rest = script;
+    while !rest.is_empty() {
+        let mut end = rest.len().min(ARGUMENT_LIMIT);
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        let (piece, tail) = rest.split_at(end);
+        pieces.push(piece);
+        rest = tail;
+    }
+    pieces
+}
+
+fn wire(workspace: &str, argv: &[String]) -> Result<Vec<String>, VimsError> {
+    let sent = match argv {
+        [shell, flag, script, rest @ ..]
+            if shell == "bash" && flag == "-lc" && script.len() > ARGUMENT_LIMIT =>
+        {
+            let pieces = pieces_of(script);
+            let mut sent = vec![
+                "bash".to_owned(),
+                "-c".to_owned(),
+                bootstrap(pieces.len()),
+                SPLIT_NAME.to_owned(),
+            ];
+            sent.extend(pieces.into_iter().map(str::to_owned));
+            sent.extend(rest.iter().cloned());
+            sent
+        }
+        _ => argv.to_vec(),
+    };
+    if let Some((at, arg)) = sent
+        .iter()
+        .enumerate()
+        .find(|(_, arg)| arg.is_empty() || arg.len() > ARGUMENT_LIMIT)
+    {
+        return Err(VimsError::NotRun {
+            command: format!("vims exec {workspace}"),
+            reason: format!(
+                "argument {at} of the exec is {} bytes. {ARGUMENT_RULE}",
+                arg.len()
+            ),
+        });
+    }
+    Ok(sent)
+}
+
+pub fn tty_args(workspace: &str, exec: &Exec) -> Result<Vec<String>, VimsError> {
     let mut args = vec!["exec".to_owned(), workspace.to_owned(), "--tty".to_owned()];
     if let Some(cwd) = &exec.cwd {
         args.push("--cwd".into());
@@ -735,12 +795,12 @@ pub fn tty_args(workspace: &str, exec: &Exec) -> Vec<String> {
         args.push(seconds.to_string());
     }
     args.push("--".into());
-    args.extend(exec.argv.iter().cloned());
-    args
+    args.extend(wire(workspace, &exec.argv)?);
+    Ok(args)
 }
 
 /// The `exec` call for `exec` in `workspace`, with no key.
-fn exec_call(workspace: &str, exec: &Exec) -> Call {
+fn exec_call(workspace: &str, exec: &Exec) -> Result<Call, VimsError> {
     let mut call = Call::new("exec").arg(workspace);
     if exec.sends_no_wait() {
         call = call.arg("--no-wait");
@@ -751,8 +811,9 @@ fn exec_call(workspace: &str, exec: &Exec) -> Call {
     if let Some(seconds) = exec.timeout_seconds {
         call = call.arg("--timeout").arg(seconds.to_string());
     }
-    call.after(exec.argv.iter().cloned())
-        .input(exec.stdin.clone())
+    Ok(call
+        .after(wire(workspace, &exec.argv)?)
+        .input(exec.stdin.clone()))
 }
 
 /// `vims <command> <workspace>` with `key`, for a change with no other argument.
@@ -3121,7 +3182,7 @@ mod tests {
             for (what, exec) in carrying_stdin() {
                 assert!(!exec.stdin.is_empty(), "{what}");
                 assert!(!exec.no_wait, "{what}");
-                let call = exec_call(WS, &exec).keyed(KEY);
+                let call = exec_call(WS, &exec).unwrap().keyed(KEY);
                 let argv = call.argv();
                 assert!(
                     !argv.iter().any(|arg| arg == "--no-wait"),
@@ -3154,7 +3215,7 @@ mod tests {
             let chained = Exec::script_with_stdin("s", "n", Vec::new(), b"x".to_vec(), Vec::new())
                 .no_wait(true);
             for exec in [literal, chained] {
-                let argv = exec_call(WS, &exec).keyed(KEY).argv();
+                let argv = exec_call(WS, &exec).unwrap().keyed(KEY).argv();
                 assert!(!argv.iter().any(|arg| arg == "--no-wait"), "{argv:?}");
             }
         }
@@ -3163,7 +3224,7 @@ mod tests {
         fn an_exec_with_no_stdin_that_asks_not_to_wait_is_still_sent_with_no_wait() {
             let exec = fence_exec(&caller());
             assert!(exec.stdin.is_empty() && exec.no_wait);
-            let argv = exec_call(WS, &exec).argv();
+            let argv = exec_call(WS, &exec).unwrap().argv();
             assert!(argv.iter().any(|arg| arg == "--no-wait"), "{argv:?}");
         }
 

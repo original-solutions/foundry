@@ -360,7 +360,7 @@ impl Vims for VimsCli {
             });
         }
         let mut args = vec!["--token-ref".to_owned(), TOKEN_REF.to_owned()];
-        args.extend(tty_args(workspace, exec));
+        args.extend(tty_args(workspace, exec)?);
         Ok(Tty {
             program: self.program.clone(),
             args,
