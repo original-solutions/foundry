@@ -12,8 +12,6 @@ export function countedReady(factory: Record<string, FactoryStatus> | undefined)
   });
 }
 
-const mono = "font-['JetBrains_Mono']";
-
 function Bars({ n }: { n: number }) {
   return (
     <span className="flex gap-0.5">
@@ -47,10 +45,10 @@ export function SlotsStrip({
   const qualifier = [free > 0 && `${free} start as slots free`, ready.length - free > 0 && `${ready.length - free} wait on other issues`, paused && "claims paused"].filter(Boolean).join(" · ");
   const vims = Object.values(settings.project_host ?? {}).some((host) => host?.on === true);
   return (
-    <section aria-label="Slots" className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-(--flow-border) px-6 py-3.5 font-[Inter]">
+    <section aria-label="Slots" className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-(--flow-border) px-6 py-3.5 font-flow">
       <div className="flex items-baseline gap-3">
-        <span className={`${mono} text-[10px] tracking-[1.5px] text-(--flow-muted)`}>SLOTS</span>
-        <span className={`${mono} text-xl font-medium ${max !== undefined && taken === max ? "text-(--flow-warn)" : "text-(--flow-text)"}`}>
+        <span className={`font-flow-mono text-[10px] tracking-[1.5px] text-(--flow-muted)`}>SLOTS</span>
+        <span className={`font-flow-mono text-xl font-medium ${max !== undefined && taken === max ? "text-(--flow-warn)" : "text-(--flow-text)"}`}>
           {max === undefined ? `${taken}` : `${taken}/${max}`}
         </span>
         {qualifier && <span className="text-xs text-(--flow-dim)">{qualifier}</span>}
@@ -61,15 +59,15 @@ export function SlotsStrip({
           const stopped = !off && ((held[m.id]?.logins.length ?? 0) === 0 || m.limits?.max_sessions === 0);
           return (
             <li key={m.id} className="flex items-center gap-1.25" title={m.name}>
-              <span className={`${mono} text-[10px] text-(--flow-dim)`}>{stripLabel(m.name)}</span>
+              <span className={`font-flow-mono text-[10px] text-(--flow-dim)`}>{stripLabel(m.name)}</span>
               <Bars n={holding.filter((run) => run.machine === m.id && !run.host).length} />
-              {(off || stopped) && <span className={`${mono} text-[10px] text-(--flow-dim)`}>{off ? "offline" : "paused"}</span>}
+              {(off || stopped) && <span className={`font-flow-mono text-[10px] text-(--flow-dim)`}>{off ? "offline" : "paused"}</span>}
             </li>
           );
         })}
         {vims && (
           <li className="flex items-center gap-1.25">
-            <span className={`${mono} text-[10px] text-(--flow-dim)`}>vims</span>
+            <span className={`font-flow-mono text-[10px] text-(--flow-dim)`}>vims</span>
             <Bars n={holding.filter((run) => run.host).length} />
           </li>
         )}

@@ -490,6 +490,22 @@ describe("flow in the layout", () => {
     expect(screen.getByRole("region", { name: "Sessions" })).toBeDefined();
   });
 
+  it("leaves the palette's Sessions command out on /flow, where the sessions list is hidden", async () => {
+    const sessionsCommand = async () => {
+      fireEvent.keyDown(window, { key: "k", metaKey: true });
+      const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "Sessions" } });
+      return within(dialog)
+        .queryAllByRole("option")
+        .filter((o) => o.textContent?.includes("Every terminal in the fleet by state"));
+    };
+    await open("/machines");
+    expect(await sessionsCommand()).toHaveLength(1);
+    document.body.innerHTML = "";
+    await open("/flow");
+    expect(await sessionsCommand()).toHaveLength(0);
+  });
+
   it("on a phone, shows no sessions page on /flow and takes the Sessions tab to the one on /", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false }));
     const router = await open("/flow");

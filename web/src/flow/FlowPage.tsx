@@ -9,18 +9,16 @@ import { Launchpad } from "../Launchpad";
 import { useShell } from "../pages";
 import { SlotsStrip } from "./SlotsStrip";
 
-const mono = "font-['JetBrains_Mono']";
-
 function Column({ label, dot, need = false, count, qualifier, children }: { label: string; dot: string; need?: boolean; count?: ReactNode; qualifier?: ReactNode; children?: ReactNode }) {
   return (
     <section aria-label={label} className={`flex min-w-0 flex-col ${need ? "rounded-[10px] border border-(--flow-accent-line) bg-(--flow-accent-wash) p-2.5" : ""}`}>
       <div className={`flex flex-col gap-2 ${need ? "px-0.5 pt-0.5 pb-2.5" : "border-b border-(--flow-border) px-0.5 pt-3 pb-2.5"}`}>
         <div className="flex items-center gap-1.75">
           <span aria-hidden className={`size-1.5 rounded-full ${dot}`} />
-          <h2 className={`${mono} text-[10px] font-normal tracking-[1.5px] text-(--flow-muted)`}>{label}</h2>
+          <h2 className={`font-flow-mono text-[10px] font-normal tracking-[1.5px] text-(--flow-muted)`}>{label}</h2>
         </div>
         <div className="flex min-h-9 items-end gap-2.5">
-          <span className={`${mono} text-[30px] leading-none font-medium text-(--flow-text)`}>{count}</span>
+          <span className={`font-flow-mono text-[30px] leading-none font-medium text-(--flow-text)`}>{count}</span>
           <span className="text-xs text-(--flow-dim)">{qualifier}</span>
         </div>
       </div>
@@ -55,7 +53,7 @@ export function FlowPage({
   const launchpad = showsLaunchpad({ workspaces, hostWorkspaces, factory }, firstLaunch, (s) => s.runs.length > 0 || s.held_up.length > 0 || s.ready.length > 0);
   const mine = here ? held[here] : undefined;
   return (
-    <div className="absolute inset-0 overflow-y-auto bg-(--flow-bg) font-[Inter] text-(--flow-text)">
+    <div className="absolute inset-0 overflow-y-auto bg-(--flow-bg) font-flow text-(--flow-text)">
       <div className="flex min-h-full flex-col">
         <SlotsStrip factory={factory} machines={machines} held={held} settings={settings} max={overview.data?.settings.max_runs} paused={overview.data?.settings.paused ?? false} />
         <div className="px-6 pt-4.5">

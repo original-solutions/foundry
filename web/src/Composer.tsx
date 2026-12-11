@@ -306,7 +306,7 @@ export function Composer({
         <div
           className={
             flow
-              ? "rounded-lg border border-(--flow-border) bg-(--flow-card) font-[Inter] focus-within:border-(--flow-muted) hover:border-(--flow-muted)"
+              ? "rounded-lg border border-(--flow-border) bg-(--flow-card) font-flow focus-within:border-(--flow-muted) hover:border-(--flow-muted)"
               : `rounded-2xl border bg-neutral-900 focus-within:border-neutral-400 ${
                   bar ? "border-neutral-700/70 shadow-lg shadow-black/40 hover:border-neutral-500" : "border-neutral-700 shadow-2xl shadow-black/30"
                 }`
@@ -352,7 +352,7 @@ export function Composer({
               }
             />
             {flow && (
-              <span aria-hidden className="shrink-0 font-['JetBrains_Mono'] text-[11px] text-(--flow-dim)">
+              <span aria-hidden className="shrink-0 font-flow-mono text-[11px] text-(--flow-dim)">
                 ↵ start
               </span>
             )}

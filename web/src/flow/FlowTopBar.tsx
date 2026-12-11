@@ -14,7 +14,7 @@ export function FlowTopBar() {
   const offline = machines.filter((m) => m.status === "offline").length;
   const release = releaseWaiting(machines);
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-(--flow-border) bg-(--flow-bg) px-6 font-[Inter] text-(--flow-text)">
+    <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-(--flow-border) bg-(--flow-bg) px-6 font-flow text-(--flow-text)">
       <nav aria-label="Foundry" className="flex min-w-0 items-center gap-6">
         <Link to="/flow" aria-label="Foundry" className="flex shrink-0 items-center gap-2 text-[15px] font-semibold text-(--flow-text)">
           <LucideFactory className="size-5 text-(--flow-accent)" />
@@ -46,7 +46,7 @@ export function FlowTopBar() {
         >
           <LucideSearch className="size-3.5 shrink-0" />
           <span className="hidden flex-1 text-left md:inline">Jump to anything</span>
-          <kbd className="hidden md:inline font-['JetBrains_Mono'] text-[11px]">⌘K</kbd>
+          <kbd className="hidden md:inline font-flow-mono text-[11px]">⌘K</kbd>
         </button>
         <button
           type="button"

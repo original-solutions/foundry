@@ -136,14 +136,16 @@ function Layout() {
     if (terminalId || flow) void navigate({ to: "/" }).then(() => setPageAt("/"));
     else setPageAt(pathname);
   };
-  const toggleSessions = () => {
-    if (!narrow) list.toggle();
-    else if (sessionsPage) setPageAt(undefined);
-    else openSessionsPage();
-  };
+  const toggleSessions = flow
+    ? undefined
+    : () => {
+        if (!narrow) list.toggle();
+        else if (sessionsPage) setPageAt(undefined);
+        else openSessionsPage();
+      };
 
   useShortcut("k", () => setJump((open) => (open ? undefined : "jump")));
-  useShortcut("b", flow ? undefined : toggleSessions);
+  useShortcut("b", toggleSessions);
   useSettingsKey(() => void navigate({ to: "/settings" }));
   useShortcut("f", terminalId ? () => setFinding((n) => n + 1) : undefined);
   useShortcut("\\", terminalId ? () => (split ? closeSplit() : setJump("beside")) : undefined);
