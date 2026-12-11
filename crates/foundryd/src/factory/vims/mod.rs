@@ -3076,6 +3076,23 @@ mod tests {
         }
 
         #[test]
+        fn an_empty_shell_script_is_refused_naming_its_place() {
+            let exec = Exec::shell("");
+            let error = exec_call(WS, &exec).unwrap_err();
+            assert_usage(&error);
+            assert!(error.to_string().contains("Argument 2 "), "{error}");
+        }
+
+        #[test]
+        fn a_long_third_argument_that_is_not_a_bash_script_is_refused_not_split() {
+            let exec = Exec::of(vec!["python3".into(), "-c".into(), "x".repeat(5000)]);
+            let error = exec_call(WS, &exec).unwrap_err();
+            assert_usage(&error);
+            assert!(error.to_string().contains("Argument 2 "), "{error}");
+            assert!(wire(WS, &exec.argv).is_err());
+        }
+
+        #[test]
         fn the_argument_named_is_its_place_in_the_exec_not_in_the_split_call() {
             let exec = Exec::script(&"#".repeat(5000), "name", [String::new()]);
             assert_eq!(exec.argv.len(), 5);
