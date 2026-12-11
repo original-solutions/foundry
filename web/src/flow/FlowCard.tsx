@@ -9,11 +9,11 @@ import { CardMenu, StopDialog, useCardActs } from "./CardMenu";
 import { ageText, type FlowCard as Placed, type FlowTerminal } from "./place";
 
 const CHIPS = [
-  "text-[#E8618C] bg-[#E8618C26]",
-  "text-[#3CC6B4] bg-[#3CC6B426]",
-  "text-[#9BD35A] bg-[#9BD35A26]",
-  "text-[#B49CFF] bg-[#B49CFF26]",
-  "text-[#5B8DEF] bg-[#5B8DEF26]",
+  "text-(--flow-chip-1) bg-(--flow-chip-1-fill)",
+  "text-(--flow-chip-2) bg-(--flow-chip-2-fill)",
+  "text-(--flow-chip-3) bg-(--flow-chip-3-fill)",
+  "text-(--flow-chip-4) bg-(--flow-chip-4-fill)",
+  "text-(--flow-chip-5) bg-(--flow-chip-5-fill)",
 ];
 
 const SESSION: Record<SessionState, { label: string; dot: string; text: string }> = {

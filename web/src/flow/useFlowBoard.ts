@@ -1,6 +1,6 @@
 import { type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo } from "react";
-import type { AnyRecord, FactoryStatus, HostSession, ManualWorkspace, SharedSettings } from "../api";
+import { useCallback, useEffect, useMemo } from "react";
+import type { AnyRecord, FactoryStatus, HostSession, ManualWorkspace, SharedSettings, Shipping } from "../api";
 import { namesRun } from "../factory";
 import { type MachineView, newestHostSessions } from "../fleet";
 import { useFleetView } from "../FleetView";
@@ -45,24 +45,27 @@ export function useFlowBoard(): FlowBoard {
   const { ids, byWorkspace } = useMemo(() => recordVersions(records), [records]);
   const known = useMemo(() => settled(machines, statuses, settings), [machines, statuses, settings]);
   const manual = useMemo(() => manualWorkspaces(known, statuses, hostSessions, hostWorkspaces), [known, statuses, hostSessions, hostWorkspaces]);
-  const reads = useQueries({
+  const combine = useCallback(
+    (reads: { data?: Shipping; isError: boolean }[]): FlowInput["prs"] => Object.fromEntries(manual.map((ws, i) => [ws, reads[i]?.data ?? (reads[i]?.isError ? "failed" : "pending")])),
+    [manual],
+  );
+  const prs = useQueries({
     queries: manual.map((ws) => ({ ...shippingQuery(ws), staleTime: Infinity, retry: false, refetchOnMount: false, refetchOnWindowFocus: false, refetchOnReconnect: false })),
+    combine,
   });
-  const stamp = JSON.stringify(manual.map((ws) => [ws, byWorkspace.get(ws) ?? 0]));
+  const versions = useMemo(() => manual.map((ws) => [ws, byWorkspace.get(ws) ?? 0] as const), [manual, byWorkspace]);
   useEffect(() => {
     let versionsSeen = seen.get(client);
     if (!versionsSeen) {
       versionsSeen = new Map();
       seen.set(client, versionsSeen);
     }
-    for (const [ws, version] of JSON.parse(stamp) as [string, number][]) {
+    for (const [ws, version] of versions) {
       const was = versionsSeen.get(ws);
       versionsSeen.set(ws, version);
       if (was !== undefined && was !== version) void client.refetchQueries({ queryKey: shippingQuery(ws).queryKey, exact: true });
     }
-  }, [client, stamp]);
-  const prs: FlowInput["prs"] = Object.fromEntries(manual.map((ws, i) => [ws, reads[i]?.data ?? (reads[i]?.isError ? "failed" : "pending")]));
-  const prsKey = JSON.stringify(prs);
+  }, [client, versions]);
   return useMemo(() => {
     const onHost = Object.fromEntries(settings.projects.map((p) => [p.id, hostOn(settings, p.id)]));
     return flowBoard({
@@ -71,7 +74,7 @@ export function useFlowBoard(): FlowBoard {
       attention: undefined,
       hostSessions,
       hostWorkspaces,
-      prs: JSON.parse(prsKey) as FlowInput["prs"],
+      prs,
       projects: settings.projects,
       projectFactory: settings.project_factory,
       versions: ids,
@@ -79,5 +82,5 @@ export function useFlowBoard(): FlowBoard {
       synced,
       onHost,
     });
-  }, [known, statuses, hostSessions, hostWorkspaces, prsKey, settings, ids, records, synced]);
+  }, [known, statuses, hostSessions, hostWorkspaces, prs, settings, ids, records, synced]);
 }

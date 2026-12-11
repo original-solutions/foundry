@@ -53,8 +53,8 @@ function client() {
   return new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false } } });
 }
 
-function show(card: Placed, opts: { typical?: number; machines?: MachineView[]; wrap?: (ui: ReactNode) => ReactNode } = {}) {
-  const ui = <FlowCard card={card} now={NOW} projects={projects} machines={opts.machines ?? [studio]} typical={opts.typical} />;
+function show(card: Placed, opts: { typical?: number; machines?: MachineView[]; projects?: Project[]; wrap?: (ui: ReactNode) => ReactNode } = {}) {
+  const ui = <FlowCard card={card} now={NOW} projects={opts.projects ?? projects} machines={opts.machines ?? [studio]} typical={opts.typical} />;
   render(<QueryClientProvider client={client()}>{opts.wrap ? opts.wrap(ui) : ui}</QueryClientProvider>);
   return screen.getByRole("article");
 }
@@ -160,9 +160,9 @@ describe("flow card shell rows", () => {
 
 describe("flow card head", () => {
   it.each([
-    [0, "text-[#E8618C]", "bg-[#E8618C26]", "AL"],
-    [4, "text-[#5B8DEF]", "bg-[#5B8DEF26]", "EP"],
-    [5, "text-[#E8618C]", "bg-[#E8618C26]", "ZE"],
+    [0, "text-(--flow-chip-1)", "bg-(--flow-chip-1-fill)", "AL"],
+    [4, "text-(--flow-chip-5)", "bg-(--flow-chip-5-fill)", "EP"],
+    [5, "text-(--flow-chip-1)", "bg-(--flow-chip-1-fill)", "ZE"],
   ])("colours the chip of the project at position %i", (at, text, fill, initials) => {
     const chip = within(show(placed({ project: `p${at}` }))).getByText(initials);
     expect(chip.className).toContain(text);
@@ -200,6 +200,13 @@ describe("flow card head", () => {
   ])("links the issue a manual card's branch %s names", (branch, issue) => {
     const card = show(placed({ workspaces: [{ workspace: view({ branch }), machine: studio }] }));
     expect(within(card).getByRole("link", { name: `#${issue}` }).getAttribute("href")).toBe(`https://github.com/o/r/issues/${issue}`);
+  });
+
+  it("shows a manual card's issue as plain text when the project's repo is not on GitHub", () => {
+    const local = projects.map((p) => ({ ...p, repo: "https://gitlab.com/o/r" }));
+    const card = show(placed({ workspaces: [{ workspace: view({ branch: "t3/1262" }), machine: studio }] }), { projects: local });
+    expect(within(card).queryByRole("link")).toBeNull();
+    expect(within(card).getByText("#1262").tagName).toBe("SPAN");
   });
 });
 
