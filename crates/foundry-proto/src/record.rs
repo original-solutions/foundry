@@ -371,6 +371,68 @@ pub(crate) mod tests {
         assert_round_trip(&record);
     }
 
+    mod settled_sessions {
+        use super::*;
+
+        fn resumable() -> Record<Session> {
+            let mut record = session();
+            record.body.folder = Some("/home/tom/.local/share/foundry/worktrees/p/w".into());
+            record.body.conversation = Some("2f1c9a4e-7b3d-4e8f-9a21-5c6d7e8f9a0b".into());
+            record.body.transcript = Some(
+                "/home/tom/.claude/projects/p/2f1c9a4e-7b3d-4e8f-9a21-5c6d7e8f9a0b.jsonl".into(),
+            );
+            record.body.resumed_from = Some(SessionId::random());
+            record
+        }
+
+        #[test]
+        fn a_session_with_a_folder_a_conversation_a_transcript_and_the_session_it_resumed_round_trips()
+         {
+            let record = resumable();
+            assert_round_trip(&record);
+            let json = serde_json::to_value(&record.body).unwrap();
+            assert_eq!(
+                json["folder"],
+                "/home/tom/.local/share/foundry/worktrees/p/w"
+            );
+            assert_eq!(json["conversation"], "2f1c9a4e-7b3d-4e8f-9a21-5c6d7e8f9a0b");
+            assert_eq!(
+                json["transcript"],
+                "/home/tom/.claude/projects/p/2f1c9a4e-7b3d-4e8f-9a21-5c6d7e8f9a0b.jsonl"
+            );
+            assert_eq!(
+                json["resumed_from"],
+                serde_json::json!(record.body.resumed_from.unwrap())
+            );
+        }
+
+        #[test]
+        fn a_session_written_before_the_fields_reads_with_none_of_them() {
+            let json = serde_json::json!({
+                "id": SessionId::random(),
+                "workspace": WorkspaceId::random(),
+                "terminal": TerminalId::random(),
+                "model": "claude-opus-5-5",
+                "state": "working",
+                "name": null,
+                "since": null,
+            });
+            let older: Session = serde_json::from_value(json).unwrap();
+            assert_eq!(older.folder, None);
+            assert_eq!(older.conversation, None);
+            assert_eq!(older.transcript, None);
+            assert_eq!(older.resumed_from, None);
+        }
+
+        #[test]
+        fn a_session_without_the_fields_writes_none_of_their_keys() {
+            let json = serde_json::to_value(session().body).unwrap();
+            for key in ["folder", "conversation", "transcript", "resumed_from"] {
+                assert!(json.get(key).is_none(), "{key}");
+            }
+        }
+    }
+
     #[test]
     fn a_samples_byte_counts_are_bare_numbers_on_the_wire() {
         let text = r#"{"load_per_core":0.5,"free_memory":1,"free_disk":2,"sessions":3,"update_refused":null,"version":null,"update_ready":null}"#;
