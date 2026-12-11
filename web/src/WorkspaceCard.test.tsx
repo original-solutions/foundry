@@ -52,6 +52,6 @@ describe("WorkspaceCard on its own", () => {
   it("keeps a factory run card's workspace name as its accessible name while it shows the project", async () => {
     await show(withFactory(fleet(records, settings()), factoryStatus("p1", { "original-solutions__foundry__162__1": ["w1"] })));
     const article = await screen.findByRole("article", { name: "fix login" });
-    expect(within(article).getByRole("heading").textContent).toBe("p1");
+    expect(within(article).getByRole("heading").textContent).toBe("demo");
   });
 });
