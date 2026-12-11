@@ -12791,6 +12791,7 @@ mod which_step_acts {
     fn a_review_session_open_past_the_time_limit_is_not_stuck_for_the_time_limit() {
         let mut rig = Rig::new();
         let run = two_hours_ago(&mut rig, review_session_open);
+        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
         let report = rig.pass();
         let events = rig.ledger.read(&run).unwrap();
         assert!(

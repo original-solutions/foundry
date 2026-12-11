@@ -13760,6 +13760,7 @@ mod local_gate_session {
     fn an_accepted_receipt_on_a_local_attempt_marks_nothing_ready_and_reviews_in_the_gate_session()
     {
         let (mut rig, run, hub) = on();
+        super::review_session::posting(&mut rig, &hub);
         passed_setup(&mut rig, &run, PASS_TAIL);
         assert_eq!(receipt_read(&mut rig, &run, PASSING), GateStep::NotReady);
         assert!(calls(&rig).iter().all(|call| !matches!(
@@ -13985,10 +13986,6 @@ mod review_session {
             panic!("no review started in {:?}", calls(&self.rig));
         }
 
-        fn review_k(&self) -> u32 {
-            self.gate + 1
-        }
-
         fn finishes(&mut self, state: ReviewState, text: Option<String>) -> GateStep {
             self.show(SessionState::Finished);
             self.rig.worker.on_review_state(Ok(state));
@@ -14005,7 +14002,7 @@ mod review_session {
         }
     }
 
-    fn posting(rig: &mut Rig, hub: &Arc<Hub>) {
+    pub(super) fn posting(rig: &mut Rig, hub: &Arc<Hub>) {
         rig.tracker = Hiding::new(hub.clone(), Arc::new(|text: &str| text.to_string()))
             .with_poster(Arc::new(|| {
                 Ok(Poster {
@@ -14326,7 +14323,10 @@ mod review_session {
         flow.started();
         flow.show(SessionState::Finished);
         flow.rig.worker.on_review_state(Ok(ReviewState::Done));
-        flow.rig.worker.on_factory_file(Ok(FileRead::default()));
+        flow.rig.worker.on_factory_file(Ok(FileRead {
+            head: HEAD.into(),
+            ..FileRead::default()
+        }));
         assert!(matches!(flow.go(), GateStep::BackingOff { .. }));
         assert!(
             flow.rig
@@ -14395,9 +14395,11 @@ mod review_session {
         let mut flow = Flow::ci();
         flow.rig.config.review_gate = false;
         green(&flow.hub);
-        placed(&mut flow.rig, &flow.run, 1);
-        flow.go();
-        flow.go();
+        flow.rig.worker.on_create(Ok(gate_ws(1)));
+        flow.rig
+            .worker
+            .on_start_session(Ok(super::gate_session_in_ci::gsession(1)));
+        assert!(matches!(flow.go(), GateStep::Passed { .. }));
         assert!(flow.rig.worker.review_starts().is_empty());
         assert!(!has_step(&flow.rig, &flow.run, "review-session-requested"));
         assert!(
@@ -14500,12 +14502,12 @@ mod review_session {
     fn a_review_that_sticks_review_stuck_keeps_the_gate_workspace() {
         let mut flow = Flow::ci();
         flow.started();
-        for round in 0..5u32 {
+        for round in 0..7u32 {
             let step = flow.finishes(ReviewState::Lost, None);
             if matches!(step, GateStep::Stuck { .. }) {
                 break;
             }
-            for _ in 0..6 {
+            for _ in 0..12 {
                 flow.show(SessionState::Finished);
                 flow.rig.worker.on_review_state(Ok(ReviewState::Running));
                 flow.rig.clock.advance(Duration::from_secs(60 * 10));
