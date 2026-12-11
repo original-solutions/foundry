@@ -1,7 +1,7 @@
 import type { AnyRecord, FactoryStatus, FactoryWaiting, HeldUp, HostSession, LiveRun, ManualWorkspace, Priority, Project, ProjectFactory, SessionState, Shipping, TerminalState } from "../api";
 import type { AttentionItem } from "../attention/attention";
 import { gateWorkspace, issueUrl, runParts, stepStage, type StepStage } from "../factory";
-import { gateUnsaid, type MachineView, newestHostSessions, type WorkspaceView } from "../fleet";
+import { gateUnsaid, type MachineView, newestHostSessions, relayState, type WorkspaceView } from "../fleet";
 import { githubRepo } from "../integrations";
 import { type Glyph, sessionGlyph, terminalGlyph, urgency } from "../labels";
 import { runDead } from "../slots";
@@ -110,8 +110,7 @@ function terminalsOf(workspaces: FlowWorkspace[], relays: FlowTerminal[], versio
 
 function relayTerminal(session: HostSession, machines: MachineView[]): FlowTerminal {
   const machine = machines.find((m) => m.id === session.owner);
-  const unreachable = session.state === "unreachable" || machine?.status === "offline";
-  return { kind: "session", terminal: session.session, session: session.session, state: unreachable ? "unreachable" : session.state, machine, workspace: session.workspace, relay: true };
+  return { kind: "session", terminal: session.session, session: session.session, state: relayState(session, machines), machine, workspace: session.workspace, relay: true };
 }
 
 const blank = () => ({ items: [] as AttentionItem[], feedbackWaiting: false, dead: false, waitsForGateSlot: false, blocked: false });

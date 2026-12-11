@@ -118,6 +118,30 @@ tester.run("one-rule-owners: run lifecycle steps", rule, {
   ],
 });
 
+const relayState = [{ messageId: "relayState" }];
+const board = "/repo/web/src/Board.tsx";
+
+tester.run("one-rule-owners: a relay session's shown state", rule, {
+  valid: [
+    { code: "const state = relayState(session, machines);", filename: board },
+    { code: "if (state === 'unreachable') return sessionLabel.unreachable;", filename: board },
+    { code: "const off = m.status === 'offline';", filename: board },
+    { code: "const word = { away: 'unreachable' };", filename: board },
+    { code: "const shown = unreachable ? 'away' : state;", filename: board },
+    { code: "export const relayState = (s, ms) => (s.state === 'unreachable' || owner(s, ms)?.status === 'offline' ? 'unreachable' : s.state);", filename: "/repo/web/src/fleet.ts" },
+  ],
+  invalid: [
+    { code: "const unreachable = session.state === \"unreachable\" || machine?.status === \"offline\";", filename: board, errors: relayState },
+    { code: "const unreachable = session.state === 'unreachable' || machines.find((m) => m.id === session.owner)?.status === 'offline';", filename: board, errors: relayState },
+    { code: "const gone = 'offline' === machine.status || 'unreachable' === s.state;", filename: board, errors: relayState },
+    { code: "const gone = ok && (machine.status === `offline` || s.state === `unreachable`);", filename: board, errors: relayState },
+    { code: "const state = unreachable ? \"unreachable\" : session.state;", filename: board, errors: relayState },
+    { code: "const state = live ? session.state : 'unreachable';", filename: board, errors: relayState },
+    { code: "const glyph = sessionGlyph[unreachable ? `unreachable` : session.state];", filename: board, errors: relayState },
+    { code: "const state = unreachable ? 'unreachable' : s.state;", filename: "/repo/web/src/fleet.test.ts", errors: relayState },
+  ],
+});
+
 const web = join(import.meta.dirname, "..");
 const sources = (dir: string): string[] =>
   readdirSync(join(web, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? sources(`${dir}${e.name}/`) : /\.tsx?$/.test(e.name) ? [`${dir}${e.name}`] : []));

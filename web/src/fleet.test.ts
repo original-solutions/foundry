@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AnyRecord, FactoryStatus, HostSession, MachineHeld, ManualWorkspace, UiMessage } from "./api";
-import { apply, applyBatch, branchOf, liveMachines, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, machineName, needingRows, rows, runStage, terminalRunning, withFactory, type MachineView, type WorkspaceView } from "./fleet";
+import { apply, applyBatch, branchOf, liveMachines, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, machineName, needingRows, relayState, rows, runStage, terminalRunning, withFactory, type MachineView, type WorkspaceView } from "./fleet";
 import type { Glyph } from "./labels";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import shared from "./supersede_cases.json?raw";
@@ -967,5 +967,39 @@ describe("rows and locate caching", () => {
     const sequential = messages.reduce((acc, m) => apply(acc, m), initial);
     expect(batched).toEqual(sequential);
     expect(applyBatch(batched, [one(workspace(ME, "w9", "stale", { version: 1 })), one(sample(OTHER, 1))])).toBe(batched);
+  });
+});
+
+describe("a relay session's shown state", () => {
+  const relay = (state: HostSession["state"]): HostSession => ({
+    session: "s1",
+    generation: 1,
+    owner: OTHER,
+    workspace: "w9",
+    project: "p1",
+    task: { kind: "manual" },
+    state,
+    offset: 0,
+    prompts: 1,
+    steps: { launch: 1, capture: 0, kill: 0, wake: 0 },
+    keyboard: { holder: "person" },
+    power: "asleep",
+  });
+  const owner = (status: MachineView["status"]) => [{ id: OTHER, status } as MachineView];
+
+  it("shows the session's own state while its owner answers", () => {
+    expect(relayState(relay("working"), owner("online"))).toBe("working");
+  });
+
+  it("shows unreachable when its owner machine is offline", () => {
+    expect(relayState(relay("working"), owner("offline"))).toBe("unreachable");
+  });
+
+  it("shows unreachable when the session says so", () => {
+    expect(relayState(relay("unreachable"), owner("online"))).toBe("unreachable");
+  });
+
+  it("shows the session's own state when its owner is not listed", () => {
+    expect(relayState(relay("idle"), [])).toBe("idle");
   });
 });

@@ -123,6 +123,11 @@ export function terminalRunning(state: FleetState, id: string): boolean | undefi
   return false;
 }
 
+export function relayState(session: HostSession, machines: MachineView[]): SessionState {
+  const offline = machines.find((m) => m.id === session.owner)?.status === "offline";
+  return session.state === "unreachable" || offline ? "unreachable" : session.state;
+}
+
 export function newestHostSessions(sessions: HostSession[] | undefined): HostSession[] {
   const newest = new Map<string, HostSession>();
   for (const s of sessions ?? []) {

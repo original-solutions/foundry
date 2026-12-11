@@ -1,4 +1,4 @@
-export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts" };
+export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts" };
 
 const ENDED = ["finished", "failed"];
 const WORKSPACE_NAME = /(^|\W)fac\\?\//;
@@ -53,6 +53,7 @@ export default {
     messages: {
       ended: `Whether a session has ended is decided by sessionEnded in ${OWNERS.ended}.`,
       workspaceName: `Factory workspace names are written and read by runWorkspace and gateWorkspace in ${OWNERS.workspaceName}.`,
+      relayState: `Whether a relay session shows unreachable is decided by relayState in ${OWNERS.relayState}.`,
       runStep: `A run's lifecycle step is read by stepStage, atBuildingStep, buildingNow and inReview in ${OWNERS.runStep}.`,
     },
     schema: [],
@@ -72,6 +73,9 @@ export default {
     };
     const stepOnly = (node, text) => {
       if (STEP_ONLY.has(text)) step(node);
+    };
+    const relay = (node) => {
+      if (!owns("relayState")) context.report({ node, messageId: "relayState" });
     };
     const named = (node, texts) => {
       if (!owns("workspaceName") && texts.some((text) => WORKSPACE_NAME.test(text))) context.report({ node, messageId: "workspaceName" });
@@ -109,9 +113,13 @@ export default {
       },
       LogicalExpression(node) {
         if (node.parent.type === "LogicalExpression" && node.parent.operator === node.operator) return;
-        endedBySubject(node, chain(node, node.operator));
+        const tests = chain(node, node.operator);
+        endedBySubject(node, tests);
+        const values = tests.map(comparison).flatMap((found) => (found ? [found.value] : []));
+        if (values.includes("unreachable") && values.includes("offline")) relay(node);
       },
       ConditionalExpression(node) {
+        if (stringOf(node.consequent) === "unreachable" || stringOf(node.alternate) === "unreachable") relay(node);
         if (node.parent.type === "ConditionalExpression" && node.parent.alternate === node) return;
         endedBySubject(node, ternaryTests(node));
       },
