@@ -3857,6 +3857,29 @@ mod settled_sessions {
         assert_eq!(f.record(id).unwrap().body.transcript, None);
     }
 
+    #[tokio::test]
+    async fn a_prompt_whose_record_cannot_be_written_at_first_is_written_on_the_next_try() {
+        let f = Fixture::new(
+            "
+- hook: {event: SessionStart}
+- hook: {event: UserPromptSubmit, session_id: conv-a, transcript_path: /t/a.jsonl}
+- wait_input
+",
+        )
+        .await;
+        let id = f.start().await;
+        until_conversation(&f, id, "conv-a").await;
+        f.until_state(id, SessionState::Working).await;
+        fail_next_writes(&f, 1);
+
+        let body = r#"{"hook_event_name":"UserPromptSubmit","session_id":"conv-b","transcript_path":"/t/b.jsonl"}"#;
+        assert_eq!(post(f.url(id), Some(f.token(id)), body).await, 204);
+
+        let record = f.record(id).unwrap().body;
+        assert_eq!(record.conversation.as_deref(), Some("conv-b"));
+        assert_eq!(record.transcript.as_deref(), Some("/t/b.jsonl"));
+    }
+
     async fn started_without_a_folder(f: &Fixture, workspace: WorkspaceId) -> SessionId {
         let id = f
             .sessions
