@@ -1,0 +1,62 @@
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("../fonts/Inter-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 500;
+  font-display: block;
+  src: url("../fonts/Inter-Medium.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 600;
+  font-display: block;
+  src: url("../fonts/Inter-SemiBold.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("../fonts/JetBrainsMono-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 600;
+  font-display: block;
+  src: url("../fonts/JetBrainsMono-SemiBold.woff2") format("woff2");
+}
+
+:root {
+  --flow-bg: #0E0F11;
+  --flow-card: #15171A;
+  --flow-raised: #1C1F23;
+  --flow-border: #26292E;
+  --flow-text: #ECEDEE;
+  --flow-muted: #8B9099;
+  --flow-dim: #5D626B;
+  --flow-term: #08090A;
+  --flow-term-text: #C9CDD3;
+  --flow-term-dim: #6B717B;
+  --flow-ok: #6FD39B;
+  --flow-warn: #F2B44B;
+  --flow-err: #F0605A;
+  --flow-err-line: #F0605A55;
+  --flow-accent: #C8F060;
+  --flow-on-accent: #0E0F11;
+  --flow-accent-wash: #C8F06008;
+  --flow-accent-line: #C8F06033;
+  --flow-shadow: #00000099;
+  --flow-term-ok: #6FD39B;
+}

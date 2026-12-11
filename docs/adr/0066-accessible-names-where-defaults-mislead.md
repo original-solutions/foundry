@@ -12,5 +12,5 @@ A screen reader must tell a run's gate card from its build card. The router mark
 
 ## Code
 
-- `web/src/Board.tsx`: `WorkspaceCard`
+- `web/src/WorkspaceCard.tsx`: `WorkspaceCard`
 - `web/src/PhoneNav.tsx`: `TabAnchor`

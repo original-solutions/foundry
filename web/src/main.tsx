@@ -4,6 +4,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { router } from "./App";
 import "./index.css";
+import "./flow/flow.css";
 import { applyTheme, storedTheme } from "./theme";
 
 applyTheme(storedTheme());
