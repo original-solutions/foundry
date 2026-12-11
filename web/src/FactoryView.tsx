@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { type ReactNode } from "react";
-import { type ActingAs, type AnyRecord, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type PoolLine, type PoolMode, type PoolState, type RunHost, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
+import { type AnyRecord, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type PoolMode, type RunHost, type SharedSettings } from "./api";
 import { inReview, runParts, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
 import { Intro, Line, LineNote, SettingsSummary, STATIONS } from "./FactoryLine";
 import { githubRepo, integrationOf } from "./integrations";
@@ -13,19 +13,9 @@ import { Stop } from "./FactoryStop";
 import { Issue, RunPlace } from "./FactoryRun";
 import { Slots, SlotCounts } from "./FactorySlots";
 import { slotCounts, slotRows } from "./slots";
+import { credentialWords, effectiveFactory, hostOn, List, OWNER_IGNORED, PoolStatus, ToRemove } from "./SettingsFactoryStatus";
 
 const FINISHED_SHOWN = 20;
-
-function List({ label, children, quiet = false, cards = false }: { label: string; children: ReactNode; quiet?: boolean; cards?: boolean }) {
-  return (
-    <div className="mt-2 first:mt-0">
-      <h3 className={quiet ? "sr-only" : "text-[0.6875rem] font-medium uppercase tracking-wide text-neutral-500"}>{label}</h3>
-      <ul aria-label={label} className={`mt-1 space-y-1.5 text-sm text-neutral-300 ${cards ? "[&>li]:rounded-md [&>li]:border [&>li]:border-neutral-800 [&>li]:bg-neutral-950 [&>li]:px-2 [&>li]:py-1.5" : ""}`}>
-        {children}
-      </ul>
-    </div>
-  );
-}
 
 function Waiting({ items, label, repo, quiet }: { items: FactoryWaiting[]; label: string; repo?: Repo; quiet?: boolean }) {
   if (items.length === 0) return null;
@@ -159,41 +149,13 @@ function Station({ at, empty, count, children }: { at: keyof Tally; empty: strin
   );
 }
 
-const pad = (n: number) => String(n).padStart(2, "0");
-
-const POOL_STATES: readonly PoolState[] = ["free", "spent", "no_accounts", "unknown"];
-
-const poolState = (pool: PoolLine): PoolState => (POOL_STATES.includes(pool.state) ? pool.state : "unknown");
-
-function poolWords(state: PoolState, pool: PoolLine): string {
-  if (state === "free") return "free";
-  if (state === "spent") {
-    const at = pool.horizon ? new Date(pool.horizon) : undefined;
-    return at && !Number.isNaN(at.getTime()) ? `spent · capacity expected around ${pad(at.getHours())}:${pad(at.getMinutes())}` : "spent · capacity time unknown";
-  }
-  if (state === "no_accounts") return "no enabled accounts";
-  return pool.reason ? `unknown (${pool.reason})` : "unknown";
-}
-
-function poolSuffix(state: PoolState, mode: PoolMode): string {
-  if (mode !== "defer_bulk") return " · not held back (Settings → Factory)";
-  if (state === "spent" || state === "no_accounts") return " · issues without priority:high wait";
-  if (state === "free") return "";
-  return " · claims as usual";
-}
-
-function PoolStatus({ pool, mode }: { pool: PoolLine; mode: PoolMode }) {
-  const state = poolState(pool);
-  return <p className="mt-2 text-sm text-neutral-300">{`Model pool: ${poolWords(state, pool)}${poolSuffix(state, mode)}`}</p>;
-}
-
 function Body({ status, repo, machines, name, onChanges, mode }: { status: FactoryStatus; repo?: Repo; machines: MachineView[]; name: (id: string) => string; onChanges: (workspace: string) => void; mode: PoolMode }) {
   const review = status.runs.filter(inReview);
   const building = status.runs.filter((run) => !inReview(run));
   const anything = status.ready.length + status.feedback_waiting.length + status.runs.length + status.held_up.length + status.finished.length > 0;
   return (
     <>
-      {status.owner_ignored && <p className="mt-1 text-xs text-amber-200">This repo sets factory.owner, which Foundry ignores: the lease decides which machine acts.</p>}
+      {status.owner_ignored && <p className="mt-1 text-xs text-amber-200">{OWNER_IGNORED}</p>}
       {status.pool && <PoolStatus pool={status.pool} mode={mode} />}
       {anything && (
         <div className="@container mt-3">
@@ -237,21 +199,6 @@ function Body({ status, repo, machines, name, onChanges, mode }: { status: Facto
   );
 }
 
-function ToRemove({ items }: { items: ToRemoveItem[] }) {
-  if (items.length === 0) return null;
-  return (
-    <div className="mt-3">
-      <List label="Workspaces still to be removed">
-        {items.map((w) => (
-          <li key={`${w.run}:${w.name}`} className="font-mono text-xs">
-            {w.name}
-          </li>
-        ))}
-      </List>
-    </div>
-  );
-}
-
 function Overview({
   overview,
   statuses,
@@ -272,11 +219,10 @@ function Overview({
   onChanges: (workspace: string) => void;
 }) {
   const statusOf = (entry: FactoryOverview["projects"][number]) => statuses?.[entry.id] ?? entry.status ?? undefined;
-  const vimsOn = (id: string) => settings.project_host?.[id]?.on === true;
-  const on = overview.projects.filter((p) => p.factory.on || vimsOn(p.id));
+  const on = overview.projects.filter((p) => p.factory.on || hostOn(settings, p.id));
   const idle = useFactoryIdle();
   const slots = slotRows(
-    overview.projects.map((entry) => ({ name: entry.name, status: statusOf(entry), onHost: vimsOn(entry.id) })),
+    overview.projects.map((entry) => ({ name: entry.name, status: statusOf(entry), onHost: hostOn(settings, entry.id) })),
     records,
     synced,
   );
@@ -304,7 +250,7 @@ function Overview({
         </p>
       )}
       {overview.projects.map((entry) => {
-        const factory = { ...entry.factory, on: entry.factory.on || vimsOn(entry.id), paused: entry.factory.on ? entry.factory.paused : settings.project_host?.[entry.id]?.paused === true };
+        const factory = effectiveFactory(entry, settings);
         const status = statusOf(entry);
         const project = settings.projects.find((p) => p.id === entry.id);
         const repo = githubRepo(project?.repo ?? "");
@@ -386,9 +332,4 @@ export function FactoryView({
       {overview && <Overview overview={overview} statuses={statuses} settings={settings} machines={machines} name={name} onChanges={onChanges} records={records} synced={synced} />}
     </div>
   );
-}
-
-function credentialWords(credential: ActingAs | null | undefined): string {
-  if (!credential) return "none";
-  return credential.text ?? (credential.kind === "app" ? `app ${credential.slug}` : `login ${credential.login}`);
 }

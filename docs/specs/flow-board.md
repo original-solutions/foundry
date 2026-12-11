@@ -290,7 +290,7 @@ A workspace with a finished or idle session is never archived by this rule. It s
 | Factory: Held up | Need you |
 | Factory: Finished (last 20) | dropped |
 | Factory: runs on Vims | cards (Meta) |
-| Factory: workspaces still to be removed, GitHub credential line, lease and `owner_ignored` lines, foreign claims | Settings · Factory, as read-only lines in a `Status` section (own issue) |
+| Factory: workspaces still to be removed, GitHub credential line, lease and `owner_ignored` lines, model pool line, foreign claims | Settings · Factory, as read-only lines in a `Status` section (own issue) |
 | (new) workspaces the widened auto-archive refuses | the same `Status` section: each with its machine and the refusal |
 | Factory: `Could not read the factory` | Up next error state |
 | Board: Shipping, Timeline, Cards/List, Sessions dock, phone Sessions page, Quiet lane and tidy buttons, `?machine=` filter | dropped. The Machines page's workspace link opens `/` instead of the filtered board. |

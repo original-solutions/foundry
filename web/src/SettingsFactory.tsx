@@ -7,6 +7,7 @@ import { couldNot } from "./labels";
 import { field } from "./Modal";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
+import { SettingsFactoryStatus } from "./SettingsFactoryStatus";
 import { Page, Row, type PageProps } from "./SettingsRow";
 
 function texts(s: FactorySettings) {
@@ -52,7 +53,7 @@ const defs: Def[] = [
   { key: "feedback_seconds", label: "Feedback interval", name: "Feedback seconds", help: "How long it waits between looks for feedback on a pull request, in seconds.", numeric: true },
 ];
 
-export const SettingsFactory: FC<PageProps> = () => {
+export const SettingsFactory: FC<PageProps> = ({ state, machines }) => {
   const { data: overview, error } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, retry: false });
   return (
     <Page title="Factory">
@@ -63,6 +64,7 @@ export const SettingsFactory: FC<PageProps> = () => {
       )}
       {!overview && !error && <p className="text-sm text-neutral-500">Loading…</p>}
       {overview && <Form saved={overview.settings} />}
+      <SettingsFactoryStatus state={state} machines={machines} overview={overview} />
     </Page>
   );
 };

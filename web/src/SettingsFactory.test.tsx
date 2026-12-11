@@ -1,16 +1,21 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { QueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FactoryOverview, FactorySettings } from "./api";
+import type { FactoryOverview, FactorySettings, FactoryStatus } from "./api";
 import { factoryKey } from "./factory";
+import { emptyState, fleet } from "./fleet";
 import { POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
 import { SettingsFactory } from "./SettingsFactory";
+import { ME, sample, settings, workspace } from "./test-fixtures";
 import { json, mockFetch, pageProps, renderApp } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
 const saved: FactorySettings = { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" };
 const overview = (over: Partial<FactorySettings> = {}): FactoryOverview => ({ settings: { ...saved, ...over }, projects: [] });
+
+const quiet: FactoryStatus = { project: "p1", pass: 4, holds: true, generation: 1, not_holding: null, idle: null, owner_ignored: false, ready: [], feedback_waiting: [], runs: [], held_up: [], gate_infra: [], finished: [], foreign: [], credential: null };
 
 const bar = () => screen.queryByRole("region", { name: "Unsaved changes" });
 const control = (label: string) => screen.getAllByLabelText(label).find((el) => el.closest("[data-row]"))! as HTMLInputElement;
@@ -56,6 +61,52 @@ describe("SettingsFactory", () => {
     expect(bar()?.textContent).toContain("Runs at once 3 → 4");
     expect(row("Runs at once").getAttribute("data-changed")).toBe("true");
     expect(row("Model").getAttribute("data-changed")).toBeNull();
+  });
+
+  it("puts a read-only Status section after the form, outside the review bar", async () => {
+    await show();
+    const status = await screen.findByRole("region", { name: "Status" });
+    expect(within(status).getByText("No factory status yet.")).toBeDefined();
+    expect(control("Runs at once").compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    type("Runs at once", "4");
+    expect(within(bar()!).queryByText(/Status/)).toBeNull();
+    expect(status.contains(bar())).toBe(false);
+  });
+
+  it("hands its Status section the page's live statuses, machines and samples", async () => {
+    const answer: FactoryOverview = { settings: saved, projects: [{ id: "p1", name: "foundry", factory: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" }, writer: ME, status: { ...quiet, idle: "stale reason" } }] };
+    mockFetch(json(200, answer));
+    const given = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }] });
+    const refusing = sample(ME, 3);
+    if (refusing.kind !== "machine_sample") throw new Error("not a sample");
+    const records = [workspace(ME, "w1", "fix login"), { ...refusing, body: { ...refusing.body, archive_refused: [{ workspace: "w1", reason: "it has 2 unpushed commits" }] } }];
+    const state = { ...emptyState, synced: true, records, settings: given, factory: { p1: { ...quiet, idle: "live reason" } } };
+    await renderApp(<SettingsFactory {...pageProps({ state, machines: fleet(records, given) })} />);
+    const status = await screen.findByRole("region", { name: "Status" });
+    expect(await within(status).findByText("Idle: live reason")).toBeDefined();
+    expect(status.textContent).not.toContain("stale reason");
+    expect(within(within(status).getByRole("list", { name: "Workspaces the tidy will not archive" })).getByRole("listitem").textContent).toBe("fix login on studio: it has 2 unpushed commits");
+  });
+
+  it("keeps the overview it read, and an unsaved edit, when a live status or settings change arrives", async () => {
+    const calls = mockFetch(json(200, overview()), json(200, overview({ model: "sonnet" })));
+    function Live() {
+      const [state, setState] = useState({ ...emptyState, synced: true });
+      const tick = () => setState((s) => ({ ...s, factory: { p1: quiet }, settings: { ...s.settings, seq: s.settings.seq + 1 } }));
+      return (
+        <>
+          <button onClick={tick}>tick</button>
+          <SettingsFactory {...pageProps({ state })} />
+        </>
+      );
+    }
+    await renderApp(<Live />);
+    await screen.findByLabelText("Runs at once");
+    type("Model", "fable");
+    fireEvent.click(screen.getByRole("button", { name: "tick" }));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(calls.filter((c) => c.url === "/api/factory")).toHaveLength(1);
+    expect(control("Model").value).toBe("fable");
   });
 
   it("says each interval's unit", async () => {
