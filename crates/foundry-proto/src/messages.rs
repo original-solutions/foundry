@@ -50,7 +50,6 @@ pub const GATE_SESSION_SINCE: u16 = 19;
 
 pub const CREATE_LOGIN_SINCE: u16 = 20;
 
-/// A project's factory-config read and proposal, carried to the acting coordinator.
 pub const FACTORY_CONFIG_SINCE: u16 = 21;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
