@@ -11194,7 +11194,7 @@ mod gate_session_in_ci {
             view,
             online,
             gate_machine(),
-            foundry_proto::messages::CREATE_LOGIN_SINCE,
+            foundry_proto::messages::REVIEW_SESSION_SINCE,
         )
     }
 
@@ -11210,7 +11210,7 @@ mod gate_session_in_ci {
     }
 
     pub(super) fn on() -> (Rig, RunId, Arc<Hub>) {
-        on_with(gate_machine(), foundry_proto::messages::CREATE_LOGIN_SINCE)
+        on_with(gate_machine(), foundry_proto::messages::REVIEW_SESSION_SINCE)
     }
 
     fn on_with(held: MachineHeld, protocol: u16) -> (Rig, RunId, Arc<Hub>) {
@@ -11984,7 +11984,7 @@ mod gate_session_in_ci {
                 review: false,
                 ..gate_machine()
             },
-            foundry_proto::messages::CREATE_LOGIN_SINCE,
+            foundry_proto::messages::REVIEW_SESSION_SINCE,
         );
         no_machine_takes_the_session(&rig, &run);
     }
@@ -13380,13 +13380,13 @@ mod local_gate_session {
     use crate::factory::github::read::MAX_LISTED_FILES;
     use crate::factory::worker::CreateWorkspace;
     use foundry_proto::factory::HostKind;
-    use foundry_proto::messages::{CREATE_LOGIN_SINCE, GATE_SESSION_SINCE};
+    use foundry_proto::messages::{GATE_SESSION_SINCE, REVIEW_SESSION_SINCE};
 
     const AC: &str = "## Acceptance criteria\n\n- [ ] It works.\n";
     const SKIPPED_TAIL: &str = "$ cargo test\ntest src/it.rs::it ... ignored\nrunning 3 tests\n";
 
     fn on() -> (Rig, RunId, Arc<Hub>) {
-        on_speaking(CREATE_LOGIN_SINCE)
+        on_speaking(REVIEW_SESSION_SINCE)
     }
 
     fn on_speaking(protocol: u16) -> (Rig, RunId, Arc<Hub>) {
@@ -13457,7 +13457,7 @@ mod local_gate_session {
         gates: &[G],
         gate_session: Option<(u32, SessionState)>,
     ) {
-        rig.view = local_view(run, CREATE_LOGIN_SINCE, gates, gate_session, false);
+        rig.view = local_view(run, REVIEW_SESSION_SINCE, gates, gate_session, false);
     }
 
     fn setup_exits(rig: &mut Rig, run: &RunId, code: i32, tail: &str) -> GateStep {
@@ -13634,7 +13634,7 @@ mod local_gate_session {
         passed_setup(&mut rig, &run, PASS_TAIL);
         rig.view = local_view(
             &run,
-            CREATE_LOGIN_SINCE,
+            REVIEW_SESSION_SINCE,
             &[],
             Some((2, SessionState::Idle)),
             true,
@@ -13816,7 +13816,7 @@ mod local_gate_session {
         rig.config.required_checks = vec!["lint".into(), "test".into()];
         rig.sim.set_body(AC);
         hub.set_changed(&[("src/lib.rs", None)]);
-        rig.view = local_view(&run, CREATE_LOGIN_SINCE, &[], None, false);
+        rig.view = local_view(&run, REVIEW_SESSION_SINCE, &[], None, false);
         rig.worker.on_create(Ok(gate_ws(1)));
         go(&rig, &run);
         let targets: Vec<Target> = calls(&rig)

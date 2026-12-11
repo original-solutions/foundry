@@ -26,7 +26,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{FactorySettings, MachineHeld};
 use foundry_proto::ids::MachineId;
-use foundry_proto::messages::{CREATE_LOGIN_SINCE, GATE_SESSION_SINCE, REVIEW_SETUP_SINCE};
+use foundry_proto::messages::{
+    CREATE_LOGIN_SINCE, GATE_SESSION_SINCE, REVIEW_SESSION_SINCE, REVIEW_SETUP_SINCE,
+};
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
 
@@ -460,7 +462,8 @@ fn not_held(
         Need::Review => why.extend(below(speaks, REVIEW_SETUP_SINCE, "REVIEW_SETUP_SINCE")),
         Need::GateSession => why.extend(
             below(speaks, GATE_SESSION_SINCE, "GATE_SESSION_SINCE")
-                .or_else(|| below(speaks, CREATE_LOGIN_SINCE, "CREATE_LOGIN_SINCE")),
+                .or_else(|| below(speaks, CREATE_LOGIN_SINCE, "CREATE_LOGIN_SINCE"))
+                .or_else(|| below(speaks, REVIEW_SESSION_SINCE, "REVIEW_SESSION_SINCE")),
         ),
         Need::Run | Need::Gate => {}
     }
