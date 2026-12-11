@@ -1342,6 +1342,8 @@ mod tests {
                 Step::GateArchiveFailed { .. } => "GateArchiveFailed",
                 Step::GateLeft { .. } => "GateLeft",
                 Step::ReviewRequested { .. } => "ReviewRequested",
+                Step::ReviewSessionRequested { .. } => "ReviewSessionRequested",
+                Step::ReviewSessionStarted { .. } => "ReviewSessionStarted",
                 Step::ReviewCouldNotRun { .. } => "ReviewCouldNotRun",
                 Step::ReviewWaiting { .. } => "ReviewWaiting",
                 Step::ReviewSaved { .. } => "ReviewSaved",
@@ -1423,7 +1425,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 99);
+            assert_eq!(distinct.len(), 101);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -1790,9 +1792,17 @@ mod tests {
                 Step::ReviewRequested {
                     attempt: 1,
                     k: 3,
-                    head,
+                    head: head.clone(),
                     target: "00000000-0000-0000-0000-000000000002".into(),
                 },
+                Step::ReviewSessionRequested {
+                    attempt: 1,
+                    k: 4,
+                    head,
+                    target: "00000000-0000-0000-0000-000000000002".into(),
+                    workspace: "00000000-0000-0000-0000-000000000b02".into(),
+                },
+                Step::ReviewSessionStarted { k: 4 },
                 Step::ReviewCouldNotRun {
                     attempt: 1,
                     k: 3,
@@ -2153,6 +2163,11 @@ pub(crate) mod gate_forms {
             "review-requested 1 3 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 00000000-0000-0000-0000-000000000002",
         ),
         (
+            "ReviewSessionRequested",
+            "review-session-requested 1 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-000000000b02",
+        ),
+        ("ReviewSessionStarted", "review-session-started 4"),
+        (
             "ReviewCouldNotRun",
             "review-could-not-run 1 3 2 2 no machine can review now: vps: no review-gate",
         ),
@@ -2232,6 +2247,21 @@ pub(crate) mod gate_forms {
             "ReviewRequested",
             "review-requested 01 3 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 vps",
         ),
+        (
+            "ReviewSessionRequested",
+            "review-session-requested 1 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 vps",
+        ),
+        (
+            "ReviewSessionRequested",
+            "review-session-requested 1 4 nothex vps ws",
+        ),
+        (
+            "ReviewSessionRequested",
+            "review-session-requested 01 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 vps ws",
+        ),
+        ("ReviewSessionStarted", "review-session-started"),
+        ("ReviewSessionStarted", "review-session-started 04"),
+        ("ReviewSessionStarted", "review-session-started 4 extra"),
         ("ReviewCouldNotRun", "review-could-not-run 1 3 1 1"),
         ("ReviewCouldNotRun", "review-could-not-run x 3 1 1 why"),
         ("ReviewWaiting", "review-waiting"),

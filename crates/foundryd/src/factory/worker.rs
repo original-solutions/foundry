@@ -1077,6 +1077,7 @@ struct FakeState {
     start_session: VecDeque<Result<SessionId, WorkerError>>,
     factory_file: VecDeque<Result<FileRead, WorkerError>>,
     start_review: VecDeque<Result<(), WorkerError>>,
+    review_starts: Vec<ReviewStart>,
     review_state: VecDeque<Result<ReviewState, WorkerError>>,
     send: VecDeque<Result<u64, SendRefused>>,
     turn: VecDeque<Result<TurnText, WorkerError>>,
@@ -1172,6 +1173,10 @@ impl FakeWorker {
     pub fn on_start_review(&self, answer: Result<(), WorkerError>) -> &Self {
         self.lock().start_review.push_back(answer);
         self
+    }
+
+    pub fn review_starts(&self) -> Vec<ReviewStart> {
+        self.lock().review_starts.clone()
     }
 
     pub fn on_review_state(&self, answer: Result<ReviewState, WorkerError>) -> &Self {
@@ -1413,8 +1418,9 @@ impl Worker for FakeWorker {
         let mut state = self.lock();
         state.calls.push(Call::StartReview {
             workspace,
-            head: start.review.head,
+            head: start.review.head.clone(),
         });
+        state.review_starts.push(start);
         state.start_review.pop_front().unwrap_or(Ok(()))
     }
 
