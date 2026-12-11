@@ -142,6 +142,29 @@ tester.run("one-rule-owners: a relay session's shown state", rule, {
   ],
 });
 
+const upNext = [{ messageId: "upNext" }];
+const strip = "/repo/web/src/flow/SlotsStrip.tsx";
+
+tester.run("one-rule-owners: Up next and blocked", rule, {
+  valid: [
+    { code: "const ready = upNext(status).filter((e) => !readyBlocked(e));", filename: strip },
+    { code: "const blockers = card.blocked ? (card.ready.blocked_by ?? []) : []; const n = blockers.length;", filename: strip },
+    { code: "const n = status.ready.length;", filename: strip },
+    { code: "const taker = list.find((t) => t.ready);", filename: strip },
+    { code: "export const readyBlocked = (e) => e.blockers_read !== false && (e.blocked_by?.length ?? 0) > 0; export const upNext = (s) => s.ready.filter((e) => !taken.has(e.issue));", filename: "/repo/web/src/factory.ts" },
+  ],
+  invalid: [
+    { code: "const free = ready.filter((entry) => (entry.blocked_by ?? []).length === 0).length;", filename: strip, errors: upNext },
+    { code: "const b = entry.blockers_read !== false && (entry.blocked_by?.length ?? 0) > 0;", filename: strip, errors: [{ messageId: "upNext" }, { messageId: "upNext" }] },
+    { code: "const b = entry.blocked_by!.length > 0;", filename: strip, errors: upNext },
+    { code: "const b = entry['blockers_read'];", filename: strip, errors: upNext },
+    { code: "return status.ready.filter((entry) => !taken.has(entry.issue));", filename: strip, errors: upNext },
+    { code: "const cards = status.ready\n  .filter((entry) => !taken.has(entry.issue))\n  .map(card);", filename: strip, errors: upNext },
+    { code: "const left = s?.ready?.filter(open);", filename: strip, errors: upNext },
+    { code: "const b = (entry.blocked_by ?? []).length;", filename: "/repo/web/src/factory.test.ts", errors: upNext },
+  ],
+});
+
 const web = join(import.meta.dirname, "..");
 const sources = (dir: string): string[] =>
   readdirSync(join(web, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? sources(`${dir}${e.name}/`) : /\.tsx?$/.test(e.name) ? [`${dir}${e.name}`] : []));

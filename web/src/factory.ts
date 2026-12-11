@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useRef } from "react";
-import { factoryOverview, type FactoryOverview, type FactorySettings, type FactoryStatus, type ProjectFactory, type RunParts } from "./api";
+import { factoryOverview, type FactoryOverview, type FactorySettings, type FactoryStatus, type FactoryWaiting, type ProjectFactory, type RunParts } from "./api";
 import { plural } from "./labels";
 
 export const factoryKey = ["factory"] as const;
@@ -140,6 +140,13 @@ export function stepStage(run: { step?: string; gating?: boolean }): StepStage |
 }
 
 export const buildingNow = (run: { step?: string; gating?: boolean } | undefined): boolean => run !== undefined && stepStage(run) === "building";
+
+export function upNext(status: FactoryStatus): FactoryWaiting[] {
+  const taken = new Set([...status.runs, ...status.held_up].flatMap((run) => runParts(run)?.issue ?? []));
+  return status.ready.filter((entry) => !taken.has(entry.issue));
+}
+
+export const readyBlocked = (entry: FactoryWaiting): boolean => entry.blockers_read !== false && (entry.blocked_by?.length ?? 0) > 0;
 
 export function tally(statuses: (FactoryStatus | undefined)[]): Tally {
   const sum: Tally = { ready: 0, building: 0, review: 0, held: 0, finished: 0 };

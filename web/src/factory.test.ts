@@ -3,9 +3,9 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryStatus, ProjectFactory } from "./api";
-import { atBuildingStep, branchIssue, buildingNow, gateWorkspace, inReview, issueUrl, keepAnswer, namesRun, parseRun, PR_OPEN, runParts, runWorkspace, settingsLine, stepStage, stillKept, tally, useFactoryOverview } from "./factory";
+import { atBuildingStep, branchIssue, buildingNow, gateWorkspace, inReview, issueUrl, keepAnswer, namesRun, parseRun, PR_OPEN, readyBlocked, runParts, runWorkspace, settingsLine, stepStage, upNext, stillKept, tally, useFactoryOverview } from "./factory";
 import { json, mockFetch } from "./test-utils";
-import { heldUp, liveRun, waitingIssue } from "./test-fixtures";
+import { factoryStatus, heldUp, liveRun, waitingIssue } from "./test-fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -122,6 +122,28 @@ describe("a run's stage, read from its lifecycle step", () => {
     expect(PR_OPEN).toBe("pr-open");
     expect(inReview({ step: PR_OPEN })).toBe(true);
     expect(inReview({ step: "building" })).toBe(false);
+  });
+});
+
+describe("Up next", () => {
+  const status = (extra: Partial<FactoryStatus>): FactoryStatus => ({ ...Object.values(factoryStatus("p1", {}))[0], ...extra });
+
+  it("leaves out a ready issue that already has a live or a held run", () => {
+    const ready = [waitingIssue({ issue: 1 }), waitingIssue({ issue: 2 }), waitingIssue({ issue: 3 })];
+    const runs = [liveRun({ run: "acme__foundry__1__1" })];
+    const held_up = [heldUp({ run: "acme__foundry__3__2" })];
+    expect(upNext(status({ ready, runs, held_up })).map((e) => e.issue)).toEqual([2]);
+  });
+
+  it("keeps every ready issue when nothing runs", () => {
+    expect(upNext(status({ ready: [waitingIssue({ issue: 4 })] })).map((e) => e.issue)).toEqual([4]);
+  });
+
+  it("calls an entry blocked once a read of its blockers found some", () => {
+    expect(readyBlocked(waitingIssue({ blockers_read: true, blocked_by: [{ number: 9 }] }))).toBe(true);
+    expect(readyBlocked(waitingIssue({ blockers_read: true, blocked_by: [] }))).toBe(false);
+    expect(readyBlocked(waitingIssue({}))).toBe(false);
+    expect(readyBlocked(waitingIssue({ blockers_read: false, blocked_by: [{ number: 9 }] }))).toBe(false);
   });
 });
 

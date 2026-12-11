@@ -1,4 +1,4 @@
-export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts" };
+export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts", upNext: "src/factory.ts" };
 
 const ENDED = ["finished", "failed"];
 const WORKSPACE_NAME = /(^|\W)fac\\?\//;
@@ -13,11 +13,13 @@ const unwrap = (node) => {
   return WRAPPERS.has(node.type) ? unwrap(node.expression) : node;
 };
 
+const propertyName = (node) => (node.computed ? stringOf(node.property) : node.property.name);
+
+const memberNamed = (node, name) => node.type === "MemberExpression" && propertyName(node) === name;
+
 const isStep = (node) => {
   const subject = unwrap(node);
-  if (subject.type === "Identifier") return subject.name === "step";
-  if (subject.type !== "MemberExpression") return false;
-  return subject.computed ? stringOf(subject.property) === "step" : subject.property.name === "step";
+  return subject.type === "Identifier" ? subject.name === "step" : memberNamed(subject, "step");
 };
 
 const stringOf = (node) => {
@@ -53,6 +55,7 @@ export default {
     messages: {
       ended: `Whether a session has ended is decided by sessionEnded in ${OWNERS.ended}.`,
       workspaceName: `Factory workspace names are written and read by runWorkspace and gateWorkspace in ${OWNERS.workspaceName}.`,
+      upNext: `Which ready issues are Up next, and which of them are blocked, is decided by upNext and readyBlocked in ${OWNERS.upNext}.`,
       relayState: `Whether a relay session shows unreachable is decided by relayState in ${OWNERS.relayState}.`,
       runStep: `A run's lifecycle step is read by stepStage, atBuildingStep, buildingNow and inReview in ${OWNERS.runStep}.`,
     },
@@ -73,6 +76,9 @@ export default {
     };
     const stepOnly = (node, text) => {
       if (STEP_ONLY.has(text)) step(node);
+    };
+    const ready = (node) => {
+      if (!owns("upNext")) context.report({ node, messageId: "upNext" });
     };
     const relay = (node) => {
       if (!owns("relayState")) context.report({ node, messageId: "relayState" });
@@ -108,8 +114,11 @@ export default {
         if (callee.type === "MemberExpression" && !callee.computed && MEMBERSHIP.has(callee.property.name) && node.arguments.some(isStep)) step(node);
       },
       MemberExpression(node) {
-        if (!node.computed) return;
-        if (isStep(node.property)) step(node);
+        const name = propertyName(node);
+        if (name === "blockers_read") ready(node);
+        if (name === "length" && memberNamed(unwrap(node.object), "blocked_by")) ready(node);
+        if (name === "filter" && memberNamed(unwrap(node.object), "ready")) ready(node);
+        if (node.computed && isStep(node.property)) step(node);
       },
       LogicalExpression(node) {
         if (node.parent.type === "LogicalExpression" && node.parent.operator === node.operator) return;

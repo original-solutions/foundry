@@ -1,6 +1,6 @@
 import type { AnyRecord, FactoryStatus, FactoryWaiting, HeldUp, HostSession, LiveRun, ManualWorkspace, Priority, Project, ProjectFactory, SessionState, Shipping, TerminalState } from "../api";
 import type { AttentionItem } from "../attention/attention";
-import { gateWorkspace, issueUrl, runParts, stepStage, type StepStage } from "../factory";
+import { gateWorkspace, issueUrl, readyBlocked, runParts, stepStage, type StepStage, upNext } from "../factory";
 import { gateUnsaid, type MachineView, newestHostSessions, relayState, type WorkspaceView } from "../fleet";
 import { githubRepo } from "../integrations";
 import { type Glyph, sessionGlyph, terminalGlyph, urgency } from "../labels";
@@ -175,25 +175,18 @@ function manualCards(input: FlowInput, runs: Set<string>, hosts: HostSession[], 
   return [...fleet, ...relays];
 }
 
-function isBlocked(entry: FactoryWaiting): boolean {
-  return entry.blockers_read !== false && (entry.blocked_by?.length ?? 0) > 0;
-}
-
 function readyCards(input: FlowInput): Draft[] {
   const position = (project: string) => {
     const at = input.projects.findIndex((p) => p.id === project);
     return at < 0 ? Infinity : at;
   };
   const claimants = Object.values(input.statuses ?? {}).map((status) => {
-    const taken = new Set([...status.runs, ...status.held_up].flatMap((r) => runParts(r)?.issue ?? []));
     const repo = githubRepo(input.projects.find((p) => p.id === status.project)?.repo ?? "");
-    const cards = status.ready
-      .filter((entry) => !taken.has(entry.issue))
-      .map((entry): Draft => {
-        const parts = runParts(entry);
-        const url = parts ? issueUrl(parts) : repo && issueUrl({ ...repo, issue: entry.issue });
-        return { ...blank(), key: `${status.project}#${entry.issue}`, kind: "ready", project: status.project, issue: entry.issue, ...(url && { issueUrl: url }), title: entry.title, workspaces: [], terminals: [], ready: entry, blocked: isBlocked(entry) };
-      });
+    const cards = upNext(status).map((entry): Draft => {
+      const parts = runParts(entry);
+      const url = parts ? issueUrl(parts) : repo && issueUrl({ ...repo, issue: entry.issue });
+      return { ...blank(), key: `${status.project}#${entry.issue}`, kind: "ready", project: status.project, issue: entry.issue, ...(url && { issueUrl: url }), title: entry.title, workspaces: [], terminals: [], ready: entry, blocked: readyBlocked(entry) };
+    });
     return {
       project: status.project,
       position: position(status.project),
