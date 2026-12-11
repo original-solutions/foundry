@@ -56,7 +56,7 @@ describe("the issue a branch names", () => {
     expect(branchIssue(branch)).toBe(issue);
   });
 
-  it.each(["", "main", "fac/1262", "x/fac/12-1", "t3/x", "login-fix"])("reads no issue from %j", (branch) => {
+  it.each(["", "main", "fac/1262", "x/fac/12-1", "t3/x", "t3/1262abc", "t3/2024fix", "login-fix"])("reads no issue from %j", (branch) => {
     expect(branchIssue(branch)).toBeUndefined();
   });
 });

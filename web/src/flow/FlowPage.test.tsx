@@ -747,7 +747,7 @@ describe("flow PR reads", () => {
     expect(reads("w2")).toBe(0);
   });
 
-  it("reads no PR for a workspace whose project's factory status has not arrived", async () => {
+  it("reads no PR for, and shows no card of, a workspace whose project's factory status has not arrived", async () => {
     const machines = [machine(ME, "studio", { workspaces: [manualView("w1", "first"), manualView("w3", "unknown", "idle", { statusUnknown: true })] })];
     const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
     const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
@@ -763,6 +763,8 @@ describe("flow PR reads", () => {
     await waitFor(() => expect(reads("w1")).toBe(1));
     await new Promise((r) => setTimeout(r, 20));
     expect(reads("w3")).toBe(0);
+    expect(screen.queryByText("unknown")).toBeNull();
+    screen.getByText("first");
   });
 
   it("reads a failed PR once, with no retry", async () => {

@@ -56,10 +56,11 @@ export function useFlowBoard(): FlowBoard {
   }, [client, stamp]);
   const prs: FlowInput["prs"] = Object.fromEntries(manual.map((ws, i) => [ws, reads[i]?.data ?? (reads[i]?.isError ? "failed" : "pending")]));
   const prsKey = JSON.stringify(prs);
+  const known = useMemo(() => machines.map((m) => ({ ...m, workspaces: m.workspaces.filter((w) => !w.statusUnknown) })), [machines]);
   return useMemo(() => {
     const onHost = Object.fromEntries(settings.projects.map((p) => [p.id, hostOn(settings, p.id)]));
     return flowBoard({
-      machines,
+      machines: known,
       statuses,
       attention: undefined,
       hostSessions,
@@ -72,5 +73,5 @@ export function useFlowBoard(): FlowBoard {
       synced,
       onHost,
     });
-  }, [machines, statuses, hostSessions, hostWorkspaces, prsKey, settings, ids, records, synced]);
+  }, [known, statuses, hostSessions, hostWorkspaces, prsKey, settings, ids, records, synced]);
 }
