@@ -551,6 +551,7 @@ mod a_fresh_ready_issue {
                     .map(|&(repo, number)| Blocker {
                         repo: repo.into(),
                         number,
+                        readable: true,
                     })
                     .collect(),
             }
