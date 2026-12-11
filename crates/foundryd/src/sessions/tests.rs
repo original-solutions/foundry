@@ -3874,6 +3874,7 @@ mod settled_sessions {
 
         let body = r#"{"hook_event_name":"UserPromptSubmit","session_id":"conv-b","transcript_path":"/t/b.jsonl"}"#;
         assert_eq!(post(f.url(id), Some(f.token(id)), body).await, 204);
+        assert_eq!(f.store.lock().unwrap().failing(Op::Apply("session")), 0);
 
         let record = f.record(id).unwrap().body;
         assert_eq!(record.conversation.as_deref(), Some("conv-b"));
