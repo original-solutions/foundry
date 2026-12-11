@@ -505,6 +505,7 @@ describe("flow card activity row", () => {
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("rel")).toBe("noreferrer");
     expect(link.className).toContain("hover:underline");
+    expect(link.className).toContain("text-(--flow-muted)");
     expect(link.className.split(" ")).not.toContain("underline");
     expect(link.contains(mark)).toBe(true);
   });
