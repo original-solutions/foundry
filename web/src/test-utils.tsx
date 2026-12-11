@@ -8,7 +8,7 @@ import type { AttentionItem } from "./attention/attention";
 import { ComposerDraftsProvider } from "./composerDraft";
 import { emptyState } from "./fleet";
 import { FleetViewContext, type FleetViewValue } from "./FleetView";
-import type { MachineList, Placement, PlacementPreview, Shipping, UsageAnswer } from "./generated/rest";
+import type { FactoryConfig, MachineList, Placement, PlacementPreview, Shipping, UsageAnswer } from "./generated/rest";
 import { buttonShape, fieldLook } from "./Modal";
 import { paths, rootSearch } from "./routing";
 import type { PageProps } from "./SettingsRow";
@@ -69,6 +69,7 @@ const daemonDefaults: Routes = {
   "/api/placements/preview": () => json(200, { pick: null, room: {}, reasons: [] } satisfies PlacementPreview),
   "/api/machines": () => json(200, { me: "me", machines: [] } satisfies MachineList),
   "/api/machines/:id/usage": () => json(200, { bucket_seconds: 3600, from: 0, to: 3600, points: [] } satisfies UsageAnswer),
+  "GET /api/projects/:id/factory-config": () => json(200, { text: "", head: "", branch: "main", errors: [] } satisfies FactoryConfig),
   "/api/workspaces/:id/pr": () => json(200, { branch: "b", pushed: false, unpushed: 0, pr: null, unreachable: false } satisfies Shipping),
 };
 

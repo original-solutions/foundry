@@ -40,6 +40,8 @@ export type HostWorkspace = { kind: HostKind, run: RunId, name: string, waits_on
 
 export type Hour = number;
 
+export type IssueRef = { repo?: string, number: number, };
+
 export type Keyboard = { "holder": "factory" } | { "holder": "person" } | { "holder": "handing_back", target: number, };
 
 export type Lesson = { id: LessonId, skill: string, text: string, session: SessionId, project: ProjectId | null, at: number, exported: boolean, };
@@ -144,7 +146,7 @@ export type VimsOptions = { template: string, gate_template: string, };
 
 export type VimsSettings = { login: string, vcpu_limit: number, relay?: boolean, };
 
-export type Waiting = { issue: number, title: string, reason: string, run: RunId | null, };
+export type Waiting = { issue: number, title: string, reason: string, run: RunId | null, high_priority?: boolean, blocked_by?: Array<IssueRef>, blockers_read?: boolean, };
 
 export type When = { "every": "day", hour: Hour, minute: Minute, } | { "every": "weekday", hour: Hour, minute: Minute, } | { "every": "week", day: Day, hour: Hour, minute: Minute, };
 
