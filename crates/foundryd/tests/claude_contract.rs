@@ -188,6 +188,7 @@ fn claude_code_posts_the_hooks_sessions_reads() {
         submitted["prompt"], first,
         "the first prompt arrived changed: {submitted}"
     );
+    assert_conversation_named(&submitted);
 
     // A write the default permission mode asks about, answered yes.
     let mark = posted.len();
@@ -1267,6 +1268,54 @@ impl Run<'_> {
     }
 }
 
+fn conversation_named(submitted: &Value) -> Result<(String, PathBuf), String> {
+    let id = submitted["session_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| format!("UserPromptSubmit has no session_id: {submitted}"))?;
+    let transcript = submitted["transcript_path"]
+        .as_str()
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| format!("UserPromptSubmit has no transcript_path: {submitted}"))?;
+    if !transcript.is_file() {
+        return Err(format!(
+            "UserPromptSubmit's transcript_path names no file after the turn: {submitted}"
+        ));
+    }
+    Ok((id.to_string(), transcript))
+}
+
+fn assert_conversation_named(submitted: &Value) -> (String, PathBuf) {
+    conversation_named(submitted).unwrap_or_else(|why| panic!("{why}"))
+}
+
+#[test]
+fn the_conversation_check_wants_a_session_id_and_a_transcript_that_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir.path().join("t.jsonl");
+    std::fs::write(&transcript, "{}\n").unwrap();
+    let path = transcript.to_string_lossy().into_owned();
+    let missing = dir.path().join("gone.jsonl").to_string_lossy().into_owned();
+    let hook = |id: Value, path: Value| serde_json::json!({"hook_event_name": "UserPromptSubmit", "session_id": id, "transcript_path": path});
+    assert_eq!(
+        conversation_named(&hook("abc".into(), path.clone().into())),
+        Ok(("abc".to_string(), transcript.clone()))
+    );
+    assert!(conversation_named(&hook("".into(), path.clone().into())).is_err());
+    assert!(conversation_named(&hook(Value::Null, path.clone().into())).is_err());
+    assert!(conversation_named(&hook("abc".into(), "".into())).is_err());
+    assert!(conversation_named(&hook("abc".into(), Value::Null)).is_err());
+    assert!(conversation_named(&hook("abc".into(), missing.into())).is_err());
+    assert!(
+        conversation_named(&hook(
+            "abc".into(),
+            dir.path().to_string_lossy().into_owned().into()
+        ))
+        .is_err()
+    );
+}
+
 /// The `Stop`s in `hooks` that do not carry `background_tasks` as an array. `sessions` reads
 /// that list to tell a turn that ended from one whose background agent still works, so a `Stop`
 /// without it would make such a session idle.
@@ -1351,6 +1400,16 @@ impl Session {
         gateway: &[(String, String)],
         removed: &[&str],
     ) -> Self {
+        Self::launch(folder, settings, gateway, removed, &[])
+    }
+
+    fn launch(
+        folder: &Path,
+        settings: &Path,
+        gateway: &[(String, String)],
+        removed: &[&str],
+        added: &[&str],
+    ) -> Self {
         let mut argv: Vec<OsString> = vec!["env".into()];
         for (name, _) in std::env::vars_os() {
             let name = name.to_string_lossy();
@@ -1376,6 +1435,7 @@ impl Session {
             ]
             .map(OsString::from),
         );
+        argv.extend(added.iter().map(OsString::from));
         let pty = Pty::open(120, 40).unwrap();
         let child = pty.spawn(&argv, folder, gateway).unwrap();
         let (master, slave) = pty.into_master().unwrap();
@@ -2180,5 +2240,193 @@ mod optional_gateway {
         };
 
         run.wait_for(0, "SessionStart", STARTUP);
+    }
+}
+
+mod resume {
+    use super::*;
+
+    const BRANCH: &str = "foundry-contract-resume";
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .args([
+                "-c",
+                "user.name=foundry",
+                "-c",
+                "user.email=foundry@example.invalid",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("`git` is on PATH");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn worktree_add(repo: &Path, folder: &Path, new_branch: bool) {
+        let folder = folder.to_string_lossy();
+        if new_branch {
+            git(repo, &["worktree", "add", "-b", BRANCH, &folder]);
+        } else {
+            git(repo, &["worktree", "add", &folder, BRANCH]);
+        }
+    }
+
+    fn turn(run: &Run<'_>, session: &Session, prompt: &str) -> (Value, Value) {
+        let mark = run.posted.len();
+        session.prompt(prompt);
+        let stop = run.wait_for(mark, "Stop", TURN);
+        run.report(prompt, mark);
+        let hooks = run.posted.all();
+        let submitted = hooks[mark..stop]
+            .iter()
+            .find(|p| p["hook_event_name"] == "UserPromptSubmit")
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "no UserPromptSubmit before Stop: {:?}",
+                    names(&hooks[mark..])
+                )
+            });
+        (submitted, hooks[stop].clone())
+    }
+
+    fn exit(run: &Run<'_>, session: &Session) {
+        let mark = run.posted.len();
+        session.prompt("/exit");
+        run.wait_for(mark, "SessionEnd", TURN);
+        assert_eq!(
+            session.exit_code(Duration::from_secs(30)),
+            Some(0),
+            "Claude Code exits 0 after /exit:\n{}",
+            session.tail()
+        );
+    }
+
+    #[test]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn claude_resume_reopens_a_conversation_in_a_worktree_removed_and_added_again_at_the_same_path()
+    {
+        if std::env::var("FOUNDRY_CONTRACT").as_deref() != Ok("1") {
+            eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
+            return;
+        }
+        let gateway = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"].map(|name| {
+            let value = std::env::var(name).unwrap_or_default();
+            assert!(
+                !value.is_empty(),
+                "{name} must be set for the contract test"
+            );
+            (name.to_string(), value)
+        });
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let token = format!("{}", uuid::Uuid::new_v4().simple());
+        let posted = Posted::default();
+        let port = runtime.block_on(posted.serve(token.clone()));
+
+        let data = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let repo = root.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        std::fs::write(repo.join("README.md"), "contract\n").unwrap();
+        git(&repo, &["add", "README.md"]);
+        git(&repo, &["commit", "-q", "-m", "start"]);
+        let folder = root.join("worktree");
+        worktree_add(&repo, &folder, true);
+
+        let curl = data.path().join("sessions").join("resume.curl");
+        let settings = data.path().join("sessions").join("resume.json");
+        let url = format!("http://127.0.0.1:{port}/hooks/contract");
+        claude::write_curl_config(&curl, &url, &token).unwrap();
+        claude::write_settings(&settings, &claude::settings_json(&curl)).unwrap();
+        let claude_json = claude::claude_json(
+            std::env::var_os("CLAUDE_CONFIG_DIR"),
+            std::env::var_os("HOME"),
+        )
+        .expect("CLAUDE_CONFIG_DIR or HOME is set");
+        claude::mark_trusted(&claude_json, &folder).unwrap();
+
+        let word = format!(
+            "foundry-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..12]
+        );
+        let (conversation, transcript) = {
+            let session = Session::start(&folder, &settings, &gateway);
+            let run = Run {
+                posted: &posted,
+                session: &session,
+            };
+            run.wait_for(0, "SessionStart", STARTUP);
+            let (submitted, _) = turn(
+                &run,
+                &session,
+                &format!(
+                    "The codeword is {word}. Reply with only the word noted. Do nothing else."
+                ),
+            );
+            let named = assert_conversation_named(&submitted);
+            exit(&run, &session);
+            named
+        };
+        eprintln!(
+            "conversation {conversation}, transcript {}",
+            transcript.display()
+        );
+
+        git(
+            &repo,
+            &["worktree", "remove", "--force", &folder.to_string_lossy()],
+        );
+        assert!(
+            !folder.exists(),
+            "the worktree is still there after its removal"
+        );
+        worktree_add(&repo, &folder, false);
+        assert!(
+            folder.join("README.md").is_file(),
+            "the worktree was not added again"
+        );
+
+        let mark = posted.len();
+        let session = Session::launch(
+            &folder,
+            &settings,
+            &gateway,
+            &[],
+            &["--resume", &conversation],
+        );
+        let run = Run {
+            posted: &posted,
+            session: &session,
+        };
+        let started = run.wait_for(mark, "SessionStart", STARTUP);
+        eprintln!("resumed SessionStart: {}", posted.all()[started]);
+        let (submitted, stop) = turn(
+            &run,
+            &session,
+            "What is the codeword I gave you earlier in this conversation? Reply with only the \
+             codeword. Do not use any tool.",
+        );
+        let (resumed, _) = assert_conversation_named(&submitted);
+        eprintln!("resumed turn's session_id: {resumed}");
+        let said = stop["last_assistant_message"].as_str().unwrap_or_default();
+        assert!(
+            said.contains(&word),
+            "the resumed turn did not see the earlier one: it said {said:?}\n{}",
+            session.tail()
+        );
+        exit(&run, &session);
+        assert_eq!(
+            posted.refused(),
+            0,
+            "every hook presented the session's token"
+        );
+        assert_eq!(posted.unread(), 0, "every hook posted JSON");
     }
 }
