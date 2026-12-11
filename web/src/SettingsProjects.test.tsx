@@ -1557,7 +1557,7 @@ describe("SettingsProjects: factory config", () => {
   const edited = "factory:\n  base: develop\n";
   const area = () => screen.getByRole("textbox", { name: "Factory config for foundry" }) as HTMLTextAreaElement;
   const propose = () => within(block("foundry")).getByRole("button", { name: "Propose change" }) as HTMLButtonElement;
-  const configReads = (calls: { url: string }[]) => calls.filter((c) => c.url.includes("factory-config"));
+  const configReads = <T extends { url: string }>(calls: T[]) => calls.filter((c) => c.url.includes("factory-config"));
   const before = (a: Node, b: Node) => expect(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   const showConfig = async (routes: Routes = {}) => {
     const daemon = fakeDaemon({ [`GET ${path}`]: () => json(200, loaded), ...routes });
@@ -1639,7 +1639,7 @@ describe("SettingsProjects: factory config", () => {
     edit();
     fireEvent.click(propose());
     const opened = await within(block("foundry")).findByText("Pull request opened:");
-    expect(posts(configReads(daemon.reads) as { url: string; method: string; body: unknown }[])).toEqual([{ url: path, method: "POST", body: { text: edited, head: "abc123" } }]);
+    expect(posts(configReads(daemon.reads))).toEqual([{ url: path, method: "POST", body: { text: edited, head: "abc123" } }]);
     const link = within(opened.parentElement!).getByRole("link", { name: "PR #42" });
     expect(link.getAttribute("href")).toBe(url);
     expect(area().value).toBe(edited);
@@ -1695,14 +1695,17 @@ describe("SettingsProjects: factory config", () => {
     fireEvent.click(propose());
     await waitFor(() => expect(propose().disabled).toBe(true));
     fireEvent.click(propose());
-    expect(posts(configReads(daemon.reads) as { url: string; method: string; body: unknown }[])).toHaveLength(1);
+    expect(posts(configReads(daemon.reads))).toHaveLength(1);
     await act(async () => answer(json(200, { url: "https://github.com/o/foundry/pull/42", number: 42 })));
     expect(await within(block("foundry")).findByText("Pull request opened:")).toBeDefined();
   });
 
-  it("holds Propose change for the same text after an answer that says the proposal may have run, until it is edited", async () => {
-    const lost = "the link to w2 went down before it answered, so the proposal may have run there: a foundry/config-* branch and a pull request from it may be open; look for both on GitHub before proposing again";
-    await showConfig({ [`POST ${path}`]: () => json(504, { error: lost }) });
+  it.each([
+    [500, "github said: Internal Server Error"],
+    [502, "github said: HTTP 403: Resource not accessible: branch foundry/config-1 may hold the change, and a pull request from it may be open: look for both on GitHub before proposing again"],
+    [504, "the link to w2 went down before it answered, so the proposal may have run there: a foundry/config-* branch and a pull request from it may be open; look for both on GitHub before proposing again"],
+  ])("holds Propose change for the same text after a %i, which says the proposal may have run, until it is edited", async (status, lost) => {
+    await showConfig({ [`POST ${path}`]: () => json(status, { error: lost }) });
     edit();
     fireEvent.click(propose());
     before(area(), await within(block("foundry")).findByText(lost));
@@ -1733,10 +1736,10 @@ describe("SettingsProjects: factory config", () => {
     await within(block("foundry")).findByText("this machine no longer acts as coordinator, so nothing was read or changed; send it again");
     expect(propose().disabled).toBe(false);
     fireEvent.click(propose());
-    await waitFor(() => expect(posts(configReads(daemon.reads) as { url: string; method: string; body: unknown }[])).toHaveLength(2));
+    await waitFor(() => expect(posts(configReads(daemon.reads))).toHaveLength(2));
   });
 
-  it("reads the config again after the default branch moved, keeps the edit, and proposes it on the new head", async () => {
+  it("reads the config again after the default branch moved with the config unchanged, keeps the edit, and proposes it on the new head", async () => {
     let current: FactoryConfig = loaded;
     let refuse = true;
     const daemon = await showConfig({
@@ -1744,7 +1747,7 @@ describe("SettingsProjects: factory config", () => {
       [`POST ${path}`]: () => (refuse ? json(409, { error: "the default branch moved since you read the config: look again" }) : json(200, { url: "https://github.com/o/foundry/pull/43", number: 43 })),
     });
     edit();
-    current = { ...loaded, text: "factory:\n  base: main\n  gate: [x]\n", head: "def456" };
+    current = { ...loaded, head: "def456" };
     fireEvent.click(propose());
     await within(block("foundry")).findByText("the default branch moved since you read the config: look again");
     await waitFor(() => expect(daemon.reads.filter((c) => c.url === path && c.method === "GET")).toHaveLength(2));
@@ -1753,7 +1756,56 @@ describe("SettingsProjects: factory config", () => {
     refuse = false;
     fireEvent.click(propose());
     await within(block("foundry")).findByText("Pull request opened:");
-    expect(posts(configReads(daemon.reads) as { url: string; method: string; body: unknown }[]).at(-1)).toEqual({ url: path, method: "POST", body: { text: edited, head: "def456" } });
+    expect(posts(configReads(daemon.reads)).at(-1)).toEqual({ url: path, method: "POST", body: { text: edited, head: "def456" } });
+    expect(within(block("foundry")).queryByText(/changed since you read it/)).toBeNull();
+  });
+
+  it("holds an edit made on the old config when the default branch moved and the config changed, and shows the config as it now reads", async () => {
+    const changed = "factory:\n  base: main\n  gate: [x]\n";
+    let current: FactoryConfig = loaded;
+    const daemon = await showConfig({
+      [`GET ${path}`]: () => json(200, current),
+      [`POST ${path}`]: (init) =>
+        (JSON.parse(init.body as string) as { head: string }).head === "abc123"
+          ? json(409, { error: "the default branch moved since you read the config: look again" })
+          : json(200, { url: "https://github.com/o/foundry/pull/44", number: 44 }),
+    });
+    edit();
+    current = { ...loaded, text: changed, head: "def456" };
+    fireEvent.click(propose());
+    const notice = await within(block("foundry")).findByText("The config on main changed since you read it, and your edit does not have those changes. Propose change waits until you edit it again. It now reads:");
+    before(area(), notice);
+    expect(within(block("foundry")).getByLabelText("Factory config on main").textContent).toBe(changed);
+    expect(area().value).toBe(edited);
+    expect(propose().disabled).toBe(true);
+    fireEvent.click(propose());
+    expect(posts(configReads(daemon.reads))).toHaveLength(1);
+    const merged = "factory:\n  base: develop\n  gate: [x]\n";
+    edit(merged);
+    expect(propose().disabled).toBe(false);
+    fireEvent.click(propose());
+    await within(block("foundry")).findByText("Pull request opened:");
+    expect(posts(configReads(daemon.reads)).at(-1)).toEqual({ url: path, method: "POST", body: { text: merged, head: "def456" } });
+    expect(within(block("foundry")).queryByText(/changed since you read it/)).toBeNull();
+  });
+
+  it("shows the new config in place of a text put back as it loaded while the config was read again", async () => {
+    const changed = "factory:\n  base: main\n  gate: [x]\n";
+    let answer: (response: Response) => void = () => {};
+    let reads = 0;
+    await showConfig({
+      [`GET ${path}`]: () => (++reads === 1 ? json(200, loaded) : new Promise<Response>((resolve) => (answer = resolve))),
+      [`POST ${path}`]: () => json(409, { error: "the default branch moved since you read the config: look again" }),
+    });
+    edit();
+    fireEvent.click(propose());
+    await within(block("foundry")).findByText("the default branch moved since you read the config: look again");
+    await waitFor(() => expect(reads).toBe(2));
+    edit(loaded.text);
+    await act(async () => answer(json(200, { ...loaded, text: changed, head: "def456" })));
+    await waitFor(() => expect(area().value).toBe(changed));
+    expect(propose().disabled).toBe(true);
+    expect(within(block("foundry")).queryByText(/changed since you read it/)).toBeNull();
   });
 
   it("reads the config afresh when the row is closed and opened again", async () => {
