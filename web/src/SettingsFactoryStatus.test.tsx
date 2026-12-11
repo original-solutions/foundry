@@ -214,20 +214,21 @@ describe("SettingsFactoryStatus", () => {
     expect(within(list).getByRole("listitem").textContent).toBe("w-gone on studio: it has uncommitted changes");
   });
 
-  it("shows no line of a stale status under Factory off, but still the workspaces to remove", async () => {
-    const stale = status({
+  it("shows a status's owner note, pool line, to-remove and foreign lists under Factory off, but no credential line", async () => {
+    const kept = status({
       owner_ignored: true,
       pool: { state: "spent" },
       foreign: [{ issue: 33, title: "Taken elsewhere", state: "claimed" }],
       to_remove: [{ kind: "vims", run: "acme__foundry__1__1", name: "fac-1-1" }],
     });
-    const region = await show(overview({ name: "foundry", factory: OFF, status: stale }));
+    const region = await show(overview({ name: "foundry", factory: OFF, status: kept }));
     const foundry = await project(region, "foundry");
     expect(within(foundry).getByText("Factory off")).toBeDefined();
-    expect(foundry.textContent).not.toContain("factory.owner");
-    expect(foundry.textContent).not.toContain("Model pool");
-    expect(within(foundry).queryByRole("list", { name: "Foreign claims" })).toBeNull();
+    expect(within(foundry).getByText("This repo sets factory.owner, which Foundry ignores: the lease decides which machine acts.")).toBeDefined();
+    expect(within(foundry).getByText("Model pool: spent · capacity time unknown · not held back (Settings → Factory)")).toBeDefined();
+    expect(within(foundry).getByRole("list", { name: "Foreign claims" })).toBeDefined();
     expect(within(foundry).getByRole("list", { name: "Workspaces still to be removed" })).toBeDefined();
+    expect(foundry.textContent).not.toContain("GitHub credential");
   });
 
   it("counts a project whose factory runs on Vims as on", async () => {
