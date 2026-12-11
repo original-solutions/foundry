@@ -14129,6 +14129,7 @@ mod a_busy_fleet_makes_the_gate_wait {
         assert!(reason.contains("sessions 4 at limit 4"), "{reason}");
         assert_eq!(slots.gates_free, 1);
         nothing_was_counted_or_placed(&rig, &run);
+        assert_eq!(step_count(&rig, &run, "gate-queued 1 review "), 1);
     }
 
     #[test]
@@ -14322,6 +14323,7 @@ mod a_busy_fleet_makes_the_gate_wait {
         assert!(reason.contains("load 2.0 over limit 1.0"), "{reason}");
         assert_eq!(slots.gates_free, 1);
         nothing_was_counted_or_placed(&rig, &run);
+        assert_eq!(step_count(&rig, &run, "gate-queued 1 gate "), 1);
         rig.view = local_fleet(0.1, true);
         rig.worker.on_create(Ok(gate_ws(1)));
         advance(
@@ -14442,5 +14444,30 @@ mod a_busy_fleet_makes_the_gate_wait {
         assert_eq!(slots.gates_free, 1);
         assert!(!has_step(&rig, &run, "review-could-not-run "));
         assert!(!has_step(&rig, &run, "review-requested"));
+        assert_eq!(step_count(&rig, &run, "gate-queued 1 review "), 1);
+    }
+
+    #[test]
+    fn a_review_that_could_not_run_and_waits_again_writes_a_second_queued_step() {
+        let (mut rig, run) = ready_for_its_review();
+        rig.view = review_fleet(2.0);
+        waits(go(&rig, &run), "no machine can review now: ");
+        waits(go(&rig, &run), "no machine can review now: ");
+        assert_eq!(step_count(&rig, &run, "gate-queued 1 review "), 1);
+        rig.view = review_fleet(0.1);
+        rig.worker
+            .on_create(Err(WorkerError::Failed("the create was refused".into())));
+        assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
+        assert!(has_step(&rig, &run, "review-could-not-run 1 "));
+        rig.view = review_fleet(2.0);
+        let mut step = go(&rig, &run);
+        for _ in 0..4 {
+            if !matches!(step, GateStep::BackingOff { .. }) {
+                break;
+            }
+            step = go(&rig, &run);
+        }
+        waits(step, "no machine can review now: ");
+        assert_eq!(step_count(&rig, &run, "gate-queued 1 review "), 2);
     }
 }

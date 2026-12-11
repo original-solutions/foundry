@@ -14491,9 +14491,74 @@ mod gate_queue {
             .speaks(builder_machine(), foundry_proto::messages::PROTOCOL)
             .workspace(record)
             .build();
+        let live = StoreView::builder()
+            .online(me())
+            .online(builder_machine())
+            .sample(sample(builder_machine(), 0))
+            .held(builder_machine(), holding(true))
+            .speaks(builder_machine(), foundry_proto::messages::PROTOCOL)
+            .workspace(workspace_record(builder_machine(), workspace, "fac/gate"))
+            .build();
         place(&book, a, &one_machine(0), &gate(5), Need::GateSession).unwrap();
-        book.update(a, recorded(&gate(5)));
+        let mut held = recorded(&gate(5));
+        held.placing[0].gate = Some("fac/gate".into());
+        book.update(a, held);
+        assert_eq!(on_builder(&book, &live), Some(1));
         assert_eq!(on_builder(&book, &gone), None);
+    }
+
+    #[test]
+    fn a_gate_session_waiting_for_a_session_keeps_no_machine_from_a_younger_gate() {
+        let book = Book::default();
+        let a = begun(&book, project_id());
+        let b = begun(&book, other_project());
+        wait(&book, a, &gate(5), Need::GateSession, true, 100);
+        assert_eq!(
+            place(&book, b, &one_machine(1), &gate(7), Need::Gate),
+            Ok(builder_machine())
+        );
+    }
+
+    #[test]
+    fn a_gate_session_waiting_for_a_session_keeps_no_machine_from_a_younger_review() {
+        let book = Book::default();
+        let a = begun(&book, project_id());
+        let b = begun(&book, other_project());
+        wait(&book, a, &gate(5), Need::GateSession, true, 100);
+        assert_eq!(
+            place(&book, b, &one_machine(1), &gate(7), Need::Review),
+            Ok(builder_machine())
+        );
+    }
+
+    #[test]
+    fn a_gate_session_waiting_for_a_session_still_keeps_its_machine_from_a_younger_gate_session() {
+        let book = Book::default();
+        let a = begun(&book, project_id());
+        let b = begun(&book, other_project());
+        wait(&book, a, &gate(5), Need::GateSession, true, 100);
+        let refused = place(&book, b, &one_machine(0), &gate(7), Need::GateSession).unwrap_err();
+        assert!(
+            refused
+                .reasons
+                .contains(&"builder: kept for a waiting gate".to_owned()),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_gate_session_hold_survives_the_recount_that_names_its_workspace() {
+        let book = Book::default();
+        let a = begun(&book, project_id());
+        let b = begun(&book, other_project());
+        let view = one_machine(0);
+        place(&book, a, &view, &gate(5), Need::GateSession).unwrap();
+        let mut held = recorded(&gate(5));
+        held.placing[0].gate = Some("fac/gate".into());
+        book.update(a, held);
+        assert_eq!(on_builder(&book, &view), Some(1));
+        let refused = claim(&book, b, &view).unwrap_err();
+        assert!(refused.busy, "{refused:?}");
     }
 
     #[test]
@@ -14667,6 +14732,87 @@ mod gate_queue_across_projects {
             .filter_map(|e| e.data["step"].as_str().map(str::to_owned))
             .filter(|step| step.starts_with("gate-queued "))
             .collect()
+    }
+
+    fn reviewing_fleet() -> StoreView {
+        StoreView::builder()
+            .online(me())
+            .online(builder_machine())
+            .sample(sample(builder_machine(), 0))
+            .held(
+                builder_machine(),
+                MachineHeld {
+                    logins: vec![LOGIN.into()],
+                    skill: true,
+                    review: true,
+                    ..Default::default()
+                },
+            )
+            .speaks(builder_machine(), foundry_proto::messages::PROTOCOL)
+            .build()
+    }
+
+    fn gate_session_placed_on_the_builder(x: &mut Rig, name: &str) -> RunId {
+        let run = building_with_report_on(x, sample(builder_machine(), 0));
+        let write = |step: String| {
+            x.ledger
+                .write(
+                    &run,
+                    &Event::StepChanged { step },
+                    &Cause::new(CauseStep::Start, "test"),
+                )
+                .unwrap();
+        };
+        write(format!(
+            "gate-session-requested 1 1 {SHA} {SHA2} {}",
+            builder_machine()
+        ));
+        let ticket = x.book.ticket(project_id());
+        let placed = super::book::Queueing {
+            book: &x.book,
+            ticket,
+            pass: 1,
+        };
+        let on = crate::factory::placing::GateRoom::place(
+            &placed,
+            &reviewing_fleet(),
+            &x.shared,
+            LOGIN,
+            crate::factory::placing::Need::GateSession,
+            &run,
+            name,
+        );
+        assert_eq!(on, Ok(builder_machine()));
+        run
+    }
+
+    fn builder_taken_by_a_gate_session(name_of: impl Fn(&RunId) -> String) -> Vec<u64> {
+        let (mut x, mut y) = two_projects();
+        x.shared.limits.insert(builder_machine(), limits(1));
+        y.shared = x.shared.clone();
+        let run = RunId::new(REPO, 5, 1).unwrap();
+        gate_session_placed_on_the_builder(&mut x, &name_of(&run));
+        x.pass();
+        y.view = reviewing_fleet();
+        y.hub.ready(7);
+        y.pass();
+        y.claimed_issues()
+    }
+
+    #[test]
+    fn a_ci_gate_session_holds_its_machine_s_last_session_from_another_project_s_claim() {
+        assert_eq!(
+            builder_taken_by_a_gate_session(|run| crate::factory::gate::name(run, 1)),
+            Vec::<u64>::new()
+        );
+    }
+
+    #[test]
+    fn the_control_a_hold_under_another_name_is_dropped_and_the_claim_goes_through() {
+        assert_eq!(
+            builder_taken_by_a_gate_session(|_| "fac/other".into()),
+            vec![7]
+        );
     }
 
     #[test]
