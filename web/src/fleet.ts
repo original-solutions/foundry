@@ -425,7 +425,7 @@ export function factoryRuns(statuses: Record<string, FactoryStatus> | undefined)
 
 const shellWord = (workspace: string): string => (gateWorkspace(workspace) ? "gate" : "shell");
 
-const gateUnsaid = (run: FactoryRun): boolean => run.step === "building" && !run.gating && run.prUrl === undefined;
+export const gateUnsaid = (run: FactoryRun): boolean => run.step === "building" && !run.gating && run.prUrl === undefined;
 
 export const tendedByFactory = (run: FactoryRun | undefined): boolean => run !== undefined && !run.held;
 

@@ -139,7 +139,7 @@ Nothing uses wall-clock time.
 | Gate | cards | `gates {held} of {max}`: runs with `holds_gate` against the fleet's `max_gates` |
 | Ready for merge | cards | `oldest {age}`: the oldest `built_at` among the column's runs. Left out when none has one. |
 
-An Up next entry is blocked when its `blocked_by` is not empty. Ages are measured from the browser's clock. They read `{n}m` under an hour and `{h}h {mm}m` after that, or `{h} h` in a qualifier. They are display only.
+An Up next entry is blocked when its `blocked_by` is not empty. Ages are measured from the browser's clock. They read `{n}m` under an hour and `{h}h {mm}m` after that. Only the Need you qualifier reads `{h} h` after an hour; Ready for merge's qualifier uses the card form. They are display only.
 
 ### Card anatomy
 

@@ -10,6 +10,14 @@ export interface SlotRow {
   dead: boolean;
 }
 
+export function runDead(run: LiveRun, records: AnyRecord[], synced: boolean, onHost: boolean): boolean {
+  const session = run.sessions.at(-1);
+  const record = session === undefined ? undefined : records.find((r) => r.kind === "session" && r.body.id === session && !r.deleted);
+  const state = record?.kind === "session" ? record.body.state : undefined;
+  const gone = state === undefined ? synced && !onHost && !run.host : sessionEnded(state);
+  return run.holds_slot === true && session !== undefined && run.relaunching !== true && gone;
+}
+
 export function slotRows(projects: { name: string; status: FactoryStatus | undefined; onHost: boolean }[], records: AnyRecord[], synced: boolean): SlotRow[] {
   return projects.flatMap(({ name, status, onHost }) =>
     (status?.runs ?? [])
@@ -18,9 +26,7 @@ export function slotRows(projects: { name: string; status: FactoryStatus | undef
         const session = run.sessions.at(-1);
         const record = session === undefined ? undefined : records.find((r) => r.kind === "session" && r.body.id === session && !r.deleted);
         const state = record?.kind === "session" ? record.body.state : undefined;
-        const relaunching = run.relaunching === true;
-        const gone = state === undefined ? synced && !onHost && !run.host : sessionEnded(state);
-        return { project: name, run, session, state, relaunching, dead: run.holds_slot === true && session !== undefined && !relaunching && gone };
+        return { project: name, run, session, state, relaunching: run.relaunching === true, dead: runDead(run, records, synced, onHost) };
       }),
   );
 }

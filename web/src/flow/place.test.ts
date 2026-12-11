@@ -167,7 +167,7 @@ describe("card identity", () => {
   });
 
   it("does not claim a workspace for a run of another project", () => {
-    const records = [workspace(ME, "w1", "fac/12-1", { project: "p2" })];
+    const records = [workspace(ME, "w1", "fac/12-1", { project: "p2" }), session(ME, "s1", "w1", "t1", "working")];
     const board = build({ records, statuses: runs(liveRun({ run: RUN, workspaces: ["w1"] })) });
     expect(card(board, RUN).workspaces).toEqual([]);
     expect(card(board, "w1").kind).toBe("manual");
