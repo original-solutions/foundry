@@ -6279,6 +6279,24 @@ mod a_gate_that_waits_on_its_host {
     }
 
     #[test]
+    fn a_gate_at_a_host_waiting_for_a_slot_joins_the_gate_queue_as_a_slot_waiter() {
+        let (rig, run) = requested();
+        let mut none_free = Slots {
+            runs_free: 0,
+            gates_free: 0,
+        };
+        let _ = advance(
+            &rig.ctx(),
+            &run,
+            &shared(),
+            &mut none_free,
+            &crate::factory::placing::Alone,
+        )
+        .unwrap();
+        assert!(has_step(&rig, &run, "gate-queued 1 gate "));
+    }
+
+    #[test]
     fn a_gate_at_a_host_placed_this_pass_that_waits_gives_its_slot_back() {
         let (rig, run) = requested();
         rig.worker.on_room(Err(NO_ROOM.into()));
