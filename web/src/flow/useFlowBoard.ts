@@ -24,7 +24,7 @@ function recordVersions(records: AnyRecord[]): { ids: Map<string, number>; byWor
 
 function manualWorkspaces(machines: MachineView[], statuses: Record<string, FactoryStatus> | undefined, hostSessions: HostSession[] | undefined, hostWorkspaces: ManualWorkspace[] | undefined): string[] {
   const runs = new Set(Object.values(statuses ?? {}).flatMap((s) => [...s.runs, ...s.held_up].map((r) => r.run)));
-  const fleet = machines.flatMap((m) => m.workspaces.filter((w) => w.factory === undefined || !runs.has(w.factory.run)).map((w) => w.id));
+  const fleet = machines.flatMap((m) => m.workspaces.filter((w) => !w.statusUnknown && (w.factory === undefined || !runs.has(w.factory.run))).map((w) => w.id));
   const relays = newestHostSessions(hostSessions).flatMap((session) => {
     const made = hostWorkspaces?.find((w) => w.workspace === session.workspace);
     return session.task.kind === "manual" && made && made.removed !== true && made.removal_asked !== true ? [made.workspace] : [];

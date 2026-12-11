@@ -183,6 +183,11 @@ describe("flow card head", () => {
     expect(pr.className).toContain("hover:underline");
   });
 
+  it("shows no PR link on a manual card, even with an open pull request", () => {
+    const card = show(placed({ column: "merge", prUrl: "https://github.com/o/r/pull/77" }));
+    expect(within(card).queryByText("PR #77")).toBeNull();
+  });
+
   it("shows only the chip on a manual card whose branch names no issue", () => {
     const card = show(placed({ workspaces: [{ workspace: view(), machine: studio }] }));
     expect(within(card).queryByRole("link")).toBeNull();
@@ -310,6 +315,12 @@ describe("flow card progress", () => {
   it("fills to the share of the typical time in accent", () => {
     const fill = bar(show(runCard(liveRun({ minutes_used: 15 }), "building"), { typical: 60 }))?.firstElementChild as HTMLElement;
     expect(fill.style.width).toBe("25%");
+    expect(fill.className).toContain("bg-(--flow-accent)");
+  });
+
+  it("stays accent at exactly the typical time", () => {
+    const fill = bar(show(runCard(liveRun({ minutes_used: 60 }), "building"), { typical: 60 }))?.firstElementChild as HTMLElement;
+    expect(fill.style.width).toBe("100%");
     expect(fill.className).toContain("bg-(--flow-accent)");
   });
 

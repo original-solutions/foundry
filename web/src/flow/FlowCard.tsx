@@ -131,7 +131,7 @@ function Head({ card, projects }: { card: Placed; projects: Project[] }) {
   const at = projects.findIndex((p) => p.id === card.project);
   const project = at < 0 ? undefined : projects[at];
   const issue = issueOf(card, projects);
-  const pr = prNumber(card.prUrl);
+  const pr = card.kind === "run" ? prNumber(card.prUrl) : undefined;
   const link = "font-flow-mono text-[11px] hover:underline";
   return (
     <div className="flex items-center gap-2">

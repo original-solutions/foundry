@@ -648,6 +648,15 @@ describe("flow cards", () => {
     expect(cards("Building")).toHaveLength(8);
   });
 
+  it("shows exactly five Up next and six Building cards with no More row", async () => {
+    const runs = Array.from({ length: 6 }, (_, i) => holding(i + 1, ME, { title: `run ${i + 1}` }));
+    await showFlow(fleet({ factory: { p1: status("p1", { runs, ready: many(10, 5) }) } }));
+    expect(cards("Up next")).toHaveLength(5);
+    expect(cards("Building")).toHaveLength(6);
+    expect(within(column("Up next")).queryByRole("button", { name: /more|blocked/ })).toBeNull();
+    expect(within(column("Building")).queryByRole("button", { name: /more/ })).toBeNull();
+  });
+
   it("shows every card in the other columns", async () => {
     const runs = Array.from({ length: 8 }, (_, i) => holding(i + 1, ME, { title: `gate ${i + 1}`, gating: true, holds_gate: true }));
     await showFlow(fleet({ factory: { p1: status("p1", { runs }) } }));
@@ -736,6 +745,24 @@ describe("flow PR reads", () => {
     await act(async () => {});
     expect(reads("w1")).toBe(2);
     expect(reads("w2")).toBe(0);
+  });
+
+  it("reads no PR for a workspace whose project's factory status has not arrived", async () => {
+    const machines = [machine(ME, "studio", { workspaces: [manualView("w1", "first"), manualView("w3", "unknown", "idle", { statusUnknown: true })] })];
+    const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
+    const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <FlowRoute />
+        </Shell.Provider>,
+        fleet({ factory: busy }, { machines }),
+      ),
+      "/flow",
+    );
+    await waitFor(() => expect(reads("w1")).toBe(1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(reads("w3")).toBe(0);
   });
 
   it("reads a failed PR once, with no retry", async () => {
