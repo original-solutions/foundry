@@ -747,8 +747,8 @@ describe("flow PR reads", () => {
     expect(reads("w2")).toBe(0);
   });
 
-  it("reads no PR for, and shows no card of, a workspace whose project's factory status has not arrived", async () => {
-    const machines = [machine(ME, "studio", { workspaces: [manualView("w1", "first"), manualView("w3", "unknown", "idle", { statusUnknown: true })] })];
+  it("reads no PR for, and shows no card of, a factory run's workspace whose project's factory status has not arrived", async () => {
+    const machines = [machine(ME, "studio", { workspaces: [manualView("w1", "first"), manualView("w3", "unknown", "idle", { statusUnknown: true, branch: "fac/12-1" })] })];
     const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
     const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
     await renderApp(
@@ -767,8 +767,8 @@ describe("flow PR reads", () => {
     screen.getByText("first");
   });
 
-  it("reads no PR for, and shows no card of, a factory-on project's workspace while the board is drawn from remembered state", async () => {
-    const machines = [machine(ME, "studio", { workspaces: [manualView("w1", "first", "idle", { projectId: "p2" }), manualView("w4", "remembered")] })];
+  it("reads no PR for, and shows no card of, a factory-on project's run workspace while the board is drawn from remembered state, but shows one made by hand", async () => {
+    const machines = [machine(ME, "studio", { workspaces: [manualView("w1", "first", "idle", { projectId: "p2" }), manualView("w4", "remembered", "idle", { branch: "fac/12-1" }), manualView("w5", "by hand")] })];
     const on = settings({ project_factory: { p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" } } });
     const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
     const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
@@ -783,9 +783,47 @@ describe("flow PR reads", () => {
     );
     await waitFor(() => expect(reads("w1")).toBe(1));
     await new Promise((r) => setTimeout(r, 20));
+    await waitFor(() => expect(reads("w5")).toBe(1));
     expect(reads("w4")).toBe(0);
     expect(screen.queryByText("remembered")).toBeNull();
     screen.getByText("first");
+    screen.getByText("by hand");
+  });
+
+  it("reads a PR for, and shows a card of, a hand-made workspace whose project's factory status never arrives", async () => {
+    const machines = [machine(ME, "studio", { workspaces: [manualView("w6", "by hand", "idle", { statusUnknown: true })] })];
+    const on = settings({ project_factory: { p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" } } });
+    const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
+    const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <FlowRoute />
+        </Shell.Provider>,
+        fleet({ factory: {}, settings: on }, { machines }),
+      ),
+      "/flow",
+    );
+    await waitFor(() => expect(reads("w6")).toBe(1));
+    screen.getByText("by hand");
+  });
+
+  it("reads a PR for, and shows a card of, a factory-on project's run workspace once its factory status has arrived", async () => {
+    const machines = [machine(ME, "studio", { workspaces: [manualView("w4", "settled", "idle", { branch: "fac/12-1" })] })];
+    const on = settings({ project_factory: { p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" } } });
+    const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
+    const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <FlowRoute />
+        </Shell.Provider>,
+        fleet({ factory: busy, settings: on }, { machines }),
+      ),
+      "/flow",
+    );
+    await waitFor(() => expect(reads("w4")).toBe(1));
+    screen.getByText("settled");
   });
 
   it("reads a failed PR once, with no retry", async () => {

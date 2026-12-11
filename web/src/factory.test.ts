@@ -3,7 +3,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryStatus, ProjectFactory } from "./api";
-import { branchIssue, gateWorkspace, issueUrl, keepAnswer, parseRun, runParts, runWorkspace, settingsLine, stillKept, tally, useFactoryOverview } from "./factory";
+import { branchIssue, gateWorkspace, issueUrl, keepAnswer, parseRun, runBranch, runParts, runWorkspace, settingsLine, stillKept, tally, useFactoryOverview } from "./factory";
 import { json, mockFetch } from "./test-utils";
 import { heldUp, liveRun, waitingIssue } from "./test-fixtures";
 
@@ -59,6 +59,16 @@ describe("the issue a branch names", () => {
 
   it.each(["", "main", "fac/1262", "x/fac/12-1", "t3/x", "login-fix"])("reads no issue from %j", (branch) => {
     expect(branchIssue(branch)).toBeUndefined();
+  });
+});
+
+describe("a factory run's branch", () => {
+  it.each(["fac/1262-1", "fac/12-3-g1"])("knows %s for a run's", (branch) => {
+    expect(runBranch(branch)).toBe(true);
+  });
+
+  it.each(["", "main", "fac/1262", "fac/x-1", "x/fac/12-1", "t3/1262"])("knows %j for no run's", (branch) => {
+    expect(runBranch(branch)).toBe(false);
   });
 });
 

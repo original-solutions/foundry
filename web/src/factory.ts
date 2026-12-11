@@ -80,6 +80,12 @@ export function branchIssue(branch: string): number | undefined {
   return found === undefined ? undefined : Number(found);
 }
 
+const RUN_BRANCH = /^fac\/\d+-/;
+
+export function runBranch(branch: string): boolean {
+  return RUN_BRANCH.test(branch);
+}
+
 const GATE_WORKSPACE = /^(fac\/\d+-\d+)-g(\d+)$/;
 
 export function gateWorkspace(name: string): { run: string; gate: number } | undefined {
