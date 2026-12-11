@@ -350,13 +350,12 @@ async fn reach(
     body: Option<&[u8]>,
 ) -> Result<Reached, ApiError> {
     let me = configs.peers.me();
-    let acting = match acting_for(
+    match acting_for(
         configs.coordinator.acting().await?,
         me,
         headers.contains_key(CARRIED),
     ) {
-        Acting::Here => None,
-        Acting::Carry(acting) => Some(acting),
+        Acting::Here => {}
         Acting::NoLonger => {
             return Err(ApiError::Rejected(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -365,27 +364,27 @@ async fn reach(
                     .to_owned(),
             ));
         }
-    };
-    if let Some(acting) = acting {
-        let content_type = body.map(|_| "application/json");
-        let answer = match configs
-            .peers
-            .call(acting, path, content_type, body.unwrap_or_default())
-            .await
-        {
-            Ok(answer) => answered(answer),
-            Err(CallError::Lost(name)) if body.is_some() => ApiError::Rejected(
-                StatusCode::GATEWAY_TIMEOUT,
-                redact(&format!(
-                    "the link to {name} went down before it answered, so the proposal may have \
+        Acting::Carry(acting) => {
+            let content_type = body.map(|_| "application/json");
+            let answer = match configs
+                .peers
+                .call(acting, path, content_type, body.unwrap_or_default())
+                .await
+            {
+                Ok(answer) => answered(answer),
+                Err(CallError::Lost(name)) if body.is_some() => ApiError::Rejected(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    redact(&format!(
+                        "the link to {name} went down before it answered, so the proposal may have \
                      run there: a foundry/config-* branch and a pull request from it may be open; \
                      look for both on GitHub before proposing again"
-                )),
-            )
-            .into_response(),
-            Err(refused) => not_carried(&refused),
-        };
-        return Ok(Reached::Carried(answer));
+                    )),
+                )
+                .into_response(),
+                Err(refused) => not_carried(&refused),
+            };
+            return Ok(Reached::Carried(answer));
+        }
     }
     match configs.retrier.tracker(&target.login) {
         Some(tracker) => Ok(Reached::Here(tracker)),

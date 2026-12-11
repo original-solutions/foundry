@@ -1499,8 +1499,6 @@ pub trait Retrier: Send + Sync {
     fn hide(&self, text: &str) -> String;
 }
 
-/// Whether `e` means GitHub gave no answer, as against refusing: the change may or may not
-/// have landed, so a caller answers 504 and not 502.
 pub fn no_answer(e: &TrackerError) -> bool {
     matches!(
         e,
@@ -1512,20 +1510,13 @@ pub fn no_answer(e: &TrackerError) -> bool {
     )
 }
 
-/// Where a request that only the acting coordinator serves goes.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Acting {
-    /// This machine acts: serve it here.
     Here,
-    /// Carry it to the acting machine, once.
     Carry(MachineId),
-    /// It was carried here and this machine no longer acts: refuse it with a 503 rather than
-    /// carry it again.
     NoLonger,
 }
 
-/// Where a request goes when `acting` is the acting coordinator, `me` is this machine and
-/// `carried` says another machine already carried it here.
 pub fn acting_for(acting: MachineId, me: MachineId, carried: bool) -> Acting {
     match (acting == me, carried) {
         (true, _) => Acting::Here,
@@ -1630,6 +1621,11 @@ mod tests {
     use futures::future::BoxFuture;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+    use foundry_proto::factory::{
+        FactoryBody, FactoryRecord, FactoryStatus, ForeignClaim, HeldUp, HeldUpKind, HostKind,
+        LiveRun, NotHolding, ProjectFactory, RunId, Target,
+    };
+
     #[test]
     fn only_a_timeout_or_no_answer_from_github_is_a_no_answer() {
         let timeout = TrackerError::Timeout {
@@ -1662,11 +1658,6 @@ mod tests {
         assert_eq!(acting_for(other, me, false), Acting::Carry(other));
         assert_eq!(acting_for(other, me, true), Acting::NoLonger);
     }
-
-    use foundry_proto::factory::{
-        FactoryBody, FactoryRecord, FactoryStatus, ForeignClaim, HeldUp, HeldUpKind, HostKind,
-        LiveRun, NotHolding, ProjectFactory, RunId, Target,
-    };
 
     use super::*;
     use crate::clock::{Clock, FakeClock};
