@@ -425,9 +425,9 @@ pub enum GateStep {
     BackingOff {
         passes_left: u32,
     },
-    /// The gate waits: its workspace waits on its host (the build workspace's pause is not done,
-    /// or no room), or a machine that could take it is only busy. No gate was created or placed,
-    /// nothing was written, and no retry was spent.
+    /// The gate waits. On a busy fleet nothing was placed or written. At a host the gate was
+    /// placed and recorded but no workspace was made, and the build workspace may have been asked
+    /// to rest again (its pause is not done, or the host has no room). No retry was spent.
     Waiting {
         reason: String,
     },

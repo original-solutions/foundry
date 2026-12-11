@@ -1864,7 +1864,6 @@ mod following_a_building_run {
         building_with_report_on(rig, sample(builder_machine(), 1))
     }
 
-    /// As [`building_with_report`], with the builder's sample given.
     pub(super) fn building_with_report_on(rig: &mut Rig, builder: Record<MachineSample>) -> RunId {
         let run = rig.run_in(5, 1, State::Building);
         let workspace = WorkspaceId(uuid::Uuid::from_u128(0x55));
@@ -2630,8 +2629,6 @@ mod a_gate_no_machine_can_take {
     use super::following_a_building_run::building_with_report_on;
     use super::*;
 
-    /// A pass over a run ready for its gate, the builder (its only machine) sampled with
-    /// `change`: what the pass said of the run, and the status's `gate_infra`.
     fn ready_for_its_gate_on(change: impl FnOnce(&mut MachineSample)) -> (Vec<String>, Vec<RunId>) {
         let mut rig = Rig::new();
         let run = building_with_report_on(&mut rig, sample(builder_machine(), 1).with(change));

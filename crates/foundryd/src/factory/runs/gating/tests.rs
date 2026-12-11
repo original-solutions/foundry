@@ -14117,13 +14117,10 @@ mod a_busy_fleet_makes_the_gate_wait {
         assert_eq!(could_not_run_failures(&rig, &run), vec!["1", "2"]);
     }
 
-    #[test]
-    fn a_local_gate_waits_when_every_machine_is_over_its_load_limit() {
-        let (mut rig, run, _hub) = built();
-        rig.view = StoreView::builder()
-            .online(machine())
+    fn local_fleet(load: f64, online: bool) -> StoreView {
+        let view = StoreView::builder()
             .online(builder())
-            .sample(sample(machine(), 0).with(|s| s.load_per_core = 2.0))
+            .sample(sample(machine(), 0).with(|s| s.load_per_core = load))
             .held(
                 machine(),
                 MachineHeld {
@@ -14145,45 +14142,52 @@ mod a_busy_fleet_makes_the_gate_wait {
                 turn: 1,
                 prompts: 1,
                 question: false,
-            })
-            .build();
+            });
+        if online { view.online(machine()) } else { view }.build()
+    }
+
+    #[test]
+    fn a_local_gate_waits_when_every_machine_is_over_its_load_limit() {
+        let (mut rig, run, _hub) = built();
+        rig.view = local_fleet(2.0, true);
         let mut slots = open_slots();
         let step = advance(&rig.ctx(), &run, &shared(), &mut slots).unwrap();
         let reason = waits(step, "no machine can take the gate: ");
         assert!(reason.contains("load 2.0 over limit 1.0"), "{reason}");
         assert_eq!(slots.gates_free, 1);
         nothing_was_counted_or_placed(&rig, &run);
-        rig.view = StoreView::builder()
-            .online(machine())
-            .online(builder())
-            .sample(sample(machine(), 0))
-            .held(
-                machine(),
-                MachineHeld {
-                    logins: vec![LOGIN.into()],
-                    skill: true,
-                    ..Default::default()
-                },
-            )
-            .session(session_record(
-                builder(),
-                session(),
-                workspace(),
-                SessionState::Idle,
-            ))
-            .turn(SessionTurn {
-                session: session(),
-                workspace: workspace(),
-                project: project_id(),
-                turn: 1,
-                prompts: 1,
-                question: false,
-            })
-            .build();
+        rig.view = local_fleet(0.1, true);
         rig.worker.on_create(Ok(gate_ws(1)));
         advance(&rig.ctx(), &run, &shared(), &mut open_slots()).unwrap();
         assert!(has_step(&rig, &run, "gate-requested 1 1 "));
         assert!(!has_step(&rig, &run, "gate-could-not-run "));
+    }
+
+    #[test]
+    fn a_local_gate_busy_wait_keeps_its_could_not_run_failures() {
+        let (mut rig, run, _hub) = built();
+        rig.view = local_fleet(0.1, false);
+        let local = |rig: &Rig| advance(&rig.ctx(), &run, &shared(), &mut open_slots()).unwrap();
+        assert!(matches!(local(&rig), GateStep::BackingOff { .. }));
+        assert_eq!(could_not_run_failures(&rig, &run), vec!["1"]);
+        rig.view = local_fleet(2.0, true);
+        let mut step = local(&rig);
+        for _ in 0..4 {
+            if !matches!(step, GateStep::BackingOff { .. }) {
+                break;
+            }
+            step = local(&rig);
+        }
+        waits(step, "no machine can take the gate: ");
+        for _ in 0..4 {
+            waits(local(&rig), "no machine can take the gate: ");
+        }
+        assert_eq!(could_not_run_failures(&rig, &run), vec!["1"]);
+        rig.view = local_fleet(0.1, true);
+        rig.worker.on_create(Ok(gate_ws(1)));
+        assert_eq!(local(&rig), GateStep::Running);
+        assert!(has_step(&rig, &run, "gate-requested 1 2 "));
+        assert_eq!(could_not_run_failures(&rig, &run), vec!["1"]);
     }
 
     fn review_fleet(load: f64) -> StoreView {
