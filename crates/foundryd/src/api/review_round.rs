@@ -1,3 +1,377 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
+use futures::future::BoxFuture;
+use tokio::process::Command;
+use tokio::task::JoinHandle;
+
+use crate::factory::messages::{Message, review_session_first};
+use crate::factory::worker::{ReviewStart, ReviewState};
+use crate::secrets::redact;
+use crate::sessions::factory::GateStart;
+use crate::sessions::{SessionError, Sessions};
+use crate::sync::lock;
+use crate::workspaces::{ReviewSetup, WorkspaceError, Workspaces};
+
+pub(crate) const ROUND_POLL: Duration = Duration::from_secs(2);
+pub(crate) const REVIEW_SESSION_LIMIT: Duration = Duration::from_secs(50 * 60);
+
+const REQUEST: &str = ".factory/review-request.json";
+const REVIEWED: &str = ".factory/review-reviewed.txt";
+const RESULT: &str = ".factory/review-result.txt";
+
+pub(crate) trait RoundHost: Send + Sync + 'static {
+    fn prepare(
+        &self,
+        workspace: WorkspaceId,
+        review: ReviewSetup,
+    ) -> BoxFuture<'static, Result<Option<PathBuf>, String>>;
+
+    fn env(&self, token: String) -> BoxFuture<'static, Result<Vec<(String, String)>, String>>;
+
+    fn program(&self) -> PathBuf;
+
+    fn start(
+        &self,
+        workspace: WorkspaceId,
+        start: GateStart,
+        first: Message,
+    ) -> BoxFuture<'static, Result<SessionId, String>>;
+
+    fn live(&self, project: ProjectId, session: SessionId) -> bool;
+
+    fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()>;
+}
+
+pub(crate) struct LiveHost {
+    workspaces: Arc<Workspaces>,
+    sessions: Arc<Sessions>,
+}
+
+impl LiveHost {
+    pub(crate) fn new(workspaces: Arc<Workspaces>, sessions: Arc<Sessions>) -> Self {
+        Self {
+            workspaces,
+            sessions,
+        }
+    }
+}
+
+enum Failed {
+    Workspace(WorkspaceError),
+    Session(SessionError),
+}
+
+impl From<WorkspaceError> for Failed {
+    fn from(error: WorkspaceError) -> Self {
+        Failed::Workspace(error)
+    }
+}
+
+impl Failed {
+    fn said(&self) -> String {
+        match self {
+            Failed::Workspace(error) => redact(&error.to_string()),
+            Failed::Session(error) => redact(&error.to_string()),
+        }
+    }
+}
+
+impl RoundHost for LiveHost {
+    fn prepare(
+        &self,
+        workspace: WorkspaceId,
+        review: ReviewSetup,
+    ) -> BoxFuture<'static, Result<Option<PathBuf>, String>> {
+        let workspaces = self.workspaces.clone();
+        Box::pin(async move {
+            let writer = workspaces.clone();
+            workspaces
+                .start_in(workspace, move |worktree| async move {
+                    match writer.write_review_request(&worktree, review).await {
+                        Ok(()) => Ok(Some(worktree)),
+                        Err(WorkspaceError::ReviewNotReady(_)) => Ok(None),
+                        Err(error) => Err(Failed::Workspace(error)),
+                    }
+                })
+                .await
+                .map_err(|failed: Failed| failed.said())
+        })
+    }
+
+    fn env(&self, token: String) -> BoxFuture<'static, Result<Vec<(String, String)>, String>> {
+        let workspaces = self.workspaces.clone();
+        Box::pin(async move {
+            workspaces
+                .review_env(&token)
+                .await
+                .map_err(|error| redact(&error.to_string()))
+        })
+    }
+
+    fn program(&self) -> PathBuf {
+        self.workspaces.review_program()
+    }
+
+    fn start(
+        &self,
+        workspace: WorkspaceId,
+        start: GateStart,
+        first: Message,
+    ) -> BoxFuture<'static, Result<SessionId, String>> {
+        let workspaces = self.workspaces.clone();
+        let sessions = self.sessions.clone();
+        Box::pin(async move {
+            workspaces
+                .start_in(workspace, move |worktree| async move {
+                    sessions
+                        .start_gate_session(workspace, &worktree, start, first)
+                        .await
+                        .map_err(Failed::Session)
+                })
+                .await
+                .map_err(|failed: Failed| failed.said())
+        })
+    }
+
+    fn live(&self, project: ProjectId, session: SessionId) -> bool {
+        self.sessions.factory_sessions(project).contains(&session)
+    }
+
+    fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
+        let sessions = self.sessions.clone();
+        Box::pin(async move {
+            if let Err(error) = sessions.end_factory(workspace).await {
+                tracing::warn!(%workspace, error = %redact(&error.to_string()), "a review session did not end");
+            }
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Preparing,
+    Reviewing,
+    Posting,
+    Done,
+    Lost,
+    TimedOut,
+}
+
+impl Phase {
+    fn state(self) -> ReviewState {
+        match self {
+            Phase::Preparing | Phase::Reviewing | Phase::Posting => ReviewState::Running,
+            Phase::Done => ReviewState::Done,
+            Phase::Lost => ReviewState::Lost,
+            Phase::TimedOut => ReviewState::TimedOut,
+        }
+    }
+}
+
+struct Round {
+    head: String,
+    k: u32,
+    phase: Arc<Mutex<Phase>>,
+    task: JoinHandle<()>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Rounds {
+    host: Arc<dyn RoundHost>,
+    rounds: Arc<Mutex<HashMap<WorkspaceId, Round>>>,
+    poll: Duration,
+    limit: Duration,
+}
+
+impl Rounds {
+    pub(crate) fn new(host: Arc<dyn RoundHost>) -> Self {
+        Self {
+            host,
+            rounds: Arc::default(),
+            poll: ROUND_POLL,
+            limit: REVIEW_SESSION_LIMIT,
+        }
+    }
+
+    pub(crate) fn has(&self, workspace: WorkspaceId, head: &str, k: u32) -> bool {
+        lock(&self.rounds)
+            .get(&workspace)
+            .is_some_and(|round| round.head == head && round.k == k)
+    }
+
+    pub(crate) fn stop(&self, workspace: WorkspaceId) -> bool {
+        match lock(&self.rounds).remove(&workspace) {
+            Some(round) => {
+                round.task.abort();
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub(crate) fn state(&self, workspace: WorkspaceId, commit: &str) -> ReviewState {
+        lock(&self.rounds)
+            .get(&workspace)
+            .filter(|round| round.head == commit)
+            .map_or(ReviewState::Lost, |round| lock(&round.phase).state())
+    }
+
+    pub(crate) fn begin(&self, workspace: WorkspaceId, start: ReviewStart) {
+        let ReviewStart {
+            project,
+            model,
+            effort,
+            review,
+        } = start;
+        let mut rounds = lock(&self.rounds);
+        if rounds
+            .get(&workspace)
+            .is_some_and(|round| round.head == review.head && round.k == review.k)
+        {
+            return;
+        }
+        if let Some(old) = rounds.remove(&workspace) {
+            old.task.abort();
+        }
+        let phase = Arc::new(Mutex::new(Phase::Preparing));
+        let (head, k) = (review.head.clone(), review.k);
+        let task = tokio::spawn(run(Job {
+            workspace,
+            project,
+            model,
+            effort,
+            review,
+            host: self.host.clone(),
+            phase: phase.clone(),
+            poll: self.poll,
+            limit: self.limit,
+        }));
+        rounds.insert(
+            workspace,
+            Round {
+                head,
+                k,
+                phase,
+                task,
+            },
+        );
+    }
+}
+
+struct Job {
+    workspace: WorkspaceId,
+    project: ProjectId,
+    model: String,
+    effort: String,
+    review: ReviewSetup,
+    host: Arc<dyn RoundHost>,
+    phase: Arc<Mutex<Phase>>,
+    poll: Duration,
+    limit: Duration,
+}
+
+impl Job {
+    fn set(&self, phase: Phase) {
+        *lock(&self.phase) = phase;
+    }
+}
+
+async fn run(job: Job) {
+    let Job {
+        workspace,
+        project,
+        ref review,
+        ref host,
+        ..
+    } = job;
+    let worktree = match host.prepare(workspace, review.clone()).await {
+        Ok(Some(worktree)) => worktree,
+        Ok(None) => return job.set(Phase::Done),
+        Err(why) => {
+            tracing::warn!(%workspace, %why, "a review round could not write its request");
+            return job.set(Phase::Done);
+        }
+    };
+    for stale in [REVIEWED, RESULT] {
+        let _ = tokio::fs::remove_file(worktree.join(stale)).await;
+    }
+    let env = match host.env(review.token.clone()).await {
+        Ok(env) => env,
+        Err(why) => {
+            tracing::warn!(%workspace, %why, "a review round has no environment");
+            return job.set(Phase::Done);
+        }
+    };
+    let program = host.program();
+    if !child(&program, "prepare", &worktree, &env).await {
+        return job.set(Phase::Done);
+    }
+    job.set(Phase::Reviewing);
+    let first = review_session_first(&program.to_string_lossy());
+    let gate = GateStart {
+        project,
+        model: job.model.clone(),
+        effort: job.effort.clone(),
+    };
+    let session = match host.start(workspace, gate, first).await {
+        Ok(session) => session,
+        Err(why) => {
+            tracing::warn!(%workspace, %why, "a review session did not start");
+            return job.set(Phase::Lost);
+        }
+    };
+    let began = tokio::time::Instant::now();
+    loop {
+        if reviewed(&worktree, &review.head).await {
+            break;
+        }
+        if !host.live(project, session) {
+            return job.set(Phase::Lost);
+        }
+        if began.elapsed() >= job.limit {
+            host.end(workspace).await;
+            return job.set(Phase::TimedOut);
+        }
+        tokio::time::sleep(job.poll).await;
+    }
+    host.end(workspace).await;
+    job.set(Phase::Posting);
+    child(&program, "post", &worktree, &env).await;
+    job.set(Phase::Done);
+}
+
+async fn reviewed(worktree: &Path, head: &str) -> bool {
+    tokio::fs::read_to_string(worktree.join(REVIEWED))
+        .await
+        .is_ok_and(|text| text.starts_with(&format!("commit: {head}")))
+}
+
+async fn child(program: &Path, mode: &str, worktree: &Path, env: &[(String, String)]) -> bool {
+    let spawned = Command::new(program)
+        .arg("review-round")
+        .arg(mode)
+        .arg(REQUEST)
+        .current_dir(worktree)
+        .envs(env.iter().map(|(key, value)| (key, value)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn();
+    match spawned {
+        Ok(mut child) => child.wait().await.is_ok_and(|status| status.success()),
+        Err(error) => {
+            tracing::warn!(mode, error = %error, "a review round could not run its program");
+            false
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;

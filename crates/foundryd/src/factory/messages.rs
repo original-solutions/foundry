@@ -594,6 +594,15 @@ pub fn regate(
     Message::new(skill_line(repo, issue, body_path), format!("{head}{text}"))
 }
 
+pub fn review_session_first(program: &str) -> Message {
+    Message {
+        line: format!(
+            "Run exactly this command once, wait for it to exit, then reply with the last line it printed and do nothing else: {program} review-round review .factory/review-request.json. Run no other command, edit no file and make no commit."
+        ),
+        body: None,
+    }
+}
+
 /// The one message the factory sends into a session whose run ended with no result line. Its
 /// own fixed words, with no session or issue text in it.
 pub const RESULT_LINE_REMINDER: &str = "Your last reply had no result line. If your work is still in progress, finish it. End your reply with one of these lines as the last line: FACTORY-DONE: <PR URL>, FACTORY-STOP: needs-info (after your numbered questions) or FACTORY-STOP: stuck.";

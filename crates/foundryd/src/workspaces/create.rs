@@ -308,7 +308,14 @@ impl Inner {
                 Vec::new()
             });
         };
-        if review.token.is_empty() {
+        self.review_env(&review.token).await
+    }
+
+    pub(super) async fn review_env(
+        &self,
+        token: &str,
+    ) -> Result<Vec<(String, String)>, WorkspaceError> {
+        if token.is_empty() {
             return Err(WorkspaceError::ReviewNotReady(
                 "the review came with no GitHub token".into(),
             ));
@@ -317,7 +324,7 @@ impl Inner {
             .into_iter()
             .filter(|(key, _)| key != super::REVIEW_TOKEN_VAR)
             .collect();
-        env.push((super::REVIEW_TOKEN_VAR.into(), review.token.clone()));
+        env.push((super::REVIEW_TOKEN_VAR.into(), token.to_owned()));
         let Some(url) = crate::sessions::gateway_url(self.gateway_url.clone()) else {
             return Ok(env);
         };
@@ -344,8 +351,20 @@ impl Inner {
         folder: &Path,
         review: ReviewSetup,
     ) -> Result<Vec<String>, WorkspaceError> {
+        self.write_review_request(folder, review).await?;
+        Ok(vec![
+            self.review_program.to_string_lossy().into_owned(),
+            "review-round".into(),
+            format!("{REVIEW_SCRATCH}/{REVIEW_REQUEST}"),
+        ])
+    }
+
+    pub(super) async fn write_review_request(
+        &self,
+        folder: &Path,
+        review: ReviewSetup,
+    ) -> Result<(), WorkspaceError> {
         let link = self.review_link.clone();
-        let program = self.review_program.clone();
         let folder = folder.to_path_buf();
         tokio::task::spawn_blocking(move || {
             let checkout = link
@@ -354,12 +373,7 @@ impl Inner {
                 .ok_or_else(|| {
                     WorkspaceError::ReviewNotReady("it has no review-gate checkout".into())
                 })?;
-            write_request(&folder, &review, checkout)?;
-            Ok(vec![
-                program.to_string_lossy().into_owned(),
-                "review-round".into(),
-                format!("{REVIEW_SCRATCH}/{REVIEW_REQUEST}"),
-            ])
+            write_request(&folder, &review, checkout)
         })
         .await?
     }

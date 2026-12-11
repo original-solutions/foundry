@@ -772,6 +772,25 @@ impl Workspaces {
         self
     }
 
+    pub(crate) async fn review_env(
+        &self,
+        token: &str,
+    ) -> Result<Vec<(String, String)>, WorkspaceError> {
+        self.inner.review_env(token).await
+    }
+
+    pub(crate) async fn write_review_request(
+        &self,
+        folder: &Path,
+        review: ReviewSetup,
+    ) -> Result<(), WorkspaceError> {
+        self.inner.write_review_request(folder, review).await
+    }
+
+    pub(crate) fn review_program(&self) -> PathBuf {
+        self.inner.review_program.clone()
+    }
+
     #[cfg(test)]
     pub(crate) fn review_wiring(&self) -> (Option<&Path>, Option<&str>) {
         (

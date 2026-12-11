@@ -165,7 +165,7 @@ use crate::factory::vims::admission::{ROOM_PATH, RoomAsk};
 use crate::factory::vims::relay::Relay;
 use crate::factory::vims::relay::keyboard::{self, TakeOver};
 use crate::factory::vims::rules;
-use crate::factory::worker::{FactoryFile, Guard};
+use crate::factory::worker::{FactoryFile, Guard, ReviewStart};
 use crate::factory::{ActingCoordinator, Leased, Leases, github_repo, status};
 use crate::git_auth::NoToken;
 use crate::secrets::{self, Secrets, redact};
@@ -175,7 +175,7 @@ use crate::sessions::turns::TurnText;
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
 use crate::sync::call::{Answer, CARRIED, CallError};
-use crate::workspaces::{Checkout, FactoryTag, Setup, WorkspaceError};
+use crate::workspaces::{Checkout, FactoryTag, ReviewSetup, Setup, WorkspaceError};
 
 /// The most bytes of a terminal's tail answered.
 pub const TAIL_LIMIT: usize = 64 * 1024;
@@ -211,10 +211,8 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::Start(id) => start(api, id, &body).await,
         Worker::End(id) => end(api, id).await,
         Worker::File(id) => file(api, id, &body).await,
-        Worker::Review(_) | Worker::ReviewState(_) => Ok(error(
-            StatusCode::NOT_IMPLEMENTED,
-            "this machine does not run review rounds yet".to_owned(),
-        )),
+        Worker::Review(id) => review(api, id, &body).await,
+        Worker::ReviewState(id) => review_state(api, id, &body).await,
         Worker::Message(id) => message(api, id, &body).await,
         Worker::Turn(id) => turn(api, id, &body).await,
         Worker::Tail(id) => tail(api, id).await,
@@ -590,6 +588,86 @@ async fn end(api: &Api, id: WorkspaceId) -> Result<Response, ApiError> {
     }
     api.sessions.end_factory(id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewAsk {
+    project: ProjectId,
+    model: String,
+    effort: String,
+    review: ReviewSetup,
+}
+
+async fn review(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
+    let ask: ReviewAsk = read_fields(body, "project, model, effort and review")?;
+    one_word("a model", &ask.model)?;
+    one_word("an effort", &ask.effort)?;
+    if ask.review.token.is_empty() {
+        return Err(unprocessable(
+            "the review came with no GitHub token".to_owned(),
+        ));
+    }
+    if !is_commit(&ask.review.head) {
+        return Err(unprocessable("review.head is not a commit sha".to_owned()));
+    }
+    let me = api.peers.me();
+    let owned = on_store(&api.store, move |store| store.workspace(id))
+        .await?
+        .is_some_and(|record| record.owner == me);
+    if !owned {
+        return Err(ApiError::NotFound(format!("no workspace {id} here")));
+    }
+    if api.rounds.has(id, &ask.review.head, ask.review.k) {
+        return Ok(StatusCode::ACCEPTED.into_response());
+    }
+    if api.rounds.stop(id) {
+        api.sessions.end_factory(id).await?;
+    }
+    let running = api.sessions.all_factory_sessions();
+    let busy = on_store(&api.store, move |store| {
+        for session in running {
+            if store
+                .session(session)?
+                .is_some_and(|record| runs_in(&record, me, id))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })
+    .await?;
+    if busy {
+        return Err(ApiError::Rejected(
+            StatusCode::CONFLICT,
+            "a factory session still runs in this workspace".to_owned(),
+        ));
+    }
+    api.rounds.begin(
+        id,
+        ReviewStart {
+            project: ask.project,
+            model: ask.model,
+            effort: ask.effort,
+            review: ask.review,
+        },
+    );
+    Ok(StatusCode::ACCEPTED.into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewStateAsk {
+    commit: String,
+}
+
+async fn review_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
+    let ask: ReviewStateAsk = read_fields(body, "commit")?;
+    if !is_commit(&ask.commit) {
+        return Err(unprocessable("commit is not a commit sha".to_owned()));
+    }
+    let state = api.rounds.state(id, &ask.commit);
+    Ok(Json(serde_json::json!({ "state": state })).into_response())
 }
 
 #[derive(Deserialize)]

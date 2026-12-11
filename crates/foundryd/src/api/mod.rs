@@ -230,6 +230,7 @@ pub struct Api {
     uploads: files::Uploads,
     store_changes: tokio::sync::watch::Receiver<u64>,
     events_every: Duration,
+    rounds: review_round::Rounds,
     state_cache: Arc<Mutex<Option<Arc<events::CachedState>>>>,
     events_cache: Arc<Mutex<Option<events::SharedEvents>>>,
 }
@@ -249,6 +250,10 @@ impl Api {
             Arc::new(crate::coordinator::SystemWall),
         );
         let store_changes = crate::sync::lock(&store).changes();
+        let rounds = review_round::Rounds::new(Arc::new(review_round::LiveHost::new(
+            workspaces.clone(),
+            sessions.clone(),
+        )));
         Self {
             store,
             peers,
@@ -262,6 +267,7 @@ impl Api {
             uploads,
             store_changes,
             events_every: EVENTS_EVERY,
+            rounds,
             state_cache: Arc::default(),
             events_cache: Arc::default(),
         }
