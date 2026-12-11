@@ -20,4 +20,4 @@ A card's workspace could get a new session or shell only on the machine serving 
 - `web/src/TerminalMenu.tsx`: `WorkspaceMenu`
 - `web/src/TerminalMenu.tsx`: `claimed`
 - `web/src/fleet.ts`: `endedOf`
-- `web/src/Board.tsx`: `EndedRow`
+- `web/src/WorkspaceCard.tsx`: `EndedRow`
