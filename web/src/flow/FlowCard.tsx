@@ -177,8 +177,8 @@ export function FlowCard({ card, now, projects, machines, typical }: { card: Pla
             ))}
           </ul>
         )}
-        <Progress card={card} typical={typical} />
         <Meta card={card} machines={machines} />
+        <Progress card={card} typical={typical} />
         {menu && <CardMenu acts={acts} at={menuAt} onClose={() => setMenuAt(undefined)} onEscape={() => box.current?.focus()} />}
         <StopDialog card={card} open={stopping} onOpenChange={setStopping} />
       </article>

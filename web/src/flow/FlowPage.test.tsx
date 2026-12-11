@@ -767,6 +767,27 @@ describe("flow PR reads", () => {
     screen.getByText("first");
   });
 
+  it("reads no PR for, and shows no card of, a factory-on project's workspace while the board is drawn from remembered state", async () => {
+    const machines = [machine(ME, "studio", { workspaces: [manualView("w1", "first", "idle", { projectId: "p2" }), manualView("w4", "remembered")] })];
+    const on = settings({ project_factory: { p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" } } });
+    const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
+    const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <FlowRoute />
+        </Shell.Provider>,
+        fleet({ factory: undefined, settings: on }, { machines }),
+      ),
+      "/flow",
+    );
+    await waitFor(() => expect(reads("w1")).toBe(1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(reads("w4")).toBe(0);
+    expect(screen.queryByText("remembered")).toBeNull();
+    screen.getByText("first");
+  });
+
   it("reads a failed PR once, with no retry", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(503, { error: "offline" }) });

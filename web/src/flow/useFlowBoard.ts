@@ -1,6 +1,6 @@
 import { type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
-import type { AnyRecord, FactoryStatus, HostSession, ManualWorkspace } from "../api";
+import type { AnyRecord, FactoryStatus, HostSession, ManualWorkspace, SharedSettings } from "../api";
 import { type MachineView, newestHostSessions } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { hostOn } from "../SettingsFactoryStatus";
@@ -24,7 +24,7 @@ function recordVersions(records: AnyRecord[]): { ids: Map<string, number>; byWor
 
 function manualWorkspaces(machines: MachineView[], statuses: Record<string, FactoryStatus> | undefined, hostSessions: HostSession[] | undefined, hostWorkspaces: ManualWorkspace[] | undefined): string[] {
   const runs = new Set(Object.values(statuses ?? {}).flatMap((s) => [...s.runs, ...s.held_up].map((r) => r.run)));
-  const fleet = machines.flatMap((m) => m.workspaces.filter((w) => !w.statusUnknown && (w.factory === undefined || !runs.has(w.factory.run))).map((w) => w.id));
+  const fleet = machines.flatMap((m) => m.workspaces.filter((w) => w.factory === undefined || !runs.has(w.factory.run)).map((w) => w.id));
   const relays = newestHostSessions(hostSessions).flatMap((session) => {
     const made = hostWorkspaces?.find((w) => w.workspace === session.workspace);
     return session.task.kind === "manual" && made && made.removed !== true && made.removal_asked !== true ? [made.workspace] : [];
@@ -32,31 +32,36 @@ function manualWorkspaces(machines: MachineView[], statuses: Record<string, Fact
   return [...new Set([...fleet, ...relays])];
 }
 
+function settled(machines: MachineView[], statuses: Record<string, FactoryStatus> | undefined, settings: SharedSettings): MachineView[] {
+  const waits = (w: MachineView["workspaces"][number]) => w.statusUnknown === true || (statuses === undefined && settings.project_factory?.[w.projectId]?.on === true);
+  return machines.map((m) => ({ ...m, workspaces: m.workspaces.filter((w) => !waits(w)) }));
+}
+
 export function useFlowBoard(): FlowBoard {
   const { state, machines } = useFleetView();
   const client = useQueryClient();
   const { records, settings, factory: statuses, hostSessions, hostWorkspaces, synced } = state;
   const { ids, byWorkspace } = useMemo(() => recordVersions(records), [records]);
-  const manual = useMemo(() => manualWorkspaces(machines, statuses, hostSessions, hostWorkspaces), [machines, statuses, hostSessions, hostWorkspaces]);
+  const known = useMemo(() => settled(machines, statuses, settings), [machines, statuses, settings]);
+  const manual = useMemo(() => manualWorkspaces(known, statuses, hostSessions, hostWorkspaces), [known, statuses, hostSessions, hostWorkspaces]);
   const reads = useQueries({
     queries: manual.map((ws) => ({ ...shippingQuery(ws), staleTime: Infinity, retry: false, refetchOnMount: false, refetchOnWindowFocus: false, refetchOnReconnect: false })),
   });
   const stamp = JSON.stringify(manual.map((ws) => [ws, byWorkspace.get(ws) ?? 0]));
   useEffect(() => {
-    let known = seen.get(client);
-    if (!known) {
-      known = new Map();
-      seen.set(client, known);
+    let versionsSeen = seen.get(client);
+    if (!versionsSeen) {
+      versionsSeen = new Map();
+      seen.set(client, versionsSeen);
     }
     for (const [ws, version] of JSON.parse(stamp) as [string, number][]) {
-      const was = known.get(ws);
-      known.set(ws, version);
+      const was = versionsSeen.get(ws);
+      versionsSeen.set(ws, version);
       if (was !== undefined && was !== version) void client.refetchQueries({ queryKey: shippingQuery(ws).queryKey, exact: true });
     }
   }, [client, stamp]);
   const prs: FlowInput["prs"] = Object.fromEntries(manual.map((ws, i) => [ws, reads[i]?.data ?? (reads[i]?.isError ? "failed" : "pending")]));
   const prsKey = JSON.stringify(prs);
-  const known = useMemo(() => machines.map((m) => ({ ...m, workspaces: m.workspaces.filter((w) => !w.statusUnknown) })), [machines]);
   return useMemo(() => {
     const onHost = Object.fromEntries(settings.projects.map((p) => [p.id, hostOn(settings, p.id)]));
     return flowBoard({

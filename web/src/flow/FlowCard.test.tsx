@@ -312,6 +312,12 @@ describe("flow card meta", () => {
 describe("flow card progress", () => {
   const bar = (card: HTMLElement) => within(card).queryByRole("progressbar");
 
+  it("sits below the meta line, at the bottom of the card", () => {
+    const card = show(runCard(liveRun({ minutes_used: 15 }), "building"), { typical: 60 });
+    const meta = card.querySelector("[data-meta]") as HTMLElement;
+    expect(meta.compareDocumentPosition(bar(card) as HTMLElement) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("fills to the share of the typical time in accent", () => {
     const fill = bar(show(runCard(liveRun({ minutes_used: 15 }), "building"), { typical: 60 }))?.firstElementChild as HTMLElement;
     expect(fill.style.width).toBe("25%");

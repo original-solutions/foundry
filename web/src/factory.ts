@@ -73,7 +73,7 @@ export function runWorkspace(run: { issue: number; attempt: number }): string {
   return `fac/${run.issue}-${run.attempt}`;
 }
 
-const BRANCH_ISSUE = [/^t3\/(\d+)(?:-|$)/, /^fac\/(\d+)-/];
+const BRANCH_ISSUE = [/^t3\/(\d+)/, /^fac\/(\d+)-/];
 
 export function branchIssue(branch: string): number | undefined {
   const found = BRANCH_ISSUE.map((pattern) => pattern.exec(branch)?.[1]).find((n) => n !== undefined);
