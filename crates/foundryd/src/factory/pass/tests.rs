@@ -4881,7 +4881,10 @@ mod issues_whose_depends_on_text_names_an_open_issue_more {
     #[test]
     fn an_issue_whose_depends_on_names_an_issue_github_hides_waits_and_the_next_is_claimed() {
         let mut rig = Rig::new();
-        rig.hub.lock().hidden.push("Trilogy-Care/tc-review-gate".into());
+        rig.hub
+            .lock()
+            .hidden
+            .push("Trilogy-Care/tc-review-gate".into());
         rig.hub.ready(5);
         rig.hub.edit(5, |i| {
             i.body = "Do it.\n\n## Depends on\n\n- Trilogy-Care/tc-review-gate#42\n".into()

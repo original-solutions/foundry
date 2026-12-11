@@ -197,6 +197,9 @@ pub struct Blocker {
     /// `owner/name` of the repo the blocking issue is in.
     pub repo: String,
     pub number: u64,
+    /// False when GitHub answered 404 for it: the credential cannot tell a closed issue from one
+    /// it cannot see, so it blocks until it can be read.
+    pub readable: bool,
 }
 
 /// Whether GitHub can merge a pull request into its base. GitHub computes it lazily: the read
@@ -914,13 +917,15 @@ pub fn open_blockers<G: Gh + ?Sized>(
         open.push(Blocker {
             repo: named.to_string(),
             number: raw.number,
+            readable: true,
         });
     }
     Ok(open)
 }
 
 /// The issues the `## Depends on` section of `body`, the body of `repo`'s issue `issue`, names
-/// that are not closed. The body is the caller's; each named issue's state is read by REST.
+/// that are not closed. The body is the caller's; each named issue's state is read by REST. One
+/// GitHub answers 404 for is kept as an unreadable blocker; any other failed read is an error.
 pub fn text_blockers<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
@@ -945,13 +950,18 @@ pub fn text_blockers<G: Gh + ?Sized>(
             "api".to_string(),
             format!("repos/{named_repo}/issues/{}", reference.number),
         ];
-        let read: RawRestState = gh_json(gh, &args, "an object with the issue's state")?;
-        if read.state != "closed" {
-            open.push(Blocker {
-                repo: named_repo,
-                number: reference.number,
-            });
-        }
+        let readable =
+            match gh_json::<RawRestState, _>(gh, &args, "an object with the issue's state") {
+                Ok(read) if read.state == "closed" => continue,
+                Ok(_) => true,
+                Err(TrackerError::NotFound { .. }) => false,
+                Err(error) => return Err(error),
+            };
+        open.push(Blocker {
+            repo: named_repo,
+            number: reference.number,
+            readable,
+        });
     }
     Ok(open)
 }

@@ -2555,11 +2555,16 @@ fn read_blockers(
 /// What a blocker the `## Depends on` text names carries after it.
 pub(crate) const FROM_TEXT: &str = " (from Depends on, add the GitHub link)";
 
-/// "blocked by #2, other/repo#3", each blocker followed by `suffix`, as the runner says it.
+/// What a blocker carries after it when GitHub answered 404 for it, in place of any suffix.
+const UNREADABLE: &str = " (from Depends on, not readable by the factory's credential)";
+
+/// "blocked by #2, other/repo#3", each blocker followed by `suffix`, or by [`UNREADABLE`] when it
+/// could not be read, as the runner says it.
 pub(crate) fn blocked_by(repo: &str, blockers: &[super::github::Blocker], suffix: &str) -> String {
     let named: Vec<String> = blockers
         .iter()
         .map(|blocker| {
+            let suffix = if blocker.readable { suffix } else { UNREADABLE };
             if blocker.repo.eq_ignore_ascii_case(repo) {
                 format!("#{}{suffix}", blocker.number)
             } else {
