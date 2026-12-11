@@ -168,7 +168,7 @@ export function Composer({
   const filesHint = startOff === filesNeedTask || startOff === filesNeedMachine || (tooBig && startOff === filesTooBig(tooBig.name)) ? startOff : undefined;
   const bar = mode === "bar";
   const flow = bar && look === "flow";
-  const field = flow ? flowField : inlineField;
+  const field = flow ? `${flowField} font-flow-mono` : inlineField;
   const open = !bar || focused || managing || task !== "" || name !== "" || busy || create.isError || each.run.isSuccess || sched.settled;
   const ended = each.run.data;
   const trouble = ended && (ended.missed.length > 0 || ended.warned.length > 0) ? ended : undefined;
@@ -470,7 +470,7 @@ export function Composer({
               ) : (
                 <label className="flex items-center gap-1.5">
                   on
-                  <select name="machine" aria-label="Machine" value={machine ?? ""} onChange={(e) => change({ machine: e.target.value || undefined })} className={`${field} ${flow ? "font-flow" : "font-sans"}`}>
+                  <select name="machine" aria-label="Machine" value={machine ?? ""} onChange={(e) => change({ machine: e.target.value || undefined })} className={flow ? `${flowField} font-flow` : `${inlineField} font-sans`}>
                     <option value="">this machine</option>
                     {others.length > 0 && <option value="choose">let Foundry choose</option>}
                     {others.map((m) => (
@@ -610,7 +610,7 @@ export function Composer({
   );
 }
 
-const flowField = "rounded border border-(--flow-border) bg-(--flow-card) px-1.5 py-0.5 font-flow-mono text-(--flow-text) placeholder:text-(--flow-dim) focus:border-(--flow-muted)";
+const flowField = "rounded border border-(--flow-border) bg-(--flow-card) px-1.5 py-0.5 text-(--flow-text) placeholder:text-(--flow-dim) focus:border-(--flow-muted)";
 const flowButton = "rounded border border-(--flow-accent) bg-(--flow-accent) text-xs font-semibold text-(--flow-on-accent) hover:opacity-90 disabled:opacity-50";
 
 function byWhy(missed: { name: string; why: string }[]): { names: string[]; why: string }[] {
