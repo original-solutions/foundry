@@ -3,7 +3,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryStatus, ProjectFactory } from "./api";
-import { gateWorkspace, issueUrl, keepAnswer, parseRun, runParts, runWorkspace, settingsLine, stillKept, tally, useFactoryOverview } from "./factory";
+import { branchIssue, gateWorkspace, issueUrl, keepAnswer, parseRun, runParts, runWorkspace, settingsLine, stillKept, tally, useFactoryOverview } from "./factory";
 import { json, mockFetch } from "./test-utils";
 import { heldUp, liveRun, waitingIssue } from "./test-fixtures";
 
@@ -44,6 +44,20 @@ describe("parseRun", () => {
 
   it("links an issue of its repo", () => {
     expect(issueUrl({ owner: "acme", repo: "foundry", issue: 12 })).toBe("https://github.com/acme/foundry/issues/12");
+  });
+});
+
+describe("the issue a branch names", () => {
+  it.each([
+    ["t3/1262", 1262],
+    ["t3/1262-login", 1262],
+    ["fac/1262-1", 1262],
+  ])("reads the issue from %s", (branch, issue) => {
+    expect(branchIssue(branch)).toBe(issue);
+  });
+
+  it.each(["", "main", "fac/1262", "x/fac/12-1", "t3/x", "login-fix"])("reads no issue from %j", (branch) => {
+    expect(branchIssue(branch)).toBeUndefined();
   });
 });
 

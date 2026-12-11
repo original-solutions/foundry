@@ -73,6 +73,13 @@ export function runWorkspace(run: { issue: number; attempt: number }): string {
   return `fac/${run.issue}-${run.attempt}`;
 }
 
+const BRANCH_ISSUE = [/^t3\/(\d+)/, /^fac\/(\d+)-/];
+
+export function branchIssue(branch: string): number | undefined {
+  const found = BRANCH_ISSUE.map((pattern) => pattern.exec(branch)?.[1]).find((n) => n !== undefined);
+  return found === undefined ? undefined : Number(found);
+}
+
 const GATE_WORKSPACE = /^(fac\/\d+-\d+)-g(\d+)$/;
 
 export function gateWorkspace(name: string): { run: string; gate: number } | undefined {
