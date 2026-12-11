@@ -5,6 +5,7 @@ import type { AttentionItem } from "../attention/attention";
 import { emptyState, type MachineView, type SessionView, type WorkspaceView } from "../fleet";
 import type { FleetViewValue } from "../FleetView";
 import { Shell, type ShellValue } from "../pages";
+import { letters } from "../face";
 import { heldUp, ME, settings } from "../test-fixtures";
 import { fakeDaemon, json, renderApp, withFleet } from "../test-utils";
 import { FlowCard } from "./FlowCard";
@@ -439,5 +440,113 @@ describe("flow link name", () => {
     await showBar([machineWith([idleWorkspace("w1")])], () => json(500, { error: "down" }));
     const link = await screen.findByRole("link", { name: "Flow, could not read what needs you" });
     expect(link.textContent).toBe("Flow");
+  });
+});
+
+describe("need you review fixes", () => {
+  const ok = () => new Response(null, { status: 204 });
+  const runRow = row("working", { terminal: "t7", session: "s7", workspace: "w9" });
+  const heldWithLead = (held: HeldUp, items: AttentionItem[]): Placed => ({ ...heldCard(held, items), terminals: [runRow], lead: runRow });
+
+  it.each(["gate_infra", "foreign_claim"])("%s with no project names itself project after the machine chip", async (kind) => {
+    fakeDaemon({});
+    const card = await showCard(alertCard(item(kind, { project: null })));
+    expect(within(card).getByText("studio")).toBeDefined();
+    expect(within(card).getByText("project").className).toContain("text-(--flow-muted)");
+    expect(within(card).queryByText("machine")).toBeNull();
+  });
+
+  it("shows the project chip before the project word", async () => {
+    fakeDaemon({});
+    const card = await showCard(alertCard(item("factory_idle", { project: "p0" })));
+    const chip = within(card).getByText(letters("foundry"));
+    const word = within(card).getByText("project");
+    expect(chip.compareDocumentPosition(word) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("run_stuck on a run card with a lead terminal shows Retry primary, Changes, and no Open", async () => {
+    fakeDaemon({});
+    const card = await showCard(heldWithLead(heldUp({ run: "o__r__42__1" }), [item("run_stuck", { retryable: true })]));
+    expect(actionsOf(card)).toEqual(["Retry", "Changes"]);
+    expect(primary(within(card).getByRole("button", { name: "Retry" }))).toBe(true);
+  });
+
+  it("run_needs_info on a run card with a lead terminal shows only Changes, primary", async () => {
+    fakeDaemon({});
+    const card = await showCard(heldWithLead(heldUp({ run: "o__r__42__1", kind: "needs_info" }), [item("run_needs_info")]));
+    expect(actionsOf(card)).toEqual(["Changes"]);
+    expect(primary(within(card).getByRole("button", { name: "Changes" }))).toBe(true);
+  });
+
+  it("keeps the second item's Retry, with only the first item's action primary", async () => {
+    fakeDaemon({});
+    const card = await showCard(heldWithLead(heldUp({ run: "o__r__42__1" }), [item("keyboard_held", { id: "a", terminal: "t7" }), item("run_stuck", { id: "b", retryable: true })]));
+    expect(actionsOf(card)).toEqual(["Open", "Retry", "Changes"]);
+    expect(primary(within(card).getByRole("link", { name: "Open" }))).toBe(true);
+    expect(secondary(within(card).getByRole("button", { name: "Retry" }))).toBe(true);
+  });
+
+  it("keeps the second item's Close terminal", async () => {
+    fakeDaemon({});
+    const card = await showCard(sessionCard("failed", [item("session_failed", { id: "a", terminal: "t1" }), item("setup_failed", { id: "b", terminal: "t1" })]));
+    expect(actionsOf(card)).toEqual(["Open", "Close terminal"]);
+  });
+
+  it("shows why a refused Retry failed", async () => {
+    fakeDaemon({ "POST /api/attention/:id/retry": () => json(409, { error: "the run already moved on" }) });
+    const card = await showCard(heldCard(heldUp({ run: "o__r__42__1" }), [item("run_stuck", { id: "r1", retryable: true })]));
+    fireEvent.click(within(card).getByRole("button", { name: "Retry" }));
+    const alert = await within(card).findByRole("alert");
+    expect(alert.textContent).toBe("the run already moved on");
+    expect(alert.className).toContain("text-(--flow-err)");
+  });
+
+  it("shows why a refused Dismiss failed", async () => {
+    fakeDaemon({ "POST /api/attention/:id/dismiss": () => json(409, { error: "owner offline" }) });
+    const card = await showCard(alertCard(item("setting_overwritten", { id: "d1" })));
+    fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
+    expect((await within(card).findByRole("alert")).textContent).toBe("owner offline");
+  });
+
+  it("shows no alert after a Dismiss that went through", async () => {
+    const daemon = fakeDaemon({ "POST /api/attention/:id/dismiss": ok });
+    const card = await showCard(alertCard(item("setting_overwritten", { id: "d1" })));
+    fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(daemon.reads.some((c) => c.method === "POST" && c.url === "/api/attention/d1/dismiss")).toBe(true));
+    expect(within(card).queryByRole("alert")).toBeNull();
+  });
+
+  it.each([
+    ["stuck", "err", "border-(--flow-err-line)"],
+    ["needs_info", "warn", "border-(--flow-border)"],
+  ] as const)("a %s held run with no item gives its reason in %s", async (kind, tone, stroke) => {
+    fakeDaemon({});
+    const card = await showCard(heldCard(heldUp({ run: "o__r__42__1", kind, reason: "the held reason" }), []));
+    expectReason(card, "the held reason", tone);
+    expect(card.className).toContain(stroke);
+  });
+
+  it("keeps the count and shows no notice when a later read fails", async () => {
+    let calls = 0;
+    const answer = () => {
+      calls += 1;
+      return calls === 1 ? json(200, { items: [] }) : json(500, { error: "down" });
+    };
+    fakeDaemon({ "/api/attention": answer });
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <FlowTopBar />
+          <FlowRoute />
+        </Shell.Provider>,
+        fleet([machineWith([idleWorkspace("w1")])]),
+      ),
+      "/flow",
+    );
+    await screen.findByRole("link", { name: "Flow, 1 needs you" });
+    await waitFor(() => expect(calls).toBeGreaterThan(1), { timeout: 5000 });
+    await new Promise((done) => setTimeout(done, 50));
+    expect(screen.getByRole("link", { name: "Flow, 1 needs you" })).toBeDefined();
+    expect(screen.queryByText("Could not read what needs you")).toBeNull();
   });
 });
