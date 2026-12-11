@@ -492,6 +492,14 @@ describe("need you review fixes", () => {
     expect(primary(within(card).getByRole("button", { name: "Changes" }))).toBe(true);
   });
 
+  it("keeps Open secondary beside a primary Open Settings when the item names a terminal", async () => {
+    fakeDaemon({});
+    const card = await showCard(alertCard(item("gate_infra", { project: "p0", terminal: "t7" })));
+    expect(actionsOf(card)).toEqual(["Open", "Open Settings"]);
+    expect(secondary(within(card).getByRole("link", { name: "Open" }))).toBe(true);
+    expect(primary(within(card).getByRole("link", { name: "Open Settings" }))).toBe(true);
+  });
+
   it("marks the Board's attention list stale after a Dismiss", async () => {
     fakeDaemon({ "POST /api/attention/:id/dismiss": ok });
     const { client } = await renderApp(
