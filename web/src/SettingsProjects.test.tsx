@@ -8,7 +8,8 @@ import { FactoryContext } from "./factory";
 import { emptyState, fleet, type MachineView } from "./fleet";
 import { SettingsProjects } from "./SettingsProjects";
 import { heldUp, liveRun, ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
-import { json, mockFetch, pageProps, renderApp } from "./test-utils";
+import type { FactoryConfig } from "./generated/rest";
+import { fakeDaemon, json, mockFetch, pageProps, renderApp, type Routes } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -1547,5 +1548,133 @@ describe("SettingsProjects: the projects table", () => {
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       expect(screen.getByRole("status", { name: "Picked" }).textContent).toBe("p9");
     });
+  });
+});
+
+describe("SettingsProjects: factory config", () => {
+  const loaded: FactoryConfig = { text: "factory:\n  base: main\n", head: "abc123", branch: "main", errors: [] };
+  const path = "/api/projects/p2/factory-config";
+  const edited = "factory:\n  base: develop\n";
+  const area = () => screen.getByRole("textbox", { name: "Factory config for foundry" }) as HTMLTextAreaElement;
+  const propose = () => within(block("foundry")).getByRole("button", { name: "Propose change" }) as HTMLButtonElement;
+  const configReads = (calls: { url: string }[]) => calls.filter((c) => c.url.includes("factory-config"));
+  const before = (a: Node, b: Node) => expect(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const showConfig = async (routes: Routes = {}) => {
+    const daemon = fakeDaemon({ [`GET ${path}`]: () => json(200, loaded), ...routes });
+    await show();
+    openRuns("foundry");
+    await waitFor(() => expect(area().value).toBe(loaded.text));
+    return daemon;
+  };
+  const edit = (text = edited) => fireEvent.change(area(), { target: { value: text } });
+
+  it("shows no block for a project whose repo is a local path, and reads nothing for it", async () => {
+    const daemon = fakeDaemon({});
+    await show();
+    openRuns("demo");
+    expect(within(block("demo")).queryByRole("heading", { name: "Factory config" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Factory config for demo" })).toBeNull();
+    expect(configReads(daemon.reads)).toHaveLength(0);
+  });
+
+  it("reads the config only once the row opens, shows Loading… until it answers, then its text in a textarea after the Vims block", async () => {
+    let answer: (response: Response) => void = () => {};
+    const daemon = fakeDaemon({ [`GET ${path}`]: () => new Promise<Response>((resolve) => (answer = resolve)) });
+    await show();
+    expect(configReads(daemon.reads)).toHaveLength(0);
+    openRuns("foundry");
+    const heading = within(block("foundry")).getByRole("heading", { name: "Factory config" });
+    before(within(block("foundry")).getByTestId("vims-block"), heading);
+    await waitFor(() => expect(configReads(daemon.reads)).toEqual([expect.objectContaining({ url: path, method: "GET" })]));
+    expect(within(block("foundry")).getByText("Loading…")).toBeDefined();
+    expect(screen.queryByRole("textbox", { name: "Factory config for foundry" })).toBeNull();
+    await act(async () => answer(json(200, loaded)));
+    await waitFor(() => expect(area().value).toBe(loaded.text));
+    expect(within(block("foundry")).queryByText("Loading…")).toBeNull();
+    expect(within(block("foundry")).queryByText("This config does not load:")).toBeNull();
+  });
+
+  it("lists each error of a config that does not load above the textarea, one line each as field: message", async () => {
+    await showConfig({
+      [`GET ${path}`]: () =>
+        json(200, { ...loaded, errors: [{ field: "factory.gate", message: "must not be empty" }, { field: "factory.base", message: "is not a branch" }] } satisfies FactoryConfig),
+    });
+    const title = within(block("foundry")).getByText("This config does not load:");
+    const first = within(block("foundry")).getByText("factory.gate: must not be empty");
+    const second = within(block("foundry")).getByText("factory.base: is not a branch");
+    before(title, first);
+    before(first, second);
+    before(second, area());
+  });
+
+  it("shows a load error with no field as its message alone", async () => {
+    await showConfig({ [`GET ${path}`]: () => json(200, { ...loaded, text: "", errors: [{ message: "the .dw/config.yml on main is missing" }] } satisfies FactoryConfig) });
+    expect(area().value).toBe("");
+    expect(within(block("foundry")).getByText("the .dw/config.yml on main is missing")).toBeDefined();
+  });
+
+  it("shows why the config could not be read when the read is refused", async () => {
+    fakeDaemon({ [`GET ${path}`]: () => json(409, { error: "foundry has no factory login, so its factory config cannot be read or changed: add one in its factory settings" }) });
+    await show();
+    openRuns("foundry");
+    await waitFor(() => expect(within(block("foundry")).getByRole("alert").textContent).toBe("foundry has no factory login, so its factory config cannot be read or changed: add one in its factory settings"));
+    expect(screen.queryByRole("textbox", { name: "Factory config for foundry" })).toBeNull();
+    expect(within(block("foundry")).queryByText("Loading…")).toBeNull();
+  });
+
+  it("keeps Propose change disabled while the text is what loaded, and never puts the edit in the Unsaved changes bar", async () => {
+    await showConfig();
+    expect(propose().disabled).toBe(true);
+    edit();
+    expect(propose().disabled).toBe(false);
+    expect(bar()).toBeNull();
+    edit(loaded.text);
+    expect(propose().disabled).toBe(true);
+    expect(bar()).toBeNull();
+  });
+
+  it("posts the text with the head it read, links the pull request opened, and keeps the text", async () => {
+    const url = "https://github.com/o/foundry/pull/42";
+    const daemon = await showConfig({ [`POST ${path}`]: () => json(200, { url, number: 42 }) });
+    edit();
+    fireEvent.click(propose());
+    const opened = await within(block("foundry")).findByText("Pull request opened:");
+    expect(posts(configReads(daemon.reads) as { url: string; method: string; body: unknown }[])).toEqual([{ url: path, method: "POST", body: { text: edited, head: "abc123" } }]);
+    const link = within(opened.parentElement!).getByRole("link", { name: "PR #42" });
+    expect(link.getAttribute("href")).toBe(url);
+    expect(area().value).toBe(edited);
+    expect(bar()).toBeNull();
+  });
+
+  it("shows each error of a 422 under the textarea and keeps the text", async () => {
+    await showConfig({
+      [`POST ${path}`]: () =>
+        json(422, { error: "the .dw/config.yml does not load: must not be empty; is not a branch", errors: [{ field: "factory.gate", message: "must not be empty" }, { field: "factory.base", message: "is not a branch" }] }),
+    });
+    edit();
+    fireEvent.click(propose());
+    const first = await within(block("foundry")).findByText("factory.gate: must not be empty");
+    const second = within(block("foundry")).getByText("factory.base: is not a branch");
+    before(area(), first);
+    before(first, second);
+    expect(within(block("foundry")).queryByText("Pull request opened:")).toBeNull();
+    expect(area().value).toBe(edited);
+  });
+
+  it("shows a 422 that carries only an error as its message", async () => {
+    await showConfig({ [`POST ${path}`]: () => json(422, { error: "nothing changed" }) });
+    edit();
+    fireEvent.click(propose());
+    before(area(), await within(block("foundry")).findByText("nothing changed"));
+    expect(area().value).toBe(edited);
+  });
+
+  it("shows a 409's message under the textarea and keeps the text", async () => {
+    await showConfig({ [`POST ${path}`]: () => json(409, { error: "the default branch moved since you read the config: look again" }) });
+    edit();
+    fireEvent.click(propose());
+    before(area(), await within(block("foundry")).findByText("the default branch moved since you read the config: look again"));
+    expect(within(block("foundry")).queryByText("Pull request opened:")).toBeNull();
+    expect(area().value).toBe(edited);
   });
 });
