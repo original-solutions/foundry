@@ -2325,8 +2325,8 @@ impl<'a, 'w> Pass<'a, 'w> {
         let mut done: Vec<&Done> = self.memo.finished.values().flatten().collect();
         // Newest first by where the `finished` event stands, then by run id for a tie.
         done.sort_by(|a, b| (&b.at, &b.run.run).cmp(&(&a.at, &a.run.run)));
+        self.results.typical_minutes = typical_minutes(done.iter().copied());
         self.results.finished = done.into_iter().map(|done| done.run.clone()).collect();
-        self.results.typical_minutes = typical_minutes(self.memo.finished.values().rev().flatten());
         Ok(known)
     }
 

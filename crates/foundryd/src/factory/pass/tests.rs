@@ -2087,11 +2087,26 @@ mod flow_board_fields {
         }
 
         #[test]
-        fn of_twenty_one_runs_the_lowest_id_is_left_out() {
+        fn of_twenty_one_runs_the_first_to_finish_is_left_out() {
             let mut totals = vec![60_000];
             totals.extend([600_000; 10]);
             totals.extend([1_200_000; 10]);
             assert_eq!(typical_of(&totals), Some(15));
+        }
+
+        #[test]
+        fn the_twenty_are_the_newest_to_finish_and_not_the_highest_issues() {
+            let mut rig = Rig::new();
+            finished(&mut rig, 21, Outcome::PrOpen, 3_600_000);
+            for issue in 1..=11 {
+                finished(&mut rig, issue, Outcome::PrOpen, 600_000);
+            }
+            for issue in 12..=20 {
+                finished(&mut rig, issue, Outcome::PrOpen, 1_200_000);
+            }
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(rig.status().typical_minutes, Some(10));
         }
 
         #[test]
