@@ -1461,7 +1461,10 @@ mod blockers_kept_between_passes {
         assert_eq!(rig.claimed_issues(), vec![5], "{report:?}");
         assert_eq!(waiting_reason(&report, 5), None, "{report:?}");
         assert!(
-            !rig.memo.blockers.contains_key(&5),
+            rig.memo
+                .blockers
+                .get(&5)
+                .is_some_and(|kept| kept.found.blockers.is_empty()),
             "{:?}",
             rig.memo.blockers
         );
@@ -1494,7 +1497,12 @@ mod blockers_kept_between_passes {
             waiting_reason(&report, 5).is_some_and(|r| r.contains("no machine")),
             "{report:?}"
         );
-        assert!(!rig.memo.blockers.contains_key(&5));
+        assert!(
+            rig.memo
+                .blockers
+                .get(&5)
+                .is_some_and(|kept| kept.found.blockers.is_empty())
+        );
 
         rig.hub.edit(5, |i| i.linked = vec![2]);
         rig.view = fleet();
@@ -1527,6 +1535,193 @@ mod blockers_kept_between_passes {
         let mut rig = rig_waiting_on_its_text();
         rig.pass();
         assert!(rig.memo.blockers.contains_key(&5));
+        rig.hub
+            .edit(5, |i| i.labels = vec!["factory:needs-info".into()]);
+        rig.clock.advance(SNAPSHOT_EVERY);
+        rig.pass();
+        assert!(!rig.memo.blockers.contains_key(&5));
+    }
+}
+
+mod flow_board_fields {
+    use super::*;
+    use foundry_proto::factory::IssueRef;
+
+    fn waiting_of(report: &PassReport, issue: u64) -> Waiting {
+        report
+            .waiting
+            .iter()
+            .find(|w| w.issue == issue)
+            .cloned()
+            .unwrap_or_else(|| panic!("{issue} does not wait: {report:?}"))
+    }
+
+    fn ours(number: u64) -> IssueRef {
+        IssueRef { repo: None, number }
+    }
+
+    fn rig_blocked_by_2() -> Rig {
+        let rig = Rig::new();
+        rig.hub.ready(5);
+        rig.hub.issue(2, &[]);
+        rig.hub.edit(5, |i| i.linked = vec![2]);
+        rig
+    }
+
+    fn rig_with_no_builder() -> Rig {
+        let mut rig = Rig::new();
+        rig.view = StoreView::builder().online(me()).build();
+        rig
+    }
+
+    #[test]
+    fn a_blocked_issue_left_for_a_slot_past_blockers_every_still_names_its_blocker() {
+        let mut rig = rig_blocked_by_2();
+        let report = rig.pass();
+        assert_eq!(waiting_reason(&report, 5).as_deref(), Some("blocked by #2"));
+
+        rig.fleet_settings(|f| f.max_runs = 0);
+        rig.clock.advance(BLOCKERS_EVERY + Duration::from_secs(1));
+        let report = rig.pass();
+        let waiting = waiting_of(&report, 5);
+        assert_eq!(waiting.reason, NO_SLOT, "{report:?}");
+        assert_eq!(waiting.blocked_by, vec![ours(2)], "{report:?}");
+        assert!(waiting.blockers_read, "{report:?}");
+        assert_eq!(rig.status().ready, vec![waiting]);
+    }
+
+    #[test]
+    fn a_blocked_issue_edited_since_its_read_and_left_for_a_slot_still_names_its_blocker() {
+        let mut rig = rig_blocked_by_2();
+        rig.pass();
+
+        rig.fleet_settings(|f| f.max_runs = 0);
+        rig.hub
+            .edit(5, |i| i.updated_at = "2026-10-04T10:30:00Z".into());
+        rig.clock.advance(SNAPSHOT_EVERY);
+        let report = rig.pass();
+        let waiting = waiting_of(&report, 5);
+        assert_eq!(waiting.reason, NO_SLOT, "{report:?}");
+        assert_eq!(waiting.blocked_by, vec![ours(2)], "{report:?}");
+        assert!(waiting.blockers_read, "{report:?}");
+    }
+
+    #[test]
+    fn an_issue_read_clear_has_no_blockers_and_says_they_were_read() {
+        let mut rig = rig_with_no_builder();
+        rig.hub.ready(5);
+        let report = rig.pass();
+        let waiting = waiting_of(&report, 5);
+        assert!(waiting.reason.contains("no machine"), "{report:?}");
+        assert!(waiting.blocked_by.is_empty(), "{report:?}");
+        assert!(waiting.blockers_read, "{report:?}");
+    }
+
+    #[test]
+    fn an_issue_its_claim_finds_blocked_by_a_live_depends_on_names_that_blocker() {
+        let mut rig = rig_with_no_builder();
+        rig.hub.ready(5);
+        rig.hub.issue(2, &[]);
+        rig.pass();
+
+        rig.hub
+            .edit(5, |i| i.body = "Do it.\n\n## Depends on\n\n#2\n".into());
+        rig.view = fleet();
+        rig.clock.advance(Duration::from_secs(30));
+        let report = rig.pass();
+        assert!(rig.claimed_issues().is_empty());
+        let waiting = waiting_of(&report, 5);
+        assert!(waiting.reason.ends_with(FROM_TEXT), "{report:?}");
+        assert_eq!(waiting.blocked_by, vec![ours(2)], "{report:?}");
+        assert!(waiting.blockers_read, "{report:?}");
+    }
+
+    #[test]
+    fn an_issue_that_waits_before_any_read_says_its_blockers_were_not_read() {
+        let mut rig = rig_blocked_by_2();
+        rig.fleet_settings(|f| f.paused = true);
+        let report = rig.pass();
+        let waiting = waiting_of(&report, 5);
+        assert!(waiting.reason.contains("paused"), "{report:?}");
+        assert!(!waiting.blockers_read, "{report:?}");
+        assert!(waiting.blocked_by.is_empty(), "{report:?}");
+        assert!(!waiting.high_priority, "{report:?}");
+    }
+
+    #[test]
+    fn priority_high_in_any_letter_case_marks_the_entry_high() {
+        let mut rig = Rig::new();
+        rig.fleet_settings(|f| f.max_runs = 0);
+        rig.hub.ready(5);
+        rig.hub.issue(7, &["factory:ready", "Priority:High"]);
+        rig.hub.issue(9, &["factory:ready", PRIORITY_HIGH]);
+        rig.hub.issue(11, &["factory:ready", "priority:higher"]);
+        let report = rig.pass();
+        for (n, high) in [(5, false), (7, true), (9, true), (11, false)] {
+            assert_eq!(
+                waiting_of(&report, n).high_priority,
+                high,
+                "{n}: {report:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_depends_on_blocker_in_another_repo_names_its_repo_and_the_reason_keeps_its_suffix() {
+        let mut rig = Rig::new();
+        rig.hub.ready(5);
+        rig.hub.issue(2, &[]);
+        rig.hub.edit(5, |i| {
+            i.body = "Do it.\n\n## Depends on\n\n- #2\n- other/repo#3\n".into()
+        });
+        for _ in 0..2 {
+            let report = rig.pass();
+            let waiting = waiting_of(&report, 5);
+            assert_eq!(
+                waiting.blocked_by,
+                vec![
+                    ours(2),
+                    IssueRef {
+                        repo: Some("other/repo".into()),
+                        number: 3
+                    }
+                ],
+                "{report:?}"
+            );
+            assert!(waiting.reason.ends_with(FROM_TEXT), "{report:?}");
+            assert!(waiting.blockers_read, "{report:?}");
+            rig.clock.advance(Duration::from_secs(30));
+        }
+    }
+
+    #[test]
+    fn a_linked_blocker_in_the_projects_own_repo_in_another_case_names_no_repo() {
+        let mut rig = Rig::new();
+        rig.hub.ready(5);
+        rig.hub
+            .edit(5, |i| i.linked_in = vec![(REPO.to_ascii_uppercase(), 4)]);
+        let report = rig.pass();
+        let waiting = waiting_of(&report, 5);
+        assert_eq!(waiting.blocked_by, vec![ours(4)], "{report:?}");
+        assert_eq!(waiting.reason, "blocked by #4", "{report:?}");
+    }
+
+    #[test]
+    fn a_later_read_that_finds_it_clear_empties_its_blockers_and_leaving_ready_drops_them() {
+        let mut rig = rig_blocked_by_2();
+        rig.view = StoreView::builder().online(me()).build();
+        let report = rig.pass();
+        assert_eq!(waiting_of(&report, 5).blocked_by, vec![ours(2)]);
+
+        rig.hub.edit(5, |i| i.linked = vec![]);
+        rig.clock.advance(BLOCKERS_EVERY + Duration::from_secs(1));
+        let report = rig.pass();
+        let waiting = waiting_of(&report, 5);
+        assert!(waiting.reason.contains("no machine"), "{report:?}");
+        assert!(waiting.blocked_by.is_empty(), "{report:?}");
+        assert!(waiting.blockers_read, "{report:?}");
+        assert!(rig.memo.blockers.contains_key(&5));
+
         rig.hub
             .edit(5, |i| i.labels = vec!["factory:needs-info".into()]);
         rig.clock.advance(SNAPSHOT_EVERY);
