@@ -84,7 +84,10 @@ pub struct MachineSample {
     #[serde(default)]
     pub update_ready: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<ArchiveRefused>>"))]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Vec<ArchiveRefused>>")
+    )]
     pub archive_refused: Vec<ArchiveRefused>,
 }
 
