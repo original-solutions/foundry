@@ -1,6 +1,7 @@
 import type { FactoryStatus, MachineHeld, SharedSettings } from "../api";
 import { runParts } from "../factory";
 import type { MachineView } from "../fleet";
+import { slotCounts } from "../slots";
 
 export const stripLabel = (name: string): string => name.split("-").filter((part) => part !== "foundry")[0] ?? name;
 
@@ -38,8 +39,9 @@ export function SlotsStrip({
   max: number | undefined;
   paused: boolean;
 }) {
-  const runs = Object.values(factory ?? {}).flatMap((status) => status.runs);
-  const holding = runs.filter((run) => run.holds_slot);
+  const statuses = Object.values(factory ?? {});
+  const holding = statuses.flatMap((status) => status.runs).filter((run) => run.holds_slot);
+  const taken = slotCounts(statuses).runs;
   const ready = countedReady(factory);
   const free = ready.filter((entry) => (entry.blocked_by ?? []).length === 0).length;
   const qualifier = [free > 0 && `${free} start as slots free`, ready.length - free > 0 && `${ready.length - free} wait on other issues`, paused && "claims paused"].filter(Boolean).join(" · ");
@@ -48,8 +50,8 @@ export function SlotsStrip({
     <section aria-label="Slots" className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-(--flow-border) px-6 py-3.5 font-[Inter]">
       <div className="flex items-baseline gap-3">
         <span className={`${mono} text-[10px] tracking-[1.5px] text-(--flow-muted)`}>SLOTS</span>
-        <span className={`${mono} text-xl font-medium ${max !== undefined && holding.length === max ? "text-(--flow-warn)" : "text-(--flow-text)"}`}>
-          {max === undefined ? `${holding.length}` : `${holding.length}/${max}`}
+        <span className={`${mono} text-xl font-medium ${max !== undefined && taken === max ? "text-(--flow-warn)" : "text-(--flow-text)"}`}>
+          {max === undefined ? `${taken}` : `${taken}/${max}`}
         </span>
         {qualifier && <span className="text-xs text-(--flow-dim)">{qualifier}</span>}
       </div>

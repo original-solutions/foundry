@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type KeyboardEvent as KeyEvent, type MutableRefObject } from "react";
 import { AttachButton, addFiles, FileChips } from "./Attachments";
-import { cannotFetch, listMachines, MAX_CARRIED_FILE, type MachineHeld, type Project, type SharedSettings } from "./api";
+import { cannotFetch, listMachines, MAX_CARRIED_FILE, type FactoryStatus, type MachineHeld, type ManualWorkspace, type Project, type SharedSettings } from "./api";
 import { useComposerDraft, useComposerDrafts, type Draft } from "./composerDraft";
 import { composerPlan, filesNeedMachine, filesNeedTask, filesTooBig, machineOf } from "./composerPlan";
 import { sendKey, SparkIcon } from "./FirstPrompt";
@@ -29,6 +29,15 @@ export function useCreateWorkspace() {
   const made = create.isSuccess || create.error instanceof SessionNotStarted;
   const name = create.variables && (trying?.input === create.variables ? trying.name : create.variables.name);
   return { create, step, made, name };
+}
+
+export function showsLaunchpad(
+  fleet: { workspaces: WorkspaceView[]; hostWorkspaces?: ManualWorkspace[]; factory?: Record<string, FactoryStatus> },
+  launch: Launch,
+  busy: (status: FactoryStatus) => boolean = (status) => status.runs.length > 0,
+): boolean {
+  const empty = fleet.workspaces.length === 0 && !(fleet.hostWorkspaces ?? []).some((w) => !w.removed) && !Object.values(fleet.factory ?? {}).some(busy);
+  return empty || launch.create.isPending || (launch.made && launch.create.isError);
 }
 
 export type Launch = ReturnType<typeof useCreateWorkspace>;

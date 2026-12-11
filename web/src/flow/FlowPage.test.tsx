@@ -481,6 +481,26 @@ describe("flow in the layout", () => {
     expect(screen.queryByRole("region", { name: "Sessions" })).toBeNull();
   });
 
+  it("leaves Cmd+B alone on /flow, so a docked sessions list is still open on the next page", async () => {
+    localStorage.setItem("foundry.sessions", "docked");
+    const router = await open("/flow");
+    fireEvent.keyDown(window, { key: "b", metaKey: true });
+    expect(screen.queryByRole("region", { name: "Sessions" })).toBeNull();
+    await act(() => router.navigate({ to: "/machines" }));
+    expect(screen.getByRole("region", { name: "Sessions" })).toBeDefined();
+  });
+
+  it("on a phone, shows no sessions page on /flow and takes the Sessions tab to the one on /", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    const router = await open("/flow");
+    fireEvent.keyDown(window, { key: "b", metaKey: true });
+    expect(screen.queryByRole("region", { name: "Sessions" })).toBeNull();
+    expect(router.state.location.pathname).toBe("/flow");
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Home" })).getByRole("button", { name: "Sessions" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    expect(await screen.findByRole("region", { name: "Sessions" })).toBeDefined();
+  });
+
   it("follows the top bar's links", async () => {
     const router = await open("/flow");
     const bar = within(document.querySelector("header") as HTMLElement);

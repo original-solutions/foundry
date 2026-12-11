@@ -8,7 +8,7 @@ import { ChangesPanel } from "./ChangesPanel";
 import { FlowRoute } from "./flow/FlowPage";
 import { FlowTopBar } from "./flow/FlowTopBar";
 import { LinkBanner, Unreachable } from "./Connection";
-import { useCreateWorkspace } from "./Composer";
+import { showsLaunchpad, useCreateWorkspace } from "./Composer";
 import { JumpPalette } from "./JumpPalette";
 import { ComposerDraftsProvider } from "./composerDraft";
 import { useCommands } from "./commands";
@@ -133,7 +133,7 @@ function Layout() {
     };
   }, [shared, navigate]);
   const openSessionsPage = () => {
-    if (terminalId) void navigate({ to: "/" }).then(() => setPageAt("/"));
+    if (terminalId || flow) void navigate({ to: "/" }).then(() => setPageAt("/"));
     else setPageAt(pathname);
   };
   const toggleSessions = () => {
@@ -143,7 +143,7 @@ function Layout() {
   };
 
   useShortcut("k", () => setJump((open) => (open ? undefined : "jump")));
-  useShortcut("b", toggleSessions);
+  useShortcut("b", flow ? undefined : toggleSessions);
   useSettingsKey(() => void navigate({ to: "/settings" }));
   useShortcut("f", terminalId ? () => setFinding((n) => n + 1) : undefined);
   useShortcut("\\", terminalId ? () => (split ? closeSplit() : setJump("beside")) : undefined);
@@ -171,7 +171,7 @@ function Layout() {
   if (!state.synced && link.lostAt !== undefined) return <Unreachable link={link} />;
   const frozen = { "data-fleet": true, "data-stale": stale || undefined };
   const workspaces = machines.flatMap((m) => m.workspaces);
-  const firstRun = lens !== undefined && state.synced && ((workspaces.length === 0 && !(state.hostWorkspaces ?? []).some((w) => !w.removed) && !Object.values(state.factory ?? {}).some((status) => status.runs.length > 0)) || launch.create.isPending || (launch.made && launch.create.isError));
+  const firstRun = lens !== undefined && state.synced && showsLaunchpad({ workspaces, hostWorkspaces: state.hostWorkspaces, factory: state.factory }, launch);
   const lanesShown = lens === "lanes" && !firstRun && !sessionsPage;
 
   return (

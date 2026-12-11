@@ -1,7 +1,7 @@
 import "./flow.css";
 import type { ReactNode } from "react";
-import type { FactoryStatus, MachineHeld, SharedSettings } from "../api";
-import { Composer, useCreateWorkspace } from "../Composer";
+import type { FactoryStatus, MachineHeld, ManualWorkspace, SharedSettings } from "../api";
+import { Composer, showsLaunchpad, useCreateWorkspace } from "../Composer";
 import { useFactoryOverview } from "../factory";
 import type { MachineView } from "../fleet";
 import { useFleetView } from "../FleetView";
@@ -44,7 +44,7 @@ export function FlowPage({
   held: Record<string, MachineHeld>;
   here: string | undefined;
   settings: SharedSettings;
-  hostWorkspaces: boolean;
+  hostWorkspaces: ManualWorkspace[] | undefined;
   onCreated: (session: string, warning: string | null) => void;
   onMenu: () => void;
 }) {
@@ -52,9 +52,7 @@ export function FlowPage({
   const launch = useCreateWorkspace();
   const firstLaunch = useCreateWorkspace();
   const workspaces = machines.flatMap((m) => m.workspaces);
-  const statuses = Object.values(factory ?? {});
-  const empty = workspaces.length === 0 && !hostWorkspaces && !statuses.some((s) => s.runs.length > 0 || s.held_up.length > 0 || s.ready.length > 0);
-  const launchpad = empty || firstLaunch.create.isPending || (firstLaunch.made && firstLaunch.create.isError);
+  const launchpad = showsLaunchpad({ workspaces, hostWorkspaces, factory }, firstLaunch, (s) => s.runs.length > 0 || s.held_up.length > 0 || s.ready.length > 0);
   const mine = here ? held[here] : undefined;
   return (
     <div className="absolute inset-0 overflow-y-auto bg-(--flow-bg) font-[Inter] text-(--flow-text)">
@@ -105,7 +103,7 @@ export function FlowRoute() {
       held={state.held}
       here={here}
       settings={state.settings}
-      hostWorkspaces={(state.hostWorkspaces ?? []).some((w) => !w.removed)}
+      hostWorkspaces={state.hostWorkspaces}
       onCreated={started}
       onMenu={openJump}
     />
