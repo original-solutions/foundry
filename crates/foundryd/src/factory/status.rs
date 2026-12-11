@@ -668,12 +668,18 @@ mod tests {
             title: "four".into(),
             reason: "no room".into(),
             run: None,
+            high_priority: false,
+            blocked_by: vec![],
+            blockers_read: false,
         }];
         let feedback_waiting = vec![Waiting {
             issue: 5,
             title: "five".into(),
             reason: "no room".into(),
             run: Some(run(5)),
+            high_priority: false,
+            blocked_by: vec![],
+            blockers_read: false,
         }];
         let runs = vec![LiveRun {
             run: run(6),

@@ -476,6 +476,7 @@ mod a_fresh_ready_issue {
     struct Issues {
         sim: Arc<Sim>,
         known: Vec<(&'static str, u64, &'static str)>,
+        hidden: Vec<(&'static str, u64)>,
         reads: std::sync::Mutex<Vec<String>>,
         attempts: std::sync::Mutex<Vec<String>>,
     }
@@ -491,6 +492,15 @@ mod a_fresh_ready_issue {
                 });
                 if is_issue_read {
                     self.attempts.lock().unwrap().push((*path).to_string());
+                }
+                for (repo, number) in &self.hidden {
+                    if *path == format!("repos/{repo}/issues/{number}") {
+                        return Err(crate::factory::github::TrackerError::NotFound {
+                            command: format!("gh api {path}"),
+                            status: 1,
+                            stderr: "gh: Not Found (HTTP 404)".into(),
+                        });
+                    }
                 }
                 for (repo, number, state) in &self.known {
                     if *path == format!("repos/{repo}/issues/{number}") {
@@ -512,6 +522,7 @@ mod a_fresh_ready_issue {
         let issues = Arc::new(Issues {
             sim: rig.sim.clone(),
             known,
+            hidden: vec![],
             reads: Default::default(),
             attempts: Default::default(),
         });
@@ -530,10 +541,32 @@ mod a_fresh_ready_issue {
         assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
     }
 
+    fn blocked_for(rig: &Rig, reason: &str, blockers: &[(&str, u64)]) {
+        assert_eq!(
+            claim_it(rig).unwrap(),
+            ClaimOutcome::Blocked {
+                reason: reason.into(),
+                blockers: blockers
+                    .iter()
+                    .map(|&(repo, number)| Blocker {
+                        repo: repo.into(),
+                        number,
+                    })
+                    .collect(),
+            }
+        );
+        assert!(rig.sim.writes().is_empty());
+        assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
+    }
+
     #[test]
     fn a_live_body_that_names_an_open_blocker_is_not_claimed() {
         let (rig, _) = rig_with_body("Do it.\n\n## Depends on\n- #9\n", vec![(REPO, 9, "open")]);
-        skipped_for(&rig, "blocked by #9 (from Depends on, add the GitHub link)");
+        blocked_for(
+            &rig,
+            "blocked by #9 (from Depends on, add the GitHub link)",
+            &[(REPO, 9)],
+        );
     }
 
     #[test]
@@ -542,9 +575,10 @@ mod a_fresh_ready_issue {
             "## Depends on\n- other/repo#3\n",
             vec![("other/repo", 3, "open")],
         );
-        skipped_for(
+        blocked_for(
             &rig,
             "blocked by other/repo#3 (from Depends on, add the GitHub link)",
+            &[("other/repo", 3)],
         );
     }
 
@@ -554,9 +588,10 @@ mod a_fresh_ready_issue {
             "## Depends on\n- #4\n- #6\n- #9\n",
             vec![(REPO, 4, "open"), (REPO, 6, "closed"), (REPO, 9, "open")],
         );
-        skipped_for(
+        blocked_for(
             &rig,
             "blocked by #4 (from Depends on, add the GitHub link), #9 (from Depends on, add the GitHub link)",
+            &[(REPO, 4), (REPO, 9)],
         );
     }
 
@@ -569,11 +604,36 @@ mod a_fresh_ready_issue {
     }
 
     #[test]
+    fn a_live_body_whose_blocker_github_hides_is_skipped_as_unreadable() {
+        let mut rig = Rig::new();
+        rig.sim
+            .set_body("## Depends on\n- Trilogy-Care/tc-review-gate#42\n- #9\n");
+        let issues = Arc::new(Issues {
+            sim: rig.sim.clone(),
+            known: vec![(REPO, 9, "closed")],
+            hidden: vec![("Trilogy-Care/tc-review-gate", 42)],
+            reads: Default::default(),
+            attempts: Default::default(),
+        });
+        rig.tracker = Hiding::new(issues.clone(), Arc::new(|t: &str| t.to_string()));
+        skipped_for(
+            &rig,
+            "blocked by Trilogy-Care/tc-review-gate#42 (from Depends on, not readable by the \
+             factory's credential)",
+        );
+        assert_eq!(issues.reads.lock().unwrap().len(), 1);
+    }
+
+    #[test]
     fn a_live_body_with_an_open_blocker_is_skipped_before_approval_is_judged() {
         let (rig, _) = rig_with_body("## Depends on\n- #9\n", vec![(REPO, 9, "open")]);
         rig.sim
             .set_approval(approval_answer(LABELED_AT, "mallory", &[]));
-        skipped_for(&rig, "blocked by #9 (from Depends on, add the GitHub link)");
+        blocked_for(
+            &rig,
+            "blocked by #9 (from Depends on, add the GitHub link)",
+            &[(REPO, 9)],
+        );
     }
 
     #[test]
