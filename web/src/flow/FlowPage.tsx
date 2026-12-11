@@ -72,10 +72,7 @@ export function FlowPage({
         header={header[id]}
         shown={look.shown}
         more={look.shown === undefined ? undefined : moreText(id, cards.slice(look.shown))}
-        notice={
-          (id === "next" && overview.isError && <p className="px-0.5 pt-3 text-xs text-(--flow-err)">Could not read the factory</p>) ||
-          (id === "need" && attentionError !== null && <p className="px-0.5 pt-3 text-xs text-(--flow-err)">Could not read what needs you</p>)
-        }
+        notice={<Notice text={(id === "next" && overview.isError && "Could not read the factory") || (id === "need" && attentionError !== null && "Could not read what needs you") || undefined} />}
       >
         {cards.map((card) => (
           <FlowCard key={card.key} card={card} now={now} projects={settings.projects} machines={machines} typical={card.project === undefined ? undefined : factory?.[card.project]?.typical_minutes} />
@@ -131,4 +128,8 @@ export function FlowRoute() {
       onMenu={openJump}
     />
   );
+}
+
+function Notice({ text }: { text: string | undefined }) {
+  return text === undefined ? null : <p className="px-0.5 pt-3 text-xs text-(--flow-err)">{text}</p>;
 }
