@@ -13959,6 +13959,14 @@ mod a_busy_fleet_makes_the_gate_wait {
         assert!(starts(rig).is_empty());
     }
 
+    fn could_not_run_failures(rig: &Rig, run: &RunId) -> Vec<String> {
+        rig.steps(run)
+            .iter()
+            .filter(|step| step.starts_with("gate-could-not-run "))
+            .map(|step| step.split_whitespace().nth(3).unwrap().to_owned())
+            .collect()
+    }
+
     fn starts(rig: &Rig) -> Vec<Call> {
         calls(rig)
             .into_iter()
@@ -13979,7 +13987,7 @@ mod a_busy_fleet_makes_the_gate_wait {
     }
 
     #[test]
-    fn a_waiting_gate_is_not_backing_off_so_the_pass_raises_no_gate_infra() {
+    fn a_waiting_gate_is_waiting_not_backing_off() {
         let (mut rig, run, _hub) = on();
         busy(&mut rig);
         for _ in 0..12 {
@@ -14028,6 +14036,17 @@ mod a_busy_fleet_makes_the_gate_wait {
         let (mut rig, run, _hub) = on();
         rig.view = fleet(without_review_gate(), 4, 0.1, ROOM, true).build();
         assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
+        assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 1);
+    }
+
+    #[test]
+    fn the_only_review_gate_machine_paused_could_not_run_as_before() {
+        let (mut rig, run, _hub) = on();
+        rig.view = fleet(gate_machine(), 0, 0.1, ROOM, true).build();
+        let mut settings = shared();
+        settings.limits.get_mut(&machine()).unwrap().max_sessions = 0;
+        let step = advance(&rig.ctx(), &run, &settings, &mut open_slots()).unwrap();
+        assert!(matches!(step, GateStep::BackingOff { .. }), "{step:?}");
         assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 1);
     }
 
@@ -14095,6 +14114,7 @@ mod a_busy_fleet_makes_the_gate_wait {
         rig.view = fleet(without_review_gate(), 0, 0.1, ROOM, true).build();
         assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
         assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 2);
+        assert_eq!(could_not_run_failures(&rig, &run), vec!["1", "2"]);
     }
 
     #[test]

@@ -2035,5 +2035,32 @@ mod tests {
             assert!(refused.reasons[0].starts_with("mac: free disk"));
             assert_eq!(refused.reasons[1], "vps: sessions 4 at limit 4");
         }
+
+        #[test]
+        fn a_paused_machine_is_not_busy() {
+            let vps = MachineId::random();
+            let (view, settings) = one(sample(vps, 0, 0.1), reviewing(), true);
+            let settings = paused(settings, vps);
+            let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
+            assert!(!refused.busy);
+            assert_eq!(refused.reasons.len(), 1);
+        }
+
+        #[test]
+        fn a_paused_machine_beside_a_busy_one_is_busy() {
+            let (mac, vps, settings) = two();
+            let settings = paused(settings, mac);
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 4, 0.5))
+                .held(mac, reviewing())
+                .held(vps, reviewing())
+                .online(mac)
+                .online(vps)
+                .speaks(mac, CREATE_LOGIN_SINCE)
+                .speaks(vps, CREATE_LOGIN_SINCE)
+                .build();
+            assert!(place_gate(&view, &settings, LOGIN, true).unwrap_err().busy);
+        }
     }
 }
