@@ -32,6 +32,7 @@ use foundry_proto::settings::{Limits, SharedSettings};
 
 use crate::factory::ledger::list::{RunInfo, holds_slot};
 use crate::factory::worker::{FleetView, Target};
+use crate::machine::Over;
 use crate::placement;
 
 /// The runs placed on each machine, each counting its machine one session fuller for every
@@ -219,6 +220,7 @@ pub struct Refused {
     pub kept_for: Vec<String>,
     /// There was a refusal, and every one of them was a machine kept for a stronger project.
     pub all_kept: bool,
+    pub busy: bool,
 }
 
 /// As [`place_run`], for a claim, told which machines are kept. A machine that qualifies (it
@@ -247,7 +249,7 @@ pub fn place_gate(
     settings: &SharedSettings,
     login: &str,
     review_gate: bool,
-) -> Result<Target, Vec<String>> {
+) -> Result<Target, Refused> {
     let need = if review_gate {
         Need::GateSession
     } else {
@@ -260,7 +262,7 @@ pub fn place_review(
     view: &dyn FleetView,
     settings: &SharedSettings,
     login: &str,
-) -> Result<Target, Vec<String>> {
+) -> Result<Target, Refused> {
     place_check(view, settings, login, Need::Review)
 }
 
@@ -277,7 +279,7 @@ fn place_check(
     settings: &SharedSettings,
     login: &str,
     need: Need,
-) -> Result<Target, Vec<String>> {
+) -> Result<Target, Refused> {
     let limits = settings
         .limits
         .iter()
@@ -289,9 +291,7 @@ fn place_check(
             (*machine, limits)
         })
         .collect();
-    pick(view, settings, login, &|_| 0, &limits, &[], need)
-        .map(Target::Machine)
-        .map_err(|refused| refused.reasons)
+    pick(view, settings, login, &|_| 0, &limits, &[], need).map(Target::Machine)
 }
 
 /// The run and gate slots free: `max_runs` less the `runs` that hold a slot as
@@ -376,6 +376,13 @@ fn pick(
         }
         return Ok(narrowest(view, settings, &passing).unwrap_or(first));
     }
+    let busy = !reasons.is_empty()
+        && reasons.iter().all(|reason| match &reason.why {
+            placement::Why::Over(over) => {
+                !over.is_empty() && over.iter().all(|over| !matches!(over, Over::Disk { .. }))
+            }
+            placement::Why::Offline => false,
+        });
     for reason in reasons {
         refused.insert(reason.machine, reason.text(&name(settings, reason.machine)));
     }
@@ -395,6 +402,7 @@ fn pick(
         all_kept: !reasons.is_empty() && kept_on.len() == reasons.len(),
         reasons,
         kept_for: kept_names,
+        busy,
     })
 }
 

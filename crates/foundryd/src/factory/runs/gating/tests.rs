@@ -14111,7 +14111,7 @@ mod a_busy_fleet_makes_the_gate_wait {
         let mut slots = open_slots();
         let step = advance(&rig.ctx(), &run, &shared(), &mut slots).unwrap();
         let reason = waits(step, "no machine can take the gate: ");
-        assert!(reason.contains("load 2 over limit 1"), "{reason}");
+        assert!(reason.contains("load 2.0 over limit 1.0"), "{reason}");
         assert_eq!(slots.gates_free, 1);
         nothing_was_counted_or_placed(&rig, &run);
     }
@@ -14140,7 +14140,7 @@ mod a_busy_fleet_makes_the_gate_wait {
         let mut slots = open_slots();
         let step = advance(&rig.ctx(), &run, &shared(), &mut slots).unwrap();
         let reason = waits(step, "no machine can review now: ");
-        assert!(reason.contains("load 2 over limit 1"), "{reason}");
+        assert!(reason.contains("load 2.0 over limit 1.0"), "{reason}");
         assert_eq!(slots.gates_free, 1);
         assert!(!has_step(&rig, &run, "review-could-not-run "));
         assert!(!has_step(&rig, &run, "review-requested"));
