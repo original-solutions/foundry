@@ -5454,6 +5454,10 @@ exec "$agent" "$@""#;
                 state,
                 name: None,
                 since: None,
+                folder: None,
+                conversation: None,
+                transcript: None,
+                resumed_from: None,
             },
         };
         for state in [

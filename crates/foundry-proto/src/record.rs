@@ -60,6 +60,18 @@ pub struct Session {
     pub name: Option<String>,
     #[serde(default)]
     pub since: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub conversation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub transcript: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub resumed_from: Option<SessionId>,
 }
 
 impl Record<Session> {
@@ -262,6 +274,10 @@ pub(crate) mod tests {
                 state: SessionState::WaitingForYou,
                 name: Some("tidy the cart".into()),
                 since: Some(1_764_547_200_000),
+                folder: None,
+                conversation: None,
+                transcript: None,
+                resumed_from: None,
             },
         }
     }
@@ -605,6 +621,10 @@ pub(crate) mod tests {
                         state: SessionState::WaitingForYou,
                         name: None,
                         since: None,
+                        folder: None,
+                        conversation: None,
+                        transcript: None,
+                        resumed_from: None,
                     },
                 }),
             ),

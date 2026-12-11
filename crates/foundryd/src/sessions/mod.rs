@@ -721,6 +721,10 @@ impl Inner {
                 state: SessionState::Starting,
                 name: None,
                 since: Some(wall_ms()),
+                folder: None,
+                conversation: None,
+                transcript: None,
+                resumed_from: None,
             }),
             activity,
             started: watch::Sender::new(None),
@@ -1952,6 +1956,10 @@ mod adopt_tests {
                 state: seed.state,
                 name: seed.name.map(str::to_owned),
                 since: None,
+                folder: None,
+                conversation: None,
+                transcript: None,
+                resumed_from: None,
             },
         }));
         for record in &records {
@@ -2333,6 +2341,10 @@ mod adopt_tests {
                     state: SessionState::Working,
                     name: None,
                     since: None,
+                    folder: None,
+                    conversation: None,
+                    transcript: None,
+                    resumed_from: None,
                 },
             });
             store.apply(&session, me).unwrap();

@@ -63,6 +63,10 @@ fn session(owner: MachineId, version: u64) -> AnyRecord {
             state: SessionState::Working,
             name: None,
             since: None,
+            folder: None,
+            conversation: None,
+            transcript: None,
+            resumed_from: None,
         },
     })
 }
@@ -1196,6 +1200,10 @@ fn live_session_count_counts_only_live_sessions_of_that_owner() {
                     state,
                     name: None,
                     since: None,
+                    folder: None,
+                    conversation: None,
+                    transcript: None,
+                    resumed_from: None,
                 },
             })
         };
@@ -4889,6 +4897,10 @@ mod perf_indexes {
                         state,
                         name: None,
                         since: None,
+                        folder: None,
+                        conversation: None,
+                        transcript: None,
+                        resumed_from: None,
                     },
                 };
                 want += u32::from(record.is_live());
