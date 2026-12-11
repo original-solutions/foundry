@@ -134,17 +134,7 @@ impl Workspaces {
             }
             Err(_) => false,
         };
-        let unpushed = self
-            .inner
-            .git(
-                worktree,
-                "rev-list",
-                ["--count", "HEAD", "--not", "--remotes", "--"],
-            )
-            .await?
-            .trim()
-            .parse()
-            .unwrap_or(0);
+        let unpushed = self.inner.unpushed(worktree).await?.unwrap_or(0);
         let (pr, unreachable) = if pushed {
             match self.inner.gh_pull_requests(worktree, &body.branch).await {
                 Some(listed) if listed.is_empty() => (None, false),
@@ -220,7 +210,42 @@ impl super::Inner {
 
     /// The pull requests whose head branch is named `branch`, newest first, each with its head
     /// commit, asked of GitHub with `gh` in `worktree`: `None` when `gh` could not answer.
-    async fn gh_pull_requests(
+    pub(super) async fn unpushed(
+        &self,
+        worktree: &std::path::Path,
+    ) -> Result<Option<u64>, WorkspaceError> {
+        Ok(self
+            .git(
+                worktree,
+                "rev-list",
+                ["--count", "HEAD", "--not", "--remotes", "--"],
+            )
+            .await?
+            .trim()
+            .parse()
+            .ok())
+    }
+
+    pub(super) async fn on_a_remote(
+        &self,
+        worktree: &std::path::Path,
+        branch: &str,
+    ) -> Result<bool, WorkspaceError> {
+        let refs = self
+            .git(
+                worktree,
+                "for-each-ref",
+                ["--format=%(refname)", "refs/remotes/"],
+            )
+            .await?;
+        Ok(refs.lines().any(|name| {
+            name.strip_prefix("refs/remotes/")
+                .and_then(|name| name.split_once('/'))
+                .is_some_and(|(_, name)| name == branch)
+        }))
+    }
+
+    pub(super) async fn gh_pull_requests(
         &self,
         worktree: &std::path::Path,
         branch: &str,

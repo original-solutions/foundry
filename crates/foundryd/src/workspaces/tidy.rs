@@ -9,6 +9,7 @@ use foundry_proto::state::{SessionState, TerminalState};
 
 use super::{Inner, PrState, WorkspaceError, Workspaces, delete_in_background};
 use crate::clock::Clock;
+use crate::secrets::redact;
 use crate::sessions::Sessions;
 use crate::store::{Store, StoreError};
 
@@ -66,7 +67,7 @@ impl ArchiveRefusals {
 
 struct Found {
     last_change: u64,
-    bare: bool,
+    unattended: bool,
 }
 
 enum Settled {
@@ -127,7 +128,14 @@ impl Tidy {
                 .is_some_and(|f| f.last_change == quiet.last_change)
         });
         let mut refused = Vec::new();
-        for (id, Found { last_change, bare }) in found {
+        for (
+            id,
+            Found {
+                last_change,
+                unattended,
+            },
+        ) in found
+        {
             let quiet = self.quiet.entry(id).or_insert(Quiet {
                 since: now,
                 last_change,
@@ -136,8 +144,8 @@ impl Tidy {
             let quiet_for = now.saturating_sub(quiet.since);
             let clear = quiet_for >= BUILD_QUIET_FOR && !quiet.caches_cleared;
             if quiet_for >= MERGED_QUIET_FOR {
-                let unshipped = bare && quiet_for >= UNSHIPPED_QUIET_FOR;
-                match self.archive_if_done(id, last_change, unshipped).await {
+                let unattended = unattended && quiet_for >= UNSHIPPED_QUIET_FOR;
+                match self.archive_if_done(id, last_change, unattended).await {
                     Settled::Archived => {
                         self.quiet.remove(&id);
                         continue;
@@ -176,7 +184,6 @@ impl Tidy {
                 let with_sessions: HashSet<WorkspaceId> = store
                     .sessions_of(me)?
                     .into_iter()
-                    .filter(|s| !s.deleted)
                     .map(|s| s.body.workspace)
                     .collect();
                 for workspace in store.live_workspaces()? {
@@ -185,13 +192,12 @@ impl Tidy {
                         continue;
                     }
                     let mut busy = false;
-                    let mut bare = !with_sessions.contains(&id);
+                    let unattended = !with_sessions.contains(&id);
                     let terminals = terminals.remove(&id).unwrap_or_default();
                     for terminal in &terminals {
                         if terminal.deleted || terminal.body.state != TerminalState::Running {
                             continue;
                         }
-                        bare = false;
                         let idle = store.session_on(terminal.body.id)?.is_some_and(|s| {
                             s.owner == me
                                 && !s.deleted
@@ -206,7 +212,13 @@ impl Tidy {
                     }
                     if !busy {
                         let last_change = last_change(store, id, &terminals)?;
-                        quiet.insert(id, Found { last_change, bare });
+                        quiet.insert(
+                            id,
+                            Found {
+                                last_change,
+                                unattended,
+                            },
+                        );
                     }
                 }
                 Ok(quiet)
@@ -214,30 +226,36 @@ impl Tidy {
             .await
     }
 
-    async fn archive_if_done(&self, id: WorkspaceId, last_change: u64, unshipped: bool) -> Settled {
-        let shipping = match self.workspaces.shipping(id).await {
+    async fn archive_if_done(
+        &self,
+        id: WorkspaceId,
+        last_change: u64,
+        unattended: bool,
+    ) -> Settled {
+        let mut shipping = match self.workspaces.shipping(id).await {
             Ok(shipping) => shipping,
+            Err(error) if unattended => return self.refused(id, &error),
             Err(error) => {
                 tracing::debug!(workspace = %id, %error, "a quiet workspace's pull request could not be read");
-                return self.refused(id, unshipped, error);
+                return Settled::Kept;
             }
         };
-        match shipping.pr.as_ref().map(|pr| pr.state) {
-            Some(PrState::Merged) => {
-                return self.archive_if_merged(id, last_change, shipping).await;
+        match shipping.pr.take() {
+            Some(pr) if pr.state == PrState::Merged => {
+                return self
+                    .archive_if_merged(id, last_change, shipping, pr.head)
+                    .await;
             }
-            Some(PrState::Open) => return Settled::Kept,
-            Some(PrState::Closed) | None => {}
+            Some(pr) if pr.state == PrState::Open => return Settled::Kept,
+            _ => {}
         }
-        if !unshipped {
+        if !unattended {
             return Settled::Kept;
         }
-        if shipping.unreachable {
-            return self.refused(
-                id,
-                unshipped,
-                WorkspaceError::PullRequestUnknown(shipping.branch),
-            );
+        match self.workspaces.open_by_name(id).await {
+            Ok(false) => {}
+            Ok(true) => return Settled::Kept,
+            Err(error) => return self.refused(id, &error),
         }
         let running = self.running.clone();
         match self
@@ -255,20 +273,18 @@ impl Tidy {
                 );
                 Settled::Archived
             }
-            Err(error) => self.refused(id, unshipped, error),
+            Err(error) => self.refused(id, &error),
         }
     }
 
-    fn refused(&self, id: WorkspaceId, unshipped: bool, error: WorkspaceError) -> Settled {
-        if !unshipped {
-            return Settled::Kept;
-        }
+    fn refused(&self, id: WorkspaceId, error: &WorkspaceError) -> Settled {
+        let reason = redact(&error.to_string());
         tracing::info!(
             workspace = %id,
-            %error,
+            %reason,
             "a workspace with nothing left in it is kept after a quiet day"
         );
-        Settled::Refused(error.to_string())
+        Settled::Refused(reason)
     }
 
     async fn archive_if_merged(
@@ -276,17 +292,12 @@ impl Tidy {
         id: WorkspaceId,
         last_change: u64,
         shipping: super::Shipping,
+        head: String,
     ) -> Settled {
-        let Some(pr) = shipping.pr.filter(|pr| pr.state == PrState::Merged) else {
-            return Settled::Kept;
-        };
         if !shipping.pushed || shipping.unpushed > 0 {
             return Settled::Kept;
         }
-        let quiet = QuietArchive::Merged {
-            last_change,
-            head: pr.head,
-        };
+        let quiet = QuietArchive::Merged { last_change, head };
         let running = self.running.clone();
         match self
             .workspaces
@@ -339,6 +350,18 @@ impl Workspaces {
             inner.archive(id, false, running, Some(quiet)).await
         })
         .await
+    }
+
+    pub(super) async fn open_by_name(&self, id: WorkspaceId) -> Result<bool, WorkspaceError> {
+        let body = self.inner.live(id).await?;
+        let worktree = self.inner.folder(&body).await;
+        if !self.inner.on_a_remote(&worktree, &body.branch).await? {
+            return Ok(false);
+        }
+        match self.inner.gh_pull_requests(&worktree, &body.branch).await {
+            Some(listed) => Ok(listed.iter().any(|pr| pr.state == PrState::Open)),
+            None => Err(WorkspaceError::PullRequestUnknown(body.branch)),
+        }
     }
 
     pub(super) async fn clear_caches(
@@ -429,14 +452,8 @@ impl Inner {
         let on = self
             .git(worktree, "rev-parse", ["--symbolic-full-name", "HEAD"])
             .await?;
-        let ahead = self
-            .git(
-                worktree,
-                "rev-list",
-                ["--count", "HEAD", "--not", "--remotes", "--"],
-            )
-            .await?;
-        if on.trim() == format!("refs/heads/{branch}") && ahead.trim() == "0" {
+        if on.trim() == format!("refs/heads/{branch}") && self.unpushed(worktree).await? == Some(0)
+        {
             Ok(())
         } else {
             Err(WorkspaceError::OffUpstream(branch.to_owned()))

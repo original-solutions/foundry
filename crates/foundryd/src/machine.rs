@@ -217,6 +217,20 @@ fn write_sample_with(
     )
 }
 
+const REFUSALS_AT_MOST: usize = 20;
+const REASON_AT_MOST: usize = 240;
+
+fn cut(reason: String) -> String {
+    if reason.len() <= REASON_AT_MOST {
+        return reason;
+    }
+    let mut end = REASON_AT_MOST - '…'.len_utf8();
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &reason[..end])
+}
+
 fn store_sample(
     store: &Mutex<Store>,
     me: MachineId,
@@ -231,11 +245,17 @@ fn store_sample(
     let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
     let mut kept = Vec::new();
     for refused in archive_refused {
+        if kept.len() == REFUSALS_AT_MOST {
+            break;
+        }
         if store
             .workspace(refused.workspace)?
             .is_some_and(|w| w.owner == me && !w.deleted)
         {
-            kept.push(refused);
+            kept.push(ArchiveRefused {
+                reason: cut(refused.reason),
+                ..refused
+            });
         }
     }
     let body = MachineSample {
@@ -649,8 +669,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
         let me = MachineId::random();
-        let mut workspaces: Vec<WorkspaceId> =
-            (0..25).map(|_| put_workspace(&mut store, me, false)).collect();
+        let mut workspaces: Vec<WorkspaceId> = (0..25)
+            .map(|_| put_workspace(&mut store, me, false))
+            .collect();
         workspaces.sort();
         let long = format!("archive refused: uncommitted files {}", "é".repeat(400));
         let store = Mutex::new(store);
