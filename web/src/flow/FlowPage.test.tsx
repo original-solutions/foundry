@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
@@ -722,7 +722,11 @@ describe("flow PR reads", () => {
     );
   }
 
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    focusManager.setFocused(undefined);
+    onlineManager.setOnline(true);
+  });
 
   it("reads a manual workspace's PR once for every caller, and again only when its records' version changes", async () => {
     const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
@@ -732,9 +736,10 @@ describe("flow PR reads", () => {
     fireEvent.click(screen.getByRole("button", { name: "Rerender" }));
     fireEvent.click(screen.getByRole("button", { name: "Mount" }));
     act(() => {
-      window.dispatchEvent(new Event("focus"));
-      document.dispatchEvent(new Event("visibilitychange"));
-      window.dispatchEvent(new Event("online"));
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
     });
     await new Promise((r) => setTimeout(r, 20));
     expect(reads("w1")).toBe(1);
