@@ -995,4 +995,90 @@ mod tests {
             assert_eq!(request_body("", 3, ""), "\n\n## Issue #3\n\n");
         }
     }
+
+    mod shared_result_file {
+        use super::*;
+        use crate::workspaces::review_result::{
+            COMMIT_LINE, DONE, EXIT_LINE, FILE_CHANGED, FINDING_LINE, HANDED_OFF, LAST_LINE,
+            NO_CHANGE, OPEN, STALE, STATE_LINE,
+        };
+
+        fn shared(exit: i64, findings: &[&str], last: Option<&str>) -> String {
+            let mut text = format!("{COMMIT_LINE}{GATED}\n{EXIT_LINE}{exit}\n{STATE_LINE}none\n");
+            for finding in findings {
+                text.push_str(&format!("{FINDING_LINE}{finding}\n"));
+            }
+            if let Some(last) = last {
+                text.push_str(&format!("{LAST_LINE}{last}\n"));
+            }
+            text
+        }
+
+        #[test]
+        fn the_prefixes_are_the_lines_p2b_names() {
+            assert_eq!(
+                [COMMIT_LINE, EXIT_LINE, STATE_LINE, FINDING_LINE, LAST_LINE],
+                [
+                    "commit: ",
+                    "exit: ",
+                    "review-gate-state: ",
+                    "finding: ",
+                    "last: "
+                ]
+            );
+        }
+
+        #[test]
+        fn a_file_written_with_the_shared_lines_is_read_by_the_shared_codes() {
+            assert_eq!(
+                decide(&shared(
+                    i64::from(DONE),
+                    &[],
+                    Some(&last("done", 2, (0, 0)))
+                )),
+                Some(Outcome::Pass(saved("done", 2, (0, 0))))
+            );
+            assert_eq!(
+                decide(&shared(
+                    i64::from(OPEN),
+                    &["F1"],
+                    Some(&last("open", 2, (1, 0)))
+                )),
+                Some(Outcome::Findings {
+                    saved: saved("open", 2, (1, 0)),
+                    findings: vec!["F1".to_string()],
+                })
+            );
+            assert_eq!(
+                decide(&shared(i64::from(HANDED_OFF), &[], None)),
+                Some(Outcome::HandedOff)
+            );
+            assert_eq!(
+                decide(&shared(i64::from(FILE_CHANGED), &[], None)),
+                Some(Outcome::FileChanged)
+            );
+            assert_eq!(
+                decide(&shared(i64::from(NO_CHANGE), &[], None)),
+                Some(Outcome::NoChange)
+            );
+            assert_eq!(
+                decide(&shared(i64::from(STALE), &[], None)),
+                Some(Outcome::CouldNotRun { saved: None })
+            );
+        }
+
+        #[test]
+        fn an_exit_outside_the_codes_type_still_parses_and_could_not_run() {
+            let done = last("done", 2, (0, 0));
+            let open = last("open", 2, (1, 0));
+            for (exit, last) in [(-1, &done), (300, &done), (256, &done), (266, &open)] {
+                let text = shared(exit, &[], Some(last));
+                assert_eq!(parse(text.as_bytes()).map(|file| file.exit), Some(exit));
+                assert!(
+                    matches!(decide(&text), Some(Outcome::CouldNotRun { saved: Some(_) })),
+                    "exit {exit}"
+                );
+            }
+        }
+    }
 }

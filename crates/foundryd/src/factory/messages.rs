@@ -2223,6 +2223,36 @@ mod tests {
         }
     }
 
+    mod listed_then_more {
+        use super::*;
+
+        fn listed(entries: &[&str], total: usize) -> String {
+            let mut text = String::from("head");
+            list_then_more(
+                &mut text,
+                entries.iter().map(|entry| format!("\n{entry}")),
+                total,
+            );
+            text
+        }
+
+        #[test]
+        fn the_listed_entries_then_how_many_more() {
+            assert_eq!(listed(&["a", "b"], 5), "head\na\nb\n\nand 3 more");
+        }
+
+        #[test]
+        fn every_entry_listed_says_no_more() {
+            assert_eq!(listed(&["a", "b"], 2), "head\na\nb");
+        }
+
+        #[test]
+        fn nothing_listed_counts_them_all() {
+            assert_eq!(listed(&[], 3), "head\n\nand 3 more");
+            assert_eq!(listed(&[], 0), "head");
+        }
+    }
+
     mod review_send_back {
         use super::*;
         use crate::factory::gate_spend::Open;

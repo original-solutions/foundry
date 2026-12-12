@@ -5221,4 +5221,171 @@ exit 0
             }
         }
     }
+
+    mod result_file_round_trip {
+        use foundryd::factory::gate_spend::Open;
+        use foundryd::factory::review::{self as reader, Outcome, Round, Saved};
+        use foundryd::workspaces::review_result::{
+            BRANCH_FAILED, DIFF_FAILED, DONE, FILE_CHANGED, HANDED_OFF, INCOMPLETE, NO_CHANGE,
+            NOT_STARTED, OPEN, POST_FAILED, REVIEW_FAILED, STALE, STATE_FAILED, TIMED_OUT,
+            WRITE_FAILED,
+        };
+
+        use super::*;
+
+        const HEAD: &str = "4f1c2d3e5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d";
+
+        const CODES: [u8; 15] = [
+            DONE,
+            NOT_STARTED,
+            DIFF_FAILED,
+            STATE_FAILED,
+            BRANCH_FAILED,
+            REVIEW_FAILED,
+            POST_FAILED,
+            TIMED_OUT,
+            WRITE_FAILED,
+            OPEN,
+            INCOMPLETE,
+            HANDED_OFF,
+            FILE_CHANGED,
+            NO_CHANGE,
+            STALE,
+        ];
+
+        fn done_round() -> Posted {
+            let verdict: Verdict = serde_json::from_value(json!({
+                "status": "done",
+                "round": 3,
+                "score": 5,
+                "head": HEAD,
+                "counts": {"blocker": 0, "action": 0, "settled": 1},
+                "findings": [],
+            }))
+            .unwrap();
+            summary(&verdict, DONE, URL)
+        }
+
+        fn open_round() -> Posted {
+            let verdict: Verdict = serde_json::from_value(json!({
+                "status": "open",
+                "round": 3,
+                "score": 3,
+                "head": HEAD,
+                "findings": [
+                    {"id": "F1", "severity": "blocker", "status": "open", "title": "two lines", "fix": "do this", "sites": [{"file": "src/a.rs", "line": 12}]},
+                    {"id": "F2", "severity": "action", "status": "open", "title": "no site", "fix": "add one"},
+                    {"id": "F3", "severity": "action", "status": "settled", "title": "kept", "fix": "none"},
+                ],
+            }))
+            .unwrap();
+            summary(&verdict, OPEN, URL)
+        }
+
+        fn saved(status: &str, score: &str, open: (u64, u64)) -> Saved {
+            Saved {
+                status: status.to_string(),
+                round: 3,
+                score: score.to_string(),
+                head: HEAD.to_string(),
+                open: Open {
+                    blockers: open.0,
+                    actions: open.1,
+                },
+                settled: 1,
+                comment: URL.to_string(),
+            }
+        }
+
+        fn states() -> Vec<Option<String>> {
+            let state: State = serde_json::from_value(json!({
+                "round": 2,
+                "head": HEAD,
+                "findings": [{"severity": "action", "status": "settled"}],
+            }))
+            .unwrap();
+            vec![None, Some(state_line(None)), Some(state_line(Some(&state)))]
+        }
+
+        fn expected(code: u8, round: Option<&str>, findings: &[String]) -> Option<Outcome> {
+            let last = match round {
+                Some("done") => Some(saved("done", "5", (0, 0))),
+                Some(_) => Some(saved("open", "3", (1, 1))),
+                None => None,
+            };
+            match code {
+                HANDED_OFF => Some(Outcome::HandedOff),
+                FILE_CHANGED => Some(Outcome::FileChanged),
+                NO_CHANGE => Some(Outcome::NoChange),
+                DONE => last.filter(|_| round == Some("done")).map(Outcome::Pass),
+                OPEN => last
+                    .filter(|_| round == Some("open"))
+                    .map(|saved| Outcome::Findings {
+                        saved,
+                        findings: findings.to_vec(),
+                    }),
+                _ => Some(Outcome::CouldNotRun { saved: last }),
+            }
+        }
+
+        #[test]
+        fn the_codes_are_one_table_of_fifteen_distinct_values() {
+            let mut sorted = CODES.to_vec();
+            sorted.sort_unstable();
+            sorted.dedup();
+            assert_eq!(sorted.len(), 15);
+            assert_eq!((DONE, OPEN, STALE), (0, 10, 15));
+        }
+
+        #[test]
+        fn every_file_the_writer_renders_is_read_to_the_outcome_its_code_names() {
+            let round = Round {
+                gated: HEAD,
+                head: HEAD,
+                state_must_name: None,
+            };
+            for code in CODES {
+                for state in states() {
+                    let rounds = [
+                        (None, Vec::new(), None),
+                        (Some("done"), Vec::new(), Some(done_round().last)),
+                        {
+                            let open = open_round();
+                            assert_eq!(open.findings.len(), 2);
+                            (Some("open"), open.findings, Some(open.last))
+                        },
+                    ];
+                    for (status, findings, last) in rounds {
+                        let ended = Ended {
+                            code,
+                            state: state.clone(),
+                            findings: findings.clone(),
+                            last,
+                        };
+                        let text = ended.render(HEAD);
+                        let file = reader::parse(text.as_bytes())
+                            .unwrap_or_else(|| panic!("does not parse: {text}"));
+                        assert_eq!(file.exit, i64::from(code), "{text}");
+                        assert_eq!(file.findings, findings, "{text}");
+                        assert_eq!(
+                            reader::verdict(text.as_bytes(), &round),
+                            expected(code, status, &findings),
+                            "{text}"
+                        );
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn the_review_step_writes_what_it_reads_back() {
+            for code in CODES {
+                let text = format!("{COMMIT_LINE}{HEAD}\n{EXIT_LINE}{code}\n");
+                assert_eq!(parse_reviewed(&text, HEAD), Some(code));
+                assert_eq!(Ended::before_state(code).render(HEAD), text);
+                let file = reader::parse(text.as_bytes()).unwrap();
+                assert_eq!((file.commit.as_str(), file.exit), (HEAD, i64::from(code)));
+            }
+        }
+    }
 }
