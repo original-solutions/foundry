@@ -6167,6 +6167,26 @@ mod tests {
         }
 
         #[test]
+        fn an_unlisted_workspace_whose_session_has_ended_is_left_with_no_call() {
+            for state in [SessionState::Finished, SessionState::Failed] {
+                let (mut rig, run) = claimed_at("vims");
+                rig.view = StoreView::builder()
+                    .online(machine())
+                    .session(session_record(
+                        machine(),
+                        session_id(SESSION).unwrap(),
+                        ws(),
+                        state,
+                    ))
+                    .build();
+                rig.worker
+                    .on_end_sessions(Err(WorkerError::Unreachable("refused".into())));
+                wind_up(&rig, &run).unwrap();
+                left_with_no_call(&rig, &run);
+            }
+        }
+
+        #[test]
         fn a_workspace_the_fleet_shows_archived_is_not_asked_to_end_its_sessions() {
             let (mut rig, run) = orphaned_in_triage();
             let mut gone = workspace_record(machine(), ws(), "fac/8-1");
