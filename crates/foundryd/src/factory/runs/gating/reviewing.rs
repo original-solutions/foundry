@@ -1,8 +1,8 @@
 use super::{
-    Archive, Gate, GateStep, Kind, Log, Mode, Req, ReqKind, end_live_in, end_session_in, live,
-    session_shown,
+    Archive, Gate, GateStep, Kind, LEFT_GONE, LEFT_UNREACHABLE, Log, Mode, Req, ReqKind,
+    end_live_in, end_session_in, live, session_shown,
 };
-use foundry_proto::ids::{MachineId, WorkspaceId};
+use foundry_proto::ids::WorkspaceId;
 use foundry_proto::messages::REVIEW_SESSION_SINCE;
 use foundry_proto::state::TerminalState;
 
@@ -14,7 +14,7 @@ use crate::factory::ledger::steps::Step;
 use crate::factory::messages::{self, Message, prepare_output_tail};
 use crate::factory::placing::{self, Slots};
 use crate::factory::review::{self, Outcome, Saved, Stuck};
-use crate::factory::runs::progress::PassRecord;
+use crate::factory::runs::progress::{PassRecord, parse_machine};
 use crate::factory::runs::{RunError, Stop, workspace_id};
 use crate::factory::text::short_sha;
 use crate::factory::worker::{
@@ -77,6 +77,11 @@ impl Gate<'_, '_> {
             return self.finish_pass(pass, true);
         }
         let (_, log) = self.fresh()?;
+        let log = if self.end_left_rounds(&log)? {
+            self.fresh()?.1
+        } else {
+            log
+        };
         if log.passed_review(pass.attempt, &pass.sha).is_some() {
             return self.finish_pass(pass, true);
         }
@@ -141,6 +146,40 @@ impl Gate<'_, '_> {
         self.read_placed(ReqKind::Review, req, slots, true)
     }
 
+    fn end_left_rounds(&self, log: &Log) -> Result<bool, RunError> {
+        let mut ended = false;
+        for req in log.reviews.reqs.iter().filter(|req| {
+            req.session
+                && !req.archived
+                && req.ended.is_none()
+                && matches!(req.left.as_deref(), Some(LEFT_GONE | LEFT_UNREACHABLE))
+        }) {
+            let (Some(created), Some(machine)) =
+                (req.created.as_deref(), parse_machine(&req.machine))
+            else {
+                continue;
+            };
+            if self.ctx.view.unreachable_for(Target::Machine(machine)) >= gate::MACHINE_GONE_AFTER {
+                continue;
+            }
+            match self.ctx.end_sessions(workspace_id(created)?) {
+                Ok(()) => {}
+                Err(RunError::Worker(WorkerError::Failed(said))) if super::not_live(&said) => {}
+                Err(error @ RunError::LeaseLost(_)) => return Err(error),
+                Err(_) => continue,
+            }
+            self.write(&Step::GateArchived { k: req.k }, "gate-archived", None)?;
+            ended = true;
+        }
+        Ok(ended)
+    }
+
+    fn speaks_below_review_session(&self, machine: &str) -> Option<u16> {
+        parse_machine(machine)
+            .and_then(|machine| self.ctx.view.protocol(Target::Machine(machine)))
+            .filter(|speaks| *speaks < REVIEW_SESSION_SINCE)
+    }
+
     fn reviews_apart(&self, gate_req: &Req, log: &Log, attempt: u32) -> bool {
         if let Some(req) = log
             .reviews
@@ -151,17 +190,12 @@ impl Gate<'_, '_> {
         {
             return !req.session;
         }
-        let Some(machine) = uuid::Uuid::parse_str(&gate_req.machine)
-            .ok()
-            .map(|id| Target::Machine(MachineId(id)))
-        else {
+        let Some(machine) = parse_machine(&gate_req.machine) else {
             return false;
         };
-        self.ctx
-            .view
-            .protocol(machine)
-            .is_some_and(|speaks| speaks < REVIEW_SESSION_SINCE)
-            || self.ctx.view.unreachable_for(machine) >= gate::MACHINE_GONE_AFTER
+        self.speaks_below_review_session(&gate_req.machine)
+            .is_some()
+            || self.ctx.view.unreachable_for(Target::Machine(machine)) >= gate::MACHINE_GONE_AFTER
     }
 
     fn review_in_session(
@@ -290,16 +324,13 @@ impl Gate<'_, '_> {
 
     fn session_machine_gone(&self, req: &Req, log: &Log) -> Result<GateStep, RunError> {
         let ctx = self.ctx;
-        let gone = uuid::Uuid::parse_str(&req.machine)
-            .ok()
-            .map(MachineId)
-            .and_then(|machine| {
-                gate::could_not_run(
-                    None,
-                    ctx.view.unreachable_for(Target::Machine(machine)),
-                    None,
-                )
-            });
+        let gone = parse_machine(&req.machine).and_then(|machine| {
+            gate::could_not_run(
+                None,
+                ctx.view.unreachable_for(Target::Machine(machine)),
+                None,
+            )
+        });
         match gone {
             Some(reason) => {
                 self.could_not_run_as(ReqKind::Review, log, req.attempt, req.k, &reason, None)
@@ -315,11 +346,7 @@ impl Gate<'_, '_> {
         log: &Log,
     ) -> Result<GateStep, RunError> {
         let ctx = self.ctx;
-        let machine = uuid::Uuid::parse_str(&req.machine).ok().map(MachineId);
-        if let Some(speaks) =
-            machine.and_then(|machine| ctx.view.protocol(Target::Machine(machine)))
-            && speaks < REVIEW_SESSION_SINCE
-        {
+        if let Some(speaks) = self.speaks_below_review_session(&req.machine) {
             return self.could_not_run_as(
                 ReqKind::Review,
                 log,

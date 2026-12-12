@@ -141,6 +141,9 @@ impl RoundHost for LiveHost {
         Box::pin(async move {
             workspaces
                 .start_in(workspace, move |worktree| async move {
+                    if stopped.load(Ordering::SeqCst) {
+                        return Err(Failed::Stopped);
+                    }
                     let session = sessions
                         .start_review_session(workspace, &worktree, start, first)
                         .await
@@ -189,11 +192,15 @@ impl Phase {
     }
 }
 
+struct Progress {
+    phase: Phase,
+    why: Option<String>,
+}
+
 struct Round {
     head: String,
     k: u32,
-    phase: Arc<Mutex<Phase>>,
-    why: Arc<Mutex<Option<String>>>,
+    progress: Arc<Mutex<Progress>>,
     stopped: Arc<AtomicBool>,
     task: JoinHandle<()>,
 }
@@ -205,9 +212,10 @@ impl Round {
     }
 
     fn read(&self) -> ReviewRead {
+        let progress = lock(&self.progress);
         ReviewRead {
-            state: lock(&self.phase).state(),
-            why: lock(&self.why).clone(),
+            state: progress.phase.state(),
+            why: progress.why.clone(),
         }
     }
 }
@@ -279,8 +287,10 @@ impl Rounds {
         if let Some(old) = rounds.remove(&workspace) {
             old.stop();
         }
-        let phase = Arc::new(Mutex::new(Phase::Preparing));
-        let why = Arc::new(Mutex::new(None));
+        let progress = Arc::new(Mutex::new(Progress {
+            phase: Phase::Preparing,
+            why: None,
+        }));
         let stopped = Arc::new(AtomicBool::new(false));
         let (head, k) = (review.head.clone(), review.k);
         let task = tokio::spawn(run(Job {
@@ -290,8 +300,7 @@ impl Rounds {
             effort,
             review,
             host: self.host.clone(),
-            phase: phase.clone(),
-            why: why.clone(),
+            progress: progress.clone(),
             stopped: stopped.clone(),
             limit: self.limit,
         }));
@@ -300,8 +309,7 @@ impl Rounds {
             Round {
                 head,
                 k,
-                phase,
-                why,
+                progress,
                 stopped,
                 task,
             },
@@ -316,20 +324,21 @@ struct Job {
     effort: String,
     review: ReviewSetup,
     host: Arc<dyn RoundHost>,
-    phase: Arc<Mutex<Phase>>,
-    why: Arc<Mutex<Option<String>>>,
+    progress: Arc<Mutex<Progress>>,
     stopped: Arc<AtomicBool>,
     limit: Duration,
 }
 
 impl Job {
     fn set(&self, phase: Phase) {
-        *lock(&self.phase) = phase;
+        lock(&self.progress).phase = phase;
     }
 
     fn ends(&self, phase: Phase, why: &str) {
-        *lock(&self.why) = Some(why.to_owned());
-        self.set(phase);
+        *lock(&self.progress) = Progress {
+            phase,
+            why: Some(why.to_owned()),
+        };
     }
 }
 

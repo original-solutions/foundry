@@ -296,12 +296,23 @@ fn review_started(answer: &Answer) -> Result<(), WorkerError> {
     }
 }
 
+const REVIEW_WHY_CHARS: usize = 200;
+
 fn review_state_read(answer: &Answer) -> Result<ReviewRead, WorkerError> {
     if !success(answer) {
         return Err(WorkerError::Failed(reason(answer)));
     }
-    serde_json::from_slice::<ReviewRead>(&answer.body).map_err(|e| {
+    let read = serde_json::from_slice::<ReviewRead>(&answer.body).map_err(|e| {
         WorkerError::Failed(format!("the machine's answer is not a review state: {e}"))
+    })?;
+    Ok(ReviewRead {
+        why: read.why.map(|why| {
+            crate::secrets::redact(&why)
+                .chars()
+                .take(REVIEW_WHY_CHARS)
+                .collect()
+        }),
+        ..read
     })
 }
 

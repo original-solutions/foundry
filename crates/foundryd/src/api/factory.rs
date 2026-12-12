@@ -2557,6 +2557,15 @@ mod review_session {
         held.prepares.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    async fn prepared(held: &Held, count: usize) {
+        for _ in 0..200 {
+            if prepares(held) >= count {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
     #[tokio::test]
     async fn a_start_on_an_owned_workspace_is_202_and_begins_one_round_per_head_and_k() {
         let dir = tempfile::tempdir().unwrap();
@@ -2576,13 +2585,14 @@ mod review_session {
         let dir = tempfile::tempdir().unwrap();
         let (api, held, id) = owned(dir.path());
         answer(&api, Worker::Review(id), start_body(HEAD, TOKEN, "opus")).await;
+        prepared(&held, 1).await;
         let other = "89abcdef0123456789abcdef0123456789abcdef";
         let (status, said) =
             answer(&api, Worker::Review(id), start_body(other, TOKEN, "opus")).await;
         assert_eq!(status, StatusCode::ACCEPTED, "{said}");
         assert!(api.rounds.has(id, other, 1));
         assert!(!api.rounds.has(id, HEAD, 1));
-        tokio::task::yield_now().await;
+        prepared(&held, 2).await;
         assert_eq!(prepares(&held), 2);
     }
 
