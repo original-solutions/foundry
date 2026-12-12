@@ -5,7 +5,10 @@ use std::path::PathBuf;
 use foundry_proto::ids::WorkspaceId;
 use foundry_proto::record::Workspace;
 
-use super::{Inner, WorkspaceError, fold, legacy_able, same_folder, worktrees_in};
+use super::{
+    Inner, ONE_WORKER_PER_CORE, WorkspaceError, as_worktree, fold, holds_project, legacy_able,
+    same_folder, worktrees_in,
+};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Restored {
@@ -77,13 +80,7 @@ impl Inner {
         let project_lock = self.lock(project);
         let _held = project_lock.lock().await;
         let listed = self
-            .with_store(move |store| {
-                Ok(store
-                    .settings_shared()?
-                    .projects
-                    .iter()
-                    .any(|p| p.id == project))
-            })
+            .with_store(move |store| holds_project(store, project))
             .await?;
         if !listed {
             return Ok(Restored::Refused(Refusal::ProjectRemoved));
@@ -97,7 +94,13 @@ impl Inner {
             .git(&clone, "worktree", ["list", "--porcelain"])
             .await?;
         let listed = worktrees_in(&list);
-        if self.live_branch_of_another(project, &branch).await? {
+        let wanted = fold(&branch);
+        if self
+            .live_branches(project)
+            .await?
+            .iter()
+            .any(|live| fold(live) == wanted)
+        {
             return Ok(Restored::Refused(Refusal::BranchCheckedOut(branch)));
         }
         let mut added = false;
@@ -126,7 +129,7 @@ impl Inner {
                 &clone,
                 "-c",
                 [
-                    OsStr::new("checkout.workers=0"),
+                    OsStr::new(ONE_WORKER_PER_CORE),
                     OsStr::new("worktree"),
                     OsStr::new("add"),
                     OsStr::new("--quiet"),
@@ -136,16 +139,7 @@ impl Inner {
                 ],
             )
             .await
-            .map_err(|error| match error {
-                WorkspaceError::Git {
-                    command: "-c",
-                    stderr,
-                } => WorkspaceError::Git {
-                    command: "worktree",
-                    stderr,
-                },
-                error => error,
-            })?;
+            .map_err(as_worktree)?;
             added = true;
         }
         let written = self
@@ -172,20 +166,5 @@ impl Inner {
                 }
             }
         }
-    }
-
-    async fn live_branch_of_another(
-        &self,
-        project: foundry_proto::ids::ProjectId,
-        branch: &str,
-    ) -> Result<bool, WorkspaceError> {
-        let me = self.me;
-        let wanted = fold(branch);
-        self.with_store(move |store| {
-            Ok(store.live_workspaces()?.into_iter().any(|r| {
-                r.owner == me && r.body.project == project && fold(&r.body.branch) == wanted
-            }))
-        })
-        .await
     }
 }

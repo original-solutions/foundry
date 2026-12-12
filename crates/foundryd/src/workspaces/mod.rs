@@ -1473,12 +1473,7 @@ impl Inner {
         let project = body.project;
         let written = self
             .with_store(move |store| {
-                if !store
-                    .settings_shared()?
-                    .projects
-                    .iter()
-                    .any(|p| p.id == project)
-                {
+                if !holds_project(store, project)? {
                     return Ok(false);
                 }
                 store.write_own(|version| {
@@ -1497,6 +1492,20 @@ impl Inner {
         } else {
             Err(WorkspaceError::UnknownProject(project))
         }
+    }
+
+    async fn live_branches(&self, project: ProjectId) -> Result<Vec<String>, WorkspaceError> {
+        let me = self.me;
+        self.with_store(move |store| {
+            Ok(store
+                .live_workspaces()?
+                .into_iter()
+                .filter(|r| r.owner == me && r.body.project == project)
+                .map(|r| r.body.branch)
+                .filter(|branch| !branch.is_empty())
+                .collect())
+        })
+        .await
     }
 
     async fn write(&self, body: Workspace, deleted: bool) -> Result<(), WorkspaceError> {
@@ -1660,6 +1669,29 @@ impl Inner {
     fn removing(&self, id: WorkspaceId) -> bool {
         lock(&self.removing).contains(&id)
     }
+}
+
+const ONE_WORKER_PER_CORE: &str = "checkout.workers=0";
+
+fn as_worktree(error: WorkspaceError) -> WorkspaceError {
+    match error {
+        WorkspaceError::Git {
+            command: "-c",
+            stderr,
+        } => WorkspaceError::Git {
+            command: "worktree",
+            stderr,
+        },
+        error => error,
+    }
+}
+
+fn holds_project(store: &mut Store, project: ProjectId) -> Result<bool, StoreError> {
+    Ok(store
+        .settings_shared()?
+        .projects
+        .iter()
+        .any(|p| p.id == project))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
