@@ -106,15 +106,10 @@ function RowIcon({ terminal }: { terminal: FlowTerminal }) {
         <LucideSquareTerminal className={look} />
       </span>
     );
-  if (terminal.state === "working" || terminal.state === "starting")
-    return (
-      <span data-icon="loader" className="shrink-0">
-        <LucideLoader className={`${look} animate-spin`} />
-      </span>
-    );
+  const busy = terminal.state === "working" || terminal.state === "starting";
   return (
-    <span data-icon="terminal" className="shrink-0">
-      <LucideTerminal className={look} />
+    <span data-icon="loader" className="shrink-0">
+      <LucideLoader className={busy ? `${look} animate-spin` : look} />
     </span>
   );
 }
@@ -198,8 +193,11 @@ function TerminalRows({
                   <Link
                     to="/terminals/$terminalId"
                     params={{ terminalId: terminal.terminal }}
-                    className="ml-auto rounded-md border border-(--flow-border) px-2.5 py-1 text-(--flow-text) hover:border-(--flow-muted)"
+                    className="ml-auto flex items-center gap-1.5 rounded-md border border-(--flow-border) px-2.5 py-1 text-(--flow-text) hover:border-(--flow-muted)"
                   >
+                    <span data-icon="terminal" aria-hidden>
+                      <LucideTerminal className="size-3.5" />
+                    </span>
                     Attach
                   </Link>
                 </div>

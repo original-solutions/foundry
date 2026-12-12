@@ -255,6 +255,13 @@ describe("flow peek workspace", () => {
     expect(panesShown[0].dataset.look).toBe("flow");
     expect(panes.seen.at(-1)).toMatchObject({ id: "t3", here: true, workspace: "w1", changesOf: "w1" });
     expect(screen.getByRole("link", { name: "Attach" }).getAttribute("href")).toBe("/terminals/t3");
+    expect(screen.getByRole("link", { name: "Attach" }).querySelector("[data-icon=terminal]")).not.toBeNull();
+  });
+
+  it("draws the loader icon on a session row whatever its state", async () => {
+    const idle = sessionRow("idle");
+    await peek(placed({ terminals: [idle, shellRow("running")], lead: idle }));
+    expect(rows()[0].querySelector("[data-icon=loader]")).not.toBeNull();
   });
 
   it("expands another row when it is clicked", async () => {
