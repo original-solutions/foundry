@@ -2223,6 +2223,22 @@ impl Gate<'_, '_> {
                 let Some(state) = state else {
                     return self.stuck("session-gone", Stop::new(SESSION_GONE));
                 };
+                let open: Vec<u32> = seen
+                    .sent_back_attempts
+                    .iter()
+                    .copied()
+                    .filter(|&attempt| Self::session_open(&log, attempt))
+                    .collect();
+                let (seen, log) = if open.is_empty() {
+                    (seen, log)
+                } else {
+                    for attempt in open {
+                        if let Some(step) = self.drop_session(attempt, &self.fresh()?.1)? {
+                            return Ok(step);
+                        }
+                    }
+                    self.fresh()?
+                };
                 if busy(state, &seen, shown) || turn.is_none() || !seen.pr_reported {
                     return Ok(GateStep::NotReady);
                 }
