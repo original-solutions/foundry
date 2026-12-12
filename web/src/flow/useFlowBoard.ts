@@ -50,7 +50,8 @@ export function useFlowBoard(): FlowBoard {
   const known = useMemo(() => settled(machines, statuses, settings), [machines, statuses, settings]);
   const manual = useMemo(() => manualWorkspaces(known, statuses, hostSessions, hostWorkspaces), [known, statuses, hostSessions, hostWorkspaces]);
   const combine = useCallback(
-    (reads: { data?: Shipping; isError: boolean }[]): FlowInput["prs"] => Object.fromEntries(manual.map((ws, i) => [ws, reads[i]?.data ?? (reads[i]?.isError ? "failed" : "pending")])),
+    (reads: { data?: Shipping; isError: boolean; errorUpdateCount: number }[]): FlowInput["prs"] =>
+      Object.fromEntries(manual.map((ws, i) => [ws, reads[i]?.data ?? (reads[i]?.isError || (reads[i]?.errorUpdateCount ?? 0) > 0 ? "failed" : "pending")])),
     [manual],
   );
   const prs = useQueries({
