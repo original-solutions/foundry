@@ -332,6 +332,28 @@ describe("flow card meta", () => {
   });
 });
 
+describe("flow card PR read failed", () => {
+  const meta = (card: HTMLElement) => card.querySelector("[data-meta]") as HTMLElement | null;
+
+  const open = (card: Placed) => (card.column === "need" ? showNeed(card) : Promise.resolve(show(card)));
+
+  it.each(["building", "need", "merge"] as Column[])("says the PR read failed in the meta line, in warn, in %s", async (column) => {
+    const m = meta(await open(placed({ column, prReadFailed: true, workspaces: [{ workspace: view(), machine: studio }] })));
+    expect(m).not.toBeNull();
+    expect(within(m as HTMLElement).getByText("PR read failed").className).toContain("text-(--flow-warn)");
+  });
+
+  it("keeps the machine name beside it", () => {
+    const m = meta(show(placed({ prReadFailed: true, workspaces: [{ workspace: view(), machine: studio }] }))) as HTMLElement;
+    expect(within(m).getByText("foundry-studio")).toBeDefined();
+  });
+
+  it.each(["building", "need"] as Column[])("says nothing of a PR read on a card whose read did not fail, in %s", async (column) => {
+    const card = await open(placed({ column, workspaces: [{ workspace: view(), machine: studio }] }));
+    expect(within(card).queryByText("PR read failed")).toBeNull();
+  });
+});
+
 describe("flow card progress", () => {
   const bar = (card: HTMLElement) => within(card).queryByRole("progressbar");
 
