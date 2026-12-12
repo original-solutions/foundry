@@ -14,6 +14,20 @@ pub(super) fn past_window(since: Option<u64>, now: u64) -> bool {
     since.is_some_and(|since| now.saturating_sub(since) >= window)
 }
 
+pub(super) fn settled(body: &Session) -> bool {
+    body.state.is_ended() && body.conversation.is_some()
+}
+
+pub(super) fn cleared(body: Session) -> Session {
+    Session {
+        folder: None,
+        conversation: None,
+        transcript: None,
+        resumed_from: None,
+        ..body
+    }
+}
+
 fn terminal_kept(store: &Store, body: &Session) -> Result<bool, StoreError> {
     match store.terminal(body.terminal) {
         Ok(terminal) => Ok(matches!(terminal, Some(t) if !t.deleted)),
@@ -38,11 +52,7 @@ fn expire(
     };
     for record in records {
         let body = record.body;
-        if !body.state.is_ended()
-            || body.conversation.is_none()
-            || !past_window(body.since, now)
-            || live.contains(&body.id)
-        {
+        if !settled(&body) || !past_window(body.since, now) || live.contains(&body.id) {
             continue;
         }
         match terminal_kept(store, &body) {
@@ -56,13 +66,7 @@ fn expire(
                 owner: me,
                 version,
                 deleted: true,
-                body: Session {
-                    folder: None,
-                    conversation: None,
-                    transcript: None,
-                    resumed_from: None,
-                    ..body
-                },
+                body: cleared(body),
             })
         });
         if let Err(error) = written {

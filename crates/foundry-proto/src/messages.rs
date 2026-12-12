@@ -8,7 +8,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = REVIEW_SESSION_SINCE;
+pub const PROTOCOL: u16 = SETTLE_SINCE;
 
 pub const EDITS_SINCE: u16 = 2;
 
@@ -53,6 +53,8 @@ pub const CREATE_LOGIN_SINCE: u16 = 20;
 pub const FACTORY_CONFIG_SINCE: u16 = 21;
 
 pub const REVIEW_SESSION_SINCE: u16 = 22;
+
+pub const SETTLE_SINCE: u16 = 23;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -545,7 +547,18 @@ mod tests {
         fn a_review_session_in_the_gate_workspace_needs_the_protocol_after_the_factory_config_and_this_build_speaks_it()
          {
             assert_eq!(REVIEW_SESSION_SINCE, FACTORY_CONFIG_SINCE + 1);
-            assert_eq!(PROTOCOL, REVIEW_SESSION_SINCE);
+            const { assert!(PROTOCOL >= REVIEW_SESSION_SINCE) };
+        }
+    }
+
+    mod settle {
+        use super::super::*;
+
+        #[test]
+        fn a_carried_unsettle_call_needs_the_protocol_after_the_review_session_and_this_build_speaks_it()
+         {
+            assert_eq!(SETTLE_SINCE, REVIEW_SESSION_SINCE + 1);
+            assert_eq!(PROTOCOL, SETTLE_SINCE);
         }
     }
 

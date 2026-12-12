@@ -1,4 +1,4 @@
-import type { FactorySettings, FactoryStatus, LessonId, MachineId, ProjectFactory, ProjectId, SessionId, SkillId } from "./wire";
+import type { FactorySettings, FactoryStatus, LessonId, MachineId, ProjectFactory, ProjectId, SessionId, SkillId, TerminalId } from "./wire";
 
 export type Blockers = { error: string, uncommitted: Array<string>, unpushed: Array<string>, submodules: Array<string>, detached: boolean, factory_sessions: Array<SessionId>, };
 
@@ -53,6 +53,8 @@ export type PrState = "open" | "merged" | "closed";
 export type ProjectFactorySaved = { factory: ProjectFactory, default_login?: string, };
 
 export type PullRequest = { number: number, title: string, url: string, state: PrState, draft: boolean, checks: Checks, review: Review, };
+
+export type Resumed = { terminal: TerminalId, };
 
 export type Review = "none" | "required" | "approved" | "changes_requested";
 
