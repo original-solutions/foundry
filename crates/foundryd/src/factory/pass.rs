@@ -1564,8 +1564,10 @@ impl<'a, 'w> Pass<'a, 'w> {
         {
             match resume::advance(&ctx, run)? {
                 ResumeStep::Skipped { .. } | ResumeStep::Moved { .. } => {}
-                ResumeStep::NeedsMachine(_) => {
-                    if let Some(kind) = world.project.host {
+                ResumeStep::NeedsMachine(placing) => {
+                    if let (Some(kind), resume::Placing::Resume { .. }) =
+                        (world.project.host, placing)
+                    {
                         if !world.view.online(Target::Host(kind)) {
                             return Ok(format!(
                                 "the resume waits for host {kind}: it does not answer"
