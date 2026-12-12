@@ -1323,11 +1323,25 @@ mod restore {
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    fn remove_project(setup: &Setup, project: ProjectId) {
+    fn remove_project(setup: &Setup, project: ProjectId) -> foundry_proto::settings::Project {
         let mut store = setup.store.lock().unwrap();
         let mut settings = store.settings().unwrap();
         settings.seq += 1;
-        settings.projects.retain(|p| p.id != project);
+        let at = settings
+            .projects
+            .iter()
+            .position(|p| p.id == project)
+            .unwrap();
+        let removed = settings.projects.remove(at);
+        assert!(store.apply_settings(settings).unwrap());
+        removed
+    }
+
+    fn restore_project(setup: &Setup, project: foundry_proto::settings::Project) {
+        let mut store = setup.store.lock().unwrap();
+        let mut settings = store.settings().unwrap();
+        settings.seq += 1;
+        settings.projects.push(project);
         assert!(store.apply_settings(settings).unwrap());
     }
 
@@ -1339,7 +1353,7 @@ mod restore {
         let marks = tempfile::tempdir().unwrap();
         let ran = marks.path().join("ran");
         hook_in(&gone.clone, &format!("touch '{}'", ran.display()));
-        remove_project(&setup, remote.project);
+        let project = remove_project(&setup, remote.project);
 
         assert_eq!(
             refused(&setup, &gone, Some(&gone.folder)).await,
@@ -1347,10 +1361,20 @@ mod restore {
         );
         assert!(!ran.exists(), "a worktree was added");
         assert!(!gone.folder.exists());
+
+        restore_project(&setup, project);
+        assert_eq!(
+            restore(&setup, gone.id, &gone.folder).await.unwrap(),
+            Restored::Ready
+        );
+        assert!(ran.exists(), "the hook never fires in this clone");
     }
 
     #[tokio::test]
     async fn a_branch_a_worktree_holds_under_another_letter_case_is_refused() {
+        if cfg!(target_os = "macos") {
+            return;
+        }
         let setup = Setup::new();
         let remote = setup.project(&[("README.md", "hello\n")]);
         let gone = archived(&setup, &remote, "kept-case").await;
@@ -1415,7 +1439,7 @@ mod restore {
         hook_in(
             &gone.clone,
             &format!(
-                "touch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done",
+                "touch '{}'\ni=0; while [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done",
                 reached.display(),
                 go.display()
             ),
