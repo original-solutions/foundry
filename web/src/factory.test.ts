@@ -3,9 +3,9 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryStatus, ProjectFactory } from "./api";
-import { branchIssue, gateWorkspace, issueUrl, keepAnswer, namesRun, parseRun, runParts, runWorkspace, settingsLine, stillKept, tally, useFactoryOverview } from "./factory";
+import { atBuildingStep, branchIssue, buildingNow, gateWorkspace, inReview, issueUrl, keepAnswer, namesRun, parseRun, PR_OPEN, readyBlocked, runParts, runWorkspace, settingsLine, stepStage, upNext, stillKept, tally, useFactoryOverview } from "./factory";
 import { json, mockFetch } from "./test-utils";
-import { heldUp, liveRun, waitingIssue } from "./test-fixtures";
+import { factoryStatus, heldUp, liveRun, waitingIssue } from "./test-fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -86,6 +86,65 @@ describe("factory workspace names", () => {
 
   it.each(["", "fac/12-3", "fac/12-g1", "fac/12-3-g", "fac/12-3-gx", "x/fac/12-3-g1", "fac/12-3-g1/x", "fac/12-3-g1 "])("refuses %j as a gate workspace", (name) => {
     expect(gateWorkspace(name)).toBeUndefined();
+  });
+});
+
+describe("a run's stage, read from its lifecycle step", () => {
+  it.each([
+    ["claimed", false, "triage"],
+    ["triage", false, "triage"],
+    ["building", false, "building"],
+    ["building", true, "gate"],
+    ["pr-open", false, "review"],
+    ["needs-info", false, undefined],
+    ["stuck", false, undefined],
+    ["constructor", false, undefined],
+    [undefined, false, undefined],
+  ] as const)("reads step %s with gating %s as %s", (step, gating, stage) => {
+    expect(stepStage({ step, gating })).toBe(stage);
+  });
+
+  it("says a run is at its building step whether or not it is gating", () => {
+    expect(atBuildingStep({ step: "building" })).toBe(true);
+    const gating = { step: "building", gating: true };
+    expect(atBuildingStep(gating)).toBe(true);
+    expect(atBuildingStep({ step: "triage" })).toBe(false);
+    expect(atBuildingStep({})).toBe(false);
+  });
+
+  it("says a run is building now only at its building step and not gating", () => {
+    expect(buildingNow({ step: "building" })).toBe(true);
+    expect(buildingNow({ step: "building", gating: true })).toBe(false);
+    expect(buildingNow({ step: "pr-open" })).toBe(false);
+    expect(buildingNow(undefined)).toBe(false);
+  });
+
+  it("says a run is in review at its pr-open step", () => {
+    expect(PR_OPEN).toBe("pr-open");
+    expect(inReview({ step: PR_OPEN })).toBe(true);
+    expect(inReview({ step: "building" })).toBe(false);
+  });
+});
+
+describe("Up next", () => {
+  const status = (extra: Partial<FactoryStatus>): FactoryStatus => ({ ...Object.values(factoryStatus("p1", {}))[0], ...extra });
+
+  it("leaves out a ready issue that already has a live or a held run", () => {
+    const ready = [waitingIssue({ issue: 1 }), waitingIssue({ issue: 2 }), waitingIssue({ issue: 3 })];
+    const runs = [liveRun({ run: "acme__foundry__1__1" })];
+    const held_up = [heldUp({ run: "acme__foundry__3__2" })];
+    expect(upNext(status({ ready, runs, held_up })).map((e) => e.issue)).toEqual([2]);
+  });
+
+  it("keeps every ready issue when nothing runs", () => {
+    expect(upNext(status({ ready: [waitingIssue({ issue: 4 })] })).map((e) => e.issue)).toEqual([4]);
+  });
+
+  it("calls an entry blocked once a read of its blockers found some", () => {
+    expect(readyBlocked(waitingIssue({ blockers_read: true, blocked_by: [{ number: 9 }] }))).toBe(true);
+    expect(readyBlocked(waitingIssue({ blockers_read: true, blocked_by: [] }))).toBe(false);
+    expect(readyBlocked(waitingIssue({}))).toBe(false);
+    expect(readyBlocked(waitingIssue({ blockers_read: false, blocked_by: [{ number: 9 }] }))).toBe(false);
   });
 });
 

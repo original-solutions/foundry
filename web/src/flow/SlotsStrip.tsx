@@ -1,16 +1,9 @@
 import type { FactoryStatus, MachineHeld, SharedSettings } from "../api";
-import { runParts } from "../factory";
+import { readyBlocked, upNext } from "../factory";
 import type { MachineView } from "../fleet";
 import { slotCounts } from "../slots";
 
 export const stripLabel = (name: string): string => name.split("-").filter((part) => part !== "foundry")[0] ?? name;
-
-export function countedReady(factory: Record<string, FactoryStatus> | undefined) {
-  return Object.values(factory ?? {}).flatMap((status) => {
-    const taken = new Set([...status.runs, ...status.held_up].map((run) => runParts(run)?.issue).filter((issue) => issue !== undefined));
-    return status.ready.filter((entry) => !taken.has(entry.issue));
-  });
-}
 
 function Bars({ n }: { n: number }) {
   return (
@@ -40,8 +33,8 @@ export function SlotsStrip({
   const statuses = Object.values(factory ?? {});
   const holding = statuses.flatMap((status) => status.runs).filter((run) => run.holds_slot);
   const taken = slotCounts(statuses).runs;
-  const ready = countedReady(factory);
-  const free = ready.filter((entry) => (entry.blocked_by ?? []).length === 0).length;
+  const ready = statuses.flatMap(upNext);
+  const free = ready.filter((entry) => !readyBlocked(entry)).length;
   const qualifier = [free > 0 && `${free} start as slots free`, ready.length - free > 0 && `${ready.length - free} wait on other issues`, paused && "claims paused"].filter(Boolean).join(" · ");
   const vims = Object.values(settings.project_host ?? {}).some((host) => host?.on === true);
   return (
