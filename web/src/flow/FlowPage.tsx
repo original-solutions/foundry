@@ -1,6 +1,6 @@
 import "./flow.css";
 import { useNavigate } from "@tanstack/react-router";
-import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type MouseEvent, useCallback, useEffect, useEffectEvent, useState } from "react";
 import type { FactoryStatus, MachineHeld, ManualWorkspace, SharedSettings } from "../api";
 import { Composer, showsLaunchpad, useCreateWorkspace } from "../Composer";
 import { useFactoryOverview } from "../factory";
@@ -108,33 +108,32 @@ export function FlowPage({
     setChosen(card.key);
     setPeekOpen(true);
   };
-  const latest = useLatest({ order, selected, openLead });
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (!boardKey(event)) return;
-      const { order, selected, openLead } = latest.current;
-      if (event.key === " ") {
-        if (selected === undefined) return;
-        event.preventDefault();
-        if (hasPeek(selected)) setPeekOpen((open) => !open);
-        return;
-      }
-      if (event.key === "Enter") {
-        if (selected === undefined) return;
-        event.preventDefault();
-        openLead(selected);
-        return;
-      }
-      const step = event.key === "j" || event.key === "J" ? 1 : event.key === "k" || event.key === "K" ? -1 : 0;
-      if (step === 0 || order.length === 0) return;
+  const onKey = useEffectEvent((event: KeyboardEvent) => {
+    if (!boardKey(event)) return;
+    if (event.key === " ") {
+      if (selected === undefined) return;
       event.preventDefault();
-      const at = selected === undefined ? -1 : order.findIndex((c) => c.key === selected.key);
-      const next = at < 0 ? order[0] : order[Math.min(Math.max(at + step, 0), order.length - 1)];
-      setChosen(next.key);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [latest]);
+      if (hasPeek(selected)) setPeekOpen((open) => !open);
+      return;
+    }
+    if (event.key === "Enter") {
+      if (selected === undefined) return;
+      event.preventDefault();
+      openLead(selected);
+      return;
+    }
+    const step = event.key === "j" || event.key === "J" ? 1 : event.key === "k" || event.key === "K" ? -1 : 0;
+    if (step === 0 || order.length === 0) return;
+    event.preventDefault();
+    const at = selected === undefined ? -1 : order.findIndex((c) => c.key === selected.key);
+    const next = at < 0 ? order[0] : order[Math.min(Math.max(at + step, 0), order.length - 1)];
+    setChosen(next.key);
+  });
+  useEffect(() => {
+    const listen = (event: KeyboardEvent) => onKey(event);
+    window.addEventListener("keydown", listen);
+    return () => window.removeEventListener("keydown", listen);
+  }, []);
   const closePeek = useCallback(() => setPeekOpen(false), []);
   const column = (id: Column) => {
     const look = LOOK[id];
@@ -201,14 +200,6 @@ export function FlowPage({
       {peekOpen && selected && hasPeek(selected) && <FlowPeek key={selected.key} card={selected} projects={settings.projects} here={here} onClose={closePeek} />}
     </div>
   );
-}
-
-function useLatest<T>(value: T) {
-  const ref = useRef(value);
-  useLayoutEffect(() => {
-    ref.current = value;
-  });
-  return ref;
 }
 
 export function FlowRoute() {
