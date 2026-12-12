@@ -4126,6 +4126,27 @@ mod unsettle {
     }
 
     #[tokio::test]
+    async fn a_settled_session_with_a_conversation_and_no_transcript_path_is_resumed() {
+        let f = Fixture::new(WAITS).await;
+        let old = settled(
+            &f,
+            Session {
+                transcript: None,
+                ..ended(&f)
+            },
+        );
+
+        let terminal = started(unsettle(&f, old).await);
+
+        let new = replacements(&f, old);
+        assert_eq!(new.len(), 1);
+        assert_eq!(new[0].body.terminal, terminal);
+        assert_eq!(new[0].body.conversation.as_deref(), Some("conv-a"));
+        assert_eq!(new[0].body.transcript, None);
+        assert_cleared_and_deleted(&f, old);
+    }
+
+    #[tokio::test]
     async fn the_new_session_runs_claude_with_resume_and_its_conversation_and_no_prompt() {
         let f = Fixture::new(WAITS).await;
         let old = settled(&f, ended(&f));

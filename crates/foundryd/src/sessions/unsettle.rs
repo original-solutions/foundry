@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use foundry_proto::ids::{SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session};
 
-use super::expiry::past_window;
+use super::expiry::{cleared, past_window, settled};
 use super::{SessionError, Sessions, blocking, lock};
 use crate::terminals::TerminalError;
 
@@ -126,12 +126,7 @@ impl Sessions {
                 };
                 let body = &record.body;
                 let fresh = body.since.is_some() && !past_window(body.since, now);
-                if record.owner != me
-                    || record.deleted
-                    || !body.state.is_ended()
-                    || body.conversation.is_none()
-                    || !fresh
-                {
+                if record.owner != me || record.deleted || !settled(body) || !fresh {
                     return Ok(None);
                 }
                 let terminal_there = store
@@ -150,13 +145,7 @@ impl Sessions {
     }
 
     async fn forget(&self, body: Session, deleted: bool) -> Result<(), SessionError> {
-        let cleared = Session {
-            folder: None,
-            conversation: None,
-            transcript: None,
-            resumed_from: None,
-            ..body
-        };
+        let cleared = cleared(body);
         let live = self.inner.live(cleared.id);
         let mut held = match &live {
             Some(live) => Some(live.body.lock().await),
