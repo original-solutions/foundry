@@ -3345,7 +3345,8 @@ exit 0
 
         #[test]
         fn review_maps_the_verdict_to_a_code() {
-            for (status, expected) in [("open", 10u8), ("incomplete", 11), ("odd", 6)] {
+            for (status, expected) in [("open", 10u8), ("incomplete", 11), ("odd", 6), ("done", 6)]
+            {
                 let f = fixture();
                 f.verdict(json!({
                     "status": status,
@@ -3967,23 +3968,7 @@ exit 0
                 for (name, text) in &read {
                     f.canned(name, text);
                 }
-                let (code, printed) = match run {
-                    Run::Whole => {
-                        for (name, text) in reread(&f.head) {
-                            f.canned(&format!("next.{name}"), &text);
-                        }
-                        f.run()
-                    }
-                    Run::Post => {
-                        assert_eq!(go(&f, Mode::Prepare).0, 0, "{run:?}");
-                        go(&f, Mode::Review);
-                        for (name, text) in reread(&f.head) {
-                            f.canned(name, &text);
-                        }
-                        go(&f, Mode::Post)
-                    }
-                };
-                assert_eq!(f.result_file(), printed, "{run:?}");
+                let (code, printed) = drive(&f, run, reread(&f.head));
                 let step_one = read
                     .iter()
                     .find(|(name, _)| *name == "pr-state.out")
@@ -3994,6 +3979,27 @@ exit 0
                     "{run:?}"
                 );
                 (f, code, printed)
+            }
+
+            fn drive(f: &Fixture, run: Run, reread: Canned) -> (u8, String) {
+                let (code, printed) = match run {
+                    Run::Whole => {
+                        for (name, text) in reread {
+                            f.canned(&format!("next.{name}"), &text);
+                        }
+                        f.run()
+                    }
+                    Run::Post => {
+                        assert_eq!(go(f, Mode::Prepare).0, 0, "{run:?}");
+                        go(f, Mode::Review);
+                        for (name, text) in reread {
+                            f.canned(name, &text);
+                        }
+                        go(f, Mode::Post)
+                    }
+                };
+                assert_eq!(f.result_file(), printed, "{run:?}");
+                (code, printed)
             }
 
             fn none(_: &str) -> Canned {
@@ -4098,6 +4104,93 @@ exit 0
                         )),
                         "{printed}"
                     );
+                }
+            }
+
+            #[test]
+            fn a_round_step_one_read_on_the_head_that_passed_posts_nothing_and_is_its_result() {
+                for run in RUNS {
+                    let read = |head: &str| {
+                        vec![("pr-state.out", saved_round(head, "done", 5, json!([])))]
+                    };
+                    let (f, code, printed) = round(run, read, none);
+                    assert_eq!(code, 0, "{run:?} {printed}");
+                    assert_eq!(f.subs(), ["pr-state", "review", "pr-state"], "{run:?}");
+                    assert_eq!(
+                        printed,
+                        format!(
+                            "commit: {head}\nexit: 0\nreview-gate-state: round 1 head {head} settled 0\nlast: review-gate: done round 1 score 5/5 head {head} open 0/0 settled 0 comment {URL}\n",
+                            head = f.head
+                        ),
+                        "{run:?}"
+                    );
+                }
+            }
+
+            #[test]
+            fn a_round_step_one_read_on_the_head_that_is_neither_a_pass_nor_open_is_seven_with_its_last_line()
+             {
+                for run in RUNS {
+                    for (status, score) in [("done", 4), ("incomplete", 3)] {
+                        let read = |head: &str| {
+                            vec![("pr-state.out", saved_round(head, status, score, json!([])))]
+                        };
+                        let (f, code, printed) = round(run, read, none);
+                        assert_eq!(code, POST_FAILED, "{run:?} {status} {printed}");
+                        assert_eq!(f.subs(), ["pr-state", "review", "pr-state"], "{run:?}");
+                        assert_eq!(
+                            printed,
+                            format!(
+                                "commit: {head}\nexit: 7\nreview-gate-state: round 1 head {head} settled 0\nlast: review-gate: {status} round 1 score {score}/5 head {head} open 0/0 settled 0 comment {URL}\n",
+                                head = f.head
+                            ),
+                            "{run:?}"
+                        );
+                    }
+                }
+            }
+
+            #[test]
+            fn a_round_step_one_read_on_the_head_with_no_status_still_posts() {
+                for run in RUNS {
+                    let read = |head: &str| {
+                        let mut saved: Value =
+                            serde_json::from_str(&saved_round(head, "done", 5, json!([]))).unwrap();
+                        saved.as_object_mut().unwrap().remove("status");
+                        vec![("pr-state.out", saved.to_string())]
+                    };
+                    let (f, code, printed) = round(run, read, none);
+                    assert_eq!(code, 0, "{run:?} {printed}");
+                    assert_eq!(
+                        f.subs(),
+                        ["pr-state", "review", "pr-state", "post"],
+                        "{run:?}"
+                    );
+                    assert!(printed.ends_with(&format!("comment {URL}\n")), "{printed}");
+                }
+            }
+
+            #[test]
+            fn its_own_verdict_done_below_five_is_six_and_posts_nothing() {
+                for run in RUNS {
+                    let f = fixture();
+                    f.done();
+                    f.verdict(json!({
+                        "status": "done",
+                        "round": 1,
+                        "score": 4,
+                        "head": f.head,
+                        "counts": {"blocker": 0, "action": 0, "nit": 0},
+                        "findings": [],
+                    }));
+                    let (code, printed) = drive(&f, run, Vec::new());
+                    assert_eq!(code, REVIEW_FAILED, "{run:?} {printed}");
+                    assert_eq!(f.subs(), ["pr-state", "review"], "{run:?}");
+                    assert!(
+                        printed.starts_with(&format!("commit: {}\nexit: 6\n", f.head)),
+                        "{printed}"
+                    );
+                    assert!(!printed.contains("\nlast: "), "{printed}");
                 }
             }
         }
