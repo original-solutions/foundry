@@ -16416,3 +16416,208 @@ mod a_busy_fleet_makes_the_gate_wait {
         assert_eq!(step_count(&rig, &run, "gate-queued 1 review "), 2);
     }
 }
+
+mod a_sent_back_run_whose_gate_session_is_still_open {
+    use super::gate_session_in_ci::{PASSING, green, idle, placed, receipt, view, view_at};
+    use super::review_session::posting;
+    use super::*;
+
+    fn wedged() -> (Rig, RunId) {
+        let (mut rig, run, hub) = super::gate_session_in_ci::on();
+        posting(&mut rig, &hub);
+        green(&hub);
+        placed(&mut rig, &run, 1);
+        idle(&mut rig, &run, 1);
+        rig.worker.on_factory_file(Ok(receipt(PASSING)));
+        go(&rig, &run);
+        assert!(has_step(&rig, &run, "gate-receipt-passed 1"));
+        view(
+            &mut rig,
+            &run,
+            SessionState::Idle,
+            Some((1, SessionState::Finished)),
+            None,
+        );
+        for _ in 0..4 {
+            go(&rig, &run);
+            if has_step(&rig, &run, "review-session-requested 1 2 ") {
+                break;
+            }
+        }
+        assert!(has_step(&rig, &run, &format!("gate-passed {HEAD} ")));
+        assert!(has_step(&rig, &run, "review-session-requested 1 2 "));
+        for step in [
+            "gate-ended 2 10".to_owned(),
+            "gate-archived 2".to_owned(),
+            format!(
+                "review-saved 2 open 1 3 {HEAD} 1 0 0 https://github.com/rawphp/softfac/pull/12#issuecomment-77"
+            ),
+            "gate-failing 1 review".to_owned(),
+            "gate-sending 1 1".to_owned(),
+            "send-intent gate-failure 1 1 50".to_owned(),
+            "send-typed gate-failure 1 1".to_owned(),
+        ] {
+            rig.step(&run, &step);
+        }
+        rig.write(
+            &run,
+            Event::GateSentBack {
+                attempt: 1,
+                run_ordinal: 1,
+            },
+        );
+        view_at(
+            &mut rig,
+            &run,
+            SessionState::Idle,
+            Some((1, SessionState::Finished)),
+            None,
+            2,
+        );
+        assert!(!has_step(&rig, &run, "gate-archived 1"));
+        assert!(Gate::session_open(&Log::read(&rig.events(&run)), 1));
+        assert!(archived(&rig).is_empty(), "{:?}", calls(&rig));
+        (rig, run)
+    }
+
+    #[test]
+    fn one_pass_archives_the_attempts_gate_workspace() {
+        let (rig, run) = wedged();
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        let steps = rig.steps(&run);
+        let at = |wanted: &str| {
+            steps
+                .iter()
+                .position(|step| step == wanted)
+                .unwrap_or_else(|| panic!("no {wanted:?} step in {steps:?}"))
+        };
+        assert!(at("gate-archiving 1") < at("gate-archived 1"), "{steps:?}");
+        assert_eq!(archived(&rig), vec![gate_ws(1)]);
+        assert!(!Gate::session_open(&Log::read(&rig.events(&run)), 1));
+        assert!(sends(&rig).is_empty());
+    }
+
+    #[test]
+    fn an_unreachable_archive_waits_and_the_next_pass_archives_it() {
+        let (rig, run) = wedged();
+        rig.worker
+            .on_archive(Err(WorkerError::Unreachable("no route".into())));
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert!(!has_step(&rig, &run, "gate-archived 1"));
+        assert_eq!(archived(&rig), vec![gate_ws(1)]);
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert_eq!(step_count(&rig, &run, "gate-archived 1"), 1);
+        assert_eq!(archived(&rig), vec![gate_ws(1), gate_ws(1)]);
+        assert!(sends(&rig).is_empty());
+    }
+
+    #[test]
+    fn an_attempt_whose_gate_workspace_is_already_archived_gets_no_archive_call() {
+        let (rig, run) = wedged();
+        rig.step(&run, "gate-archived 1");
+        let before = rig.steps(&run);
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert!(archived(&rig).is_empty());
+        assert_eq!(rig.steps(&run), before);
+    }
+
+    #[test]
+    fn a_refused_archive_fails_each_pass_until_the_workspace_is_left_and_the_run_is_not_stuck() {
+        let (rig, run) = wedged();
+        for _ in 0..ARCHIVE_TRIES {
+            rig.worker
+                .on_archive(Err(WorkerError::Failed("the worktree is busy".into())));
+        }
+        for tries in 1..ARCHIVE_TRIES {
+            assert!(matches!(try_go(&rig, &run), Err(RunError::Worker(_))));
+            assert_eq!(
+                step_count(&rig, &run, "gate-archive-failed 1"),
+                tries as usize
+            );
+            assert!(!has_step(&rig, &run, "gate-left 1 "));
+            assert!(!rig.finished(&run));
+        }
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert_eq!(
+            step_count(&rig, &run, "gate-archive-failed 1"),
+            ARCHIVE_TRIES as usize
+        );
+        assert_eq!(step_count(&rig, &run, "gate-left 1 "), 1);
+        assert!(!has_step(&rig, &run, "gate-archived 1"));
+        assert!(!Gate::session_open(&Log::read(&rig.events(&run)), 1));
+        assert_eq!(archived(&rig).len(), ARCHIVE_TRIES as usize);
+        let before = rig.steps(&run);
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert_eq!(archived(&rig).len(), ARCHIVE_TRIES as usize);
+        assert_eq!(rig.steps(&run), before);
+        assert!(!rig.finished(&run));
+        assert!(sends(&rig).is_empty());
+    }
+
+    fn working_without_a_receipt() -> (Rig, RunId) {
+        let (mut rig, run, hub) = super::gate_session_in_ci::on();
+        posting(&mut rig, &hub);
+        green(&hub);
+        placed(&mut rig, &run, 1);
+        for step in [
+            "gate-failing 1 checks",
+            "gate-sending 1 1",
+            "send-intent gate-failure 1 1 50",
+            "send-typed gate-failure 1 1",
+        ] {
+            rig.step(&run, step);
+        }
+        rig.write(
+            &run,
+            Event::GateSentBack {
+                attempt: 1,
+                run_ordinal: 1,
+            },
+        );
+        view_at(
+            &mut rig,
+            &run,
+            SessionState::Idle,
+            Some((1, SessionState::Working)),
+            None,
+            2,
+        );
+        assert!(!has_step(&rig, &run, "gate-receipt"));
+        assert!(Gate::session_open(&Log::read(&rig.events(&run)), 1));
+        assert!(archived(&rig).is_empty(), "{:?}", calls(&rig));
+        (rig, run)
+    }
+
+    #[test]
+    fn a_working_gate_session_with_no_receipt_is_ended_before_its_workspace_is_archived() {
+        let (rig, run) = working_without_a_receipt();
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        let all = calls(&rig);
+        let at = |wanted: &Call| {
+            all.iter()
+                .position(|call| call == wanted)
+                .unwrap_or_else(|| panic!("no {wanted:?} call in {all:?}"))
+        };
+        assert!(
+            at(&Call::EndSessions {
+                workspace: gate_ws(1)
+            }) < at(&Call::Archive {
+                workspace: gate_ws(1)
+            }),
+            "{all:?}"
+        );
+        assert_eq!(step_count(&rig, &run, "gate-archived 1"), 1);
+        assert!(!Gate::session_open(&Log::read(&rig.events(&run)), 1));
+        assert!(sends(&rig).is_empty());
+    }
+
+    #[test]
+    fn an_attempt_whose_gate_workspace_was_left_gets_no_archive_call() {
+        let (rig, run) = wedged();
+        rig.step(&run, &format!("gate-left 1 {} ", gate_ws(1).0));
+        let before = rig.steps(&run);
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert!(archived(&rig).is_empty());
+        assert_eq!(rig.steps(&run), before);
+    }
+}
