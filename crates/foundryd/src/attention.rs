@@ -1295,8 +1295,8 @@ impl Attention {
     /// Every item that stands now, ordered by kind and then id. Only the records written since
     /// the last read are loaded, and the factory statuses of each project whose factory is on are
     /// read in full only when the store was written since. Records are shown as [`Peers::state`] shows them, so an offline
-    /// machine's sessions and terminals are unreachable and raise nothing but its "machine
-    /// offline" item.
+    /// machine's sessions and terminals are unreachable (an ended session with a `conversation`
+    /// keeps its state) and raise nothing but its "machine offline" item.
     pub async fn items(&self) -> Result<Vec<Item>, StoreError> {
         let online = self.peers.online();
         let revision = store_revision(&self.store).await?;
