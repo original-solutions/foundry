@@ -1589,7 +1589,8 @@ mod restore {
         assert_eq!(first.unwrap(), Restored::Ready);
         assert_eq!(second.unwrap(), Restored::Ready);
         let once = setup.record(gone.id).unwrap();
-        assert!(!once.deleted && once.version > gone.record.version);
+        assert!(!once.deleted);
+        assert_eq!(once.version, gone.record.version + 1);
         let worktrees = git(&gone.clone, &["worktree", "list", "--porcelain"]);
         assert_eq!(
             worktrees.matches(&gone.id.to_string()).count(),
@@ -1601,6 +1602,33 @@ mod restore {
             Restored::Ready
         );
         assert_eq!(setup.record(gone.id).unwrap(), once);
+    }
+
+    #[tokio::test]
+    async fn a_live_workspace_another_machine_owns_on_the_same_branch_does_not_refuse() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "peer-twin").await;
+        let peer = MachineId::random();
+        let record = AnyRecord::Workspace(Record {
+            owner: peer,
+            version: 3,
+            deleted: false,
+            body: Workspace {
+                id: WorkspaceId::random(),
+                project: remote.project,
+                name: "theirs".into(),
+                branch: gone.branch.clone(),
+                base: "main".into(),
+                setup: None,
+            },
+        });
+        setup.store.lock().unwrap().apply(&record, peer).unwrap();
+
+        let answer = restore(&setup, gone.id, &gone.folder).await.unwrap();
+
+        assert_eq!(answer, Restored::Ready);
+        assert!(gone.folder.join("README.md").exists());
     }
 
     #[tokio::test]
