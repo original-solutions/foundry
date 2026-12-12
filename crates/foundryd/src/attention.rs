@@ -6010,6 +6010,75 @@ mod tests {
             assert_eq!(*retrier.asked.lock().unwrap(), ["hubot"]);
         }
 
+        #[tokio::test]
+        async fn retrying_a_stuck_run_with_both_switches_on_acts_as_the_fleet_login() {
+            use crate::factory::github::Answer;
+            let tracker = approving(crate::factory::github::FakeTracker::answering([
+                labels(&["factory:stuck"]),
+                Answer::ok(""),
+            ]));
+            let retrier = FakeRetrier::new(Some(tracker));
+            let (served, id) = served_holding(
+                Some(retrier.clone()),
+                held_up(12, HeldUpKind::Stuck, "no"),
+                |_, settings| {
+                    let project = settings.projects[0].id;
+                    let fleet = settings.project_factory.get_mut(&project).unwrap();
+                    fleet.on = true;
+                    fleet.logins = vec!["octocat".into()];
+                    settings.project_host.insert(
+                        project,
+                        ProjectHost {
+                            on: true,
+                            paused: false,
+                            login: "hubot".into(),
+                            options: HostOptions::Vims(VimsOptions::default()),
+                        },
+                    );
+                },
+            )
+            .await;
+            let (status, body) = served.call("POST", &retry_path(&id)).await;
+            assert_eq!(status, 204, "{body}");
+            assert_eq!(*retrier.asked.lock().unwrap(), ["octocat"]);
+        }
+
+        #[test]
+        fn editing_the_switched_off_host_entry_of_a_fleet_project_keeps_its_quiet_count() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            host(&mut world, project, false, "octocat");
+            let clock = world.keep_freshness();
+            assert!(world.of(Kind::FactoryIdle).is_empty());
+            clock.advance(9 * MINUTE);
+            host(&mut world, project, false, "hubot");
+            assert!(
+                world.of(Kind::FactoryIdle).is_empty(),
+                "{:?}",
+                world.items()
+            );
+            clock.advance(MINUTE);
+            assert_eq!(world.of(Kind::FactoryIdle).len(), 1);
+        }
+
+        #[test]
+        fn editing_the_switched_off_fleet_entry_of_a_vims_project_keeps_its_quiet_count() {
+            let mut world = World::new();
+            let project = world.factory_project(false);
+            host(&mut world, project, true, "octocat");
+            let clock = world.keep_freshness();
+            assert!(world.of(Kind::FactoryIdle).is_empty());
+            clock.advance(9 * MINUTE);
+            world.turn(project, false);
+            assert!(
+                world.of(Kind::FactoryIdle).is_empty(),
+                "{:?}",
+                world.items()
+            );
+            clock.advance(MINUTE);
+            assert_eq!(world.of(Kind::FactoryIdle).len(), 1);
+        }
+
         fn lease_unknown(project: ProjectId, reason: &str) -> FactoryStatus {
             let mut status = not_holding(
                 project,
