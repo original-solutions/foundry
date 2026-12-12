@@ -6120,5 +6120,44 @@ mod tests {
             assert_eq!(rig.worker.calls(), vec![ended(), ended(), archived()]);
             assert!(rig.finished(&run));
         }
+
+        fn unlisted(rig: &mut Rig) {
+            rig.view = StoreView::builder().online(machine()).build();
+        }
+
+        #[test]
+        fn a_session_whose_workspace_the_fleet_does_not_list_yet_is_ended_by_the_recorded_workspace()
+         {
+            let (mut rig, run) = orphaned_in_triage();
+            unlisted(&mut rig);
+            wind_up(&rig, &run).unwrap();
+            assert_eq!(rig.worker.calls(), vec![ended()]);
+            assert!(
+                rig.steps(&run)
+                    .contains(&"reconcile-session-ended".to_string())
+            );
+            assert!(rig.finished(&run));
+        }
+
+        #[test]
+        fn an_unlisted_workspace_whose_machine_does_not_answer_is_asked_again_with_nothing_finished()
+         {
+            let (mut rig, run) = orphaned_in_triage();
+            unlisted(&mut rig);
+            rig.worker
+                .on_end_sessions(Err(WorkerError::Unreachable("did not answer".into())));
+            assert!(matches!(
+                wind_up(&rig, &run),
+                Err(RunError::Worker(WorkerError::Unreachable(_)))
+            ));
+            assert!(!rig.finished(&run));
+            assert!(
+                !rig.steps(&run)
+                    .contains(&"reconcile-session-ended".to_string())
+            );
+            wind_up(&rig, &run).unwrap();
+            assert_eq!(rig.worker.calls(), vec![ended(), ended()]);
+            assert!(rig.finished(&run));
+        }
     }
 }
