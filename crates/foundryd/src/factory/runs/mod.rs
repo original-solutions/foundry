@@ -3680,6 +3680,65 @@ mod tests {
             assert!(rig.names(&run).contains(&"gate_sent_back".to_string()));
         }
 
+        mod send_once_recovery {
+            use super::*;
+
+            #[test]
+            fn a_pending_send_the_turn_count_shows_typed_is_settled_and_the_next_send_goes() {
+                let (mut rig, run, payload, actions) = forward_rig(3);
+                rig.worker.on_send(Err(SendRefused::Failed {
+                    reason: "timed out".into(),
+                    prompts: Some(3),
+                }));
+                assert!(forward(&rig, &run, &payload, &actions).is_err());
+                set_prompts(&mut rig, 4);
+                rig.worker.on_send(Ok(4));
+                let (gate, gate_actions) = gate_failure();
+                forward(&rig, &run, &gate, &gate_actions).unwrap();
+                assert_eq!(send_counts(&rig), vec![Some(3), Some(4)]);
+                assert!(
+                    rig.steps(&run)
+                        .contains(&"send-typed forward-comment c1".to_string())
+                );
+                assert!(rig.names(&run).contains(&"gate_sent_back".to_string()));
+            }
+
+            #[test]
+            fn a_settled_send_is_not_typed_again() {
+                let (mut rig, run, payload, actions) = forward_rig(3);
+                rig.worker.on_send(Err(SendRefused::Failed {
+                    reason: "timed out".into(),
+                    prompts: Some(3),
+                }));
+                assert!(forward(&rig, &run, &payload, &actions).is_err());
+                set_prompts(&mut rig, 4);
+                rig.worker.on_send(Ok(4));
+                let (gate, gate_actions) = gate_failure();
+                forward(&rig, &run, &gate, &gate_actions).unwrap();
+                forward(&rig, &run, &payload, &actions).unwrap();
+                assert_eq!(send_counts(&rig), vec![Some(3), Some(4)]);
+            }
+
+            #[test]
+            fn a_pending_send_whose_count_has_not_risen_still_holds_the_next_back() {
+                let (rig, run, payload, actions) = forward_rig(3);
+                rig.worker.on_send(Err(SendRefused::Failed {
+                    reason: "timed out".into(),
+                    prompts: Some(3),
+                }));
+                assert!(forward(&rig, &run, &payload, &actions).is_err());
+                let (gate, gate_actions) = gate_failure();
+                assert!(matches!(
+                    forward(&rig, &run, &gate, &gate_actions),
+                    Err(RunError::SendPending { .. })
+                ));
+                assert!(
+                    !rig.steps(&run)
+                        .contains(&"send-typed forward-comment c1".to_string())
+                );
+            }
+        }
+
         /// A refusal that typed nothing leaves nothing pending: another send goes ahead.
         #[test]
         fn a_refused_send_holds_back_no_other() {

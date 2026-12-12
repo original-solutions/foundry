@@ -4327,6 +4327,290 @@ mod tests {
         }
     }
 
+    mod building_recovery_gaps {
+        use super::*;
+        use crate::factory::runs::progress::UNREACHABLE_FOR;
+
+        fn gone_for(span: std::time::Duration) -> StoreView {
+            StoreView::builder()
+                .unreachable(machine(), span)
+                .workspace(workspace_record(machine(), workspace(), BRANCH))
+                .session(session_record(
+                    machine(),
+                    session(),
+                    workspace(),
+                    SessionState::Unreachable,
+                ))
+                .build()
+        }
+
+        fn gone() -> StoreView {
+            gone_for(UNREACHABLE_FOR)
+        }
+
+        fn shown_live() -> StoreView {
+            StoreView::builder()
+                .online(machine())
+                .workspace(workspace_record(machine(), workspace(), BRANCH))
+                .session(session_record(
+                    machine(),
+                    session(),
+                    workspace(),
+                    SessionState::Idle,
+                ))
+                .build()
+        }
+
+        fn launch_sent_unrecorded() -> (Rig, RunId, Arc<AtomicU64>) {
+            let (rig, cell) = timed();
+            let run = run_id(1);
+            rig.step(&run, &format!("approved {LABELED_AT}"));
+            rig.write(
+                &run,
+                Event::Claimed {
+                    machine: machine().to_string(),
+                    github_user: LOGIN.into(),
+                },
+            );
+            rig.moved(&run, State::Ready, State::Triage);
+            rig.step(&run, &format!("workspace-created {WORKSPACE}"));
+            rig.step(&run, "approval-rechecked");
+            rig.step(&run, "launch-sending");
+            rig.sim.set_labels(&["factory:triage"]);
+            rig.sim.set_assignees(&[LOGIN]);
+            (rig, run, cell)
+        }
+
+        #[test]
+        fn a_launch_sent_and_not_recorded_is_stopped_at_the_time_limit_and_its_sessions_ended() {
+            let (rig, run, cell) = launch_sent_unrecorded();
+            clock_to(&cell, 10 * LIMIT_MS);
+            assert!(matches!(
+                limit(&rig, &run, &cell),
+                LimitStep::Stopped { .. }
+            ));
+            assert!(calls(&rig).contains(&ended_workspace()));
+            assert!(rig.finished(&run));
+        }
+
+        #[test]
+        fn a_launch_sent_and_not_recorded_within_the_time_limit_is_left_running() {
+            let (rig, run, cell) = launch_sent_unrecorded();
+            clock_to(&cell, LIMIT_MS / 2);
+            assert_eq!(limit(&rig, &run, &cell), LimitStep::Within);
+            assert_eq!(calls(&rig), vec![]);
+        }
+
+        #[test]
+        fn the_time_limit_on_a_machine_gone_past_the_wait_ends_no_session_and_finishes() {
+            let (mut rig, run, cell) = timed_built();
+            rig.view = gone();
+            clock_to(&cell, LIMIT_MS + 1);
+            assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
+            assert_eq!(calls(&rig), vec![]);
+            assert!(rig.finished(&run));
+        }
+
+        #[test]
+        fn the_time_limit_on_a_machine_away_less_than_the_wait_still_ends_the_session() {
+            let (mut rig, run, cell) = timed_built();
+            rig.view = gone_for(UNREACHABLE_FOR - std::time::Duration::from_secs(1));
+            clock_to(&cell, LIMIT_MS + 1);
+            assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
+            assert_eq!(calls(&rig), vec![ended_workspace()]);
+        }
+
+        #[test]
+        fn a_run_abandoned_on_a_machine_gone_past_the_wait_ends_no_session_and_finishes() {
+            let (mut rig, run) = built();
+            rig.view = gone();
+            let seen = rig.ctx().seen(&run).unwrap();
+            abandon(&rig.ctx(), &run, &seen, CauseStep::Advance).unwrap();
+            assert_eq!(calls(&rig), vec![]);
+            assert!(rig.finished(&run));
+        }
+
+        #[test]
+        fn a_run_ended_by_its_own_merge_on_a_machine_gone_past_the_wait_ends_no_session() {
+            let (mut rig, run) = built();
+            rig.view = gone();
+            let seen = rig.ctx().seen(&run).unwrap();
+            let pull = crate::factory::github::PullRequest {
+                number: 12,
+                is_draft: false,
+                open: false,
+                merged: true,
+                head_ref: BRANCH.into(),
+                cross_repository: false,
+                base_ref: "main".into(),
+                head_sha: SHA.into(),
+                mergeable: crate::factory::github::Mergeable::Mergeable,
+                created_at: "2026-12-01T00:00:00Z".into(),
+            };
+            end_own_merge(&rig.ctx(), &run, &seen, CauseStep::Advance, &pull).unwrap();
+            assert_eq!(calls(&rig), vec![]);
+            assert!(rig.finished(&run));
+        }
+
+        #[test]
+        fn needs_info_on_a_machine_gone_past_the_wait_ends_and_archives_nothing_and_finishes() {
+            let (mut rig, run) = built();
+            rig.view = gone();
+            let seen = rig.ctx().seen(&run).unwrap();
+            let at = progress_from(&run, CauseStep::Advance, &seen, State::Building);
+            end_needs_info(&rig.ctx(), &at).unwrap();
+            assert_eq!(calls(&rig), vec![]);
+            assert!(rig.finished(&run));
+        }
+
+        fn triage_past_the_limit(
+            labels: &[&str],
+            assignees: &[&str],
+        ) -> (Rig, RunId, Arc<AtomicU64>) {
+            let (mut rig, cell) = timed();
+            let run = run_id(1);
+            started_with(&rig, &run, launch(Some(BRANCH), None, Some("main")));
+            start_the_session(&rig);
+            rig.view = shown_live();
+            rig.sim.set_labels(labels);
+            rig.sim.set_assignees(assignees);
+            clock_to(&cell, LIMIT_MS + 1);
+            (rig, run, cell)
+        }
+
+        fn wound_up_with_nothing_written(rig: &Rig, run: &RunId, cell: &AtomicU64) {
+            assert_eq!(limit(rig, run, cell), LimitStep::Abandoned);
+            no_writes(rig);
+            assert!(rig.sim.comments().is_empty());
+            assert_eq!(calls(rig), vec![ended_workspace(), archived()]);
+            assert!(rig.finished(run));
+            assert!(!rig.names(run).contains(&"stuck".to_string()));
+        }
+
+        #[test]
+        fn a_triage_run_past_the_limit_whose_issue_lost_its_claim_label_is_wound_up() {
+            for labels in [&[][..], &["factory:proposed"][..], &["factory:stuck"][..]] {
+                let (rig, run, cell) = triage_past_the_limit(labels, &[LOGIN]);
+                wound_up_with_nothing_written(&rig, &run, &cell);
+            }
+        }
+
+        #[test]
+        fn a_triage_run_past_the_limit_whose_issue_was_given_to_someone_else_is_wound_up() {
+            for assignees in [&["someone"][..], &[LOGIN, "someone"][..]] {
+                let (rig, run, cell) = triage_past_the_limit(&["factory:triage"], assignees);
+                wound_up_with_nothing_written(&rig, &run, &cell);
+            }
+        }
+
+        #[test]
+        fn a_triage_run_past_the_limit_whose_issue_lost_its_label_on_a_gone_machine_ends_nothing() {
+            let (mut rig, run, cell) = triage_past_the_limit(&[], &[LOGIN]);
+            rig.view = gone();
+            assert_eq!(limit(&rig, &run, &cell), LimitStep::Abandoned);
+            no_writes(&rig);
+            assert_eq!(calls(&rig), vec![]);
+            assert!(rig.finished(&run));
+        }
+
+        #[test]
+        fn a_triage_run_past_the_limit_that_still_holds_its_claim_goes_stuck() {
+            let (rig, run, cell) = triage_past_the_limit(&["factory:triage"], &[LOGIN]);
+            assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
+            assert_eq!(rig.sim.labels(), ["factory:stuck"]);
+        }
+
+        #[test]
+        fn a_reported_pull_request_resumed_and_unread_is_not_handed_to_the_gate() {
+            let (mut rig, run) = built();
+            rig.write(
+                &run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: URL12.into(),
+                },
+            );
+            rig.step(&run, "turn-read 1");
+            rig.write(
+                &run,
+                Event::SessionInterrupted {
+                    resumes: 1,
+                    relaunch: false,
+                    run_ordinal: Some(1),
+                    branch: None,
+                    t3_error: None,
+                    ended_in_pass: 1,
+                },
+            );
+            rig.step(&run, "interruption-sent 1");
+            rig.step(&run, "result-line-reminding 2");
+            rig.step(&run, "turn-read 2");
+            show(&mut rig, SessionState::Idle, 2, 2);
+            let step = pass(&rig, &run);
+            assert!(!matches!(step, BuildStep::ReadyForGate { .. }), "{step:?}");
+        }
+
+        #[test]
+        fn a_passed_run_whose_owed_send_left_the_session_waiting_is_not_handed_to_the_gate() {
+            let (mut rig, run) = built();
+            rig.write(
+                &run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: URL12.into(),
+                },
+            );
+            rig.step(&run, "turn-read 1");
+            rig.write(
+                &run,
+                Event::GateCommand {
+                    attempt: 1,
+                    command: "cargo test".into(),
+                    exit_code: 0,
+                    duration_ms: 5,
+                },
+            );
+            rig.step(&run, &format!("gate-passed {SHA} 1"));
+            rig.step(&run, "gate-sending 1 1");
+            let seen = rig.ctx().seen(&run).unwrap();
+            assert!(seen.pass.is_some() && seen.owed_send().is_some());
+            show_with(&mut rig, SessionState::WaitingForYou, 1, 1, true);
+            say(&rig, "Which one?");
+            let step = pass(&rig, &run);
+            assert!(!matches!(step, BuildStep::ReadyForGate { .. }), "{step:?}");
+        }
+
+        #[test]
+        fn a_passed_run_with_no_owed_send_is_still_the_gates_while_the_session_waits() {
+            let (mut rig, run) = built();
+            rig.write(
+                &run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: URL12.into(),
+                },
+            );
+            rig.write(
+                &run,
+                Event::GateCommand {
+                    attempt: 1,
+                    command: "cargo test".into(),
+                    exit_code: 0,
+                    duration_ms: 5,
+                },
+            );
+            rig.step(&run, &format!("gate-passed {SHA} 1"));
+            show_with(&mut rig, SessionState::WaitingForYou, 1, 1, true);
+            assert_eq!(
+                pass(&rig, &run),
+                BuildStep::ReadyForGate {
+                    pr: 12,
+                    url: URL12.into()
+                }
+            );
+        }
+    }
+
     mod time_limit {
         use super::*;
 

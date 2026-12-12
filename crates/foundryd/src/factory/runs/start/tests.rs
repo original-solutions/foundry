@@ -6543,6 +6543,142 @@ mod the_launch {
             assert!(pulls[1].cross_repository);
         }
     }
+    mod start_recovery_gaps {
+        use super::*;
+        use crate::factory::runs::progress::UNREACHABLE_FOR;
+
+        fn calls_of(rig: &Rig, end: bool) -> Vec<Call> {
+            calls(rig)
+                .into_iter()
+                .filter(|call| {
+                    if end {
+                        matches!(call, Call::EndSessions { .. })
+                    } else {
+                        matches!(call, Call::Archive { .. })
+                    }
+                })
+                .collect()
+        }
+
+        fn show_gone(rig: &mut Rig, span: std::time::Duration) {
+            rig.view = StoreView::builder()
+                .unreachable(rig.machine, span)
+                .workspace(workspace_record(rig.machine, ws_id(), "fac/8-1"))
+                .build();
+        }
+
+        fn launch_sent_in_triage() -> (Rig, RunId) {
+            let (rig, run) = workspace_shown();
+            rig.step(&run, "launch-sending");
+            assert_eq!(read_progress(&rig.events(&run)).state, Some(State::Triage));
+            (rig, run)
+        }
+
+        fn wound_up(rig: &Rig, run: &RunId, writes: usize) {
+            assert!(matches!(pass(rig, run), StartStep::Released { .. }));
+            assert!(rig.finished(run));
+            assert_eq!(rig.sim.writes().len(), writes);
+        }
+
+        #[test]
+        fn a_triage_run_whose_issue_lost_its_claim_label_is_wound_up_with_nothing_written() {
+            for labels in [&[][..], &["factory:proposed"], &["factory:stuck"]] {
+                let (rig, run) = launch_sent_in_triage();
+                rig.sim.set_labels(labels);
+                let writes = rig.sim.writes().len();
+                wound_up(&rig, &run, writes);
+                assert_eq!(rig.sim.labels(), labels);
+                assert_eq!(calls_of(&rig, true).len(), 1);
+                assert_eq!(calls_of(&rig, false).len(), 1);
+            }
+        }
+
+        #[test]
+        fn a_triage_run_whose_issue_was_given_to_someone_else_is_wound_up_with_nothing_written() {
+            let (rig, run) = launch_sent_in_triage();
+            rig.sim.set_assignees(&["someone"]);
+            let writes = rig.sim.writes().len();
+            wound_up(&rig, &run, writes);
+            assert_eq!(rig.sim.assignees(), vec!["someone"]);
+            assert_eq!(calls_of(&rig, true).len(), 1);
+            assert_eq!(calls_of(&rig, false).len(), 1);
+        }
+
+        #[test]
+        fn a_triage_run_that_lost_its_label_on_a_machine_gone_past_the_wait_ends_nothing() {
+            let (mut rig, run) = launch_sent_in_triage();
+            show_gone(&mut rig, UNREACHABLE_FOR);
+            rig.sim.set_labels(&[]);
+            let writes = rig.sim.writes().len();
+            wound_up(&rig, &run, writes);
+            assert!(calls_of(&rig, true).is_empty());
+            assert!(calls_of(&rig, false).is_empty());
+        }
+
+        #[test]
+        fn a_triage_run_that_still_holds_its_claim_is_not_wound_up() {
+            let (rig, run) = launch_sent_in_triage();
+            rig.sim.set_labels(&["factory:triage"]);
+            assert!(!matches!(pass(&rig, &run), StartStep::Released { .. }));
+            assert!(!rig.finished(&run));
+        }
+
+        #[test]
+        fn a_withdraw_on_a_machine_gone_past_the_wait_archives_nothing_and_finishes() {
+            let (mut rig, run) = workspace_shown();
+            rig.step(&run, "approval-withdrawn");
+            rig.sim
+                .set_approval(approval_answer(LABELED_AT, "mallory", &[]));
+            show_gone(&mut rig, UNREACHABLE_FOR);
+            assert!(matches!(pass(&rig, &run), StartStep::Unapproved { .. }));
+            assert!(rig.finished(&run));
+            assert!(calls_of(&rig, false).is_empty());
+            assert_eq!(rig.sim.labels(), vec!["factory:proposed"]);
+        }
+
+        #[test]
+        fn a_withdraw_on_a_machine_away_less_than_the_wait_still_archives() {
+            let (mut rig, run) = workspace_shown();
+            rig.step(&run, "approval-withdrawn");
+            rig.sim
+                .set_approval(approval_answer(LABELED_AT, "mallory", &[]));
+            show_gone(
+                &mut rig,
+                UNREACHABLE_FOR - std::time::Duration::from_secs(1),
+            );
+            assert!(matches!(pass(&rig, &run), StartStep::Unapproved { .. }));
+            assert_eq!(calls_of(&rig, false).len(), 1);
+        }
+
+        #[test]
+        fn a_relaunch_whose_sessions_cannot_be_ended_records_the_ending_once() {
+            let rig = Rig::new();
+            rig.worker.on_create(Ok(ws_id()));
+            rig.worker
+                .on_start_session(Err(WorkerError::Unreachable("did not answer".into())));
+            rig.worker.on_start_session(Ok(session()));
+            let run = claim_run(&rig);
+            let mut rig = rig;
+            pass(&rig, &run);
+            show_workspace(&mut rig);
+            assert!(advance(&rig.ctx(), &run).is_err());
+            for _ in 0..3 {
+                rig.worker
+                    .on_end_sessions(Err(WorkerError::Unreachable("down".into())));
+            }
+            for _ in 0..3 {
+                assert!(advance(&rig.ctx(), &run).is_err());
+            }
+            assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
+            let endings = rig
+                .steps(&run)
+                .iter()
+                .filter(|step| *step == "launch-ending-sessions")
+                .count();
+            assert_eq!(endings, 1);
+            assert_eq!(calls_of(&rig, true).len(), 4);
+        }
+    }
 }
 
 mod typed_launch_step {
