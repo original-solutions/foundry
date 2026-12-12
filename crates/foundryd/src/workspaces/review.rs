@@ -391,6 +391,12 @@ fn run_mode(
         eprintln!("foundryd review-round: the clean worktree is not an absolute path");
         return NOT_STARTED;
     }
+    if mode == Mode::Whole && tree.is_some() {
+        eprintln!(
+            "foundryd review-round: a clean worktree needs the prepare, review and post steps"
+        );
+        return NOT_STARTED;
+    }
     let round = Round {
         request: &request,
         dir,
@@ -557,15 +563,89 @@ impl Round<'_> {
     }
 
     fn gate(&self) -> Result<Option<State>, Ended> {
-        if let Some(tree) = self.tree {
-            self.clean(tree).map_err(Ended::before_state)?;
+        match self.tree {
+            Some(tree) => self.make_clean_repo(tree).map_err(Ended::before_state)?,
+            None => match self.history_rewritten() {
+                Ok(false) => {}
+                Ok(true) => return Err(Ended::before_state(DIFF_FAILED)),
+                Err(code) => return Err(Ended::before_state(code)),
+            },
         }
         match self.review_file_changed() {
             Ok(false) => {}
             Ok(true) => return Err(Ended::before_state(FILE_CHANGED)),
             Err(code) => return Err(Ended::before_state(code)),
         }
-        self.pr_state().map_err(Ended::before_state)
+        let state = self.pr_state().map_err(Ended::before_state)?;
+        if let (Some(tree), Some(state)) = (self.tree, state.as_ref()) {
+            self.fetch_stored_head(tree, &state.head);
+        }
+        Ok(state)
+    }
+
+    fn history_rewritten(&self) -> Result<bool, u8> {
+        let mut git = self.git();
+        git.args([
+            "for-each-ref",
+            "--count=1",
+            "--format=%(refname)",
+            "refs/replace/",
+        ]);
+        let Exited { code, stdout, .. } =
+            self.execute(git, self.dir, "git for-each-ref", DIFF_FAILED, false)?;
+        if code != Some(0) {
+            eprintln!("foundryd review-round: git for-each-ref exited {code:?}");
+            return Err(DIFF_FAILED);
+        }
+        if !stdout.iter().all(u8::is_ascii_whitespace) {
+            eprintln!("foundryd review-round: the clone has replace refs");
+            return Ok(true);
+        }
+        let mut git = self.git();
+        git.args(["rev-parse", "--git-path", "info/grafts"]);
+        let Exited { code, stdout, .. } =
+            self.execute(git, self.dir, "git rev-parse", DIFF_FAILED, false)?;
+        if code != Some(0) {
+            eprintln!("foundryd review-round: git rev-parse --git-path exited {code:?}");
+            return Err(DIFF_FAILED);
+        }
+        let grafts = self.dir.join(String::from_utf8_lossy(&stdout).trim());
+        if fs::symlink_metadata(&grafts).is_ok() {
+            eprintln!("foundryd review-round: the clone has a grafts file");
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn fetch_stored_head(&self, tree: &Path, stored: &str) {
+        if !foundryd::workspaces::is_commit_id(stored)
+            || stored.eq_ignore_ascii_case(&self.request.head)
+            || stored.eq_ignore_ascii_case(&self.request.base_sha)
+        {
+            return;
+        }
+        let Some(repo) = tree.parent().map(|folder| folder.join("repo")) else {
+            return;
+        };
+        let mut git = self.git();
+        git.args(["cat-file", "-e", &format!("{stored}^{{commit}}")]);
+        if matches!(
+            self.execute(git, &repo, "git cat-file", DIFF_FAILED, false),
+            Ok(Exited { code: Some(0), .. })
+        ) {
+            return;
+        }
+        let mut git = self.git();
+        git.env("GIT_ALLOW_PROTOCOL", "file")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .args(["fetch", "--no-tags"])
+            .arg(self.dir)
+            .arg(stored);
+        if self.checked(git, &repo, "git fetch").is_err() {
+            eprintln!(
+                "foundryd review-round: the fetch of the stored head {stored} from the shared clone failed"
+            );
+        }
     }
 
     fn branch(&self) -> String {
@@ -704,7 +784,7 @@ impl Round<'_> {
         self.tree.unwrap_or(self.dir)
     }
 
-    fn clean(&self, tree: &Path) -> Result<(), u8> {
+    fn make_clean_repo(&self, tree: &Path) -> Result<(), u8> {
         let Some(folder) = tree.parent().filter(|folder| folder.is_dir()) else {
             eprintln!("foundryd review-round: the clean worktree's folder is not there");
             return Err(DIFF_FAILED);
@@ -722,6 +802,13 @@ impl Round<'_> {
         let mut git = self.git();
         git.args(["init", "--quiet", "--template="]).arg(&repo);
         self.checked(git, folder, "git init")?;
+        let mut git = self.git();
+        git.args([
+            "config",
+            "remote.origin.url",
+            &format!("https://github.com/{}.git", self.request.repo),
+        ]);
+        self.checked(git, &repo, "git config")?;
         let (base, head) = (&self.request.base_sha, &self.request.head);
         let mut git = self.git();
         git.env("GIT_ALLOW_PROTOCOL", "file")
@@ -989,7 +1076,10 @@ impl Round<'_> {
             .stderr(Stdio::piped())
             .process_group(0);
         if self.mode == Mode::Review {
-            command.env_remove(REVIEW_TOKEN_VAR).env_remove("GH_TOKEN");
+            command
+                .env_remove(REVIEW_TOKEN_VAR)
+                .env_remove("GH_TOKEN")
+                .env_remove(foundryd::git_auth::TOKEN_VAR);
         }
         let child = match command.spawn() {
             Ok(child) => child,
@@ -2189,7 +2279,10 @@ exit 0
                 calls.lines().any(|line| line.contains(" branch --force ")),
                 "{calls}"
             );
-            for line in calls.lines() {
+            for line in calls
+                .lines()
+                .filter(|line| !line.ends_with("|remote get-url origin"))
+            {
                 assert!(line.starts_with("unset|unset|1|"), "{line}");
                 assert!(line.contains("-c core.hooksPath=/dev/null"), "{line}");
                 assert!(line.contains("-c core.fsmonitor=false"), "{line}");

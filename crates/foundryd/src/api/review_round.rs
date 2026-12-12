@@ -258,6 +258,16 @@ pub(crate) struct Rounds {
 
 impl Rounds {
     pub(crate) fn new(host: Arc<dyn RoundHost>) -> Self {
+        let reviews = host.reviews();
+        match std::fs::remove_dir_all(&reviews) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => tracing::warn!(
+                path = %reviews.display(),
+                %error,
+                "review round folders left by an earlier run cannot be removed"
+            ),
+        }
         Self {
             host,
             rounds: Arc::default(),
@@ -710,6 +720,7 @@ fn program_command(
         .current_dir(worktree)
         .env_remove(REVIEW_TOKEN_VAR)
         .env_remove("GH_TOKEN")
+        .env_remove(crate::git_auth::TOKEN_VAR)
         .envs(env.iter().map(|(key, value)| (key, value)))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
