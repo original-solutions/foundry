@@ -2216,9 +2216,13 @@ fn moved_claim(
         && moved.is_none()
         && archived_on == Some(machine)
     {
-        return Err(RunError::Invalid(format!(
-            "run {run} cannot move to machine {machine}, which keeps its archived workspace's branch"
-        )));
+        return skipped(
+            run,
+            &format!(
+                "waits for a machine other than {machine}, which keeps its archived workspace's \
+                 branch"
+            ),
+        );
     }
     let (closing, _) = closed_issue(ctx, run, seen)?;
     if let Some(step) = closing_step(ctx, run, events, seen, closing)? {

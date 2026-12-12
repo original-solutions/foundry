@@ -6647,6 +6647,50 @@ mod resume_recovery_gaps {
         assert_eq!(create_calls(&rig).len(), 2);
     }
 
+    fn waits_for_another_than(run: &RunId, machine: MachineId) -> ResumeStep {
+        ResumeStep::Skipped {
+            reason: format!(
+                "run {run} waits for a machine other than {machine}, which keeps its archived \
+                 workspace's branch"
+            ),
+        }
+    }
+
+    #[test]
+    fn a_workspace_the_fleet_shows_on_its_claimed_machine_is_not_moved_whatever_the_ledger_says() {
+        let mut rig = Rig::new();
+        let run = run_id(1);
+        claimed_not_built(&rig, &run);
+        rig.step(&run, &format!("claim-moved {}", m2()));
+        rig.step(&run, &format!("workspace-created {OLD}"));
+        rig.view = StoreView::builder()
+            .online(m1())
+            .unreachable(m2(), secs(30 * 60))
+            .workspace(workspace_record(m1(), old(), BRANCH))
+            .build();
+        assert!(is_skipped(&pass(&rig, &run)));
+        assert!(create_calls(&rig).is_empty());
+        assert!(
+            !resume_steps(&rig, &run)
+                .iter()
+                .any(|step| step.starts_with("claim-moved-given-up")),
+            "{:?}",
+            resume_steps(&rig, &run)
+        );
+    }
+
+    #[test]
+    fn a_workspace_the_fleet_shows_on_a_long_unreachable_machine_is_moved_whatever_the_ledger_says()
+    {
+        let (mut rig, run) = created_on_m1();
+        rig.view = StoreView::builder()
+            .online(m1())
+            .unreachable(m2(), secs(30 * 60))
+            .workspace(workspace_record(m2(), old(), BRANCH))
+            .build();
+        assert_eq!(pass(&rig, &run), needs_a_machine());
+    }
+
     #[test]
     fn an_archived_workspace_is_not_made_again_on_the_machine_that_made_it() {
         let (mut rig, run) = created_on_m1();
@@ -6656,9 +6700,17 @@ mod resume_recovery_gaps {
             .workspace(workspace_record(m1(), old(), BRANCH).gone())
             .build();
         assert_eq!(pass(&rig, &run), needs_a_machine());
-        assert!(placed(&rig.ctx(), &run, Target::Machine(m1())).is_err());
+        for _ in 0..2 {
+            assert_eq!(
+                placed_on(&rig, &run, m1()),
+                waits_for_another_than(&run, m1())
+            );
+        }
         assert!(create_calls(&rig).is_empty());
         assert!(resume_steps(&rig, &run).is_empty());
+        rig.worker.on_create(Ok(fresh()));
+        assert_eq!(placed_on(&rig, &run, m2()), moved_to(m2(), fresh()));
+        assert_eq!(create_calls(&rig).len(), 1);
     }
 
     #[test]
@@ -6676,7 +6728,10 @@ mod resume_recovery_gaps {
             .build();
         assert_eq!(pass(&rig, &run), needs_a_machine());
         assert_eq!(create_calls(&rig).len(), 1);
-        assert!(placed(&rig.ctx(), &run, Target::Machine(m2())).is_err());
+        assert_eq!(
+            placed_on(&rig, &run, m2()),
+            waits_for_another_than(&run, m2())
+        );
         rig.worker.on_create(Ok(fresh3()));
         assert_eq!(placed_on(&rig, &run, m3()), moved_to(m3(), fresh3()));
         assert_eq!(create_calls(&rig).len(), 2);
