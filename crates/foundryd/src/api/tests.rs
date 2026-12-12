@@ -6373,6 +6373,48 @@ mod review_session {
     }
 
     #[tokio::test]
+    async fn a_live_review_host_start_whose_round_stops_while_it_starts_ends_the_session_it_opened()
+    {
+        use super::super::review_round::{LiveHost, RoundHost as _};
+        let daemon = Daemon::new("- hook: {event: Stop}\n- wait_input\n").await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "gate").await;
+        let host = LiveHost::new(daemon.workspaces.clone(), daemon.sessions.clone());
+        let start = crate::sessions::factory::GateStart {
+            project,
+            model: MODEL.into(),
+            effort: "high".into(),
+        };
+        let first = crate::factory::messages::review_session_first(".factory/review-out/report.md");
+        let stopped = Arc::new(AtomicBool::new(false));
+        let flip = {
+            let (sessions, stopped) = (daemon.sessions.clone(), stopped.clone());
+            tokio::spawn(async move {
+                for _ in 0..1_000_000 {
+                    if !sessions.factory_sessions(project).is_empty() {
+                        stopped.store(true, Ordering::SeqCst);
+                        return true;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                false
+            })
+        };
+        let started = host.start(workspace, start, first, stopped).await;
+        assert!(flip.await.unwrap(), "the start was never seen in flight");
+        assert_eq!(started, Err("the round was stopped".to_owned()));
+        let opened: Vec<AnyRecord> = daemon
+            .records()
+            .into_iter()
+            .filter(|record| {
+                matches!(record, AnyRecord::Session(session) if session.body.workspace == workspace)
+            })
+            .collect();
+        assert!(!opened.is_empty(), "{opened:?}");
+        assert_eq!(daemon.sessions.factory_ends(workspace), 1);
+    }
+
+    #[tokio::test]
     async fn a_live_review_round_whose_workspace_is_unknown_says_the_fixed_sentence_only() {
         use super::super::review_round::{LiveHost, RoundHost as _, Rounds, Unprepared};
         let daemon = Daemon::new("- hook: {event: Stop}\n- wait_input\n").await;
