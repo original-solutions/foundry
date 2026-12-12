@@ -202,6 +202,12 @@ impl Rounds {
         }
     }
 
+    pub(crate) fn holds(&self, workspace: WorkspaceId, commit: &str) -> bool {
+        lock(&self.rounds)
+            .get(&workspace)
+            .is_some_and(|round| round.head == commit)
+    }
+
     pub(crate) fn state(&self, workspace: WorkspaceId, commit: &str) -> ReviewState {
         lock(&self.rounds)
             .get(&workspace)

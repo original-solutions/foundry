@@ -647,8 +647,26 @@ async fn review_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Respon
     if !is_commit(&ask.commit) {
         return Err(unprocessable("commit is not a commit sha".to_owned()));
     }
-    let state = api.rounds.state(id, &ask.commit);
+    let mut state = api.rounds.state(id, &ask.commit);
+    if !api.rounds.holds(id, &ask.commit) && posted(api, id, ask.commit).await {
+        state = crate::factory::worker::ReviewState::Done;
+    }
     Ok(Json(serde_json::json!({ "state": state })).into_response())
+}
+
+async fn posted(api: &Api, id: WorkspaceId, commit: String) -> bool {
+    api.workspaces
+        .start_in(id, move |worktree| async move {
+            let bytes = tokio::fs::read(worktree.join(crate::workspaces::REVIEW_RESULT)).await;
+            Ok::<_, crate::workspaces::WorkspaceError>(
+                bytes
+                    .ok()
+                    .and_then(|bytes| crate::factory::review::parse(&bytes))
+                    .is_some_and(|file| file.commit.eq_ignore_ascii_case(&commit)),
+            )
+        })
+        .await
+        .unwrap_or(false)
 }
 
 #[derive(Deserialize)]
@@ -2585,6 +2603,38 @@ mod review_session {
             api.rounds.state(id, HEAD),
             crate::factory::worker::ReviewState::Lost
         );
+    }
+
+    #[tokio::test]
+    async fn a_round_no_longer_held_is_done_when_the_result_file_names_its_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, _held, id) = owned(dir.path());
+        let state = |commit: &str| {
+            let api = api.clone();
+            let body = Bytes::from(serde_json::json!({"commit": commit}).to_string());
+            async move {
+                let (status, said) = answer(&api, Worker::ReviewState(id), body).await;
+                assert_eq!(status, StatusCode::OK, "{said}");
+                serde_json::from_str::<Value>(&said).unwrap()["state"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            }
+        };
+        assert_eq!(state(HEAD).await, "lost");
+        let worktree = api.workspaces.worktree(id).await.unwrap();
+        let result = worktree.join(crate::workspaces::REVIEW_RESULT);
+        std::fs::create_dir_all(result.parent().unwrap()).unwrap();
+        std::fs::write(&result, format!("commit: {HEAD}\nexit: 0\n")).unwrap();
+        assert_eq!(state(HEAD).await, "done");
+        let other = "89abcdef0123456789abcdef0123456789abcdef";
+        assert_eq!(state(other).await, "lost");
+        std::fs::write(&result, "not a result file\n").unwrap();
+        assert_eq!(state(HEAD).await, "lost");
+        std::fs::write(&result, format!("commit: {HEAD}\nexit: 0\n")).unwrap();
+        answer(&api, Worker::Review(id), start_body(HEAD, TOKEN, "opus")).await;
+        assert!(api.rounds.has(id, HEAD, 1));
+        assert_ne!(state(HEAD).await, "done");
     }
 
     #[tokio::test]
