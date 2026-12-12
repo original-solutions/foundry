@@ -15569,3 +15569,130 @@ mod a_busy_fleet_makes_the_gate_wait {
         assert_eq!(step_count(&rig, &run, "gate-queued 1 review "), 2);
     }
 }
+
+mod sent_back_open_gate_session {
+    use super::gate_session_in_ci::view_at;
+    use super::*;
+    use crate::factory::ledger::events::{Cause, CauseStep};
+
+    fn step_names(rig: &Rig, run: &RunId) -> Vec<String> {
+        rig.events(run)
+            .into_iter()
+            .filter_map(|event| event.data["step"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    fn deadlocked_ledger() -> (Rig, RunId, Arc<Hub>) {
+        let (mut rig, run, hub) = super::gate_session_in_ci::on();
+        let review_comment = format!("{URL12}#issuecomment-77");
+        rig.step(
+            &run,
+            &format!("gate-session-requested 1 1 {HEAD} {BASE_TIP} {}", machine()),
+        );
+        rig.step(&run, &format!("gate-created 1 {}", gate_ws(1)));
+        rig.step(&run, "gate-receipt-passed 1");
+        rig.ledger
+            .write(
+                &run,
+                &Event::StepChanged {
+                    step: format!("gate-passed {HEAD} 16"),
+                },
+                &Cause::new(CauseStep::Gate, "gate-passed").attempt(1),
+            )
+            .unwrap();
+        rig.step(
+            &run,
+            &format!(
+                "review-session-requested 1 2 {HEAD} {} {}",
+                machine(),
+                gate_ws(1)
+            ),
+        );
+        rig.step(&run, "gate-ended 2 10");
+        rig.step(&run, "gate-archived 2");
+        rig.step(
+            &run,
+            &format!("review-saved 2 open 1 4 {HEAD} 1 0 0 {review_comment}"),
+        );
+        rig.step(&run, "gate-failing 1 review");
+        rig.step(&run, "gate-sending 1 1");
+        rig.step(&run, "send-intent gate-failure 1 1 50");
+        rig.step(&run, "send-typed gate-failure 1 1");
+        rig.write(
+            &run,
+            Event::GateSentBack {
+                attempt: 1,
+                run_ordinal: 1,
+            },
+        );
+        view_at(
+            &mut rig,
+            &run,
+            SessionState::Idle,
+            Some((1, SessionState::Finished)),
+            None,
+            2,
+        );
+        (rig, run, hub)
+    }
+
+    #[test]
+    fn sent_back_with_open_gate_session_archives_gate_workspace() {
+        let (rig, run, _hub) = deadlocked_ledger();
+        assert!(gate_running(&rig.events(&run)));
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        let written = step_names(&rig, &run);
+        let archiving = written
+            .iter()
+            .position(|step| step == "gate-archiving 1")
+            .unwrap_or_else(|| panic!("expected gate-archiving 1 in {written:?}"));
+        let archived_at = written
+            .iter()
+            .position(|step| step == "gate-archived 1")
+            .unwrap_or_else(|| panic!("expected gate-archived 1 in {written:?}"));
+        assert!(archiving < archived_at, "{written:?}");
+        assert_eq!(archived(&rig), vec![gate_ws(1)]);
+        assert!(!gate_running(&rig.events(&run)));
+    }
+
+    #[test]
+    fn unreachable_archive_waits_without_gate_archived_then_archives_on_next_pass() {
+        let (rig, run, _hub) = deadlocked_ledger();
+        rig.worker
+            .on_archive(Err(WorkerError::Unreachable("away".into())));
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert!(has_step(&rig, &run, "gate-archiving 1"));
+        assert!(!has_step(&rig, &run, "gate-archived 1"));
+        assert!(gate_running(&rig.events(&run)));
+        assert_eq!(archived(&rig), vec![gate_ws(1)]);
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert!(has_step(&rig, &run, "gate-archived 1"));
+        assert!(!gate_running(&rig.events(&run)));
+        assert_eq!(archived(&rig), vec![gate_ws(1), gate_ws(1)]);
+    }
+
+    #[test]
+    fn sent_back_with_gate_session_already_archived_makes_no_archive_call() {
+        let (rig, run, _hub) = deadlocked_ledger();
+        rig.step(&run, "gate-archived 1");
+        assert!(!gate_running(&rig.events(&run)));
+        let before = step_names(&rig, &run);
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert!(archived(&rig).is_empty(), "{:?}", archived(&rig));
+        assert_eq!(step_names(&rig, &run), before);
+    }
+
+    #[test]
+    fn sent_back_with_gate_session_already_left_makes_no_archive_call() {
+        let (rig, run, _hub) = deadlocked_ledger();
+        rig.step(
+            &run,
+            &format!("gate-left 1 {} its machine is gone", gate_ws(1)),
+        );
+        assert!(!gate_running(&rig.events(&run)));
+        let before = step_names(&rig, &run);
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert!(archived(&rig).is_empty(), "{:?}", archived(&rig));
+        assert_eq!(step_names(&rig, &run), before);
+    }
+}

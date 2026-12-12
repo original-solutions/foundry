@@ -15170,3 +15170,131 @@ mod gate_queue_across_projects {
         );
     }
 }
+
+mod sent_back_open_gate_session {
+    use super::following_a_building_run::building_with_report;
+    use super::*;
+    use crate::factory::runs::gating;
+
+    #[test]
+    fn archiving_the_open_gate_session_hands_the_next_pass_to_building_for_turn_2() {
+        let mut rig = Rig::new();
+        let run = building_with_report(&mut rig);
+        let workspace = WorkspaceId(uuid::Uuid::from_u128(0x55));
+        let session = SessionId(uuid::Uuid::from_u128(0x56));
+        let gate_ws = WorkspaceId(uuid::Uuid::from_u128(0x6a7));
+        let pr_url = format!("https://github.com/{REPO}/pull/12");
+        let sha = "1111111111111111111111111111111111111111";
+        let base = "2222222222222222222222222222222222222222";
+        let write = |event: Event, cause: Cause| {
+            rig.ledger.write(&run, &event, &cause).unwrap();
+        };
+        let step = |name: String| {
+            write(
+                Event::StepChanged { step: name },
+                Cause::new(CauseStep::Gate, "test"),
+            );
+        };
+        write(
+            Event::PrOpened {
+                pr: 12,
+                url: pr_url.clone(),
+            },
+            Cause::new(CauseStep::Advance, "pr-opened"),
+        );
+        step("turn-read 1".into());
+        step(format!("gate-session-requested 1 1 {sha} {base} {}", me()));
+        step(format!("gate-created 1 {gate_ws}"));
+        step("gate-receipt-passed 1".into());
+        write(
+            Event::StepChanged {
+                step: format!("gate-passed {sha} 16"),
+            },
+            Cause::new(CauseStep::Gate, "gate-passed").attempt(1),
+        );
+        step(format!(
+            "review-session-requested 1 2 {sha} {} {gate_ws}",
+            me()
+        ));
+        step("gate-ended 2 10".into());
+        step("gate-archived 2".into());
+        step(format!(
+            "review-saved 2 open 1 4 {sha} 1 0 0 {pr_url}#issuecomment-77"
+        ));
+        step("gate-failing 1 review".into());
+        step("gate-sending 1 1".into());
+        step("send-intent gate-failure 1 1 50".into());
+        step("send-typed gate-failure 1 1".into());
+        write(
+            Event::GateSentBack {
+                attempt: 1,
+                run_ordinal: 1,
+            },
+            Cause::new(CauseStep::Gate, "gate-failed"),
+        );
+        rig.view = StoreView::builder()
+            .online(me())
+            .online(builder_machine())
+            .sample(sample(builder_machine(), 1))
+            .held(
+                builder_machine(),
+                MachineHeld {
+                    logins: vec![LOGIN.into()],
+                    skill: true,
+                    ..Default::default()
+                },
+            )
+            .workspace(workspace_record(builder_machine(), workspace, "fac/5-1"))
+            .workspace(workspace_record(me(), gate_ws, "fac/5-1-g1"))
+            .session(
+                session_record(builder_machine(), session, workspace, SessionState::Idle).at(2),
+            )
+            .turn(SessionTurn {
+                session,
+                workspace,
+                project: project_id(),
+                turn: 2,
+                prompts: 2,
+                question: false,
+            })
+            .build();
+        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+        rig.worker.inner.on_turn(Ok(TurnText {
+            message: format!("Fixed.\nFACTORY-DONE: {pr_url}"),
+            question: None,
+            api_error: None,
+        }));
+
+        assert!(gating::gate_running(&rig.ledger.read(&run).unwrap()));
+
+        let first = rig.pass();
+        let after_first = rig.ledger.read(&run).unwrap();
+        assert!(
+            !gating::gate_running(&after_first),
+            "pass 1 should archive the open gate session: {first:?}"
+        );
+        assert!(
+            rig.worker
+                .inner
+                .calls()
+                .contains(&Call::Archive { workspace: gate_ws }),
+            "{:?}",
+            rig.worker.inner.calls()
+        );
+        assert!(
+            after_first
+                .iter()
+                .all(|event| event.data["step"] != "turn-read 2"),
+            "{after_first:?}"
+        );
+
+        let second = rig.pass();
+        let after_second = rig.ledger.read(&run).unwrap();
+        assert!(
+            after_second
+                .iter()
+                .any(|event| event.data["step"] == "turn-read 2"),
+            "pass 2 should route to building::advance and write turn-read 2: {second:?}"
+        );
+    }
+}
