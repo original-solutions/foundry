@@ -491,7 +491,7 @@ fn sending_of(step: &Step) -> Option<Sending> {
 
 fn passed_of(step: &Step) -> Option<(String, u32)> {
     match step {
-        Step::GatePassed { sha, n, .. } => Some((sha.to_lowercase(), *n)),
+        Step::GatePassed { sha, n } => Some((sha.to_lowercase(), *n)),
         _ => None,
     }
 }

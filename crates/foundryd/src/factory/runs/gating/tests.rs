@@ -7856,7 +7856,6 @@ mod ci_gate {
                 &Step::GatePassed {
                     sha: HEAD.into(),
                     n: 2,
-                    checks_ms: None,
                 },
                 &Cause::new(CauseStep::Gate, "gate-passed").attempt(1),
             )
@@ -9387,11 +9386,7 @@ mod review_stage {
         rig.ctx()
             .write_step(
                 run,
-                &Step::GatePassed {
-                    sha: head,
-                    n: 1,
-                    checks_ms: None,
-                },
+                &Step::GatePassed { sha: head, n: 1 },
                 &cause("gate-passed"),
             )
             .unwrap();
@@ -16125,6 +16120,34 @@ mod gate_session_review {
     }
 
     #[test]
+    fn with_required_checks_emptied_the_read_after_5_of_5_reads_the_checks_the_ci_wait_passed() {
+        let mut flow = Flow::ci();
+        flow.started();
+        flow.rig.config.gate_in_ci = false;
+        flow.rig.config.required_checks = vec![];
+        flow.hub.set_runs(
+            HEAD,
+            &[
+                ("lint", "completed", Some("success"), ACTIONS_APP_ID),
+                ("test", "in_progress", None, ACTIONS_APP_ID),
+                ("docs", "completed", Some("success"), ACTIONS_APP_ID),
+            ],
+        );
+        assert_eq!(passed(&mut flow), GateStep::ChecksPending);
+        assert!(!ready(&flow));
+        flow.hub.set_runs(
+            HEAD,
+            &[
+                ("lint", "completed", Some("success"), ACTIONS_APP_ID),
+                ("test", "completed", Some("success"), ACTIONS_APP_ID),
+                ("docs", "in_progress", None, ACTIONS_APP_ID),
+            ],
+        );
+        assert_eq!(flow.go(), GateStep::Passed { pr: 12 });
+        assert!(ready(&flow));
+    }
+
+    #[test]
     fn a_pending_check_read_after_5_of_5_waits_then_a_green_one_marks_ready() {
         let mut flow = Flow::ci();
         flow.started();
@@ -16149,11 +16172,12 @@ mod gate_session_review {
         flow.rig.clock.advance(10 * MINUTE);
         green(&flow.hub);
         review_starts(&mut flow);
-        assert!(has_step(
-            &flow.rig,
-            &flow.run,
-            &format!("gate-passed {HEAD} 2 {}", 10 * 60 * 1000)
-        ));
+        let steps = flow.rig.steps(&flow.run);
+        let pass = steps
+            .iter()
+            .position(|step| *step == format!("gate-passed {HEAD} 2"))
+            .unwrap_or_else(|| panic!("{steps:?}"));
+        assert_eq!(steps[pass - 1], format!("checks-spent {}", 10 * 60 * 1000));
         assert_eq!(step_count(&flow.rig, &flow.run, "checks-waiting"), 0);
         flow.rig.clock.advance(20 * MINUTE);
         pending(&flow.hub);
@@ -16173,6 +16197,36 @@ mod gate_session_review {
             "the required checks did not finish within 30 minutes",
         );
         assert!(!ready(&flow));
+    }
+
+    #[test]
+    fn a_green_read_that_came_past_checks_minutes_still_gets_5_minutes_of_read_after_5_of_5() {
+        for (minutes, floor) in [(30u32, 5u32), (2, 2)] {
+            let mut flow = Flow::ci();
+            flow.rig.config.limits.checks_minutes = u64::from(minutes);
+            pending(&flow.hub);
+            placed(&mut flow.rig, &flow.run, 1);
+            idle(&mut flow.rig, &flow.run, 1);
+            flow.rig.worker.on_factory_file(Ok(receipt(PASSING)));
+            assert_eq!(flow.go(), GateStep::ChecksPending, "{minutes}");
+            flow.rig.clock.advance((minutes + 1) * MINUTE);
+            green(&flow.hub);
+            review_starts(&mut flow);
+            pending(&flow.hub);
+            assert_eq!(passed(&mut flow), GateStep::ChecksPending, "{minutes}");
+            flow.rig.clock.advance((floor - 1) * MINUTE);
+            assert_eq!(flow.go(), GateStep::ChecksPending, "{minutes}");
+            assert!(!ready(&flow), "{minutes}");
+            flow.rig.clock.advance(2 * MINUTE);
+            let step = flow.go();
+            assert_stuck(
+                &flow.rig,
+                &flow.run,
+                &step,
+                "checks-timed-out",
+                &format!("the required checks did not finish within {minutes} minutes"),
+            );
+        }
     }
 
     #[test]
@@ -16220,10 +16274,11 @@ mod gate_session_review {
         flow.rig.guard = Box::new(AlwaysHeld(2));
         green(&flow.hub);
         review_starts(&mut flow);
+        let steps = flow.rig.steps(&flow.run);
+        assert!(steps.contains(&"checks-spent 0".to_owned()), "{steps:?}");
         assert!(
-            has_step(&flow.rig, &flow.run, &format!("gate-passed {HEAD} 2 0")),
-            "{:?}",
-            flow.rig.steps(&flow.run)
+            steps.contains(&format!("gate-passed {HEAD} 2")),
+            "{steps:?}"
         );
         flow.rig.clock.advance(20 * MINUTE);
         pending(&flow.hub);

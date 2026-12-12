@@ -29,6 +29,8 @@ pub(super) struct Gated {
     pub(super) setup_output: Option<String>,
 }
 
+const REREAD_FLOOR: Duration = Duration::from_secs(5 * 60);
+
 pub(super) struct Budget {
     since: Option<(u64, u64)>,
     limit: Duration,
@@ -135,18 +137,16 @@ impl Gate<'_, '_> {
             checks.iter().map(|check| (check.name.clone(), 0)).collect();
         self.ci_lines(attempt, &lines)?;
         if !seen.passed_attempts.contains(&attempt) {
-            let checks_ms = if self.ctx.config.review_gate {
-                Some(self.wait_reading(log.checks_wait)?.map_or(0, |waited| {
+            if self.ctx.config.review_gate {
+                let ms = self.wait_reading(log.checks_wait)?.map_or(0, |waited| {
                     u64::try_from(waited.as_millis()).unwrap_or(u64::MAX)
-                }))
-            } else {
-                None
-            };
+                });
+                self.write(&Step::ChecksSpent { ms }, "checks-spent", Some(attempt))?;
+            }
             self.write(
                 &Step::GatePassed {
                     sha: wait.sha.clone(),
                     n: u32::try_from(lines.len()).unwrap_or(u32::MAX),
-                    checks_ms,
                 },
                 "gate-passed",
                 Some(attempt),
@@ -302,9 +302,12 @@ impl Gate<'_, '_> {
     }
 
     fn reread_budget(&self, log: &Log, since: (u64, u64)) -> Budget {
+        let limit = self.checks_limit();
         Budget {
             since: Some(since),
-            limit: self.checks_limit().saturating_sub(log.checks_spent),
+            limit: limit
+                .saturating_sub(log.checks_spent)
+                .max(REREAD_FLOOR.min(limit)),
             reread: true,
         }
     }

@@ -74,6 +74,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         Step::CiWaiting { .. }
         | Step::ChecksWaiting { .. }
         | Step::ChecksRereading { .. }
+        | Step::ChecksSpent { .. }
         | Step::GateReceiptPassed { .. } => Some(RunActivity::Checks),
         Step::ReviewRequested { .. }
         | Step::ReviewWaiting { .. }
@@ -204,6 +205,7 @@ mod tests {
             ),
             ("checks-waiting 6 3827778", Some(RunActivity::Checks)),
             ("checks-rereading 1 6 3827778", Some(RunActivity::Checks)),
+            ("checks-spent 600000", Some(RunActivity::Checks)),
             ("review-waiting 1", Some(RunActivity::Reviewing)),
             (
                 "review-session-requested 1 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-000000000b02",
@@ -214,10 +216,6 @@ mod tests {
             ("gate-sending 1 2", Some(RunActivity::SendingBack)),
             (
                 &format!("gate-passed {HEAD} 1"),
-                Some(RunActivity::Finishing),
-            ),
-            (
-                &format!("gate-passed {HEAD} 1 600000"),
                 Some(RunActivity::Finishing),
             ),
             ("gate-archive-failed 1", Some(RunActivity::Finishing)),

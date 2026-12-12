@@ -1363,8 +1363,10 @@ impl Log {
             Step::ChecksRereading { generation, ms, .. } => {
                 self.reread_since = Some((generation, ms));
             }
-            Step::GatePassed { checks_ms, .. } => {
-                self.checks_spent = Duration::from_millis(checks_ms.unwrap_or(0));
+            Step::ChecksSpent { ms } => {
+                self.checks_spent = Duration::from_millis(ms);
+            }
+            Step::GatePassed { .. } => {
                 self.checks_wait = None;
             }
             Step::GateHeadMoved { attempt, .. } => {
@@ -3167,7 +3169,6 @@ impl Gate<'_, '_> {
             &Step::GatePassed {
                 sha: req.sha.clone(),
                 n: u32::try_from(commands.len()).unwrap_or(u32::MAX),
-                checks_ms: None,
             },
             "gate-passed",
             Some(req.attempt),

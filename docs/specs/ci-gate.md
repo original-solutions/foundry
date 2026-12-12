@@ -101,7 +101,7 @@ On each pass while it waits, the run reads the pull request and the check runs o
 
 A pass whose reads fail decides nothing and is asked again next pass, and the `checks_minutes` deadline keeps running from the start of the wait. A wait that GitHub never answers ends stuck at the deadline, with the stuck comment naming what could not be read.
 
-With `review_gate` on, the check read taken after review-gate's 5/5 post has its own deadline: the rest of `checks_minutes`, counted from the post. The rest is `checks_minutes` less the time the wait spent from its start to the gate pass. The time the review took is not checks time. A pending read, or a read that fails, is asked again next pass until that deadline, then is stuck (`checks-timed-out`) (`docs/specs/gate-session.md`, "Ready").
+With `review_gate` on, the check read taken after review-gate's 5/5 post has its own deadline: the rest of `checks_minutes`, counted from the post. The rest is `checks_minutes` less the time the wait spent from its start to the gate pass, and never less than 5 minutes, or `checks_minutes` when that is shorter: a pass whose green read came late still gets a re-read that can be asked again. The time the review took is not checks time. A pending read, or a read that fails, is asked again next pass until that deadline, then is stuck (`checks-timed-out`) (`docs/specs/gate-session.md`, "Ready").
 
 When every required check passed, the run records the pass and the check results that decided it, then finishes the pass as today. The pull request is marked ready, the build session is ended, the results are posted and the label moves to `factory:pr-open`.
 

@@ -54,7 +54,6 @@ pub enum Step {
     GatePassed {
         sha: String,
         n: u32,
-        checks_ms: Option<u64>,
     },
     GateFailing {
         attempt: u32,
@@ -111,6 +110,9 @@ pub enum Step {
     ChecksRereading {
         attempt: u32,
         generation: u64,
+        ms: u64,
+    },
+    ChecksSpent {
         ms: u64,
     },
     GateResultsCommenting {
@@ -665,10 +667,6 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("gate-passed", Some(rest)) => {
             let mut part = rest.split(' ');
             let (sha, n) = (part.next()?, part.next()?);
-            let checks_ms = part
-                .next()
-                .map(canonical)
-                .map_or(Some(None), |ms| ms.map(Some))?;
             if part.next().is_some() || !is_commit_id(sha) {
                 return None;
             }
@@ -677,7 +675,6 @@ fn parse_gate(text: &str) -> Option<Step> {
                 n => Some(Step::GatePassed {
                     sha: sha.to_owned(),
                     n,
-                    checks_ms,
                 }),
             }
         }
@@ -790,6 +787,7 @@ fn parse_gate(text: &str) -> Option<Step> {
                 ms: canonical(ms)?,
             })
         }
+        ("checks-spent", Some(ms)) => Some(Step::ChecksSpent { ms: canonical(ms)? }),
         ("gate-created", Some(rest)) => {
             let (k, workspace) = rest.split_once(' ')?;
             Some(Step::GateCreated {
@@ -1070,16 +1068,7 @@ impl fmt::Display for Step {
             Step::GateSending { attempt, ordinal } => {
                 write!(f, "gate-sending {attempt} {ordinal}")
             }
-            Step::GatePassed {
-                sha,
-                n,
-                checks_ms: None,
-            } => write!(f, "gate-passed {sha} {n}"),
-            Step::GatePassed {
-                sha,
-                n,
-                checks_ms: Some(ms),
-            } => write!(f, "gate-passed {sha} {n} {ms}"),
+            Step::GatePassed { sha, n } => write!(f, "gate-passed {sha} {n}"),
             Step::GateFailing { attempt, kind } => write!(f, "gate-failing {attempt} {kind}"),
             Step::GateHeadMoved { attempt, head } => {
                 write!(f, "gate-head-moved {attempt} {head}")
@@ -1134,6 +1123,7 @@ impl fmt::Display for Step {
                 generation,
                 ms,
             } => write!(f, "checks-rereading {attempt} {generation} {ms}"),
+            Step::ChecksSpent { ms } => write!(f, "checks-spent {ms}"),
             Step::GateResultsCommenting { above: None } => f.write_str("gate-results-commenting"),
             Step::GateResultsCommenting { above: Some(above) } => {
                 write!(f, "gate-results-commenting {above}")
@@ -1440,6 +1430,7 @@ mod tests {
                 Step::CiWaiting { .. } => "CiWaiting",
                 Step::ChecksWaiting { .. } => "ChecksWaiting",
                 Step::ChecksRereading { .. } => "ChecksRereading",
+                Step::ChecksSpent { .. } => "ChecksSpent",
                 Step::GateResultsCommenting { .. } => "GateResultsCommenting",
                 Step::GateResultsPosted => "GateResultsPosted",
                 Step::GateCreated { .. } => "GateCreated",
@@ -1534,7 +1525,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 103);
+            assert_eq!(distinct.len(), 104);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -1816,12 +1807,6 @@ mod tests {
                 Step::GatePassed {
                     sha: head.clone(),
                     n: 5,
-                    checks_ms: None,
-                },
-                Step::GatePassed {
-                    sha: head.clone(),
-                    n: 5,
-                    checks_ms: Some(600000),
                 },
                 Step::GateFailing {
                     attempt: 1,
@@ -1878,6 +1863,7 @@ mod tests {
                     generation: 1,
                     ms: 60000,
                 },
+                Step::ChecksSpent { ms: 600000 },
                 Step::GateResultsCommenting { above: None },
                 Step::GateResultsCommenting { above: Some(9) },
                 Step::GateResultsPosted,
@@ -2046,7 +2032,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 103);
+            assert_eq!(named.len(), 104);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -2185,14 +2171,6 @@ pub(crate) mod gate_forms {
             "GatePassed",
             "gate-passed 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 12",
         ),
-        (
-            "GatePassed",
-            "gate-passed 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 600000",
-        ),
-        (
-            "GatePassed",
-            "gate-passed 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 0",
-        ),
         ("GateFailing", "gate-failing 1 command"),
         ("GateFailing", "gate-failing 1 checks"),
         ("GateFailing", "gate-failing 2 command"),
@@ -2286,6 +2264,8 @@ pub(crate) mod gate_forms {
         ("ChecksWaiting", "checks-waiting 2 123"),
         ("ChecksRereading", "checks-rereading 1 1 0"),
         ("ChecksRereading", "checks-rereading 2 7 1800000"),
+        ("ChecksSpent", "checks-spent 0"),
+        ("ChecksSpent", "checks-spent 600000"),
         ("GateResultsCommenting", "gate-results-commenting"),
         ("GateResultsCommenting", "gate-results-commenting 9"),
         ("GateResultsCommenting", "gate-results-commenting 12"),
@@ -2468,19 +2448,7 @@ pub(crate) mod gate_forms {
         ),
         (
             "GatePassed",
-            "gate-passed 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 3 4",
-        ),
-        (
-            "GatePassed",
-            "gate-passed 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 03",
-        ),
-        (
-            "GatePassed",
-            "gate-passed 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 x",
-        ),
-        (
-            "GatePassed",
-            "gate-passed 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 ",
+            "gate-passed 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 3",
         ),
         (
             "GatePassed",
@@ -2623,6 +2591,11 @@ pub(crate) mod gate_forms {
         ("ChecksRereading", "checks-rereading 01 2 3"),
         ("ChecksRereading", "checks-rereading 1 x 3"),
         ("ChecksRereading", "checks-rereading 1 2 3 "),
+        ("ChecksSpent", "checks-spent"),
+        ("ChecksSpent", "checks-spent "),
+        ("ChecksSpent", "checks-spent 01"),
+        ("ChecksSpent", "checks-spent x"),
+        ("ChecksSpent", "checks-spent 1 2"),
         ("GateResultsCommenting", "gate-results-commenting "),
         ("GateResultsCommenting", "gate-results-commenting x"),
         ("GateResultsCommenting", "gate-results-commenting -1"),
