@@ -474,7 +474,6 @@ pub enum Setup {
     },
     /// No setup, and no terminal.
     None,
-    Review(ReviewSetup),
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

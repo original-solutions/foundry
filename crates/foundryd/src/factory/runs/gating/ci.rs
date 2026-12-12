@@ -158,7 +158,7 @@ impl Gate<'_, '_> {
             .pass
             .clone()
             .ok_or_else(|| RunError::Invalid("the pass is not on record".into()))?;
-        self.after_pass(&seen, &log, &pass, state, turn, slots)
+        self.after_pass(&seen, &log, &pass, state, turn)
     }
 
     pub(super) fn reread_after_review(
@@ -199,7 +199,7 @@ impl Gate<'_, '_> {
         };
         let head = pull.head_sha.to_lowercase();
         if head != pass.sha {
-            if let Some(step) = self.drop_reviews(pass, &head, log)? {
+            if let Some(step) = self.drop_reviews(pass, log)? {
                 return Ok(step);
             }
             return self.head_moved(attempt, &pull, log, Move::Spent);
@@ -571,7 +571,7 @@ impl Gate<'_, '_> {
         if let Some(step) = self.gate_session(&log, &gated, pull, turn, slots)? {
             return Ok(step);
         }
-        self.pass_gated(setup, commands, pull, turn, slots)
+        self.pass_gated(setup, commands, pull, turn)
     }
 
     fn gate_session(

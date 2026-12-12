@@ -14729,7 +14729,7 @@ mod gate_queue {
         let book = Book::default();
         let a = begun(&book, project_id());
         let b = begun(&book, other_project());
-        wait(&book, a, &gate(5), Need::Review, true, 100);
+        wait(&book, a, &gate(5), Need::GateSession, true, 100);
         wait(&book, b, &gate(7), Need::Gate, true, 200);
         let view = StoreView::builder()
             .online(me())
@@ -14746,7 +14746,7 @@ mod gate_queue {
             place(&book, b, &view, &gate(7), Need::Gate),
             Ok(builder_machine())
         );
-        assert!(place(&book, a, &view, &gate(5), Need::Review).is_err());
+        assert!(place(&book, a, &view, &gate(5), Need::GateSession).is_err());
     }
 
     #[test]
@@ -14964,18 +14964,6 @@ mod gate_queue {
         wait(&book, a, &gate(5), Need::GateSession, true, 100);
         assert_eq!(
             place(&book, b, &one_machine(1), &gate(7), Need::Gate),
-            Ok(builder_machine())
-        );
-    }
-
-    #[test]
-    fn a_gate_session_waiting_for_a_session_keeps_no_machine_from_a_younger_review() {
-        let book = Book::default();
-        let a = begun(&book, project_id());
-        let b = begun(&book, other_project());
-        wait(&book, a, &gate(5), Need::GateSession, true, 100);
-        assert_eq!(
-            place(&book, b, &one_machine(1), &gate(7), Need::Review),
             Ok(builder_machine())
         );
     }

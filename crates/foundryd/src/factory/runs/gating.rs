@@ -750,9 +750,6 @@ pub fn interrupted(
     if let Some(cnr) = fifth {
         return stuck_path_end(gate.stuck("gate-could-not-run", could_not_run_stop(&cnr.reason))?);
     }
-    if kind == ReqKind::Review && !req.session && gate.ended_review(&req, &log)?.is_some() {
-        return Ok(Interrupted::Clear);
-    }
     let gone = uuid::Uuid::parse_str(&req.machine)
         .ok()
         .map(MachineId)
@@ -763,14 +760,6 @@ pub fn interrupted(
                 None,
             )
         });
-    if kind == ReqKind::Review && !req.session {
-        if gone.is_none() && gate.review_runs(&req) {
-            return Ok(Interrupted::Waiting);
-        }
-        if gate.ended_by_its_tail(&req, &log)? {
-            return Ok(Interrupted::Clear);
-        }
-    }
     if gone.is_none() {
         match gate.archive_gate(kind, &req, Mode::Place)? {
             Archive::Done => {}
@@ -1982,14 +1971,9 @@ impl Gate<'_, '_> {
         refused: &placing::Refused,
     ) -> Result<GateStep, RunError> {
         let line = self.queue(log, attempt, need, true)?;
-        let what = if matches!(need, placing::Need::Review) {
-            "no machine can review now"
-        } else {
-            "no machine can take the gate"
-        };
         Ok(GateStep::Waiting {
             reason: format!(
-                "waiting for room, {} of {} in the gate queue; {what}: {}",
+                "waiting for room, {} of {} in the gate queue; no machine can take the gate: {}",
                 line.place,
                 line.of,
                 refused.reasons.join("; ")
@@ -2280,7 +2264,7 @@ impl Gate<'_, '_> {
             Some(pass) if self.rereads(&log, &pass) => {
                 self.reread_after_review(&seen, &log, &pass, state, turn)
             }
-            Some(pass) => self.after_pass(&seen, &log, &pass, state, turn, slots),
+            Some(pass) => self.after_pass(&seen, &log, &pass, state, turn),
             None => {
                 let Some(state) = state else {
                     return self.stuck("session-gone", Stop::new(SESSION_GONE));
@@ -2769,20 +2753,10 @@ impl Gate<'_, '_> {
         slots: &mut Slots,
         placed_now: bool,
     ) -> Result<GateStep, RunError> {
-        self.read_placed(ReqKind::Gate, req, slots, placed_now)
-    }
-
-    fn read_placed(
-        &self,
-        kind: ReqKind,
-        req: Req,
-        slots: &mut Slots,
-        placed_now: bool,
-    ) -> Result<GateStep, RunError> {
         let ctx = self.ctx;
         let bad_machine = || RunError::Invalid(format!("the gate's machine {:?}", req.machine));
         let target: Target = req.machine.parse().map_err(|_| bad_machine())?;
-        let name = kind.workspace_name(self.run, req.k);
+        let name = gate::name(self.run, req.k);
         let found = ctx
             .view
             .workspace_named(ctx.project.id, &name)
@@ -2790,24 +2764,12 @@ impl Gate<'_, '_> {
         let (gate_workspace, setup, owner) = match found {
             Some((id, setup, owner)) => {
                 if req.created.is_none() {
-                    self.created(kind, &req, id)?;
+                    self.created(&req, id)?;
                 }
                 (id, setup, owner)
             }
             None if req.created.is_none() => {
-                let request = if kind == ReqKind::Review {
-                    match self.review_request(&req) {
-                        Ok(Ok(request)) => request,
-                        Ok(Err(reason)) => {
-                            let (_, log) = self.fresh()?;
-                            return self.could_not_run(&log, req.attempt, req.k, &reason);
-                        }
-                        Err(RunError::Tracker(error)) => return self.request_waits(&req, &error),
-                        Err(error) => return Err(error),
-                    }
-                } else {
-                    gate::request(ctx.config, ctx.project.id, &req.sha, self.run, req.k)
-                };
+                let request = gate::request(ctx.config, ctx.project.id, &req.sha, self.run, req.k);
                 // The session reported its pull request: its workspace is put at rest, so the
                 // gate has room. A create asked again rests it again, which is safe.
                 let (seen, _) = self.fresh()?;
@@ -2820,9 +2782,7 @@ impl Gate<'_, '_> {
                     }
                     Ok(GateStep::Waiting { reason })
                 };
-                if kind == ReqKind::Gate
-                    && let Some(workspace) = self.build_workspace(&seen)?
-                {
+                if let Some(workspace) = self.build_workspace(&seen)? {
                     match ctx.rest(workspace) {
                         Ok(()) => {}
                         // A host's pause that has not finished: the gate is made on a pass
@@ -2845,12 +2805,7 @@ impl Gate<'_, '_> {
                     if !placed_now {
                         if slots.gates_free == 0 {
                             let (_, now) = self.fresh()?;
-                            let need = if kind == ReqKind::Review {
-                                placing::Need::Review
-                            } else {
-                                placing::Need::Gate
-                            };
-                            self.queue(&now, req.attempt, need, false)?;
+                            self.queue(&now, req.attempt, placing::Need::Gate, false)?;
                             return Ok(GateStep::Waiting {
                                 reason: NO_GATE_SLOT.into(),
                             });
@@ -2860,7 +2815,7 @@ impl Gate<'_, '_> {
                 }
                 return match self.create_gate(&req, target, request)? {
                     Ok(id) => {
-                        self.created(kind, &req, id)?;
+                        self.created(&req, id)?;
                         Ok(GateStep::Running)
                     }
                     Err(step) => Ok(step),
@@ -2916,19 +2871,16 @@ impl Gate<'_, '_> {
         let (_, before) = self.fresh()?;
         self.record_end(&req, &before, &name, code, || ctx.tail(terminal))?;
         let (_, log) = self.fresh()?;
-        let Some((ended_kind, ended)) = log
+        let Some(ended) = log
             .all_reqs()
             .find(|(_, r)| r.k == req.k)
-            .map(|(kind, r)| (kind, r.clone()))
+            .map(|(_, r)| r.clone())
         else {
             return Err(RunError::Invalid(
                 "the gate's verdict is not on record".into(),
             ));
         };
         let turn = ctx.view.session_turn(self.session).map(|t| t.turn);
-        if ended_kind == ReqKind::Review {
-            return self.settle_review(ended, turn);
-        }
         self.settle(ended, turn, slots)
     }
 
@@ -3002,7 +2954,7 @@ impl Gate<'_, '_> {
         }
     }
 
-    fn created(&self, kind: ReqKind, req: &Req, id: WorkspaceId) -> Result<(), RunError> {
+    fn created(&self, req: &Req, id: WorkspaceId) -> Result<(), RunError> {
         self.write(
             &Step::GateCreated {
                 k: req.k,
@@ -3011,9 +2963,6 @@ impl Gate<'_, '_> {
             "gate-created",
             Some(req.attempt),
         )?;
-        if kind == ReqKind::Review {
-            return Ok(());
-        }
         self.record(
             Event::GateCheckout {
                 attempt: req.attempt,
@@ -3140,7 +3089,7 @@ impl Gate<'_, '_> {
             return self.wait_local(&req, &commands, &pull, turn, slots);
         }
         if code == 0 {
-            return self.pass_gated(&req, &commands, &pull, turn, slots);
+            return self.pass_gated(&req, &commands, &pull, turn);
         }
         self.fail_attempt(attempt, Kind::Command, Some(pull), turn)
     }
@@ -3151,7 +3100,6 @@ impl Gate<'_, '_> {
         commands: &[String],
         pull: &PullRequest,
         turn: Option<u64>,
-        slots: &mut Slots,
     ) -> Result<GateStep, RunError> {
         let (seen, _) = self.fresh()?;
         if !pull.is_draft && !seen.ready_outside {
@@ -3171,7 +3119,7 @@ impl Gate<'_, '_> {
             .clone()
             .ok_or_else(|| RunError::Invalid("the pass is not on record".into()))?;
         let state = self.ctx.view.session_state(self.session);
-        self.after_pass(&seen, &log, &pass, state, turn, slots)
+        self.after_pass(&seen, &log, &pass, state, turn)
     }
 
     fn record_pass(&self, req: &Req, commands: &[String]) -> Result<(), RunError> {
@@ -3310,7 +3258,6 @@ impl Gate<'_, '_> {
         pass: &PassRecord,
         state: Option<SessionState>,
         turn: Option<u64>,
-        slots: &mut Slots,
     ) -> Result<GateStep, RunError> {
         // A pass gated in CI is read as it was decided, by the Actions runs alone, and finished
         // on a recorded read: with the required checks since dropped from the config, the
@@ -3335,13 +3282,13 @@ impl Gate<'_, '_> {
         // ready: it goes back to draft, the move is recorded and the new head is gated.
         let head = pull.head_sha.to_lowercase();
         if head != pass.sha {
-            if let Some(step) = self.drop_reviews(pass, &head, log)? {
+            if let Some(step) = self.drop_reviews(pass, log)? {
                 return Ok(step);
             }
             return self.head_moved(pass.attempt, &pull, log, Move::Spent);
         }
         if !wanted {
-            return self.reviewed_or_finished(pass, turn, slots);
+            return self.reviewed_or_finished(pass, turn);
         }
         let attempt = pass.attempt;
         // A failed check of a pass gated in CI is also its failing line, as in its wait.
@@ -3382,7 +3329,7 @@ impl Gate<'_, '_> {
             }
             ChecksSay::Passed => {
                 self.record(read, "required-checks-read", attempt)?;
-                self.reviewed_or_finished(pass, turn, slots)
+                self.reviewed_or_finished(pass, turn)
             }
             ChecksSay::Waiting => {
                 self.checks_pending(&self.checks_budget(log), attempt, &checks, read)

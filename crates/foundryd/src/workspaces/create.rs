@@ -36,7 +36,11 @@ impl Inner {
             }
             _ => {}
         }
-        let env = self.setup_env(&provision, factory.is_some()).await?;
+        let env = if factory.is_some() {
+            crate::git_auth::helpers_off_env()
+        } else {
+            Vec::new()
+        };
         let (repo, logins) = self
             .with_store(move |store| {
                 let settings = store.settings_shared()?;
@@ -292,23 +296,7 @@ impl Inner {
                 std::iter::once(limit_secs.to_string()).chain(commands),
             )),
             Setup::None => None,
-            Setup::Review(review) => Some(self.review_request(folder, review).await?),
         })
-    }
-
-    async fn setup_env(
-        &self,
-        provision: &Setup,
-        tagged: bool,
-    ) -> Result<Vec<(String, String)>, WorkspaceError> {
-        let Setup::Review(review) = provision else {
-            return Ok(if tagged {
-                crate::git_auth::helpers_off_env()
-            } else {
-                Vec::new()
-            });
-        };
-        self.review_env(&review.token).await
     }
 
     pub(super) async fn review_env(
@@ -344,19 +332,6 @@ impl Inner {
                 Err(WorkspaceError::ReviewNotReady(missing.said))
             }
         }
-    }
-
-    async fn review_request(
-        &self,
-        folder: &Path,
-        review: ReviewSetup,
-    ) -> Result<Vec<String>, WorkspaceError> {
-        self.write_review_request(folder, review).await?;
-        Ok(vec![
-            self.review_program.to_string_lossy().into_owned(),
-            "review-round".into(),
-            super::REVIEW_REQUEST.into(),
-        ])
     }
 
     pub(super) async fn write_review_request(

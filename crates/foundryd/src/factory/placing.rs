@@ -5,7 +5,7 @@
 //!
 //! A machine qualifies for the factory only when it is online, has published a [`MachineHeld`] (a
 //! machine on protocol 4 never does, so the factory places nothing there), holds a token for the
-//! project's login and has the `factory-build` skill, or for a review or gate session `review-gate`
+//! project's login and has the `factory-build` skill, or for a gate session `review-gate`
 //! and its protocol. A gate goes to the machine P1's [`placement::place`] picks among those: the
 //! lowest load per core under every limit, then the fewest sessions. A run goes to the narrowest
 //! machine first: of the machines that pass every limit, the one that lists the fewest distinct
@@ -26,9 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{FactorySettings, MachineHeld, RunId};
 use foundry_proto::ids::MachineId;
-use foundry_proto::messages::{
-    CREATE_LOGIN_SINCE, GATE_SESSION_SINCE, REVIEW_SESSION_SINCE, REVIEW_SETUP_SINCE,
-};
+use foundry_proto::messages::{CREATE_LOGIN_SINCE, GATE_SESSION_SINCE, REVIEW_SESSION_SINCE};
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
 
@@ -334,27 +332,10 @@ pub fn place_gate(
     place_check(view, settings, login, need, &|_| 0, &ForGates::default()).map(Target::Machine)
 }
 
-pub fn place_review(
-    view: &dyn FleetView,
-    settings: &SharedSettings,
-    login: &str,
-) -> Result<Target, Refused> {
-    place_check(
-        view,
-        settings,
-        login,
-        Need::Review,
-        &|_| 0,
-        &ForGates::default(),
-    )
-    .map(Target::Machine)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Need {
     Run,
     Gate,
-    Review,
     GateSession,
 }
 
@@ -582,8 +563,7 @@ fn not_held(
     }
     match need {
         Need::Run | Need::Gate if !held.skill => why.push("no factory-build skill".to_owned()),
-        Need::Review | Need::GateSession if !held.review => why.push("no review-gate".to_owned()),
-        Need::Review => why.extend(below(speaks, REVIEW_SETUP_SINCE, "REVIEW_SETUP_SINCE")),
+        Need::GateSession if !held.review => why.push("no review-gate".to_owned()),
         Need::GateSession => why.extend(
             below(speaks, GATE_SESSION_SINCE, "GATE_SESSION_SINCE")
                 .or_else(|| below(speaks, CREATE_LOGIN_SINCE, "CREATE_LOGIN_SINCE"))
@@ -648,7 +628,6 @@ mod tests {
     use crate::factory::lifecycle::state::State;
     use crate::factory::worker::StoreView;
     use foundry_proto::hex::Hex;
-    use foundry_proto::messages::REVIEW_SETUP_SINCE;
     use foundry_proto::units::Bytes;
 
     const LOGIN: &str = "rawphp";
@@ -1068,145 +1047,6 @@ mod tests {
         assert_eq!(
             place_gate(&view, &settings, LOGIN, false),
             Ok(Target::Machine(mac))
-        );
-    }
-
-    #[test]
-    fn a_review_goes_only_to_a_machine_that_can_review_and_needs_no_skill_or_free_session() {
-        let (mac, vps, settings) = two();
-        let reviewing = MachineHeld {
-            review: true,
-            ..holds(&[LOGIN], false)
-        };
-        let view = StoreView::builder()
-            .sample(sample(mac, 0, 0.1))
-            .sample(sample(vps, 4, 0.5))
-            .held(mac, holds(&[LOGIN], true))
-            .held(vps, reviewing)
-            .online(mac)
-            .online(vps)
-            .speaks(vps, REVIEW_SETUP_SINCE)
-            .build();
-        assert_eq!(
-            place_review(&view, &settings, LOGIN),
-            Ok(Target::Machine(vps))
-        );
-        let alone = StoreView::builder()
-            .sample(sample(mac, 0, 0.1))
-            .held(mac, holds(&[LOGIN], true))
-            .online(mac)
-            .build();
-        assert_eq!(
-            place_review(&alone, &settings, LOGIN).map_err(|r| r.reasons),
-            Err(vec!["mac: no review-gate".to_owned()])
-        );
-    }
-
-    struct OnlineHost;
-
-    impl crate::factory::worker::HostSource for OnlineHost {
-        fn workspaces_named(
-            &self,
-            _: foundry_proto::ids::ProjectId,
-            _: &str,
-        ) -> Vec<&Record<foundry_proto::record::Workspace>> {
-            Vec::new()
-        }
-        fn terminal(
-            &self,
-            _: foundry_proto::ids::TerminalId,
-        ) -> Option<(foundry_proto::state::TerminalState, Option<i32>)> {
-            None
-        }
-        fn online(&self) -> bool {
-            true
-        }
-        fn unreachable_for(&self) -> std::time::Duration {
-            std::time::Duration::ZERO
-        }
-    }
-
-    #[test]
-    fn a_review_of_a_run_on_a_host_goes_to_a_fleet_machine_that_can_review_never_the_host() {
-        let (mac, vps, settings) = two();
-        let fleet = StoreView::builder()
-            .sample(sample(mac, 0, 0.1))
-            .sample(sample(vps, 4, 0.5))
-            .held(mac, holds(&[LOGIN], true))
-            .held(
-                vps,
-                MachineHeld {
-                    review: true,
-                    ..holds(&[LOGIN], false)
-                },
-            )
-            .online(mac)
-            .online(vps)
-            .speaks(vps, REVIEW_SETUP_SINCE)
-            .build();
-        let host = OnlineHost;
-        let hosted = crate::factory::worker::HostedView {
-            fleet: &fleet,
-            host: Some((foundry_proto::factory::HostKind::Vims, &host)),
-        };
-        assert_eq!(
-            place_review(&hosted, &settings, LOGIN),
-            Ok(Target::Machine(vps))
-        );
-        let without = StoreView::builder()
-            .sample(sample(mac, 0, 0.1))
-            .held(mac, holds(&[LOGIN], true))
-            .online(mac)
-            .build();
-        let hosted = crate::factory::worker::HostedView {
-            fleet: &without,
-            host: Some((foundry_proto::factory::HostKind::Vims, &host)),
-        };
-        assert_eq!(
-            place_review(&hosted, &settings, LOGIN).map_err(|r| r.reasons),
-            Err(vec!["mac: no review-gate".to_owned()])
-        );
-    }
-
-    #[test]
-    fn a_review_goes_to_no_machine_whose_link_is_older_than_review_setup_since() {
-        let (_, vps, settings) = two();
-        let reviewing = MachineHeld {
-            review: true,
-            ..holds(&[LOGIN], false)
-        };
-        let view = |speaks: Option<u16>| {
-            let view = StoreView::builder()
-                .sample(sample(vps, 0, 0.1))
-                .held(vps, reviewing.clone())
-                .online(vps);
-            match speaks {
-                Some(speaks) => view.speaks(vps, speaks),
-                None => view,
-            }
-            .build()
-        };
-        assert_eq!(
-            place_review(&view(Some(REVIEW_SETUP_SINCE - 1)), &settings, LOGIN)
-                .map_err(|r| r.reasons),
-            Err(vec![format!(
-                "vps: speaks protocol {}, below REVIEW_SETUP_SINCE",
-                REVIEW_SETUP_SINCE - 1
-            )])
-        );
-        assert_eq!(
-            place_review(&view(None), &settings, LOGIN).map_err(|r| r.reasons),
-            Err(vec![
-                "vps: its protocol is not known, so it may be below REVIEW_SETUP_SINCE".to_owned()
-            ])
-        );
-        assert_eq!(
-            place_review(&view(Some(REVIEW_SETUP_SINCE)), &settings, LOGIN),
-            Ok(Target::Machine(vps))
-        );
-        assert_eq!(
-            place_gate(&view(None), &settings, LOGIN, false).map_err(|r| r.reasons),
-            Err(vec!["vps: no factory-build skill".to_owned()])
         );
     }
 
@@ -2064,13 +1904,12 @@ mod tests {
         }
 
         #[test]
-        fn a_machine_at_its_load_limit_is_only_busy_for_a_gate_and_a_review() {
+        fn a_machine_at_its_load_limit_is_only_busy_for_a_gate() {
             let vps = MachineId::random();
             let (view, settings) = one(sample(vps, 0, 1.5), reviewing(), true);
             for refused in [
                 place_gate(&view, &settings, LOGIN, false).unwrap_err(),
                 place_gate(&view, &settings, LOGIN, true).unwrap_err(),
-                place_review(&view, &settings, LOGIN).unwrap_err(),
             ] {
                 assert!(refused.busy);
                 assert_eq!(refused.reasons, vec!["vps: load 1.5 over limit 1.0"]);
@@ -2099,7 +1938,6 @@ mod tests {
             let (view, settings) = one(short_of_disk(vps, 0), reviewing(), true);
             let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
             assert!(!refused.busy);
-            assert!(!place_review(&view, &settings, LOGIN).unwrap_err().busy);
             assert!(!place_gate(&view, &settings, LOGIN, false).unwrap_err().busy);
             assert_eq!(refused.reasons.len(), 1);
             assert!(refused.reasons[0].starts_with("vps: free disk"));
@@ -2125,7 +1963,6 @@ mod tests {
             let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
             assert!(!refused.busy);
             assert_eq!(refused.reasons, vec!["vps: no review-gate"]);
-            assert!(!place_review(&view, &settings, LOGIN).unwrap_err().busy);
         }
 
         #[test]
@@ -2146,7 +1983,6 @@ mod tests {
             let (view, settings) = one(sample(vps, 4, 0.1), reviewing(), false);
             let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
             assert!(!refused.busy);
-            assert!(!place_review(&view, &settings, LOGIN).unwrap_err().busy);
         }
 
         #[test]
