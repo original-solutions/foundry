@@ -4,7 +4,7 @@ import type { AnyRecord, FactoryOverview, FactorySettings, FactoryStatus, Projec
 import { emptyState, fleet } from "./fleet";
 import type { ArchiveRefused } from "./generated/wire";
 import { FleetViewProvider, useFleetView } from "./FleetView";
-import { SettingsFactoryStatus } from "./SettingsFactoryStatus";
+import { claimsPaused, effectiveFactory, SettingsFactoryStatus } from "./SettingsFactoryStatus";
 import { ME, OTHER, sample, settings, workspace } from "./test-fixtures";
 import { FakeSocket, json, renderApp } from "./test-utils";
 
@@ -311,5 +311,28 @@ describe("SettingsFactoryStatus", () => {
     act(() => events.deliver(JSON.stringify(next)));
     expect(await screen.findByText("fix login on studio: second reason")).toBeDefined();
     expect(screen.queryByText("fix login on studio: first reason")).toBeNull();
+  });
+});
+
+describe("a project's claims pause", () => {
+  const host = (on: boolean, paused: boolean) => settings({ ...shared, project_host: { p1: { kind: "vims", on, paused, login: "bot", template: "t", gate_template: "" } } });
+  const entry = (factory: ProjectFactory) => overview({ id: "p1", factory }).projects[0];
+
+  it("reads the host's pause for a project on its host alone", () => {
+    expect(claimsPaused(host(true, true), "p1", OFF)).toBe(true);
+    expect(claimsPaused(host(true, false), "p1", { ...OFF, paused: true })).toBe(false);
+    expect(effectiveFactory(entry(OFF), host(true, true)).paused).toBe(true);
+  });
+
+  it("reads the project's own pause while its fleet switch is on, whatever its host says", () => {
+    expect(claimsPaused(host(true, true), "p1", ON)).toBe(false);
+    expect(claimsPaused(host(true, false), "p1", { ...ON, paused: true })).toBe(true);
+    expect(claimsPaused(host(false, true), "p1", { ...ON, paused: true })).toBe(true);
+    expect(effectiveFactory(entry(ON), host(true, true)).paused).toBe(false);
+  });
+
+  it("reads no pause for a project with neither switch on", () => {
+    expect(claimsPaused(host(false, true), "p1", { ...OFF, paused: true })).toBe(false);
+    expect(claimsPaused(shared, "p1", undefined)).toBe(false);
   });
 });

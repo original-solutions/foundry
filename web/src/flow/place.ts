@@ -1,6 +1,6 @@
 import type { AnyRecord, FactoryStatus, FactoryWaiting, HeldUp, HostSession, LiveRun, ManualWorkspace, Priority, Project, ProjectFactory, SessionState, Shipping, TerminalState } from "../api";
 import type { AttentionItem } from "../attention/attention";
-import { gateWorkspace, issueUrl, readyBlocked, runParts, stepStage, type StepStage, upNext } from "../factory";
+import { atBuildingStep, gateWorkspace, issueUrl, readyBlocked, runParts, stepStage, type StepStage, upNext } from "../factory";
 import { gateUnsaid, type MachineView, newestHostSessions, relayOwner, relayState, type WorkspaceView } from "../fleet";
 import { githubRepo } from "../integrations";
 import { type Glyph, sessionGlyph, terminalGlyph, urgency } from "../labels";
@@ -57,6 +57,9 @@ export interface FlowCard {
   ready?: FactoryWaiting;
   blocked: boolean;
 }
+
+export const stoppable = (card: FlowCard): boolean =>
+  card.kind === "run" && card.issue !== undefined && card.run !== undefined && card.run.held === undefined && atBuildingStep(card.run.item);
 
 export interface FlowBoard {
   columns: Record<Column, FlowCard[]>;
@@ -309,7 +312,7 @@ export function flowBoard(input: FlowInput): FlowBoard {
     }
     const lead = leadOf(rest.terminals, input.versions);
     const live = rest.run?.held === undefined ? rest.run?.item : undefined;
-    columns[column].push({ ...rest, column, ...(lead && { lead }), waitsForGateSlot: column === "gate" && live?.gating === true && live.holds_gate !== true });
+    columns[column].push({ ...rest, column, ...(lead && { lead }), waitsForGateSlot: live?.activity === "gate_slot" });
   }
   for (const column of COLUMNS) columns[column] = ordered(column, columns[column], input);
   return { columns, offBoard };
