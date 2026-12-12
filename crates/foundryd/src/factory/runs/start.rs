@@ -152,32 +152,8 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
             reason: format!("issue #{issue} is not factory:ready"),
         });
     }
-    // Judged on the live fetch, not the pass's listing, which can be older.
-    if detail
-        .labels
-        .iter()
-        .any(|l| l.eq_ignore_ascii_case(POSTPONED))
-    {
-        return Ok(ClaimOutcome::Skipped {
-            reason: "labelled postponed, so it is not claimed".into(),
-        });
-    }
-    if !detail.assignees.is_empty() {
-        return Ok(ClaimOutcome::Skipped {
-            reason: format!(
-                "issue #{issue} is already assigned to {}",
-                detail.assignees.join(", ")
-            ),
-        });
-    }
-    // The live body's `## Depends on`, not the pass's snapshot's, which can be older: an edit
-    // that added a blocker since is not claimed past. No extra call is made for the body.
-    let blockers = ctx.tracker()?.text_blockers(repo, issue, &detail.body)?;
-    if !blockers.is_empty() {
-        return Ok(ClaimOutcome::Blocked {
-            reason: blocked_by(repo, &blockers, FROM_TEXT),
-            blockers,
-        });
+    if let Some(refusal) = claim_refusal(ctx, &detail)? {
+        return Ok(refusal);
     }
     // Before the claim: nothing is written for an issue that is not approved except the
     // explanation.
@@ -635,7 +611,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
             || seen.withdrawn
             || super::recorded_decision(run, &seen)?.is_some();
         if !begun
-            && !claim_can_take(ctx, &detail)?
+            && claim_refusal(ctx, &detail).is_ok_and(|refusal| refusal.is_some())
             && let Some(code) = orphaned(ctx, &detail)
         {
             return released_orphan(ctx, run, &seen, code, &detail);
@@ -721,18 +697,40 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
     build(ctx, run, &seen, &detail, &events, &mut at)
 }
 
-fn claim_can_take(ctx: &RunContext<'_>, detail: &IssueDetail) -> Result<bool, RunError> {
-    let postponed = detail
+fn claim_refusal(
+    ctx: &RunContext<'_>,
+    detail: &IssueDetail,
+) -> Result<Option<ClaimOutcome>, RunError> {
+    let repo = ctx.repo();
+    let issue = detail.number;
+    // Judged on the live fetch, not the pass's listing, which can be older.
+    if detail
         .labels
         .iter()
-        .any(|label| label.eq_ignore_ascii_case(POSTPONED));
-    if postponed || !detail.assignees.is_empty() {
-        return Ok(false);
+        .any(|l| l.eq_ignore_ascii_case(POSTPONED))
+    {
+        return Ok(Some(ClaimOutcome::Skipped {
+            reason: "labelled postponed, so it is not claimed".into(),
+        }));
     }
-    let blockers = ctx
-        .tracker()?
-        .text_blockers(ctx.repo(), detail.number, &detail.body);
-    Ok(blockers.map_or(true, |blockers| blockers.is_empty()))
+    if !detail.assignees.is_empty() {
+        return Ok(Some(ClaimOutcome::Skipped {
+            reason: format!(
+                "issue #{issue} is already assigned to {}",
+                detail.assignees.join(", ")
+            ),
+        }));
+    }
+    // The live body's `## Depends on`, not the pass's snapshot's, which can be older: an edit
+    // that added a blocker since is not claimed past. No extra call is made for the body.
+    let blockers = ctx.tracker()?.text_blockers(repo, issue, &detail.body)?;
+    if !blockers.is_empty() {
+        return Ok(Some(ClaimOutcome::Blocked {
+            reason: blocked_by(repo, &blockers, FROM_TEXT),
+            blockers,
+        }));
+    }
+    Ok(None)
 }
 
 fn holds_claim_label(labels: &[String]) -> bool {
