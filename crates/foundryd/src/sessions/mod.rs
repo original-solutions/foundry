@@ -51,7 +51,7 @@ use state::{Event, Hook, next_state};
 
 pub mod brief;
 pub mod claude;
-mod expiry;
+pub(crate) mod expiry;
 pub mod factory;
 mod hooks;
 pub mod state;

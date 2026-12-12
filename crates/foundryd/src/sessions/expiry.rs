@@ -7,7 +7,7 @@ use foundry_proto::record::{AnyRecord, Record, Session};
 use super::{Inner, Sessions, is_busy, lock};
 use crate::store::{Store, StoreError};
 
-pub(super) const SETTLED_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+pub(crate) const SETTLED_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 pub(super) fn past_window(since: Option<u64>, now: u64) -> bool {
     let window = u64::try_from(SETTLED_FOR.as_millis()).unwrap_or(u64::MAX);
@@ -174,6 +174,10 @@ mod tests {
         }
 
         fn settled(&mut self, terminal: TerminalId) -> SessionId {
+            self.settled_since(terminal, Some(SINCE))
+        }
+
+        fn settled_since(&mut self, terminal: TerminalId, since: Option<u64>) -> SessionId {
             let id = SessionId::random();
             let (me, workspace) = (self.me, self.workspace);
             self.store
@@ -189,7 +193,7 @@ mod tests {
                             model: "claude-opus-5-5".into(),
                             state: SessionState::Finished,
                             name: None,
-                            since: Some(SINCE),
+                            since,
                             folder: Some("/work/folder".into()),
                             conversation: Some("conversation-1".into()),
                             transcript: None,
@@ -232,6 +236,19 @@ mod tests {
             assert_eq!(deleted, vec![second]);
             assert!(failure.is_none());
             assert_eq!(held.kept(), vec![first]);
+        }
+
+        #[test]
+        fn a_settled_session_with_no_since_is_never_expired() {
+            let mut held = Held::new();
+            let closed = held.closed_terminal();
+            let undated = held.settled_since(closed, None);
+
+            let (deleted, failure) = expire(&mut held.store, held.me, u64::MAX, &HashSet::new());
+
+            assert!(deleted.is_empty());
+            assert!(failure.is_none());
+            assert_eq!(held.kept(), vec![undated]);
         }
 
         #[test]

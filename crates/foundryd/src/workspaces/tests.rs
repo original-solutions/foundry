@@ -7760,13 +7760,20 @@ mod settled_expiry {
     use super::*;
     use crate::clock::FakeClock;
     use crate::coordinator::WallClock;
+    use crate::sessions::expiry::SETTLED_FOR;
     use crate::sessions::{Config, Sessions};
     use crate::workspaces::tidy::{ArchiveRefusals, Tidy, UNSHIPPED_QUIET_FOR};
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    const SETTLED_FOR_MS: u64 = 7 * 24 * 60 * 60 * 1000;
     const T: u64 = 1_764_547_200_000;
-    const PAST_THE_WINDOW: u64 = T + SETTLED_FOR_MS + 24 * 60 * 60 * 1000;
+
+    fn window() -> u64 {
+        u64::try_from(SETTLED_FOR.as_millis()).unwrap()
+    }
+
+    fn past_the_window() -> u64 {
+        T + window() + 24 * 60 * 60 * 1000
+    }
 
     struct FakeWall(AtomicU64);
 
@@ -7920,12 +7927,13 @@ mod settled_expiry {
         let before = body.clone();
         let session = t.write(t.setup.me, body);
         let mut tidy = t.tidy();
+        assert_eq!(window(), 7 * 24 * 60 * 60 * 1000);
 
-        t.wall.set(T + SETTLED_FOR_MS - 1);
+        t.wall.set(T + window() - 1);
         tidy.pass().await;
         assert!(!t.record(session, t.setup.me).deleted, "deleted early");
 
-        t.wall.set(T + SETTLED_FOR_MS);
+        t.wall.set(T + window());
         tidy.pass().await;
         let after = t.record(session, t.setup.me);
         assert!(after.deleted, "kept at seven days");
@@ -7950,7 +7958,7 @@ mod settled_expiry {
         let session = t.write(t.setup.me, t.settled(id, terminal));
         let mut tidy = t.tidy();
 
-        t.wall.set(PAST_THE_WINDOW);
+        t.wall.set(past_the_window());
         tidy.pass().await;
 
         assert!(!t.record(session, t.setup.me).deleted);
@@ -7969,7 +7977,7 @@ mod settled_expiry {
         let session = t.write(t.setup.me, t.settled(id, terminal));
         let mut tidy = t.tidy();
 
-        t.wall.set(PAST_THE_WINDOW);
+        t.wall.set(past_the_window());
         tidy.pass().await;
 
         let after = t.record(session, t.setup.me);
@@ -7991,7 +7999,7 @@ mod settled_expiry {
         let before = t.record(session, peer);
         let mut tidy = t.tidy();
 
-        t.wall.set(PAST_THE_WINDOW);
+        t.wall.set(past_the_window());
         tidy.pass().await;
 
         assert_eq!(t.record(session, peer), before);
@@ -8011,7 +8019,7 @@ mod settled_expiry {
         let idle = t.write(t.setup.me, idle);
         let mut tidy = t.tidy();
 
-        t.wall.set(PAST_THE_WINDOW);
+        t.wall.set(past_the_window());
         tidy.pass().await;
 
         assert!(!t.record(bare, t.setup.me).deleted, "no conversation");
@@ -8041,7 +8049,7 @@ mod settled_expiry {
             "archived under a settled session"
         );
 
-        t.wall.set(T + SETTLED_FOR_MS);
+        t.wall.set(T + window());
         tidy.pass().await;
         t.clock.advance(UNSHIPPED_QUIET_FOR);
         tidy.pass().await;
