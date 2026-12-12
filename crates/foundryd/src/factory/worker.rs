@@ -1092,6 +1092,7 @@ struct FakeState {
     /// The host calls, each with how many of `calls` had been made before it.
     host_calls: Vec<(usize, HostCall)>,
     create: VecDeque<Result<WorkspaceId, WorkerError>>,
+    host_create: VecDeque<Result<WorkspaceId, WorkerError>>,
     start_session: VecDeque<Result<SessionId, WorkerError>>,
     factory_file: VecDeque<Result<FileRead, WorkerError>>,
     start_review: VecDeque<Result<(), WorkerError>>,
@@ -1174,6 +1175,11 @@ impl FakeWorker {
     /// Queues an answer for [`Worker::create`].
     pub fn on_create(&self, answer: Result<WorkspaceId, WorkerError>) -> &Self {
         self.lock().create.push_back(answer);
+        self
+    }
+
+    pub fn on_host_create(&self, answer: Result<WorkspaceId, WorkerError>) -> &Self {
+        self.lock().host_create.push_back(answer);
         self
     }
 
@@ -1351,6 +1357,11 @@ impl Worker for FakeWorker {
         });
         if let Some(after) = state.after_create.take() {
             state.host_state = Some(after);
+        }
+        if matches!(target, Target::Host(_))
+            && let Some(answer) = state.host_create.pop_front()
+        {
+            return answer;
         }
         fleet_machine(target)?;
         if let Some(answer) = state.create.pop_front() {

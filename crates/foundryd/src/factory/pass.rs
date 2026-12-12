@@ -1567,6 +1567,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                 ResumeStep::NeedsMachine(placing) => {
                     if let (Some(kind), resume::Placing::Resume { .. }) =
                         (world.project.host, placing)
+                        && k.seen.machine.as_deref().and_then(|m| m.parse().ok())
+                            == Some(Target::Host(kind))
                     {
                         if !world.view.online(Target::Host(kind)) {
                             return Ok(format!(

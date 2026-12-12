@@ -223,6 +223,7 @@ struct Rig {
     memo: Memo,
     credential: Option<ActingAs>,
     host_online: Option<bool>,
+    claimed_at: Option<Target>,
     pool: Pool,
     pool_view: Option<Arc<dyn PoolView>>,
     zone: jiff::tz::TimeZone,
@@ -376,6 +377,7 @@ impl Rig {
             memo: Memo::default(),
             credential: None,
             host_online: None,
+            claimed_at: None,
             pool: Pool::NoGateway,
             pool_view: None,
             zone: jiff::tz::TimeZone::UTC,
@@ -470,7 +472,10 @@ impl Rig {
             .write(
                 &run,
                 &Event::Claimed {
-                    machine: builder_machine().to_string(),
+                    machine: self
+                        .claimed_at
+                        .unwrap_or(Target::Machine(builder_machine()))
+                        .to_string(),
                     github_user: LOGIN.into(),
                 },
                 &cause,
@@ -15528,14 +15533,28 @@ mod a_host_project_s_resume {
         assert_eq!(report.failed, None, "{report:?}");
         assert!(create_targets(rig).is_empty(), "{report:?}");
         rig.view = fleet();
+        let asked = "resume-archive-asked 1".to_owned();
+        if !steps_of(rig, &run).contains(&asked) {
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(create_targets(rig).is_empty(), "{report:?}");
+        }
+        let steps = steps_of(rig, &run);
+        assert!(steps.contains(&asked), "{steps:?}");
         run
+    }
+
+    fn interrupted_at_the_host_with_its_resume_owed(rig: &mut Rig) -> RunId {
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
+        interrupted_with_its_resume_owed(rig)
     }
 
     #[test]
     fn it_waits_while_the_host_does_not_answer() {
         let mut rig = Rig::new();
-        let run = interrupted_with_its_resume_owed(&mut rig);
-        rig.project.host = Some(HostKind::Vims);
+        let run = interrupted_at_the_host_with_its_resume_owed(&mut rig);
         rig.host_online = Some(false);
         let before = rig.ledger.read(&run).unwrap().len();
         let report = rig.pass();
@@ -15559,9 +15578,7 @@ mod a_host_project_s_resume {
     #[test]
     fn it_asks_no_claim_room_and_waits_in_its_own_create_at_the_host() {
         let mut rig = Rig::new();
-        let run = interrupted_with_its_resume_owed(&mut rig);
-        rig.project.host = Some(HostKind::Vims);
-        rig.host_online = Some(true);
+        let run = interrupted_at_the_host_with_its_resume_owed(&mut rig);
         rig.worker.inner.on_room(Err("no room for a claim".into()));
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
@@ -15590,11 +15607,65 @@ mod a_host_project_s_resume {
     }
 
     #[test]
+    fn a_create_the_host_holds_for_room_spends_nothing_and_is_asked_again_until_it_is_made() {
+        let mut rig = Rig::new();
+        let run = interrupted_at_the_host_with_its_resume_owed(&mut rig);
+        for _ in 0..2 {
+            rig.worker
+                .inner
+                .on_host_create(Err(WorkerError::Unreachable("waits for room".into())));
+        }
+        let made = WorkspaceId(uuid::Uuid::from_u128(0x7e1));
+        rig.worker.inner.on_host_create(Ok(made));
+        let at_host = format!("resume-machine 1 {}", Target::Host(HostKind::Vims));
+        for passes in 1..=2 {
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let said = said_of(&report, &run);
+            assert_eq!(
+                create_targets(&rig),
+                vec![Target::Host(HostKind::Vims); passes],
+                "{said}"
+            );
+            let steps = steps_of(&rig, &run);
+            assert_eq!(
+                steps
+                    .iter()
+                    .filter(|s| s.starts_with("resume-machine "))
+                    .collect::<Vec<_>>(),
+                vec![&at_host],
+                "{said}: {steps:?}"
+            );
+            assert!(
+                !steps
+                    .iter()
+                    .any(|s| s.starts_with("resume-workspace") || s.contains("given-up")),
+                "{said}: {steps:?}"
+            );
+        }
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert_eq!(
+            create_targets(&rig),
+            vec![Target::Host(HostKind::Vims); 3],
+            "{said}"
+        );
+        let steps = steps_of(&rig, &run);
+        assert!(
+            steps.contains(&format!("resume-workspace 1 {made}")),
+            "{said}: {steps:?}"
+        );
+        assert!(
+            !steps.iter().any(|s| s.contains("given-up")),
+            "{said}: {steps:?}"
+        );
+    }
+
+    #[test]
     fn it_is_placed_at_the_host_when_the_host_answers_with_room() {
         let mut rig = Rig::new();
-        let run = interrupted_with_its_resume_owed(&mut rig);
-        rig.project.host = Some(HostKind::Vims);
-        rig.host_online = Some(true);
+        let run = interrupted_at_the_host_with_its_resume_owed(&mut rig);
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
         let said = said_of(&report, &run);
@@ -15623,6 +15694,27 @@ mod a_host_project_s_resume {
             "{said}"
         );
         assert!(rig.worker.inner.rooms().is_empty(), "{said}");
+    }
+
+    #[test]
+    fn a_run_claimed_on_a_fleet_machine_before_the_host_was_turned_on_resumes_on_the_fleet() {
+        let mut rig = Rig::new();
+        let run = interrupted_with_its_resume_owed(&mut rig);
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert!(said.starts_with("resume: "), "{said}");
+        assert_eq!(
+            create_targets(&rig),
+            vec![Target::Machine(builder_machine())],
+            "{said}"
+        );
+        assert!(rig.worker.inner.rooms().is_empty(), "{said}");
+        let picked = format!("resume-machine 1 {}", builder_machine());
+        let steps = steps_of(&rig, &run);
+        assert!(steps.contains(&picked), "{said}: {steps:?}");
     }
 
     fn a_claim_moved_off_a_fleet_machine_long_gone(host_online: bool, room: Option<&str>) {
@@ -15672,14 +15764,7 @@ mod a_host_project_s_resume {
         assert_eq!(report.failed, None, "{report:?}");
         let said = said_of(&report, &run);
         let moved = format!("claim-moved {}", builder_machine());
-        assert!(
-            rig.ledger
-                .read(&run)
-                .unwrap()
-                .iter()
-                .any(|e| e.data["step"].as_str() == Some(moved.as_str())),
-            "{said}"
-        );
+        assert!(steps_of(&rig, &run).contains(&moved), "{said}");
         assert!(rig.worker.inner.rooms().is_empty(), "{said}");
     }
 
