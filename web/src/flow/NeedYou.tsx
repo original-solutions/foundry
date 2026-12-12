@@ -158,27 +158,28 @@ function cardActs(card: Placed): Offered[] {
   return all.filter((one, at) => all.findIndex((other) => other.act.key === one.act.key) === at);
 }
 
-function GoesLink({ goes, machine, className }: { goes: Goes; machine: string; className: string }) {
+function GoesLink({ goes, machine, className, primary }: { goes: Goes; machine: string; className: string; primary: boolean }) {
+  const mark = primary || undefined;
   if (goes === "factory")
     return (
-      <Link to="/settings/$category" params={{ category: "factory" }} className={className}>
+      <Link to="/settings/$category" params={{ category: "factory" }} className={className} data-primary={mark}>
         Open Settings
       </Link>
     );
   if (goes === "machine")
     return (
-      <Link to="/settings/machines/$machine" params={{ machine }} className={className}>
+      <Link to="/settings/machines/$machine" params={{ machine }} className={className} data-primary={mark}>
         Open Settings
       </Link>
     );
   if (goes === "fleet")
     return (
-      <Link to="/settings" className={className}>
+      <Link to="/settings" className={className} data-primary={mark}>
         Open Settings
       </Link>
     );
   return (
-    <Link to="/machines" className={className}>
+    <Link to="/machines" className={className} data-primary={mark}>
       Open Machines
     </Link>
   );
@@ -200,28 +201,28 @@ export function NeedActions({ card }: { card: Placed }) {
           switch (act.does) {
             case "open":
               return (
-                <Link key={act.key} to="/terminals/$terminalId" params={{ terminalId: act.terminal }} className={className}>
+                <Link key={act.key} to="/terminals/$terminalId" params={{ terminalId: act.terminal }} className={className} data-primary={primary || undefined}>
                   Open
                 </Link>
               );
             case "retry":
               return (
-                <button key={act.key} type="button" disabled={busy} onClick={() => retrying.mutate(act.item)} className={className}>
+                <button key={act.key} type="button" disabled={busy} onClick={() => retrying.mutate(act.item)} className={className} data-primary={primary || undefined}>
                   Retry
                 </button>
               );
             case "changes":
               return (
-                <button key={act.key} type="button" onClick={() => openChanges(act.workspace)} className={className}>
+                <button key={act.key} type="button" onClick={() => openChanges(act.workspace)} className={className} data-primary={primary || undefined}>
                   Changes
                 </button>
               );
             case "goes":
-              return <GoesLink key={act.key} goes={act.goes} machine={act.machine} className={className} />;
+              return <GoesLink key={act.key} goes={act.goes} machine={act.machine} className={className} primary={primary} />;
             case "close":
             case "dismiss":
               return (
-                <button key={act.key} type="button" disabled={busy} onClick={() => settling.mutate(act.item)} className={className}>
+                <button key={act.key} type="button" disabled={busy} onClick={() => settling.mutate(act.item)} className={className} data-primary={primary || undefined}>
                   {act.does === "close" ? "Close terminal" : "Dismiss"}
                 </button>
               );

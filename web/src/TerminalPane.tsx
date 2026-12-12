@@ -21,6 +21,9 @@ const NOT_HERE_AFTER = 10_000;
 const STEADY_AFTER = 10_000;
 const FILES_FRESH = 5_000;
 const NAMES_FILE = /[\w-]\.[A-Za-z0-9]{1,10}\b/;
+const FLOW_ROW_PX = 18;
+const FLOW_MAX_ROWS = 12;
+const sizedByPeek = new Set<string>();
 
 export const TerminalPane = memo(function TerminalPane({
   id,
@@ -35,6 +38,8 @@ export const TerminalPane = memo(function TerminalPane({
   workspace,
   changesOf,
   onFile,
+  look,
+  readOnly = false,
 }: {
   id: string;
   running: boolean | undefined;
@@ -48,9 +53,18 @@ export const TerminalPane = memo(function TerminalPane({
   workspace?: string;
   changesOf?: string;
   onFile?: (path: string) => void;
+  look?: "flow";
+  readOnly?: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
-  const shown = useRef<{ term: Terminal; fit: FitAddon } | null>(null);
+  const shown = useRef<{ term: Terminal; size: () => void; send: () => void } | null>(null);
+  const flow = look === "flow";
+  const reading = useRef(readOnly);
+  useEffect(() => {
+    reading.current = readOnly;
+    const term = shown.current?.term;
+    if (term) term.options.disableStdin = readOnly;
+  }, [readOnly]);
   const termNow = useCallback(() => shown.current?.term, []);
   const [status, setStatus] = useState<{ text: string; ended?: true } | null>(null);
   const actions = useTerminalActions();
@@ -73,7 +87,8 @@ export const TerminalPane = memo(function TerminalPane({
       hover: (event: MouseEvent, text: string) => setPeek({ x: event.clientX, y: event.clientY, url: text }),
       leave: () => setPeek(null),
     };
-    const term = new Terminal({ cursorBlink: true, fontSize: 13, fontFamily: "ui-monospace, Menlo, monospace", scrollback: SCROLLBACK_LINES, allowProposedApi: true, linkHandler });
+    const face = flow ? { fontSize: 11, ...flowFace(host.current!) } : { fontSize: 13, fontFamily: "ui-monospace, Menlo, monospace" };
+    const term = new Terminal({ cursorBlink: true, ...face, ...(reading.current && { disableStdin: true }), scrollback: SCROLLBACK_LINES, allowProposedApi: true, linkHandler });
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host.current!);
@@ -83,8 +98,8 @@ export const TerminalPane = memo(function TerminalPane({
       term.loadAddon(webgl);
     } catch {
     }
-    fit.fit();
-    shown.current = { term, fit };
+    const size = flow ? () => tail(term, fit, host.current!) : () => fit.fit();
+    size();
 
     const links = term.registerLinkProvider({
       provideLinks(y, done) {
@@ -123,8 +138,11 @@ export const TerminalPane = memo(function TerminalPane({
     let missedSince: number | undefined;
     const encoder = new TextEncoder();
     const sendSize = () => {
-      if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+      if (socket?.readyState !== WebSocket.OPEN) return;
+      socket.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+      if (flow) sizedByPeek.add(id);
     };
+    shown.current = { term, size, send: sendSize };
     const gone = () => {
       if (runningNow.current !== false) return false;
       setStatus({ text: "This terminal is no longer running" });
@@ -161,7 +179,8 @@ export const TerminalPane = memo(function TerminalPane({
           term.reset();
           first = false;
         }
-        term.write(new Uint8Array(event.data as ArrayBuffer));
+        if (flow) term.write(new Uint8Array(event.data as ArrayBuffer), size);
+        else term.write(new Uint8Array(event.data as ArrayBuffer));
       };
       ws.onclose = (event) => {
         if (stopped) return;
@@ -177,10 +196,11 @@ export const TerminalPane = memo(function TerminalPane({
     };
 
     const typed = term.onData((data) => {
+      if (reading.current) return;
       if (socket?.readyState === WebSocket.OPEN) socket.send(encoder.encode(data));
     });
     const resized = term.onResize(sendSize);
-    const observer = new ResizeObserver(() => fit.fit());
+    const observer = new ResizeObserver(size);
     observer.observe(host.current!);
     attach();
 
@@ -197,12 +217,12 @@ export const TerminalPane = memo(function TerminalPane({
       shown.current = null;
       setStatus(null);
     };
-  }, [id]);
+  }, [id, flow]);
 
   const [dragging, setDragging] = useState<number | null>(null);
   const [sending, setSending] = useState<string[] | null>(null);
   const [trouble, setTrouble] = useState<string | null>(null);
-  const refusal = !here ? "Files go only to terminals on this machine" : running === false ? "This terminal is no longer running" : null;
+  const refusal = !here ? "Files go only to terminals on this machine" : running === false ? "This terminal is no longer running" : readOnly ? "This terminal is read-only while the gate runs" : null;
   const hand = async (files: File[]) => {
     if (files.length === 0 || refusal) return;
     const big = files.find((f) => f.size > MAX_FILE);
@@ -224,7 +244,7 @@ export const TerminalPane = memo(function TerminalPane({
     const term = shown.current?.term;
     if (!term) return;
     term.paste(`${paths.join(" ")} `);
-    if (!touch()) term.focus();
+    if (!touch() && !flow) term.focus();
   };
   const say = (text: string) => {
     shown.current?.term.paste(text);
@@ -234,13 +254,14 @@ export const TerminalPane = memo(function TerminalPane({
 
   const renaming = actions?.renaming?.terminal === id;
   const takeKeyboard = useEffectEvent(() => {
-    if (!renaming && !touch()) shown.current?.term.focus();
+    if (!renaming && !touch() && !flow) shown.current?.term.focus();
   });
   useEffect(() => {
     if (!active || !shown.current) return;
-    shown.current.fit.fit();
+    shown.current.size();
+    if (!flow && sizedByPeek.delete(id)) shown.current.send();
     takeKeyboard();
-  }, [active, id]);
+  }, [active, id, flow]);
 
   const wasRenaming = useRef(false);
   useEffect(() => {
@@ -251,13 +272,13 @@ export const TerminalPane = memo(function TerminalPane({
     if (!wasRenaming.current) return;
     wasRenaming.current = false;
     const lost = document.activeElement === null || document.activeElement === document.body;
-    if (active && lost && !touch()) shown.current?.term.focus();
-  }, [renaming, active]);
+    if (active && lost && !touch() && !flow) shown.current?.term.focus();
+  }, [renaming, active, flow]);
 
   return (
     <div
       data-testid="terminal-pane"
-      className="flex h-full flex-col bg-black"
+      className={flow ? "flex flex-col bg-(--flow-term)" : "flex h-full flex-col bg-black"}
       onDragEnter={(e) => {
         if (!withFiles(e.dataTransfer?.types)) return;
         e.preventDefault();
@@ -286,14 +307,14 @@ export const TerminalPane = memo(function TerminalPane({
         void hand(files);
       }}
     >
-      <div className="relative min-h-0 flex-1 p-2">
-        <div ref={host} className="h-full" />
+      <div className={flow ? "relative px-3 py-2.5" : "relative min-h-0 flex-1 p-2"}>
+        <div ref={host} className={flow ? "overflow-hidden" : "h-full"} />
         {finding > 0 && <FindBar key={id} term={termNow} name={name ?? "terminal"} ask={finding} onClose={onFindClose} />}
         {dragging !== null && <DropOverlay name={name ?? "terminal"} count={dragging} refusal={refusal} />}
         {sending && <SendingChip names={sending} />}
         {peek && <LinkPeek peek={peek} />}
       </div>
-      {running !== false && (
+      {running !== false && !flow && (
         <KeyBar
           name={name ?? "terminal"}
           command={command}
@@ -337,4 +358,32 @@ function openUrl(url: string) {
 
 function touch(): boolean {
   return typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+}
+
+function rowHeight(term: Terminal) {
+  const char = (term as unknown as { _core?: { _charSizeService?: { height?: number } } })._core?._charSizeService?.height ?? 0;
+  if (char <= 0) return;
+  const lineHeight = Math.ceil(((FLOW_ROW_PX + 0.001) / char) * 1000) / 1000;
+  if (term.options.lineHeight !== lineHeight) term.options.lineHeight = lineHeight;
+}
+
+function flowFace(box: HTMLElement) {
+  const css = getComputedStyle(box);
+  const token = (name: string) => css.getPropertyValue(name).trim();
+  return { fontFamily: token("--font-flow-mono"), theme: { foreground: token("--flow-term-text"), background: token("--flow-term") } };
+}
+
+function tail(term: Terminal, fit: FitAddon, box: HTMLElement) {
+  rowHeight(term);
+  const cols = fit.proposeDimensions()?.cols ?? term.cols;
+  if (cols !== term.cols || term.rows !== FLOW_MAX_ROWS) term.resize(cols, FLOW_MAX_ROWS);
+  box.style.height = `${written(term) * FLOW_ROW_PX}px`;
+}
+
+function written(term: Terminal): number {
+  const buffer = term.buffer.active;
+  for (let y = buffer.length - 1; y >= buffer.baseY; y--) {
+    if (buffer.getLine(y)?.translateToString(true).trim()) return Math.min(y - buffer.baseY + 1, FLOW_MAX_ROWS);
+  }
+  return 1;
 }

@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ILink, ILinkProvider } from "@xterm/xterm";
+import type { ReactNode } from "react";
 import type { Changes } from "./api";
 import { MAX_FILE_BYTES, SCROLLBACK_LINES } from "./generated/limits";
 import { emptyState, locate, terminalRunning, type FleetState, type MachineView, type WorkspaceView } from "./fleet";
@@ -21,18 +22,29 @@ const screenOps = vi.hoisted(() => ({
   focused: false,
   provider: null as ILinkProvider | null,
   rows: [] as string[],
+  baseY: 0,
   drawnWith: "dom" as "dom" | "webgl",
   webgl: true,
   contextLost: null as (() => void) | null,
+  charHeight: 13,
+  sized: [] as string[],
 }));
 
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     cols = 80;
     rows = 24;
+    options: Record<string, unknown>;
+    _core = { _charSizeService: { get height() { return screenOps.charHeight; } } };
     constructor(options: Record<string, unknown>) {
       screenOps.term = this;
       screenOps.options = options;
+      this.options = options;
+    }
+    resize(cols: number, rows: number) {
+      this.cols = cols;
+      this.rows = rows;
+      screenOps.sized.push(`${cols}x${rows}`);
     }
     loadAddon(addon: { activate?: () => void }) {
       addon.activate?.();
@@ -44,9 +56,17 @@ vi.mock("@xterm/xterm", () => ({
     }
     buffer = {
       active: {
+        get length() {
+          return screenOps.rows.length;
+        },
+        get baseY() {
+          return screenOps.baseY;
+        },
         getLine: (y: number) => {
           const text = screenOps.rows[y];
-          return text === undefined ? undefined : { isWrapped: false, length: text.length, getCell: (x: number) => ({ getChars: () => text[x], getWidth: () => 1 }) };
+          return text === undefined
+            ? undefined
+            : { isWrapped: false, length: text.length, getCell: (x: number) => ({ getChars: () => text[x], getWidth: () => 1 }), translateToString: (trim?: boolean) => (trim ? text.trimEnd() : text) };
         },
       },
     };
@@ -56,8 +76,9 @@ vi.mock("@xterm/xterm", () => ({
     reset() {
       screenOps.ops.push("reset");
     }
-    write(data: Uint8Array) {
+    write(data: Uint8Array, done?: () => void) {
       screenOps.ops.push(`write:${new TextDecoder().decode(data)}`);
+      done?.();
     }
     onData(callback: (data: string) => void) {
       screenOps.typed = callback;
@@ -77,7 +98,16 @@ vi.mock("@xterm/xterm", () => ({
     dispose() {}
   },
 }));
-vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
+vi.mock("@xterm/addon-fit", () => ({
+  FitAddon: class {
+    fit() {
+      screenOps.sized.push("fit");
+    }
+    proposeDimensions() {
+      return { cols: 72, rows: 40 };
+    }
+  },
+}));
 vi.mock("@xterm/addon-webgl", () => ({
   WebglAddon: class {
     activate() {
@@ -104,9 +134,12 @@ beforeEach(() => {
   screenOps.focused = false;
   screenOps.provider = null;
   screenOps.rows = [];
+  screenOps.baseY = 0;
   screenOps.drawnWith = "dom";
   screenOps.webgl = true;
   screenOps.contextLost = null;
+  screenOps.charHeight = 13;
+  screenOps.sized = [];
   FakeSocket.install();
   vi.stubGlobal(
     "ResizeObserver",
@@ -130,6 +163,41 @@ function mount(id = "t1", { running, glyph, here = true }: { running: boolean | 
   });
   return { socket: FakeSocket.last(), view };
 }
+
+describe("TerminalPane taking the session's size back", () => {
+  const sizes = (socket: FakeSocket, from: number) =>
+    socket.sent
+      .slice(from)
+      .filter((m): m is string => typeof m === "string")
+      .map((m) => JSON.parse(m));
+
+  it("sends nothing when it becomes the shown terminal again, as today, while no peek has sized the session", () => {
+    const { socket, view } = mount("p1");
+    act(() => socket.open());
+    view.rerender(<TerminalPane id="p1" running name="opus" here active={false} />);
+    const before = socket.sent.length;
+    view.rerender(<TerminalPane id="p1" running name="opus" here active />);
+    expect(sizes(socket, before)).toEqual([]);
+  });
+
+  it("takes the session back at its own size when it is shown again after the board's peek sized it to 12 rows", () => {
+    const client = new QueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    const full = render(<TerminalPane id="p2" running name="opus" here active={false} />, { wrapper });
+    const socket = FakeSocket.last();
+    const fullTerm = screenOps.term;
+    act(() => socket.open());
+    const tail = render(<TerminalPane id="p2" running name="opus" here look="flow" />, { wrapper });
+    act(() => FakeSocket.last().open());
+    tail.unmount();
+    const before = socket.sent.length;
+    full.rerender(<TerminalPane id="p2" running name="opus" here active />);
+    expect(sizes(socket, before)).toEqual([{ type: "resize", cols: fullTerm?.cols, rows: fullTerm?.rows }]);
+    full.rerender(<TerminalPane id="p2" running name="opus" here active={false} />);
+    full.rerender(<TerminalPane id="p2" running name="opus" here active />);
+    expect(sizes(socket, before)).toHaveLength(1);
+  });
+});
 
 describe("TerminalPane", () => {
   it("takes the keyboard when it opens, so a picked terminal can be typed into at once", () => {
@@ -879,5 +947,211 @@ describe("relay session terminal", () => {
       expect(within(bar).queryByRole("button", { name: /Changes/ })).toBeNull();
       expect(within(bar).queryByRole("button", { name: "Steps" })).toBeNull();
     });
+  });
+});
+
+describe("TerminalPane in the Flow peek's look", () => {
+  const peek = () => {
+    const client = new QueryClient();
+    const view = render(<TerminalPane id="t1" running={true} name="claude" here look="flow" />, {
+      wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    });
+    return { socket: FakeSocket.last(), view };
+  };
+  const lines = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}`);
+
+  const tokens = (text: string, term: string, mono = '"JetBrains Mono", ui-monospace, monospace') => {
+    document.documentElement.style.setProperty("--flow-term-text", text);
+    document.documentElement.style.setProperty("--flow-term", term);
+    document.documentElement.style.setProperty("--font-flow-mono", mono);
+  };
+  beforeEach(() => tokens("#C9CDD3", "#08090A"));
+  afterEach(() => {
+    document.documentElement.style.removeProperty("--flow-term-text");
+    document.documentElement.style.removeProperty("--flow-term");
+    document.documentElement.style.removeProperty("--font-flow-mono");
+  });
+
+  it("draws in the bundled JetBrains Mono at 11 px on the Flow terminal colours, with rows 18 px high", () => {
+    peek();
+    expect(screenOps.options?.fontFamily).toBe('"JetBrains Mono", ui-monospace, monospace');
+    expect(screenOps.options?.fontSize).toBe(11);
+    expect(screenOps.options?.theme).toEqual({ foreground: "#C9CDD3", background: "#08090A" });
+    expect(screenOps.options?.lineHeight).toBe(1.385);
+  });
+
+  it("keeps today's font, size and colours without the look", () => {
+    mount();
+    expect(screenOps.options?.fontFamily).toBe("ui-monospace, Menlo, monospace");
+    expect(screenOps.options?.fontSize).toBe(13);
+    expect(screenOps.options?.theme).toBeUndefined();
+    expect(screenOps.options?.lineHeight).toBeUndefined();
+    expect(screenOps.sized).toContain("fit");
+  });
+
+  it("pads the tail 10 px by 12 px, draws on the Flow terminal colour, and shows no key bar", () => {
+    const { view } = peek();
+    const pane = screen.getByTestId("terminal-pane");
+    expect(pane.className).toContain("bg-(--flow-term)");
+    expect(pane.className).not.toContain("bg-black");
+    expect(view.container.querySelector(".px-3.py-2\\.5")).not.toBeNull();
+    expect(screen.queryByRole("toolbar")).toBeNull();
+  });
+
+  it("leaves the keyboard on the page, so Esc and the board's keys stay the peek's", () => {
+    peek();
+    expect(screenOps.focused).toBe(false);
+  });
+
+  const box = () => screen.getByTestId("terminal-pane").querySelector(".px-3.py-2\\.5 > div") as HTMLElement;
+  const shownRows = () => box().style.height;
+
+  it("shows one 18 px row for an empty screen, and attaches the terminal at 12 rows", () => {
+    const { socket } = peek();
+    expect(shownRows()).toBe("18px");
+    expect(box().className).toContain("overflow-hidden");
+    expect(screenOps.term?.rows).toBe(12);
+    expect(screenOps.term?.cols).toBe(72);
+    expect(socket.url).toContain("cols=72&rows=12");
+  });
+
+  it("shows as many rows as the written lines", () => {
+    const { socket } = peek();
+    act(() => socket.open());
+    screenOps.rows = lines(4);
+    act(() => socket.deliver(bytes("four lines")));
+    expect(shownRows()).toBe("72px");
+  });
+
+  it("does not count a blank line after the last written one", () => {
+    const { socket } = peek();
+    act(() => socket.open());
+    screenOps.rows = [...lines(4), "   "];
+    act(() => socket.deliver(bytes("four lines and a blank")));
+    expect(shownRows()).toBe("72px");
+  });
+
+  it("stops at 12 rows", () => {
+    const { socket } = peek();
+    act(() => socket.open());
+    screenOps.rows = lines(20);
+    screenOps.baseY = 8;
+    act(() => socket.deliver(bytes("twenty lines")));
+    expect(shownRows()).toBe("216px");
+  });
+
+  it("counts the visible lines only, so a screen cleared after scrolling shrinks the box", () => {
+    const { socket } = peek();
+    act(() => socket.open());
+    screenOps.rows = [...lines(14), ...Array.from({ length: 10 }, () => "")];
+    screenOps.baseY = 12;
+    act(() => socket.deliver(bytes("cleared after scrolling")));
+    expect(shownRows()).toBe("36px");
+  });
+
+  it("shrinks when a rewrite clears lines, and sizes the session to its 12-row view while open, as the board's peek does", () => {
+    const { socket } = peek();
+    act(() => socket.open());
+    screenOps.rows = lines(6);
+    act(() => socket.deliver(bytes("six lines")));
+    expect(shownRows()).toBe("108px");
+    screenOps.rows = [...lines(2), "", "", "", ""];
+    act(() => socket.deliver(bytes("cleared")));
+    expect(shownRows()).toBe("36px");
+    expect(screenOps.term?.rows).toBe(12);
+    act(() => screenOps.resized?.());
+    const sizes = socket.sent.filter((m): m is string => typeof m === "string");
+    expect(sizes.length).toBeGreaterThan(0);
+    for (const size of sizes) expect(JSON.parse(size)).toEqual({ type: "resize", cols: 72, rows: 12 });
+  });
+
+  it("takes its colours and its mono font from the Flow tokens", () => {
+    tokens("#112233", "#445566", '"Other Mono", monospace');
+    peek();
+    expect(screenOps.options?.theme).toEqual({ foreground: "#112233", background: "#445566" });
+    expect(screenOps.options?.fontFamily).toBe('"Other Mono", monospace');
+  });
+
+  it("keeps xterm's own line height until the character is measured, then makes rows 18 px", () => {
+    screenOps.charHeight = 0;
+    const { socket } = peek();
+    expect(screenOps.options?.lineHeight).toBeUndefined();
+    screenOps.charHeight = 13;
+    act(() => socket.open());
+    act(() => socket.deliver(bytes("first output")));
+    expect(screenOps.options?.lineHeight).toBe(1.385);
+  });
+
+  it("finds the character height where the installed xterm keeps it", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }));
+    const { Terminal } = await vi.importActual<typeof import("@xterm/xterm")>("@xterm/xterm");
+    const term = new Terminal();
+    const box = document.createElement("div");
+    document.body.append(box);
+    term.open(box);
+    const measured = (term as unknown as { _core?: { _charSizeService?: { height?: number } } })._core?._charSizeService?.height;
+    term.dispose();
+    box.remove();
+    expect(measured).toBeTypeOf("number");
+  });
+
+  it("rounds lineHeight up so a row is at least 18 px", () => {
+    screenOps.charHeight = 9;
+    peek();
+    expect(screenOps.options?.lineHeight).toBe(2.001);
+  });
+
+  it("sends nothing typed while read-only", () => {
+    const client = new QueryClient();
+    render(<TerminalPane id="t1" running={true} name="claude" here look="flow" readOnly />, {
+      wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    });
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    const before = socket.sent.length;
+    act(() => screenOps.typed?.("y"));
+    expect(socket.sent.length).toBe(before);
+    expect(screenOps.options?.disableStdin).toBe(true);
+  });
+
+  it("stops taking keys when it turns read-only while open, and takes them again after", () => {
+    const client = new QueryClient();
+    const pane = (readOnly: boolean) => (
+      <QueryClientProvider client={client}>
+        <TerminalPane id="t1" running={true} name="claude" here look="flow" readOnly={readOnly} />
+      </QueryClientProvider>
+    );
+    const view = render(pane(false));
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    view.rerender(pane(true));
+    const before = socket.sent.length;
+    act(() => screenOps.typed?.("y"));
+    expect(socket.sent.length).toBe(before);
+    expect(screenOps.term && (screenOps.term as unknown as { options: Record<string, unknown> }).options.disableStdin).toBe(true);
+    view.rerender(pane(false));
+    act(() => screenOps.typed?.("y"));
+    expect(socket.sent.length).toBe(before + 1);
+    expect((screenOps.term as unknown as { options: Record<string, unknown> }).options.disableStdin).toBe(false);
+  });
+
+  it("takes no dropped file while read-only, and says why", () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const client = new QueryClient();
+    render(<TerminalPane id="t1" running={true} name="claude" here look="flow" readOnly />, {
+      wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    });
+    act(() => FakeSocket.last().open());
+    const list = [new File(["png"], "shot.png", { type: "image/png" })];
+    const transfer = { types: ["Files"], files: list, items: list.map(() => ({ kind: "file" })) };
+    const pane = screen.getByTestId("terminal-pane");
+    fireEvent.dragEnter(pane, { dataTransfer: transfer });
+    expect(screen.getByText("This terminal is read-only while the gate runs")).toBeTruthy();
+    const drop = new Event("drop", { bubbles: true, cancelable: true });
+    Object.assign(drop, { dataTransfer: transfer });
+    pane.dispatchEvent(drop);
+    expect(drop.defaultPrevented).toBe(true);
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

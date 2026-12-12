@@ -234,12 +234,12 @@ Unlike today's lanes, a held run always shows, whether or not one of its session
 The peek is a 540 px drawer on the right, over the page, with a `flow-border` left edge and the `flow-shadow` shadow. The board does not move.
 
 1. **Header**. The chip, `#{issue}` (link), `PR #{n}` (link), `esc` and close. Then the title in Inter 20 semibold, then the stage track.
-2. **Stage track** (factory runs only). It reads `Claimed {HH:MM}` → `Built {HH:MM}` → `Gate {HH:MM | now}` → `Merge`.
+2. **Stage track** (factory runs only). It reads `Claimed {HH:MM}` → `Built {HH:MM}` → `Gate {HH:MM | now}` → `Merge`. The current Gate stage reads `now` in place of its time.
    - A reached stage has a filled dot: `flow-ok`, or `flow-warn` for the current one. It shows its time in the browser's local time zone.
    - A stage not yet reached has a hollow dot and no time.
    - The line into the current stage is dashed `flow-warn`.
    - Times come from `claimed_at`, `built_at` and `gate_at`. A missing value shows the dot with no time.
-3. **Workspace**. `Workspace`, then `{n} sessions · {machine} · {branch}`, then `live` with a `flow-ok` dot while the event stream is connected. Then one row per terminal, as on the card but larger.
+3. **Workspace**. `Workspace`, then `{n} sessions · {machine} · {branch}`, where `{n}` counts every terminal row, shells included, then `live` with a `flow-ok` dot while the event stream is connected. Then one row per terminal, as on the card but larger.
    - The most urgent row starts expanded, showing today's peek terminal for it and an `Attach` button that opens it. In the peek only, the terminal:
      - uses the bundled JetBrains Mono at 11 px on `flow-term`, with 10 px × 12 px padding;
      - takes its box size from the export's `Live Tail`, with as many rows as the session's visible lines, capped at 12;

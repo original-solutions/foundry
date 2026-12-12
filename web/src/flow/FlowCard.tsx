@@ -31,7 +31,9 @@ const SESSION: Record<SessionState, { label: string; dot: string; text: string }
 
 const SHELL: Record<TerminalState, string> = { running: "Open", exited: "Ended", unreachable: "Unreachable" };
 
-const liveOf = (card: Placed): LiveRun | undefined => (card.run && card.run.held === undefined ? card.run.item : undefined);
+export const leadOf = (card: Placed) => card.lead?.terminal ?? card.terminals[0]?.terminal;
+
+export const liveOf = (card: Placed): LiveRun | undefined => (card.run && card.run.held === undefined ? card.run.item : undefined);
 
 function Row({ dot, name, nameLook = "text-(--flow-text)", label, labelLook, model, age }: { dot: string; name: string; nameLook?: string; label: string; labelLook: string; model?: string; age?: string }) {
   return (
@@ -47,15 +49,20 @@ function Row({ dot, name, nameLook = "text-(--flow-text)", label, labelLook, mod
   );
 }
 
-function TerminalRow({ terminal, card, now }: { terminal: FlowTerminal; card: Placed; now: number }) {
-  if (terminal.kind === "shell") return <Row dot="bg-(--flow-dim)" name="shell" nameLook="text-(--flow-muted)" label={SHELL[terminal.state]} labelLook="text-(--flow-muted)" />;
+export type RowLook = { dot: string; name: string; nameLook?: string; label: string; labelLook: string; model?: string; age?: string };
+
+export function rowLook(terminal: FlowTerminal, card: Placed, now: number): RowLook {
+  if (terminal.kind === "shell") return { dot: "bg-(--flow-dim)", name: "shell", nameLook: "text-(--flow-muted)", label: SHELL[terminal.state], labelLook: "text-(--flow-muted)" };
   const live = liveOf(card);
   const age = terminal.since === undefined ? undefined : ageText(now - terminal.since);
-  if (card.column === "gate" && live?.holds_gate === true)
-    return <Row dot="bg-(--flow-warn)" name="claude" label={`Gate · attempt ${live.gate_retries_used + 1}`} labelLook="text-(--flow-muted)" model={terminal.model} />;
-  if (card.column === "merge" && card.kind === "run" && terminal.state === "idle") return <Row dot="bg-(--flow-ok)" name="claude" label="Done" labelLook="text-(--flow-ok)" model={terminal.model} age={age} />;
+  if (card.column === "gate" && live?.holds_gate === true) return { dot: "bg-(--flow-warn)", name: "claude", label: `Gate · attempt ${live.gate_retries_used + 1}`, labelLook: "text-(--flow-muted)", model: terminal.model };
+  if (card.column === "merge" && card.kind === "run" && terminal.state === "idle") return { dot: "bg-(--flow-ok)", name: "claude", label: "Done", labelLook: "text-(--flow-ok)", model: terminal.model, age };
   const look = SESSION[terminal.state];
-  return <Row dot={look.dot} name="claude" label={look.label} labelLook={look.text} model={terminal.model} age={age} />;
+  return { dot: look.dot, name: "claude", label: look.label, labelLook: look.text, model: terminal.model, age };
+}
+
+function TerminalRow({ terminal, card, now }: { terminal: FlowTerminal; card: Placed; now: number }) {
+  return <Row {...rowLook(terminal, card, now)} />;
 }
 
 const ACTIVITY: Record<RunActivity, string | null> = {
@@ -168,7 +175,7 @@ function issueOf(card: Placed, projects: Project[]): { issue: number; url?: stri
   return { issue: found, url: repo && issueUrl({ ...repo, issue: found }) };
 }
 
-function titleOf(card: Placed): string {
+export function titleOf(card: Placed): string {
   if (card.kind === "ready") return card.ready?.title ?? card.title;
   if (card.kind === "run") return card.title || (card.issue !== undefined ? `#${card.issue}` : "");
   if (card.kind === "manual") {
@@ -180,7 +187,7 @@ function titleOf(card: Placed): string {
   return card.title;
 }
 
-function Head({ card, projects }: { card: Placed; projects: Project[] }) {
+export function Head({ card, projects }: { card: Placed; projects: Project[] }) {
   const at = projects.findIndex((p) => p.id === card.project);
   const project = at < 0 ? undefined : projects[at];
   const issue = issueOf(card, projects);
@@ -209,7 +216,25 @@ function Head({ card, projects }: { card: Placed; projects: Project[] }) {
   );
 }
 
-export function FlowCard({ card, now, projects, machines, typical }: { card: Placed; now: number; projects: Project[]; machines: MachineView[]; typical: number | undefined }) {
+const INNER = "a, button, input, textarea, select, [role=menu], [role=menuitem], [role=dialog]";
+
+export function FlowCard({
+  card,
+  now,
+  projects,
+  machines,
+  typical,
+  selected = false,
+  onPick,
+}: {
+  card: Placed;
+  now: number;
+  projects: Project[];
+  machines: MachineView[];
+  typical: number | undefined;
+  selected?: boolean;
+  onPick?: (event: MouseEvent) => void;
+}) {
   const [menuAt, setMenuAt] = useState<{ x: number; y: number }>();
   const [stopping, setStopping] = useState(false);
   const box = useRef<HTMLElement>(null);
@@ -222,9 +247,24 @@ export function FlowCard({ card, now, projects, machines, typical }: { card: Pla
     event.preventDefault();
     setMenuAt({ x: event.clientX, y: event.clientY });
   };
+  const onClick = (event: MouseEvent) => {
+    if (!(event.target instanceof Element) || event.target.closest(INNER) || !box.current?.contains(event.target)) return;
+    if (card.kind === "alert") {
+      box.current.querySelector<HTMLElement>("[data-primary]")?.click();
+      return;
+    }
+    onPick?.(event);
+  };
   return (
     <div className="@container">
-      <article ref={box} tabIndex={-1} aria-label={title} onContextMenu={onContextMenu} className={`flex flex-col gap-2 rounded-lg border ${need?.tone === "err" ? "border-(--flow-err-line)" : "border-(--flow-border)"} bg-(--flow-card) p-3 outline-none`}>
+      <article
+        ref={box}
+        tabIndex={-1}
+        aria-label={title}
+        onContextMenu={onContextMenu}
+        onClick={onClick}
+        className={`flex cursor-pointer flex-col gap-2 rounded-lg border ${need?.tone === "err" ? "border-(--flow-err-line)" : "border-(--flow-border)"} bg-(--flow-card) p-3 ${selected ? "outline-[1.5px] outline-(--flow-accent)" : "outline-none"}`}
+      >
         <Head card={card} projects={projects} />
         <h3 className="text-[13px] leading-[18px] font-medium text-(--flow-text)">{title}</h3>
         {need && (
