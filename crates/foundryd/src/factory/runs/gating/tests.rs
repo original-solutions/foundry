@@ -8967,6 +8967,43 @@ mod a_lost_lease_at_the_failed_checks_read {
     }
 }
 
+mod review_session_queue_line {
+    use foundry_proto::factory::RunEvent;
+    use serde_json::json;
+
+    use super::super::queued;
+    use crate::factory::ledger::testing::run;
+
+    fn event_of(text: &str) -> RunEvent {
+        RunEvent {
+            run: run(8),
+            generation: 1,
+            ts: String::new(),
+            ms: 0,
+            event: "step_changed".into(),
+            data: json!({ "step": text }),
+            cause: None,
+        }
+    }
+
+    const HEAD: &str = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567";
+    const MACHINE: &str = "00000000-0000-0000-0000-000000000002";
+    const WORKSPACE: &str = "00000000-0000-0000-0000-000000000b02";
+
+    #[test]
+    fn an_older_builds_review_queue_line_is_cleared_by_review_session_requested() {
+        let queued_review = event_of("gate-queued 1 review 5000");
+        assert_eq!(
+            queued(std::slice::from_ref(&queued_review)),
+            Some((1, true, 5000))
+        );
+        let started = event_of(&format!(
+            "review-session-requested 1 2 {HEAD} {MACHINE} {WORKSPACE}"
+        ));
+        assert_eq!(queued(&[queued_review, started]), None);
+    }
+}
+
 mod typed_step {
     use foundry_proto::factory::RunEvent;
     use serde_json::json;
@@ -13674,7 +13711,7 @@ mod review_session {
             })
         }
 
-        fn gate_machine_gone(flow: &mut Flow) {
+        pub(super) fn gate_machine_gone(flow: &mut Flow) {
             flow.rig.view =
                 fleet(flow, Some(gate::MACHINE_GONE_AFTER), REVIEW_SESSION_SINCE).build();
         }
@@ -13715,7 +13752,7 @@ mod review_session {
             })
         }
 
-        fn steps_like(flow: &Flow, prefix: &str) -> Vec<String> {
+        pub(super) fn steps_like(flow: &Flow, prefix: &str) -> Vec<String> {
             flow.rig
                 .steps(&flow.run)
                 .into_iter()
@@ -14049,7 +14086,11 @@ mod review_session {
                 .worker
                 .on_review_state(Err(WorkerError::Unreachable("no route".into())));
             flow.go();
-            assert!(has_step(&flow.rig, &flow.run, "review-could-not-run 1 2 1 1 "));
+            assert!(has_step(
+                &flow.rig,
+                &flow.run,
+                "review-could-not-run 1 2 1 1 "
+            ));
             flow.go();
             let events = flow.rig.events(&flow.run);
             assert_eq!(
@@ -14423,6 +14464,49 @@ mod review_session {
                     flow.rig.steps(&flow.run)
                 );
             }
+        }
+    }
+    mod review_interrupted_for_a_gone_machine {
+        use super::super::gate_session_retries_writes_and_waits::stuck_code;
+        use super::review_session_gaps::{gate_machine_gone, steps_like};
+        use super::*;
+
+        #[test]
+        fn a_fifth_could_not_run_written_by_interrupted_names_the_gone_gate_machine() {
+            let mut flow = Flow::ci();
+            flow.rig.settings.machines = vec![named_machine(machine(), "foundry-w2")];
+            flow.started();
+            flow.rig.step(&flow.run, "gate-ended 1 0");
+            for failures in 1..=4 {
+                flow.rig.step(
+                    &flow.run,
+                    &format!("review-could-not-run 1 2 {failures} 1 earlier"),
+                );
+            }
+            flow.rig.step(
+                &flow.run,
+                &format!(
+                    "review-session-requested 1 3 {HEAD} {} {}",
+                    machine().0,
+                    gate_ws(1).0
+                ),
+            );
+            gate_machine_gone(&mut flow);
+            let events = flow.rig.events(&flow.run);
+            let answer = interrupted(&flow.rig.ctx(), &flow.run, &events).unwrap();
+            assert!(
+                matches!(answer, Interrupted::Stuck { .. }),
+                "{answer:?} {:?}",
+                flow.rig.steps(&flow.run)
+            );
+            assert_eq!(stuck_code(&flow.rig, &flow.run), "review-could-not-run");
+            let details = steps_like(&flow, "stuck-detail ");
+            assert!(
+                details
+                    .iter()
+                    .any(|detail| detail.contains("foundry-w2") && detail.contains("unreachable")),
+                "{details:?}"
+            );
         }
     }
 }

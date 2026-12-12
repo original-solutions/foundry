@@ -750,16 +750,20 @@ pub fn interrupted(
     if let Some(cnr) = fifth {
         return stuck_path_end(gate.stuck("gate-could-not-run", could_not_run_stop(&cnr.reason))?);
     }
-    let gone = uuid::Uuid::parse_str(&req.machine)
-        .ok()
-        .map(MachineId)
-        .and_then(|machine| {
-            gate::could_not_run(
-                None,
-                ctx.view.unreachable_for(Target::Machine(machine)),
-                None,
-            )
-        });
+    let gone = if kind == ReqKind::Review {
+        gate.gate_machine_gone(&req)
+    } else {
+        uuid::Uuid::parse_str(&req.machine)
+            .ok()
+            .map(MachineId)
+            .and_then(|machine| {
+                gate::could_not_run(
+                    None,
+                    ctx.view.unreachable_for(Target::Machine(machine)),
+                    None,
+                )
+            })
+    };
     if gone.is_none() {
         match gate.archive_gate(kind, &req, Mode::Place)? {
             Archive::Done => {}
@@ -1510,6 +1514,8 @@ impl Log {
                 workspace,
             } => {
                 self.note(attempt, k);
+                self.queued_now = None;
+                self.queued.remove(&(attempt, true));
                 self.reviews.reqs.push(Req {
                     attempt,
                     k,

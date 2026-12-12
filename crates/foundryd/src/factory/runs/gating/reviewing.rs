@@ -35,6 +35,14 @@ fn words(stuck: Stuck) -> &'static str {
     }
 }
 
+fn left_on_gone_machine(req: &Req) -> bool {
+    req.session
+        && !req.archived
+        && req.ended.is_none()
+        && req.archive_failed < ARCHIVE_TRIES
+        && matches!(req.left.as_deref(), Some(LEFT_GONE | LEFT_UNREACHABLE))
+}
+
 fn saying(what: &str, said: Option<&str>) -> String {
     match said {
         Some(said) => format!("{what}: {said}"),
@@ -115,13 +123,12 @@ impl Gate<'_, '_> {
 
     pub(super) fn end_left_rounds(&self, log: &Log) -> Result<bool, RunError> {
         let mut wrote = false;
-        for req in log.reviews.reqs.iter().filter(|req| {
-            req.session
-                && !req.archived
-                && req.ended.is_none()
-                && req.archive_failed < ARCHIVE_TRIES
-                && matches!(req.left.as_deref(), Some(LEFT_GONE | LEFT_UNREACHABLE))
-        }) {
+        for req in log
+            .reviews
+            .reqs
+            .iter()
+            .filter(|req| left_on_gone_machine(req))
+        {
             let (Some(created), Some(machine)) =
                 (req.created.as_deref(), parse_machine(&req.machine))
             else {
@@ -281,32 +288,32 @@ impl Gate<'_, '_> {
         self.could_not_run_as(ReqKind::Review, &log, req.attempt, req.k, why, None)
     }
 
+    pub(super) fn gate_machine_gone(&self, req: &Req) -> Option<String> {
+        let target = Target::Machine(parse_machine(&req.machine)?);
+        (self.ctx.view.unreachable_for(target) >= gate::MACHINE_GONE_AFTER).then(|| {
+            format!(
+                "the gate's machine {} was unreachable for {} minutes",
+                self.ctx.target_name(target),
+                gate::MACHINE_GONE_AFTER.as_secs() / 60
+            )
+        })
+    }
+
     fn session_machine_gone(&self, req: &Req, log: &Log) -> Result<GateStep, RunError> {
-        let Some(machine) = parse_machine(&req.machine) else {
-            return Ok(GateStep::Running);
-        };
-        let target = Target::Machine(machine);
-        if self.ctx.view.unreachable_for(target) < gate::MACHINE_GONE_AFTER {
-            return Ok(GateStep::Running);
+        match self.gate_machine_gone(req) {
+            Some(reason) => {
+                self.could_not_run_as(ReqKind::Review, log, req.attempt, req.k, &reason, None)
+            }
+            None => Ok(GateStep::Running),
         }
-        let reason = format!(
-            "the gate's machine {} was unreachable for {} minutes",
-            self.ctx.target_name(target),
-            gate::MACHINE_GONE_AFTER.as_secs() / 60
-        );
-        self.could_not_run_as(ReqKind::Review, log, req.attempt, req.k, &reason, None)
     }
 
     fn round_left_in(&self, req: &Req, log: &Log) -> bool {
         log.reviews.reqs.iter().any(|left| {
-            left.k != req.k
-                && left.session
-                && !left.archived
-                && left.ended.is_none()
-                && left.archive_failed < ARCHIVE_TRIES
+            left_on_gone_machine(left)
+                && left.k != req.k
                 && left.created.is_some()
                 && left.created == req.created
-                && matches!(left.left.as_deref(), Some(LEFT_GONE | LEFT_UNREACHABLE))
         })
     }
 
@@ -327,10 +334,8 @@ impl Gate<'_, '_> {
                 None,
             );
         }
-        if let Some(machine) = parse_machine(&req.machine)
-            && ctx.view.unreachable_for(Target::Machine(machine)) >= gate::MACHINE_GONE_AFTER
-        {
-            return self.session_machine_gone(req, log);
+        if let Some(reason) = self.gate_machine_gone(req) {
+            return self.could_not_run_as(ReqKind::Review, log, req.attempt, req.k, &reason, None);
         }
         if self.round_left_in(req, log) {
             return Ok(GateStep::Running);
