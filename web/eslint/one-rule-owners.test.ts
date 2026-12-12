@@ -175,6 +175,35 @@ tester.run("one-rule-owners: Up next and blocked", rule, {
   ],
 });
 
+const machinesView = "/repo/web/src/Machines.tsx";
+
+tester.run("one-rule-owners: fleet-wide machine rules", rule, {
+  valid: [
+    { code: "const n = offlineCount(machines); const r = rankedMachines(machines); const w = waitingReleases(machines);", filename: machinesView },
+    { code: "const away = status === 'offline';", filename: machinesView },
+    { code: "const off = machines.some((m) => m.status === 'offline');", filename: machinesView },
+    { code: "const said = rooms.filter((r) => r.kind !== 'offline');", filename: machinesView },
+    { code: "const s = list.sort((a, b) => a.name.localeCompare(b.name));", filename: machinesView },
+    { code: "const ok = m.listed && m.status === 'online';", filename: machinesView },
+    { code: "const some = m.listed && items.some((i) => i.update_ready);", filename: machinesView },
+    { code: "const s = groups.sort((a, b) => a.items.filter((i) => i.rank).length - b.items.length);", filename: machinesView },
+    { code: "const tag = machine.sample?.update_ready ?? undefined;", filename: machinesView },
+    { code: "export const offlineCount = (ms) => ms.filter((m) => m.status === 'offline').length; export const rankedMachines = (ms) => ms.filter((m) => m.rank !== undefined).sort((a, b) => a.rank - b.rank); export const waitingReleases = (ms) => ms.flatMap((m) => (m.listed && m.sample?.update_ready ? [m] : []));", filename: "/repo/web/src/fleet.ts" },
+  ],
+  invalid: [
+    { code: "const offline = machines.filter((m) => m.status === \"offline\").length;", filename: machinesView, errors: [{ messageId: "offline" }] },
+    { code: "const offline = input.machines.filter(({ status }) => 'offline' == status).length;", filename: machinesView, errors: [{ messageId: "offline" }] },
+    { code: "const on = machines.filter(function (m) { return m.status !== `offline`; });", filename: machinesView, errors: [{ messageId: "offline" }] },
+    { code: "const ranked = machines.filter((m) => m.rank !== undefined).sort((a, b) => a.rank! - b.rank!);", filename: machinesView, errors: [{ messageId: "ranked" }] },
+    { code: "const ranked = [...machines].sort((a, b) => (a['rank'] ?? 0) - (b['rank'] ?? 0));", filename: machinesView, errors: [{ messageId: "ranked" }] },
+    { code: "const ranked = machines.toSorted((a, b) => a.rank - b.rank);", filename: machinesView, errors: [{ messageId: "ranked" }] },
+    { code: "const waiting = machines.some((m) => m.listed && m.sample?.update_ready);", filename: machinesView, errors: [{ messageId: "releases" }] },
+    { code: "const w = machines.flatMap((m) => (m.listed && m.sample?.update_ready ? [{ machine: m, tag: m.sample.update_ready }] : []));", filename: machinesView, errors: [{ messageId: "releases" }] },
+    { code: "const w = ok && m.sample!.update_ready && m.listed;", filename: machinesView, errors: [{ messageId: "releases" }] },
+    { code: "const offline = machines.filter((m) => m.status === 'offline').length;", filename: "/repo/web/src/fleet.test.ts", errors: [{ messageId: "offline" }] },
+  ],
+});
+
 const web = join(import.meta.dirname, "..");
 const sources = (dir: string): string[] =>
   readdirSync(join(web, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? sources(`${dir}${e.name}/`) : /\.tsx?$/.test(e.name) ? [`${dir}${e.name}`] : []));

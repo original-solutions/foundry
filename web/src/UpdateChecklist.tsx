@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, useSyncExternalStore } from "react";
 import { installUpdate, refused } from "./api";
-import type { MachineView } from "./fleet";
+import { waitingReleases, type MachineView } from "./fleet";
 import { button, primaryButton } from "./Modal";
 
 type Call = { kind: "queued" } | { kind: "out" } | { kind: "answered"; status: number; json: Record<string, unknown> } | { kind: "dropped" };
@@ -133,7 +133,7 @@ export function UpdateChecklist({ machines, here }: { machines: MachineView[]; h
   const { calls, batch, held } = useInstalls(machines, here);
   const rows = batch?.map((id) => calls[id]);
 
-  const waiting = machines.flatMap((m) => (m.listed && m.sample?.update_ready ? [{ machine: m, tag: m.sample.update_ready }] : []));
+  const waiting = waitingReleases(machines);
   const ticked = (id: string) => !unticked.has(id);
 
   const done = () => {

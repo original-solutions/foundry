@@ -5,7 +5,7 @@ import type { FleetAlertsSummary } from "./attention/AttentionList";
 import { lensOf } from "./Board";
 import { sessionsKey } from "./collapsed";
 import { SparkIcon } from "./FirstPrompt";
-import type { MachineView } from "./fleet";
+import { offlineCount, waitingReleases, type MachineView } from "./fleet";
 import { jumpKey, SearchIcon } from "./JumpPalette";
 import { Mark } from "./Mark";
 import { button, viewLook } from "./Modal";
@@ -13,14 +13,14 @@ import { needing } from "./needing";
 import { SessionsIcon } from "./SessionList";
 import { SettingsIcon } from "./ThemeButton";
 
-export const releaseWaiting = (machines: MachineView[]): boolean => machines.some((m) => m.listed && m.sample?.update_ready);
+export const releaseWaiting = (machines: MachineView[]): boolean => waitingReleases(machines).length > 0;
 
 export const heldUp = (factory: Record<string, FactoryStatus> | undefined): number => Object.values(factory ?? {}).reduce((n, status) => n + status.held_up.length, 0);
 
 export const navMarks = (machines: MachineView[], factory: Record<string, FactoryStatus> | undefined) => ({
   needs: needing(machines).length,
   held: heldUp(factory),
-  offline: machines.filter((m) => m.status === "offline").length,
+  offline: offlineCount(machines),
 });
 
 export type PlaceMark = "needs" | "held" | "offline";
