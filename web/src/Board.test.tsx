@@ -714,6 +714,71 @@ describe("Board", () => {
   });
 });
 
+describe("The Board peek's Esc", () => {
+  const open = async () => {
+    await show(fleet(records(), settings()));
+    fireEvent.click(within(card("fix login")).getByRole("link", { name: /^opus/ }));
+    return screen.findByRole("complementary", { name: "Peek at opus in fix login" });
+  };
+
+  it("leaves an Esc in a text box outside the peek to the text box", async () => {
+    await open();
+    const box = screen.getByRole("textbox", { name: "New task" });
+    box.focus();
+    fireEvent.keyDown(box, { key: "Escape" });
+    await act(async () => {});
+    expect(screen.getByRole("complementary", { name: "Peek at opus in fix login" })).toBeDefined();
+  });
+
+  it("leaves an Esc to a dialog that is open, wherever it is pressed outside the peek", async () => {
+    await open();
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    const field = document.createElement("button");
+    dialog.append(field);
+    document.body.append(dialog);
+    fireEvent.keyDown(field, { key: "Escape" });
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    await act(async () => {});
+    dialog.remove();
+    expect(screen.getByRole("complementary", { name: "Peek at opus in fix login" })).toBeDefined();
+  });
+
+  it("stays open on an Esc something on the board already handled", async () => {
+    await open();
+    const handled = (event: KeyboardEvent) => event.preventDefault();
+    document.body.addEventListener("keydown", handled);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    document.body.removeEventListener("keydown", handled);
+    await act(async () => {});
+    expect(screen.getByRole("complementary", { name: "Peek at opus in fix login" })).toBeDefined();
+  });
+
+  it("closes on an Esc inside the peek, its terminal included, and keeps the key from the session", async () => {
+    typed.length = 0;
+    const peek = await open();
+    const reached = vi.fn();
+    peek.addEventListener("keydown", reached);
+    expect(fireEvent.keyDown(within(peek).getByRole("button", { name: "Close peek" }), { key: "Escape" })).toBe(false);
+    await waitFor(() => expect(screen.queryByRole("complementary")).toBeNull());
+    expect(reached).not.toHaveBeenCalled();
+
+    fireEvent.click(within(card("fix login")).getByRole("link", { name: /^opus/ }));
+    const again = await screen.findByRole("complementary", { name: "Peek at opus in fix login" });
+    const input = within(again).getByRole("textbox", { name: "Terminal input" });
+    input.focus();
+    expect(fireEvent.keyDown(input, { key: "Escape" })).toBe(false);
+    await waitFor(() => expect(screen.queryByRole("complementary")).toBeNull());
+    expect(typed).toEqual([]);
+  });
+
+  it("closes on an Esc pressed on the board", async () => {
+    await open();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("complementary")).toBeNull());
+  });
+});
+
 describe("As a list", () => {
   const asList = () => fireEvent.click(within(screen.getByRole("group", { name: "Show workspaces as" })).getByRole("button", { name: "List" }));
 
