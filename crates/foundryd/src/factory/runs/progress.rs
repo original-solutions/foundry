@@ -409,6 +409,7 @@ pub struct Seen {
     /// here. A feedback relaunch resets it to `None` and the next `pr-open` sets it; a trip
     /// through `building` and back, or a re-gate pass on a moved base, does not move it.
     pub pr_open_since: Option<u64>,
+    pub building_since: Option<u64>,
     /// The run on that `resumed_from`: this run's own id for a session that pushes to a pull
     /// request's branch (a re-gate's or feedback's, or one resumed onto an earlier attempt's open
     /// pull request), the earlier attempt's for a resume from its branch.
@@ -1082,6 +1083,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.regate_passed = false;
                 seen.regate_sent_back = false;
                 if to == Some(State::Building) {
+                    seen.building_since = Some(ms);
                     seen.questions_posted = false;
                     seen.questions_commenting = None;
                     seen.pr_reported = false;
@@ -4826,6 +4828,18 @@ mod tests {
                     seen_of(&[moved(40, "triage", "pr-open")]).pr_open_since,
                     Some(40)
                 );
+            }
+
+            #[test]
+            fn building_since_is_the_newest_move_to_building() {
+                assert_eq!(seen_of(&[]).building_since, None);
+                let built = [
+                    moved(40, "triage", "building"),
+                    moved(50, "building", "pr-open"),
+                ];
+                assert_eq!(seen_of(&built).building_since, Some(40));
+                let back = plus(&built, vec![moved(60, "pr-open", "building")]);
+                assert_eq!(seen_of(&back).building_since, Some(60));
             }
 
             #[test]

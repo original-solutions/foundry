@@ -303,8 +303,8 @@ use super::start::FIRST_PROMPT_COUNT;
 use super::{
     ActionPayload, Closing, ForwardPayload, Progress, RunContext, RunError, Stop, abandon,
     apply_actions, closed_issue, end_own_merge, end_run, finish_decision, go_stuck,
-    moved_on_by_closing, pending_send, progress_from, record_send_typed, recorded_decision,
-    recorded_reason, session_id, workspace_id,
+    moved_on_by_closing, pending_send, progress_from, recorded_decision, recorded_reason,
+    session_id, settle_send, workspace_id,
 };
 use crate::factory::github::read::{
     Activity, BodyEdit, Comment, DropReason, Feedback as Item, FeedbackKind as ItemKind,
@@ -460,7 +460,14 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     if let Some(key) = &pending
         && (seen.owed_send().is_some() || seen.pr_reported || super::gating::gate_running(&events))
     {
-        settle_forward(ctx, run, &mut seen, session_id(&thread)?, key)?;
+        settle_send(
+            ctx,
+            run,
+            CauseStep::Forward,
+            &mut seen,
+            session_id(&thread)?,
+            key,
+        )?;
         pending = None;
     }
     // The gate infers that a send-back reached the session from what the session did after it,
@@ -533,7 +540,14 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
                 pending = Some(key);
             }
             None => {
-                settle_forward(ctx, run, &mut seen, session_id(&thread)?, &key)?;
+                settle_send(
+                    ctx,
+                    run,
+                    CauseStep::Forward,
+                    &mut seen,
+                    session_id(&thread)?,
+                    &key,
+                )?;
             }
         }
     }
@@ -615,7 +629,14 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
             }
             Sent::Refused => {
                 if pending.as_deref() == Some(item.key().as_str())
-                    && settle_forward(ctx, run, &mut at.seen, session, &item.key())?
+                    && settle_send(
+                        ctx,
+                        run,
+                        CauseStep::Forward,
+                        &mut at.seen,
+                        session,
+                        &item.key(),
+                    )?
                 {
                     continue;
                 }
@@ -646,38 +667,6 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     // Last: telling the issue must not hold back what the session needs.
     tell_issue(ctx, run, &notices(refused))?;
     Ok(done(sent, edit_sent, held_back))
-}
-
-fn settle_forward(
-    ctx: &RunContext<'_>,
-    run: &RunId,
-    seen: &mut Seen,
-    session: SessionId,
-    key: &str,
-) -> Result<bool, RunError> {
-    let Some(sent) = seen.sends.get_mut(key) else {
-        return Ok(false);
-    };
-    if ctx
-        .view
-        .session_turn(session)
-        .is_some_and(|turn| turn.prompts > sent.count)
-    {
-        record_send_typed(ctx, run, CauseStep::Forward, key)?;
-        sent.typed = true;
-        return Ok(true);
-    }
-    for _ in sent.refused..sent.tries {
-        ctx.write_step(
-            run,
-            &Step::SendRefused {
-                key: key.to_owned(),
-            },
-            &Cause::new(CauseStep::Forward, "send-refused"),
-        )?;
-    }
-    sent.refused = sent.tries;
-    Ok(false)
 }
 
 /// A message that is to go into the session.
@@ -1191,6 +1180,7 @@ fn read_and_decide(
     let generation = ctx.held()?;
     let now = clock_ms(ctx);
     let log = ReadLog::read(events);
+    let mut early = None;
     if !log.due(generation, now, ctx.settings.fleet.feedback_seconds) {
         // A read that found feedback for a round that could not start is not made again before
         // it is due: the slot and the placement are looked at, with no call to GitHub, and the
@@ -1198,14 +1188,16 @@ fn read_and_decide(
         if !log.found {
             return Ok(FeedbackStep::None);
         }
-        if let Err(reason) = room_to_start(ctx, shared, slots, reserved) {
-            return Ok(FeedbackStep::Waiting { reason });
+        match room_to_start(ctx, shared, slots, reserved) {
+            Ok(target) => early = Some(target),
+            Err(reason) => return Ok(FeedbackStep::Waiting { reason }),
         }
     }
     let since = second_before(since_ms);
     let clean_floor = log.clean.unwrap_or(0).saturating_sub(CLEAN_READ_MARGIN_MS);
     let floor = second_before(since_ms.max(clean_floor));
-    let items = match new_feedback(ctx, run, seen, last.pr, &since, &floor) {
+    let issue_since = second_before(seen.building_since.map_or(since_ms, |ms| ms.min(since_ms)));
+    let items = match new_feedback(ctx, run, seen, last.pr, &since, &floor, &issue_since) {
         Ok(items) => items,
         // A read that fails waits for the next one too.
         Err(error) => {
@@ -1219,7 +1211,7 @@ fn read_and_decide(
     }
     // A round that cannot start writes the read's step and nothing else: the items are not
     // kept, and are read again when the next read is due or a slot and a machine are free.
-    let placed = match room_to_start(ctx, shared, slots, reserved) {
+    let placed = match early.map_or_else(|| room_to_start(ctx, shared, slots, reserved), Ok) {
         Ok(placed) => placed,
         Err(reason) => {
             record_read(ctx, run, generation, now, Some(ReadResult::Found))?;
@@ -1379,14 +1371,15 @@ fn new_feedback(
     pr: u64,
     since: &str,
     floor: &str,
+    issue_since: &str,
 ) -> Result<Vec<Item>, RunError> {
     let instructors = &ctx.config.instructors;
     let reviewed = ctx
         .tracker()?
         .pr_feedback(ctx.repo(), pr, since, floor, instructors)?;
-    let activity = ctx
-        .tracker()?
-        .activity_since(ctx.repo(), run.issue(), since, instructors)?;
+    let activity =
+        ctx.tracker()?
+            .activity_since(ctx.repo(), run.issue(), issue_since, instructors)?;
     let from_issue = activity
         .comments
         .into_iter()
@@ -2391,17 +2384,21 @@ mod tests {
     }
 
     /// The two reads of a pass, with `floor` the moment the reviews are paged back to.
-    fn reads(since: &str, floor: &str) -> Vec<String> {
+    fn reads(world: &World, since: &str, floor: &str) -> Vec<String> {
         vec![
             format!("feedback 12 {since} {floor} tom"),
-            format!("activity {ISSUE} {since} tom"),
+            format!("activity {ISSUE} {} tom", issue_since(world)),
         ]
+    }
+
+    fn issue_since(world: &World) -> String {
+        second_before(world.seen().building_since.expect("a build"))
     }
 
     /// The reads of a first pass: from the moment the run reached `pr-open`.
     fn first_reads(world: &World) -> Vec<String> {
         let since = second_before(world.seen().pr_open_since.expect("a pr-open run"));
-        reads(&since, &since)
+        reads(world, &since, &since)
     }
 
     /// The wall time of the newest event whose step starts with `prefix` and ends with `suffix`.
@@ -2434,7 +2431,31 @@ mod tests {
             assert_eq!(world.seen().pr_open_since, Some(pass_at));
             assert_eq!(world.go(), FeedbackStep::None);
             let since = second_before(pass_at);
-            assert_eq!(world.reads(), reads(&since, &since));
+            assert_eq!(world.reads(), reads(&world, &since, &since));
+        }
+
+        #[test]
+        fn a_comment_held_back_while_the_pull_request_was_reported_reaches_the_first_round() {
+            let world = World::new();
+            let reported = world
+                .events()
+                .into_iter()
+                .find(|event| event.event == "pr_opened")
+                .expect("a reported pull request")
+                .ms;
+            let posted = format!("{}Z", &crate::factory::ledger::format_ts(reported)[..19]);
+            let pr_open = second_before(world.seen().pr_open_since.expect("pr-open"));
+            world.set_activity(activity(vec![issue_comment("77", &posted, "held")]));
+            assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+            assert_eq!(world.decisions()[0]["items"], json!(["issue-comment:77"]));
+            let read = world
+                .reads()
+                .into_iter()
+                .find(|line| line.starts_with("activity"))
+                .expect("an activity read");
+            let since = read.split(' ').nth(2).expect("a since").to_owned();
+            assert!(since < posted, "{since} is not before {posted}");
+            assert!(since < pr_open, "{since} is not before {pr_open}");
         }
     }
 
@@ -2594,7 +2615,11 @@ mod tests {
             assert_eq!(world.go(), FeedbackStep::None);
             assert_eq!(
                 world.reads(),
-                reads(&second_before(since_ms), &second_before(clean - 60_000))
+                reads(
+                    &world,
+                    &second_before(since_ms),
+                    &second_before(clean - 60_000)
+                )
             );
         }
 
@@ -2619,7 +2644,11 @@ mod tests {
             assert_eq!(world.go(), FeedbackStep::None);
             assert_eq!(
                 world.reads(),
-                reads(&second_before(since_ms), &second_before(clean - 60_000))
+                reads(
+                    &world,
+                    &second_before(since_ms),
+                    &second_before(clean - 60_000)
+                )
             );
         }
 
@@ -2673,7 +2702,11 @@ mod tests {
             let since = world.seen().pr_open_since.unwrap();
             assert_eq!(
                 world.reads(),
-                reads(&second_before(since), &second_before(clean - 60_000))
+                reads(
+                    &world,
+                    &second_before(since),
+                    &second_before(clean - 60_000)
+                )
             );
         }
 
@@ -2709,7 +2742,7 @@ mod tests {
             let again = world.seen().pr_open_since.unwrap();
             assert_eq!(again, world.seen().pass.unwrap().at_ms);
             let since = second_before(again);
-            assert_eq!(world.reads(), reads(&since, &since));
+            assert_eq!(world.reads(), reads(&world, &since, &since));
         }
 
         #[test]
@@ -2722,7 +2755,7 @@ mod tests {
                 world.reads(),
                 vec![
                     format!("feedback 12 {since} {since} rawphp,tom"),
-                    format!("activity {ISSUE} {since} rawphp,tom"),
+                    format!("activity {ISSUE} {} rawphp,tom", issue_since(&world)),
                 ]
             );
         }
@@ -7283,11 +7316,24 @@ mod tests {
 
         struct Host {
             online: bool,
+            workspaces: Vec<Record<Workspace>>,
+        }
+
+        impl Host {
+            fn up() -> Self {
+                Host {
+                    online: true,
+                    workspaces: Vec::new(),
+                }
+            }
         }
 
         impl HostSource for Host {
-            fn workspaces_named(&self, _: ProjectId, _: &str) -> Vec<&Record<Workspace>> {
-                Vec::new()
+            fn workspaces_named(&self, project: ProjectId, name: &str) -> Vec<&Record<Workspace>> {
+                self.workspaces
+                    .iter()
+                    .filter(|record| record.body.project == project && record.body.name == name)
+                    .collect()
             }
 
             fn terminal(&self, _: TerminalId) -> Option<(TerminalState, Option<i32>)> {
@@ -7653,7 +7699,7 @@ mod tests {
         #[test]
         fn a_project_on_a_host_places_its_round_on_the_host() {
             let world = vims_world();
-            let host = Host { online: true };
+            let host = Host::up();
             assert!(matches!(
                 on_vims(&world, &host).unwrap(),
                 FeedbackStep::Decided { .. }
@@ -7678,16 +7724,67 @@ mod tests {
             let mut world = vims_world();
             world.rig.view = StoreView::builder().build();
             assert!(matches!(
-                on_vims(&world, &Host { online: true }).unwrap(),
+                on_vims(&world, &Host::up()).unwrap(),
                 FeedbackStep::Decided { .. }
             ));
             assert_eq!(world.rig.worker.rooms().len(), 1);
         }
 
         #[test]
+        fn a_round_that_waited_for_room_on_its_host_asks_the_host_once_when_it_starts() {
+            let world = vims_world();
+            let host = Host::up();
+            world.rig.worker.on_room(Err("no room".into()));
+            assert!(matches!(
+                on_vims(&world, &host).unwrap(),
+                FeedbackStep::Waiting { .. }
+            ));
+            assert_eq!(world.steps_of("feedback-read"), ["feedback-read 1 0 found"]);
+            let asked = world.rig.worker.rooms().len();
+            assert!(matches!(
+                on_vims(&world, &host).unwrap(),
+                FeedbackStep::Decided { .. }
+            ));
+            assert_eq!(world.rig.worker.rooms().len(), asked + 1);
+        }
+
+        #[test]
+        fn a_round_on_a_host_takes_the_set_up_workspace_of_its_name_and_creates_none() {
+            let world = vims_world();
+            let host = Host {
+                online: true,
+                workspaces: vec![workspace_record(m1(), fresh(), "fac/8-1-f1").with(|w| {
+                    w.branch = BRANCH.into();
+                    w.setup = Some(setup_terminal());
+                })],
+            };
+            assert!(matches!(
+                on_vims(&world, &host).unwrap(),
+                FeedbackStep::Decided { .. }
+            ));
+            on_vims(&world, &host).unwrap();
+            assert!(
+                world
+                    .steps()
+                    .contains(&format!("feedback-workspace 1 {}", fresh()))
+            );
+            assert!(
+                !world
+                    .rig
+                    .worker
+                    .calls()
+                    .iter()
+                    .any(|call| matches!(call, Call::Create { .. }))
+            );
+        }
+
+        #[test]
         fn a_round_waits_while_its_host_is_offline_or_full() {
             let world = vims_world();
-            let offline = Host { online: false };
+            let offline = Host {
+                online: false,
+                workspaces: Vec::new(),
+            };
             assert!(matches!(
                 on_vims(&world, &offline).unwrap(),
                 FeedbackStep::Waiting { .. }
@@ -7697,7 +7794,7 @@ mod tests {
             full.rig.worker.on_room(Err("no room".into()));
             full.rig.worker.on_room(Err("no room".into()));
             assert!(matches!(
-                on_vims(&full, &Host { online: true }).unwrap(),
+                on_vims(&full, &Host::up()).unwrap(),
                 FeedbackStep::Waiting { .. }
             ));
             assert!(full.steps_of("feedback-machine").is_empty());

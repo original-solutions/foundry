@@ -895,6 +895,48 @@ pub(super) fn record_send_typed(
     )
 }
 
+pub(super) fn record_send_refused(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    step: CauseStep,
+    key: &str,
+) -> Result<(), RunError> {
+    ctx.write_step(
+        run,
+        &Step::SendRefused {
+            key: key.to_owned(),
+        },
+        &Cause::new(step, "send-refused"),
+    )
+}
+
+pub(super) fn settle_send(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    step: CauseStep,
+    seen: &mut Seen,
+    session: SessionId,
+    key: &str,
+) -> Result<bool, RunError> {
+    let Some(sent) = seen.sends.get_mut(key) else {
+        return Ok(false);
+    };
+    if ctx
+        .view
+        .session_turn(session)
+        .is_some_and(|turn| turn.prompts > sent.count)
+    {
+        record_send_typed(ctx, run, step, key)?;
+        sent.typed = true;
+        return Ok(true);
+    }
+    for _ in sent.refused..sent.tries {
+        record_send_refused(ctx, run, step, key)?;
+    }
+    sent.refused = sent.tries;
+    Ok(false)
+}
+
 /// A message sent once to a session that has taken its launch (the launch and its resend by
 /// count are sent by start.rs, before the session shows a turn). Every try goes under the
 /// session's prompt count, so that a try whose line was typed is refused instead of typed again.
@@ -920,11 +962,19 @@ pub(super) fn record_send_typed(
 /// `apply_actions` makes at most one send per session per call.
 fn send_once(
     ctx: &RunContext<'_>,
-    at: &Progress,
+    at: &mut Progress,
     session: SessionId,
     message: Message,
     key: &str,
 ) -> Result<(), RunError> {
+    if key.starts_with("gate-failure ")
+        && let Some(forward) = pending_send(&at.seen, key)
+            .filter(|pending| pending.starts_with("forward-"))
+            .map(str::to_owned)
+    {
+        settle_send(ctx, &at.run, at.step, &mut at.seen, session, &forward)?;
+    }
+    let at = &*at;
     let before = at.seen.sends.get(key);
     if before.is_some_and(|sent| sent.typed) {
         return Ok(());
@@ -954,14 +1004,7 @@ fn send_once(
             },
         )
     };
-    let refused = || {
-        step(
-            "send-refused",
-            Step::SendRefused {
-                key: key.to_owned(),
-            },
-        )
-    };
+    let refused = || record_send_refused(ctx, &at.run, at.step, key);
     let typed = || record_send_typed(ctx, &at.run, at.step, key);
     // A workspace put at rest is woken before anything is sent to its session. The wake checks
     // the lease as the send does, and comes before the intent, so a wake that fails leaves no
@@ -3320,11 +3363,11 @@ mod tests {
         #[test]
         fn a_send_answered_ok_with_no_delivery_line_is_not_typed_again() {
             let (mut rig, run, payload, actions) = forward_rig(3);
-            let at = progress(&rig, &run, State::Building);
+            let mut at = progress(&rig, &run, State::Building);
             rig.worker.on_send(Ok(4));
             send_once(
                 &rig.ctx(),
-                &at,
+                &mut at,
                 session_id(SESSION).unwrap(),
                 payload.forward.clone().unwrap().message,
                 "forward-comment c1",
@@ -3656,9 +3699,9 @@ mod tests {
             )
         }
 
-        /// One send to a session at a time: while a forward may have typed, a gate failure
-        /// waits for it, naming it, with nothing asked of the worker; so the count the gate
-        /// failure would raise cannot be read as the forward typed.
+        /// One send to a session at a time: while a forward may have typed, a reminder waits
+        /// for it, naming it, with nothing asked of the worker; so the count the reminder would
+        /// raise cannot be read as the forward typed.
         #[test]
         fn a_send_waits_while_another_to_the_session_may_have_typed() {
             let (mut rig, run, payload, actions) = forward_rig(3);
@@ -3667,21 +3710,74 @@ mod tests {
                 prompts: Some(3),
             }));
             assert!(forward(&rig, &run, &payload, &actions).is_err());
-            let (gate, gate_actions) = gate_failure();
-            match forward(&rig, &run, &gate, &gate_actions) {
+            let mut at = progress(&rig, &run, State::Building);
+            match send_once(
+                &rig.ctx(),
+                &mut at,
+                session_id(SESSION).unwrap(),
+                payload.forward.clone().unwrap().message,
+                "result-line-reminder 1",
+            ) {
                 Err(RunError::SendPending { key }) => assert_eq!(key, "forward-comment c1"),
                 other => panic!("{other:?}"),
             }
             assert_eq!(send_counts(&rig), vec![Some(3)]);
-            // The forward had not typed: tried again under its count, it is typed now.
             rig.worker.on_send(Ok(3));
             forward(&rig, &run, &payload, &actions).unwrap();
             assert!(rig.names(&run).contains(&"comment_forwarded".to_string()));
             set_prompts(&mut rig, 4);
             rig.worker.on_send(Ok(4));
-            forward(&rig, &run, &gate, &gate_actions).unwrap();
+            let mut at = progress(&rig, &run, State::Building);
+            send_once(
+                &rig.ctx(),
+                &mut at,
+                session_id(SESSION).unwrap(),
+                payload.forward.clone().unwrap().message,
+                "result-line-reminder 1",
+            )
+            .unwrap();
             assert_eq!(send_counts(&rig), vec![Some(3), Some(3), Some(4)]);
+        }
+
+        #[test]
+        fn a_gate_failure_settles_a_forward_whose_count_did_not_rise_and_goes() {
+            let (mut rig, run, payload, actions) = forward_rig(3);
+            rig.worker.on_send(Err(SendRefused::Failed {
+                reason: "timed out".into(),
+                prompts: Some(3),
+            }));
+            assert!(forward(&rig, &run, &payload, &actions).is_err());
+            let (gate, gate_actions) = gate_failure();
+            rig.worker.on_send(Ok(3));
+            forward(&rig, &run, &gate, &gate_actions).unwrap();
+            assert_eq!(send_counts(&rig), vec![Some(3), Some(3)]);
             assert!(rig.names(&run).contains(&"gate_sent_back".to_string()));
+            let seen = rig.ctx().seen(&run).unwrap();
+            assert!(!seen.sends["forward-comment c1"].pending());
+            assert!(!seen.sends["forward-comment c1"].typed);
+            set_prompts(&mut rig, 4);
+            rig.worker.on_send(Ok(4));
+            forward(&rig, &run, &payload, &actions).unwrap();
+            assert_eq!(send_counts(&rig), vec![Some(3), Some(3), Some(4)]);
+        }
+
+        #[test]
+        fn a_gate_failure_settles_a_forward_whose_count_rose_as_typed_and_goes() {
+            let (mut rig, run, payload, actions) = forward_rig(3);
+            rig.worker.on_send(Err(SendRefused::Failed {
+                reason: "timed out".into(),
+                prompts: Some(3),
+            }));
+            assert!(forward(&rig, &run, &payload, &actions).is_err());
+            set_prompts(&mut rig, 4);
+            let (gate, gate_actions) = gate_failure();
+            rig.worker.on_send(Ok(4));
+            forward(&rig, &run, &gate, &gate_actions).unwrap();
+            assert_eq!(send_counts(&rig), vec![Some(3), Some(4)]);
+            assert!(rig.ctx().seen(&run).unwrap().sends["forward-comment c1"].typed);
+            forward(&rig, &run, &payload, &actions).unwrap();
+            assert_eq!(send_counts(&rig), vec![Some(3), Some(4)]);
+            assert!(rig.names(&run).contains(&"comment_forwarded".to_string()));
         }
 
         /// A refusal that typed nothing leaves nothing pending: another send goes ahead.
@@ -3702,20 +3798,20 @@ mod tests {
         fn a_send_known_typed_is_not_sent_again() {
             let (rig, run, payload, _) = forward_rig(3);
             let message = payload.forward.clone().unwrap().message;
-            let at = progress(&rig, &run, State::Building);
+            let mut at = progress(&rig, &run, State::Building);
             rig.worker.on_send(Ok(3));
             send_once(
                 &rig.ctx(),
-                &at,
+                &mut at,
                 session_id(SESSION).unwrap(),
                 message.clone(),
                 "forward-comment c1",
             )
             .unwrap();
-            let at = progress(&rig, &run, State::Building);
+            let mut at = progress(&rig, &run, State::Building);
             send_once(
                 &rig.ctx(),
-                &at,
+                &mut at,
                 session_id(SESSION).unwrap(),
                 message,
                 "forward-comment c1",
