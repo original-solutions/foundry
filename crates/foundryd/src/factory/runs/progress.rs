@@ -406,9 +406,9 @@ pub struct Seen {
     /// How many items the newest `feedback_relaunching` line names.
     pub feedback_last_items: usize,
     /// Epoch ms of the first `pr-open` since the last feedback relaunch: the earlier of the newest
-    /// PR report and the gate pass (the line's time, with no pass). Issue comments are read from
-    /// here, PR comments and reviews from `pr_open_reached_ms`, the pass, as review-gate posts its
-    /// round between them. A relaunch resets both; a trip to `building` or a re-gate does not.
+    /// PR report and the gate pass (or the line's time). Issue comments are read from here, PR
+    /// comments and reviews from `pr_open_reached_ms`, the pass, as review-gate posts between them.
+    /// A feedback relaunch resets both; a trip to `building` or a re-gate does not move them.
     pub pr_open_since: Option<u64>,
     pub pr_open_reached_ms: Option<u64>,
     /// The run on that `resumed_from`: this run's own id for a session that pushes to a pull
@@ -1073,7 +1073,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 if matches!(to, Some(State::Triage | State::Building)) {
                     worked.since = Some(ms);
                 }
-                // First here since a relaunch: the issue reads from the report, the PR from the pass
+                // First since a feedback relaunch: the issue from report or pass, the PR from pass
                 if to == Some(State::PrOpen) && seen.pr_open_since.is_none() {
                     let reached = seen.pass.as_ref().map_or(ms, |pass| pass.at_ms);
                     seen.pr_open_reached_ms = Some(reached);

@@ -19,19 +19,19 @@
 //!    with a re-gate under way (`gate_regate`, or a `regate_relaunching` decision of the runner's) is left alone:
 //!    [`FeedbackStep::None`], with no call to GitHub and nothing written.
 //! 2. **A round under way** is carried on before anything is read: see 5 and 6.
-//! 3. **The read.** Only a run in `pr-open` that has a window (`Seen::pr_open_since`, the earlier
-//!    of the newest pull request report and the pass, and `Seen::pr_open_reached_ms`, the pass) is
-//!    read, and only when a read is due. The window is kept in the ledger: every read writes one
-//!    step, `feedback-read <generation> <ms>`, with ` clean` after it when the read found nothing
-//!    new and ` found` after it when it found feedback that no round could start on (step 4). A
-//!    read is due when no such step is on record, when the newest is of another lease generation or
-//!    above the clock now, or when `feedback_seconds` have passed since it. A pass that finds
-//!    nothing due writes and reads nothing. A read that fails writes its step too. GitHub is asked
-//!    from one second before the window starts: the issue's comments from the earlier of the report
-//!    and the pass, the pull request's from the pass. The reviews are paged back only to the newest
-//!    clean read less a minute, and never before that moment. An item the ledger names
-//!    (`feedback_sent`; `comment_forwarded` and `comment-dropped` for an issue comment), or an
-//!    issue comment whose forward may have typed, is never read as new, and an edit keeps its id.
+//! 3. **The read.** Only a `pr-open` run with a window (`Seen::pr_open_since`, the earlier of the
+//!    newest pull request report and the gate's pass, and `Seen::pr_open_reached_ms`, that pass) is
+//!    read, and only when a read is due. Every read writes one ledger step,
+//!    `feedback-read <generation> <ms>`, with ` clean` after it when the read found nothing new and
+//!    ` found` when it found feedback no round could start on (step 4). A read is due when no such
+//!    step is on record, when the newest is of another lease generation or above the clock now, or
+//!    when `feedback_seconds` have passed since it. A pass that finds nothing due writes and reads
+//!    nothing. A read that fails writes its step too. GitHub is asked from one second before each
+//!    start: the issue's comments from `pr_open_since`, the pull request's from the gate's pass
+//!    (review-gate posts its round between the two). Reviews are paged back only to the newest
+//!    clean read's event time less a minute. An item the ledger names (`feedback_sent`;
+//!    `comment_forwarded` and `comment-dropped` for an issue comment), or an issue comment whose
+//!    forward may have typed, is never read as new, and an edit keeps its id.
 //! 4. **A round starts only when it can.** With feedback found, a run slot must be free
 //!    (`slots.runs_free > 0`, which the round takes: two runs in one pass do not both take the
 //!    last) and `placing::place_run` must have a machine (which the round reserves in
@@ -1282,7 +1282,7 @@ fn record_read(
     )
 }
 
-/// Feedback the ledger does not name: issue comments since `since`, PR items since `pr_since`.
+/// New feedback (module doc, point 3), oldest first: issue from `since`, PR from `pr_since`.
 fn new_feedback(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -2318,7 +2318,7 @@ mod tests {
         ]
     }
 
-    /// The reads of a first pass: the issue from the report, the pull request from the pass.
+    /// The reads of a first pass: the issue from `pr_open_since`, the PR from `pr_open_reached_ms`.
     fn first_reads(world: &World) -> Vec<String> {
         let seen = world.seen();
         let since = second_before(seen.pr_open_since.expect("a pr-open run"));
