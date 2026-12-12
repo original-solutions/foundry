@@ -2045,6 +2045,7 @@ mod foundry {
         let run = run_id(1);
         claimed_not_built(&rig, &run);
         rig.step(&run, &format!("workspace-created {OLD}"));
+        rig.step(&run, "launch-sending");
         rig.view = StoreView::builder()
             .online(m2())
             .unreachable(m1(), secs(60 * 60))
@@ -2702,31 +2703,6 @@ mod review_cycle_1 {
             orphans(&view, project_id(), &run, &rig.events(&run)),
             vec![fresh()]
         );
-    }
-
-    #[test]
-    fn a_resume_placed_at_a_host_is_refused_naming_the_kind_and_records_nothing() {
-        let (rig, run) = archived_and_waiting_for_a_machine();
-        let before = resume_steps(&rig, &run);
-        let host = Target::Host(foundry_proto::factory::HostKind::Vims);
-        let Err(RunError::Worker(WorkerError::Failed(said))) = placed(&rig.ctx(), &run, host)
-        else {
-            panic!("a host is refused");
-        };
-        assert!(said.contains("vims"), "{said}");
-        assert_eq!(resume_steps(&rig, &run), before);
-        assert!(create_calls(&rig).is_empty());
-    }
-
-    #[test]
-    fn a_resume_recorded_at_a_host_is_refused_naming_the_kind() {
-        let (rig, run) = archived_and_waiting_for_a_machine();
-        rig.step(&run, "resume-machine 1 vims");
-        let Err(RunError::Worker(WorkerError::Failed(said))) = advance(&rig.ctx(), &run) else {
-            panic!("a host is refused");
-        };
-        assert!(said.contains("vims"), "{said}");
-        assert!(create_calls(&rig).is_empty());
     }
 
     #[test]
@@ -6352,5 +6328,263 @@ mod typed_launch_step {
         for (_, text) in REJECTED {
             assert_eq!(moved_after(text), kept, "{text:?}");
         }
+    }
+}
+
+mod resume_recovery_gaps {
+    use foundry_proto::factory::HostKind;
+
+    use super::foundry::claimed_not_built;
+    use super::*;
+
+    fn m3() -> MachineId {
+        MachineId(uuid::Uuid::from_u128(0x4))
+    }
+
+    fn fresh3() -> WorkspaceId {
+        WorkspaceId(uuid::Uuid::from_u128(0xc33))
+    }
+
+    fn mixed_case(rig: &mut Rig) {
+        rig.project.repo = "RawPHP/SoftFac".into();
+    }
+
+    fn created_on_m1() -> (Rig, RunId) {
+        let mut rig = Rig::new();
+        rig.settings.machines = vec![
+            named_machine(m2(), "foundry-w2"),
+            named_machine(m3(), "foundry-w3"),
+        ];
+        let run = run_id(1);
+        claimed_not_built(&rig, &run);
+        rig.step(&run, &format!("workspace-created {OLD}"));
+        (rig, run)
+    }
+
+    fn m1_away_for(span: Duration) -> StoreView {
+        StoreView::builder()
+            .online(m2())
+            .online(m3())
+            .unreachable(m1(), span)
+            .workspace(workspace_record(m1(), old(), BRANCH))
+            .build()
+    }
+
+    fn needs_a_machine() -> ResumeStep {
+        ResumeStep::NeedsMachine(Placing::MovedClaim { unreachable: m1() })
+    }
+
+    fn moved_to(machine: MachineId, workspace: WorkspaceId) -> ResumeStep {
+        ResumeStep::Moved { machine, workspace }
+    }
+
+    #[test]
+    fn a_mixed_case_repo_resumes_an_interrupted_session() {
+        let (mut rig, run) = interrupted();
+        mixed_case(&mut rig);
+        pass_one(&rig, &run);
+        assert_eq!(interruptions(&rig, &run).len(), 1);
+    }
+
+    #[test]
+    fn a_mixed_case_repo_moves_a_claim_whose_machine_is_long_unreachable() {
+        let mut rig = Rig::new();
+        mixed_case(&mut rig);
+        let run = run_id(1);
+        claimed_not_built(&rig, &run);
+        rig.view = StoreView::builder()
+            .online(m2())
+            .unreachable(m1(), secs(15 * 60))
+            .build();
+        assert_eq!(pass(&rig, &run), needs_a_machine());
+        rig.worker.on_create(Ok(fresh()));
+        assert_eq!(placed_on(&rig, &run, m2()), moved_to(m2(), fresh()));
+    }
+
+    #[test]
+    fn a_created_workspace_on_a_machine_unreachable_for_15_minutes_is_moved() {
+        let (mut rig, run) = created_on_m1();
+        rig.view = m1_away_for(secs(15 * 60 - 1));
+        assert!(is_skipped(&pass(&rig, &run)));
+        rig.view = m1_away_for(secs(15 * 60));
+        assert_eq!(pass(&rig, &run), needs_a_machine());
+        assert!(placed(&rig.ctx(), &run, Target::Machine(m1())).is_err());
+        rig.worker.on_create(Ok(fresh()));
+        assert_eq!(placed_on(&rig, &run, m2()), moved_to(m2(), fresh()));
+        assert_eq!(
+            resume_steps(&rig, &run),
+            vec![format!("claim-moved {}", m2())]
+        );
+        let steps = rig.steps(&run);
+        let created = format!("workspace-created {}", fresh());
+        assert!(steps.contains(&created), "{steps:?}");
+        let calls = create_calls(&rig);
+        assert_eq!(calls.len(), 1);
+        let Call::Create { target, request } = &calls[0] else {
+            panic!("a create");
+        };
+        assert_eq!(*target, Target::Machine(m2()));
+        assert_eq!(request.name, BRANCH);
+        rig.view = StoreView::builder()
+            .online(m2())
+            .unreachable(m1(), secs(15 * 60))
+            .workspace(workspace_record(m1(), old(), BRANCH))
+            .workspace(workspace_record(m2(), fresh(), BRANCH))
+            .build();
+        assert!(is_skipped(&pass(&rig, &run)));
+        assert_eq!(create_calls(&rig).len(), 1);
+    }
+
+    #[test]
+    fn a_moved_workspace_whose_machine_then_stays_away_is_moved_again() {
+        let (mut rig, run) = created_on_m1();
+        rig.view = m1_away_for(secs(15 * 60));
+        rig.worker.on_create(Ok(fresh()));
+        assert_eq!(placed_on(&rig, &run, m2()), moved_to(m2(), fresh()));
+        rig.view = StoreView::builder()
+            .online(m3())
+            .unreachable(m1(), secs(30 * 60))
+            .unreachable(m2(), secs(15 * 60))
+            .workspace(workspace_record(m1(), old(), BRANCH))
+            .workspace(workspace_record(m2(), fresh(), BRANCH))
+            .build();
+        assert_eq!(pass(&rig, &run), needs_a_machine());
+        assert!(
+            resume_steps(&rig, &run).contains(&format!("claim-moved-given-up {}", m2())),
+            "{:?}",
+            resume_steps(&rig, &run)
+        );
+        assert_eq!(pass(&rig, &run), needs_a_machine());
+        rig.worker.on_create(Ok(fresh3()));
+        assert_eq!(placed_on(&rig, &run, m3()), moved_to(m3(), fresh3()));
+        assert_eq!(create_calls(&rig).len(), 2);
+    }
+
+    #[test]
+    fn a_created_workspace_archived_by_hand_is_moved_while_its_machine_is_online() {
+        let (mut rig, run) = created_on_m1();
+        rig.view = StoreView::builder()
+            .online(m1())
+            .online(m2())
+            .workspace(workspace_record(m1(), old(), BRANCH).gone())
+            .build();
+        assert_eq!(pass(&rig, &run), needs_a_machine());
+        rig.worker.on_create(Ok(fresh()));
+        assert_eq!(placed_on(&rig, &run, m2()), moved_to(m2(), fresh()));
+        assert_eq!(create_calls(&rig).len(), 1);
+    }
+
+    #[test]
+    fn a_created_workspace_on_a_machine_that_is_online_is_not_moved() {
+        let (mut rig, run) = created_on_m1();
+        rig.view = StoreView::builder()
+            .online(m1())
+            .online(m2())
+            .workspace(workspace_record(m1(), old(), BRANCH))
+            .build();
+        assert!(is_skipped(&pass(&rig, &run)));
+        assert!(is_skipped(&placed_on(&rig, &run, m2())));
+        assert!(create_calls(&rig).is_empty());
+    }
+
+    #[test]
+    fn a_created_workspace_whose_launch_was_sent_is_not_moved() {
+        for gone in [false, true] {
+            let (mut rig, run) = created_on_m1();
+            rig.step(&run, "launch-sending");
+            let record = workspace_record(m1(), old(), BRANCH);
+            rig.view = if gone {
+                StoreView::builder()
+                    .online(m1())
+                    .online(m2())
+                    .workspace(record.gone())
+                    .build()
+            } else {
+                m1_away_for(secs(60 * 60))
+            };
+            assert!(is_skipped(&pass(&rig, &run)), "gone {gone}");
+            assert!(is_skipped(&placed_on(&rig, &run, m2())), "gone {gone}");
+            assert!(create_calls(&rig).is_empty(), "gone {gone}");
+        }
+    }
+
+    #[test]
+    fn an_ended_session_whose_next_turn_never_shows_is_interrupted_after_15_minutes() {
+        let mut rig = Rig::new();
+        let run = run_id(1);
+        building(&rig, &run);
+        rig.step(&run, "turn-read 1");
+        rig.view = fleet(Some(SessionState::Finished))
+            .turn(turn_of(session(), old(), 1, 2))
+            .build();
+        say(&rig, "Still working on the tests.");
+        assert!(is_skipped(&pass(&rig, &run)));
+        let waiting = format!("resume-turn-waiting {SESSION} 2 1 0");
+        assert!(rig.steps(&run).contains(&waiting), "{:?}", rig.steps(&run));
+        rig.clock.advance(secs(14 * 60));
+        assert!(is_skipped(&pass(&rig, &run)));
+        assert!(interruptions(&rig, &run).is_empty());
+        rig.clock.advance(secs(60));
+        pass_one(&rig, &run);
+        assert_eq!(interruptions(&rig, &run).len(), 1);
+        assert_eq!(
+            rig.worker.calls(),
+            vec![probe(2), probe(2), probe(2), archived_call()]
+        );
+    }
+
+    #[test]
+    fn an_ended_session_whose_next_turn_shows_clears_its_wait() {
+        let mut rig = Rig::new();
+        let run = run_id(1);
+        building(&rig, &run);
+        rig.step(&run, "turn-read 1");
+        rig.view = fleet(Some(SessionState::Finished))
+            .turn(turn_of(session(), old(), 1, 2))
+            .build();
+        say(&rig, "Still working on the tests.");
+        assert!(is_skipped(&pass(&rig, &run)));
+        rig.clock.advance(secs(20 * 60));
+        rig.view = fleet(Some(SessionState::Finished))
+            .turn(turn_of(session(), old(), 2, 2))
+            .build();
+        never_written(&rig);
+        pass_one(&rig, &run);
+        let shown = format!("resume-turn-shown {SESSION} 2");
+        assert!(rig.steps(&run).contains(&shown), "{:?}", rig.steps(&run));
+    }
+
+    fn host_creates(rig: &Rig) -> Vec<CreateWorkspace> {
+        create_calls(rig)
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::Create { target, request } if target == Target::Host(HostKind::Vims) => {
+                    Some(request)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_resume_placed_at_a_host_is_asked_of_the_host() {
+        let (rig, run) = archived_and_waiting_for_a_machine();
+        let _ = placed(&rig.ctx(), &run, Target::Host(HostKind::Vims));
+        assert!(
+            resume_steps(&rig, &run).contains(&"resume-machine 1 vims".to_owned()),
+            "{:?}",
+            resume_steps(&rig, &run)
+        );
+        let creates = host_creates(&rig);
+        assert_eq!(creates.len(), 1, "{:?}", create_calls(&rig));
+        assert_eq!(creates[0].name, "fac/8-1-r1");
+    }
+
+    #[test]
+    fn a_resume_recorded_at_a_host_is_carried_on_there() {
+        let (rig, run) = archived_and_waiting_for_a_machine();
+        rig.step(&run, "resume-machine 1 vims");
+        let _ = advance(&rig.ctx(), &run);
+        assert_eq!(host_creates(&rig).len(), 1, "{:?}", create_calls(&rig));
     }
 }
