@@ -50,6 +50,8 @@ const OPEN: u8 = 10;
 const INCOMPLETE: u8 = 11;
 const HANDED_OFF: u8 = 12;
 const FILE_CHANGED: u8 = 13;
+const GRAFT_FILE_VAR: &str = "GIT_GRAFT_FILE";
+const NO_GRAFTS: &str = "/dev/null/grafts";
 const NO_CHANGE: u8 = 14;
 const STALE: u8 = 15;
 
@@ -563,13 +565,8 @@ impl Round<'_> {
     }
 
     fn gate(&self) -> Result<Option<State>, Ended> {
-        match self.tree {
-            Some(tree) => self.make_clean_repo(tree).map_err(Ended::before_state)?,
-            None => match self.history_rewritten() {
-                Ok(false) => {}
-                Ok(true) => return Err(Ended::before_state(DIFF_FAILED)),
-                Err(code) => return Err(Ended::before_state(code)),
-            },
+        if let Some(tree) = self.tree {
+            self.make_clean_repo(tree).map_err(Ended::before_state)?;
         }
         match self.review_file_changed() {
             Ok(false) => {}
@@ -581,40 +578,6 @@ impl Round<'_> {
             self.fetch_stored_head(tree, &state.head);
         }
         Ok(state)
-    }
-
-    fn history_rewritten(&self) -> Result<bool, u8> {
-        let mut git = self.git();
-        git.args([
-            "for-each-ref",
-            "--count=1",
-            "--format=%(refname)",
-            "refs/replace/",
-        ]);
-        let Exited { code, stdout, .. } =
-            self.execute(git, self.dir, "git for-each-ref", DIFF_FAILED, false)?;
-        if code != Some(0) {
-            eprintln!("foundryd review-round: git for-each-ref exited {code:?}");
-            return Err(DIFF_FAILED);
-        }
-        if !stdout.iter().all(u8::is_ascii_whitespace) {
-            eprintln!("foundryd review-round: the clone has replace refs");
-            return Ok(true);
-        }
-        let mut git = self.git();
-        git.args(["rev-parse", "--git-path", "info/grafts"]);
-        let Exited { code, stdout, .. } =
-            self.execute(git, self.dir, "git rev-parse", DIFF_FAILED, false)?;
-        if code != Some(0) {
-            eprintln!("foundryd review-round: git rev-parse --git-path exited {code:?}");
-            return Err(DIFF_FAILED);
-        }
-        let grafts = self.dir.join(String::from_utf8_lossy(&stdout).trim());
-        if fs::symlink_metadata(&grafts).is_ok() {
-            eprintln!("foundryd review-round: the clone has a grafts file");
-            return Ok(true);
-        }
-        Ok(false)
     }
 
     fn fetch_stored_head(&self, tree: &Path, stored: &str) {
@@ -774,7 +737,8 @@ impl Round<'_> {
     fn git(&self) -> Command {
         let mut git = Command::new(&self.tools.git);
         foundryd::git_auth::harden(&mut git);
-        git.env_remove(REVIEW_TOKEN_VAR)
+        git.env(GRAFT_FILE_VAR, NO_GRAFTS)
+            .env_remove(REVIEW_TOKEN_VAR)
             .env_remove("GH_TOKEN")
             .env_remove(foundryd::git_auth::TOKEN_VAR);
         git
@@ -1044,6 +1008,7 @@ impl Round<'_> {
         let mut command = Command::new(&self.tools.python);
         foundryd::git_auth::harden_env(&mut command);
         command
+            .env(GRAFT_FILE_VAR, NO_GRAFTS)
             .args(["-P", "-m", "review_gate"])
             .args(args)
             .env("PYTHONPATH", &self.request.checkout);
