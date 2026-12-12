@@ -947,6 +947,19 @@ describe("flow PR reads", () => {
     expect(screen.getByText("PR read failed")).toBeDefined();
   });
 
+  it.each([404, 400])("does not read a PR again when its read answers %i, the workspace being gone, and says the read failed", async (status) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(status, { error: "no such workspace" }) });
+    const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
+    await renderApp(<Harness />, "/flow");
+    await waitFor(() => expect(reads("w1")).toBe(1));
+    await waitFor(() => expect(screen.getByText("PR read failed")).toBeDefined());
+    await act(async () => {
+      vi.advanceTimersByTime(5 * 60_000);
+    });
+    expect(reads("w1")).toBe(1);
+  });
+
   it("does not read a successful PR again when a minute passes", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });

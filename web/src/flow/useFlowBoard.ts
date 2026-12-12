@@ -4,6 +4,7 @@ import type { AnyRecord, FactoryStatus, HostSession, ManualWorkspace, SharedSett
 import { namesRun } from "../factory";
 import { type MachineView, newestHostSessions } from "../fleet";
 import { useFleetView } from "../FleetView";
+import { pollEvery } from "../poll";
 import { hostOn } from "../SettingsFactoryStatus";
 import { shippingQuery } from "../shippingRead";
 import { useFlowAttention } from "./attention";
@@ -55,7 +56,7 @@ export function useFlowBoard(): FlowBoard {
     [manual],
   );
   const prs = useQueries({
-    queries: manual.map((ws) => ({ ...shippingQuery(ws), staleTime: Infinity, retry: false, refetchOnMount: false, refetchOnWindowFocus: false, refetchOnReconnect: false, refetchInterval: (query: { state: { status: string } }) => (query.state.status === "error" ? PR_RETRY : false) })),
+    queries: manual.map((ws) => ({ ...shippingQuery(ws), staleTime: Infinity, retry: false, refetchOnMount: false, refetchOnWindowFocus: false, refetchOnReconnect: false, refetchInterval: (query: { state: { status: string; error: Error | null } }) => pollEvery(PR_RETRY, query.state.status === "error")(query) })),
     combine,
   });
   const versions = useMemo(() => manual.map((ws) => [ws, byWorkspace.get(ws) ?? 0] as const), [manual, byWorkspace]);
