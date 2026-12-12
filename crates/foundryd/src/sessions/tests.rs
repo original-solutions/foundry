@@ -4147,25 +4147,7 @@ mod unsettle {
     async fn an_exited_session_whose_terminal_is_still_there_has_it_closed() {
         let f = Fixture::new("").await;
         let path = transcript(&f);
-        std::fs::write(
-            f.data.path().join("script.yaml"),
-            format!(
-                "
-- hook: {{event: SessionStart}}
-- hook: {{event: UserPromptSubmit, session_id: conv-a, transcript_path: '{path}'}}
-- wait_input
-- exit: 0
-"
-            ),
-        )
-        .unwrap();
-        let old = f.start().await;
-        until("conversation", || {
-            f.record(old).and_then(|r| r.body.conversation).is_some()
-        })
-        .await;
-        f.enter(old).await;
-        f.until_state(old, SessionState::Finished).await;
+        let old = exited_with_its_terminal_there(&f, &path).await;
         let old_terminal = f.record(old).unwrap().body.terminal;
         assert_eq!(terminal_deleted(&f, old_terminal), Some(false));
         std::fs::write(f.data.path().join("script.yaml"), WAITS).unwrap();
@@ -4424,25 +4406,21 @@ mod unsettle {
         assert!(lock(&f.sessions.inner.unsettle).is_empty());
     }
 
-    fn ended_by_hook(f: &Fixture, transcript: &str) {
+    fn claude_with_conversation(f: &Fixture, transcript: &str, then: &str) {
         std::fs::write(
             f.data.path().join("script.yaml"),
             format!(
                 "
 - hook: {{event: SessionStart}}
 - hook: {{event: UserPromptSubmit, session_id: conv-a, transcript_path: '{transcript}'}}
-- hook: {{event: SessionEnd}}
-- wait_input
-- exit: 0
-"
+{then}"
             ),
         )
         .unwrap();
     }
 
-    async fn finished_while_running(f: &Fixture) -> SessionId {
+    async fn running_with_conversation(f: &Fixture) -> SessionId {
         let old = f.start().await;
-        f.until_state(old, SessionState::Finished).await;
         until("conversation", || {
             f.record(old).and_then(|r| r.body.conversation).is_some()
         })
@@ -4450,12 +4428,30 @@ mod unsettle {
         old
     }
 
+    async fn exited_with_its_terminal_there(f: &Fixture, transcript: &str) -> SessionId {
+        claude_with_conversation(f, transcript, "- wait_input\n- exit: 0\n");
+        let old = running_with_conversation(f).await;
+        f.enter(old).await;
+        f.until_state(old, SessionState::Finished).await;
+        old
+    }
+
+    async fn ended_by_its_hook_while_running(f: &Fixture, transcript: &str) -> SessionId {
+        claude_with_conversation(
+            f,
+            transcript,
+            "- hook: {event: SessionEnd}\n- wait_input\n- exit: 3\n",
+        );
+        let old = running_with_conversation(f).await;
+        f.until_state(old, SessionState::Finished).await;
+        old
+    }
+
     #[tokio::test]
     async fn a_session_ended_by_its_hook_while_claude_runs_stays_deleted_after_claude_exits() {
         let f = Fixture::new("").await;
         let path = transcript(&f);
-        ended_by_hook(&f, &path);
-        let old = finished_while_running(&f).await;
+        let old = ended_by_its_hook_while_running(&f, &path).await;
         std::fs::write(f.data.path().join("script.yaml"), WAITS).unwrap();
 
         started(unsettle(&f, old).await);
@@ -4479,12 +4475,14 @@ mod unsettle {
     async fn a_session_ended_by_its_hook_whose_transcript_is_missing_stays_cleared_after_claude_exits()
      {
         let f = Fixture::new("").await;
-        ended_by_hook(&f, "/nowhere/a.jsonl");
-        let old = finished_while_running(&f).await;
+        let old = ended_by_its_hook_while_running(&f, "/nowhere/a.jsonl").await;
 
         assert!(matches!(never_started(&f, old).await, Ok(Unsettled::Gone)));
         f.enter(old).await;
-        until("the old claude to exit", || f.files_gone(old)).await;
+        until("the old claude's failed exit to be written", || {
+            stored(&f, old).body.state == SessionState::Failed
+        })
+        .await;
 
         let kept = stored(&f, old);
         assert!(!kept.deleted);
@@ -4497,25 +4495,7 @@ mod unsettle {
     async fn a_start_that_fails_keeps_a_terminal_that_is_still_there() {
         let f = Fixture::new("").await;
         let path = transcript(&f);
-        std::fs::write(
-            f.data.path().join("script.yaml"),
-            format!(
-                "
-- hook: {{event: SessionStart}}
-- hook: {{event: UserPromptSubmit, session_id: conv-a, transcript_path: '{path}'}}
-- wait_input
-- exit: 0
-"
-            ),
-        )
-        .unwrap();
-        let old = f.start().await;
-        until("conversation", || {
-            f.record(old).and_then(|r| r.body.conversation).is_some()
-        })
-        .await;
-        f.enter(old).await;
-        f.until_state(old, SessionState::Finished).await;
+        let old = exited_with_its_terminal_there(&f, &path).await;
         let before = stored(&f, old);
 
         let outcome = f
@@ -4526,6 +4506,27 @@ mod unsettle {
         assert!(matches!(outcome, Err(SessionError::Ended)));
         assert_eq!(terminal_deleted(&f, before.body.terminal), Some(false));
         assert_eq!(stored(&f, old), before);
+    }
+
+    #[tokio::test]
+    async fn an_archived_session_whose_transcript_is_missing_is_gone_and_deleted() {
+        let f = Fixture::new(WAITS).await;
+        let body = Session {
+            transcript: Some(
+                f.data
+                    .path()
+                    .join("missing.jsonl")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            ..ended(&f)
+        };
+        archive(&f, body.workspace);
+        let old = settled(&f, body);
+
+        assert!(matches!(never_started(&f, old).await, Ok(Unsettled::Gone)));
+
+        assert_cleared_and_deleted(&f, old);
     }
 
     #[tokio::test]
