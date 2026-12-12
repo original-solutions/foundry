@@ -2039,6 +2039,7 @@ mod tests {
         #[tokio::test]
         async fn a_leftover_folder_is_swept_before_the_round_starts() {
             let rig = Rig::new(0);
+            rig.rounds.swept.get_or_init(|| async {}).await;
             let stale = mine(&rig).join("stale");
             std::fs::create_dir_all(stale.join("tree")).unwrap();
             std::fs::write(stale.join("tree").join("kept"), "x").unwrap();
