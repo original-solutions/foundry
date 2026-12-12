@@ -6092,6 +6092,39 @@ mod tests {
         }
 
         #[test]
+        fn the_quiet_alert_hides_a_password_in_the_status_idle_reason() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let clock = world.keep_freshness();
+            let mut status = not_holding(
+                project,
+                NotHolding::HeldBy {
+                    machine: world.peer,
+                    generation: 4,
+                },
+            );
+            status.idle =
+                Some("git fetch https://tom:hunter2@github.com/o/foundry.git failed".into());
+            world.status(world.me, status);
+            world.freshness().received(&world.statuses[&project][0].1);
+            clock.advance(10 * MINUTE);
+            let items = world.of(Kind::FactoryIdle);
+            assert_eq!(items.len(), 1, "{items:?}");
+            let json = serde_json::to_string(&items[0]).unwrap();
+            assert!(!json.contains("hunter2"), "{json}");
+            assert!(
+                items[0].what.contains("; its status says: "),
+                "{}",
+                items[0].what
+            );
+            assert!(
+                items[0].what.contains("***@github.com"),
+                "{}",
+                items[0].what
+            );
+        }
+
+        #[test]
         fn gate_infra_and_foreign_claim_carry_their_project_and_foreign_claim_its_issue() {
             let mut world = World::new();
             let project = world.factory_project(true);
