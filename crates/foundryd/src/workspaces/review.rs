@@ -403,25 +403,21 @@ fn run_mode(mode: Mode, request: &Path, dir: &Path, tools: &Tools, out: &mut dyn
     code
 }
 
+fn commit_id(value: &str) -> bool {
+    value.len() == 40
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 fn read_request(path: &Path) -> Result<Request, String> {
     let bytes = fs::read(path).map_err(|error| format!("the request cannot be read: {error}"))?;
     let request: Request = serde_json::from_slice(&bytes)
         .map_err(|error| format!("the request does not parse: {error}"))?;
-    let commit = request.head.len() == 40
-        && request
-            .head
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    if !commit {
+    if !commit_id(&request.head) {
         return Err("the request's head is not a commit id".to_string());
     }
-    let base_sha = &request.base_sha;
-    if !base_sha.is_empty()
-        && !(base_sha.len() == 40
-            && base_sha
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-    {
+    if !request.base_sha.is_empty() && !commit_id(&request.base_sha) {
         return Err("the request's base_sha is not a commit id".to_string());
     }
     for (name, value) in [

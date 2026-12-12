@@ -16,8 +16,8 @@ use crate::sessions::factory::GateStart;
 use crate::sessions::{SessionError, Sessions};
 use crate::sync::lock;
 use crate::workspaces::{
-    REVIEW_LIMIT, REVIEW_OUT, REVIEW_REQUEST, REVIEW_RESULT, REVIEW_REVIEWED, REVIEW_STATE,
-    REVIEW_TOKEN_VAR, ReviewSetup, WorkspaceError, Workspaces,
+    REVIEW_LIMIT, REVIEW_OUT, REVIEW_REQUEST, REVIEW_STATE, REVIEW_TOKEN_VAR, ReviewSetup,
+    WorkspaceError, Workspaces,
 };
 
 pub(crate) trait RoundHost: Send + Sync + 'static {
@@ -289,9 +289,6 @@ async fn run(job: Job) {
             return job.set(Phase::Lost);
         }
     };
-    for stale in [REVIEW_REVIEWED, REVIEW_RESULT] {
-        let _ = tokio::fs::remove_file(worktree.join(stale)).await;
-    }
     let env = match host.env(review.token.clone()).await {
         Ok(env) => env,
         Err(why) => {
@@ -426,6 +423,7 @@ mod tests {
     use crate::factory::worker::{ReviewStart, ReviewState};
     use crate::sessions::factory::GateStart;
     use crate::workspaces::ReviewSetup;
+    use crate::workspaces::{REVIEW_RESULT, REVIEW_REVIEWED};
 
     const TOKEN: &str = "ghs_roundTokenValue0123456789abcdefXYZ";
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -869,18 +867,6 @@ mod tests {
         rig.begin(OTHER, 1);
         assert_eq!(rig.state(HEAD), ReviewState::Lost);
         assert_eq!(rig.state(OTHER), ReviewState::Running);
-        rig.release();
-    }
-
-    #[tokio::test]
-    async fn a_stale_reviewed_or_result_file_is_removed_when_a_round_starts() {
-        let rig = Rig::new(0);
-        rig.write(REVIEW_REVIEWED, &format!("commit: {HEAD}\nexit: 0\n"));
-        rig.write(REVIEW_RESULT, "old");
-        rig.begin(HEAD, 2);
-        rig.until_reviewing().await;
-        assert!(!rig.host.worktree.join(REVIEW_RESULT).exists());
-        assert!(!rig.host.worktree.join(REVIEW_REVIEWED).exists());
         rig.release();
     }
 }

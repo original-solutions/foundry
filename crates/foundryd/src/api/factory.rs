@@ -624,6 +624,25 @@ async fn review(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Ap
     }
     api.rounds.stop(id);
     api.sessions.end_factory(id).await?;
+    api.workspaces
+        .start_in(id, move |worktree| async move {
+            for stale in [
+                crate::workspaces::REVIEW_RESULT,
+                crate::workspaces::REVIEW_REVIEWED,
+            ] {
+                match tokio::fs::remove_file(worktree.join(stale)).await {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(ApiError::Rejected(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("{stale} cannot be removed: {error}"),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        })
+        .await?;
     api.rounds.begin(
         id,
         ReviewStart {
@@ -2635,6 +2654,27 @@ mod review_session {
         answer(&api, Worker::Review(id), start_body(HEAD, TOKEN, "opus")).await;
         assert!(api.rounds.has(id, HEAD, 1));
         assert_ne!(state(HEAD).await, "done");
+    }
+
+    #[tokio::test]
+    async fn a_review_start_removes_stale_result_files_before_it_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, _held, id) = owned(dir.path());
+        let worktree = api.workspaces.worktree(id).await.unwrap();
+        let files = [
+            worktree.join(crate::workspaces::REVIEW_RESULT),
+            worktree.join(crate::workspaces::REVIEW_REVIEWED),
+        ];
+        std::fs::create_dir_all(files[0].parent().unwrap()).unwrap();
+        for file in &files {
+            std::fs::write(file, format!("commit: {HEAD}\nexit: 0\n")).unwrap();
+        }
+        let (status, said) =
+            answer(&api, Worker::Review(id), start_body(HEAD, TOKEN, "opus")).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+        for file in &files {
+            assert!(!file.exists(), "{}", file.display());
+        }
     }
 
     #[tokio::test]

@@ -14809,6 +14809,37 @@ mod review_session {
     }
 
     #[test]
+    fn a_prepare_that_stops_the_round_reaches_the_factory_through_the_session_path() {
+        for (code, stuck) in [
+            (12, Some("review-handed-off")),
+            (13, Some("review-file-changed")),
+            (14, Some("review-no-change")),
+            (3, None),
+        ] {
+            let mut flow = Flow::ci();
+            flow.started();
+            let step = flow.finishes(
+                ReviewState::Done,
+                Some(format!("commit: {HEAD}\nexit: {code}\n")),
+            );
+            let events = flow.rig.events(&flow.run);
+            match stuck {
+                Some(reason) => {
+                    assert!(matches!(step, GateStep::Stuck { .. }), "{code}: {step:?}");
+                    assert_eq!(stuck_code(&flow.rig, &flow.run), reason, "{code}");
+                }
+                None => assert_eq!(
+                    step_count(&flow.rig, &flow.run, "review-could-not-run "),
+                    1,
+                    "{code}: {events:?}"
+                ),
+            }
+            assert_eq!(flow.rounds(), 0, "{code}");
+            assert!(!has_step(&flow.rig, &flow.run, "gate-failing"), "{code}");
+        }
+    }
+
+    #[test]
     fn a_review_session_is_a_review_running_and_not_a_gate_session_running() {
         let mut flow = Flow::ci();
         flow.started();
