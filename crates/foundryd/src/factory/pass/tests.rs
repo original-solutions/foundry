@@ -15556,13 +15556,175 @@ mod pass_routing_recovery {
         ] {
             rig.ledger.write(&run, &event, &cause).unwrap();
         }
+        assert_finished_stuck_unwritten(&mut rig, &run);
+    }
+
+    fn assert_finished_stuck_unwritten(rig: &mut Rig, run: &RunId) {
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
+        let events = rig.ledger.read(run).unwrap();
+        let finished = events
+            .iter()
+            .find(|e| e.event == "finished")
+            .unwrap_or_else(|| panic!("{:?} {report:?}", events_of(rig, run)));
+        assert_eq!(finished.data["outcome"], "stuck");
         assert!(
-            events_of(&rig, &run).contains(&"finished".to_string()),
-            "{:?} {report:?}",
-            events_of(&rig, &run)
+            rig.hub.writes().iter().all(|w| !w.contains("issues/5")),
+            "{:?}",
+            rig.hub.writes()
         );
+    }
+
+    fn unconfirmed_in_triage(rig: &Rig) -> RunId {
+        rig.hub.issue(5, &["factory:stuck"]);
+        let run = RunId::new(REPO, 5, 1).unwrap();
+        for event in [
+            Event::Claimed {
+                machine: builder_machine().to_string(),
+                github_user: LOGIN.into(),
+            },
+            Event::StateChanged {
+                from: State::Ready,
+                to: State::Triage,
+            },
+        ] {
+            write(rig, &run, event);
+        }
+        run
+    }
+
+    #[test]
+    fn an_unconfirmed_run_with_a_stuck_line_in_triage_is_finished() {
+        let mut rig = Rig::new();
+        let run = unconfirmed_in_triage(&rig);
+        write(
+            &rig,
+            &run,
+            Event::Stuck {
+                reason: "it could not go on".into(),
+                branch: None,
+                commits_ahead: None,
+            },
+        );
+        assert_finished_stuck_unwritten(&mut rig, &run);
+    }
+
+    #[test]
+    fn an_unconfirmed_run_whose_stuck_path_began_in_triage_is_finished() {
+        let mut rig = Rig::new();
+        let run = unconfirmed_in_triage(&rig);
+        step(
+            &rig,
+            &run,
+            r#"stuck-stop {"code":"label-removed","stop":{"reason":"a person moved it"}}"#,
+        );
+        assert_finished_stuck_unwritten(&mut rig, &run);
+    }
+
+    #[test]
+    fn a_feedback_round_whose_stop_by_hand_already_went_stuck_is_carried_out() {
+        let mut rig = Rig::new();
+        let run = pending_round(&mut rig);
+        for event in [
+            Event::StopRequested {
+                by: "operator".into(),
+            },
+            Event::Stuck {
+                reason: "stopped by hand".into(),
+                branch: None,
+                commits_ahead: None,
+            },
+            Event::StateChanged {
+                from: State::Building,
+                to: State::Stuck,
+            },
+        ] {
+            write(&rig, &run, event);
+        }
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(said_of(&report, &run), "stuck: stopped by hand");
+        assert_eq!(events_of(&rig, &run).last().unwrap(), "finished");
+    }
+
+    #[test]
+    fn a_run_whose_report_queues_its_gate_for_a_slot_still_forwards_a_comment() {
+        let mut rig = Rig::new();
+        rig.fleet_settings(|f| f.max_gates = 1);
+        let fleet = rig.book.ticket(other_project());
+        assert!(rig.book.begin(
+            fleet,
+            Held {
+                gates: 1,
+                ..Held::default()
+            }
+        ));
+        let run = building_with_report(&mut rig);
+        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+        rig.worker.inner.on_turn(Ok(TurnText {
+            message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
+            question: None,
+            api_error: None,
+        }));
+        rig.hub
+            .comment_as(5, "tom", "please also handle the empty case");
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert!(said.contains("gate: Queued"), "{said}");
+        let activity_reads = rig
+            .hub
+            .calls()
+            .iter()
+            .filter(|args| args.iter().any(|a| a.contains("issues/5/comments?since=")))
+            .count();
+        assert_eq!(activity_reads, 1, "{said}");
+    }
+
+    fn book_refreshed_by(rig: &mut Rig, lose: impl FnOnce(&mut Rig)) {
+        let kept = rig.run_in(3, 1, State::Building);
+        let ended = rig.run_in(4, 1, State::Building);
+        rig.book.seed(
+            project_id(),
+            Held {
+                runs: 2,
+                ..Held::default()
+            },
+        );
+        assert_eq!(rig.book.runs_free(3), 1);
+        finish(rig, &ended);
+        lose(rig);
+        rig.pass();
+        assert_eq!(rig.book.runs_free(3), 2, "{kept:?} still holds its slot");
+    }
+
+    #[test]
+    fn a_pass_without_the_lease_token_keeps_the_slot_of_a_run_still_live() {
+        book_refreshed_by(&mut Rig::new(), |rig| rig.lease = LeaseState::NoToken);
+    }
+
+    #[test]
+    fn a_pass_whose_guard_fails_keeps_the_slot_of_a_run_still_live() {
+        book_refreshed_by(&mut Rig::new(), |rig| rig.guard = Box::new(Lost));
+    }
+
+    #[test]
+    fn a_pass_without_the_lease_token_frees_the_slot_of_a_run_its_host_refused() {
+        let mut rig = Rig::new();
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        let run = rig.run_in(3, 1, State::Building);
+        rig.worker.inner.on_host_place(&run, place_on_host(true));
+        rig.book.seed(
+            project_id(),
+            Held {
+                runs: 1,
+                ..Held::default()
+            },
+        );
+        rig.lease = LeaseState::NoToken;
+        rig.pass();
+        assert_eq!(rig.book.runs_free(3), 3);
     }
 
     #[test]
