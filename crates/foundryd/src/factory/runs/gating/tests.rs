@@ -17560,6 +17560,34 @@ mod gating_recovery_gaps {
     }
 
     #[test]
+    fn a_review_whose_gate_session_end_is_refused_every_pass_is_stuck_after_its_tries() {
+        let (mut rig, run, hub) = on();
+        accepted_in_ci(&mut rig, &run, &hub);
+        for _ in 0..16 {
+            rig.worker
+                .on_end_sessions(Err(WorkerError::Failed("refused".into())));
+        }
+        for tried in 1..ARCHIVE_TRIES {
+            let answer = try_go(&rig, &run);
+            assert!(
+                matches!(answer, Err(RunError::Worker(WorkerError::Failed(_)))),
+                "refusal {tried} is not a wait: {answer:?}"
+            );
+            let failed = rig
+                .steps(&run)
+                .iter()
+                .filter(|step| step.starts_with("gate-archive-failed "))
+                .count();
+            assert_eq!(failed, tried as usize, "{:?}", rig.steps(&run));
+        }
+        let step = go(&rig, &run);
+        assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
+        assert!(rig.finished(&run));
+        assert!(!has_step(&rig, &run, "review-session-requested"));
+        assert!(!has_step(&rig, &run, "review-requested"));
+    }
+
+    #[test]
     fn a_pass_with_a_stuck_gate_session_is_stuck_before_its_head_is_read() {
         let (mut rig, run, hub) = on();
         accepted_in_ci(&mut rig, &run, &hub);
