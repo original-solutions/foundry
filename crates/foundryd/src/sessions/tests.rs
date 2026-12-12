@@ -4567,4 +4567,213 @@ mod unsettle {
             assert_eq!(replacements(&f, old)[0].body.folder, folder);
         }
     }
+
+    mod half_done_resume {
+        use super::*;
+
+        async fn restart(f: &mut Fixture) {
+            f.server.abort();
+            let _ = (&mut f.server).await;
+            let new = Sessions::new(
+                f.me,
+                f.store.clone(),
+                f.terminals.clone(),
+                f.data.path(),
+                f.sessions.inner.config.clone(),
+            )
+            .with_secrets(f.secrets.clone())
+            .with_folders(crate::workspaces::folder_in);
+            drop(std::mem::replace(&mut f.sessions, new));
+            f.sessions.adopt().await;
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", f.port))
+                .await
+                .unwrap();
+            let router = f.sessions.router();
+            f.server = tokio::spawn(async move {
+                axum::serve(
+                    listener,
+                    router.into_make_service_with_connect_info::<SocketAddr>(),
+                )
+                .await
+                .unwrap();
+            });
+        }
+
+        async fn stopped_half_way(f: &Fixture, old: SessionId) {
+            let worktree = f.worktree.path().to_path_buf();
+            let outcome = f
+                .sessions
+                .unsettle(old, |resume| async move {
+                    f.sessions.start_resumed(&worktree, &resume).await?;
+                    Err::<TerminalId, _>(SessionError::Ended)
+                })
+                .await;
+            assert!(matches!(outcome, Err(SessionError::Ended)));
+        }
+
+        fn markers(f: &Fixture) -> usize {
+            std::fs::read_dir(f.data.path().join("sessions"))
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .filter(|e| e.path().extension().is_some_and(|x| x == "resumed"))
+                        .count()
+                })
+                .unwrap_or(0)
+        }
+
+        fn live_replacements(f: &Fixture, old: SessionId) -> Vec<Record<Session>> {
+            replacements(f, old)
+                .into_iter()
+                .filter(|r| !r.deleted)
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn a_retry_after_a_stop_half_way_hands_over_the_replacement_even_without_the_transcript()
+         {
+            let f = Fixture::new(WAITS).await;
+            let body = ended(&f);
+            let path = body.transcript.clone().unwrap();
+            let old = settled(&f, body);
+
+            stopped_half_way(&f, old).await;
+
+            let new = replacements(&f, old);
+            assert_eq!(new.len(), 1);
+            assert!(!stored(&f, old).deleted);
+            std::fs::remove_file(path).unwrap();
+
+            let terminal = started(never_started(&f, old).await);
+
+            assert_eq!(terminal, new[0].body.terminal);
+            assert_cleared_and_deleted(&f, old);
+            assert_eq!(live_replacements(&f, old).len(), 1);
+            assert!(matches!(
+                never_started(&f, old).await,
+                Ok(Unsettled::Unknown)
+            ));
+        }
+
+        #[tokio::test]
+        async fn a_retry_after_a_restart_finishes_a_replacement_that_has_already_exited() {
+            let mut f = Fixture::new("- exit: 1\n").await;
+            let old = settled(&f, ended(&f));
+            stopped_half_way(&f, old).await;
+            let new = replacements(&f, old)[0].body.clone();
+            until("the replacement to end", || {
+                f.state(new.id).is_some_and(SessionState::is_ended)
+            })
+            .await;
+
+            restart(&mut f).await;
+            let terminal = started(never_started(&f, old).await);
+
+            assert_eq!(terminal, new.terminal);
+            assert_cleared_and_deleted(&f, old);
+            assert_eq!(live_replacements(&f, old).len(), 1);
+        }
+
+        #[tokio::test]
+        async fn a_retry_after_a_restart_closes_an_old_terminal_that_was_never_cleared() {
+            let mut f = Fixture::new("").await;
+            let path = transcript(&f);
+            let old = exited_with_its_terminal_there(&f, &path).await;
+            let old_terminal = f.record(old).unwrap().body.terminal;
+            std::fs::write(f.data.path().join("script.yaml"), WAITS).unwrap();
+            stopped_half_way(&f, old).await;
+            assert_eq!(terminal_deleted(&f, old_terminal), Some(false));
+
+            restart(&mut f).await;
+            let terminal = started(never_started(&f, old).await);
+
+            let new = live_replacements(&f, old);
+            assert_eq!(new.len(), 1);
+            assert_eq!(terminal, new[0].body.terminal);
+            assert_eq!(terminal_deleted(&f, old_terminal), Some(true));
+            assert_cleared_and_deleted(&f, old);
+            assert!(f.sessions.inner.live(new[0].body.id).is_some());
+        }
+
+        #[tokio::test]
+        async fn a_stop_before_the_replacements_record_leaves_one_terminal_and_session_after_a_restart()
+         {
+            let mut f = Fixture::new(WAITS).await;
+            let old = settled(&f, ended(&f));
+            f.sessions
+                .inner
+                .stop_before_record
+                .store(true, Ordering::SeqCst);
+
+            assert!(unsettle(&f, old).await.is_err());
+
+            assert!(replacements(&f, old).is_empty());
+            assert_eq!(markers(&f), 1);
+
+            restart(&mut f).await;
+
+            let new = replacements(&f, old);
+            assert_eq!(new.len(), 1);
+            let new = &new[0];
+            assert!(!new.deleted);
+            assert_eq!(terminal_deleted(&f, new.body.terminal), Some(false));
+            assert!(f.sessions.inner.live(new.body.id).is_some());
+            assert_eq!(markers(&f), 0);
+
+            let terminal = started(never_started(&f, old).await);
+
+            assert_eq!(terminal, new.body.terminal);
+            assert_cleared_and_deleted(&f, old);
+            assert_eq!(live_replacements(&f, old).len(), 1);
+            let open = f
+                .store
+                .lock()
+                .unwrap()
+                .terminals_by_workspace(f.me)
+                .unwrap()
+                .into_values()
+                .flatten()
+                .filter(|t| !t.deleted)
+                .count();
+            assert_eq!(open, 1);
+        }
+
+        #[tokio::test]
+        async fn a_recovered_replacement_whose_claude_exited_before_the_restart_ends() {
+            let mut f = Fixture::new("- exit: 1\n").await;
+            let old = settled(&f, ended(&f));
+            f.sessions
+                .inner
+                .stop_before_record
+                .store(true, Ordering::SeqCst);
+            assert!(unsettle(&f, old).await.is_err());
+            tokio::time::sleep(Duration::from_millis(500)).await;
+
+            restart(&mut f).await;
+
+            let new = replacements(&f, old);
+            assert_eq!(new.len(), 1);
+            let id = new[0].body.id;
+            until("the recovered replacement to end", || {
+                f.state(id).is_some_and(SessionState::is_ended)
+            })
+            .await;
+            let terminal = started(never_started(&f, old).await);
+            assert_eq!(terminal, new[0].body.terminal);
+            assert_cleared_and_deleted(&f, old);
+            assert_eq!(live_replacements(&f, old).len(), 1);
+        }
+
+        #[tokio::test]
+        async fn a_resumed_start_whose_record_cannot_be_written_leaves_no_marker() {
+            let f = Fixture::new(WAITS).await;
+            let old = settled(&f, ended(&f));
+            fail_next_writes(&f, 1);
+
+            assert!(unsettle(&f, old).await.is_err());
+
+            assert!(replacements(&f, old).is_empty());
+            assert_eq!(markers(&f), 0);
+        }
+    }
 }
