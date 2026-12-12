@@ -15438,6 +15438,99 @@ mod pass_routing_recovery {
         );
     }
 
+    fn a_checked_out_gate(rig: &Rig, run: &RunId, attempt: u32) {
+        write(
+            rig,
+            run,
+            Event::PrOpened {
+                pr: 12,
+                url: format!("https://github.com/{REPO}/pull/12"),
+            },
+        );
+        step(
+            rig,
+            run,
+            &format!(
+                "gate-requested {attempt} {attempt} {SHA} {SHA} {}",
+                builder_machine()
+            ),
+        );
+        step(
+            rig,
+            run,
+            &format!(
+                "gate-created {attempt} {}",
+                WorkspaceId(uuid::Uuid::from_u128(0x6a0 + u128::from(attempt)))
+            ),
+        );
+        write(
+            rig,
+            run,
+            Event::GateCheckout {
+                attempt,
+                dir: format!("fac/5-1-g{attempt}"),
+                sha: SHA.into(),
+                base_sha: SHA.into(),
+            },
+        );
+    }
+
+    fn is_left_to_its_gate(rig: &mut Rig, run: &RunId) {
+        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, run);
+        assert!(said.starts_with("gate: "), "{said}");
+        assert!(!said.contains(TIME_LIMIT), "{said}");
+        let events = events_of(rig, run);
+        assert!(
+            !events.iter().any(|e| e == "stuck" || e == "finished"),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_fleet_gate_past_its_checkout_past_the_time_limit_is_left_to_the_gate() {
+        let mut rig = Rig::new();
+        let run = two_hours_ago(&mut rig, |rig| {
+            let run = building_with_report(rig);
+            a_checked_out_gate(rig, &run, 1);
+            run
+        });
+        is_left_to_its_gate(&mut rig, &run);
+    }
+
+    #[test]
+    fn a_fleet_gate_checked_out_after_a_send_back_past_the_time_limit_is_left_to_the_gate() {
+        let mut rig = Rig::new();
+        let run = two_hours_ago(&mut rig, |rig| {
+            let run = building_with_report(rig);
+            a_checked_out_gate(rig, &run, 1);
+            write(
+                rig,
+                &run,
+                Event::GateCommand {
+                    attempt: 1,
+                    command: "cargo test".into(),
+                    exit_code: 1,
+                    duration_ms: 1000,
+                },
+            );
+            step(rig, &run, "gate-failing 1 command");
+            write(
+                rig,
+                &run,
+                Event::GateSentBack {
+                    attempt: 1,
+                    run_ordinal: 1,
+                },
+            );
+            a_checked_out_gate(rig, &run, 2);
+            run
+        });
+        is_left_to_its_gate(&mut rig, &run);
+    }
+
     #[test]
     fn a_building_run_whose_gate_is_in_flight_while_a_resume_has_it_forwards_no_comment() {
         let mut rig = Rig::new();
