@@ -986,7 +986,7 @@ describe("TerminalPane in the Flow peek's look", () => {
     expect(shownRows()).toBe("216px");
   });
 
-  it("shrinks when a rewrite clears lines, and never tells the terminal a size but 12 rows", () => {
+  it("shrinks when a rewrite clears lines, and never resizes the session's terminal, which other screens share", () => {
     const { socket } = peek();
     act(() => socket.open());
     screenOps.rows = lines(6);
@@ -997,9 +997,7 @@ describe("TerminalPane in the Flow peek's look", () => {
     expect(shownRows()).toBe("36px");
     expect(screenOps.term?.rows).toBe(12);
     act(() => screenOps.resized?.());
-    const sizes = socket.sent.filter((m): m is string => typeof m === "string").map((m) => JSON.parse(m) as { rows: number });
-    expect(sizes.length).toBeGreaterThan(0);
-    for (const size of sizes) expect(size.rows).toBe(12);
+    expect(socket.sent.filter((m) => typeof m === "string")).toEqual([]);
   });
 
   it("rounds lineHeight up so a row is at least 18 px", () => {
@@ -1019,5 +1017,46 @@ describe("TerminalPane in the Flow peek's look", () => {
     act(() => screenOps.typed?.("y"));
     expect(socket.sent.length).toBe(before);
     expect(screenOps.options?.disableStdin).toBe(true);
+  });
+
+  it("stops taking keys when it turns read-only while open, and takes them again after", () => {
+    const client = new QueryClient();
+    const pane = (readOnly: boolean) => (
+      <QueryClientProvider client={client}>
+        <TerminalPane id="t1" running={true} name="claude" here look="flow" readOnly={readOnly} />
+      </QueryClientProvider>
+    );
+    const view = render(pane(false));
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    view.rerender(pane(true));
+    const before = socket.sent.length;
+    act(() => screenOps.typed?.("y"));
+    expect(socket.sent.length).toBe(before);
+    expect(screenOps.term && (screenOps.term as unknown as { options: Record<string, unknown> }).options.disableStdin).toBe(true);
+    view.rerender(pane(false));
+    act(() => screenOps.typed?.("y"));
+    expect(socket.sent.length).toBe(before + 1);
+    expect((screenOps.term as unknown as { options: Record<string, unknown> }).options.disableStdin).toBe(false);
+  });
+
+  it("takes no dropped file while read-only, and says why", () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const client = new QueryClient();
+    render(<TerminalPane id="t1" running={true} name="claude" here look="flow" readOnly />, {
+      wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    });
+    act(() => FakeSocket.last().open());
+    const list = [new File(["png"], "shot.png", { type: "image/png" })];
+    const transfer = { types: ["Files"], files: list, items: list.map(() => ({ kind: "file" })) };
+    const pane = screen.getByTestId("terminal-pane");
+    fireEvent.dragEnter(pane, { dataTransfer: transfer });
+    expect(screen.getByText("This terminal is read-only while the gate runs")).toBeTruthy();
+    const drop = new Event("drop", { bubbles: true, cancelable: true });
+    Object.assign(drop, { dataTransfer: transfer });
+    pane.dispatchEvent(drop);
+    expect(drop.defaultPrevented).toBe(true);
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

@@ -140,7 +140,7 @@ export const TerminalPane = memo(function TerminalPane({
     let missedSince: number | undefined;
     const encoder = new TextEncoder();
     const sendSize = () => {
-      if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+      if (!flow && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
     };
     const gone = () => {
       if (runningNow.current !== false) return false;
@@ -221,7 +221,7 @@ export const TerminalPane = memo(function TerminalPane({
   const [dragging, setDragging] = useState<number | null>(null);
   const [sending, setSending] = useState<string[] | null>(null);
   const [trouble, setTrouble] = useState<string | null>(null);
-  const refusal = !here ? "Files go only to terminals on this machine" : running === false ? "This terminal is no longer running" : null;
+  const refusal = !here ? "Files go only to terminals on this machine" : running === false ? "This terminal is no longer running" : readOnly ? "This terminal is read-only while the gate runs" : null;
   const hand = async (files: File[]) => {
     if (files.length === 0 || refusal) return;
     const big = files.find((f) => f.size > MAX_FILE);
