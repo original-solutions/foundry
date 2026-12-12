@@ -3141,21 +3141,29 @@ mod tests {
             }
 
             #[test]
-            fn archiving_a_gate_session_after_a_state_change_keeps_the_new_build_clock_running() {
-                let seen = seen_of(&in_a_gate_session(vec![
-                    line(
-                        20 * MINUTE,
-                        "state_changed",
-                        json!({"from": "building", "to": "pr-open"}),
+            fn finished_gate_session_is_removed_so_later_steps_for_it_do_not_affect_the_clock() {
+                let overlapped = seen_of(&in_a_gate_session(vec![
+                    step(20 * MINUTE, "gate-receipt-passed 1"),
+                    step(
+                        21 * MINUTE,
+                        &format!("gate-session-requested 1 2 {HEAD} {HEAD} target"),
                     ),
-                    line(
-                        25 * MINUTE,
-                        "state_changed",
-                        json!({"from": "pr-open", "to": "building"}),
-                    ),
-                    step(26 * MINUTE, "gate-archiving 1"),
+                    step(22 * MINUTE, "gate-session-started 2 session-2"),
+                    step(24 * MINUTE, "gate-archiving 1"),
+                    step(25 * MINUTE, "gate-left 1 ws its machine is gone"),
                 ]));
-                assert_eq!(seen.working_since, Some(25 * MINUTE));
+                assert_eq!(overlapped.working_since, Some(22 * MINUTE));
+                assert_eq!(
+                    worked_ms_at(&overlapped, 30 * MINUTE, &[]),
+                    18 * MINUTE + 8 * MINUTE
+                );
+
+                let late_start = seen_of(&in_a_gate_session(vec![
+                    step(20 * MINUTE, "gate-receipt-passed 1"),
+                    step(22 * MINUTE, "gate-session-started 1 session-late"),
+                ]));
+                assert_eq!(late_start.working_since, None);
+                assert_eq!(late_start.worked_ms, 18 * MINUTE);
             }
         }
 

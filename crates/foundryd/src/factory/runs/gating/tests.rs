@@ -15855,4 +15855,25 @@ mod sent_back_open_gate_session {
         assert_eq!(archived(&rig), vec![gate_ws(1)]);
         assert_eq!(creates(&rig), 0);
     }
+
+    #[test]
+    fn drops_sent_back_gate_session_without_sticking_when_build_session_is_absent() {
+        let (mut rig, run, _hub) = deadlocked_ledger();
+        rig.view = StoreView::builder()
+            .online(builder())
+            .online(machine())
+            .sample(sample(machine(), 0))
+            .held(machine(), super::gate_session_in_ci::gate_machine())
+            .speaks(machine(), foundry_proto::messages::REVIEW_SESSION_SINCE)
+            .workspace(workspace_record(
+                machine(),
+                gate_ws(1),
+                &gate::name(&run, 1),
+            ))
+            .build();
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert_eq!(archived(&rig), vec![gate_ws(1)]);
+        assert!(!gate_running(&rig.events(&run)));
+        assert!(rig.events(&run).iter().all(|event| event.event != "stuck"));
+    }
 }
