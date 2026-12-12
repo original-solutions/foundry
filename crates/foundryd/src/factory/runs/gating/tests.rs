@@ -15575,7 +15575,7 @@ mod a_sent_back_run_whose_gate_session_is_still_open {
     use super::review_session::posting;
     use super::*;
 
-    pub(super) fn wedged() -> (Rig, RunId) {
+    fn wedged() -> (Rig, RunId) {
         let (mut rig, run, hub) = super::gate_session_in_ci::on();
         posting(&mut rig, &hub);
         green(&hub);
@@ -15598,6 +15598,7 @@ mod a_sent_back_run_whose_gate_session_is_still_open {
             }
         }
         assert!(has_step(&rig, &run, &format!("gate-passed {HEAD} ")));
+        assert!(has_step(&rig, &run, "review-session-requested 1 2 "));
         for step in [
             "gate-ended 2 10".to_owned(),
             "gate-archived 2".to_owned(),
