@@ -4016,6 +4016,27 @@ exit 0
             }
 
             #[test]
+            fn prepare_on_a_head_whose_settled_round_still_lists_an_open_blocker_ends_unchanged()
+            {
+                let f = fixture();
+                f.done();
+                f.canned(
+                    "pr-state.out",
+                    &saved_round(
+                        &f.head,
+                        "incomplete",
+                        3,
+                        json!([{"id": "f1", "severity": "blocker", "status": "open"}]),
+                    ),
+                );
+                let (code, printed) = go(&f, Mode::Prepare);
+                assert_eq!(code, NO_CHANGE, "{printed}");
+                assert!(!printed.contains("last:"), "{printed}");
+                assert_eq!(f.subs(), ["pr-state"]);
+                assert_eq!(review_branches(&f), "");
+            }
+
+            #[test]
             fn prepare_on_a_head_with_no_saved_round_or_an_open_one_prints_ready_and_makes_the_branch()
              {
                 let open = |head: &str| {
