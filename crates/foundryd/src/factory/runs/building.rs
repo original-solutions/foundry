@@ -1051,6 +1051,7 @@ fn time_limit_at(
     }
     if matches!(seen.state, None | Some(State::Triage))
         && let Ok(detail) = ctx.tracker()?.issue(ctx.repo(), run.issue())
+        && !detail.closed
         && let Some(code) = orphaned(ctx, &detail)
     {
         wind_up_orphaned(ctx, run, &seen, CauseStep::Pass, code, &detail)?;
@@ -4604,6 +4605,28 @@ mod tests {
             assert_eq!(calls(&rig), vec![]);
             assert_eq!(rig.names(&run), before);
             assert!(!rig.finished(&run));
+        }
+
+        #[test]
+        fn a_triage_run_past_the_limit_whose_issue_a_person_closed_is_abandoned_not_wound_up() {
+            for labels in [&[][..], &["factory:triage"][..]] {
+                let (mut rig, run, cell) = triage_past_the_limit(labels, &[LOGIN, "someone"]);
+                rig.sim.set_closed(true);
+                rig.snapshot = Some(snapshot_holding(&["factory:triage"], &[LOGIN], UPDATED));
+                assert_eq!(limit(&rig, &run, &cell), LimitStep::Abandoned, "{labels:?}");
+                no_writes(&rig);
+                assert!(rig.finished(&run));
+                let reason = last_event(&rig, &run)
+                    .cause
+                    .and_then(|cause| cause.get("reason").cloned());
+                assert!(
+                    !matches!(
+                        reason.as_ref().and_then(|r| r.as_str()),
+                        Some("label-removed" | "assignee-changed")
+                    ),
+                    "{labels:?} {reason:?}"
+                );
+            }
         }
 
         #[test]

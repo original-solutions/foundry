@@ -6662,13 +6662,7 @@ mod the_launch {
         #[test]
         fn a_run_with_no_state_whose_claimed_issue_was_given_to_someone_else_is_wound_up() {
             for label in ["factory:triage", "factory:building"] {
-                let mut rig = Rig::new();
-                rig.guard = Box::new(crate::factory::runs::testing::HeldFor::new(6));
-                let result = claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine));
-                assert!(matches!(result, Err(RunError::LeaseLost(_))), "{result:?}");
-                rig.guard = Box::new(crate::factory::worker::AlwaysHeld(1));
-                let run = run_id(1);
-                assert_eq!(read_progress(&rig.events(&run)).state, None);
+                let (rig, run) = claimed_with_no_state();
                 rig.sim.set_labels(&[label]);
                 rig.sim.set_assignees(&["someone"]);
                 let writes = rig.sim.writes().len();
@@ -6714,13 +6708,7 @@ mod the_launch {
 
         #[test]
         fn a_run_with_no_state_whose_issue_at_ready_was_given_to_someone_else_is_wound_up() {
-            let mut rig = Rig::new();
-            rig.guard = Box::new(crate::factory::runs::testing::HeldFor::new(6));
-            let result = claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine));
-            assert!(matches!(result, Err(RunError::LeaseLost(_))), "{result:?}");
-            rig.guard = Box::new(crate::factory::worker::AlwaysHeld(1));
-            let run = run_id(1);
-            assert_eq!(read_progress(&rig.events(&run)).state, None);
+            let (rig, run) = claimed_with_no_state();
             rig.sim.set_labels(&["factory:ready"]);
             rig.sim.set_assignees(&["someone"]);
             let writes = rig.sim.writes().len();
