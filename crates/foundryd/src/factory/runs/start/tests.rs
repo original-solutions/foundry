@@ -6719,6 +6719,120 @@ mod the_launch {
             assert_eq!(rig.sim.assignees(), vec!["someone"]);
         }
 
+        struct Named {
+            sim: std::sync::Arc<Sim>,
+            state: &'static str,
+        }
+
+        impl crate::factory::github::Gh for Named {
+            fn gh(&self, args: &[String]) -> Result<String, crate::factory::github::TrackerError> {
+                if args.len() == 2
+                    && args[0] == "api"
+                    && args[1] == format!("repos/{REPO}/issues/9")
+                {
+                    return Ok(format!("{{\"state\":\"{}\"}}", self.state));
+                }
+                self.sim.gh(args)
+            }
+        }
+
+        fn depend_on_an_issue(rig: &mut Rig, state: &'static str) {
+            rig.sim.set_body("Do it.\n\n## Depends on\n- #9\n");
+            rig.tracker = crate::factory::github::Hiding::new(
+                std::sync::Arc::new(Named {
+                    sim: rig.sim.clone(),
+                    state,
+                }),
+                std::sync::Arc::new(|text: &str| text.to_string()),
+            );
+        }
+
+        fn claimed_with_no_state() -> (Rig, RunId) {
+            let mut rig = Rig::new();
+            rig.guard = Box::new(crate::factory::runs::testing::HeldFor::new(6));
+            let result = claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine));
+            assert!(matches!(result, Err(RunError::LeaseLost(_))), "{result:?}");
+            rig.guard = Box::new(crate::factory::worker::AlwaysHeld(1));
+            let run = run_id(1);
+            assert_eq!(read_progress(&rig.events(&run)).state, None);
+            (rig, run)
+        }
+
+        #[test]
+        fn a_triage_run_put_back_to_ready_with_an_open_blocker_is_wound_up_with_nothing_written() {
+            let (mut rig, run) = launch_sent_in_triage();
+            rig.sim.set_labels(&["factory:ready"]);
+            rig.sim.set_assignees(&[]);
+            depend_on_an_issue(&mut rig, "open");
+            let writes = rig.sim.writes().len();
+            wound_up(&rig, &run, writes);
+            assert_eq!(rig.sim.labels(), vec!["factory:ready"]);
+            assert_eq!(calls_of(&rig, true).len(), 1);
+            assert_eq!(calls_of(&rig, false).len(), 1);
+        }
+
+        #[test]
+        fn a_triage_run_put_back_to_ready_whose_blocker_is_closed_is_left_to_the_claim() {
+            let (mut rig, run) = launch_sent_in_triage();
+            rig.sim.set_labels(&["factory:ready"]);
+            rig.sim.set_assignees(&[]);
+            depend_on_an_issue(&mut rig, "closed");
+            assert!(matches!(pass(&rig, &run), StartStep::Skipped { .. }));
+            assert!(!rig.finished(&run));
+            assert!(calls_of(&rig, false).is_empty());
+        }
+
+        #[test]
+        fn a_run_with_no_state_whose_issue_at_ready_is_postponed_is_wound_up_with_nothing_written()
+        {
+            let (rig, run) = claimed_with_no_state();
+            rig.sim.set_labels(&["factory:ready", "postponed"]);
+            rig.sim.set_assignees(&[]);
+            let writes = rig.sim.writes().len();
+            wound_up(&rig, &run, writes);
+            assert_eq!(rig.sim.labels(), vec!["factory:ready", "postponed"]);
+        }
+
+        #[test]
+        fn a_run_with_no_state_at_ready_assigned_only_to_the_factory_is_wound_up_and_unassigned() {
+            let (rig, run) = claimed_with_no_state();
+            rig.sim.set_labels(&["factory:ready"]);
+            rig.sim.set_assignees(&[LOGIN]);
+            let writes = rig.sim.writes().len();
+            wound_up(&rig, &run, writes + 1);
+            assert_eq!(rig.sim.labels(), vec!["factory:ready"]);
+            assert!(rig.sim.assignees().is_empty());
+        }
+
+        #[test]
+        fn a_run_with_no_state_at_ready_with_an_open_blocker_is_wound_up_with_nothing_written() {
+            let (mut rig, run) = claimed_with_no_state();
+            rig.sim.set_labels(&["factory:ready"]);
+            rig.sim.set_assignees(&[]);
+            depend_on_an_issue(&mut rig, "open");
+            let writes = rig.sim.writes().len();
+            wound_up(&rig, &run, writes);
+            assert_eq!(rig.sim.labels(), vec!["factory:ready"]);
+        }
+
+        #[test]
+        fn a_run_put_back_to_ready_whose_stuck_path_has_begun_is_left_alone_though_the_claim_cannot_take_it()
+         {
+            let (mut rig, run) = claimed_rig();
+            pass(&rig, &run);
+            show_setup(&mut rig, TerminalState::Exited, Some(2));
+            rig.worker.on_tail(Ok("it broke".into()));
+            rig.sim.fail("issue comment", 1);
+            assert!(advance(&rig.ctx(), &run).is_err());
+            rig.sim.set_labels(&["factory:ready", "postponed"]);
+            rig.sim.set_assignees(&[]);
+            let before = (rig.events(&run), rig.sim.writes());
+            assert!(matches!(pass(&rig, &run), StartStep::Skipped { .. }));
+            assert_eq!((rig.events(&run), rig.sim.writes()), before);
+            assert!(!rig.finished(&run));
+            assert!(calls_of(&rig, false).is_empty());
+        }
+
         #[test]
         fn a_withdraw_on_a_machine_gone_past_the_wait_archives_nothing_and_finishes() {
             let (mut rig, run) = workspace_shown();

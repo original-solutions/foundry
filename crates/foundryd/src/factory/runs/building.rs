@@ -4722,8 +4722,25 @@ mod tests {
         }
 
         #[test]
-        fn a_run_with_no_state_past_the_limit_whose_issue_is_still_ready_goes_stuck() {
+        fn a_run_with_no_state_past_the_limit_whose_issue_is_at_ready_is_wound_up_and_stays_ready()
+        {
             let (rig, run, cell) = claimed_past_the_limit(&["factory:ready"]);
+            assert_eq!(limit(&rig, &run, &cell), LimitStep::Abandoned);
+            let writes = rig.sim.writes();
+            assert_eq!(writes.len(), 1, "{writes:?}");
+            assert!(
+                writes[0].contains(&format!("--remove-assignee {LOGIN}")),
+                "{writes:?}"
+            );
+            assert!(rig.sim.comments().is_empty());
+            assert_eq!(rig.sim.labels(), ["factory:ready"]);
+            assert!(rig.finished(&run));
+            assert!(!rig.names(&run).contains(&"stuck".to_string()));
+        }
+
+        #[test]
+        fn a_run_with_no_state_past_the_limit_that_still_holds_its_claim_goes_stuck() {
+            let (rig, run, cell) = claimed_past_the_limit(&["factory:triage"]);
             assert!(matches!(
                 limit(&rig, &run, &cell),
                 LimitStep::Stopped { .. }
