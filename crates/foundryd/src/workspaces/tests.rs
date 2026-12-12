@@ -1315,6 +1315,140 @@ mod restore {
         assert!(!gone.folder.exists());
     }
 
+    fn hook_in(clone: &Path, script: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let hook = clone.join("hooks/post-checkout");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn remove_project(setup: &Setup, project: ProjectId) {
+        let mut store = setup.store.lock().unwrap();
+        let mut settings = store.settings().unwrap();
+        settings.seq += 1;
+        settings.projects.retain(|p| p.id != project);
+        assert!(store.apply_settings(settings).unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_project_removed_from_settings_is_refused_before_any_worktree_is_added() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "orphan-early").await;
+        let marks = tempfile::tempdir().unwrap();
+        let ran = marks.path().join("ran");
+        hook_in(&gone.clone, &format!("touch '{}'", ran.display()));
+        remove_project(&setup, remote.project);
+
+        assert_eq!(
+            refused(&setup, &gone, Some(&gone.folder)).await,
+            Refusal::ProjectRemoved
+        );
+        assert!(!ran.exists(), "a worktree was added");
+        assert!(!gone.folder.exists());
+    }
+
+    #[tokio::test]
+    async fn a_branch_a_worktree_holds_under_another_letter_case_is_refused() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "kept-case").await;
+        let other = gone.branch.to_uppercase();
+        assert_ne!(other, gone.branch);
+        let elsewhere = setup.data.path().join("elsewhere-case");
+        git(&gone.clone, &["branch", &other, gone.tip.trim()]);
+        git(
+            &gone.clone,
+            &["worktree", "add", "-q", elsewhere.to_str().unwrap(), &other],
+        );
+
+        assert_eq!(
+            refused(&setup, &gone, Some(&gone.folder)).await,
+            Refusal::BranchCheckedOut(gone.branch.clone())
+        );
+        assert!(!gone.folder.exists());
+        assert!(elsewhere.exists());
+    }
+
+    #[tokio::test]
+    async fn a_restore_writes_a_record_without_the_archived_setup_terminal() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "had-setup").await;
+        {
+            let mut store = setup.store.lock().unwrap();
+            let me = setup.me;
+            let body = Workspace {
+                setup: Some(TerminalId::random()),
+                ..gone.record.body.clone()
+            };
+            store
+                .write_own(|version| {
+                    AnyRecord::Workspace(Record {
+                        owner: me,
+                        version,
+                        deleted: true,
+                        body,
+                    })
+                })
+                .unwrap();
+        }
+        let before = setup.record(gone.id).unwrap();
+        assert!(before.deleted && before.body.setup.is_some());
+
+        let answer = restore(&setup, gone.id, &gone.folder).await.unwrap();
+
+        assert_eq!(answer, Restored::Ready);
+        let record = setup.record(gone.id).unwrap();
+        assert!(!record.deleted);
+        assert_eq!(record.body.setup, None);
+    }
+
+    #[tokio::test]
+    async fn a_project_removed_while_the_worktree_is_added_leaves_nothing_behind() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "orphan-late").await;
+        let marks = tempfile::tempdir().unwrap();
+        let (reached, go) = (marks.path().join("reached"), marks.path().join("go"));
+        hook_in(
+            &gone.clone,
+            &format!(
+                "touch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done",
+                reached.display(),
+                go.display()
+            ),
+        );
+
+        let removing = async {
+            let deadline = Instant::now() + WAIT;
+            while !reached.exists() {
+                assert!(
+                    Instant::now() < deadline,
+                    "the restore never reached the hook"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            remove_project(&setup, remote.project);
+            std::fs::write(&go, "").unwrap();
+        };
+        let (answer, ()) = tokio::join!(restore(&setup, gone.id, &gone.folder), removing);
+
+        assert_eq!(answer.unwrap(), Restored::Refused(Refusal::ProjectRemoved));
+        assert!(!gone.folder.exists());
+        let listed = git(&gone.clone, &["worktree", "list", "--porcelain"]);
+        assert!(!listed.contains(gone.folder.to_str().unwrap()), "{listed}");
+        assert_eq!(
+            git(
+                &gone.clone,
+                &["rev-parse", &format!("refs/heads/{}", gone.branch)]
+            ),
+            gone.tip
+        );
+        assert_eq!(setup.record(gone.id).unwrap(), gone.record);
+    }
+
     #[tokio::test]
     async fn a_folder_that_is_not_the_workspaces_is_refused() {
         let setup = Setup::new();
