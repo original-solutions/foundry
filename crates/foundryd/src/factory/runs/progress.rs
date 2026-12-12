@@ -1005,7 +1005,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     | Step::GateArchiving { k }
                     | Step::GateLeft { k, .. }
                     | Step::GateCouldNotRun { k, .. }
-                        if gate_sessions.contains(k) =>
+                        if gate_sessions.remove(k) =>
                     {
                         worked.hold(ms)
                     }
@@ -1058,6 +1058,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     _ => None,
                 };
                 worked.stop(ms);
+                gate_sessions.clear();
                 // A pull request that was ready and comes back to building starts a new stint:
                 // the build before it was ready came within the limit and is not charged again.
                 if seen.state == Some(State::PrOpen) && to == Some(State::Building) {
@@ -1315,6 +1316,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 // The stint the gate paused begins again; a run that is not building waits for
                 // its next state change to decide. A clock already running keeps the time it
                 // counted.
+                gate_sessions.clear();
                 if working(seen.state) {
                     worked.stop(ms);
                     worked.since = Some(ms);
