@@ -15290,3 +15290,318 @@ mod hold_lifecycle {
         );
     }
 }
+
+mod pass_routing_recovery {
+    use super::following_a_building_run::building_with_report;
+    use super::*;
+    use crate::factory::ledger::system_ms;
+    use crate::factory::messages::TIME_LIMIT;
+
+    const TWO_HOURS_MS: u64 = 2 * 60 * 60 * 1000;
+
+    const STUCK_PATH: [&str; 5] = [
+        "step_changed stuck-stop",
+        "step_changed stuck-commenting",
+        "stuck",
+        "state_changed",
+        "finished",
+    ];
+
+    fn write(rig: &Rig, run: &RunId, event: Event) {
+        rig.ledger
+            .write(run, &event, &Cause::new(CauseStep::Start, "test"))
+            .unwrap();
+    }
+
+    fn step(rig: &Rig, run: &RunId, text: &str) {
+        write(rig, run, Event::StepChanged { step: text.into() });
+    }
+
+    fn said_of(report: &PassReport, run: &RunId) -> String {
+        report
+            .runs
+            .iter()
+            .find(|(r, _)| r == run)
+            .map(|(_, said)| said.clone())
+            .unwrap_or_else(|| panic!("the pass says nothing of the run: {report:?}"))
+    }
+
+    fn events_of(rig: &Rig, run: &RunId) -> Vec<String> {
+        rig.ledger
+            .read(run)
+            .unwrap()
+            .iter()
+            .map(|e| e.event.clone())
+            .collect()
+    }
+
+    fn two_hours_ago(rig: &mut Rig, make: impl FnOnce(&mut Rig) -> RunId) -> RunId {
+        rig.ledger = rig
+            .ledger
+            .at(1)
+            .with_wall(Arc::new(|| system_ms() - TWO_HOURS_MS));
+        let run = make(rig);
+        rig.ledger = rig.ledger.at(1).with_wall(Arc::new(system_ms));
+        run
+    }
+
+    fn pending_round(rig: &mut Rig) -> RunId {
+        let run = building_with_report(rig);
+        write(
+            rig,
+            &run,
+            Event::FeedbackRelaunching {
+                n: 1,
+                branch: "fac/5-1".into(),
+                items: vec!["a".into()],
+                message: "fix it".into(),
+            },
+        );
+        run
+    }
+
+    #[test]
+    fn a_feedback_round_that_is_stopped_by_hand_goes_stuck() {
+        let mut rig = Rig::new();
+        let run = pending_round(&mut rig);
+        write(
+            &rig,
+            &run,
+            Event::StopRequested {
+                by: "operator".into(),
+            },
+        );
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(said_of(&report, &run), "stuck: stopped by hand");
+        assert_eq!(events_of(&rig, &run).last().unwrap(), "finished");
+    }
+
+    #[test]
+    fn a_feedback_round_that_hangs_past_the_time_limit_goes_stuck_for_it() {
+        let mut rig = Rig::new();
+        let run = two_hours_ago(&mut rig, pending_round);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(said_of(&report, &run), format!("stuck: {TIME_LIMIT}"));
+        assert_eq!(events_of(&rig, &run).last().unwrap(), "finished");
+    }
+
+    #[test]
+    fn a_run_whose_report_starts_the_gate_forwards_no_comment_in_the_same_pass() {
+        let mut rig = Rig::new();
+        let run = building_with_report(&mut rig);
+        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+        rig.worker.inner.on_turn(Ok(TurnText {
+            message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
+            question: None,
+            api_error: None,
+        }));
+        rig.hub
+            .comment_as(5, "tom", "please also handle the empty case");
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert!(said.contains("gate: "), "{said}");
+        assert!(!said.contains("forward"), "{said}");
+        let activity_reads = rig
+            .hub
+            .calls()
+            .iter()
+            .filter(|args| args.iter().any(|a| a.contains("issues/5/comments?since=")))
+            .count();
+        assert_eq!(activity_reads, 0, "{said}");
+    }
+
+    #[test]
+    fn a_fleet_gate_waiting_before_its_checkout_past_the_time_limit_goes_stuck_for_it() {
+        let mut rig = Rig::new();
+        let run = two_hours_ago(&mut rig, |rig| {
+            let run = building_with_report(rig);
+            write(
+                rig,
+                &run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: format!("https://github.com/{REPO}/pull/12"),
+                },
+            );
+            step(
+                rig,
+                &run,
+                &format!("gate-requested 1 1 {SHA} {SHA} {}", builder_machine()),
+            );
+            run
+        });
+        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(said_of(&report, &run), format!("stuck: {TIME_LIMIT}"));
+        assert_eq!(
+            events_of(&rig, &run)[events_of(&rig, &run).len() - STUCK_PATH.len()..],
+            STUCK_PATH
+        );
+    }
+
+    fn finish(rig: &Rig, run: &RunId) {
+        write(
+            rig,
+            run,
+            Event::Finished {
+                outcome: crate::factory::ledger::events::Outcome::PrOpen,
+                total_ms: 0,
+                gate_attempts: 0,
+                review_cycles: None,
+                pr_url: None,
+                pr_end: None,
+            },
+        );
+    }
+
+    fn seeded_with_a_run_and_a_gate_waiting(rig: &Rig) -> RunId {
+        let run = rig.run_in(3, 1, State::Building);
+        rig.book.seed(
+            project_id(),
+            Held {
+                runs: 1,
+                gates: 0,
+                queued: vec![super::book::Waited {
+                    run: RunId::new(REPO, 4, 1).unwrap(),
+                    attempt: 1,
+                    review: false,
+                    ms: 1,
+                    login: LOGIN.into(),
+                }],
+                ..Held::default()
+            },
+        );
+        assert_eq!(rig.book.runs_free(3), 2);
+        assert_eq!(rig.book.queued().len(), 1);
+        run
+    }
+
+    #[test]
+    fn a_pass_without_the_lease_token_clears_what_the_book_was_seeded_with() {
+        let mut rig = Rig::new();
+        let run = seeded_with_a_run_and_a_gate_waiting(&rig);
+        finish(&rig, &run);
+        rig.lease = LeaseState::NoToken;
+        rig.pass();
+        assert_eq!(rig.book.runs_free(3), 3);
+        assert!(rig.book.queued().is_empty(), "{:?}", rig.book.queued());
+    }
+
+    #[test]
+    fn a_pass_whose_guard_fails_clears_what_the_book_was_seeded_with() {
+        let mut rig = Rig::new();
+        let run = seeded_with_a_run_and_a_gate_waiting(&rig);
+        finish(&rig, &run);
+        rig.guard = Box::new(Lost);
+        rig.pass();
+        assert_eq!(rig.book.runs_free(3), 3);
+        assert!(rig.book.queued().is_empty(), "{:?}", rig.book.queued());
+    }
+
+    fn mover() -> MachineId {
+        MachineId(uuid::Uuid::from_u128(0x3))
+    }
+
+    fn place_on_host(slotless: bool) -> crate::factory::worker::HostPlace {
+        crate::factory::worker::HostPlace {
+            workspace: "fac/5-1".into(),
+            waits_on: None,
+            rested: false,
+            slotless,
+            excused: Vec::new(),
+            power: None,
+            workspaces: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_slotless_triage_run_is_not_a_slot_freed_for_its_issue_s_claim() {
+        let mut rig = Rig::new();
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        rig.fleet_settings(|f| f.max_runs = 1);
+        let holder = rig.run_in(6, 1, State::Building);
+        rig.hub.issue(6, &["factory:building"]);
+        rig.hub.edit(6, |i| i.assignees = vec![LOGIN.into()]);
+        rig.worker
+            .inner
+            .on_host_place(&holder, place_on_host(false));
+        let slotless = rig.run_in(5, 1, State::Triage);
+        rig.hub.ready(5);
+        rig.worker
+            .inner
+            .on_host_place(&slotless, place_on_host(true));
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(
+            rig.hub
+                .writes()
+                .iter()
+                .all(|w| !w.contains("foundry:claim")),
+            "{:?}",
+            rig.hub.writes()
+        );
+        assert_eq!(
+            waiting_reason(&report, 5).as_deref(),
+            Some(super::super::NO_SLOT),
+            "{report:?}"
+        );
+    }
+
+    #[test]
+    fn an_unconfirmed_run_in_stuck_is_finished() {
+        let mut rig = Rig::new();
+        rig.hub.issue(5, &["factory:stuck"]);
+        let run = RunId::new(REPO, 5, 1).unwrap();
+        let cause = Cause::new(CauseStep::Start, "test");
+        for event in [
+            Event::Claimed {
+                machine: builder_machine().to_string(),
+                github_user: LOGIN.into(),
+            },
+            Event::StateChanged {
+                from: State::Ready,
+                to: State::Triage,
+            },
+            Event::Stuck {
+                reason: "it could not go on".into(),
+                branch: None,
+                commits_ahead: None,
+            },
+            Event::StateChanged {
+                from: State::Triage,
+                to: State::Stuck,
+            },
+        ] {
+            rig.ledger.write(&run, &event, &cause).unwrap();
+        }
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(
+            events_of(&rig, &run).contains(&"finished".to_string()),
+            "{:?} {report:?}",
+            events_of(&rig, &run)
+        );
+    }
+
+    #[test]
+    fn a_live_run_whose_claim_moved_shows_the_machine_it_moved_to() {
+        let mut rig = Rig::new();
+        let run = rig.run_in(5, 1, State::Building);
+        rig.hub.issue(5, &["factory:building"]);
+        rig.hub.edit(5, |i| i.assignees = vec![LOGIN.into()]);
+        step(&rig, &run, &format!("claim-moved {}", mover()));
+        rig.pass();
+        let status = rig.status();
+        let live = status
+            .runs
+            .iter()
+            .find(|r| r.run == run)
+            .expect("a live run");
+        assert_eq!(live.machine, mover(), "{live:?}");
+    }
+}
