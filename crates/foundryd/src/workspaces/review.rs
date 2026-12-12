@@ -4289,6 +4289,62 @@ exit 0
                 }
             }
 
+            fn timed_out(f: &Fixture, run: Run, reread: Canned) -> (u8, String) {
+                f.canned("review.sleep", "0.3");
+                let tools = f.jumping(LIMIT, &[(1, LIMIT - POST_TIME - Duration::from_secs(30))]);
+                match run {
+                    Run::Whole => f.run_with(f.request(), &tools),
+                    Run::Post => {
+                        assert_eq!(go(f, Mode::Prepare).0, 0, "{run:?}");
+                        assert_eq!(go_with(f, Mode::Review, &tools).0, TIMED_OUT, "{run:?}");
+                        for (name, text) in reread {
+                            f.canned(name, &text);
+                        }
+                        go(f, Mode::Post)
+                    }
+                }
+            }
+
+            #[test]
+            fn a_review_that_runs_out_of_time_after_step_one_read_a_pass_on_the_head_is_still_that_pass()
+             {
+                for run in RUNS {
+                    let f = fixture();
+                    f.done();
+                    for (name, text) in passed(&f.head) {
+                        f.canned(name, &text);
+                    }
+                    let (code, printed) = timed_out(&f, run, Vec::new());
+                    assert_eq!(code, 0, "{run:?} {printed}");
+                    assert_eq!(f.subs(), ["pr-state", "review", "pr-state"], "{run:?}");
+                    assert_eq!(
+                        printed,
+                        format!(
+                            "commit: {head}\nexit: 0\nreview-gate-state: round 1 head {head} settled 0\nlast: review-gate: done round 1 score 5/5 head {head} open 0/0 settled 0 comment {URL}\n",
+                            head = f.head
+                        ),
+                        "{run:?}"
+                    );
+                }
+            }
+
+            #[test]
+            fn a_review_that_runs_out_of_time_while_another_round_passed_on_the_head_is_that_round()
+            {
+                let f = fixture();
+                f.done();
+                let (code, printed) = timed_out(&f, Run::Post, passed(&f.head));
+                assert_eq!(code, 0, "{printed}");
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
+                assert_eq!(
+                    printed,
+                    format!(
+                        "commit: {head}\nexit: 0\nreview-gate-state: none\nlast: review-gate: done round 1 score 5/5 head {head} open 0/0 settled 0 comment {URL}\n",
+                        head = f.head
+                    )
+                );
+            }
+
             #[test]
             fn a_round_step_one_read_on_the_head_that_is_not_open_and_cannot_be_written_posts_nothing_and_is_seven()
              {
