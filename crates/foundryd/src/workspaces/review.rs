@@ -50,10 +50,15 @@ const OPEN: u8 = 10;
 const INCOMPLETE: u8 = 11;
 const HANDED_OFF: u8 = 12;
 const FILE_CHANGED: u8 = 13;
-const GRAFT_FILE_VAR: &str = "GIT_GRAFT_FILE";
-const NO_GRAFTS: &str = "/dev/null/grafts";
 const NO_CHANGE: u8 = 14;
 const STALE: u8 = 15;
+
+const GRAFT_FILE_VAR: &str = "GIT_GRAFT_FILE";
+const NO_GRAFTS: &str = "/dev/null/grafts";
+
+fn clean_repo(folder: &Path) -> PathBuf {
+    folder.join("repo")
+}
 
 struct Tools {
     python: PathBuf,
@@ -587,7 +592,7 @@ impl Round<'_> {
         {
             return;
         }
-        let Some(repo) = tree.parent().map(|folder| folder.join("repo")) else {
+        let Some(repo) = tree.parent().map(clean_repo) else {
             return;
         };
         let mut git = self.git();
@@ -598,13 +603,7 @@ impl Round<'_> {
         ) {
             return;
         }
-        let mut git = self.git();
-        git.env("GIT_ALLOW_PROTOCOL", "file")
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .args(["fetch", "--no-tags"])
-            .arg(self.dir)
-            .arg(stored);
-        if self.checked(git, &repo, "git fetch").is_err() {
+        if self.clean_fetch(&repo, &[stored]).is_err() {
             eprintln!(
                 "foundryd review-round: the fetch of the stored head {stored} from the shared clone failed"
             );
@@ -753,7 +752,7 @@ impl Round<'_> {
             eprintln!("foundryd review-round: the clean worktree's folder is not there");
             return Err(DIFF_FAILED);
         };
-        let repo = folder.join("repo");
+        let repo = clean_repo(folder);
         for path in [tree, repo.as_path()] {
             if fs::symlink_metadata(path).is_ok() {
                 eprintln!(
@@ -774,13 +773,7 @@ impl Round<'_> {
         ]);
         self.checked(git, &repo, "git config")?;
         let (base, head) = (&self.request.base_sha, &self.request.head);
-        let mut git = self.git();
-        git.env("GIT_ALLOW_PROTOCOL", "file")
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .args(["fetch", "--no-tags"])
-            .arg(self.dir)
-            .args([base, head]);
-        if self.checked(git, &repo, "git fetch").is_err() {
+        if self.clean_fetch(&repo, &[base, head]).is_err() {
             eprintln!(
                 "foundryd review-round: the fetch of {base} and {head} from the shared clone failed"
             );
@@ -801,6 +794,16 @@ impl Round<'_> {
             .arg(head);
         self.checked(git, &repo, "git worktree add")?;
         Ok(())
+    }
+
+    fn clean_fetch(&self, repo: &Path, shas: &[&str]) -> Result<Vec<u8>, u8> {
+        let mut git = self.git();
+        git.env("GIT_ALLOW_PROTOCOL", "file")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .args(["fetch", "--no-tags"])
+            .arg(self.dir)
+            .args(shas);
+        self.checked(git, repo, "git fetch")
     }
 
     fn checked(&self, command: Command, at: &Path, name: &str) -> Result<Vec<u8>, u8> {
