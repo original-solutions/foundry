@@ -706,11 +706,13 @@ struct Worked {
     since: Option<u64>,
     /// The periods `ms` was added from since the last reset, as (start, end).
     periods: Vec<(u64, u64)>,
+    woken: bool,
 }
 
 impl Worked {
     /// Adds the stint that is running up to `at`, and stops counting.
     fn stop(&mut self, at: u64) {
+        self.woken = false;
         if let Some(since) = self.since.take() {
             let spent = elapsed_ms(since, at);
             if spent > 0 {
@@ -723,6 +725,19 @@ impl Worked {
     /// A gate began or the wait for checks began.
     fn hold(&mut self, at: u64) {
         self.stop(at);
+    }
+
+    fn resume(&mut self, at: u64) {
+        if self.since.is_none() {
+            self.since = Some(at);
+            self.woken = true;
+        }
+    }
+
+    fn turn_read(&mut self, at: u64) {
+        if self.woken {
+            self.stop(at);
+        }
     }
 }
 
@@ -811,6 +826,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 }
                 if let Step::TurnRead { n } = typed {
                     seen.turn_read = Some(seen.turn_read.map_or(n, |read| read.max(n)));
+                    worked.turn_read(ms);
                 }
                 match placement_step(&typed) {
                     Some(PlacementStep::Round {
@@ -864,9 +880,8 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 }
                 if matches!(typed, Step::GateSending { .. } | Step::SendTyped { .. })
                     && working(seen.state)
-                    && worked.since.is_none()
                 {
-                    worked.since = Some(ms);
+                    worked.resume(ms);
                 }
                 if typed == Step::GateResultsPosted {
                     seen.gate_commenting = None;
@@ -1147,8 +1162,8 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.reminding = None;
                 seen.reminded = false;
                 seen.paused = None;
-                if working(seen.state) && worked.since.is_none() {
-                    worked.since = Some(ms);
+                if working(seen.state) {
+                    worked.resume(ms);
                 }
             }
             names::WORKTREE_REMOVED | names::WORKTREE_REMOVE_FAILED => seen.worktree_done = true,
@@ -1225,8 +1240,8 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 if let (false, Some(ordinal)) = (relaunch, ordinal) {
                     waits.await_run(ordinal, true);
                 }
-                if !relaunch && working(seen.state) && worked.since.is_none() {
-                    worked.since = Some(ms);
+                if !relaunch && working(seen.state) {
+                    worked.resume(ms);
                 }
             }
             names::SESSION_RATE_LIMITED => {
