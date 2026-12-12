@@ -222,7 +222,7 @@ The fifth receipt failure or open review sticks `review-rounds-spent`. When the 
 
 ## Ready
 
-On a CI attempt the factory marks ready when, on one commit, the receipt passes, the result file is 5/5, and a check read taken after that post is green. A pending re-read waits for the rest of `checks_minutes`. A GitHub read error is asked again next pass inside that budget. A conflict uses the conflict send-back. A head that moves after review-gate has posted spends 1 `gate_retries`, the result is dropped, and the next attempt starts at "Choosing the gate".
+On a CI attempt the factory marks ready when, on one commit, the receipt passes, the result file is 5/5, and a check read taken after that post is green. A pending re-read waits for the rest of `checks_minutes`, and at least 5 minutes, or `checks_minutes` when that is shorter. A GitHub read error is asked again next pass inside that budget. A conflict uses the conflict send-back. A head that moves after review-gate has posted spends 1 `gate_retries`, the result is dropped, and the next attempt starts at "Choosing the gate".
 
 On a local attempt the factory marks ready when the receipt passes, the result file is 5/5, and the setup exit 0 was for that same commit.
 
@@ -248,7 +248,7 @@ It posts the results comment, including `review-gate: round <n>, 5/5`, moves the
 - The worker runs `review-round review` as its own child with no token, and it writes `.factory/review-reviewed.txt` naming the commit and the exit. `post` refuses a reviewed file for another commit. The review session's command line has `--tools Read` and `--setting-sources ""`, and a gate session's keeps `--setting-sources project,local`. A reviewed file or verdict written while `review` runs posts nothing, and a request or state file changed is a lost round.
 - A worker that lost the token, or a review session open for 50 minutes, is a could-not-run and spends no review round.
 - A write outside `.factory/`, or a commit, during the review session sticks `gate-session-wrote`, whether the round ended done, lost, or timed out.
-- Exit 0 with a posted 5/5, then a green re-read, marks ready on a CI attempt. A red re-read is sent back. A pending re-read waits inside `checks_minutes`.
+- Exit 0 with a posted 5/5, then a green re-read, marks ready on a CI attempt. A red re-read is sent back. A pending re-read waits inside the rest of `checks_minutes`, and at least 5 minutes, or `checks_minutes` when that is shorter.
 - A local attempt runs `provision` and `gate` once. The session starts only after exit 0. Ready does not read GitHub checks.
 - A write outside `.factory/`, or a commit in the gate worktree, sticks `gate-session-wrote`. The workspace is kept.
 - A second `FACTORY-DONE` on the same commit after a send-back sticks `gate-no-change`.

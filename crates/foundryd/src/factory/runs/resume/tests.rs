@@ -1026,7 +1026,7 @@ mod interrupted_a_thread_that_is_gone {
             assert_eq!(sent, messages::reviewed(resumed_message(&run, BRANCH), on));
             let body = sent.body.unwrap_or_default();
             assert_eq!(
-                body.contains("The factory reviews this pull request with review-gate"),
+                body.contains("The suite and review-gate run outside your session."),
                 on,
                 "{body}"
             );

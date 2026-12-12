@@ -343,8 +343,8 @@ use foundry_proto::state::{SessionState, TerminalState};
 use super::binding::{self, NOT_BOUND_CODE};
 use super::building::finish_posted_questions;
 use super::progress::{
-    CHECKS_TIMED_OUT, CiWaiting, PassRecord, Seen, UNREACHABLE_FOR, ci_waiting_of, read_progress,
-    resume_interrupted, step_text,
+    CHECKS_TIMED_OUT, CiWaiting, PassRecord, Seen, UNREACHABLE_FOR, ci_waiting_of, read_is_green,
+    read_progress, resume_interrupted, step_text,
 };
 use super::resume::ResumeStep;
 use super::{
@@ -929,6 +929,10 @@ struct Log {
     ci: Vec<(CiWaiting, usize)>,
     saved: Vec<SavedRound>,
     review_passed: BTreeSet<u32>,
+    posted: Option<(u32, String)>,
+    reread: BTreeSet<u32>,
+    checks_spent: Duration,
+    reread_since: Option<(u64, u64)>,
 }
 
 /// The state a `checks_read` line writes for `state`.
@@ -999,6 +1003,8 @@ fn failed_names(checks: &[CheckStatus]) -> Vec<String> {
         .map(|check| check.name.clone())
         .collect()
 }
+
+const DONE_AGAIN: &str = "the session reported the same commit again after the gate sent it back";
 
 /// What an attempt gated in CI could not read, in the stuck comment of a wait GitHub never
 /// answered.
@@ -1112,6 +1118,11 @@ impl Log {
                         log.step(&step);
                     }
                 }
+                names::CHECKS_READ => {
+                    if let Some(Event::ChecksRead { sha, checks }) = decoded() {
+                        log.checks_read(&sha, &checks);
+                    }
+                }
                 _ => {}
             }
         }
@@ -1185,6 +1196,15 @@ impl Log {
                             .is_some_and(|kind| Kind::of(kind) == Some(Kind::Review))
                 })
                 .map(|round| round.saved.open),
+        }
+    }
+
+    fn checks_read(&mut self, sha: &str, checks: &[CheckRead]) {
+        let Some((attempt, posted)) = &self.posted else {
+            return;
+        };
+        if read_is_green(checks) && posted.eq_ignore_ascii_case(sha) {
+            self.reread.insert(*attempt);
         }
     }
 
@@ -1332,13 +1352,23 @@ impl Log {
                     // The wait for the checks begins with the attempt: a takeover restarts it with a
                     // `checks-waiting` step, as the wait after a local gate's pass does.
                     self.checks_wait = Some(wait.since);
+                    self.checks_spent = Duration::ZERO;
+                    self.reread_since = None;
                     self.ci.push((wait, self.gates.reqs.len()));
                 }
             }
             Step::ChecksWaiting { generation, ms } => {
                 self.checks_wait = Some((generation, ms));
             }
-            Step::GatePassed { .. } => self.checks_wait = None,
+            Step::ChecksRereading { generation, ms, .. } => {
+                self.reread_since = Some((generation, ms));
+            }
+            Step::ChecksSpent { ms } => {
+                self.checks_spent = Duration::from_millis(ms);
+            }
+            Step::GatePassed { .. } => {
+                self.checks_wait = None;
+            }
             Step::GateHeadMoved { attempt, .. } => {
                 self.queued_now = None;
                 self.moved.insert(attempt);
@@ -1554,6 +1584,11 @@ impl Log {
             }
             Step::ReviewPassed { k } => {
                 self.review_passed.insert(k);
+                let posted = self
+                    .all_reqs()
+                    .find(|(_, req)| req.k == k)
+                    .map(|(_, req)| (req.attempt, req.sha.clone()));
+                self.posted = posted;
             }
         }
     }
@@ -1581,6 +1616,14 @@ impl Log {
             .iter()
             .rev()
             .find(|req| req.session && req.attempt == attempt)
+    }
+
+    fn setup_req(&self, attempt: u32) -> Option<&Req> {
+        self.gates
+            .reqs
+            .iter()
+            .rev()
+            .find(|req| !req.session && req.attempt == attempt)
     }
 
     /// The attempt gated in CI that no gate but a gate session has been requested since: the one
@@ -2076,9 +2119,14 @@ impl Gate<'_, '_> {
         &self,
         since: Option<(u64, u64)>,
     ) -> Result<Result<Duration, (u64, u64)>, RunError> {
+        let (generation, now) = self.reading()?;
+        Ok(super::time_waited(since, generation, now).ok_or((generation, now)))
+    }
+
+    fn reading(&self) -> Result<(u64, u64), RunError> {
         let generation = self.ctx.held()?;
         let now = u64::try_from(self.ctx.clock.now().as_millis()).unwrap_or(u64::MAX);
-        Ok(super::time_waited(since, generation, now).ok_or((generation, now)))
+        Ok((generation, now))
     }
 
     /// The stuck path, with the build session ended first and once.
@@ -2229,6 +2277,9 @@ impl Gate<'_, '_> {
             return self.send_back(owed.attempt, kind, turn);
         }
         match pass {
+            Some(pass) if self.rereads(&log, &pass) => {
+                self.reread_after_review(&seen, &log, &pass, state, turn)
+            }
             Some(pass) => self.after_pass(&seen, &log, &pass, state, turn, slots),
             None => {
                 let Some(state) = state else {
@@ -2316,6 +2367,18 @@ impl Gate<'_, '_> {
             return Err(RunError::Invalid(
                 "the project config names no gate command".into(),
             ));
+        }
+        if latest > 0
+            && attempt == latest + 1
+            && self.done_again(seen, log, latest, &head)
+            && self.tip_is(&pull, &head)?
+        {
+            let spend = log
+                .tally(attempt)
+                .spend(gate_spend::Event::DoneAgain, &self.ctx.config.limits);
+            if let Some(stuck) = spend.stuck {
+                return self.stuck(stuck.reason(), Stop::new(DONE_AGAIN));
+            }
         }
         // GitHub already says the head conflicts: the attempt failed, with no gate or slot.
         if pull.mergeable == Mergeable::Conflicting {
@@ -3296,7 +3359,7 @@ impl Gate<'_, '_> {
                 // On a pass gated in CI, as in its wait, a push that landed after the pull
                 // request was read wins over the old head's cancelled runs.
                 if let Some(wait) = log.ci_of(attempt)
-                    && let Some(step) = self.ci_reread(seen, log, wait)?
+                    && let Some(step) = self.ci_reread(seen, log, &self.checks_budget(log), wait)?
                 {
                     return Ok(step);
                 }
@@ -3307,8 +3370,45 @@ impl Gate<'_, '_> {
                 self.record(read, "required-checks-read", attempt)?;
                 self.reviewed_or_finished(pass, turn, slots)
             }
-            ChecksSay::Waiting => self.checks_pending(log, attempt, &checks, read),
+            ChecksSay::Waiting => {
+                self.checks_pending(&self.checks_budget(log), attempt, &checks, read)
+            }
         }
+    }
+
+    fn done_again(&self, seen: &Seen, log: &Log, prev: u32, head: &str) -> bool {
+        if !self.ctx.config.review_gate || !seen.sent_back_attempts.contains(&prev) {
+            return false;
+        }
+        let Some(kind) = log.failing.get(&prev).and_then(|kind| Kind::of(kind)) else {
+            return false;
+        };
+        let session = log.session_req(prev);
+        let setup = log.setup_req(prev).filter(|_| !log.is_ci(prev));
+        let evidence = match kind {
+            Kind::Receipt | Kind::Review => session,
+            Kind::Checks => session.or(setup),
+            Kind::Command => setup,
+            Kind::Conflict => None,
+        };
+        evidence.is_some_and(|req| req.sha.eq_ignore_ascii_case(head))
+    }
+
+    fn tip_is(&self, pull: &PullRequest, head: &str) -> Result<bool, RunError> {
+        let tip = self
+            .ctx
+            .tracker()?
+            .branch_tip(self.ctx.repo(), &pull.head_ref)?;
+        Ok(tip.eq_ignore_ascii_case(head))
+    }
+
+    fn rereads(&self, log: &Log, pass: &PassRecord) -> bool {
+        self.ctx.config.review_gate
+            && log.is_ci(pass.attempt)
+            && log.session_req(pass.attempt).is_some()
+            && log.passed_review(pass.attempt, &pass.sha).is_some()
+            && !log.reread.contains(&pass.attempt)
+            && !log.ready_marked.contains(&pass.attempt)
     }
 
     /// A required check of attempt `attempt` failed: it goes back to the session once it can take

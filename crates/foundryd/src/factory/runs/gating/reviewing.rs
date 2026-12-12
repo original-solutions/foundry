@@ -625,6 +625,15 @@ impl Gate<'_, '_> {
         }))
     }
 
+    fn reviewed_pass(&self, pass: &PassRecord, turn: Option<u64>) -> Result<GateStep, RunError> {
+        let (seen, log) = self.fresh()?;
+        if !self.rereads(&log, pass) {
+            return self.finish_pass(pass, true);
+        }
+        let state = self.ctx.view.session_state(self.session);
+        self.reread_after_review(&seen, &log, pass, state, turn)
+    }
+
     pub(super) fn settle_review(&self, req: Req, turn: Option<u64>) -> Result<GateStep, RunError> {
         let Some((code, tail)) = req.ended.clone() else {
             return Err(RunError::Invalid("the review has no verdict".into()));
@@ -680,7 +689,7 @@ impl Gate<'_, '_> {
                         Some(req.attempt),
                     )?;
                 }
-                self.finish_pass(&pass, true)
+                self.reviewed_pass(&pass, turn)
             }
             Some(Outcome::Findings { saved, findings }) => {
                 self.save_round(&log, &req, &saved)?;

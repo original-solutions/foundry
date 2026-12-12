@@ -107,6 +107,14 @@ pub enum Step {
         generation: u64,
         ms: u64,
     },
+    ChecksRereading {
+        attempt: u32,
+        generation: u64,
+        ms: u64,
+    },
+    ChecksSpent {
+        ms: u64,
+    },
     GateResultsCommenting {
         above: Option<u64>,
     },
@@ -767,6 +775,19 @@ fn parse_gate(text: &str) -> Option<Step> {
                 ms: lenient(ms)?,
             })
         }
+        ("checks-rereading", Some(rest)) => {
+            let mut part = rest.split(' ');
+            let (attempt, generation, ms) = (part.next()?, part.next()?, part.next()?);
+            if part.next().is_some() {
+                return None;
+            }
+            Some(Step::ChecksRereading {
+                attempt: canonical(attempt)?,
+                generation: canonical(generation)?,
+                ms: canonical(ms)?,
+            })
+        }
+        ("checks-spent", Some(ms)) => Some(Step::ChecksSpent { ms: canonical(ms)? }),
         ("gate-created", Some(rest)) => {
             let (k, workspace) = rest.split_once(' ')?;
             Some(Step::GateCreated {
@@ -1097,6 +1118,12 @@ impl fmt::Display for Step {
             Step::ChecksWaiting { generation, ms } => {
                 write!(f, "checks-waiting {generation} {ms}")
             }
+            Step::ChecksRereading {
+                attempt,
+                generation,
+                ms,
+            } => write!(f, "checks-rereading {attempt} {generation} {ms}"),
+            Step::ChecksSpent { ms } => write!(f, "checks-spent {ms}"),
             Step::GateResultsCommenting { above: None } => f.write_str("gate-results-commenting"),
             Step::GateResultsCommenting { above: Some(above) } => {
                 write!(f, "gate-results-commenting {above}")
@@ -1402,6 +1429,8 @@ mod tests {
                 Step::GateQueued { .. } => "GateQueued",
                 Step::CiWaiting { .. } => "CiWaiting",
                 Step::ChecksWaiting { .. } => "ChecksWaiting",
+                Step::ChecksRereading { .. } => "ChecksRereading",
+                Step::ChecksSpent { .. } => "ChecksSpent",
                 Step::GateResultsCommenting { .. } => "GateResultsCommenting",
                 Step::GateResultsPosted => "GateResultsPosted",
                 Step::GateCreated { .. } => "GateCreated",
@@ -1496,7 +1525,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 102);
+            assert_eq!(distinct.len(), 104);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -1829,6 +1858,12 @@ mod tests {
                     generation: 1,
                     ms: 60000,
                 },
+                Step::ChecksRereading {
+                    attempt: 1,
+                    generation: 1,
+                    ms: 60000,
+                },
+                Step::ChecksSpent { ms: 600000 },
                 Step::GateResultsCommenting { above: None },
                 Step::GateResultsCommenting { above: Some(9) },
                 Step::GateResultsPosted,
@@ -1997,7 +2032,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 102);
+            assert_eq!(named.len(), 104);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -2227,6 +2262,10 @@ pub(crate) mod gate_forms {
         ("ChecksWaiting", "checks-waiting 1 600000"),
         ("ChecksWaiting", "checks-waiting 1 300000"),
         ("ChecksWaiting", "checks-waiting 2 123"),
+        ("ChecksRereading", "checks-rereading 1 1 0"),
+        ("ChecksRereading", "checks-rereading 2 7 1800000"),
+        ("ChecksSpent", "checks-spent 0"),
+        ("ChecksSpent", "checks-spent 600000"),
         ("GateResultsCommenting", "gate-results-commenting"),
         ("GateResultsCommenting", "gate-results-commenting 9"),
         ("GateResultsCommenting", "gate-results-commenting 12"),
@@ -2546,6 +2585,17 @@ pub(crate) mod gate_forms {
         ("ChecksWaiting", "checks-waiting 1 x"),
         ("ChecksWaiting", "checks-waiting -1 2"),
         ("ChecksWaiting", "checks-waitingx 1 2"),
+        ("ChecksRereading", "checks-rereading"),
+        ("ChecksRereading", "checks-rereading 1 2"),
+        ("ChecksRereading", "checks-rereading 1 2 3 4"),
+        ("ChecksRereading", "checks-rereading 01 2 3"),
+        ("ChecksRereading", "checks-rereading 1 x 3"),
+        ("ChecksRereading", "checks-rereading 1 2 3 "),
+        ("ChecksSpent", "checks-spent"),
+        ("ChecksSpent", "checks-spent "),
+        ("ChecksSpent", "checks-spent 01"),
+        ("ChecksSpent", "checks-spent x"),
+        ("ChecksSpent", "checks-spent 1 2"),
         ("GateResultsCommenting", "gate-results-commenting "),
         ("GateResultsCommenting", "gate-results-commenting x"),
         ("GateResultsCommenting", "gate-results-commenting -1"),
