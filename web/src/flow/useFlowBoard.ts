@@ -1,0 +1,88 @@
+import { type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo } from "react";
+import type { AnyRecord, FactoryStatus, HostSession, ManualWorkspace, SharedSettings, Shipping } from "../api";
+import { namesRun } from "../factory";
+import { type MachineView, newestHostSessions } from "../fleet";
+import { useFleetView } from "../FleetView";
+import { hostOn } from "../SettingsFactoryStatus";
+import { shippingQuery } from "../shippingRead";
+import { useFlowAttention } from "./attention";
+import { type FlowBoard, flowBoard, type FlowInput } from "./place";
+
+const seen = new WeakMap<QueryClient, Map<string, number>>();
+
+function recordVersions(records: AnyRecord[]): { ids: Map<string, number>; byWorkspace: Map<string, number> } {
+  const ids = new Map<string, number>();
+  const byWorkspace = new Map<string, number>();
+  const raise = (workspace: string, version: number) => byWorkspace.set(workspace, Math.max(byWorkspace.get(workspace) ?? 0, version));
+  for (const record of records) {
+    if (record.kind === "workspace") raise(record.body.id, record.version);
+    else if (record.kind === "terminal" || record.kind === "session") raise(record.body.workspace, record.version);
+    else continue;
+    if (!record.deleted) ids.set(record.body.id, record.version);
+  }
+  return { ids, byWorkspace };
+}
+
+function manualWorkspaces(machines: MachineView[], statuses: Record<string, FactoryStatus> | undefined, hostSessions: HostSession[] | undefined, hostWorkspaces: ManualWorkspace[] | undefined): string[] {
+  const runs = new Set(Object.values(statuses ?? {}).flatMap((s) => [...s.runs, ...s.held_up].map((r) => r.run)));
+  const fleet = machines.flatMap((m) => m.workspaces.filter((w) => w.factory === undefined || !runs.has(w.factory.run)).map((w) => w.id));
+  const relays = newestHostSessions(hostSessions).flatMap((session) => {
+    const made = hostWorkspaces?.find((w) => w.workspace === session.workspace);
+    return session.task.kind === "manual" && made && made.removed !== true && made.removal_asked !== true ? [made.workspace] : [];
+  });
+  return [...new Set([...fleet, ...relays])];
+}
+
+function settled(machines: MachineView[], statuses: Record<string, FactoryStatus> | undefined, settings: SharedSettings): MachineView[] {
+  const waits = (w: MachineView["workspaces"][number]) => namesRun(w.name) && (w.statusUnknown === true || (statuses === undefined && settings.project_factory?.[w.projectId]?.on === true));
+  return machines.map((m) => ({ ...m, workspaces: m.workspaces.filter((w) => !waits(w)) }));
+}
+
+export function useFlowBoard(): FlowBoard {
+  const { state, machines } = useFleetView();
+  const client = useQueryClient();
+  const attention = useFlowAttention().items;
+  const { records, settings, factory: statuses, hostSessions, hostWorkspaces, synced } = state;
+  const { ids, byWorkspace } = useMemo(() => recordVersions(records), [records]);
+  const known = useMemo(() => settled(machines, statuses, settings), [machines, statuses, settings]);
+  const manual = useMemo(() => manualWorkspaces(known, statuses, hostSessions, hostWorkspaces), [known, statuses, hostSessions, hostWorkspaces]);
+  const combine = useCallback(
+    (reads: { data?: Shipping; isError: boolean }[]): FlowInput["prs"] => Object.fromEntries(manual.map((ws, i) => [ws, reads[i]?.data ?? (reads[i]?.isError ? "failed" : "pending")])),
+    [manual],
+  );
+  const prs = useQueries({
+    queries: manual.map((ws) => ({ ...shippingQuery(ws), staleTime: Infinity, retry: false, refetchOnMount: false, refetchOnWindowFocus: false, refetchOnReconnect: false })),
+    combine,
+  });
+  const versions = useMemo(() => manual.map((ws) => [ws, byWorkspace.get(ws) ?? 0] as const), [manual, byWorkspace]);
+  useEffect(() => {
+    let versionsSeen = seen.get(client);
+    if (!versionsSeen) {
+      versionsSeen = new Map();
+      seen.set(client, versionsSeen);
+    }
+    for (const [ws, version] of versions) {
+      const was = versionsSeen.get(ws);
+      versionsSeen.set(ws, version);
+      if (was !== undefined && was !== version) void client.refetchQueries({ queryKey: shippingQuery(ws).queryKey, exact: true });
+    }
+  }, [client, versions]);
+  return useMemo(() => {
+    const onHost = Object.fromEntries(settings.projects.map((p) => [p.id, hostOn(settings, p.id)]));
+    return flowBoard({
+      machines: known,
+      statuses,
+      attention,
+      hostSessions,
+      hostWorkspaces,
+      prs,
+      projects: settings.projects,
+      projectFactory: settings.project_factory,
+      versions: ids,
+      records,
+      synced,
+      onHost,
+    });
+  }, [known, statuses, attention, hostSessions, hostWorkspaces, prs, settings, ids, records, synced]);
+}

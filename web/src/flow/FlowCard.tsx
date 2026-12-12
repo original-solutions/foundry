@@ -1,0 +1,199 @@
+import { type MouseEvent, type ReactNode, useRef, useState } from "react";
+import type { LiveRun, Project, SessionState, TerminalState } from "../api";
+import type { IssueRef } from "../generated/wire";
+import { letters } from "../face";
+import { branchIssue, issueUrl, prNumber } from "../factory";
+import type { MachineView } from "../fleet";
+import { githubRepo } from "../integrations";
+import { CardMenu, StopDialog, useCardActs } from "./CardMenu";
+import { AlertHead, NeedActions, needOf, needTitle, TONE } from "./NeedYou";
+import { ageText, type FlowCard as Placed, type FlowTerminal } from "./place";
+
+const CHIPS = [
+  "text-(--flow-chip-1) bg-(--flow-chip-1-fill)",
+  "text-(--flow-chip-2) bg-(--flow-chip-2-fill)",
+  "text-(--flow-chip-3) bg-(--flow-chip-3-fill)",
+  "text-(--flow-chip-4) bg-(--flow-chip-4-fill)",
+  "text-(--flow-chip-5) bg-(--flow-chip-5-fill)",
+];
+
+const SESSION: Record<SessionState, { label: string; dot: string; text: string }> = {
+  starting: { label: "Starting", dot: "bg-(--flow-accent)", text: "text-(--flow-accent)" },
+  working: { label: "Working", dot: "bg-(--flow-accent)", text: "text-(--flow-accent)" },
+  waiting_for_you: { label: "Waiting for you", dot: "bg-(--flow-warn)", text: "text-(--flow-warn)" },
+  failed: { label: "Failed", dot: "bg-(--flow-err)", text: "text-(--flow-err)" },
+  stuck: { label: "Stuck", dot: "bg-(--flow-err)", text: "text-(--flow-err)" },
+  idle: { label: "Idle", dot: "bg-(--flow-dim)", text: "text-(--flow-muted)" },
+  finished: { label: "Ended", dot: "bg-(--flow-dim)", text: "text-(--flow-muted)" },
+  unreachable: { label: "Unreachable", dot: "bg-(--flow-dim)", text: "text-(--flow-muted)" },
+};
+
+const SHELL: Record<TerminalState, string> = { running: "Open", exited: "Ended", unreachable: "Unreachable" };
+
+const liveOf = (card: Placed): LiveRun | undefined => (card.run && card.run.held === undefined ? card.run.item : undefined);
+
+function Row({ dot, name, nameLook = "text-(--flow-text)", label, labelLook, model, age }: { dot: string; name: string; nameLook?: string; label: string; labelLook: string; model?: string; age?: string }) {
+  return (
+    <li className="flex min-w-0 items-center gap-2 text-xs">
+      <span data-dot aria-hidden className={`size-1.5 shrink-0 rounded-full ${dot}`} />
+      <span className={nameLook}>{name}</span>
+      {model && <span className="font-flow-mono text-[10px] text-(--flow-dim) @max-[200px]:hidden">{model}</span>}
+      <span className="ml-auto flex shrink-0 items-center gap-1.5">
+        <span className={labelLook}>{label}</span>
+        {age && <span className="font-flow-mono text-[10px] text-(--flow-dim)">{age}</span>}
+      </span>
+    </li>
+  );
+}
+
+function TerminalRow({ terminal, card, now }: { terminal: FlowTerminal; card: Placed; now: number }) {
+  if (terminal.kind === "shell") return <Row dot="bg-(--flow-dim)" name="shell" nameLook="text-(--flow-muted)" label={SHELL[terminal.state]} labelLook="text-(--flow-muted)" />;
+  const live = liveOf(card);
+  const age = terminal.since === undefined ? undefined : ageText(now - terminal.since);
+  if (card.column === "gate" && live?.holds_gate === true)
+    return <Row dot="bg-(--flow-warn)" name="claude" label={`Gate · attempt ${live.gate_retries_used + 1}`} labelLook="text-(--flow-muted)" model={terminal.model} />;
+  if (card.column === "merge" && card.kind === "run" && terminal.state === "idle") return <Row dot="bg-(--flow-ok)" name="claude" label="Done" labelLook="text-(--flow-ok)" model={terminal.model} age={age} />;
+  const look = SESSION[terminal.state];
+  return <Row dot={look.dot} name="claude" label={look.label} labelLook={look.text} model={terminal.model} age={age} />;
+}
+
+const blockerText = (b: IssueRef) => (b.repo ? `${b.repo}#${b.number}` : `#${b.number}`);
+
+function Meta({ card, machines }: { card: Placed; machines: MachineView[] }) {
+  if (card.column === "need") return null;
+  const dim = "text-(--flow-dim)";
+  let left: ReactNode;
+  let right: ReactNode = null;
+  const live = liveOf(card);
+  if (card.ready) {
+    const blockers = card.blocked ? (card.ready.blocked_by ?? []) : [];
+    left = blockers.length > 0 ? `after ${blockers.map(blockerText).join(", ")} ${blockers.length === 1 ? "lands" : "land"}` : card.ready.high_priority ? "high priority" : "normal";
+  } else if (live) {
+    if (card.waitsForGateSlot) {
+      left = "waiting for a gate slot";
+      right = "—";
+    } else if (card.feedbackWaiting) {
+      left = "waiting for a feedback slot";
+    } else {
+      const where = live.host?.kind === "vims" ? `${live.host.workspace}${live.host.waits_on ? ` waits on ${live.host.waits_on}` : ""}` : (machines.find((m) => m.id === live.machine)?.name ?? "");
+      const step = card.column === "gate" ? `attempt ${live.gate_retries_used + 1}` : card.column === "merge" ? "gate passed" : "";
+      left = [where, step].filter(Boolean).join(" · ");
+    }
+    if (right === null) right = ageText(live.minutes_used * 60_000);
+  } else {
+    left = card.workspaces[0]?.machine?.name ?? null;
+  }
+  return (
+    <div data-meta className="flex items-center gap-2 text-[11px]">
+      {left !== null && left !== "" && <span className={`min-w-0 truncate ${dim}`}>{left}</span>}
+      {(right !== null || card.dead) && (
+        <span className="ml-auto flex items-center gap-1.5">
+          {card.dead && <span className="text-(--flow-err)">dead</span>}
+          {right !== null && <span className={`font-flow-mono ${dim}`}>{right}</span>}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function Progress({ card, typical }: { card: Placed; typical: number | undefined }) {
+  const live = liveOf(card);
+  if (!live || typical === undefined || typical <= 0 || (card.column !== "building" && card.column !== "gate")) return null;
+  const share = Math.min(live.minutes_used / typical, 1);
+  const warn = card.column === "gate" || live.minutes_used > typical;
+  return (
+    <div role="progressbar" aria-label={`${live.minutes_used} of a typical ${typical} minutes`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(share * 100)} className="h-[3px] overflow-hidden rounded-full bg-(--flow-raised)">
+      <div className={`h-full rounded-full ${warn ? "bg-(--flow-warn)" : "bg-(--flow-accent)"}`} style={{ width: `${Math.round(share * 1000) / 10}%` }} />
+    </div>
+  );
+}
+
+function issueOf(card: Placed, projects: Project[]): { issue: number; url?: string } | undefined {
+  if (card.issue !== undefined) return { issue: card.issue, url: card.issueUrl };
+  if (card.kind !== "manual") return undefined;
+  const found = branchIssue(card.workspaces[0]?.workspace.branch ?? "");
+  if (found === undefined) return undefined;
+  const repo = githubRepo(projects.find((p) => p.id === card.project)?.repo ?? "");
+  return { issue: found, url: repo && issueUrl({ ...repo, issue: found }) };
+}
+
+function titleOf(card: Placed): string {
+  if (card.kind === "ready") return card.ready?.title ?? card.title;
+  if (card.kind === "run") return card.title || (card.issue !== undefined ? `#${card.issue}` : "");
+  if (card.kind === "manual") {
+    const lead = card.lead?.kind === "session" ? card.lead.session : undefined;
+    const title = card.workspaces.flatMap((w) => w.workspace.sessions).find((s) => s.id === lead)?.title;
+    return title || card.workspaces[0]?.workspace.name || card.title;
+  }
+  if (card.kind === "alert") return needTitle(card);
+  return card.title;
+}
+
+function Head({ card, projects }: { card: Placed; projects: Project[] }) {
+  const at = projects.findIndex((p) => p.id === card.project);
+  const project = at < 0 ? undefined : projects[at];
+  const issue = issueOf(card, projects);
+  const pr = card.kind === "run" ? prNumber(card.prUrl) : undefined;
+  const link = "font-flow-mono text-[11px] hover:underline";
+  const chip = project && <span className={`rounded px-1 font-flow-mono text-[10px] font-medium ${CHIPS[at % CHIPS.length]}`}>{letters(project.name)}</span>;
+  const alert = card.kind === "alert" ? card.items[0] : undefined;
+  if (alert) return <AlertHead item={alert} projectChip={chip} />;
+  return (
+    <div className="flex items-center gap-2">
+      {chip}
+      {issue &&
+        (issue.url ? (
+          <a href={issue.url} target="_blank" rel="noreferrer" className={`${link} text-(--flow-muted)`}>
+            #{issue.issue}
+          </a>
+        ) : (
+          <span className="font-flow-mono text-[11px] text-(--flow-muted)">#{issue.issue}</span>
+        ))}
+      {pr !== undefined && card.prUrl && (
+        <a href={card.prUrl} target="_blank" rel="noreferrer" className={`${link} text-(--flow-ok)`}>
+          PR #{pr}
+        </a>
+      )}
+    </div>
+  );
+}
+
+export function FlowCard({ card, now, projects, machines, typical }: { card: Placed; now: number; projects: Project[]; machines: MachineView[]; typical: number | undefined }) {
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number }>();
+  const [stopping, setStopping] = useState(false);
+  const box = useRef<HTMLElement>(null);
+  const acts = useCardActs(card, () => setStopping(true));
+  const menu = card.kind !== "ready" && card.kind !== "alert" && acts.length > 0;
+  const title = titleOf(card);
+  const need = card.column === "need" ? needOf(card) : undefined;
+  const onContextMenu = (event: MouseEvent) => {
+    if (!menu) return;
+    event.preventDefault();
+    setMenuAt({ x: event.clientX, y: event.clientY });
+  };
+  return (
+    <div className="@container">
+      <article ref={box} tabIndex={-1} aria-label={title} onContextMenu={onContextMenu} className={`flex flex-col gap-2 rounded-lg border ${need?.tone === "err" ? "border-(--flow-err-line)" : "border-(--flow-border)"} bg-(--flow-card) p-3 outline-none`}>
+        <Head card={card} projects={projects} />
+        <h3 className="text-[13px] leading-[18px] font-medium text-(--flow-text)">{title}</h3>
+        {need && (
+          <p data-reason className={`text-xs leading-[17px] ${TONE[need.tone]}`}>
+            {need.reason}
+          </p>
+        )}
+        {card.kind !== "alert" && card.terminals.length > 0 && (
+          <ul className="flex flex-col gap-1">
+            {card.terminals.map((t) => (
+              <TerminalRow key={t.terminal} terminal={t} card={card} now={now} />
+            ))}
+          </ul>
+        )}
+        <Meta card={card} machines={machines} />
+        <Progress card={card} typical={typical} />
+        {card.column === "need" && <NeedActions card={card} />}
+        {menu && <CardMenu acts={acts} at={menuAt} onClose={() => setMenuAt(undefined)} onEscape={() => box.current?.focus()} />}
+        <StopDialog card={card} open={stopping} onOpenChange={setStopping} />
+      </article>
+    </div>
+  );
+}

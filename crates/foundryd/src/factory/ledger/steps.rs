@@ -91,6 +91,11 @@ pub enum Step {
     GateWaiting {
         failures: String,
     },
+    GateQueued {
+        attempt: u32,
+        review: bool,
+        ms: u64,
+    },
     CiWaiting {
         attempt: u32,
         head: String,
@@ -709,6 +714,22 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("gate-waiting", Some(rest)) => Some(Step::GateWaiting {
             failures: rest.to_owned(),
         }),
+        ("gate-queued", Some(rest)) => {
+            let part: Vec<&str> = rest.split(' ').collect();
+            let [attempt, kind, ms] = part.as_slice() else {
+                return None;
+            };
+            let review = match *kind {
+                "gate" => false,
+                "review" => true,
+                _ => return None,
+            };
+            Some(Step::GateQueued {
+                attempt: canonical(attempt)?,
+                review,
+                ms: canonical(ms)?,
+            })
+        }
         ("ci-waiting", Some(rest)) => {
             let mut part = rest.split(' ');
             let (attempt, head, generation, ms, base) = (
@@ -1028,6 +1049,15 @@ impl fmt::Display for Step {
                 "gate-could-not-run {attempt} {k} {failures} {wait} {reason}"
             ),
             Step::GateWaiting { failures } => write!(f, "gate-waiting {failures}"),
+            Step::GateQueued {
+                attempt,
+                review,
+                ms,
+            } => write!(
+                f,
+                "gate-queued {attempt} {} {ms}",
+                if *review { "review" } else { "gate" }
+            ),
             Step::CiWaiting {
                 attempt,
                 head,
@@ -1329,6 +1359,7 @@ mod tests {
                 Step::GateReadyMarked { .. } => "GateReadyMarked",
                 Step::GateCouldNotRun { .. } => "GateCouldNotRun",
                 Step::GateWaiting { .. } => "GateWaiting",
+                Step::GateQueued { .. } => "GateQueued",
                 Step::CiWaiting { .. } => "CiWaiting",
                 Step::ChecksWaiting { .. } => "ChecksWaiting",
                 Step::GateResultsCommenting { .. } => "GateResultsCommenting",
@@ -1423,7 +1454,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 99);
+            assert_eq!(distinct.len(), 100);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -1740,6 +1771,11 @@ mod tests {
                 Step::GateWaiting {
                     failures: "1".into(),
                 },
+                Step::GateQueued {
+                    attempt: 1,
+                    review: true,
+                    ms: 1700,
+                },
                 Step::CiWaiting {
                     attempt: 1,
                     head: head.clone(),
@@ -1911,7 +1947,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 99);
+            assert_eq!(named.len(), 100);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -2115,6 +2151,8 @@ pub(crate) mod gate_forms {
         ("GateWaiting", "gate-waiting 3"),
         ("GateWaiting", "gate-waiting "),
         ("GateWaiting", "gate-waiting 1 2"),
+        ("GateQueued", "gate-queued 1 gate 1700000000000"),
+        ("GateQueued", "gate-queued 2 review 0"),
         (
             "CiWaiting",
             "ci-waiting 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 0 main",
@@ -2384,6 +2422,14 @@ pub(crate) mod gate_forms {
         ("GateCouldNotRun", "gate-could-not-runx 1 1 1 - r"),
         ("GateWaiting", "gate-waiting"),
         ("GateWaiting", "gate-waitingx 1"),
+        ("GateQueued", "gate-queued"),
+        ("GateQueued", "gate-queued 1 gate"),
+        ("GateQueued", "gate-queued 1 gate 5 6"),
+        ("GateQueued", "gate-queued 1 build 5"),
+        ("GateQueued", "gate-queued x gate 5"),
+        ("GateQueued", "gate-queued 1 gate x"),
+        ("GateQueued", "gate-queued 01 gate 5"),
+        ("GateQueued", "gate-queuedx 1 gate 5"),
         (
             "CiWaiting",
             "ci-waiting 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 0",

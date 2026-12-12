@@ -59,4 +59,14 @@
   --flow-accent-line: #C8F06033;
   --flow-shadow: #00000099;
   --flow-term-ok: #6FD39B;
+  --flow-chip-1: #E8618C;
+  --flow-chip-1-fill: #E8618C26;
+  --flow-chip-2: #3CC6B4;
+  --flow-chip-2-fill: #3CC6B426;
+  --flow-chip-3: #9BD35A;
+  --flow-chip-3-fill: #9BD35A26;
+  --flow-chip-4: #B49CFF;
+  --flow-chip-4-fill: #B49CFF26;
+  --flow-chip-5: #5B8DEF;
+  --flow-chip-5-fill: #5B8DEF26;
 }
