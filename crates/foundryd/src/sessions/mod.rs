@@ -961,13 +961,28 @@ impl Inner {
             }
         };
         for (session, exit) in open {
-            match exit {
-                Some(code) => self.end(session, code).await,
-                None => self.take_up(session, cursor).await,
-            }
+            self.take_up_or_end(session, exit, cursor).await;
         }
         // A tally a daemon before this one left ahead of its record is written by the sweeper.
         self.load_behind(None).await;
+    }
+
+    async fn take_up_or_end(
+        self: &Arc<Self>,
+        session: Session,
+        exit: Option<Option<i32>>,
+        cursor: u64,
+    ) -> bool {
+        match exit {
+            Some(code) => {
+                self.end(session, code).await;
+                true
+            }
+            None => {
+                self.take_up(session, cursor).await;
+                false
+            }
+        }
     }
 
     async fn write_resumed_marker(&self, body: Session) -> Result<(), SessionError> {
@@ -980,7 +995,7 @@ impl Inner {
                 source: io::Error::other(error),
             })?;
             let marker = resumed_file(&dir, id);
-            let temp = dir.join(format!("{id}{RESUMED}{TEMP}"));
+            let temp = resumed_temp_file(&dir, id);
             let _ = std::fs::remove_file(&temp);
             claude::write_new_private(&temp, &json)?;
             #[cfg(test)]
@@ -1004,9 +1019,9 @@ impl Inner {
     async fn recover_resumed(&self) {
         let dir = self.dir.clone();
         let starting: HashSet<SessionId> = lock(&self.live).keys().copied().collect();
-        let found = blocking(move || leftover_markers(&dir, &starting))
-            .await
-            .unwrap_or_default();
+        let Ok((found, _)) = blocking(move || leftover_markers(&dir, &starting, true)).await else {
+            return;
+        };
         for (path, body) in found {
             let id = body.id;
             let mut backoff = Backoff::new();
@@ -1075,6 +1090,7 @@ impl Inner {
                 .chain(starting.iter().copied())
                 .chain(
                     resume_marker_files(&dir)
+                        .unwrap_or_default()
                         .into_iter()
                         .filter(|(_, _, partial)| !partial)
                         .map(|(_, id, _)| id),
@@ -2014,7 +2030,7 @@ fn every_file(dir: &Path, id: SessionId) -> [PathBuf; 7] {
         prompt_file(dir, id),
         at_rest_file(dir, id),
         resumed_file(dir, id),
-        dir.join(format!("{id}{RESUMED}{TEMP}")),
+        resumed_temp_file(dir, id),
     ]
 }
 
@@ -2022,23 +2038,35 @@ fn resumed_file(dir: &Path, id: SessionId) -> PathBuf {
     dir.join(format!("{id}{RESUMED}"))
 }
 
-fn resume_marker_files(dir: &Path) -> Vec<(PathBuf, SessionId, bool)> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
+fn resumed_temp_file(dir: &Path, id: SessionId) -> PathBuf {
+    dir.join(format!("{id}{RESUMED}{TEMP}"))
+}
+
+fn resume_marker_files(dir: &Path) -> io::Result<Vec<(PathBuf, SessionId, bool)>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
     };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            let name = path.file_name()?.to_str()?;
-            let (name, partial) = match name.strip_suffix(TEMP) {
-                Some(name) => (name, true),
-                None => (name, false),
-            };
-            let id = uuid::Uuid::parse_str(name.strip_suffix(RESUMED)?).ok()?;
-            Some((path, SessionId(id), partial))
-        })
-        .collect()
+    let mut found = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let (name, partial) = match name.strip_suffix(TEMP) {
+            Some(name) => (name, true),
+            None => (name, false),
+        };
+        let Some(id) = name
+            .strip_suffix(RESUMED)
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+        else {
+            continue;
+        };
+        found.push((path, SessionId(id), partial));
+    }
+    Ok(found)
 }
 
 fn read_resume_marker(path: &Path, id: SessionId) -> io::Result<Option<Session>> {
@@ -2048,10 +2076,19 @@ fn read_resume_marker(path: &Path, id: SessionId) -> io::Result<Option<Session>>
         .filter(|body| body.id == id))
 }
 
-fn leftover_markers(dir: &Path, starting: &HashSet<SessionId>) -> Vec<(PathBuf, Session)> {
-    let mut found = Vec::new();
-    for (path, id, partial) in resume_marker_files(dir) {
-        if starting.contains(&id) {
+type Leftovers = (Vec<(PathBuf, Session)>, Option<io::Error>);
+
+fn leftover_markers(dir: &Path, starting: &HashSet<SessionId>, tidy: bool) -> Leftovers {
+    let files = match resume_marker_files(dir) {
+        Ok(files) => files,
+        Err(error) => {
+            tracing::warn!(dir = %dir.display(), %error, "the resume markers cannot be listed");
+            return (Vec::new(), Some(error));
+        }
+    };
+    let (mut found, mut unread) = (Vec::new(), None);
+    for (path, id, partial) in files {
+        if starting.contains(&id) || (partial && !tidy) {
             continue;
         }
         if partial {
@@ -2060,16 +2097,18 @@ fn leftover_markers(dir: &Path, starting: &HashSet<SessionId>) -> Vec<(PathBuf, 
         }
         match read_resume_marker(&path, id) {
             Ok(Some(body)) => found.push((path, body)),
-            Ok(None) => {
+            Ok(None) if tidy => {
                 tracing::warn!(session = %id, "the resume marker does not hold this session, so it is removed");
                 let _ = std::fs::remove_file(&path);
             }
+            Ok(None) => {}
             Err(error) => {
                 tracing::warn!(session = %id, %error, "the resume marker cannot be read, so it is kept");
+                unread = Some(error);
             }
         }
     }
-    found
+    (found, unread)
 }
 
 fn at_rest_file(dir: &Path, id: SessionId) -> PathBuf {

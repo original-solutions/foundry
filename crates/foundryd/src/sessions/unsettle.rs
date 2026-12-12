@@ -9,6 +9,7 @@ use foundry_proto::record::{AnyRecord, Record, Session};
 
 use super::expiry::{cleared, past_window, settled};
 use super::{Inner, SessionError, Sessions, blocking, leftover_markers, lock, terminal_exit};
+use crate::store::{Store, StoreError};
 use crate::terminals::TerminalError;
 
 pub(super) type Turns = Mutex<HashMap<SessionId, Arc<tokio::sync::Mutex<()>>>>;
@@ -82,12 +83,14 @@ impl Sessions {
             half_done = self.half_done(id).await?;
         }
         if let Some((old, replacement, terminal_there)) = half_done {
-            let terminal = replacement.terminal;
-            if self.inner.live(replacement.id).is_none() && !replacement.state.is_ended() {
-                self.inner.follow(replacement).await?;
+            let ended = replacement.state.is_ended()
+                || (self.inner.live(replacement.id).is_none()
+                    && self.inner.pick_up(replacement.clone()).await?);
+            if ended {
+                return Box::pin(self.unsettle(replacement.id, start)).await;
             }
             self.hand_over(old, terminal_there).await?;
-            return Ok(Unsettled::Started(terminal));
+            return Ok(Unsettled::Started(replacement.terminal));
         }
         let Some(found) = self.resumable(id).await? else {
             return Ok(Unsettled::Unknown);
@@ -120,7 +123,7 @@ impl Sessions {
     }
 
     async fn hand_over(&self, old: Session, terminal_there: bool) -> Result<(), SessionError> {
-        for (before, there) in self.resumed_before(&old).await? {
+        for (before, there) in self.resumed_before(&old).await?.into_iter().rev() {
             self.close_and_forget(before, there).await?;
         }
         self.close_and_forget(old, terminal_there).await
@@ -140,9 +143,7 @@ impl Sessions {
                     if record.owner != me || record.deleted {
                         break;
                     }
-                    let there = store
-                        .terminal(record.body.terminal)?
-                        .is_some_and(|terminal| !terminal.deleted);
+                    let there = terminal_there(store, record.body.terminal)?;
                     next = record.body.resumed_from;
                     found.push((record.body, there));
                 }
@@ -189,10 +190,8 @@ impl Sessions {
                 let Some(replacement) = replacement else {
                     return Ok(None);
                 };
-                let terminal_there = store
-                    .terminal(old.body.terminal)?
-                    .is_some_and(|terminal| !terminal.deleted);
-                Ok(Some((old.body, replacement.body, terminal_there)))
+                let there = terminal_there(store, old.body.terminal)?;
+                Ok(Some((old.body, replacement.body, there)))
             })
             .await
     }
@@ -210,9 +209,7 @@ impl Sessions {
                 if record.owner != me || record.deleted || !settled(body) || !fresh {
                     return Ok(None);
                 }
-                let terminal_there = store
-                    .terminal(body.terminal)?
-                    .is_some_and(|terminal| !terminal.deleted);
+                let terminal_there = terminal_there(store, body.terminal)?;
                 let archived = store
                     .workspace(body.workspace)?
                     .is_some_and(|workspace| workspace.deleted);
@@ -258,7 +255,7 @@ impl Inner {
     async fn recover_resumed_from(self: &Arc<Self>, from: SessionId) -> Result<bool, SessionError> {
         let dir = self.dir.clone();
         let starting: HashSet<SessionId> = lock(&self.live).keys().copied().collect();
-        let found = blocking(move || leftover_markers(&dir, &starting)).await?;
+        let (found, unread) = blocking(move || leftover_markers(&dir, &starting, false)).await?;
         let mut recovered = false;
         for (path, body) in found {
             if body.resumed_from != Some(from) {
@@ -274,10 +271,16 @@ impl Inner {
                 tracing::warn!(session = %id, %error, "the resume marker was not removed after its record was written");
             }
         }
-        Ok(recovered)
+        match unread {
+            Some(source) if !recovered => Err(SessionError::Io {
+                what: format!("{}: read the resume markers", self.dir.display()),
+                source,
+            }),
+            _ => Ok(recovered),
+        }
     }
 
-    async fn follow(self: &Arc<Self>, session: Session) -> Result<(), SessionError> {
+    async fn pick_up(self: &Arc<Self>, session: Session) -> Result<bool, SessionError> {
         let (me, terminal) = (self.me, session.terminal);
         let (cursor, exit) = self
             .on_store(move |store| {
@@ -285,12 +288,14 @@ impl Inner {
                 Ok((cursor, terminal_exit(store.terminal(terminal)?)))
             })
             .await?;
-        match exit {
-            Some(code) => self.end(session, code).await,
-            None => self.take_up(session, cursor).await,
-        }
-        Ok(())
+        Ok(self.take_up_or_end(session, exit, cursor).await)
     }
+}
+
+fn terminal_there(store: &mut Store, terminal: TerminalId) -> Result<bool, StoreError> {
+    Ok(store
+        .terminal(terminal)?
+        .is_some_and(|terminal| !terminal.deleted))
 }
 
 async fn transcript(path: String) -> Result<Transcript, SessionError> {
