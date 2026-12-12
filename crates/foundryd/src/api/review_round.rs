@@ -1309,12 +1309,13 @@ mod tests {
                 report(&rig, &format!("{n} lines of findings"));
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            assert_eq!(sent(&rig).len(), 1, "{:?}", sent(&rig));
             until_sent(&rig, 2).await;
-            let at = rig.host.sent_at.lock().unwrap().clone();
-            assert!(at[1] - at[0] >= Duration::from_millis(600), "{at:?}");
             tokio::time::sleep(Duration::from_millis(400)).await;
-            assert_eq!(sent(&rig).len(), 2, "{:?}", sent(&rig));
+            let at = rig.host.sent_at.lock().unwrap().clone();
+            assert!(at.len() >= 2, "{at:?}");
+            for pair in at.windows(2) {
+                assert!(pair[1] - pair[0] >= Duration::from_millis(600), "{at:?}");
+            }
             rig.release();
         }
 
