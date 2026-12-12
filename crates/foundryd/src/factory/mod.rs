@@ -1212,6 +1212,14 @@ fn one_pass<H: Host>(
     Ok(poll)
 }
 
+fn log_run_notes(
+    _project: ProjectId,
+    _report: &pass::PassReport,
+    _said: &mut BTreeMap<foundry_proto::factory::RunId, Vec<String>>,
+    _hide: &Hide,
+) {
+}
+
 fn vims_room(
     settings: &SharedSettings,
     ready: Result<vims::room::Sizes, vims::room::NotReady>,
@@ -4295,6 +4303,260 @@ mod tests {
         );
         assert!(said.contains(&format!("{run}/1")), "{said}");
         assert_eq!(vims.calls(), vec![]);
+    }
+
+    mod clock_resume_and_daemon_visibility {
+        use foundry_proto::factory::{ProjectHost, RunId};
+
+        use super::*;
+        use crate::factory::ledger::events::{Cause, CauseStep, Event};
+        use crate::test_log::Logged;
+
+        fn a_run_event_at(store: &Arc<Mutex<Store>>, issue: u64, generation: u64) {
+            let run = RunId::new("rawphp/softfac", issue, 1).unwrap();
+            ledger::Ledger::new(
+                store.clone(),
+                me(),
+                generation,
+                Arc::new(|t: &str| t.to_owned()),
+            )
+            .write(
+                &run,
+                &Event::StepChanged {
+                    step: "a step".into(),
+                },
+                &Cause::new(CauseStep::Start, "test"),
+            )
+            .unwrap();
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_run_event_written_after_the_first_tick_raises_the_generation_a_later_tick_is_given()
+         {
+            let (_dir, store) = open_store();
+            store
+                .lock()
+                .unwrap()
+                .apply_settings(settings_with(&[(1, LOGIN)]))
+                .unwrap();
+            a_run_event_at(&store, 3, 7);
+            let fake = fake_host();
+            fake.trackers
+                .lock()
+                .unwrap()
+                .insert(LOGIN.into(), Arc::new(Hiding::new(Hub::new(), shown())));
+            let host = Counting::new(fake);
+            let clock = Arc::new(FakeClock::new());
+            let freshness = Arc::new(Freshness::new(clock.clone()));
+            let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
+            let running = tokio::spawn(service.serve());
+            let host2 = host.clone();
+            tokio::task::spawn_blocking(move || {
+                wait_for("the first tick", || host2.ticks(project(1)) == 1)
+            })
+            .await
+            .unwrap();
+            a_run_event_at(&store, 4, 11);
+            clock.advance(LEASE_TICK);
+            let host2 = host.clone();
+            tokio::task::spawn_blocking(move || {
+                wait_for("a second tick", || host2.ticks(project(1)) == 2)
+            })
+            .await
+            .unwrap();
+            running.abort();
+            assert_eq!(host.given(project(1)), vec![7, 11]);
+        }
+
+        fn run(issue: u64) -> RunId {
+            RunId::new("rawphp/softfac", issue, 1).unwrap()
+        }
+
+        fn report(runs: &[(u64, &str)]) -> pass::PassReport {
+            pass::PassReport {
+                runs: runs
+                    .iter()
+                    .map(|(issue, said)| (run(*issue), (*said).to_owned()))
+                    .collect(),
+                ..pass::PassReport::default()
+            }
+        }
+
+        fn hiding() -> Hide {
+            Arc::new(|text: &str| text.replace("ghp_secret123", "[hidden]"))
+        }
+
+        #[test]
+        fn a_run_error_is_warned_once_while_it_says_the_same_with_its_secrets_hidden() {
+            let logged = Logged::default();
+            let mut said = BTreeMap::new();
+            {
+                let _capture = logged.capture();
+                let failing = report(&[(5, "error: the push was refused: ghp_secret123")]);
+                for _ in 0..3 {
+                    log_run_notes(project(1), &failing, &mut said, &hiding());
+                }
+            }
+            let warnings = logged.warnings();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(warnings[0].contains("[hidden]"), "{warnings:?}");
+            assert!(warnings[0].contains(&run(5).to_string()), "{warnings:?}");
+            assert!(
+                !logged.text().contains("ghp_secret123"),
+                "{}",
+                logged.text()
+            );
+        }
+
+        #[test]
+        fn a_run_note_is_logged_when_it_changes_and_not_while_it_stays() {
+            let logged = Logged::default();
+            let mut said = BTreeMap::new();
+            {
+                let _capture = logged.capture();
+                log_run_notes(
+                    project(1),
+                    &report(&[(5, "it waits for CI")]),
+                    &mut said,
+                    &hiding(),
+                );
+                log_run_notes(
+                    project(1),
+                    &report(&[(5, "it waits for CI")]),
+                    &mut said,
+                    &hiding(),
+                );
+                log_run_notes(
+                    project(1),
+                    &report(&[(5, "it waits for CI"), (6, "claimed")]),
+                    &mut said,
+                    &hiding(),
+                );
+                log_run_notes(
+                    project(1),
+                    &report(&[(5, "the pull request is open"), (6, "claimed")]),
+                    &mut said,
+                    &hiding(),
+                );
+            }
+            let text = logged.text();
+            assert_eq!(text.matches("it waits for CI").count(), 1, "{text}");
+            assert_eq!(text.matches("claimed").count(), 1, "{text}");
+            assert_eq!(
+                text.matches("the pull request is open").count(),
+                1,
+                "{text}"
+            );
+            assert!(logged.warnings().is_empty(), "{text}");
+        }
+
+        #[test]
+        fn a_run_a_whole_pass_no_longer_names_is_forgotten_and_one_that_ended_early_forgets_none() {
+            let logged = Logged::default();
+            let mut said = BTreeMap::new();
+            {
+                let _capture = logged.capture();
+                log_run_notes(
+                    project(1),
+                    &report(&[(5, "it waits for CI")]),
+                    &mut said,
+                    &hiding(),
+                );
+                let ended = pass::PassReport {
+                    failed: Some("GitHub did not answer".into()),
+                    ..report(&[])
+                };
+                log_run_notes(project(1), &ended, &mut said, &hiding());
+                log_run_notes(
+                    project(1),
+                    &report(&[(5, "it waits for CI")]),
+                    &mut said,
+                    &hiding(),
+                );
+                log_run_notes(project(1), &report(&[]), &mut said, &hiding());
+                log_run_notes(
+                    project(1),
+                    &report(&[(5, "it waits for CI")]),
+                    &mut said,
+                    &hiding(),
+                );
+            }
+            let text = logged.text();
+            assert_eq!(text.matches("it waits for CI").count(), 2, "{text}");
+        }
+
+        #[test]
+        fn a_project_whose_fleet_switch_is_on_with_no_valid_login_is_told_so() {
+            for logins in [vec![], vec!["not a login!".to_owned()]] {
+                let mut settings = settings_with(&[(1, LOGIN), (2, "b-bot")]);
+                settings
+                    .project_factory
+                    .get_mut(&project(2))
+                    .unwrap()
+                    .logins = logins;
+                let (watched, left_out) = watched_and_left_out(&settings);
+                assert_eq!(
+                    watched.iter().map(|w| w.project).collect::<Vec<_>>(),
+                    [project(1)]
+                );
+                let reason = left_out.get(&project(2)).expect("a reason");
+                for words in ["factory:<project>", "login"] {
+                    assert!(reason.contains(words), "{words} in {reason}");
+                }
+                assert!(!reason.contains("not a login!"), "{reason}");
+            }
+        }
+
+        #[test]
+        fn a_project_whose_host_switch_is_on_with_no_valid_login_is_told_so() {
+            let mut settings = settings_with(&[(1, LOGIN), (2, "b-bot")]);
+            settings.project_factory.get_mut(&project(2)).unwrap().on = false;
+            settings.project_host.insert(
+                project(2),
+                ProjectHost {
+                    on: true,
+                    paused: false,
+                    login: "not a login!".into(),
+                    options: foundry_proto::factory::HostOptions::Vims(
+                        foundry_proto::factory::VimsOptions::default(),
+                    ),
+                },
+            );
+            let (watched, left_out) = watched_and_left_out(&settings);
+            assert_eq!(
+                watched.iter().map(|w| w.project).collect::<Vec<_>>(),
+                [project(1)]
+            );
+            let reason = left_out.get(&project(2)).expect("a reason");
+            for words in ["host:<project>", "vims", "login"] {
+                assert!(reason.contains(words), "{words} in {reason}");
+            }
+            assert!(!reason.contains("not a login!"), "{reason}");
+        }
+
+        #[test]
+        fn a_project_on_with_a_repo_that_is_not_on_github_is_told_so() {
+            let mut settings = settings_with(&[(1, LOGIN), (2, "b-bot")]);
+            settings.projects[1].repo = "https://gitlab.com/rawphp/softfac2".into();
+            let (watched, left_out) = watched_and_left_out(&settings);
+            assert_eq!(
+                watched.iter().map(|w| w.project).collect::<Vec<_>>(),
+                [project(1)]
+            );
+            let reason = left_out.get(&project(2)).expect("a reason");
+            assert!(reason.contains("GitHub"), "{reason}");
+        }
+
+        #[test]
+        fn a_project_with_neither_switch_on_is_not_left_out() {
+            let mut settings = settings_with(&[(1, LOGIN), (2, "b-bot")]);
+            let factory = settings.project_factory.get_mut(&project(2)).unwrap();
+            factory.on = false;
+            factory.logins.clear();
+            settings.projects[1].repo = "https://gitlab.com/rawphp/softfac2".into();
+            let (_, left_out) = watched_and_left_out(&settings);
+            assert!(left_out.is_empty(), "{left_out:?}");
+        }
     }
 
     mod skills {
