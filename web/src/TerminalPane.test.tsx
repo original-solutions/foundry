@@ -986,7 +986,7 @@ describe("TerminalPane in the Flow peek's look", () => {
     expect(shownRows()).toBe("216px");
   });
 
-  it("shrinks when a rewrite clears lines, and never resizes the session's terminal, which other screens share", () => {
+  it("shrinks when a rewrite clears lines, and sizes the session to its 12-row view while open, as the board's peek does", () => {
     const { socket } = peek();
     act(() => socket.open());
     screenOps.rows = lines(6);
@@ -997,7 +997,9 @@ describe("TerminalPane in the Flow peek's look", () => {
     expect(shownRows()).toBe("36px");
     expect(screenOps.term?.rows).toBe(12);
     act(() => screenOps.resized?.());
-    expect(socket.sent.filter((m) => typeof m === "string")).toEqual([]);
+    const sizes = socket.sent.filter((m): m is string => typeof m === "string");
+    expect(sizes.length).toBeGreaterThan(0);
+    for (const size of sizes) expect(JSON.parse(size)).toEqual({ type: "resize", cols: 72, rows: 12 });
   });
 
   it("rounds lineHeight up so a row is at least 18 px", () => {

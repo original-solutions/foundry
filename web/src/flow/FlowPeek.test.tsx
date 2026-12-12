@@ -83,7 +83,7 @@ async function peek(card: Placed, opts: { connected?: boolean; here?: string; on
   const shown = await renderApp(
     withFleet(
       <Shell.Provider value={noShell}>
-        <FlowPeek card={card} projects={projects} here={opts.here ?? ME} onClose={onClose} />
+        <FlowPeek card={card} projects={projects} here={"here" in opts ? opts.here : ME} onClose={onClose} />
       </Shell.Provider>,
       { connected: opts.connected ?? true },
     ),
@@ -279,6 +279,18 @@ describe("flow peek workspace", () => {
     expect(panes.seen.at(-1)).toMatchObject({ id: "t3", here: true, workspace: "w1", changesOf: "w1" });
     expect(screen.getByRole("link", { name: "Attach" }).getAttribute("href")).toBe("/terminals/t3");
     expect(screen.getByRole("link", { name: "Attach" }).querySelector("[data-icon=terminal]")).not.toBeNull();
+  });
+
+  it("treats a relay session as on another machine, so its terminal takes no files and links no changes, as the terminal page does", async () => {
+    const relay = sessionRow("working", { terminal: "t9", session: "s9", relay: true });
+    await peek(placed({ terminals: [relay], lead: relay }));
+    expect(panes.seen.at(-1)).toMatchObject({ id: "t9", here: false, workspace: undefined, changesOf: undefined });
+  });
+
+  it("does not take a terminal of no known machine for this one while this machine is not known yet", async () => {
+    const unplaced = sessionRow("working", { machine: undefined });
+    await peek(placed({ terminals: [unplaced], lead: unplaced }), { here: undefined });
+    expect(panes.seen.at(-1)).toMatchObject({ here: false });
   });
 
   it("draws the loader icon on a session row whatever its state", async () => {

@@ -131,6 +131,7 @@ function TerminalRows({
       {card.terminals.map((terminal) => {
         const look = rowLook(terminal, card, now);
         const expanded = terminal.terminal === open;
+        const local = terminal.kind !== "session" || terminal.relay !== true;
         return (
           <li
             key={terminal.terminal}
@@ -176,11 +177,17 @@ function TerminalRows({
                   }
                   name={look.name}
                   command={terminal.kind === "shell"}
-                  here={terminal.machine?.id === here}
-                  workspace={
-                    terminal.kind === "session" ? terminal.workspace : undefined
+                  here={
+                    local &&
+                    terminal.machine !== undefined &&
+                    terminal.machine.id === here
                   }
-                  changesOf={terminal.workspace}
+                  workspace={
+                    local && terminal.kind === "session"
+                      ? terminal.workspace
+                      : undefined
+                  }
+                  changesOf={local ? terminal.workspace : undefined}
                   look="flow"
                   readOnly={gating}
                 />

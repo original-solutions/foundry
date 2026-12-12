@@ -140,7 +140,7 @@ export const TerminalPane = memo(function TerminalPane({
     let missedSince: number | undefined;
     const encoder = new TextEncoder();
     const sendSize = () => {
-      if (!flow && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+      if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
     };
     const gone = () => {
       if (runningNow.current !== false) return false;
