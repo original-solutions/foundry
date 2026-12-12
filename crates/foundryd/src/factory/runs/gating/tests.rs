@@ -15327,6 +15327,74 @@ mod gate_session_review {
     }
 
     #[test]
+    fn a_takeover_during_a_pending_read_after_5_of_5_restarts_the_read_and_never_ends_it_early() {
+        let mut flow = Flow::ci();
+        flow.started();
+        pending(&flow.hub);
+        assert_eq!(passed(&mut flow), GateStep::ChecksPending);
+        flow.rig.guard = Box::new(AlwaysHeld(2));
+        flow.rig.clock.advance(5 * MINUTE);
+        assert_eq!(flow.go(), GateStep::ChecksPending);
+        assert_eq!(
+            step_count(&flow.rig, &flow.run, "checks-rereading 1 2 "),
+            1,
+            "{:?}",
+            flow.rig.steps(&flow.run)
+        );
+        assert_eq!(step_count(&flow.rig, &flow.run, "checks-waiting 2 "), 0);
+        flow.rig.clock.advance(29 * MINUTE);
+        assert_eq!(flow.go(), GateStep::ChecksPending);
+        assert_eq!(step_count(&flow.rig, &flow.run, "checks-rereading 1 2 "), 1);
+        assert_eq!(step_count(&flow.rig, &flow.run, "checks-waiting 2 "), 0);
+        assert!(!ready(&flow));
+        flow.rig.clock.advance(2 * MINUTE);
+        let step = flow.go();
+        assert_stuck(
+            &flow.rig,
+            &flow.run,
+            &step,
+            "checks-timed-out",
+            "the required checks did not finish within 30 minutes",
+        );
+        assert!(!ready(&flow));
+    }
+
+    #[test]
+    fn a_takeover_in_the_checks_wait_before_the_green_read_spends_none_of_the_read_after_5_of_5() {
+        let mut flow = Flow::ci();
+        pending(&flow.hub);
+        placed(&mut flow.rig, &flow.run, 1);
+        idle(&mut flow.rig, &flow.run, 1);
+        flow.rig.worker.on_factory_file(Ok(receipt(PASSING)));
+        assert_eq!(flow.go(), GateStep::ChecksPending);
+        flow.rig.clock.advance(10 * MINUTE);
+        flow.rig.guard = Box::new(AlwaysHeld(2));
+        green(&flow.hub);
+        review_starts(&mut flow);
+        assert!(
+            has_step(&flow.rig, &flow.run, &format!("gate-passed {HEAD} 2 0")),
+            "{:?}",
+            flow.rig.steps(&flow.run)
+        );
+        flow.rig.clock.advance(20 * MINUTE);
+        pending(&flow.hub);
+        assert_eq!(passed(&mut flow), GateStep::ChecksPending);
+        flow.rig.clock.advance(29 * MINUTE);
+        assert_eq!(flow.go(), GateStep::ChecksPending);
+        assert!(!ready(&flow));
+        flow.rig.clock.advance(2 * MINUTE);
+        let step = flow.go();
+        assert_stuck(
+            &flow.rig,
+            &flow.run,
+            &step,
+            "checks-timed-out",
+            "the required checks did not finish within 30 minutes",
+        );
+        assert!(!ready(&flow));
+    }
+
+    #[test]
     fn a_check_read_error_after_5_of_5_is_asked_again_next_pass() {
         let mut flow = Flow::ci();
         flow.started();
@@ -15482,32 +15550,40 @@ mod gate_session_review {
         assert_eq!(flow.go(), GateStep::ChecksPending);
         flow.rig.clock.advance(10 * MINUTE);
         green(&flow.hub);
+        flow.rig
+            .ledger
+            .write(
+                &flow.run,
+                &Event::StepChanged {
+                    step: format!("gate-passed {HEAD} 2"),
+                },
+                &Cause::new(CauseStep::Gate, "gate-passed").attempt(1),
+            )
+            .unwrap();
         review_starts(&mut flow);
+        let passes: Vec<String> = flow
+            .rig
+            .steps(&flow.run)
+            .into_iter()
+            .filter(|step| step.starts_with("gate-passed "))
+            .collect();
+        assert_eq!(passes, [format!("gate-passed {HEAD} 2")]);
         flow.rig.clock.advance(20 * MINUTE);
         pending(&flow.hub);
         assert_eq!(passed(&mut flow), GateStep::ChecksPending);
-        let events = flow.rig.events(&flow.run);
-        let log = Log::read(&events);
-        assert_eq!(log.checks_spent, 10 * MINUTE);
-        let old: Vec<RunEvent> = events
-            .into_iter()
-            .map(|mut event| {
-                let text = event.data["step"].as_str().unwrap_or_default().to_owned();
-                if event.event == "step_changed" && text.starts_with("gate-passed ") {
-                    let cut: Vec<&str> = text.split(' ').take(3).collect();
-                    event.data["step"] = Value::String(cut.join(" "));
-                }
-                event
-            })
-            .collect();
-        assert!(
-            old.iter()
-                .any(|event| event.data["step"] == format!("gate-passed {HEAD} 2"))
+        flow.rig.clock.advance(29 * MINUTE);
+        assert_eq!(flow.go(), GateStep::ChecksPending);
+        assert!(!ready(&flow));
+        flow.rig.clock.advance(2 * MINUTE);
+        let step = flow.go();
+        assert_stuck(
+            &flow.rig,
+            &flow.run,
+            &step,
+            "checks-timed-out",
+            "the required checks did not finish within 30 minutes",
         );
-        let before = Log::read(&old);
-        assert_eq!(before.checks_spent, Duration::ZERO);
-        assert_ne!(log.reread_since, Default::default());
-        assert_eq!(before.reread_since, log.reread_since);
+        assert!(!ready(&flow));
     }
 
     #[test]
