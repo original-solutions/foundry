@@ -1,10 +1,9 @@
 import { DropdownMenu } from "radix-ui";
 import { Fragment, type PointerEvent, useRef } from "react";
-import { atBuildingStep } from "../factory";
 import { Stop } from "../FactoryStop";
 import { Modal } from "../Modal";
 import { type Act, Icon, useTerminalActions, workspaceActs } from "../TerminalMenu";
-import type { FlowCard } from "./place";
+import { type FlowCard, stoppable } from "./place";
 
 const menu =
   "z-50 min-w-56 max-w-[min(20rem,calc(100vw-1rem))] overflow-hidden rounded-lg border border-neutral-700 bg-neutral-900 p-1 text-sm text-neutral-200 shadow-xl shadow-black/40";
@@ -17,8 +16,7 @@ export function useCardActs(card: FlowCard, onStop: () => void): Act[] {
   const first = card.workspaces[0];
   const onFleet = first?.machine?.workspaces.some((w) => w.id === first.workspace.id) === true;
   const shared = at && first?.machine && onFleet ? workspaceActs(first.workspace, first.machine, at) : [];
-  const live = card.kind === "run" && card.run !== undefined && card.run.held === undefined && card.issue !== undefined && atBuildingStep(card.run.item);
-  return [...shared, ...(live ? [{ key: "stop", label: "Stop", icon: STOP_ICON, run: onStop, group: "end" as const, danger: true }] : [])];
+  return [...shared, ...(stoppable(card) ? [{ key: "stop", label: "Stop", icon: STOP_ICON, run: onStop, group: "end" as const, danger: true }] : [])];
 }
 
 export function CardMenu({ acts, at, onClose, onEscape }: { acts: Act[]; at: { x: number; y: number } | undefined; onClose: () => void; onEscape: () => void }) {

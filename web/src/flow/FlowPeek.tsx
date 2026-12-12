@@ -4,7 +4,7 @@ import { type ReactNode, useRef, useState } from "react";
 import type { LiveRun, Project } from "../api";
 import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
-import { atBuildingStep, stepStage } from "../factory";
+import { stepStage } from "../factory";
 import { branchOf } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
@@ -14,7 +14,7 @@ import { usePeekEscape } from "../usePeekEscape";
 import { StopDialog } from "./CardMenu";
 import { Head, leadOf, liveOf, rowLook, titleOf } from "./FlowCard";
 import { LucideLoader, LucideMaximize2, LucideSquare, LucideSquareTerminal, LucideTerminal, LucideX } from "./icons";
-import type { FlowCard as Placed, FlowTerminal } from "./place";
+import { type FlowCard as Placed, type FlowTerminal, stoppable } from "./place";
 import type { MachineView } from "../fleet";
 
 const onThis = (machine: MachineView | undefined, here: string | undefined) => machine !== undefined && machine.id === here;
@@ -164,7 +164,6 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
   const live = liveOf(card);
   const first = card.workspaces[0];
   const lead = leadOf(card);
-  const stoppable = card.kind === "run" && live !== undefined && card.issue !== undefined && atBuildingStep(live);
 
   usePeekEscape(panel, onClose);
 
@@ -215,7 +214,7 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
             Open workspace
           </Link>
         )}
-        {stoppable && (
+        {stoppable(card) && (
           <button type="button" onClick={() => setStopping(true)} className="flex items-center gap-1.5 rounded-md border border-(--flow-border) px-3 py-1.5 text-xs text-(--flow-text) hover:border-(--flow-muted)">
             <LucideSquare className="size-3.5" />
             Stop
@@ -223,7 +222,7 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
         )}
         <span className="ml-auto font-flow-mono text-[10px] text-(--flow-dim)">space peek · ↵ open · J/K next card</span>
       </div>
-      {stoppable && <StopDialog card={card} open={stopping} onOpenChange={setStopping} />}
+      {stoppable(card) && <StopDialog card={card} open={stopping} onOpenChange={setStopping} />}
     </aside>
   );
 }

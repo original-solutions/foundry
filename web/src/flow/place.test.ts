@@ -4,7 +4,7 @@ import type { AttentionItem } from "../attention/attention";
 import { fleet, withFactory } from "../fleet";
 import { runDead, slotRows } from "../slots";
 import { ME, OTHER, factoryStatus, heldUp, liveRun, session, settings, terminal, waitingIssue, workspace } from "../test-fixtures";
-import { type Column, type FlowBoard, type FlowCard, type FlowInput, ageText, flowBoard, headers, qualifierAge } from "./place";
+import { type Column, type FlowBoard, type FlowCard, type FlowInput, ageText, flowBoard, headers, qualifierAge, stoppable } from "./place";
 
 const SETTINGS = settings({
   machines: [
@@ -795,5 +795,26 @@ describe("ages", () => {
   it("reads under a minute and a negative age as 0m", () => {
     expect(ageText(30_000)).toBe("0m");
     expect(qualifierAge(-5 * MIN)).toBe("0m");
+  });
+});
+
+describe("stoppable", () => {
+  const card = (extra: Partial<FlowCard>): FlowCard => ({ key: "k", kind: "run", column: "building", issue: 42, title: "", workspaces: [], terminals: [], items: [], feedbackWaiting: false, dead: false, waitsForGateSlot: false, blocked: false, ...extra });
+  const live = (item: Partial<LiveRun>) => ({ item: liveRun({ run: "o__r__42__1", ...item }) });
+
+  it("lets a live run at its building step be stopped, gating or not", () => {
+    expect(stoppable(card({ run: live({ step: "building" }) }))).toBe(true);
+    expect(stoppable(card({ column: "gate", run: live({ step: "building", gating: true }) }))).toBe(true);
+  });
+
+  it.each(["claimed", "triage", "pr-open"] as const)("keeps a live run at step %s from being stopped", (step) => {
+    expect(stoppable(card({ run: live({ step }) }))).toBe(false);
+  });
+
+  it("keeps a held run, a run with no issue and a manual card from being stopped", () => {
+    const item = heldUp({ run: "o__r__42__1" });
+    expect(stoppable(card({ column: "need", run: { item, held: item.kind } }))).toBe(false);
+    expect(stoppable(card({ issue: undefined, run: live({ step: "building" }) }))).toBe(false);
+    expect(stoppable(card({ kind: "manual", run: live({ step: "building" }) }))).toBe(false);
   });
 });

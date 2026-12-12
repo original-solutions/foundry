@@ -429,6 +429,11 @@ describe("flow peek footer", () => {
     expect(within(dialog).getByRole("button", { name: "Stop #42" })).toBeDefined();
   });
 
+  it("shows Stop for a gating run, which is still at its building step", async () => {
+    await peek(runCard({ step: "building", gating: true }, "gate"));
+    expect(screen.getByRole("button", { name: "Stop" })).toBeDefined();
+  });
+
   it("has no Stop for a manual workspace", async () => {
     await peek(placed());
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();

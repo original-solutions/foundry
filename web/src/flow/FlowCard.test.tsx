@@ -494,6 +494,12 @@ describe("flow card menu", () => {
     expect(screen.getByText("Stop run #42? It goes stuck on the holder's next pass.")).toBeDefined();
   });
 
+  it("adds Stop for a gating run, which is still at its building step", () => {
+    const card = show(runCard(liveRun({ run: "o__r__42__1", gating: true }), "gate", { workspaces: [{ workspace: fleetWorkspace, machine: onFleet }] }), { machines: [onFleet], wrap: actions });
+    fireEvent.contextMenu(card);
+    expect(entries()).toContain("Stop");
+  });
+
   it("offers only Stop for a run with no fleet workspace", () => {
     const card = show(runCard(liveRun({ run: "o__r__42__1" }), "building"), { wrap: actions });
     fireEvent.contextMenu(card);
