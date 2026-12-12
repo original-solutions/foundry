@@ -407,9 +407,10 @@ pub struct Seen {
     pub feedback_last_items: usize,
     /// When the run first reached `pr-open` since its last feedback relaunch (since it began, if
     /// none), in epoch milliseconds: the earlier of the newest PR report and the gate pass that
-    /// took it there (the pass or the line's time when no report). Feedback is read from here. A feedback relaunch resets it to `None` and the next `pr-open` sets it; a trip
-    /// through `building` and back, or a re-gate pass on a moved base, does not move it.
+    /// took it there (the line's time stands in when there is no pass). Comments on the issue are
+    /// read from here, and the pull request's comments and reviews from `pr_open_reached_ms` (the pass), because the factory's own review-gate round is posted on the pull request between the report and the pass. A feedback relaunch resets both to `None` and the next `pr-open` sets them; a trip through `building` and back, or a re-gate pass on a moved base, does not move them.
     pub pr_open_since: Option<u64>,
+    pub pr_open_reached_ms: Option<u64>,
     /// The run on that `resumed_from`: this run's own id for a session that pushes to a pull
     /// request's branch (a re-gate's or feedback's, or one resumed onto an earlier attempt's open
     /// pull request), the earlier attempt's for a resume from its branch.
@@ -1072,10 +1073,10 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 if matches!(to, Some(State::Triage | State::Building)) {
                     worked.since = Some(ms);
                 }
-                // The first time here since the last feedback relaunch: the moment of the pass
-                // that took the run here, else of this line.
+                // The first time here since the last feedback relaunch: the issue is read from the report or the pass, the pull request from the pass.
                 if to == Some(State::PrOpen) && seen.pr_open_since.is_none() {
                     let reached = seen.pass.as_ref().map_or(ms, |pass| pass.at_ms);
+                    seen.pr_open_reached_ms = Some(reached);
                     seen.pr_open_since =
                         Some(seen.pr_reported_ms.map_or(reached, |r| r.min(reached)));
                 }
@@ -1451,6 +1452,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     message,
                 });
                 seen.pr_open_since = None;
+                seen.pr_open_reached_ms = None;
                 seen.feedback_last_items = items.len();
                 seen.feedback_sent.extend(items);
                 seen.feedback_relaunches = seen.feedback_relaunches.max(n);
@@ -4911,14 +4913,21 @@ mod tests {
             }
 
             #[test]
-            fn reads_feedback_from_the_pass_the_run_reached_pr_open_on() {
+            fn reads_the_issue_from_the_report_and_the_pull_request_from_the_pass_the_run_reached_pr_open_on()
+             {
                 let seen = seen_of(&pass());
                 assert_eq!(seen.pass.as_ref().map(|p| p.at_ms), Some(5));
                 assert_eq!(seen.pr_open_since, Some(2));
+                assert_eq!(seen.pr_open_reached_ms, Some(5));
                 assert_eq!(seen_of(&[]).pr_open_since, None);
+                assert_eq!(seen_of(&[]).pr_open_reached_ms, None);
                 // A pr-open with no pass on record is the line's own time.
                 assert_eq!(
                     seen_of(&[moved(40, "triage", "pr-open")]).pr_open_since,
+                    Some(40)
+                );
+                assert_eq!(
+                    seen_of(&[moved(40, "triage", "pr-open")]).pr_open_reached_ms,
                     Some(40)
                 );
             }
@@ -4940,6 +4949,7 @@ mod tests {
                     ],
                 );
                 assert_eq!(seen_of(&regated).pr_open_since, Some(2));
+                assert_eq!(seen_of(&regated).pr_open_reached_ms, Some(5));
                 let tripped = plus(
                     &regated,
                     vec![
@@ -4948,12 +4958,14 @@ mod tests {
                     ],
                 );
                 assert_eq!(seen_of(&tripped).pr_open_since, Some(2));
+                assert_eq!(seen_of(&tripped).pr_open_reached_ms, Some(5));
             }
 
             #[test]
             fn resets_the_cursor_on_a_feedback_relaunch_and_the_next_pr_open_sets_it_again() {
                 let decided = plus(&pass(), vec![deciding(8, 1, &["review:11"])]);
                 assert_eq!(seen_of(&decided).pr_open_since, None);
+                assert_eq!(seen_of(&decided).pr_open_reached_ms, None);
                 let building = plus(
                     &decided,
                     vec![launched(9), moved(10, "pr-open", "building")],
@@ -4961,6 +4973,7 @@ mod tests {
                 assert_eq!(seen_of(&building).pr_open_since, None);
                 let back = plus(&building, vec![moved(5_000, "building", "pr-open")]);
                 assert_eq!(seen_of(&back).pr_open_since, Some(5_000));
+                assert_eq!(seen_of(&back).pr_open_reached_ms, Some(5_000));
                 // Later trips through building and back (a failed re-gate) do not move it.
                 let tripped = plus(
                     &back,

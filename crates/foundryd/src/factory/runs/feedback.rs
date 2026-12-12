@@ -20,7 +20,7 @@
 //!    [`FeedbackStep::None`], with no call to GitHub and nothing written.
 //! 2. **A round under way** is carried on before anything is read: see 5 and 6.
 //! 3. **The read.** Only a run in `pr-open` that has a window (`Seen::pr_open_since`, the
-//!    earlier of the newest pull request report and the pass that took it there) is read, and only when a read is due. The window is kept in the
+//!    earlier of the newest pull request report and the pass that took it there, and `Seen::pr_open_reached_ms`, that pass) is read, and only when a read is due. The window is kept in the
 //!    ledger, measured on `ctx.clock` as gating's `checks-waiting` is: every read writes one
 //!    step, `feedback-read <generation> <ms>`, with ` clean` after it when the read found
 //!    nothing new and ` found` after it when it found feedback that no round could start on
@@ -28,8 +28,7 @@
 //!    lease generation or above the clock now (a takeover, or a clock that was reset: never
 //!    later), or when `feedback_seconds` have passed since it. A pass that finds nothing due
 //!    writes and reads nothing. A read that fails writes its step too, so it waits for the
-//!    next window. GitHub is asked from one second before the window starts (the earlier of the run's
-//!    newest pull request report and the gate's pass), and the reviews are paged back only to the newest clean read less a minute (the
+//!    next window. GitHub is asked from one second before the window starts: for the issue's comments the earlier of the run's newest pull request report and the gate's pass, for the pull request's comments and reviews the gate's pass (the factory's own review-gate round is posted between the two). The reviews are paged back only to the newest clean read less a minute (the
 //!    wall time that step carries as an event), and never before that moment. An item the
 //!    ledger names (`feedback_sent`: relaunched or forwarded as feedback; `comment_forwarded`
 //!    and `comment-dropped` for an issue comment) is never read as new, and an edit keeps its
@@ -200,7 +199,7 @@
 //!
 //! `feedback: the window`:
 //! - `a failed regate does not move the start of the feedback window`: no re-gate; the case
-//!   that pins the start of the window is `the_window_starts_at_the_pass_that_took_the_run_to_pr_open`.
+//!   that pins the start of the window is `the_window_starts_at_the_pull_request_report_that_came_before_the_gate_pass`, with `the_issue_is_read_from_the_report_and_the_pull_request_from_the_pass` for the pull request's read.
 //!
 //! `feedback: the step`:
 //! - `a run that reached pr-open before a pass removed worktrees has its old session stopped
@@ -1131,10 +1130,12 @@ fn read_and_decide(
             return Ok(FeedbackStep::Waiting { reason });
         }
     }
+    let reached_ms = seen.pr_open_reached_ms.unwrap_or(since_ms);
     let since = second_before(since_ms);
+    let pr_since = second_before(reached_ms);
     let clean_floor = log.clean.unwrap_or(0).saturating_sub(CLEAN_READ_MARGIN_MS);
-    let floor = second_before(since_ms.max(clean_floor));
-    let items = match new_feedback(ctx, run, seen, last.pr, &since, &floor) {
+    let floor = second_before(reached_ms.max(clean_floor));
+    let items = match new_feedback(ctx, run, seen, last.pr, &since, &pr_since, &floor) {
         Ok(items) => items,
         // A read that fails waits for the next one too.
         Err(error) => {
@@ -1282,20 +1283,20 @@ fn record_read(
     )
 }
 
-/// The instructors' feedback new since `since` (when the run reached `pr-open`), less what the
-/// ledger already names as relaunched, forwarded or dropped. Oldest first.
+/// The instructors' feedback, less what the ledger already names as relaunched, forwarded or dropped: the issue's comments new since `since` (the report or the gate pass), the pull request's comments and reviews since `pr_since` (the pass). Oldest first.
 fn new_feedback(
     ctx: &RunContext<'_>,
     run: &RunId,
     seen: &Seen,
     pr: u64,
     since: &str,
+    pr_since: &str,
     floor: &str,
 ) -> Result<Vec<Item>, RunError> {
     let instructors = &ctx.config.instructors;
     let reviewed = ctx
         .tracker()?
-        .pr_feedback(ctx.repo(), pr, since, floor, instructors)?;
+        .pr_feedback(ctx.repo(), pr, pr_since, floor, instructors)?;
     let activity = ctx
         .tracker()?
         .activity_since(ctx.repo(), run.issue(), since, instructors)?;
@@ -2310,10 +2311,25 @@ mod tests {
         ]
     }
 
-    /// The reads of a first pass: from the moment the run reached `pr-open`.
+    /// The reads of a first pass: the issue from the report or the pass, the pull request from the pass.
     fn first_reads(world: &World) -> Vec<String> {
-        let since = second_before(world.seen().pr_open_since.expect("a pr-open run"));
-        reads(&since, &since)
+        let seen = world.seen();
+        let since = second_before(seen.pr_open_since.expect("a pr-open run"));
+        let reached = second_before(seen.pr_open_reached_ms.expect("a pr-open run"));
+        vec![
+            format!("feedback 12 {reached} {reached} tom"),
+            format!("activity {ISSUE} {since} tom"),
+        ]
+    }
+
+    fn reads_after(world: &World, floor: &str) -> Vec<String> {
+        let seen = world.seen();
+        let since = second_before(seen.pr_open_since.expect("a pr-open run"));
+        let reached = second_before(seen.pr_open_reached_ms.expect("a pr-open run"));
+        vec![
+            format!("feedback 12 {reached} {floor} tom"),
+            format!("activity {ISSUE} {since} tom"),
+        ]
     }
 
     /// The wall time of the newest event whose step starts with `prefix` and ends with `suffix`.
@@ -2349,8 +2365,7 @@ mod tests {
             let start = report_at.min(pass_at);
             assert_eq!(world.seen().pr_open_since, Some(start));
             assert_eq!(world.go(), FeedbackStep::None);
-            let since = second_before(start);
-            assert_eq!(world.reads(), reads(&since, &since));
+            assert_eq!(world.reads(), first_reads(&world));
         }
     }
 
@@ -2460,7 +2475,7 @@ mod tests {
         }
 
         #[test]
-        fn a_body_edit_forwarded_between_the_report_and_the_pass_starts_no_round() {
+        fn a_forwarded_body_edit_is_never_read_by_the_pr_open_read_so_it_starts_no_round() {
             let world = world_between_report_and_pass(vec![step_event(&format!(
                 "body-edit-forwarded {EDITED}"
             ))]);
@@ -2474,7 +2489,7 @@ mod tests {
         }
 
         #[test]
-        fn a_body_edit_reported_as_dropped_between_the_report_and_the_pass_starts_no_round() {
+        fn a_dropped_body_edit_is_never_read_by_the_pr_open_read_so_it_starts_no_round() {
             let world = world_between_report_and_pass(vec![step_event(&format!(
                 "body-edit-dropped {EDITED}"
             ))]);
@@ -2485,6 +2500,72 @@ mod tests {
                 dropped: vec![],
             });
             nothing_starts(&world);
+        }
+
+        fn at_ms(ms: u64) -> String {
+            let text = crate::factory::ledger::format_ts(ms);
+            format!("{}Z", &text[..19])
+        }
+
+        fn world_with_the_review_gate_round_posted() -> (World, u64) {
+            let world = world_between_report_and_pass(vec![
+                step_event("padding"),
+                step_event("padding"),
+                step_event("padding"),
+            ]);
+            let report = ms_of(&world, "pr_opened");
+            let pass = world.seen().pass.expect("a pass").at_ms;
+            assert!(pass >= report + 3_000);
+            assert_eq!(world.seen().pr_open_since, Some(report));
+            (world, report + 1_000)
+        }
+
+        #[test]
+        fn a_pr_conversation_comment_made_between_the_report_and_the_pass_is_not_read() {
+            let (world, made) = world_with_the_review_gate_round_posted();
+            world.set_feedback(vec![pr_comment(31, &at_ms(made), "review-gate round")]);
+            nothing_starts(&world);
+        }
+
+        #[test]
+        fn a_pr_review_made_between_the_report_and_the_pass_is_not_read() {
+            let (world, made) = world_with_the_review_gate_round_posted();
+            world.set_feedback(vec![item(
+                "review:32",
+                ItemKind::Review {
+                    state: "COMMENTED".into(),
+                },
+                &at_ms(made),
+                "review-gate round",
+            )]);
+            nothing_starts(&world);
+        }
+
+        #[test]
+        fn an_issue_comment_made_between_the_report_and_the_pass_still_starts_a_round() {
+            let (world, made) = world_with_the_review_gate_round_posted();
+            world.set_activity(activity(vec![issue_comment(
+                "45",
+                &at_ms(made),
+                "also do this",
+            )]));
+            assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+        }
+
+        #[test]
+        fn the_issue_is_read_from_the_report_and_the_pull_request_from_the_pass() {
+            let (world, _) = world_with_the_review_gate_round_posted();
+            let report = second_before(world.seen().pr_open_since.unwrap());
+            let pass = second_before(world.seen().pass.unwrap().at_ms);
+            assert_ne!(report, pass);
+            assert_eq!(world.go(), FeedbackStep::None);
+            assert_eq!(
+                world.reads(),
+                vec![
+                    format!("feedback 12 {pass} {pass} tom"),
+                    format!("activity {ISSUE} {report} tom"),
+                ]
+            );
         }
     }
 
@@ -2631,27 +2712,25 @@ mod tests {
         #[test]
         fn a_read_that_finds_nothing_is_where_the_next_read_stops_paging() {
             let world = World::new();
-            let since_ms = world.seen().pr_open_since.unwrap();
             // The first read starts well after the run reached `pr-open`, and is clean.
             world.pad(100);
             world.wait(TEN_MINUTES);
             assert_eq!(world.go(), FeedbackStep::None);
             let clean = time_of(&world, "feedback-read", " clean");
-            assert!(clean > since_ms + 90_000);
+            assert!(clean > world.seen().pr_open_since.unwrap() + 90_000);
             // The next read pages back only to a minute and a second before that read.
             world.forget_reads();
             world.wait(TEN_MINUTES);
             assert_eq!(world.go(), FeedbackStep::None);
             assert_eq!(
                 world.reads(),
-                reads(&second_before(since_ms), &second_before(clean - 60_000))
+                reads_after(&world, &second_before(clean - 60_000))
             );
         }
 
         #[test]
         fn a_read_that_fails_does_not_move_the_last_clean_read() {
             let world = World::new();
-            let since_ms = world.seen().pr_open_since.unwrap();
             world.pad(100);
             world.wait(TEN_MINUTES);
             assert_eq!(world.go(), FeedbackStep::None);
@@ -2669,7 +2748,7 @@ mod tests {
             assert_eq!(world.go(), FeedbackStep::None);
             assert_eq!(
                 world.reads(),
-                reads(&second_before(since_ms), &second_before(clean - 60_000))
+                reads_after(&world, &second_before(clean - 60_000))
             );
         }
 
@@ -2720,10 +2799,9 @@ mod tests {
             world.forget_reads();
             world.wait(TEN_MINUTES * 2);
             assert_eq!(world.go(), FeedbackStep::None);
-            let since = world.seen().pr_open_since.unwrap();
             assert_eq!(
                 world.reads(),
-                reads(&second_before(since), &second_before(clean - 60_000))
+                reads_after(&world, &second_before(clean - 60_000))
             );
         }
 
@@ -2767,11 +2845,13 @@ mod tests {
             let mut world = World::new();
             world.rig.config.instructors = vec!["rawphp".into(), "tom".into()];
             assert_eq!(world.go(), FeedbackStep::None);
-            let since = second_before(world.seen().pr_open_since.unwrap());
+            let seen = world.seen();
+            let since = second_before(seen.pr_open_since.unwrap());
+            let reached = second_before(seen.pr_open_reached_ms.unwrap());
             assert_eq!(
                 world.reads(),
                 vec![
-                    format!("feedback 12 {since} {since} rawphp,tom"),
+                    format!("feedback 12 {reached} {reached} rawphp,tom"),
                     format!("activity {ISSUE} {since} rawphp,tom"),
                 ]
             );
