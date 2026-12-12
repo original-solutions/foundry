@@ -24,6 +24,7 @@ use serde_json::Value;
 
 const LIMIT: Duration = REVIEW_LIMIT;
 const POST_TIME: Duration = Duration::from_secs(2 * 60);
+const REREAD_TIME: Duration = Duration::from_secs(60);
 const PREPARE_TIME: Duration = Duration::from_secs(10 * 60);
 const ARGUMENT_LIMIT: usize = 128 * 1024 - 1;
 const POLL: Duration = Duration::from_millis(10);
@@ -218,6 +219,13 @@ struct Posted {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Step {
+    Before,
+    Reread,
+    Post,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
     Whole,
     Prepare,
@@ -228,7 +236,7 @@ enum Mode {
 impl Mode {
     fn reserve(self) -> Duration {
         match self {
-            Mode::Whole | Mode::Review => POST_TIME,
+            Mode::Whole | Mode::Review => POST_TIME + REREAD_TIME,
             Mode::Prepare | Mode::Post => Duration::ZERO,
         }
     }
@@ -241,7 +249,7 @@ impl Mode {
         let limit = match self {
             Mode::Whole | Mode::Review => LIMIT,
             Mode::Prepare => PREPARE_TIME,
-            Mode::Post => POST_TIME,
+            Mode::Post => POST_TIME + REREAD_TIME,
         };
         Tools { limit, ..tools }
     }
@@ -640,30 +648,32 @@ impl Round<'_> {
             return Err(INCOMPLETE);
         }
         let verdict = self.read_verdict()?;
-        let code = verdict_code(&verdict)?;
+        self.post_unless_saved(&verdict, before)
+    }
+
+    fn post_unless_saved(&self, verdict: &Verdict, before: Option<&State>) -> Result<Posted, u8> {
+        let code = verdict_code(verdict)?;
         if let Some(saved) = self.saved_on_head(before)? {
             return Ok(saved);
         }
         let (url, moved) = self.post()?;
-        Ok(summary(&verdict, if moved { STALE } else { code }, &url))
+        Ok(summary(verdict, if moved { STALE } else { code }, &url))
     }
 
     fn saved_on_head(&self, before: Option<&State>) -> Result<Option<Posted>, u8> {
-        let state = parse_state(&self.read_pr_state()?)?;
+        let state = parse_state(&self.read_pr_state(Step::Reread)?)?;
         let Some(state) = state.filter(|state| {
             state.head.eq_ignore_ascii_case(&self.request.head) && !same_round(before, state)
         }) else {
             return Ok(None);
         };
-        match state.comment.as_deref().filter(|url| is_url(url)) {
-            Some(url) => Ok(Some(saved_summary(&state, url))),
-            None => {
-                eprintln!(
-                    "foundryd review-round: pr-state names a round on the head with no comment"
-                );
-                Err(POST_FAILED)
-            }
+        let saved = saved_summary(&state);
+        if saved.is_none() {
+            eprintln!(
+                "foundryd review-round: pr-state names a round on the head that cannot be read as a result, so the round posts"
+            );
         }
+        Ok(saved)
     }
 
     fn saved_state(&self) -> Result<Option<State>, u8> {
@@ -685,12 +695,7 @@ impl Round<'_> {
         let branch = self.branch();
         self.make_branch(&branch)?;
         let verdict = self.review(&branch)?;
-        let code = verdict_code(&verdict)?;
-        if let Some(saved) = self.saved_on_head(state)? {
-            return Ok(saved);
-        }
-        let (url, moved) = self.post()?;
-        Ok(summary(&verdict, if moved { STALE } else { code }, &url))
+        self.post_unless_saved(&verdict, state)
     }
 
     fn base_ref(&self) -> String {
@@ -717,7 +722,7 @@ impl Round<'_> {
             "refs/replace/",
         ]);
         let Exited { code, stdout, .. } =
-            self.execute(git, "git for-each-ref", DIFF_FAILED, false)?;
+            self.execute(git, "git for-each-ref", DIFF_FAILED, Step::Before)?;
         if code != Some(0) {
             eprintln!("foundryd review-round: git for-each-ref exited {code:?}");
             return Err(DIFF_FAILED);
@@ -728,7 +733,8 @@ impl Round<'_> {
         }
         let mut git = self.git();
         git.args(["rev-parse", "--git-path", "info/grafts"]);
-        let Exited { code, stdout, .. } = self.execute(git, "git rev-parse", DIFF_FAILED, false)?;
+        let Exited { code, stdout, .. } =
+            self.execute(git, "git rev-parse", DIFF_FAILED, Step::Before)?;
         if code != Some(0) {
             eprintln!("foundryd review-round: git rev-parse --git-path exited {code:?}");
             return Err(DIFF_FAILED);
@@ -756,7 +762,8 @@ impl Round<'_> {
         let range = format!("{}...{}", self.base_ref(), self.request.head);
         let mut git = self.git();
         git.args(["diff", "--name-only", "--no-renames", &range, "--"]);
-        let Exited { code, stdout, .. } = self.execute(git, "git diff", DIFF_FAILED, false)?;
+        let Exited { code, stdout, .. } =
+            self.execute(git, "git diff", DIFF_FAILED, Step::Before)?;
         if code != Some(0) {
             eprintln!("foundryd review-round: git diff exited {code:?}");
             return Err(DIFF_FAILED);
@@ -767,7 +774,7 @@ impl Round<'_> {
     }
 
     fn pr_state(&self) -> Result<Option<State>, u8> {
-        let stdout = self.read_pr_state()?;
+        let stdout = self.read_pr_state(Step::Before)?;
         if let Err(error) = write_new(&self.dir.join(STATE), &stdout) {
             eprintln!("foundryd review-round: the state file cannot be written: {error}");
             return Err(STATE_FAILED);
@@ -775,7 +782,7 @@ impl Round<'_> {
         parse_state(&stdout)
     }
 
-    fn read_pr_state(&self) -> Result<Vec<u8>, u8> {
+    fn read_pr_state(&self, step: Step) -> Result<Vec<u8>, u8> {
         let pr = self.request.pr.to_string();
         let command = self.python([
             "pr-state",
@@ -786,7 +793,7 @@ impl Round<'_> {
             "--poster",
             &self.request.login,
         ]);
-        let Exited { code, stdout, .. } = self.execute(command, "pr-state", STATE_FAILED, false)?;
+        let Exited { code, stdout, .. } = self.execute(command, "pr-state", STATE_FAILED, step)?;
         match code {
             Some(0) => {}
             Some(3) => return Err(HANDED_OFF),
@@ -801,7 +808,7 @@ impl Round<'_> {
     fn make_branch(&self, branch: &str) -> Result<(), u8> {
         let mut git = self.git();
         git.args(["branch", "--force", branch, &self.request.head]);
-        let Exited { code, .. } = self.execute(git, "git branch", BRANCH_FAILED, false)?;
+        let Exited { code, .. } = self.execute(git, "git branch", BRANCH_FAILED, Step::Before)?;
         if code != Some(0) {
             eprintln!("foundryd review-round: git branch exited {code:?}");
             return Err(BRANCH_FAILED);
@@ -821,7 +828,8 @@ impl Round<'_> {
             "--quiet",
             &format!("{name}^{{commit}}"),
         ]);
-        let Exited { code, stdout, .. } = self.execute(git, "git rev-parse", failed, false)?;
+        let Exited { code, stdout, .. } =
+            self.execute(git, "git rev-parse", failed, Step::Before)?;
         if code != Some(0) {
             eprintln!("foundryd review-round: {name} names no commit");
             return Err(failed);
@@ -863,7 +871,7 @@ impl Round<'_> {
             OsStr::new(&title),
             OsStr::new(&body),
         ]);
-        let Exited { code, .. } = self.execute(command, "review", REVIEW_FAILED, false)?;
+        let Exited { code, .. } = self.execute(command, "review", REVIEW_FAILED, Step::Before)?;
         if !matches!(code, Some(0 | 1)) {
             eprintln!("foundryd review-round: review exited {code:?}");
             return Err(REVIEW_FAILED);
@@ -894,7 +902,7 @@ impl Round<'_> {
             OsStr::new("--out"),
             self.request.out.as_os_str(),
         ]);
-        let Exited { code, stdout, .. } = self.execute(command, "post", POST_FAILED, true)?;
+        let Exited { code, stdout, .. } = self.execute(command, "post", POST_FAILED, Step::Post)?;
         let stdout = String::from_utf8_lossy(&stdout);
         let first = stdout.split_whitespace().next();
         if says_moved(&stdout) {
@@ -937,12 +945,12 @@ impl Round<'_> {
         mut command: Command,
         name: &str,
         failed: u8,
-        last: bool,
+        step: Step,
     ) -> Result<Exited, u8> {
-        let budget = if last {
-            self.tools.limit
-        } else {
-            self.tools.limit.saturating_sub(self.mode.reserve())
+        let budget = match step {
+            Step::Before => self.tools.limit.saturating_sub(self.mode.reserve()),
+            Step::Reread => self.tools.limit.saturating_sub(POST_TIME),
+            Step::Post => self.tools.limit,
         };
         let spent = self.tools.clock.now().saturating_sub(self.started);
         let left = budget.saturating_sub(spent);
@@ -1123,119 +1131,160 @@ fn open_blocker_or_action(severity: &str, status: &str) -> bool {
     status == "open" && matches!(severity, "blocker" | "action")
 }
 
-fn summary(verdict: &Verdict, code: u8, url: &str) -> Posted {
-    let open: Vec<&Finding> = verdict
-        .findings
-        .iter()
-        .filter(|f| open_blocker_or_action(&f.severity, &f.status))
-        .collect();
-    let findings = open
-        .iter()
-        .map(|f| {
-            finding_line(
-                &f.id,
-                &f.severity,
-                &f.sites,
-                f.title.as_deref(),
-                f.fix.as_deref(),
-            )
-        })
-        .collect();
-    let (blockers, actions) = match &verdict.counts {
-        Some(counts) => (counts.blocker, counts.action),
-        None => (
-            open.iter().filter(|f| f.severity == "blocker").count() as u64,
-            open.iter().filter(|f| f.severity == "action").count() as u64,
-        ),
-    };
-    let settled = verdict
-        .counts
-        .as_ref()
-        .and_then(|counts| counts.settled)
-        .unwrap_or_else(|| {
-            verdict
-                .findings
-                .iter()
-                .filter(|f| f.status == "settled")
-                .count() as u64
-        });
-    let last = format!(
-        "review-gate: {} round {} score {}/5 head {} open {blockers}/{actions} settled {settled} comment {}",
-        one_line(&verdict.status),
-        verdict.round,
-        scalar(&verdict.score),
-        one_line(&verdict.head),
-        one_line(url)
-    );
-    Posted {
-        code,
-        findings,
-        last,
+struct View<'a> {
+    id: &'a Value,
+    severity: &'a str,
+    status: &'a str,
+    sites: &'a [Value],
+    title: Option<&'a str>,
+    fix: Option<&'a str>,
+}
+
+impl Finding {
+    fn view(&self) -> View<'_> {
+        View {
+            id: &self.id,
+            severity: &self.severity,
+            status: &self.status,
+            sites: &self.sites,
+            title: self.title.as_deref(),
+            fix: self.fix.as_deref(),
+        }
     }
 }
 
-fn finding_line(
-    id: &Value,
-    severity: &str,
-    sites: &[Value],
-    title: Option<&str>,
-    fix: Option<&str>,
-) -> String {
-    format!(
-        "{} | {} | {} | {} | fix: {}",
-        scalar(id),
-        one_line(severity),
-        site(sites.first()),
-        one_line(title.unwrap_or("")),
-        one_line(fix.unwrap_or(""))
+impl StateFinding {
+    fn view(&self) -> View<'_> {
+        View {
+            id: &self.id,
+            severity: &self.severity,
+            status: &self.status,
+            sites: &self.sites,
+            title: self.title.as_deref(),
+            fix: self.fix.as_deref(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Tally {
+    findings: Vec<String>,
+    blockers: u64,
+    actions: u64,
+    settled: u64,
+}
+
+impl Tally {
+    fn of<'a>(views: impl Iterator<Item = View<'a>>) -> Tally {
+        let mut tally = Tally::default();
+        for view in views {
+            if view.status == "settled" {
+                tally.settled += 1;
+            }
+            if !open_blocker_or_action(view.severity, view.status) {
+                continue;
+            }
+            if view.severity == "blocker" {
+                tally.blockers += 1;
+            } else {
+                tally.actions += 1;
+            }
+            tally.findings.push(finding_line(&view));
+        }
+        tally
+    }
+
+    fn posted(self, code: u8, round: Line<'_>) -> Posted {
+        let last = format!(
+            "review-gate: {} round {} score {}/5 head {} open {}/{} settled {} comment {}",
+            one_line(round.status),
+            round.round,
+            round.score,
+            one_line(round.head),
+            self.blockers,
+            self.actions,
+            self.settled,
+            one_line(round.url)
+        );
+        Posted {
+            code,
+            findings: self.findings,
+            last,
+        }
+    }
+}
+
+struct Line<'a> {
+    status: &'a str,
+    round: u64,
+    score: &'a str,
+    head: &'a str,
+    url: &'a str,
+}
+
+fn summary(verdict: &Verdict, code: u8, url: &str) -> Posted {
+    let mut tally = Tally::of(verdict.findings.iter().map(Finding::view));
+    if let Some(counts) = &verdict.counts {
+        tally.blockers = counts.blocker;
+        tally.actions = counts.action;
+        if let Some(settled) = counts.settled {
+            tally.settled = settled;
+        }
+    }
+    let score = scalar(&verdict.score);
+    tally.posted(
+        code,
+        Line {
+            status: &verdict.status,
+            round: verdict.round,
+            score: &score,
+            head: &verdict.head,
+            url,
+        },
     )
 }
 
-fn saved_summary(state: &State, url: &str) -> Posted {
-    let open: Vec<&StateFinding> = state
-        .findings
-        .iter()
-        .filter(|f| open_blocker_or_action(&f.severity, &f.status))
-        .collect();
-    let findings = open
-        .iter()
-        .map(|f| {
-            finding_line(
-                &f.id,
-                &f.severity,
-                &f.sites,
-                f.title.as_deref(),
-                f.fix.as_deref(),
-            )
-        })
-        .collect();
-    let blockers = open.iter().filter(|f| f.severity == "blocker").count();
-    let actions = open.iter().filter(|f| f.severity == "action").count();
-    let settled = state
-        .findings
-        .iter()
-        .filter(|f| f.status == "settled")
-        .count();
-    let status = state.status.as_deref().unwrap_or("");
-    let score = state.score.as_ref().map(scalar).unwrap_or_default();
+fn finding_line(view: &View<'_>) -> String {
+    format!(
+        "{} | {} | {} | {} | fix: {}",
+        scalar(view.id),
+        one_line(view.severity),
+        site(view.sites.first()),
+        one_line(view.title.unwrap_or("")),
+        one_line(view.fix.unwrap_or(""))
+    )
+}
+
+fn saved_summary(state: &State) -> Option<Posted> {
+    let url = state.comment.as_deref().filter(|url| is_url(url))?;
+    let status = state.status.as_deref().filter(|status| is_word(status))?;
+    let score = state
+        .score
+        .as_ref()
+        .filter(|score| !score.is_null())
+        .map(scalar)
+        .filter(|score| is_word(score))?;
+    let tally = Tally::of(state.findings.iter().map(StateFinding::view));
     let code = match status {
         "done" if score == "5" => DONE,
-        "open" => OPEN,
+        "open" if tally.blockers + tally.actions > 0 => OPEN,
+        "open" => return None,
         _ => POST_FAILED,
     };
-    let last = format!(
-        "review-gate: {} round {} score {}/5 head {} open {blockers}/{actions} settled {settled} comment {}",
-        one_line(status),
-        state.round,
-        score,
-        one_line(&state.head),
-        one_line(url)
-    );
-    Posted {
+    Some(tally.posted(
         code,
-        findings,
-        last,
-    }
+        Line {
+            status,
+            round: state.round,
+            score: &score,
+            head: &state.head,
+            url,
+        },
+    ))
+}
+
+fn is_word(text: &str) -> bool {
+    !text.is_empty() && !text.contains(char::is_whitespace)
 }
 
 fn site(site: Option<&Value>) -> String {
