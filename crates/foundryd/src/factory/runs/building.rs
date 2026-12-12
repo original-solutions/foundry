@@ -4904,7 +4904,7 @@ mod tests {
 
         #[test]
         fn a_lost_lease_stops_an_orphaned_triage_run_from_being_wound_up() {
-            let (mut rig, run, cell) = triage_past_the_limit(&[], &[LOGIN]);
+            let (mut rig, run, _) = triage_past_the_limit(&[], &[LOGIN]);
             let before = rig.names(&run);
             let seen = rig.ctx().seen(&run).unwrap();
             let detail = issue_detail(&rig);
@@ -4922,7 +4922,6 @@ mod tests {
             ));
             assert_eq!(calls(&rig), vec![]);
             assert_eq!(rig.names(&run), before);
-            let _ = cell;
         }
 
         fn issue_detail(rig: &Rig) -> crate::factory::github::IssueDetail {

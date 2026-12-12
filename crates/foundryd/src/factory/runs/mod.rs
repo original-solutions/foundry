@@ -3815,6 +3815,27 @@ mod tests {
             }
 
             #[test]
+            fn a_pending_send_whose_session_shows_no_turn_still_holds_the_next_back() {
+                let (mut rig, run, payload, actions) = forward_rig(3);
+                rig.worker.on_send(Err(SendRefused::Failed {
+                    reason: "timed out".into(),
+                    prompts: Some(3),
+                }));
+                assert!(forward(&rig, &run, &payload, &actions).is_err());
+                rig.view = StoreView::builder().online(rig.machine).build();
+                let (gate, gate_actions) = gate_failure();
+                assert!(matches!(
+                    forward(&rig, &run, &gate, &gate_actions),
+                    Err(RunError::SendPending { key }) if key == "forward-comment c1"
+                ));
+                assert!(
+                    !rig.steps(&run)
+                        .contains(&"send-typed forward-comment c1".to_string())
+                );
+                assert_eq!(send_counts(&rig), vec![Some(3)]);
+            }
+
+            #[test]
             fn a_pending_send_whose_count_has_not_risen_still_holds_the_next_back() {
                 let (rig, run, payload, actions) = forward_rig(3);
                 rig.worker.on_send(Err(SendRefused::Failed {
