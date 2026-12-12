@@ -16395,6 +16395,34 @@ mod gate_session_review {
     }
 
     #[test]
+    fn the_next_ci_attempt_starts_with_no_read_after_5_of_5_and_no_checks_time() {
+        let mut flow = Flow::ci();
+        pending(&flow.hub);
+        placed(&mut flow.rig, &flow.run, 1);
+        idle(&mut flow.rig, &flow.run, 1);
+        flow.rig.worker.on_factory_file(Ok(receipt(PASSING)));
+        assert_eq!(flow.go(), GateStep::ChecksPending);
+        flow.rig.clock.advance(10 * MINUTE);
+        green(&flow.hub);
+        review_starts(&mut flow);
+        pending(&flow.hub);
+        assert_eq!(passed(&mut flow), GateStep::ChecksPending);
+        let log = Log::read(&flow.rig.events(&flow.run));
+        assert_eq!(log.checks_spent, 10 * MINUTE);
+        assert!(log.reread_since.is_some());
+        flow.hub.set_head(MOVED);
+        flow.go();
+        flow.rig.worker.on_create(Ok(gate_ws(2)));
+        flow.rig.worker.on_start_session(Ok(gsession(2)));
+        flow.go();
+        let events = flow.rig.events(&flow.run);
+        let log = Log::read(&events);
+        assert!(log.ci_of(2).is_some(), "{:?}", flow.rig.steps(&flow.run));
+        assert_eq!(log.checks_spent, Duration::ZERO);
+        assert_eq!(log.reread_since, None);
+    }
+
+    #[test]
     fn a_pr_closed_while_the_check_read_after_5_of_5_is_pending_ends_without_a_ready_mark() {
         let mut flow = Flow::ci();
         flow.started();
