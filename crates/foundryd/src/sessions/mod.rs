@@ -449,13 +449,13 @@ impl Sessions {
         &self,
         worktree: &Path,
         resume: &Resume,
-    ) -> Result<SessionId, SessionError> {
+    ) -> Result<TerminalId, SessionError> {
         let inner = self.inner.clone();
         let (worktree, resume) = (worktree.to_path_buf(), resume.clone());
         tokio::spawn(async move {
             let model = resume.model.clone();
             inner
-                .start_kind(
+                .start_kind_with_terminal(
                     resume.workspace,
                     &worktree,
                     &model,
@@ -463,6 +463,7 @@ impl Sessions {
                     Kind::Resume(&resume),
                 )
                 .await
+                .map(|(_, terminal)| terminal)
         })
         .await?
     }
@@ -600,6 +601,19 @@ impl Inner {
         prompt: Option<&str>,
         kind: Kind<'_>,
     ) -> Result<SessionId, SessionError> {
+        self.start_kind_with_terminal(workspace, worktree, model, prompt, kind)
+            .await
+            .map(|(id, _)| id)
+    }
+
+    async fn start_kind_with_terminal(
+        self: Arc<Self>,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        model: &str,
+        prompt: Option<&str>,
+        kind: Kind<'_>,
+    ) -> Result<(SessionId, TerminalId), SessionError> {
         let (factory, gate, resume) = match kind {
             Kind::Plain => (None, false, None),
             Kind::Factory(launch) => (Some(launch), false, None),
@@ -846,7 +860,7 @@ impl Inner {
         let first = FirstPrompt::new(prompt.as_deref()).tied_to(live.first_pending.clone());
         self.run(&live, terminal, floor, first);
         tracing::info!(session = %id, workspace = %workspace, model, "session started");
-        Ok(id)
+        Ok((id, terminal))
     }
 
     async fn typed_first(

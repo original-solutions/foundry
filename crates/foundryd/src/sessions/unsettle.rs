@@ -74,7 +74,7 @@ impl Sessions {
     where
         E: From<SessionError>,
         F: FnOnce(Resume) -> Fut,
-        Fut: Future<Output = Result<SessionId, E>>,
+        Fut: Future<Output = Result<TerminalId, E>>,
     {
         let turn = Turn::take(&self.inner.unsettle, id);
         let _held = turn.held.lock().await;
@@ -95,7 +95,7 @@ impl Sessions {
             return Ok(Unsettled::Archived);
         }
         let old = found.record.body;
-        let new = start(Resume {
+        let terminal = start(Resume {
             workspace: old.workspace,
             model: old.model.clone(),
             from: id,
@@ -104,7 +104,6 @@ impl Sessions {
             transcript: old.transcript.clone(),
         })
         .await?;
-        let terminal = self.terminal_of(new).await?;
         if let Some(live) = self.inner.live(id) {
             live.ended_on_purpose.store(true, Ordering::SeqCst);
         }
@@ -185,16 +184,6 @@ impl Sessions {
             *body = cleared;
         }
         Ok(())
-    }
-
-    async fn terminal_of(&self, id: SessionId) -> Result<TerminalId, SessionError> {
-        self.inner
-            .on_store(move |store| Ok(store.session(id)?.map(|record| record.body.terminal)))
-            .await?
-            .ok_or_else(|| SessionError::Io {
-                what: format!("session {id}: the resumed session has no record"),
-                source: io::Error::from(io::ErrorKind::NotFound),
-            })
     }
 }
 

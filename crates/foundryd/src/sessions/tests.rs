@@ -4254,7 +4254,7 @@ mod unsettle {
 
         let outcome = f
             .sessions
-            .unsettle(old, |_| async { Err::<SessionId, _>(SessionError::Ended) })
+            .unsettle(old, |_| async { Err::<TerminalId, _>(SessionError::Ended) })
             .await;
 
         assert!(matches!(outcome, Err(SessionError::Ended)));
@@ -4422,5 +4422,127 @@ mod unsettle {
 
         assert_eq!(stored(&f, old), before);
         assert!(lock(&f.sessions.inner.unsettle).is_empty());
+    }
+
+    fn ended_by_hook(f: &Fixture, transcript: &str) {
+        std::fs::write(
+            f.data.path().join("script.yaml"),
+            format!(
+                "
+- hook: {{event: SessionStart}}
+- hook: {{event: UserPromptSubmit, session_id: conv-a, transcript_path: '{transcript}'}}
+- hook: {{event: SessionEnd}}
+- wait_input
+- exit: 0
+"
+            ),
+        )
+        .unwrap();
+    }
+
+    async fn finished_while_running(f: &Fixture) -> SessionId {
+        let old = f.start().await;
+        f.until_state(old, SessionState::Finished).await;
+        until("conversation", || {
+            f.record(old).and_then(|r| r.body.conversation).is_some()
+        })
+        .await;
+        old
+    }
+
+    #[tokio::test]
+    async fn a_session_ended_by_its_hook_while_claude_runs_stays_deleted_after_claude_exits() {
+        let f = Fixture::new("").await;
+        let path = transcript(&f);
+        ended_by_hook(&f, &path);
+        let old = finished_while_running(&f).await;
+        std::fs::write(f.data.path().join("script.yaml"), WAITS).unwrap();
+
+        started(unsettle(&f, old).await);
+        until("the old claude to exit", || f.files_gone(old)).await;
+
+        assert_cleared_and_deleted(&f, old);
+        let open: Vec<_> = f
+            .store
+            .lock()
+            .unwrap()
+            .sessions_of(f.me)
+            .unwrap()
+            .into_iter()
+            .filter(|r| !r.deleted)
+            .collect();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].body.resumed_from, Some(old));
+    }
+
+    #[tokio::test]
+    async fn a_session_ended_by_its_hook_whose_transcript_is_missing_stays_cleared_after_claude_exits()
+     {
+        let f = Fixture::new("").await;
+        ended_by_hook(&f, "/nowhere/a.jsonl");
+        let old = finished_while_running(&f).await;
+
+        assert!(matches!(never_started(&f, old).await, Ok(Unsettled::Gone)));
+        f.enter(old).await;
+        until("the old claude to exit", || f.files_gone(old)).await;
+
+        let kept = stored(&f, old);
+        assert!(!kept.deleted);
+        assert_eq!(kept.body.folder, None);
+        assert_eq!(kept.body.conversation, None);
+        assert_eq!(kept.body.transcript, None);
+    }
+
+    #[tokio::test]
+    async fn a_start_that_fails_keeps_a_terminal_that_is_still_there() {
+        let f = Fixture::new("").await;
+        let path = transcript(&f);
+        std::fs::write(
+            f.data.path().join("script.yaml"),
+            format!(
+                "
+- hook: {{event: SessionStart}}
+- hook: {{event: UserPromptSubmit, session_id: conv-a, transcript_path: '{path}'}}
+- wait_input
+- exit: 0
+"
+            ),
+        )
+        .unwrap();
+        let old = f.start().await;
+        until("conversation", || {
+            f.record(old).and_then(|r| r.body.conversation).is_some()
+        })
+        .await;
+        f.enter(old).await;
+        f.until_state(old, SessionState::Finished).await;
+        let before = stored(&f, old);
+
+        let outcome = f
+            .sessions
+            .unsettle(old, |_| async { Err::<TerminalId, _>(SessionError::Ended) })
+            .await;
+
+        assert!(matches!(outcome, Err(SessionError::Ended)));
+        assert_eq!(terminal_deleted(&f, before.body.terminal), Some(false));
+        assert_eq!(stored(&f, old), before);
+    }
+
+    #[tokio::test]
+    async fn the_new_session_starts_with_the_old_folder_as_it_was() {
+        for folder in [Some("/elsewhere/legacy".to_string()), None] {
+            let f = Fixture::new(WAITS).await;
+            let old = settled(
+                &f,
+                Session {
+                    folder: folder.clone(),
+                    ..ended(&f)
+                },
+            );
+
+            started(unsettle(&f, old).await);
+
+            assert_eq!(replacements(&f, old)[0].body.folder, folder);
+        }
     }
 }
