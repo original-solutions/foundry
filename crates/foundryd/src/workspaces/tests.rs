@@ -5705,6 +5705,10 @@ impl Setup {
                 state: SessionState::Working,
                 name: None,
                 since: None,
+                folder: None,
+                conversation: None,
+                transcript: None,
+                resumed_from: None,
             },
         });
         store.apply(&record, self.me).unwrap();
@@ -7114,6 +7118,10 @@ mod tidy_workspaces {
                     state,
                     name: None,
                     since: None,
+                    folder: None,
+                    conversation: None,
+                    transcript: None,
+                    resumed_from: None,
                 },
             });
             store.apply(&record, self.setup.me).unwrap();
@@ -7804,6 +7812,10 @@ mod widened_archive {
                     state,
                     name: None,
                     since: None,
+                    folder: None,
+                    conversation: None,
+                    transcript: None,
+                    resumed_from: None,
                 },
             });
             store.apply(&record, self.setup.me).unwrap();
@@ -8384,6 +8396,10 @@ mod widened_archive {
                     state: SessionState::Finished,
                     name: None,
                     since: None,
+                    folder: None,
+                    conversation: None,
+                    transcript: None,
+                    resumed_from: None,
                 },
             });
             store.apply(&ended, t.setup.me).unwrap();

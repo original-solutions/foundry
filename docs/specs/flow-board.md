@@ -159,13 +159,13 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
    | `working`, `starting` | `Working`, `Starting` | `flow-accent` |
    | `waiting_for_you` | `Waiting for you` | `flow-warn` |
    | `failed`, `stuck` | `Failed`, `Stuck` | `flow-err` |
-   | its run is in Gate | `Gate · attempt {gate_retries_used + 1}` | dot `flow-warn`, label `flow-muted` |
+   | its run is in Gate and holds a gate slot (`holds_gate`) | `Gate · attempt {gate_retries_used + 1}`, with no age | dot `flow-warn`, label `flow-muted` |
    | its run is in Ready for merge and the session is idle | `Done` | `flow-ok` |
    | `idle`, `finished`, `unreachable` | `Idle`, `Ended`, `Unreachable` | dot `flow-dim`, label `flow-muted` |
 
-5. **Meta**.
-   - Left: the machine's short name. A held run uses `HeldUp.machine`; a Vims run uses its host workspace name and, while it waits, `waits on {…}`. While gating this adds ` · attempt {n}`, and in Ready for merge ` · gate passed`. All in `flow-dim`.
-   - Right: `minutes_used` as an age, or `–` while the run waits for a gate slot, when the left reads `waiting for a gate slot`. A dead run, one whose sessions have all failed or finished while it holds a slot, adds `dead` in `flow-err` before the time.
+5. **Meta** (left out on Need you cards).
+   - Left: the machine's full name. A Vims run uses its host workspace name and, while it waits, `waits on {…}`. While gating this adds ` · attempt {n}`, and in Ready for merge ` · gate passed`. All in `flow-dim`.
+   - Right: `minutes_used` as an age, or `—` while the run waits for a gate slot, when the left reads `waiting for a gate slot`. A dead run, one whose sessions have all failed or finished while it holds a slot, adds `dead` in `flow-err` before the time.
    - Ready-entry cards show `high priority` or `normal` on the left. Blocked ones show `after #{n} lands`, or `after #{a}, #{b} land` for several blockers. A blocker in another repo is written `owner/repo#n`.
 6. **Progress** (Building and Gate runs). A 3 px bar on `flow-raised`, filled to `minutes_used / typical_minutes` and capped at full. It is `flow-accent` while at or under the project's typical time and `flow-warn` past it. Gate cards always use `flow-warn`. There is no bar when the project has no typical time.
 7. **Actions** (Need you only). Per the Need you table, styled as the reference's buttons: primary is `flow-accent` on `flow-on-accent`, secondary is `flow-raised`.
@@ -244,6 +244,8 @@ Every field is additive: `#[serde(default)]` on the Rust side, skipped when empt
 | `LiveRun` | `claimed_at: Option<u64>` | `ms` of the run's `Claimed` event |
 | `LiveRun` | `built_at: Option<u64>` | `ms` of the run's first `PrOpened` event, or of its `PrAdopted` event when it adopted its pull request |
 | `LiveRun` | `gate_at: Option<u64>` | `ms` of the run's latest `GateCheckout` event |
+| `LiveRun` | `activity: Option<RunActivity>` | `activity_of` in `crates/foundryd/src/factory/runs/activity.rs`, applied to the run's newest `step_changed` event in ledger order: one of `setting_up`, `building`, `gate_running`, `gate_slot`, `gate_session`, `checks`, `reviewing`, `sending_back`, `finishing`; a reader from an earlier build reads an activity name a later build adds as `unknown`. `None` when the newest step maps to none, a step this build does not know included (an older step is never used), or the run has no step event |
+| `LiveRun` | `activity_since: Option<u64>` | `ms` of the oldest event in the unbroken trail of the run's newest `step_changed` events that map to that same activity, read by `activity_now` in `crates/foundryd/src/factory/runs/activity.rs`; `None` when `activity` is |
 | `HeldUp` | `held_since: Option<u64>` | `ms` of the latest `Stuck` event for a stuck run, or of the latest `QuestionsPosted` event for a needs-info run, as `ledger/list.rs` already reads the reason |
 | `HeldUp` | `title: Option<String>` | the issue's title, as `LiveRun.title` reads it for a live run, or the finished run's recorded title; `None` when it is empty |
 | `Waiting` | `high_priority: bool` | the issue has `priority:high`, as `high_priority()` in `pass.rs` reads it |

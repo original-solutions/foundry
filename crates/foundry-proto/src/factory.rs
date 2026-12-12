@@ -933,6 +933,29 @@ pub struct LiveRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub gate_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub activity: Option<RunActivity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub activity_since: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum RunActivity {
+    SettingUp,
+    Building,
+    GateRunning,
+    GateSlot,
+    GateSession,
+    Checks,
+    Reviewing,
+    SendingBack,
+    Finishing,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1716,6 +1739,8 @@ pub(crate) mod tests {
                 built_at: None,
                 claimed_at: None,
                 gate_at: None,
+                activity: None,
+                activity_since: None,
             }],
             held_up: vec![
                 HeldUp {
@@ -3264,6 +3289,71 @@ pub(crate) mod tests {
             pub sessions: Vec<SessionId>,
         }
     }
+    mod run_activity {
+        use super::*;
+
+        const TODAYS_RUN: &str = r#"{"run":"original-solutions__foundry__129__1","title":"feat: the shared types","step":"building","machine":"2adbf5e7-c151-48fb-a4c4-476578179f16","gate_retries_used":1,"minutes_used":42,"workspaces":[],"sessions":[],"holds_slot":true,"holds_gate":false,"relaunching":false,"claimed_at":1000}"#;
+
+        #[test]
+        fn an_activity_is_written_in_snake_case_and_one_a_later_build_names_reads_as_unknown() {
+            for (activity, text) in [
+                (RunActivity::SettingUp, "setting_up"),
+                (RunActivity::Building, "building"),
+                (RunActivity::GateRunning, "gate_running"),
+                (RunActivity::GateSlot, "gate_slot"),
+                (RunActivity::GateSession, "gate_session"),
+                (RunActivity::Checks, "checks"),
+                (RunActivity::Reviewing, "reviewing"),
+                (RunActivity::SendingBack, "sending_back"),
+                (RunActivity::Finishing, "finishing"),
+                (RunActivity::Unknown, "unknown"),
+            ] {
+                assert_eq!(serde_json::to_value(activity).unwrap(), text);
+                assert_eq!(
+                    serde_json::from_value::<RunActivity>(text.into()).unwrap(),
+                    activity
+                );
+            }
+            assert_eq!(
+                serde_json::from_value::<RunActivity>("merging".into()).unwrap(),
+                RunActivity::Unknown
+            );
+        }
+
+        #[test]
+        fn a_live_run_with_its_activity_set_round_trips() {
+            let run = LiveRun {
+                activity: Some(RunActivity::Checks),
+                activity_since: Some(5_000),
+                ..status().runs[0].clone()
+            };
+            assert_round_trip(&run);
+            let json = serde_json::to_value(&run).unwrap();
+            assert_eq!(json["activity"], "checks", "{json}");
+            assert_eq!(json["activity_since"], 5_000, "{json}");
+        }
+
+        #[test]
+        fn a_live_run_written_before_the_activity_reads_it_as_none() {
+            let read: LiveRun = serde_json::from_str(TODAYS_RUN).unwrap();
+            assert_eq!((read.activity, read.activity_since), (None, None));
+            assert_eq!(read.claimed_at, Some(1_000));
+        }
+
+        #[test]
+        fn a_live_run_with_no_activity_writes_neither_key() {
+            let run = LiveRun {
+                activity: None,
+                activity_since: None,
+                ..status().runs[0].clone()
+            };
+            let json = serde_json::to_value(&run).unwrap();
+            let fields = json.as_object().unwrap();
+            assert!(!fields.contains_key("activity"), "{json}");
+            assert!(!fields.contains_key("activity_since"), "{json}");
+        }
+    }
+
     mod vims_power {
         use super::*;
 

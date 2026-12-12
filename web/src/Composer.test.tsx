@@ -7,9 +7,10 @@ import { Composer, useCreateWorkspace, type Launch } from "./Composer";
 import { useComposerDraft } from "./composerDraft";
 import { FactoryContext } from "./factory";
 import { emptyState } from "./fleet";
+import { inlineField, primaryButton } from "./Modal";
 import { SettingsProjects } from "./SettingsProjects";
 import { settings } from "./test-fixtures";
-import { json, mockFetch, pageProps, renderApp } from "./test-utils";
+import { fakeDaemon, json, mockFetch, pageProps, renderApp } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -114,6 +115,46 @@ describe("Composer projects", () => {
     fireEvent.blur(document.getElementById("bar") as HTMLTextAreaElement, { relatedTarget: within(dialog).getByLabelText("Name") });
 
     expect(screen.getByRole("button", { name: "Projects", hidden: true })).toBeDefined();
+  });
+});
+
+describe("Composer flow palette", () => {
+  it("keeps the board's classes on the open box when it has no look", async () => {
+    const skill = { id: "weekly-deps", name: "weekly-deps", description: "Bump every dependency.", digest: "a".repeat(64), size: 10, files: 1 };
+    const other = { ...skill, id: "tidy-up", name: "tidy-up", description: "Tidy the repo." };
+    function Bar() {
+      const launch = useCreateWorkspace();
+      return (
+        <Composer mode="bar" id="bar" projects={[demo, api]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Clear" settings={settings({ skills: { [skill.id]: skill, [other.id]: other } })} />
+      );
+    }
+    fakeDaemon({ "/api/machines": () => json(200, { me: "me", machines: [{ id: "m2", name: "laptop", online: true }] }) });
+    await renderApp(<Bar />);
+    const box = document.getElementById("bar") as HTMLTextAreaElement;
+    fireEvent.focus(box);
+    fireEvent.change(box, { target: { value: "/" } });
+    const listbox = screen.getByRole("listbox", { name: "Skills" });
+    const row = screen.getByRole("button", { name: "Projects" }).parentElement!;
+    const chip = radio("demo").closest("label")!;
+    expect(listbox.className).toBe("max-h-64 overflow-y-auto border-t border-neutral-800 py-1");
+    const [first, second] = within(listbox).getAllByRole("option");
+    expect(first.className).toBe("flex cursor-pointer items-baseline gap-3 px-4 py-1.5 text-sm bg-neutral-800");
+    expect(second.className).toBe("flex cursor-pointer items-baseline gap-3 px-4 py-1.5 text-sm hover:bg-neutral-800/60");
+    expect(listbox.querySelector("code")?.className).toBe("shrink-0 font-mono text-emerald-300");
+    expect(listbox.querySelector("span")?.className).toBe("min-w-0 truncate text-neutral-400");
+    expect(row.className).toBe("flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-neutral-800 px-3 py-2.5 text-xs text-neutral-400");
+    expect(chip.className).toBe(
+      "flex cursor-pointer items-center gap-1.5 rounded-full border py-1 pr-2.5 pl-1 font-medium has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-neutral-400 border-neutral-300 bg-neutral-100 text-neutral-900",
+    );
+    expect(screen.getByRole("button", { name: "Projects" }).className).toBe("rounded-full border border-dashed border-neutral-700 px-2.5 py-1 text-neutral-400 hover:border-neutral-500 hover:text-neutral-200");
+    expect(screen.getByRole("textbox", { name: "Base" }).className).toBe(inlineField);
+    expect(screen.getByRole("combobox", { name: "Model" }).className).toBe(`${inlineField} [&::-webkit-calendar-picker-indicator]:hidden`);
+    expect(row.querySelector("kbd")?.className).toBe("rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-500 pointer-coarse:hidden");
+    expect(screen.getByRole("button", { name: "Start" }).className).toBe(`${primaryButton} px-3 py-1`);
+    expect(radio("api").closest("label")!.className).toBe(
+      "flex cursor-pointer items-center gap-1.5 rounded-full border py-1 pr-2.5 pl-1 font-medium has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-neutral-400 border-neutral-700 text-neutral-300 hover:border-neutral-500",
+    );
+    expect((await screen.findByRole("combobox", { name: "Machine" })).className).toBe(`${inlineField} font-sans`);
   });
 });
 

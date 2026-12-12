@@ -50,7 +50,7 @@ export type LessonId = string;
 
 export type Limits = { max_sessions: number, max_load_per_core: number, min_free_disk: Bytes, };
 
-export type LiveRun = { run: RunId, title: string, step: string, machine: MachineId, gate_retries_used: number, minutes_used: number, workspaces: Array<WorkspaceId>, sessions: Array<SessionId>, holds_slot: boolean, holds_gate: boolean, relaunching: boolean, host?: RunOnHost, gating?: boolean, pr_url?: string, claimed_at?: number, built_at?: number, gate_at?: number, };
+export type LiveRun = { run: RunId, title: string, step: string, machine: MachineId, gate_retries_used: number, minutes_used: number, workspaces: Array<WorkspaceId>, sessions: Array<SessionId>, holds_slot: boolean, holds_gate: boolean, relaunching: boolean, host?: RunOnHost, gating?: boolean, pr_url?: string, claimed_at?: number, built_at?: number, gate_at?: number, activity?: RunActivity, activity_since?: number, };
 
 export type Machine = { id: MachineId, name: string, address: string, key: Hex, };
 
@@ -96,6 +96,8 @@ export type ProjectId = string;
 
 export type Rec<T> = { owner: MachineId, version: number, deleted: boolean, body: T, };
 
+export type RunActivity = "setting_up" | "building" | "gate_running" | "gate_slot" | "gate_session" | "checks" | "reviewing" | "sending_back" | "finishing" | "unknown";
+
 export type RunId = string;
 
 export type RunOnHost = { kind: HostKind, workspace: string, unreachable: boolean, waits_on?: string, power?: Power, workspaces?: Array<OnHost>, };
@@ -108,7 +110,7 @@ export type Schedule = { id: ScheduleId, project: ProjectId, base: string, name:
 
 export type ScheduleId = string;
 
-export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, state: SessionState, name: string | null, since: number | null, };
+export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, state: SessionState, name: string | null, since: number | null, folder?: string, conversation?: string, transcript?: string, resumed_from?: SessionId, };
 
 export type SessionId = string;
 

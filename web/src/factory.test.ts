@@ -3,7 +3,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryStatus, ProjectFactory } from "./api";
-import { gateWorkspace, issueUrl, keepAnswer, parseRun, runParts, runWorkspace, settingsLine, stillKept, tally, useFactoryOverview } from "./factory";
+import { branchIssue, gateWorkspace, issueUrl, keepAnswer, namesRun, parseRun, runParts, runWorkspace, settingsLine, stillKept, tally, useFactoryOverview } from "./factory";
 import { json, mockFetch } from "./test-utils";
 import { heldUp, liveRun, waitingIssue } from "./test-fixtures";
 
@@ -44,6 +44,31 @@ describe("parseRun", () => {
 
   it("links an issue of its repo", () => {
     expect(issueUrl({ owner: "acme", repo: "foundry", issue: 12 })).toBe("https://github.com/acme/foundry/issues/12");
+  });
+});
+
+describe("the issue a branch names", () => {
+  it.each([
+    ["t3/1262", 1262],
+    ["t3/1262-login", 1262],
+    ["t3/1262abc", 1262],
+    ["fac/1262-1", 1262],
+  ])("reads the issue from %s", (branch, issue) => {
+    expect(branchIssue(branch)).toBe(issue);
+  });
+
+  it.each(["", "main", "fac/1262", "x/fac/12-1", "t3/x", "login-fix"])("reads no issue from %j", (branch) => {
+    expect(branchIssue(branch)).toBeUndefined();
+  });
+});
+
+describe("a factory run's workspace name", () => {
+  it.each(["fac/1262-1", "fac/12-3-g1", "fac/8-1-f1", "fac/8-1-v2", "fac/8-2-r1"])("knows %s for a run's", (name) => {
+    expect(namesRun(name)).toBe(true);
+  });
+
+  it.each(["", "main", "fac/1262", "fac/x-1", "x/fac/12-1", "t3/1262", "feat/pr-12"])("knows %j for no run's", (name) => {
+    expect(namesRun(name)).toBe(false);
   });
 });
 

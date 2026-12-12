@@ -749,6 +749,10 @@ mod tests {
                 state: SessionState::Working,
                 name: None,
                 since: Some(1_764_547_200_000),
+                folder: None,
+                conversation: None,
+                transcript: None,
+                resumed_from: None,
             },
         })
     }

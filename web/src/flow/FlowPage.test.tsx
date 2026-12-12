@@ -1,10 +1,10 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Launch } from "../Composer";
-import { machineQuery, type FactoryStatus, type FactoryWaiting, type HeldUp, type LiveRun, type UiMessage } from "../api";
+import { machineQuery, type FactoryStatus, type FactoryWaiting, type HeldUp, type HostSession, type LiveRun, type Shipping, type UiMessage } from "../api";
 import { routeTree } from "../App";
 import { emptyState, type FleetState, type MachineView, type WorkspaceView } from "../fleet";
 import type { FleetViewValue } from "../FleetView";
@@ -15,6 +15,7 @@ import { heldUp, liveRun, ME, sample, session, settings, terminal, workspace } f
 import { fakeDaemon, FakeSocket, json, renderApp, withFleet } from "../test-utils";
 import { FlowRoute } from "./FlowPage";
 import { FlowTopBar } from "./FlowTopBar";
+import { useFlowBoard } from "./useFlowBoard";
 
 const launchpads = vi.hoisted(() => ({ seen: [] as Record<string, unknown>[] }));
 
@@ -167,10 +168,10 @@ describe("flow page", () => {
 
   it("gives the Need you column the accent wash and line", async () => {
     await showFlow(fleet({ factory: busy }));
-    const need = screen.getByRole("region", { name: "NEED YOU" });
+    const need = screen.getByRole("region", { name: "Need you" });
     expect(need.className).toContain("bg-(--flow-accent-wash)");
     expect(need.className).toContain("border-(--flow-accent-line)");
-    expect(screen.getByRole("region", { name: "UP NEXT" }).className).not.toContain("bg-(--flow-accent-wash)");
+    expect(screen.getByRole("region", { name: "Up next" }).className).not.toContain("bg-(--flow-accent-wash)");
   });
 
   it("shows the New task box in the flow look, with its start hint", async () => {
@@ -179,6 +180,51 @@ describe("flow page", () => {
     expect(box.id).toBe("flow-task");
     expect(box.getAttribute("placeholder")).toBe("Give Claude a new task…");
     expect(screen.getByText("↵ start")).toBeDefined();
+  });
+
+  it("keeps the New task box in the flow palette while it is open, with its options and skills", async () => {
+    const skill = { id: "weekly-deps", name: "weekly-deps", description: "Bump every dependency.", digest: "a".repeat(64), size: 10, files: 1 };
+    const other = { ...skill, id: "tidy-up", name: "tidy-up", description: "Tidy the repo." };
+    const projects = [...settings().projects, { id: "p9", name: "api", repo: "git@github.com:o/api.git" }];
+    await showFlow(fleet({ factory: busy, settings: settings({ projects, skills: { [skill.id]: skill, [other.id]: other } }) }), undefined, {}, {
+      "/api/machines": () => json(200, { me: ME, machines: [{ id: "m2", name: "laptop", online: true }] }),
+    });
+    const box = screen.getByRole("textbox", { name: "New task" });
+    fireEvent.focus(box);
+    fireEvent.change(box, { target: { value: "/" } });
+    const listbox = screen.getByRole("listbox", { name: "Skills" });
+    const row = screen.getByRole("button", { name: "Projects" }).parentElement!;
+    const chip = (screen.getByRole("radio", { name: "demo" }) as HTMLInputElement).closest("label")!;
+    const start = screen.getByRole("button", { name: "Start" });
+    const board = (el: Element) => [el, ...el.querySelectorAll("*")].flatMap((e) => (e.getAttribute("class") ?? "").split(/\s+/)).filter((c) => /(^|:)(\w+-)?(neutral|emerald)-/.test(c));
+    expect(board(listbox)).toEqual([]);
+    expect(board(row)).toEqual([]);
+    expect(board(chip)).toEqual([]);
+    expect(board(start)).toEqual([]);
+    expect(row.className).toContain("border-(--flow-border)");
+    expect(row.className).toContain("text-(--flow-muted)");
+    expect(chip.className).toContain("border-(--flow-accent-line)");
+    expect(chip.className).toContain("text-(--flow-accent)");
+    expect(start.className).toContain("bg-(--flow-accent)");
+    expect(start.className).toContain("text-(--flow-on-accent)");
+    expect(listbox.querySelector("code")?.className).toContain("text-(--flow-accent)");
+    expect(listbox.querySelector("span")?.className).toContain("text-(--flow-muted)");
+    expect(within(listbox).getAllByRole("option")).toHaveLength(2);
+    const machine = await screen.findByRole("combobox", { name: "Machine" });
+    const unchosen = (screen.getByRole("radio", { name: "api" }) as HTMLInputElement).closest("label")!;
+    expect(board(machine)).toEqual([]);
+    expect(board(unchosen)).toEqual([]);
+    expect(board(row)).toEqual([]);
+    expect(machine.className).toContain("bg-(--flow-card)");
+    expect(machine.className.split(/\s+/)).toContain("font-flow");
+    expect(machine.className.split(/\s+/)).not.toContain("font-flow-mono");
+    expect(unchosen.className).toContain("border-(--flow-border)");
+    expect(unchosen.className).toContain("text-(--flow-text)");
+    const base = screen.getByRole("textbox", { name: "Base" });
+    expect(base.className).toContain("bg-(--flow-card)");
+    expect(base.className.split(/\s+/)).toContain("font-flow-mono");
+    expect(screen.getByRole("button", { name: "Projects" }).className).toContain("border-(--flow-border)");
+    expect(row.querySelector("kbd")?.className).toContain("text-(--flow-dim)");
   });
 
   it("starts a task typed into the New task box and opens its session", async () => {
@@ -195,7 +241,7 @@ describe("flow page", () => {
     const page = strip().closest(".overflow-y-auto");
     expect(page?.className).toMatch(/\babsolute\b/);
     expect(page?.className).toMatch(/\binset-0\b/);
-    expect(page?.contains(screen.getByRole("region", { name: "READY FOR MERGE" }))).toBe(true);
+    expect(page?.contains(screen.getByRole("region", { name: "Ready for merge" }))).toBe(true);
   });
 });
 
@@ -320,7 +366,7 @@ describe("slots strip", () => {
 describe("flow factory error", () => {
   it("says Up next could not read the factory and shows the held count with no max", async () => {
     await showFlow(fleet({ factory: busy }), () => json(500, { error: "down" }));
-    const upNext = screen.getByRole("region", { name: "UP NEXT" });
+    const upNext = screen.getByRole("region", { name: "Up next" });
     const said = await within(upNext).findByText("Could not read the factory");
     expect(said.className).toContain("text-(--flow-err)");
     expect(within(strip()).getByText("1")).toBeDefined();
@@ -564,5 +610,319 @@ describe("flow in the layout", () => {
     expect(screen.queryByText("SLOTS")).toBeNull();
     expect(screen.queryByText("↵ start")).toBeNull();
     expect(screen.getAllByText("fix login").length).toBeGreaterThan(0);
+  });
+});
+
+const shipping = (): Shipping => ({
+  branch: "first",
+  pushed: true,
+  unpushed: 0,
+  pr: { number: 5, title: "t", url: "https://github.com/o/r/pull/5", state: "open", draft: false, checks: "none", review: "none" },
+  unreachable: false,
+});
+
+const manualView = (id: string, name: string, state: "idle" | "working" = "idle", extra: Partial<WorkspaceView> = {}): WorkspaceView => ({
+  id,
+  name,
+  branch: name,
+  base: "abc1234",
+  project: "demo",
+  projectId: "p1",
+  sessions: [{ id: `s-${id}`, model: "opus", name: `s-${id}`, state, terminal: `t-${id}` }],
+  shells: [],
+  ...extra,
+});
+
+describe("flow cards", () => {
+  const column = (name: string) => screen.getByRole("region", { name });
+  const cards = (name: string) => within(column(name)).queryAllByRole("article");
+  const many = (from: number, count: number, blocked: number[] = []) => Array.from({ length: count }, (_, i) => ready(from + i, blocked));
+
+  it("fills each column with its cards and its header from the board", async () => {
+    const factory = {
+      p1: status("p1", {
+        runs: [holding(1, ME, { title: "one", minutes_used: 10 }), holding(2, ME, { title: "two", minutes_used: 20 }), holding(3, ME, { title: "three", gating: true, holds_gate: true })],
+        ready: [ready(10), ready(11, [3])],
+      }),
+    };
+    await showFlow(fleet({ factory }));
+    expect(cards("Building").map((c) => c.getAttribute("aria-label"))).toEqual(["one", "two"]);
+    expect(within(column("Building")).getByText("2")).toBeDefined();
+    expect(within(column("Building")).getByText("avg 15 min")).toBeDefined();
+    expect(cards("Up next").map((c) => c.getAttribute("aria-label"))).toEqual(["issue 10", "issue 11"]);
+    expect(within(column("Up next")).getByText("+1 blocked")).toBeDefined();
+    expect(cards("Gate").map((c) => c.getAttribute("aria-label"))).toEqual(["three"]);
+    expect(cards("Need you")).toHaveLength(0);
+  });
+
+  it("leaves the Gate qualifier out until the factory settings answer", async () => {
+    let release = () => {};
+    const answered = new Promise<Response>((resolve) => (release = () => resolve(json(200, overview()))));
+    const factory = { p1: status("p1", { runs: [holding(3, ME, { title: "three", gating: true, holds_gate: true })] }) };
+    await showFlow(fleet({ factory }), undefined, {}, { "GET /api/factory": () => answered });
+    expect(cards("Gate")).toHaveLength(1);
+    expect(within(column("Gate")).queryByText(/gates/)).toBeNull();
+    await act(async () => release());
+    expect(await within(column("Gate")).findByText("gates 1 of 3")).toBeDefined();
+  });
+
+  it("shows five Up next cards and a dashed More row that expands the column", async () => {
+    const factory = { p1: status("p1", { runs: [holding(1)], ready: [...many(10, 8), ...many(30, 3, [2])] }) };
+    await showFlow(fleet({ factory }));
+    expect(cards("Up next")).toHaveLength(5);
+    const more = within(column("Up next")).getByRole("button", { name: "3 more ready · 3 blocked" });
+    expect(more.className).toContain("border-dashed");
+    fireEvent.click(more);
+    expect(cards("Up next")).toHaveLength(11);
+    expect(within(column("Up next")).queryByRole("button", { name: /more/ })).toBeNull();
+  });
+
+  it.each([
+    ["no blocked part", [...many(10, 7)], "2 more ready"],
+    ["no ready part", [...many(10, 5), ...many(30, 2, [2])], "2 blocked"],
+  ])("leaves a zero part out of the More row: %s", async (_, waiting, said) => {
+    await showFlow(fleet({ factory: { p1: status("p1", { runs: [holding(1)], ready: waiting }) } }));
+    expect(within(column("Up next")).getByRole("button", { name: said })).toBeDefined();
+  });
+
+  it("shows six Building cards and a More row for the rest", async () => {
+    const runs = Array.from({ length: 8 }, (_, i) => holding(i + 1, ME, { title: `run ${i + 1}` }));
+    await showFlow(fleet({ factory: { p1: status("p1", { runs }) } }));
+    expect(cards("Building")).toHaveLength(6);
+    fireEvent.click(within(column("Building")).getByRole("button", { name: "2 more building" }));
+    expect(cards("Building")).toHaveLength(8);
+  });
+
+  it("shows exactly five Up next and six Building cards with no More row", async () => {
+    const runs = Array.from({ length: 6 }, (_, i) => holding(i + 1, ME, { title: `run ${i + 1}` }));
+    await showFlow(fleet({ factory: { p1: status("p1", { runs, ready: many(10, 5) }) } }));
+    expect(cards("Up next")).toHaveLength(5);
+    expect(cards("Building")).toHaveLength(6);
+    expect(within(column("Up next")).queryByRole("button", { name: /more|blocked/ })).toBeNull();
+    expect(within(column("Building")).queryByRole("button", { name: /more/ })).toBeNull();
+  });
+
+  it("shows every card in the other columns", async () => {
+    const runs = Array.from({ length: 8 }, (_, i) => holding(i + 1, ME, { title: `gate ${i + 1}`, gating: true, holds_gate: true }));
+    await showFlow(fleet({ factory: { p1: status("p1", { runs }) } }));
+    expect(cards("Gate")).toHaveLength(8);
+    expect(within(column("Gate")).queryByRole("button", { name: /more/ })).toBeNull();
+  });
+
+  it("gives a Building card its project's typical time for the progress bar", async () => {
+    const factory = { p1: { ...status("p1", { runs: [holding(1, ME, { title: "one", minutes_used: 15 })] }), typical_minutes: 60 } };
+    await showFlow(fleet({ factory }));
+    const bar = within(column("Building")).getByRole("progressbar");
+    expect((bar.firstElementChild as HTMLElement).style.width).toBe("25%");
+  });
+
+  it("moves an idle manual workspace to Ready for merge once its PR read says open", async () => {
+    const machines = [machine(ME, "studio", { workspaces: [manualView("w1", "first")] })];
+    const records = [workspace(ME, "w1", "first"), terminal(ME, "t-w1", "w1"), session(ME, "s-w1", "w1", "t-w1", "idle")];
+    await showFlow(fleet({ factory: busy, records }, { machines }), undefined, {}, { "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
+    expect(await within(column("Ready for merge")).findByRole("article", { name: "first" })).toBeDefined();
+    expect(cards("Need you")).toHaveLength(0);
+  });
+});
+
+describe("flow PR reads", () => {
+  function Probe() {
+    useFlowBoard();
+    return null;
+  }
+
+  function Harness() {
+    const [version, setVersion] = useState(1);
+    const [, setTick] = useState(0);
+    const [late, setLate] = useState(false);
+    const machines = [machine(ME, "studio", { workspaces: [manualView("w1", "first"), manualView("w2", "fac", "working", { factory: { run: "o__r__1__1" } })] })];
+    const records = [
+      workspace(ME, "w1", "first"),
+      terminal(ME, "t-w1", "w1"),
+      session(ME, "s-w1", "w1", "t-w1", "idle", { version }),
+      workspace(ME, "w2", "fac"),
+      terminal(ME, "t-w2", "w2"),
+      session(ME, "s-w2", "w2", "t-w2", "working"),
+    ];
+    return (
+      <>
+        <button type="button" onClick={() => setVersion((v) => v + 1)}>
+          Bump
+        </button>
+        <button type="button" onClick={() => setTick((t) => t + 1)}>
+          Rerender
+        </button>
+        <button type="button" onClick={() => setLate(true)}>
+          Mount
+        </button>
+        {withFleet(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+            <Probe />
+            {late && <Probe />}
+          </Shell.Provider>,
+          fleet({ factory: busy, records }, { machines }),
+        )}
+      </>
+    );
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    focusManager.setFocused(undefined);
+    onlineManager.setOnline(true);
+  });
+
+  it("reads a manual workspace's PR once for every caller, and again only when its records' version changes", async () => {
+    const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
+    const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
+    await renderApp(<Harness />, "/flow");
+    await waitFor(() => expect(reads("w1")).toBe(1));
+    fireEvent.click(screen.getByRole("button", { name: "Rerender" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mount" }));
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(reads("w1")).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: "Bump" }));
+    await waitFor(() => expect(reads("w1")).toBe(2));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    act(() => vi.advanceTimersByTime(30 * 60_000));
+    await act(async () => {});
+    expect(reads("w1")).toBe(2);
+    expect(reads("w2")).toBe(0);
+  });
+
+  it("reads no PR for, and shows no card of, a factory run's workspace whose project's factory status has not arrived", async () => {
+    const machines = [machine(ME, "studio", { workspaces: [manualView("w1", "first"), manualView("w3", "fac/12-1", "idle", { statusUnknown: true }), manualView("w7", "fac/12-1-g1", "idle", { statusUnknown: true, branch: null })] })];
+    const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
+    const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <FlowRoute />
+        </Shell.Provider>,
+        fleet({ factory: busy }, { machines }),
+      ),
+      "/flow",
+    );
+    await waitFor(() => expect(reads("w1")).toBe(1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(reads("w3")).toBe(0);
+    expect(reads("w7")).toBe(0);
+    expect(screen.queryByText("fac/12-1")).toBeNull();
+    expect(screen.queryByText("fac/12-1-g1")).toBeNull();
+    screen.getByText("first");
+  });
+
+  it("reads no PR for, and shows no card of, a factory-on project's run workspace while the board is drawn from remembered state, but shows one made by hand or in a project without the factory", async () => {
+    const machines = [machine(ME, "studio", { workspaces: [manualView("w1", "fac/30-1", "idle", { projectId: "p2" }), manualView("w4", "fac/12-1-g1", "idle", { branch: null }), manualView("w8", "fac/8-1-f1", "idle", { branch: "feat/pr-12" }), manualView("w5", "by hand")] })];
+    const on = settings({ project_factory: { p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" } } });
+    const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
+    const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <FlowRoute />
+        </Shell.Provider>,
+        fleet({ factory: undefined, settings: on }, { machines }),
+      ),
+      "/flow",
+    );
+    await waitFor(() => expect(reads("w1")).toBe(1));
+    await new Promise((r) => setTimeout(r, 20));
+    await waitFor(() => expect(reads("w5")).toBe(1));
+    expect(reads("w4")).toBe(0);
+    expect(reads("w8")).toBe(0);
+    expect(screen.queryByText("fac/12-1-g1")).toBeNull();
+    expect(screen.queryByText("fac/8-1-f1")).toBeNull();
+    screen.getByText("fac/30-1");
+    screen.getByText("by hand");
+  });
+
+  it("reads a PR for, and shows a card of, a hand-made workspace whose project's factory status never arrives", async () => {
+    const machines = [machine(ME, "studio", { workspaces: [manualView("w6", "by hand", "idle", { statusUnknown: true })] })];
+    const on = settings({ project_factory: { p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" } } });
+    const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
+    const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <FlowRoute />
+        </Shell.Provider>,
+        fleet({ factory: {}, settings: on }, { machines }),
+      ),
+      "/flow",
+    );
+    await waitFor(() => expect(reads("w6")).toBe(1));
+    screen.getByText("by hand");
+  });
+
+  it("reads a PR for, and shows a card of, a factory-on project's run workspace once its factory status has arrived", async () => {
+    const machines = [machine(ME, "studio", { workspaces: [manualView("w4", "fac/12-1")] })];
+    const on = settings({ project_factory: { p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" } } });
+    const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
+    const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <FlowRoute />
+        </Shell.Provider>,
+        fleet({ factory: busy, settings: on }, { machines }),
+      ),
+      "/flow",
+    );
+    await waitFor(() => expect(reads("w4")).toBe(1));
+    screen.getByText("fac/12-1");
+  });
+
+  it("reads a failed PR once, with no retry", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(503, { error: "offline" }) });
+    const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
+    await renderApp(<Harness />, "/flow");
+    await waitFor(() => expect(reads("w1")).toBe(1));
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(reads("w1")).toBe(1);
+  });
+
+  it("reads the PR of a manual task relayed from a host, and not of one being removed", async () => {
+    const relay = (id: string, ws: string): HostSession => ({
+      session: id,
+      generation: 1,
+      owner: ME,
+      workspace: ws,
+      project: "p1",
+      task: { kind: "manual" },
+      state: "idle",
+      offset: 0,
+      prompts: 0,
+      steps: { launch: 0, capture: 0, kill: 0, wake: 0 },
+      keyboard: { holder: "person" },
+      power: "running",
+    });
+    const made = (ws: string, extra: Partial<ManualWorkspace> = {}): ManualWorkspace => ({ workspace: ws, owner: ME, name: `task ${ws}`, project: "p1", branch: "b", source: "main", power: "running", ...extra });
+    const daemon = fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => json(200, shipping()) });
+    const reads = (ws: string) => daemon.reads.filter((r) => r.url.endsWith(`/api/workspaces/${ws}/pr`)).length;
+    const state = fleet({ factory: busy, hostSessions: [relay("v1", "h1"), relay("v2", "h2"), relay("v3", "h3")], hostWorkspaces: [made("h1"), made("h2", { removed: true }), made("h3", { removal_asked: true })] });
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <FlowRoute />
+        </Shell.Provider>,
+        state,
+      ),
+      "/flow",
+    );
+    await waitFor(() => expect(reads("h1")).toBe(1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(reads("h2")).toBe(0);
+    expect(reads("h3")).toBe(0);
   });
 });

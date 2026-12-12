@@ -168,6 +168,7 @@ export function Composer({
   const filesHint = startOff === filesNeedTask || startOff === filesNeedMachine || (tooBig && startOff === filesTooBig(tooBig.name)) ? startOff : undefined;
   const bar = mode === "bar";
   const flow = bar && look === "flow";
+  const field = flow ? `${flowField} font-flow-mono` : inlineField;
   const open = !bar || focused || managing || task !== "" || name !== "" || busy || create.isError || each.run.isSuccess || sched.settled;
   const ended = each.run.data;
   const trouble = ended && (ended.missed.length > 0 || ended.warned.length > 0) ? ended : undefined;
@@ -371,7 +372,7 @@ export function Composer({
             )}
           </div>
           {matches.length > 0 && (
-            <ul id={`${id}-skills`} role="listbox" aria-label="Skills" className="max-h-64 overflow-y-auto border-t border-neutral-800 py-1">
+            <ul id={`${id}-skills`} role="listbox" aria-label="Skills" className={flow ? "max-h-64 overflow-y-auto border-t border-(--flow-border) py-1" : "max-h-64 overflow-y-auto border-t border-neutral-800 py-1"}>
               {matches.map((s, n) => (
                 <li
                   key={s.id}
@@ -380,16 +381,18 @@ export function Composer({
                   aria-selected={n === at}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => complete(s.name)}
-                  className={`flex cursor-pointer items-baseline gap-3 px-4 py-1.5 text-sm ${n === at ? "bg-neutral-800" : "hover:bg-neutral-800/60"}`}
+                  className={`flex cursor-pointer items-baseline gap-3 px-4 py-1.5 text-sm ${
+                    flow ? (n === at ? "bg-(--flow-raised)" : "hover:bg-(--flow-raised)/60") : n === at ? "bg-neutral-800" : "hover:bg-neutral-800/60"
+                  }`}
                 >
-                  <code className="shrink-0 font-mono text-emerald-300">{skillCommand(s.name).trim()}</code>
-                  <span className="min-w-0 truncate text-neutral-400">{s.description.split("\n")[0]}</span>
+                  <code className={flow ? "shrink-0 font-flow-mono text-(--flow-accent)" : "shrink-0 font-mono text-emerald-300"}>{skillCommand(s.name).trim()}</code>
+                  <span className={flow ? "min-w-0 truncate text-(--flow-muted)" : "min-w-0 truncate text-neutral-400"}>{s.description.split("\n")[0]}</span>
                 </li>
               ))}
             </ul>
           )}
           {open && (
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-neutral-800 px-3 py-2.5 text-xs text-neutral-400">
+            <div className={`flex flex-wrap items-center gap-x-3 gap-y-2 border-t ${flow ? "border-(--flow-border)" : "border-neutral-800"} px-3 py-2.5 text-xs ${flow ? "text-(--flow-muted)" : "text-neutral-400"}`}>
               {projects.length > 0 && (
                 <div role="radiogroup" aria-label="Project" className="flex flex-wrap gap-1">
                   {projects.map((p) => {
@@ -397,8 +400,10 @@ export function Composer({
                     return (
                       <label
                         key={p.id}
-                        className={`flex cursor-pointer items-center gap-1.5 rounded-full border py-1 pr-2.5 pl-1 font-medium has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-neutral-400 ${
-                          on ? "border-neutral-300 bg-neutral-100 text-neutral-900" : "border-neutral-700 text-neutral-300 hover:border-neutral-500"
+                        className={`flex cursor-pointer items-center gap-1.5 rounded-full border py-1 pr-2.5 pl-1 font-medium has-[:focus-visible]:ring-2 ${
+                          flow
+                            ? `has-[:focus-visible]:ring-(--flow-muted) ${on ? "border-(--flow-accent-line) bg-(--flow-accent-wash) text-(--flow-accent)" : "border-(--flow-border) text-(--flow-text) hover:border-(--flow-muted)"}`
+                            : `has-[:focus-visible]:ring-neutral-400 ${on ? "border-neutral-300 bg-neutral-100 text-neutral-900" : "border-neutral-700 text-neutral-300 hover:border-neutral-500"}`
                         }`}
                       >
                         <input type="radio" name="project" value={p.id} checked={on} onChange={() => change({ projectId: p.id })} className="sr-only" />
@@ -412,13 +417,17 @@ export function Composer({
               <button
                 type="button"
                 onClick={() => setManaging(true)}
-                className="rounded-full border border-dashed border-neutral-700 px-2.5 py-1 text-neutral-400 hover:border-neutral-500 hover:text-neutral-200"
+                className={
+                  flow
+                    ? "rounded-full border border-dashed border-(--flow-border) px-2.5 py-1 text-(--flow-muted) hover:border-(--flow-muted) hover:text-(--flow-text)"
+                    : "rounded-full border border-dashed border-neutral-700 px-2.5 py-1 text-neutral-400 hover:border-neutral-500 hover:text-neutral-200"
+                }
               >
                 Projects
               </button>
               <label className="flex items-center gap-1.5">
                 from
-                <input name="base" aria-label="Base" value={base} placeholder="default branch" onChange={(e) => change({ base: e.target.value })} style={{ width: `${Math.max(base.length || 14, 4) + 2.5}ch` }} className={inlineField} />
+                <input name="base" aria-label="Base" value={base} placeholder="default branch" onChange={(e) => change({ base: e.target.value })} style={{ width: `${Math.max(base.length || 14, 4) + 2.5}ch` }} className={field} />
               </label>
               <label className="flex items-center gap-1.5">
                 with
@@ -429,7 +438,7 @@ export function Composer({
                   value={model}
                   onChange={(e) => change({ model: e.target.value })}
                   style={{ width: `${Math.max(model.length, 4) + 4}ch` }}
-                  className={`${inlineField} [&::-webkit-calendar-picker-indicator]:hidden`}
+                  className={`${field} [&::-webkit-calendar-picker-indicator]:hidden`}
                 />
                 <datalist id={`${id}-models`}>
                   {models.map((m) => (
@@ -461,7 +470,7 @@ export function Composer({
               ) : (
                 <label className="flex items-center gap-1.5">
                   on
-                  <select name="machine" aria-label="Machine" value={machine ?? ""} onChange={(e) => change({ machine: e.target.value || undefined })} className={`${inlineField} font-sans`}>
+                  <select name="machine" aria-label="Machine" value={machine ?? ""} onChange={(e) => change({ machine: e.target.value || undefined })} className={flow ? `${flowField} font-flow` : `${inlineField} font-sans`}>
                     <option value="">this machine</option>
                     {others.length > 0 && <option value="choose">let Foundry choose</option>}
                     {others.map((m) => (
@@ -474,8 +483,10 @@ export function Composer({
                 </label>
               )}
               <span className="ml-auto flex items-center gap-2">
-                <kbd className="rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-500 pointer-coarse:hidden">{sendKey}</kbd>
-                <button type="submit" disabled={!ready} title={startOff} className={`${primaryButton} px-3 py-1`}>
+                <kbd className={flow ? "rounded border border-(--flow-border) px-1.5 py-0.5 font-flow-mono text-[10px] text-(--flow-dim) pointer-coarse:hidden" : "rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-500 pointer-coarse:hidden"}>
+                  {sendKey}
+                </kbd>
+                <button type="submit" disabled={!ready} title={startOff} className={`${flow ? flowButton : primaryButton} px-3 py-1`}>
                   {repeating ? "Schedule" : plan ? `Start ${plan.length}` : "Start"}
                 </button>
               </span>
@@ -598,6 +609,9 @@ export function Composer({
     </>
   );
 }
+
+const flowField = "rounded border border-(--flow-border) bg-(--flow-card) px-1.5 py-0.5 text-(--flow-text) placeholder:text-(--flow-dim) focus:border-(--flow-muted)";
+const flowButton = "rounded border border-(--flow-accent) bg-(--flow-accent) text-xs font-semibold text-(--flow-on-accent) hover:opacity-90 disabled:opacity-50";
 
 function byWhy(missed: { name: string; why: string }[]): { names: string[]; why: string }[] {
   const groups: { names: string[]; why: string }[] = [];
