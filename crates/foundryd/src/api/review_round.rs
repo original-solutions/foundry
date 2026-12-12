@@ -48,6 +48,8 @@ pub(crate) trait RoundHost: Send + Sync + 'static {
 
     fn program(&self) -> PathBuf;
 
+    fn reviews(&self) -> PathBuf;
+
     fn start(
         &self,
         workspace: WorkspaceId,
@@ -134,6 +136,10 @@ impl RoundHost for LiveHost {
 
     fn program(&self) -> PathBuf {
         self.workspaces.review_program()
+    }
+
+    fn reviews(&self) -> PathBuf {
+        self.workspaces.data_dir().join("reviews")
     }
 
     fn start(
@@ -414,7 +420,20 @@ async fn run(job: Job) {
         }
     };
     let program = host.program();
-    let prepared = child(&program, "prepare", &worktree, &env).await;
+    let folder = if review.base_sha.is_empty() {
+        None
+    } else {
+        match Folder::make(&host.reviews(), workspace).await {
+            Ok(folder) => Some(folder),
+            Err(error) => {
+                tracing::warn!(%workspace, %error, "a review round's folder could not be made");
+                return job.ends(Phase::Lost, "the review round's folder could not be made");
+            }
+        }
+    };
+    let tree = folder.as_ref().map(Folder::tree);
+    let tree = tree.as_deref();
+    let prepared = child(&program, "prepare", &worktree, tree, &env).await;
     if prepared != Some(0) {
         return job.ends(Phase::Done, &exited("prepare", prepared));
     }
@@ -452,7 +471,7 @@ async fn run(job: Job) {
     };
     let reviewed = tokio::time::timeout(job.limit, async {
         tokio::select! {
-            code = child(&program, "review", &worktree, &tokenless) => code,
+            code = child(&program, "review", &worktree, tree, &tokenless) => code,
             never = watcher.watch() => match never {},
         }
     })
@@ -469,8 +488,47 @@ async fn run(job: Job) {
         return job.ends(Phase::Lost, why);
     }
     job.set(Phase::Posting);
-    child(&program, "post", &worktree, &env).await;
+    child(&program, "post", &worktree, tree, &env).await;
     job.set(Phase::Done);
+}
+
+struct Folder(PathBuf);
+
+impl Folder {
+    async fn make(reviews: &Path, workspace: WorkspaceId) -> std::io::Result<Self> {
+        let mine = reviews.join(workspace.to_string());
+        match tokio::fs::remove_dir_all(&mine).await {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        tokio::fs::create_dir_all(&mine).await?;
+        let folder = mine.join(uuid::Uuid::new_v4().to_string());
+        tokio::fs::create_dir(&folder).await?;
+        Ok(Folder(folder))
+    }
+
+    fn tree(&self) -> PathBuf {
+        self.0.join("tree")
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let folder = std::mem::take(&mut self.0);
+        let remove = move || {
+            if let Err(error) = std::fs::remove_dir_all(&folder)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(folder = %folder.display(), %error, "a review round's folder was not removed");
+            }
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn_blocking(remove);
+            }
+            Err(_) => remove(),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -626,9 +684,10 @@ async fn child(
     program: &Path,
     mode: &str,
     worktree: &Path,
+    tree: Option<&Path>,
     env: &[(String, String)],
 ) -> Option<i32> {
-    let (code, said) = run_program(program, mode, worktree, env).await;
+    let (code, said) = run_program(program, mode, worktree, tree, env).await;
     if code != Some(0) {
         tracing::warn!(mode, ?code, stderr = %said, "a review round's program did not exit 0");
     }
@@ -639,13 +698,15 @@ fn program_command(
     program: &Path,
     mode: &str,
     worktree: &Path,
+    tree: Option<&Path>,
     env: &[(String, String)],
 ) -> Command {
     let mut command = Command::new(program);
+    command.arg("review-round").arg(mode).arg(REVIEW_REQUEST);
+    if let Some(tree) = tree {
+        command.arg(tree);
+    }
     command
-        .arg("review-round")
-        .arg(mode)
-        .arg(REVIEW_REQUEST)
         .current_dir(worktree)
         .env_remove(REVIEW_TOKEN_VAR)
         .env_remove("GH_TOKEN")
@@ -661,9 +722,10 @@ async fn run_program(
     program: &Path,
     mode: &str,
     worktree: &Path,
+    tree: Option<&Path>,
     env: &[(String, String)],
 ) -> (Option<i32>, String) {
-    let spawned = program_command(program, mode, worktree, env).spawn();
+    let spawned = program_command(program, mode, worktree, tree, env).spawn();
     match spawned {
         Ok(child) => match child.wait_with_output().await {
             Ok(output) => (output.status.code(), hidden_tail(&output.stderr, env)),
@@ -1799,10 +1861,12 @@ mod tests {
 
         async fn until_prepared(rig: &Rig) -> PathBuf {
             for _ in 0..1_000 {
-                if !rig.log().is_empty() {
-                    let found = folders(rig);
-                    assert_eq!(found.len(), 1, "{found:?}");
-                    return found[0].clone();
+                if let Some(first) = rig.log().first() {
+                    let args = first.split('|').next().unwrap();
+                    let tree = Path::new(args.rsplit(' ').next().unwrap());
+                    let folder = tree.parent().unwrap().to_path_buf();
+                    assert_eq!(folder.parent(), Some(mine(rig).as_path()), "{first}");
+                    return folder;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }

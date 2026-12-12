@@ -2510,6 +2510,10 @@ mod review_session {
             "foundryd".into()
         }
 
+        fn reviews(&self) -> std::path::PathBuf {
+            "reviews".into()
+        }
+
         fn start(
             &self,
             _: WorkspaceId,

@@ -233,25 +233,31 @@ impl Mode {
     }
 }
 
-fn parse_args(args: &[String]) -> Result<(Mode, PathBuf), String> {
-    match args {
-        [request] => Ok((Mode::Whole, PathBuf::from(request))),
-        [mode, request] => {
-            let mode = match mode.as_str() {
-                "prepare" => Mode::Prepare,
-                "review" => Mode::Review,
-                "post" => Mode::Post,
-                other => return Err(format!("{other} is not a mode: prepare, review or post")),
-            };
-            Ok((mode, PathBuf::from(request)))
+fn parse_args(args: &[String]) -> Result<(Mode, PathBuf, Option<PathBuf>), String> {
+    let (mode, request, tree) = match args {
+        [request] => return Ok((Mode::Whole, PathBuf::from(request), None)),
+        [mode, request] => (mode, request, None),
+        [mode, request, tree] => (mode, request, Some(PathBuf::from(tree))),
+        _ => {
+            return Err(
+                "expected a request file, or a mode, a request file and a worktree".to_string(),
+            );
         }
-        _ => Err("expected a request file, or a mode and a request file".to_string()),
-    }
+    };
+    let mode = match mode.as_str() {
+        "prepare" => Mode::Prepare,
+        "review" => Mode::Review,
+        "post" => Mode::Post,
+        other => return Err(format!("{other} is not a mode: prepare, review or post")),
+    };
+    Ok((mode, PathBuf::from(request), tree))
 }
 
 pub fn command(args: &[String]) -> ExitCode {
     match parse_args(args) {
-        Ok((mode, request)) => ExitCode::from(round_here(mode, &request, &mode.tools())),
+        Ok((mode, request, tree)) => {
+            ExitCode::from(round_here(mode, &request, tree.as_deref(), &mode.tools()))
+        }
         Err(why) => {
             eprintln!("foundryd review-round: {why}");
             ExitCode::from(NOT_STARTED)
@@ -259,7 +265,7 @@ pub fn command(args: &[String]) -> ExitCode {
     }
 }
 
-fn round_here(mode: Mode, request: &Path, tools: &Tools) -> u8 {
+fn round_here(mode: Mode, request: &Path, tree: Option<&Path>, tools: &Tools) -> u8 {
     let dir = match std::env::current_dir() {
         Ok(dir) => dir,
         Err(error) => {
@@ -271,7 +277,14 @@ fn round_here(mode: Mode, request: &Path, tools: &Tools) -> u8 {
         eprintln!("foundryd review-round: the watchdog cannot be started: {error}");
         return NOT_STARTED;
     }
-    run_mode(mode, request, &dir, tools, &mut std::io::stdout().lock())
+    run_mode(
+        mode,
+        request,
+        &dir,
+        tree,
+        tools,
+        &mut std::io::stdout().lock(),
+    )
 }
 
 fn watch() -> nix::Result<()> {
@@ -334,10 +347,17 @@ fn report(group: u32) {
 
 #[cfg(test)]
 fn run(request: &Path, dir: &Path, tools: &Tools, out: &mut dyn Write) -> u8 {
-    run_mode(Mode::Whole, request, dir, tools, out)
+    run_mode(Mode::Whole, request, dir, None, tools, out)
 }
 
-fn run_mode(mode: Mode, request: &Path, dir: &Path, tools: &Tools, out: &mut dyn Write) -> u8 {
+fn run_mode(
+    mode: Mode,
+    request: &Path,
+    dir: &Path,
+    tree: Option<&Path>,
+    tools: &Tools,
+    out: &mut dyn Write,
+) -> u8 {
     if let Err(error) = plain_dir(dir, Path::new(SCRATCH)) {
         eprintln!("foundryd review-round: {SCRATCH} is not a plain folder: {error}");
         return WRITE_FAILED;
@@ -363,9 +383,18 @@ fn run_mode(mode: Mode, request: &Path, dir: &Path, tools: &Tools, out: &mut dyn
             return NOT_STARTED;
         }
     };
+    if tree.is_some() == request.base_sha.is_empty() {
+        eprintln!("foundryd review-round: a base_sha and a clean worktree come together");
+        return NOT_STARTED;
+    }
+    if tree.is_some_and(|tree| !tree.is_absolute()) {
+        eprintln!("foundryd review-round: the clean worktree is not an absolute path");
+        return NOT_STARTED;
+    }
     let round = Round {
         request: &request,
         dir,
+        tree,
         tools,
         mode,
         started: tools.clock.now(),
@@ -502,6 +531,7 @@ fn write_result(path: &Path, text: &str) -> io::Result<()> {
 struct Round<'a> {
     request: &'a Request,
     dir: &'a Path,
+    tree: Option<&'a Path>,
     tools: &'a Tools,
     mode: Mode,
     started: Duration,
@@ -527,10 +557,8 @@ impl Round<'_> {
     }
 
     fn gate(&self) -> Result<Option<State>, Ended> {
-        match self.history_rewritten() {
-            Ok(false) => {}
-            Ok(true) => return Err(Ended::before_state(DIFF_FAILED)),
-            Err(code) => return Err(Ended::before_state(code)),
+        if let Some(tree) = self.tree {
+            self.clean(tree).map_err(Ended::before_state)?;
         }
         match self.review_file_changed() {
             Ok(false) => {}
@@ -666,41 +694,71 @@ impl Round<'_> {
     fn git(&self) -> Command {
         let mut git = Command::new(&self.tools.git);
         foundryd::git_auth::harden(&mut git);
-        git.env_remove(REVIEW_TOKEN_VAR).env_remove("GH_TOKEN");
+        git.env_remove(REVIEW_TOKEN_VAR)
+            .env_remove("GH_TOKEN")
+            .env_remove(foundryd::git_auth::TOKEN_VAR);
         git
     }
 
-    fn history_rewritten(&self) -> Result<bool, u8> {
+    fn work(&self) -> &Path {
+        self.tree.unwrap_or(self.dir)
+    }
+
+    fn clean(&self, tree: &Path) -> Result<(), u8> {
+        let Some(folder) = tree.parent().filter(|folder| folder.is_dir()) else {
+            eprintln!("foundryd review-round: the clean worktree's folder is not there");
+            return Err(DIFF_FAILED);
+        };
+        let repo = folder.join("repo");
+        for path in [tree, repo.as_path()] {
+            if fs::symlink_metadata(path).is_ok() {
+                eprintln!(
+                    "foundryd review-round: {} is left from an earlier round",
+                    path.display()
+                );
+                return Err(DIFF_FAILED);
+            }
+        }
         let mut git = self.git();
-        git.args([
-            "for-each-ref",
-            "--count=1",
-            "--format=%(refname)",
-            "refs/replace/",
-        ]);
-        let Exited { code, stdout, .. } =
-            self.execute(git, "git for-each-ref", DIFF_FAILED, false)?;
-        if code != Some(0) {
-            eprintln!("foundryd review-round: git for-each-ref exited {code:?}");
+        git.args(["init", "--quiet", "--template="]).arg(&repo);
+        self.checked(git, folder, "git init")?;
+        let (base, head) = (&self.request.base_sha, &self.request.head);
+        let mut git = self.git();
+        git.env("GIT_ALLOW_PROTOCOL", "file")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .args(["fetch", "--no-tags"])
+            .arg(self.dir)
+            .args([base, head]);
+        if self.checked(git, &repo, "git fetch").is_err() {
+            eprintln!(
+                "foundryd review-round: the fetch of {base} and {head} from the shared clone failed"
+            );
             return Err(DIFF_FAILED);
         }
-        if !stdout.iter().all(u8::is_ascii_whitespace) {
-            eprintln!("foundryd review-round: the clone has replace refs");
-            return Ok(true);
-        }
         let mut git = self.git();
-        git.args(["rev-parse", "--git-path", "info/grafts"]);
-        let Exited { code, stdout, .. } = self.execute(git, "git rev-parse", DIFF_FAILED, false)?;
-        if code != Some(0) {
-            eprintln!("foundryd review-round: git rev-parse --git-path exited {code:?}");
+        git.args(["rev-parse", "--is-shallow-repository"]);
+        if self.checked(git, &repo, "git rev-parse")?.trim_ascii() != b"false" {
+            eprintln!("foundryd review-round: the clean repo is shallow");
             return Err(DIFF_FAILED);
         }
-        let grafts = self.dir.join(String::from_utf8_lossy(&stdout).trim());
-        if fs::symlink_metadata(&grafts).is_ok() {
-            eprintln!("foundryd review-round: the clone has a grafts file");
-            return Ok(true);
+        let mut git = self.git();
+        git.args(["merge-base", base, head]);
+        self.checked(git, &repo, "git merge-base")?;
+        let mut git = self.git();
+        git.args(["worktree", "add", "--detach", "--quiet"])
+            .arg(tree)
+            .arg(head);
+        self.checked(git, &repo, "git worktree add")?;
+        Ok(())
+    }
+
+    fn checked(&self, command: Command, at: &Path, name: &str) -> Result<Vec<u8>, u8> {
+        let Exited { code, stdout, .. } = self.execute(command, at, name, DIFF_FAILED, false)?;
+        if code != Some(0) {
+            eprintln!("foundryd review-round: {name} exited {code:?}");
+            return Err(DIFF_FAILED);
         }
-        Ok(false)
+        Ok(stdout)
     }
 
     fn review_file_changed(&self) -> Result<bool, u8> {
@@ -718,7 +776,8 @@ impl Round<'_> {
         let range = format!("{}...{}", self.base_ref(), self.request.head);
         let mut git = self.git();
         git.args(["diff", "--name-only", "--no-renames", &range, "--"]);
-        let Exited { code, stdout, .. } = self.execute(git, "git diff", DIFF_FAILED, false)?;
+        let Exited { code, stdout, .. } =
+            self.execute(git, self.work(), "git diff", DIFF_FAILED, false)?;
         if code != Some(0) {
             eprintln!("foundryd review-round: git diff exited {code:?}");
             return Err(DIFF_FAILED);
@@ -739,7 +798,8 @@ impl Round<'_> {
             "--poster",
             &self.request.login,
         ]);
-        let Exited { code, stdout, .. } = self.execute(command, "pr-state", STATE_FAILED, false)?;
+        let Exited { code, stdout, .. } =
+            self.execute(command, self.dir, "pr-state", STATE_FAILED, false)?;
         match code {
             Some(0) => {}
             Some(3) => return Err(HANDED_OFF),
@@ -764,7 +824,8 @@ impl Round<'_> {
     fn make_branch(&self, branch: &str) -> Result<(), u8> {
         let mut git = self.git();
         git.args(["branch", "--force", branch, &self.request.head]);
-        let Exited { code, .. } = self.execute(git, "git branch", BRANCH_FAILED, false)?;
+        let Exited { code, .. } =
+            self.execute(git, self.work(), "git branch", BRANCH_FAILED, false)?;
         if code != Some(0) {
             eprintln!("foundryd review-round: git branch exited {code:?}");
             return Err(BRANCH_FAILED);
@@ -784,7 +845,8 @@ impl Round<'_> {
             "--quiet",
             &format!("{name}^{{commit}}"),
         ]);
-        let Exited { code, stdout, .. } = self.execute(git, "git rev-parse", failed, false)?;
+        let Exited { code, stdout, .. } =
+            self.execute(git, self.work(), "git rev-parse", failed, false)?;
         if code != Some(0) {
             eprintln!("foundryd review-round: {name} names no commit");
             return Err(failed);
@@ -807,6 +869,10 @@ impl Round<'_> {
         };
         let pr = self.request.pr.to_string();
         let base = self.base_ref();
+        let out = match self.tree {
+            Some(_) => self.dir.join(&self.request.out),
+            None => self.request.out.clone(),
+        };
         let title = format!("--title={}", self.request.title);
         let body = format!("--body={}", self.request.body);
         let command = self.python([
@@ -822,11 +888,12 @@ impl Round<'_> {
             OsStr::new("--state-file"),
             self.dir.join(STATE).as_os_str(),
             OsStr::new("--out"),
-            self.request.out.as_os_str(),
+            out.as_os_str(),
             OsStr::new(&title),
             OsStr::new(&body),
         ]);
-        let Exited { code, .. } = self.execute(command, "review", REVIEW_FAILED, false)?;
+        let Exited { code, .. } =
+            self.execute(command, self.work(), "review", REVIEW_FAILED, false)?;
         if !matches!(code, Some(0 | 1)) {
             eprintln!("foundryd review-round: review exited {code:?}");
             return Err(REVIEW_FAILED);
@@ -857,7 +924,8 @@ impl Round<'_> {
             OsStr::new("--out"),
             self.request.out.as_os_str(),
         ]);
-        let Exited { code, stdout, .. } = self.execute(command, "post", POST_FAILED, true)?;
+        let Exited { code, stdout, .. } =
+            self.execute(command, self.dir, "post", POST_FAILED, true)?;
         let stdout = String::from_utf8_lossy(&stdout);
         let first = stdout.split_whitespace().next();
         if says_moved(&stdout) {
@@ -898,6 +966,7 @@ impl Round<'_> {
     fn execute(
         &self,
         mut command: Command,
+        at: &Path,
         name: &str,
         failed: u8,
         last: bool,
@@ -914,7 +983,7 @@ impl Round<'_> {
             return Err(TIMED_OUT);
         }
         command
-            .current_dir(self.dir)
+            .current_dir(at)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -3770,7 +3839,7 @@ exit 0
                 fetch[6]
             );
             for line in lines.iter().filter(|l| !l[6].contains(" fetch ")) {
-                assert_eq!((line[4], line[5]), ("https", "unset"), "{line:?}");
+                assert_eq!((line[4], line[5]), ("https", "1"), "{line:?}");
             }
             let init = lines
                 .iter()
