@@ -335,6 +335,13 @@ describe("slots strip", () => {
     expect(await within(strip()).findByText("1 held back · model pool spent · capacity time unknown · issues without priority:high wait")).toBeDefined();
   });
 
+  it("reads the pool mode from the shared settings when the factory cannot be read", async () => {
+    const spent = { p1: { ...status("p1", { runs: [holding(1)], ready: [] }), pool: { state: "spent" as const } } };
+    const deferred = settings({ factory: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 4, max_gates: 3, model: "opus", effort: "high", pool: "defer_bulk" } });
+    await showFlow(fleet({ factory: spent, settings: deferred }), () => json(500, { error: "down" }));
+    expect(await within(strip()).findByText("model pool spent · capacity time unknown · issues without priority:high wait")).toBeDefined();
+  });
+
   it("shows no qualifier when nothing is ready and claims run", async () => {
     await showFlow(fleet({ factory: busy }));
     await within(strip()).findByText("1/4");

@@ -70,9 +70,11 @@ From top to bottom, as in `pipeline-v1.png`:
 2. **Slots strip** (48 px).
    - `SLOTS`, then `{held}/{max}`: runs holding a run slot against the fleet's `max_runs`, amber when they are equal.
    - Then the qualifier. It joins with ` · ` those parts that are not zero:
-     - `{n} start as slots free`: Up next entries that are not blocked;
+     - `{n} start as slots free`: Up next entries that are not blocked and whose `reason` is `no run slot is free`, the only thing they wait for;
+     - `{n} held back`: the other Up next entries that are not blocked, such as those the model pool, a missing machine, a pause, `postponed` or their stuck rounds hold;
      - `{n} wait on other issues`: blocked Up next entries;
-     - `claims paused` when the fleet's claims are paused.
+     - `claims paused` when the fleet's claims are paused, or else `claims paused in {projects}`, naming each project whose claims are paused: by its host's pause for a project on Vims, and by its factory setting while that is on otherwise;
+     - `model pool {words}{suffix}` when a project reports its pool `spent` (or else `no_accounts`), in the words and suffix of Settings · Factory's model pool line. The suffix is left out until the factory's pool mode is known.
    - On the right, one group per machine in the fleet's machine order. A group shows the machine's short name and one bar for each run on that machine that holds a run slot, filled `flow-accent`.
    - A machine with no such runs shows its name and nothing else. A machine the factory may not use (`MachineHeld`, or a run limit of 0) shows `paused` in `flow-dim`. An offline machine shows `offline` in `flow-dim`. A project on Vims adds a `vims` group counted the same way.
 3. **New task box**. It reads `Give Claude a new task…` with `↵ start`, and works as today's inline task box.
@@ -110,7 +112,7 @@ Rules run in order and the first match wins. `run` is the card's run, if it has 
 | # | Column | Predicate |
 |---|--------|-----------|
 | 1 | Need you | the card's run is a `HeldUp`, **or** an attention item joins the card (see Need you), **or** it is a manual card or a held run and any of its sessions is `waiting_for_you`, `stuck` or `failed` (as `needsYouIn` does today: a run the factory still tends stays in its step column, and a dead one shows `dead` there), **or** it is a manual card whose sessions are all `idle`, `finished` or `unreachable` (at least one session, none working; shells ignored) and which has no open pull request (until `/api/workspaces/{id}/pr` has answered, or when it fails, the card counts as having none), **or** it is an alert card. |
-| 2 | Gate | `run.gating` (building with its pull request reported), **or** today's `gateUnsaid` case (`fleet.ts`: building, not gating, no `pr_url`, and the run's gate workspace is reachable). A gating run with `!holds_gate` waits for a gate slot. |
+| 2 | Gate | `run.gating` (building with its pull request reported), **or** today's `gateUnsaid` case (`fleet.ts`: building, not gating, no `pr_url`, and the run's gate workspace is reachable). A factory gate workspace (`fac/{issue}-{k}-g{m}`) is at the gate whatever its run's step says. A run whose `activity` is `gate_slot` waits for a gate slot, in whichever column it is. |
 | 3 | Building | `run.step` is `claimed` or `triage`, **or** `run.step == "building"` and not gating (this includes a feedback round and a gate send-back, which move the run back to building with `pr_url` still set), **or** it is a manual card with any session `starting` or `working`. |
 | 4 | Ready for merge | `run.step == "pr-open"`, **or** it is a manual card whose workspace has an open pull request (`GET /api/workspaces/{id}/pr`, which stays). |
 | 5 | Up next | it is a ready-entry card. |
@@ -120,7 +122,7 @@ A merged or closed pull request ends the run, so the card leaves. A manual card 
 
 The web reads `/api/workspaces/{id}/pr` only for manual cards. It reads once when the card first appears and again when one of that workspace's records changes version. A read that fails with any error except 404 or 400 is read again every 60 s while it keeps failing. A 404 or 400 is not retried on that timer, under the shared poll rule (`pollEvery` in `web/src/poll.ts`). Until a read answers, a failed read makes the card say `PR read failed`, whatever the error. After a read has answered, a later failure leaves the card on that answer, with no message. Otherwise it never reads on a timer or on render.
 
-The unit tests cover every `SessionState`, both `HeldUpKind`s, every `step`, `gating` on and off, a gating run with and without `holds_gate`, a feedback round in building with `pr_url` set (Building), a gate send-back (Building), the `gateUnsaid` case and the same run with its gate machine offline (Building), a run with zero, one and two workspaces, a Vims run, a ready entry that duplicates a live run, a manual card in each column, a tended run whose session failed (Building, `dead`), a manual card whose only session finished with unpushed work (Need you), a manual card whose session is `unreachable` (Need you), a manual card whose PR read has not answered (Need you), and a Vims relay item joining its relay card once.
+The unit tests cover every `SessionState`, both `HeldUpKind`s, every `step`, `gating` on and off, a run whose `activity` is `gate_slot` and a gating run with another `activity`, a gate workspace at each step, a feedback round in building with `pr_url` set (Building), a gate send-back (Building), the `gateUnsaid` case and the same run with its gate machine offline (Building), a run with zero, one and two workspaces, a Vims run, a ready entry that duplicates a live run, a manual card in each column, a tended run whose session failed (Building, `dead`), a manual card whose only session finished with unpushed work (Need you), a manual card whose session is `unreachable` (Need you), a manual card whose PR read has not answered (Need you), and a Vims relay item joining its relay card once.
 
 ### Order
 
@@ -149,9 +151,9 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
    - A manual card shows its chip and no number, unless its branch names an issue the way factory branches do (`t3/{issue}`, `fac/{issue}-…`), when it shows that `#{issue}` as a link.
    - An alert card shows the project chip when the item names a project. Otherwise it shows the machine's short name in a `flow-raised` chip with `flow-muted` text. In both cases the chip is followed by `project`, `machine` or `fleet` in `flow-muted`.
 2. **Title**. A factory run shows the issue title, a manual card its task, and an alert its title (below). Inter 13, wraps, with the line height the export gives it (18 px).
-3. **Reason** (Need you only). Text and colour come from the Need you table.
+3. **Reason** (Need you and Up next). On Need you, text and colour come from the Need you table. An Up next card shows its entry's `reason` in `flow-muted`, unless that is `no run slot is free`.
 4. **Terminal rows**. One row per terminal of every workspace the card merges, with sessions first and shells after, each group in record-version order. Ready-entry cards and alert cards have none.
-   - A **session** row shows a 6 px dot in the state colour, `claude` in Inter 12, and the model in JetBrains Mono 10 `flow-dim`. The model is hidden when the card is narrower than 200 px. Right-aligned come the state label and how long the session has held that state (`since`).
+   - A **session** row shows a 6 px dot in the state colour, `gate` in Inter 12 for a session in the run's gate workspace and `claude` for any other, and the model in JetBrains Mono 10 `flow-dim`. The model is hidden when the card is narrower than 200 px. Right-aligned come the state label and how long the session has held that state (`since`).
    - A **shell** row shows a `flow-dim` dot and `shell` in `flow-muted`. Right-aligned it shows `Open` in `flow-muted` while the terminal runs, `Ended` once it exits and `Unreachable` when unreachable. It shows no age.
 
    | Session state | Label | Colour |
@@ -159,7 +161,6 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
    | `working`, `starting` | `Working`, `Starting` | `flow-accent` |
    | `waiting_for_you` | `Waiting for you` | `flow-warn` |
    | `failed`, `stuck` | `Failed`, `Stuck` | `flow-err` |
-   | its run is in Gate and holds a gate slot (`holds_gate`) | `Gate · attempt {gate_retries_used + 1}`, with no age | dot `flow-warn`, label `flow-muted` |
    | its run is in Ready for merge and the session is idle | `Done` | `flow-ok` |
    | `idle`, `finished`, `unreachable` | `Idle`, `Ended`, `Unreachable` | dot `flow-dim`, label `flow-muted` |
 
@@ -182,7 +183,8 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
 
 6. **Meta** (left out on Need you cards).
    - Left: the machine's full name. A Vims run uses its host workspace name and, while it waits, `waits on {…}`. While gating this adds ` · attempt {n}`, and in Ready for merge ` · gate passed`. All in `flow-dim`.
-   - Right: `minutes_used` as an age, or `—` while the run waits for a gate slot, when the left reads `waiting for a gate slot`. A dead run, one whose sessions have all failed or finished while it holds a slot, adds `dead` in `flow-err` before the time.
+   - While the run waits for a gate slot, the left reads the machine, or the Vims text, then ` · waiting for a gate slot`.
+   - Right: `minutes_used` as an age. A dead run, one whose sessions have all failed or finished while it holds a slot, adds `dead` in `flow-err` before the time.
    - Ready-entry cards show `high priority` or `normal` on the left. Blocked ones show `after #{n} lands`, or `after #{a}, #{b} land` for several blockers. A blocker in another repo is written `owner/repo#n`.
 7. **Progress** (Building and Gate runs). A 3 px bar on `flow-raised`, filled to `minutes_used / typical_minutes` and capped at full. It is `flow-accent` while at or under the project's typical time and `flow-warn` past it. Gate cards always use `flow-warn`. There is no bar when the project has no typical time.
 8. **Actions** (Need you only). Per the Need you table, styled as the reference's buttons: primary is `flow-accent` on `flow-on-accent`, secondary is `flow-raised`.
@@ -309,7 +311,7 @@ A workspace with a finished or idle session is never archived by this rule. It s
 | Factory: Held up | Need you |
 | Factory: Finished (last 20) | dropped |
 | Factory: runs on Vims | cards (Meta) |
-| Factory: workspaces still to be removed, GitHub credential line, lease and `owner_ignored` lines, model pool line, foreign claims | Settings · Factory, as read-only lines in a `Status` section (own issue) |
+| Factory: workspaces still to be removed, GitHub credential line, lease and `owner_ignored` lines, model pool line, foreign claims | Settings · Factory, as read-only lines in a `Status` section (own issue); a spent or no-accounts model pool also in the Slots strip |
 | (new) workspaces the widened auto-archive refuses | the same `Status` section: each with its machine and the refusal |
 | Factory: `Could not read the factory` | Up next error state |
 | Board: Shipping, Timeline, Cards/List, Sessions dock, phone Sessions page, Quiet lane and tidy buttons, `?machine=` filter | dropped. The Machines page's workspace link opens `/` instead of the filtered board. |

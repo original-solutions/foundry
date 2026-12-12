@@ -1,5 +1,6 @@
 import { DropdownMenu } from "radix-ui";
 import { Fragment, type PointerEvent, useRef } from "react";
+import { atBuildingStep } from "../factory";
 import { Stop } from "../FactoryStop";
 import { Modal } from "../Modal";
 import { type Act, Icon, useTerminalActions, workspaceActs } from "../TerminalMenu";
@@ -16,7 +17,7 @@ export function useCardActs(card: FlowCard, onStop: () => void): Act[] {
   const first = card.workspaces[0];
   const onFleet = first?.machine?.workspaces.some((w) => w.id === first.workspace.id) === true;
   const shared = at && first?.machine && onFleet ? workspaceActs(first.workspace, first.machine, at) : [];
-  const live = card.kind === "run" && card.run?.held === undefined && card.issue !== undefined;
+  const live = card.kind === "run" && card.run !== undefined && card.run.held === undefined && card.issue !== undefined && atBuildingStep(card.run.item);
   return [...shared, ...(live ? [{ key: "stop", label: "Stop", icon: STOP_ICON, run: onStop, group: "end" as const, danger: true }] : [])];
 }
 

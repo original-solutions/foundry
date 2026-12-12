@@ -515,6 +515,12 @@ describe("flow card menu", () => {
     expect(entries()).not.toContain("Stop");
   });
 
+  it.each(["pr-open", "claimed"] as const)("offers no Stop for a live run at step %s, as the peek has none", (step) => {
+    const card = show(runCard(liveRun({ run: "o__r__42__1", step }), step === "pr-open" ? "merge" : "building", { workspaces: [{ workspace: fleetWorkspace, machine: onFleet }] }), { machines: [onFleet], wrap: actions });
+    fireEvent.contextMenu(card);
+    expect(entries()).not.toContain("Stop");
+  });
+
   it("opens no menu on a manual card whose machine does not list its workspace", () => {
     const card = show(placed({ workspaces: [{ workspace: fleetWorkspace, machine: studio }] }), { wrap: actions });
     fireEvent.contextMenu(card);
