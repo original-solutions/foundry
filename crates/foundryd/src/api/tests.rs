@@ -6465,6 +6465,53 @@ mod review_session {
     }
 }
 
+mod review_session_nudges {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_live_review_host_types_a_read_again_message_into_an_idle_review_session() {
+        use super::super::review_round::{LiveHost, RoundHost as _};
+        let daemon = Daemon::new(
+            "- hook: {event: UserPromptSubmit}\n- hook: {event: Stop}\n- wait_prompt\n- wait_input\n",
+        )
+        .await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "gate").await;
+        let host = LiveHost::new(daemon.workspaces.clone(), daemon.sessions.clone());
+        let start = crate::sessions::factory::GateStart {
+            project,
+            model: MODEL.into(),
+            effort: "high".into(),
+        };
+        let report = ".factory/review-out/report.md";
+        let first = crate::factory::messages::review_session_first(report);
+        let session = host
+            .start(workspace, start, first, Arc::default())
+            .await
+            .unwrap();
+        let terminal = daemon
+            .until_session(session, SessionState::Idle)
+            .await
+            .terminal;
+        let again = crate::factory::messages::review_session_again(report);
+        assert!(host.send(session, again.clone()).await.is_ok());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let screen = daemon.terminals.tail(terminal, 1 << 16).await.unwrap();
+            if screen.contains("PROMPT=") && screen.contains("again") {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "{screen}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            host.send(SessionId::random(), again).await,
+            Err(crate::sessions::factory::SendRefused::NoSuchSession),
+            "a session that is not a factory session takes no message"
+        );
+    }
+}
+
 mod unsettle {
     use std::time::{SystemTime, UNIX_EPOCH};
 
