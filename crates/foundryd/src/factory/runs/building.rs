@@ -249,8 +249,6 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
             )))
         };
     };
-    // The gate has the pull request: it finishes a recorded pass, unless a send it owes the
-    // session finds the session waiting for a person, which is stuck below.
     let waits_on_owed = seen.owed_send().is_some()
         && session_id(&thread)
             .ok()
@@ -729,9 +727,6 @@ impl Step<'_, '_> {
                     return self.stuck(at, WRONG_ACCOUNT_CODE, stop);
                 }
                 if lacks_result_line(reason) && !reminded {
-                    // `send_once`'s rule (one message at a time to a session, a passed one
-                    // settled), applied before the step that begins the reminder is written,
-                    // so that a pass that cannot send writes nothing.
                     let key = reminder_key(turn.turn);
                     if pending_send(&at.seen, &key).is_some() {
                         let pending = settle_pending_sends(

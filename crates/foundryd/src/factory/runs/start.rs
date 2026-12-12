@@ -604,8 +604,6 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
             }
         };
     }
-    // An issue put back to `ready` that the claim can take is the claim's, and so is a begun
-    // path; one it cannot take (paused, assigned, postponed or blocked) is wound up here.
     if detail.state == Some(State::Ready) {
         let begun = seen.stuck.is_some()
             || seen.withdrawn
