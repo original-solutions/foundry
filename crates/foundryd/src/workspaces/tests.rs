@@ -10399,3 +10399,14 @@ mod perf_workspace_create {
         );
     }
 }
+
+#[test]
+fn a_commit_id_is_40_or_64_lower_case_hex_digits() {
+    let head = "0123456789abcdef0123456789abcdef01234567";
+    assert!(super::is_commit_id(head));
+    assert!(super::is_commit_id(&"a".repeat(64)));
+    assert!(!super::is_commit_id(&head.to_ascii_uppercase()));
+    assert!(!super::is_commit_id(&head[..39]));
+    assert!(!super::is_commit_id(&"a".repeat(41)));
+    assert!(!super::is_commit_id("HEAD"));
+}

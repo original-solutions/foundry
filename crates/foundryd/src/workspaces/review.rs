@@ -403,21 +403,14 @@ fn run_mode(mode: Mode, request: &Path, dir: &Path, tools: &Tools, out: &mut dyn
     code
 }
 
-fn commit_id(value: &str) -> bool {
-    value.len() == 40
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 fn read_request(path: &Path) -> Result<Request, String> {
     let bytes = fs::read(path).map_err(|error| format!("the request cannot be read: {error}"))?;
     let request: Request = serde_json::from_slice(&bytes)
         .map_err(|error| format!("the request does not parse: {error}"))?;
-    if !commit_id(&request.head) {
+    if !foundryd::workspaces::is_commit_id(&request.head) {
         return Err("the request's head is not a commit id".to_string());
     }
-    if !request.base_sha.is_empty() && !commit_id(&request.base_sha) {
+    if !request.base_sha.is_empty() && !foundryd::workspaces::is_commit_id(&request.base_sha) {
         return Err("the request's base_sha is not a commit id".to_string());
     }
     for (name, value) in [
@@ -1773,6 +1766,23 @@ exit 0
                 let (code, _) = f.run_with(request, &f.tools());
                 assert_ne!(code, 0, "{base}");
                 assert!(f.calls().is_empty(), "{base}");
+            }
+        }
+
+        #[test]
+        fn the_request_takes_a_head_and_base_sha_by_the_one_commit_id_rule() {
+            let f = fixture();
+            let upper = f.head.to_ascii_uppercase();
+            let long = "a".repeat(64);
+            for field in ["head", "base_sha"] {
+                for (value, ok) in [(upper.as_str(), false), (long.as_str(), true)] {
+                    let mut request = f.request();
+                    request[field] = json!(value);
+                    let path = f.ws.join("check.json");
+                    fs::write(&path, request.to_string()).unwrap();
+                    assert_eq!(read_request(&path).is_ok(), ok, "{field} {value}");
+                    assert_eq!(foundryd::workspaces::is_commit_id(value), ok, "{value}");
+                }
             }
         }
 

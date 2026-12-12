@@ -175,7 +175,7 @@ use crate::sessions::turns::TurnText;
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
 use crate::sync::call::{Answer, CARRIED, CallError};
-use crate::workspaces::{Checkout, FactoryTag, ReviewSetup, Setup, WorkspaceError};
+use crate::workspaces::{Checkout, FactoryTag, ReviewSetup, Setup, WorkspaceError, is_commit_id};
 
 /// The most bytes of a terminal's tail answered.
 pub const TAIL_LIMIT: usize = 64 * 1024;
@@ -609,7 +609,7 @@ async fn review(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Ap
             "the review came with no GitHub token".to_owned(),
         ));
     }
-    if !is_commit(&ask.review.head) {
+    if !is_commit_id(&ask.review.head) {
         return Err(unprocessable("review.head is not a commit sha".to_owned()));
     }
     let me = api.peers.me();
@@ -663,7 +663,7 @@ struct ReviewStateAsk {
 
 async fn review_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
     let ask: ReviewStateAsk = read_fields(body, "commit")?;
-    if !is_commit(&ask.commit) {
+    if !is_commit_id(&ask.commit) {
         return Err(unprocessable("commit is not a commit sha".to_owned()));
     }
     let mut state = api.rounds.state(id, &ask.commit);
@@ -701,10 +701,6 @@ fn factory_file_named(path: &str) -> Option<FactoryFile> {
         .find(|file| file.path() == path)
 }
 
-fn is_commit(commit: &str) -> bool {
-    commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 async fn file(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
     let ask: FileAsk = read(body)?;
     let Some(file) = factory_file_named(&ask.path) else {
@@ -713,7 +709,7 @@ async fn file(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiE
             "path is not a factory file this route reads".to_owned(),
         ));
     };
-    if !is_commit(&ask.commit) {
+    if !is_commit_id(&ask.commit) {
         return Err(ApiError::Rejected(
             StatusCode::UNPROCESSABLE_ENTITY,
             "commit is not a commit sha".to_owned(),
@@ -2325,15 +2321,16 @@ mod tests {
             );
             assert_eq!(factory_file_named(".factory/other.txt"), None);
             assert_eq!(factory_file_named("../.factory/ac-receipt.txt"), None);
-            assert!(is_commit("0123456789abcdef0123456789abcdef01234567"));
-            assert!(!is_commit("abc123"));
-            assert!(is_commit("0123456789ABCDEF0123456789abcdef01234567"));
-            assert!(!is_commit("0123456789abcdef0123456789abcdef0123456"));
-            assert!(!is_commit("0123456789abcdef0123456789abcdef0123456g"));
-            assert!(!is_commit(""));
-            assert!(!is_commit("--all"));
-            assert!(!is_commit("HEAD"));
-            assert!(!is_commit(&"a".repeat(41)));
+            assert!(is_commit_id("0123456789abcdef0123456789abcdef01234567"));
+            assert!(!is_commit_id("abc123"));
+            assert!(!is_commit_id("0123456789ABCDEF0123456789abcdef01234567"));
+            assert!(is_commit_id(&"a".repeat(64)));
+            assert!(!is_commit_id("0123456789abcdef0123456789abcdef0123456"));
+            assert!(!is_commit_id("0123456789abcdef0123456789abcdef0123456g"));
+            assert!(!is_commit_id(""));
+            assert!(!is_commit_id("--all"));
+            assert!(!is_commit_id("HEAD"));
+            assert!(!is_commit_id(&"a".repeat(41)));
         }
     }
 }
@@ -2674,6 +2671,24 @@ mod review_session {
         assert_eq!(status, StatusCode::ACCEPTED, "{said}");
         for file in &files {
             assert!(!file.exists(), "{}", file.display());
+        }
+    }
+
+    #[tokio::test]
+    async fn the_review_routes_take_a_commit_by_the_one_commit_id_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, _held, id) = owned(dir.path());
+        let upper = HEAD.to_ascii_uppercase();
+        let long = "a".repeat(64);
+        for (commit, ok) in [(upper.as_str(), false), (long.as_str(), true)] {
+            assert_eq!(crate::workspaces::is_commit_id(commit), ok, "{commit}");
+            let (status, said) =
+                answer(&api, Worker::Review(id), start_body(commit, TOKEN, "opus")).await;
+            let accepted = status == StatusCode::ACCEPTED;
+            assert_eq!(accepted, ok, "{commit}: {status} {said}");
+            let body = Bytes::from(serde_json::json!({"commit": commit}).to_string());
+            let (status, said) = answer(&api, Worker::ReviewState(id), body).await;
+            assert_eq!(status == StatusCode::OK, ok, "{commit}: {status} {said}");
         }
     }
 

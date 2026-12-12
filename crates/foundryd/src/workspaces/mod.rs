@@ -624,7 +624,7 @@ pub fn branch_refused(branch: &str) -> bool {
 }
 
 /// Whether `sha` is a full object id: 40 or 64 lower case hex digits.
-fn is_commit_id(sha: &str) -> bool {
+pub fn is_commit_id(sha: &str) -> bool {
     matches!(sha.len(), 40 | 64)
         && sha
             .bytes()
