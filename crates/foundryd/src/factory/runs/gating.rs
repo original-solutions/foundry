@@ -2110,9 +2110,14 @@ impl Gate<'_, '_> {
         &self,
         since: Option<(u64, u64)>,
     ) -> Result<Result<Duration, (u64, u64)>, RunError> {
+        let (generation, now) = self.reading()?;
+        Ok(super::time_waited(since, generation, now).ok_or((generation, now)))
+    }
+
+    fn reading(&self) -> Result<(u64, u64), RunError> {
         let generation = self.ctx.held()?;
         let now = u64::try_from(self.ctx.clock.now().as_millis()).unwrap_or(u64::MAX);
-        Ok(super::time_waited(since, generation, now).ok_or((generation, now)))
+        Ok((generation, now))
     }
 
     /// The stuck path, with the build session ended first and once.

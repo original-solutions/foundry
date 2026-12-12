@@ -55,8 +55,7 @@ impl Gate<'_, '_> {
         slots: &mut Slots,
     ) -> Result<GateStep, RunError> {
         let head = pull.head_sha.to_lowercase();
-        let generation = self.ctx.held()?;
-        let now = u64::try_from(self.ctx.clock.now().as_millis()).unwrap_or(u64::MAX);
+        let (generation, now) = self.reading()?;
         self.write(
             &Step::CiWaiting {
                 attempt,
@@ -176,7 +175,7 @@ impl Gate<'_, '_> {
         let since = match log.reread_since {
             Some(since) => since,
             None => {
-                let (generation, ms) = self.wait_reading(None)?.err().unwrap_or_default();
+                let (generation, ms) = self.reading()?;
                 self.write(
                     &Step::ChecksRereading {
                         attempt,
