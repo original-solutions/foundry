@@ -11,6 +11,8 @@ export function FlowColumn({
   more,
   children,
   notice,
+  open: shownAll,
+  onOpen,
 }: {
   name: string;
   label: string;
@@ -21,8 +23,11 @@ export function FlowColumn({
   more?: string;
   children: ReactNode[];
   notice?: ReactNode;
+  open?: boolean;
+  onOpen?: () => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [openHere, setOpenHere] = useState(false);
+  const open = shownAll ?? openHere;
   const cut = !open && shown !== undefined && more !== undefined && children.length > shown;
   return (
     <section aria-label={name} className={`flex min-w-0 flex-col ${need ? "rounded-[10px] border border-(--flow-accent-line) bg-(--flow-accent-wash) p-2.5" : ""}`}>
@@ -41,7 +46,7 @@ export function FlowColumn({
         <div className="flex flex-col gap-2 pt-3">
           {cut ? children.slice(0, shown) : children}
           {cut && (
-            <button type="button" onClick={() => setOpen(true)} className="rounded-lg border border-dashed border-(--flow-border) px-3 py-2 text-xs text-(--flow-muted)">
+            <button type="button" onClick={() => (onOpen ? onOpen() : setOpenHere(true))} className="rounded-lg border border-dashed border-(--flow-border) px-3 py-2 text-xs text-(--flow-muted)">
               {more}
             </button>
           )}

@@ -979,7 +979,7 @@ describe("selecting a card and the peek", () => {
   it("opens a ready card's issue in a new tab and selects nothing", async () => {
     const opened = vi.fn();
     vi.stubGlobal("open", opened);
-    await showBoard();
+    await showFlow(fleet({ factory, records, settings: settings({ projects: [{ id: "p1", name: "demo", repo: "https://github.com/o/r" }] }) }, { machines: [studio()] }));
     fireEvent.click(card("issue 10"));
     expect(opened).toHaveBeenCalledWith(expect.stringContaining("/issues/10"), "_blank", "noopener,noreferrer");
     expect(selected()).toEqual([]);

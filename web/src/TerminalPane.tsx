@@ -21,6 +21,9 @@ const NOT_HERE_AFTER = 10_000;
 const STEADY_AFTER = 10_000;
 const FILES_FRESH = 5_000;
 const NAMES_FILE = /[\w-]\.[A-Za-z0-9]{1,10}\b/;
+const FLOW_ROW_PX = 18;
+const FLOW_MAX_ROWS = 12;
+const FLOW_THEME = { foreground: "#C9CDD3", background: "#08090A" };
 
 export const TerminalPane = memo(function TerminalPane({
   id,
@@ -35,6 +38,7 @@ export const TerminalPane = memo(function TerminalPane({
   workspace,
   changesOf,
   onFile,
+  look,
 }: {
   id: string;
   running: boolean | undefined;
@@ -48,9 +52,11 @@ export const TerminalPane = memo(function TerminalPane({
   workspace?: string;
   changesOf?: string;
   onFile?: (path: string) => void;
+  look?: "flow";
 }) {
   const host = useRef<HTMLDivElement>(null);
-  const shown = useRef<{ term: Terminal; fit: FitAddon } | null>(null);
+  const shown = useRef<{ term: Terminal; size: () => void } | null>(null);
+  const flow = look === "flow";
   const termNow = useCallback(() => shown.current?.term, []);
   const [status, setStatus] = useState<{ text: string; ended?: true } | null>(null);
   const actions = useTerminalActions();
@@ -73,7 +79,8 @@ export const TerminalPane = memo(function TerminalPane({
       hover: (event: MouseEvent, text: string) => setPeek({ x: event.clientX, y: event.clientY, url: text }),
       leave: () => setPeek(null),
     };
-    const term = new Terminal({ cursorBlink: true, fontSize: 13, fontFamily: "ui-monospace, Menlo, monospace", scrollback: SCROLLBACK_LINES, allowProposedApi: true, linkHandler });
+    const face = flow ? { fontSize: 11, fontFamily: "JetBrains Mono", theme: FLOW_THEME } : { fontSize: 13, fontFamily: "ui-monospace, Menlo, monospace" };
+    const term = new Terminal({ cursorBlink: true, ...face, scrollback: SCROLLBACK_LINES, allowProposedApi: true, linkHandler });
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host.current!);
@@ -83,8 +90,10 @@ export const TerminalPane = memo(function TerminalPane({
       term.loadAddon(webgl);
     } catch {
     }
-    fit.fit();
-    shown.current = { term, fit };
+    if (flow) rowHeight(term);
+    const size = flow ? () => tail(term, fit) : () => fit.fit();
+    size();
+    shown.current = { term, size };
 
     const links = term.registerLinkProvider({
       provideLinks(y, done) {
@@ -161,7 +170,8 @@ export const TerminalPane = memo(function TerminalPane({
           term.reset();
           first = false;
         }
-        term.write(new Uint8Array(event.data as ArrayBuffer));
+        if (flow) term.write(new Uint8Array(event.data as ArrayBuffer), size);
+        else term.write(new Uint8Array(event.data as ArrayBuffer));
       };
       ws.onclose = (event) => {
         if (stopped) return;
@@ -180,7 +190,7 @@ export const TerminalPane = memo(function TerminalPane({
       if (socket?.readyState === WebSocket.OPEN) socket.send(encoder.encode(data));
     });
     const resized = term.onResize(sendSize);
-    const observer = new ResizeObserver(() => fit.fit());
+    const observer = new ResizeObserver(size);
     observer.observe(host.current!);
     attach();
 
@@ -197,7 +207,7 @@ export const TerminalPane = memo(function TerminalPane({
       shown.current = null;
       setStatus(null);
     };
-  }, [id]);
+  }, [id, flow]);
 
   const [dragging, setDragging] = useState<number | null>(null);
   const [sending, setSending] = useState<string[] | null>(null);
@@ -224,7 +234,7 @@ export const TerminalPane = memo(function TerminalPane({
     const term = shown.current?.term;
     if (!term) return;
     term.paste(`${paths.join(" ")} `);
-    if (!touch()) term.focus();
+    if (!touch() && !flow) term.focus();
   };
   const say = (text: string) => {
     shown.current?.term.paste(text);
@@ -234,11 +244,11 @@ export const TerminalPane = memo(function TerminalPane({
 
   const renaming = actions?.renaming?.terminal === id;
   const takeKeyboard = useEffectEvent(() => {
-    if (!renaming && !touch()) shown.current?.term.focus();
+    if (!renaming && !touch() && !flow) shown.current?.term.focus();
   });
   useEffect(() => {
     if (!active || !shown.current) return;
-    shown.current.fit.fit();
+    shown.current.size();
     takeKeyboard();
   }, [active, id]);
 
@@ -251,13 +261,13 @@ export const TerminalPane = memo(function TerminalPane({
     if (!wasRenaming.current) return;
     wasRenaming.current = false;
     const lost = document.activeElement === null || document.activeElement === document.body;
-    if (active && lost && !touch()) shown.current?.term.focus();
-  }, [renaming, active]);
+    if (active && lost && !touch() && !flow) shown.current?.term.focus();
+  }, [renaming, active, flow]);
 
   return (
     <div
       data-testid="terminal-pane"
-      className="flex h-full flex-col bg-black"
+      className={flow ? "flex flex-col bg-(--flow-term)" : "flex h-full flex-col bg-black"}
       onDragEnter={(e) => {
         if (!withFiles(e.dataTransfer?.types)) return;
         e.preventDefault();
@@ -286,14 +296,14 @@ export const TerminalPane = memo(function TerminalPane({
         void hand(files);
       }}
     >
-      <div className="relative min-h-0 flex-1 p-2">
-        <div ref={host} className="h-full" />
+      <div className={flow ? "relative px-3 py-2.5" : "relative min-h-0 flex-1 p-2"}>
+        <div ref={host} className={flow ? undefined : "h-full"} />
         {finding > 0 && <FindBar key={id} term={termNow} name={name ?? "terminal"} ask={finding} onClose={onFindClose} />}
         {dragging !== null && <DropOverlay name={name ?? "terminal"} count={dragging} refusal={refusal} />}
         {sending && <SendingChip names={sending} />}
         {peek && <LinkPeek peek={peek} />}
       </div>
-      {running !== false && (
+      {running !== false && !flow && (
         <KeyBar
           name={name ?? "terminal"}
           command={command}
@@ -337,4 +347,23 @@ function openUrl(url: string) {
 
 function touch(): boolean {
   return typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+}
+
+function rowHeight(term: Terminal) {
+  const char = (term as unknown as { _core?: { _charSizeService?: { height?: number } } })._core?._charSizeService?.height ?? 0;
+  if (char > 0) term.options.lineHeight = Math.ceil(((FLOW_ROW_PX + 0.001) / char) * 1000) / 1000;
+}
+
+function tail(term: Terminal, fit: FitAddon) {
+  const cols = fit.proposeDimensions()?.cols ?? term.cols;
+  const rows = written(term);
+  if (cols !== term.cols || rows !== term.rows) term.resize(cols, rows);
+}
+
+function written(term: Terminal): number {
+  const buffer = term.buffer.active;
+  for (let y = buffer.length - 1; y >= 0; y--) {
+    if (buffer.getLine(y)?.translateToString(true).trim()) return Math.min(y + 1, FLOW_MAX_ROWS);
+  }
+  return 1;
 }
