@@ -911,6 +911,15 @@ impl Sessions {
     /// start of one that has not yet gone live fail with [`SessionError::Ended`]. A P1 session
     /// and another workspace's factory session are left alone. A terminal already gone counts
     /// as ended. Every close is tried; the first other failure is given.
+    #[cfg(test)]
+    pub(crate) fn factory_ends(&self, workspace: WorkspaceId) -> u64 {
+        lock(&self.inner.factory)
+            .ended
+            .get(&workspace)
+            .copied()
+            .unwrap_or(0)
+    }
+
     pub async fn end_factory(&self, workspace: WorkspaceId) -> Result<(), SessionError> {
         self.end_factory_sessions(workspace, true).await
     }

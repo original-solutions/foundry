@@ -14633,6 +14633,73 @@ mod review_session {
     }
 
     #[test]
+    fn a_gate_machine_gone_mid_review_is_a_review_that_could_not_run_and_spends_no_round() {
+        for read in ["state", "result"] {
+            let mut flow = Flow::ci();
+            flow.started();
+            view(
+                &mut flow.rig,
+                &flow.run,
+                SessionState::Idle,
+                Some((flow.gate, SessionState::Finished)),
+                Some(gate::MACHINE_GONE_AFTER),
+            );
+            let gone = || WorkerError::Unreachable("no route".into());
+            if read == "state" {
+                flow.rig.worker.on_review_state(Err(gone()));
+            } else {
+                flow.rig.worker.on_review_state(Ok(ReviewState::Done));
+                flow.rig.worker.on_factory_file(Err(gone()));
+            }
+            flow.go();
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "review-could-not-run "),
+                1,
+                "{read}: {events:?}"
+            );
+            assert_eq!(flow.rounds(), 0, "{read}");
+        }
+    }
+
+    #[test]
+    fn a_failed_state_or_result_read_waits_the_unseen_passes_before_the_round_could_not_run() {
+        for read in ["state", "result"] {
+            let mut flow = Flow::ci();
+            flow.started();
+            flow.show(SessionState::Finished);
+            let failed = || WorkerError::Failed("HTTP 502".into());
+            let queue = |flow: &Flow| {
+                if read == "state" {
+                    flow.rig.worker.on_review_state(Err(failed()));
+                } else {
+                    flow.rig.worker.on_review_state(Ok(ReviewState::Done));
+                    flow.rig.worker.on_factory_file(Err(failed()));
+                }
+            };
+            for pass in 1..UNSEEN_PASSES {
+                queue(&flow);
+                assert_eq!(flow.go(), GateStep::Running, "{read} pass {pass}");
+                assert_eq!(
+                    step_count(&flow.rig, &flow.run, "review-could-not-run "),
+                    0,
+                    "{read} pass {pass}"
+                );
+            }
+            assert!(flow.rig.worker.review_starts().len() == 1, "{read}");
+            queue(&flow);
+            flow.go();
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "review-could-not-run "),
+                1,
+                "{read}: {:?}",
+                flow.rig.events(&flow.run)
+            );
+            assert_eq!(flow.rounds(), 0, "{read}");
+        }
+    }
+
+    #[test]
     fn a_review_session_is_a_review_running_and_not_a_gate_session_running() {
         let mut flow = Flow::ci();
         flow.started();

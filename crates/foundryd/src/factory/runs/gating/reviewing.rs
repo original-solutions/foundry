@@ -208,15 +208,24 @@ impl Gate<'_, '_> {
                 self.could_not_run_as(ReqKind::Review, log, attempt, req.k, &why, None)
             }
             Ok(ReviewState::Done) => self.read_review_result(&req, gate_req, workspace, turn),
-            Err(error) => self.could_not_run_as(
-                ReqKind::Review,
-                log,
-                attempt,
-                req.k,
+            Err(error) => self.read_waits(
+                &req,
                 &format!("the review session's state could not be read: {error}"),
-                None,
             ),
         }
+    }
+
+    fn read_waits(&self, req: &Req, why: &str) -> Result<GateStep, RunError> {
+        self.write(
+            &Step::GateUnseen { k: req.k },
+            "gate-unseen",
+            Some(req.attempt),
+        )?;
+        if req.unseen + 1 < super::UNSEEN_PASSES {
+            return Ok(GateStep::Running);
+        }
+        let (_, log) = self.fresh()?;
+        self.could_not_run_as(ReqKind::Review, &log, req.attempt, req.k, why, None)
     }
 
     fn session_machine_gone(&self, req: &Req, log: &Log) -> Result<GateStep, RunError> {
@@ -324,13 +333,9 @@ impl Gate<'_, '_> {
             Ok(read) => read,
             Err(WorkerError::Unreachable(_)) => return self.session_machine_gone(req, &log),
             Err(error) => {
-                return self.could_not_run_as(
-                    ReqKind::Review,
-                    &log,
-                    req.attempt,
-                    req.k,
+                return self.read_waits(
+                    req,
                     &format!("the review result could not be read: {error}"),
-                    None,
                 );
             }
         };

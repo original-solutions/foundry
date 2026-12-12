@@ -2433,14 +2433,17 @@ mod review_session {
 
     struct Held {
         prepares: std::sync::atomic::AtomicUsize,
+        sessions: Arc<crate::sessions::Sessions>,
+        ends_at_prepare: std::sync::Mutex<Vec<u64>>,
     }
 
     impl crate::api::review_round::RoundHost for Held {
         fn prepare(
             &self,
-            _: WorkspaceId,
+            workspace: WorkspaceId,
             _: crate::workspaces::ReviewSetup,
         ) -> BoxFuture<'static, Result<Option<std::path::PathBuf>, String>> {
+            crate::sync::lock(&self.ends_at_prepare).push(self.sessions.factory_ends(workspace));
             self.prepares
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Box::pin(futures::future::pending())
@@ -2472,6 +2475,8 @@ mod review_session {
         let mut api = api(dir);
         let held = Arc::new(Held {
             prepares: std::sync::atomic::AtomicUsize::new(0),
+            sessions: api.sessions.clone(),
+            ends_at_prepare: std::sync::Mutex::default(),
         });
         api.rounds = crate::api::review_round::Rounds::new(held.clone());
         let id = WorkspaceId::random();
@@ -2539,6 +2544,23 @@ mod review_session {
             api.rounds.state(id, HEAD),
             crate::factory::worker::ReviewState::Lost
         );
+    }
+
+    #[tokio::test]
+    async fn a_review_start_ends_the_workspaces_factory_sessions_before_prepare_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, held, id) = owned(dir.path());
+        assert_eq!(api.sessions.factory_ends(id), 0);
+        let (status, said) =
+            answer(&api, Worker::Review(id), start_body(HEAD, TOKEN, "opus")).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+        for _ in 0..100 {
+            if prepares(&held) == 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(*crate::sync::lock(&held.ends_at_prepare), [1]);
     }
 
     #[tokio::test]
