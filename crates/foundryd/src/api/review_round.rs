@@ -1442,5 +1442,17 @@ mod tests {
             assert_eq!(seen.len, SEEN_CAP + 10);
             assert_eq!(seen.head.len(), usize::try_from(SEEN_CAP).unwrap());
         }
+
+        #[test]
+        fn a_report_or_status_that_is_not_a_regular_file_is_never_read() {
+            let dir = tempfile::tempdir().unwrap();
+            let out = dir.path().join(REVIEW_OUT);
+            std::fs::create_dir_all(&out).unwrap();
+            for name in ["report.md", "status.json"] {
+                nix::unistd::mkfifo(&out.join(name), nix::sys::stat::Mode::S_IRWXU).unwrap();
+            }
+            assert!(plain_file(dir.path(), REPORT).is_none());
+            assert!(plain_file(dir.path(), &format!("{REVIEW_OUT}/status.json")).is_none());
+        }
     }
 }
