@@ -442,7 +442,7 @@ const STAY_ON_BRANCH: &str = "Stay on the branch the worktree was launched on: n
 
 const GATE_SENTENCE: &str = "runs its own gate after your draft PR.";
 
-const REVIEW_LINE: &str = "The factory reviews this pull request with review-gate after its gate passes. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`.";
+const REVIEW_LINE: &str = "The factory's gate session checks the acceptance criteria. The suite and review-gate run outside your session. Do not run `factory.gate`. Do not run the persona panel. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`.";
 
 pub fn reviewed(message: Message, review_gate: bool) -> Message {
     let Some(body) = message.body.as_deref().filter(|_| review_gate) else {

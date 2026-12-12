@@ -2710,7 +2710,7 @@ mod tests {
                 assert_eq!(sent, messages::reviewed(base, on));
                 let body = sent.body.unwrap_or_default();
                 assert_eq!(
-                    body.contains("The factory reviews this pull request with review-gate"),
+                    body.contains("The suite and review-gate run outside your session."),
                     on,
                     "{body}"
                 );

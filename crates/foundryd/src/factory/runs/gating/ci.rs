@@ -297,7 +297,7 @@ impl Gate<'_, '_> {
         self.ci_moved(seen, log, wait, &now)
     }
 
-    fn ci_unread(
+    pub(super) fn ci_unread(
         &self,
         log: &Log,
         attempt: u32,
@@ -316,7 +316,10 @@ impl Gate<'_, '_> {
 
     fn wait_ran_out(&self, log: &Log, attempt: u32) -> Result<bool, RunError> {
         let minutes = self.ctx.config.limits.checks_minutes;
-        let waited = match self.wait_reading(log.checks_wait)? {
+        let since = log
+            .checks_wait
+            .or_else(|| log.ci_of(attempt).map(|wait| wait.since));
+        let waited = match self.wait_reading(since)? {
             Ok(waited) => waited,
             Err((generation, now)) => {
                 self.write(

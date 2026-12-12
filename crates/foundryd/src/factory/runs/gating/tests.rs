@@ -11404,6 +11404,19 @@ mod gate_session_in_ci {
         }
     }
 
+    pub(super) fn pushed(hub: &Hub, round: u32) -> String {
+        let head = format!("{round:040x}");
+        hub.set_head(&head);
+        head
+    }
+
+    pub(super) fn receipt_on(text: &str, head: &str) -> FileRead {
+        FileRead {
+            head: head.into(),
+            ..receipt(text)
+        }
+    }
+
     pub(super) fn green(hub: &Hub) {
         hub.set_runs(
             HEAD,
@@ -11855,7 +11868,9 @@ mod gate_session_in_ci {
             let turn = u64::from(round);
             rig.worker.on_create(Ok(gate_ws(round)));
             rig.worker.on_start_session(Ok(gsession(round)));
+            let mut head = HEAD.to_owned();
             if round > 1 {
+                head = pushed(&hub, round);
                 reported_again(&mut rig, &run, &hub, turn);
             }
             view_at(&mut rig, &run, SessionState::Idle, None, None, turn);
@@ -11868,7 +11883,7 @@ mod gate_session_in_ci {
                 None,
                 turn,
             );
-            rig.worker.on_factory_file(Ok(receipt(FAILING)));
+            rig.worker.on_factory_file(Ok(receipt_on(FAILING, &head)));
             last = go(&rig, &run);
         }
         assert!(matches!(last, GateStep::Stuck { .. }), "{last:?}");
@@ -13320,7 +13335,7 @@ mod gate_session_retries_writes_and_waits {
 
 mod gate_session_stuck_ends_before_finishing {
     use super::gate_session_in_ci::{
-        FAILING, gsession, idle, on, placed, receipt, starts, view, view_at,
+        FAILING, gsession, idle, on, placed, pushed, receipt, starts, view, view_at,
     };
     use super::gate_session_retries_writes_and_waits::{
         ended, fifth_and_stuck_path_failed, stuck_code,
@@ -13400,6 +13415,7 @@ mod gate_session_stuck_ends_before_finishing {
             rig.worker.on_create(Ok(gate_ws(round)));
             rig.worker.on_start_session(Ok(gsession(round)));
             if round > 1 {
+                pushed(hub, round);
                 reported_again(rig, run, hub, turn);
             }
             view_at(rig, run, SessionState::Idle, None, None, turn);

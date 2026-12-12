@@ -929,6 +929,8 @@ struct Log {
     ci: Vec<(CiWaiting, usize)>,
     saved: Vec<SavedRound>,
     review_passed: BTreeSet<u32>,
+    posted: Option<(u32, String)>,
+    reread: BTreeSet<u32>,
 }
 
 /// The state a `checks_read` line writes for `state`.
@@ -1002,6 +1004,7 @@ fn failed_names(checks: &[CheckStatus]) -> Vec<String> {
 
 /// What an attempt gated in CI could not read, in the stuck comment of a wait GitHub never
 /// answered.
+const DONE_AGAIN: &str = "the session reported the same commit again after the gate sent it back";
 const CI_UNREAD_PULL: &str = "the pull request";
 const CI_UNREAD_CHECKS: &str = "the required checks";
 
@@ -1112,6 +1115,11 @@ impl Log {
                         log.step(&step);
                     }
                 }
+                names::CHECKS_READ => {
+                    if let Some(Event::ChecksRead { sha, checks }) = decoded() {
+                        log.checks_read(&sha, &checks);
+                    }
+                }
                 _ => {}
             }
         }
@@ -1185,6 +1193,32 @@ impl Log {
                             .is_some_and(|kind| Kind::of(kind) == Some(Kind::Review))
                 })
                 .map(|round| round.saved.open),
+        }
+    }
+
+    fn gated_head(&self, attempt: u32) -> Option<&str> {
+        let reqs = self
+            .all_reqs()
+            .filter(|(_, req)| req.attempt == attempt)
+            .map(|(_, req)| req.sha.as_str());
+        let ci = self
+            .ci
+            .iter()
+            .filter(|(wait, _)| wait.attempt == attempt)
+            .map(|(wait, _)| wait.sha.as_str());
+        reqs.chain(ci).last()
+    }
+
+    fn checks_read(&mut self, sha: &str, checks: &[CheckRead]) {
+        let Some((attempt, posted)) = &self.posted else {
+            return;
+        };
+        let green = !checks.is_empty()
+            && checks
+                .iter()
+                .all(|check| check.state == state_name(CheckState::Passed));
+        if green && posted.eq_ignore_ascii_case(sha) {
+            self.reread.insert(*attempt);
         }
     }
 
@@ -1554,6 +1588,11 @@ impl Log {
             }
             Step::ReviewPassed { k } => {
                 self.review_passed.insert(k);
+                let posted = self
+                    .all_reqs()
+                    .find(|(_, req)| req.k == k)
+                    .map(|(_, req)| (req.attempt, req.sha.clone()));
+                self.posted = posted;
             }
         }
     }
@@ -2305,6 +2344,14 @@ impl Gate<'_, '_> {
             return Err(RunError::Invalid(
                 "the project config names no gate command".into(),
             ));
+        }
+        if latest > 0 && attempt == latest + 1 && self.done_again(seen, log, latest, &head) {
+            let spend = log
+                .tally(attempt)
+                .spend(gate_spend::Event::DoneAgain, &self.ctx.config.limits);
+            if let Some(stuck) = spend.stuck {
+                return self.stuck(stuck.reason(), Stop::new(DONE_AGAIN));
+            }
         }
         // GitHub already says the head conflicts: the attempt failed, with no gate or slot.
         if pull.mergeable == Mergeable::Conflicting {
@@ -3234,10 +3281,17 @@ impl Gate<'_, '_> {
         };
         let local_session =
             self.ctx.config.review_gate && !ci && log.session_req(pass.attempt).is_some();
+        let reread = self.rereads(log, pass);
         let wanted = !required.is_empty()
             && !local_session
-            && seen.checks_passed.as_deref() != Some(&pass.sha);
-        let pull = self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr)?;
+            && (reread || seen.checks_passed.as_deref() != Some(&pass.sha));
+        let pull = match self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr) {
+            Ok(pull) => pull,
+            Err(error) if reread => {
+                return self.ci_unread(log, pass.attempt, CI_UNREAD_PULL, error);
+            }
+            Err(error) => return Err(error.into()),
+        };
         // The binding is not looked at again after a recorded pass, as in the runner (gating.ts,
         // `gate`); only a moved head is gated again (the spec's one departure here).
         let Some(pull) = pull.filter(|pull| pull.open) else {
@@ -3256,6 +3310,9 @@ impl Gate<'_, '_> {
             return self.reviewed_or_finished(pass, turn, slots);
         }
         let attempt = pass.attempt;
+        if reread && pull.mergeable == Mergeable::Conflicting {
+            return self.conflicted(seen, attempt, pull, turn);
+        }
         // A failed check of a pass gated in CI is also its failing line, as in its wait.
         let lines_of = |failed: Vec<String>| if ci { failed } else { Vec::new() };
         // A decision on record stands.
@@ -3278,7 +3335,15 @@ impl Gate<'_, '_> {
         {
             return self.checks_ran_out(timed.missing);
         }
-        let checks = self.read_checks(ci, &pass.sha, required)?;
+        let checks = if reread {
+            let tracker = self.ctx.tracker()?;
+            match tracker.actions_checks(self.ctx.repo(), &pass.sha, required) {
+                Ok(checks) => checks,
+                Err(error) => return self.ci_unread(log, attempt, CI_UNREAD_CHECKS, error),
+            }
+        } else {
+            self.read_checks(ci, &pass.sha, required)?
+        };
         let read = checks_read(&pass.sha, &checks, ci);
         match checks_say(&checks) {
             ChecksSay::Failed => {
@@ -3298,6 +3363,35 @@ impl Gate<'_, '_> {
             }
             ChecksSay::Waiting => self.checks_pending(log, attempt, &checks, read),
         }
+    }
+
+    fn done_again(&self, seen: &Seen, log: &Log, prev: u32, head: &str) -> bool {
+        let sent_back = |kind: Kind| {
+            matches!(
+                kind,
+                Kind::Receipt | Kind::Checks | Kind::Command | Kind::Review
+            )
+        };
+        self.ctx.config.review_gate
+            && seen.sent_back_attempts.contains(&prev)
+            && log.session_req(prev).is_some()
+            && log
+                .failing
+                .get(&prev)
+                .and_then(|kind| Kind::of(kind))
+                .is_some_and(sent_back)
+            && log
+                .gated_head(prev)
+                .is_some_and(|gated| gated.eq_ignore_ascii_case(head))
+    }
+
+    fn rereads(&self, log: &Log, pass: &PassRecord) -> bool {
+        self.ctx.config.review_gate
+            && log.is_ci(pass.attempt)
+            && log.session_req(pass.attempt).is_some()
+            && log.passed_review(pass.attempt, &pass.sha).is_some()
+            && !log.reread.contains(&pass.attempt)
+            && !log.ready_marked.contains(&pass.attempt)
     }
 
     /// A required check of attempt `attempt` failed: it goes back to the session once it can take
