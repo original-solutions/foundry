@@ -1432,6 +1432,24 @@ exit 0
         fixture_with(&[], |ws| fs::write(ws.join("b.txt"), "b\n").unwrap())
     }
 
+    fn common_dir(f: &Fixture) -> PathBuf {
+        let common = PathBuf::from(git(&f.ws, &["rev-parse", "--git-common-dir"]));
+        if common.is_absolute() {
+            common
+        } else {
+            f.ws.join(common)
+        }
+    }
+
+    fn real_git() -> String {
+        let found = Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap()
+            .stdout;
+        String::from_utf8(found).unwrap().trim().to_string()
+    }
+
     impl Fixture {
         fn request(&self) -> serde_json::Value {
             json!({
@@ -2196,16 +2214,7 @@ exit 0
         fn git_runs_with_no_token_no_hook_and_the_hardened_config_and_the_cli_with_hooks_off() {
             let f = fixture();
             f.done();
-            let real = String::from_utf8(
-                Command::new("sh")
-                    .args(["-c", "command -v git"])
-                    .output()
-                    .unwrap()
-                    .stdout,
-            )
-            .unwrap()
-            .trim()
-            .to_string();
+            let real = real_git();
             let log = f.stub.join("git.log");
             let wrapper = f.stub.join("bin").join("git");
             fs::write(
@@ -2218,13 +2227,7 @@ exit 0
             .unwrap();
             fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
             let ran = f.stub.join("hook.ran");
-            let hooks = PathBuf::from(git(&f.ws, &["rev-parse", "--git-common-dir"]));
-            let hooks = if hooks.is_absolute() {
-                hooks
-            } else {
-                f.ws.join(hooks)
-            }
-            .join("hooks");
+            let hooks = common_dir(&f).join("hooks");
             fs::create_dir_all(&hooks).unwrap();
             let hook = hooks.join("reference-transaction");
             fs::write(
@@ -2307,15 +2310,6 @@ exit 0
             let (code, _) = g.run();
             assert_eq!(code, FILE_CHANGED);
             assert!(g.calls().is_empty(), "{:?}", g.calls());
-        }
-
-        fn common_dir(f: &Fixture) -> PathBuf {
-            let common = PathBuf::from(git(&f.ws, &["rev-parse", "--git-common-dir"]));
-            if common.is_absolute() {
-                common
-            } else {
-                f.ws.join(common)
-            }
         }
 
         #[test]
@@ -3596,16 +3590,7 @@ exit 0
         }
 
         fn wrap_git(f: &Fixture) -> PathBuf {
-            let real_git = String::from_utf8(
-                Command::new("sh")
-                    .args(["-c", "command -v git"])
-                    .output()
-                    .unwrap()
-                    .stdout,
-            )
-            .unwrap()
-            .trim()
-            .to_string();
+            let real_git = real_git();
             let log = f.stub.join("git.log");
             let wrapper = f.stub.join("bin").join("git");
             fs::write(
@@ -3630,15 +3615,6 @@ exit 0
 
         fn fetches(lines: &[Vec<String>]) -> Vec<&Vec<String>> {
             lines.iter().filter(|l| l[6].contains(" fetch ")).collect()
-        }
-
-        fn common(f: &Fixture) -> PathBuf {
-            let common = PathBuf::from(git(&f.ws, &["rev-parse", "--git-common-dir"]));
-            if common.is_absolute() {
-                common
-            } else {
-                f.ws.join(common)
-            }
         }
 
         fn marker(f: &Fixture, name: &str) -> PathBuf {
@@ -3837,7 +3813,7 @@ exit 0
         #[test]
         fn a_grafts_file_in_the_clone_leaves_the_true_diff() {
             sees_the_true_diff(|f| {
-                let info = common(f).join("info");
+                let info = common_dir(f).join("info");
                 fs::create_dir_all(&info).unwrap();
                 fs::write(info.join("grafts"), format!("{}\n", f.head)).unwrap();
             });
@@ -3857,7 +3833,7 @@ exit 0
                 let script = script.to_str().unwrap();
                 git(&f.ws, &["config", "diff.external", script]);
                 git(&f.ws, &["config", "diff.evil.textconv", script]);
-                let info = common(f).join("info");
+                let info = common_dir(f).join("info");
                 fs::create_dir_all(&info).unwrap();
                 fs::write(info.join("attributes"), "* diff=evil\n").unwrap();
             });
@@ -3867,7 +3843,7 @@ exit 0
         fn hooks_in_the_clone_never_run() {
             sees_the_true_diff(|f| {
                 let script = marker(f, "hook");
-                for dir in [common(f).join("hooks"), f.stub.join("hooks")] {
+                for dir in [common_dir(f).join("hooks"), f.stub.join("hooks")] {
                     fs::create_dir_all(&dir).unwrap();
                     for name in [
                         "post-checkout",
@@ -3895,7 +3871,7 @@ exit 0
         #[test]
         fn a_head_tree_overwritten_with_the_base_tree_exits_three_and_posts_nothing() {
             let f = fixture();
-            let objects = common(&f).join("objects");
+            let objects = common_dir(&f).join("objects");
             let loose = |sha: &str| objects.join(&sha[..2]).join(&sha[2..]);
             let head_tree = git(&f.ws, &["rev-parse", &format!("{}^{{tree}}", f.head)]);
             let base_tree = git(&f.ws, &["rev-parse", &format!("{}^^{{tree}}", f.head)]);
@@ -3931,16 +3907,7 @@ exit 0
             let f = fixture();
             f.done();
             let base = base(&f);
-            let real_git = String::from_utf8(
-                Command::new("sh")
-                    .args(["-c", "command -v git"])
-                    .output()
-                    .unwrap()
-                    .stdout,
-            )
-            .unwrap()
-            .trim()
-            .to_string();
+            let real_git = real_git();
             let wrapper = f.stub.join("bin").join("git");
             fs::write(
                 &wrapper,
@@ -3967,7 +3934,7 @@ exit 0
                 fs::write(ws.join("b.txt"), "b\n").unwrap();
             });
             let base = base(&f);
-            fs::write(common(&f).join("shallow"), format!("{base}\n")).unwrap();
+            fs::write(common_dir(&f).join("shallow"), format!("{base}\n")).unwrap();
             f.done();
             let output = child(&f, "prepare", &with_base(&f, &base), &tree(&f));
             assert_eq!(output.status.code(), Some(i32::from(DIFF_FAILED)));
