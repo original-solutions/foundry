@@ -7919,7 +7919,8 @@ mod settled_expiry {
     }
 
     #[tokio::test]
-    async fn an_ended_session_whose_terminal_is_still_there_is_not_deleted_and_its_terminal_stays() {
+    async fn an_ended_session_whose_terminal_is_still_there_is_not_deleted_and_its_terminal_stays()
+    {
         let t = Expiring::new();
         let (id, worktree) = t.workspace().await;
         let terminal = t.setup.sleeper(id, &worktree).await;

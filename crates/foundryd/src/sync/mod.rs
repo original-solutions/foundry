@@ -646,13 +646,14 @@ fn tell(changed: &watch::Sender<u64>) {
     changed.send_modify(|n| *n = n.wrapping_add(1));
 }
 
-/// `record` as a machine shows it: a session or terminal whose owner is offline is
-/// unreachable.
 pub(crate) fn as_seen(record: AnyRecord, online: &BTreeSet<MachineId>) -> AnyRecord {
     if online.contains(&record.owner()) {
         return record;
     }
     match record {
+        AnyRecord::Session(r) if r.body.state.is_ended() && r.body.conversation.is_some() => {
+            AnyRecord::Session(r)
+        }
         AnyRecord::Session(mut r) => {
             r.body.state = SessionState::Unreachable;
             r.body.since = None;

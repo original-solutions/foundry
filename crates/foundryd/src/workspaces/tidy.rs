@@ -35,6 +35,7 @@ const MADE_AGAIN: [&str; 9] = [
 pub trait Running: Send + Sync {
     fn factory_sessions(&self) -> Vec<SessionId>;
     fn at_rest(&self, session: SessionId) -> bool;
+    fn expire_settled(&self) -> futures::future::BoxFuture<'_, ()>;
 }
 
 impl Running for Sessions {
@@ -44,6 +45,12 @@ impl Running for Sessions {
 
     fn at_rest(&self, session: SessionId) -> bool {
         Sessions::at_rest(self, session)
+    }
+
+    fn expire_settled(&self) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(async move {
+            Sessions::expire_settled(self).await;
+        })
     }
 }
 
@@ -114,6 +121,7 @@ impl Tidy {
     }
 
     pub async fn pass(&mut self) {
+        self.running.expire_settled().await;
         let found = match self.quiet_workspaces().await {
             Ok(found) => found,
             Err(error) => {
