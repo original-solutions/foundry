@@ -1045,6 +1045,354 @@ async fn a_worktree_removed_by_hand_still_archives() {
     );
 }
 
+mod restore {
+    use super::*;
+
+    struct Archived {
+        id: WorkspaceId,
+        folder: PathBuf,
+        clone: PathBuf,
+        branch: String,
+        tip: String,
+        record: Record<Workspace>,
+    }
+
+    async fn archived(setup: &Setup, remote: &Remote, name: &str) -> Archived {
+        let id = setup.create(remote, "main", name).await;
+        let folder = setup.folder_of(remote.project, id);
+        git(
+            &folder,
+            &["commit", "-q", "--allow-empty", "-m", "only on the branch"],
+        );
+        setup.workspaces.archive(id, true).await.unwrap();
+        assert!(!folder.exists());
+        let clone = setup.clone_of(remote.project);
+        let branch = setup.body(id).branch;
+        let tip = git(&clone, &["rev-parse", &format!("refs/heads/{branch}")]);
+        let record = setup.record(id).unwrap();
+        assert!(record.deleted);
+        Archived {
+            id,
+            folder,
+            clone,
+            branch,
+            tip,
+            record,
+        }
+    }
+
+    async fn restore(
+        setup: &Setup,
+        id: WorkspaceId,
+        folder: &Path,
+    ) -> Result<Restored, WorkspaceError> {
+        setup
+            .workspaces
+            .restore(id, Some(folder.to_string_lossy().into_owned()))
+            .await
+    }
+
+    async fn refused(setup: &Setup, gone: &Archived, folder: Option<&Path>) -> Refusal {
+        let folder = folder.map(|f| f.to_string_lossy().into_owned());
+        let answer = setup.workspaces.restore(gone.id, folder).await.unwrap();
+        let Restored::Refused(refusal) = answer else {
+            panic!("restored: {answer:?}");
+        };
+        assert_eq!(setup.record(gone.id).unwrap(), gone.record);
+        assert_eq!(
+            git(
+                &gone.clone,
+                &["rev-parse", &format!("refs/heads/{}", gone.branch)]
+            ),
+            gone.tip
+        );
+        refusal
+    }
+
+    #[tokio::test]
+    async fn an_archived_workspace_comes_back_at_its_folder_under_its_id_on_its_branch() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "back").await;
+
+        let answer = restore(&setup, gone.id, &gone.folder).await.unwrap();
+
+        assert_eq!(answer, Restored::Ready);
+        let record = setup.record(gone.id).unwrap();
+        assert!(!record.deleted);
+        assert!(record.version > gone.record.version, "{record:?}");
+        assert_eq!(record.body.setup, None);
+        assert_eq!(record.body.name, gone.record.body.name);
+        assert_eq!(record.body.branch, gone.record.body.branch);
+        assert_eq!(record.body.base, gone.record.body.base);
+        assert_eq!(git(&gone.folder, &["rev-parse", "HEAD"]), gone.tip);
+        assert_eq!(
+            git(&gone.folder, &["branch", "--show-current"]).trim(),
+            gone.branch
+        );
+    }
+
+    #[tokio::test]
+    async fn a_p1_workspace_comes_back_at_its_old_branch_named_folder() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let (id, legacy) = setup.p1_workspace(&remote, "oldstyle").await;
+        setup.workspaces.archive(id, true).await.unwrap();
+        let before = setup.record(id).unwrap();
+        assert!(before.deleted && !legacy.exists());
+
+        let answer = restore(&setup, id, &legacy).await.unwrap();
+
+        assert_eq!(answer, Restored::Ready);
+        assert!(legacy.join("README.md").exists());
+        assert!(!setup.folder_of(remote.project, id).exists());
+        assert!(!setup.record(id).unwrap().deleted);
+    }
+
+    #[tokio::test]
+    async fn a_workspace_without_a_branch_is_refused() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let sha = setup.remote_at(&remote, "refs/heads/main");
+        let id = setup
+            .make(&remote, "adrift", commit_of(&sha), Provision::None, None)
+            .await
+            .unwrap();
+        let folder = setup.folder_of(remote.project, id);
+        setup.workspaces.archive(id, true).await.unwrap();
+        let clone = setup.clone_of(remote.project);
+        let gone = Archived {
+            id,
+            folder: folder.clone(),
+            tip: git(&clone, &["rev-parse", "refs/heads/main"]),
+            clone,
+            branch: "main".into(),
+            record: setup.record(id).unwrap(),
+        };
+
+        assert_eq!(
+            refused(&setup, &gone, Some(&folder)).await,
+            Refusal::NoBranch
+        );
+        assert!(!folder.exists());
+    }
+
+    #[tokio::test]
+    async fn a_branch_that_is_gone_is_refused() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "lost").await;
+        git(
+            &gone.clone,
+            &["update-ref", "-d", &format!("refs/heads/{}", gone.branch)],
+        );
+
+        let answer = restore(&setup, gone.id, &gone.folder).await.unwrap();
+
+        assert_eq!(
+            answer,
+            Restored::Refused(Refusal::BranchGone(gone.branch.clone()))
+        );
+        assert_eq!(setup.record(gone.id).unwrap(), gone.record);
+        assert!(!gone.folder.exists());
+    }
+
+    #[tokio::test]
+    async fn a_branch_checked_out_in_another_worktree_is_refused() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "taken-branch").await;
+        let elsewhere = setup.data.path().join("elsewhere");
+        git(
+            &gone.clone,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--",
+                elsewhere.to_str().unwrap(),
+                &gone.branch,
+            ],
+        );
+
+        assert_eq!(
+            refused(&setup, &gone, Some(&gone.folder)).await,
+            Refusal::BranchCheckedOut(gone.branch.clone())
+        );
+        assert!(!gone.folder.exists());
+    }
+
+    #[tokio::test]
+    async fn a_branch_a_live_workspace_holds_is_refused() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "shared-branch").await;
+        let holder = Workspace {
+            id: WorkspaceId::random(),
+            project: remote.project,
+            name: "holder".into(),
+            branch: gone.branch.to_uppercase(),
+            base: "main".into(),
+            setup: None,
+        };
+        setup.workspaces.inner.write_new(holder).await.unwrap();
+
+        assert!(matches!(
+            refused(&setup, &gone, Some(&gone.folder)).await,
+            Refusal::BranchCheckedOut(_)
+        ));
+        assert!(!gone.folder.exists());
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_is_taken_is_refused() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "occupied").await;
+        std::fs::create_dir_all(&gone.folder).unwrap();
+        std::fs::write(gone.folder.join("mine.txt"), "m").unwrap();
+
+        assert_eq!(
+            refused(&setup, &gone, Some(&gone.folder)).await,
+            Refusal::FolderTaken
+        );
+        assert_eq!(names_in(&gone.folder), vec!["mine.txt".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn a_project_removed_from_settings_is_refused() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "orphan").await;
+        {
+            let mut store = setup.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings.projects.retain(|p| p.id != remote.project);
+            assert!(store.apply_settings(settings).unwrap());
+        }
+
+        assert_eq!(
+            refused(&setup, &gone, Some(&gone.folder)).await,
+            Refusal::ProjectRemoved
+        );
+        assert!(!gone.folder.exists());
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_is_not_the_workspaces_is_refused() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "astray").await;
+        let elsewhere = setup.data.path().join("elsewhere");
+
+        assert_eq!(
+            refused(&setup, &gone, Some(&elsewhere)).await,
+            Refusal::FolderElsewhere
+        );
+        assert_eq!(refused(&setup, &gone, None).await, Refusal::FolderElsewhere);
+        let legacy = setup.legacy(remote.project, &gone.branch);
+        assert_eq!(
+            refused(&setup, &gone, Some(&legacy)).await,
+            Refusal::FolderElsewhere
+        );
+        assert!(!elsewhere.exists() && !legacy.exists() && !gone.folder.exists());
+    }
+
+    #[tokio::test]
+    async fn a_live_workspace_is_not_restored_again() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let id = setup.create(&remote, "main", "alive").await;
+        let folder = setup.folder_of(remote.project, id);
+        let before = setup.record(id).unwrap();
+
+        let answer = restore(&setup, id, &folder).await.unwrap();
+
+        assert_eq!(answer, Restored::Ready);
+        assert_eq!(setup.record(id).unwrap(), before);
+        assert!(folder.exists());
+    }
+
+    #[tokio::test]
+    async fn a_second_restore_of_one_workspace_changes_nothing() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "twice").await;
+        restore(&setup, gone.id, &gone.folder).await.unwrap();
+        let once = setup.record(gone.id).unwrap();
+
+        let answer = restore(&setup, gone.id, &gone.folder).await.unwrap();
+
+        assert_eq!(answer, Restored::Ready);
+        assert_eq!(setup.record(gone.id).unwrap(), once);
+    }
+
+    #[tokio::test]
+    async fn a_workspace_this_machine_never_had_is_unknown() {
+        let setup = Setup::new();
+        let id = WorkspaceId::random();
+        let error = restore(&setup, id, Path::new("/nowhere"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, WorkspaceError::Unknown(u) if u == id),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_record_write_takes_the_worktree_back_and_keeps_the_branch() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "unwritten").await;
+        setup.store.lock().unwrap().refuse_writes(true);
+
+        let error = restore(&setup, gone.id, &gone.folder).await.unwrap_err();
+
+        setup.store.lock().unwrap().refuse_writes(false);
+        assert!(matches!(error, WorkspaceError::Store(_)), "{error:?}");
+        assert!(!gone.folder.exists());
+        assert_eq!(
+            git(
+                &gone.clone,
+                &["rev-parse", &format!("refs/heads/{}", gone.branch)]
+            ),
+            gone.tip
+        );
+        assert_eq!(setup.record(gone.id).unwrap(), gone.record);
+        let worktrees = git(&gone.clone, &["worktree", "list", "--porcelain"]);
+        assert!(!worktrees.contains(&gone.id.to_string()), "{worktrees}");
+    }
+
+    #[tokio::test]
+    async fn a_restore_that_stopped_before_its_record_write_is_finished_over_its_worktree() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "halfway").await;
+        git(
+            &gone.clone,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--",
+                gone.folder.to_str().unwrap(),
+                &gone.branch,
+            ],
+        );
+        std::fs::write(gone.folder.join("kept.txt"), "k").unwrap();
+
+        let answer = restore(&setup, gone.id, &gone.folder).await.unwrap();
+
+        assert_eq!(answer, Restored::Ready);
+        let record = setup.record(gone.id).unwrap();
+        assert!(!record.deleted && record.version > gone.record.version);
+        assert!(gone.folder.join("kept.txt").exists());
+        assert_eq!(git(&gone.folder, &["rev-parse", "HEAD"]), gone.tip);
+    }
+}
+
 /// The folder an archive moves a worktree into before it deletes it.
 fn removing(setup: &Setup) -> PathBuf {
     setup.data.path().join("removing")

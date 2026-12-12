@@ -2756,4 +2756,116 @@ mod unsettle {
         let (status, answer) = on_a.post(&path, None).await;
         assert_eq!(status, 404, "{answer}");
     }
+
+    #[tokio::test]
+    async fn a_resume_after_its_workspace_was_archived_restores_the_worktree_and_starts_on_b() {
+        let fleet = Fleet::start(3);
+        let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+        let remotes = tempfile::tempdir().unwrap();
+        let project = project(&fleet, remotes.path());
+        let on_a = Served::of(a).await;
+        let on_b = Served::scripted(b, "- wait_input\n").await;
+        b.peers.serve_calls(on_b.addr, foundryd::api::carries);
+        hears(&a.peers, b.id).await;
+
+        let transcript = on_b.data.path().join("conv-far.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let transcript = transcript.to_string_lossy().into_owned();
+        std::fs::write(
+            on_b.data.path().join("script.yaml"),
+            format!(
+                "
+- hook: {{event: SessionStart}}
+- hook: {{event: UserPromptSubmit, session_id: conv-far, transcript_path: '{transcript}'}}
+- sleep_ms: 500
+- exit: 0
+"
+            ),
+        )
+        .unwrap();
+
+        let made = json!({"project": project, "base": "main", "name": "far work", "machine": b.id});
+        let (status, answer) = on_a.post("/api/workspaces", Some(made)).await;
+        assert_eq!(status, 201, "{answer}");
+        let workspace = WorkspaceId(id_of(&answer).parse().unwrap());
+        let path = format!("/api/workspaces/{workspace}/sessions");
+        let (status, answer) = on_a.post(&path, Some(json!({"model": "test-model"}))).await;
+        assert_eq!(status, 201, "{answer}");
+        let session = SessionId(id_of(&answer).parse().unwrap());
+
+        let ended = |r: &AnyRecord| {
+            matches!(r, AnyRecord::Session(s) if s.body.id == session
+                && s.body.state.is_ended()
+                && s.body.conversation.as_deref() == Some("conv-far"))
+        };
+        until(WAIT, "the session ends with its conversation", || {
+            b.held(ended).is_some()
+        })
+        .await;
+        let Some(AnyRecord::Session(record)) = b.held(ended) else {
+            unreachable!()
+        };
+        let old_terminal = record.body.terminal;
+        let folder = std::path::PathBuf::from(record.body.folder.clone().unwrap());
+        let (status, answer) = on_a
+            .post(&format!("/api/terminals/{old_terminal}/close"), None)
+            .await;
+        assert_eq!(status, 204, "{answer}");
+        std::fs::write(on_b.data.path().join("script.yaml"), "- wait_input\n").unwrap();
+
+        let (status, answer) = on_a
+            .post(
+                &format!("/api/workspaces/{workspace}/archive"),
+                Some(json!({"force": true})),
+            )
+            .await;
+        assert_eq!(status, 204, "{answer}");
+        let archived = |r: &AnyRecord| matches!(r, AnyRecord::Workspace(w) if w.body.id == workspace && w.deleted);
+        until(WAIT, "A and B hold the workspace archived", || {
+            a.held(archived).is_some() && b.held(archived).is_some()
+        })
+        .await;
+        let Some(AnyRecord::Workspace(gone)) = b.held(archived) else {
+            unreachable!()
+        };
+        assert!(!folder.exists(), "{}", folder.display());
+
+        let path = format!("/api/sessions/{session}/unsettle");
+        let (status, answer) = on_a.post(&path, None).await;
+        assert_eq!(status, 200, "{answer}");
+        let terminal = TerminalId(answer["terminal"].as_str().unwrap().parse().unwrap());
+
+        let live = |r: &AnyRecord| matches!(r, AnyRecord::Workspace(w) if w.body.id == workspace && !w.deleted);
+        let Some(AnyRecord::Workspace(back)) = b.held(live) else {
+            panic!("B holds the workspace live again")
+        };
+        assert_eq!(back.owner, b.id);
+        assert!(back.version > gone.version, "{back:?} after {gone:?}");
+        assert_eq!(back.body.setup, None);
+        assert_eq!(back.body.branch, gone.body.branch);
+        assert!(folder.exists(), "{}", folder.display());
+        let on_branch = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&folder)
+            .args(["rev-parse", "--abbrev-ref", "HEAD"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&on_branch.stdout).trim(),
+            gone.body.branch
+        );
+        let resumed = |r: &AnyRecord| matches!(r, AnyRecord::Session(s) if s.body.resumed_from == Some(session) && !s.deleted);
+        let Some(AnyRecord::Session(new)) = b.held(resumed) else {
+            panic!("B holds the new session")
+        };
+        assert_eq!(new.owner, b.id);
+        assert_eq!(new.body.terminal, terminal);
+        assert_eq!(new.body.workspace, workspace);
+        assert_eq!(new.body.folder, record.body.folder);
+        assert_eq!(new.body.conversation.as_deref(), Some("conv-far"));
+        until(WAIT, "A holds the restored workspace", || {
+            a.held(live).is_some()
+        })
+        .await;
+    }
 }

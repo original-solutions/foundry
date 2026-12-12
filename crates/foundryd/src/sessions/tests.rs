@@ -4057,15 +4057,40 @@ mod unsettle {
     async fn unsettle(f: &Fixture, id: SessionId) -> Result<Unsettled, SessionError> {
         let worktree = f.worktree.path().to_path_buf();
         f.sessions
-            .unsettle(id, |resume| async move {
+            .unsettle(id, no_restore, |resume| async move {
                 f.sessions.start_resumed(&worktree, &resume).await
             })
             .await
     }
 
+    async fn no_restore(
+        _: WorkspaceId,
+        _: Option<String>,
+    ) -> Result<Result<(), String>, SessionError> {
+        panic!("nothing is restored");
+    }
+
+    fn revive(f: &Fixture, id: WorkspaceId) {
+        let mut store = f.store.lock().unwrap();
+        let mut record = store.workspace(id).unwrap().unwrap();
+        record.version = store.own_next_version().unwrap();
+        record.deleted = false;
+        store.apply(&AnyRecord::Workspace(record), f.me).unwrap();
+    }
+
+    fn workspace_deleted(f: &Fixture, id: WorkspaceId) -> bool {
+        f.store
+            .lock()
+            .unwrap()
+            .workspace(id)
+            .unwrap()
+            .unwrap()
+            .deleted
+    }
+
     async fn never_started(f: &Fixture, id: SessionId) -> Result<Unsettled, SessionError> {
         f.sessions
-            .unsettle(id, |_| async {
+            .unsettle(id, no_restore, |_| async {
                 panic!("nothing is started");
             })
             .await
@@ -4257,7 +4282,9 @@ mod unsettle {
 
         let outcome = f
             .sessions
-            .unsettle(old, |_| async { Err::<TerminalId, _>(SessionError::Ended) })
+            .unsettle(old, no_restore, |_| async {
+                Err::<TerminalId, _>(SessionError::Ended)
+            })
             .await;
 
         assert!(matches!(outcome, Err(SessionError::Ended)));
@@ -4411,20 +4438,176 @@ mod unsettle {
     }
 
     #[tokio::test]
-    async fn a_session_whose_workspace_was_archived_is_refused_and_kept() {
+    async fn a_session_whose_workspace_cannot_be_restored_is_refused_and_kept() {
         let f = Fixture::new(WAITS).await;
         let body = ended(&f);
         archive(&f, body.workspace);
         let old = settled(&f, body);
         let before = stored(&f, old);
 
-        assert!(matches!(
-            never_started(&f, old).await,
-            Ok(Unsettled::Archived)
-        ));
+        let outcome = f
+            .sessions
+            .unsettle(
+                old,
+                |_, _| async { Ok::<_, SessionError>(Err("the branch is gone".to_owned())) },
+                |_| async { panic!("nothing is started") },
+            )
+            .await;
 
+        assert_eq!(
+            outcome.unwrap(),
+            Unsettled::Unrestored("the branch is gone".into())
+        );
         assert_eq!(stored(&f, old), before);
         assert!(lock(&f.sessions.inner.unsettle).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_session_whose_workspace_was_archived_has_it_restored_at_its_folder_then_starts() {
+        let f = Fixture::new(WAITS).await;
+        let body = ended(&f);
+        let (workspace, folder) = (body.workspace, body.folder.clone());
+        archive(&f, workspace);
+        let old = settled(&f, body);
+        let worktree = f.worktree.path().to_path_buf();
+        let asked = Mutex::new(Vec::new());
+        let asked = &asked;
+        let fixture = &f;
+
+        let outcome = f
+            .sessions
+            .unsettle(
+                old,
+                |id, at| async move {
+                    lock(asked).push((id, at, workspace_deleted(fixture, id)));
+                    revive(fixture, id);
+                    Ok::<_, SessionError>(Ok(()))
+                },
+                |resume| async move { f.sessions.start_resumed(&worktree, &resume).await },
+            )
+            .await;
+
+        started(outcome);
+        assert_eq!(*lock(asked), vec![(workspace, folder, true)]);
+        assert!(!workspace_deleted(&f, workspace));
+        assert_eq!(replacements(&f, old).len(), 1);
+        assert_cleared_and_deleted(&f, old);
+    }
+
+    #[tokio::test]
+    async fn a_session_whose_workspace_is_live_never_asks_for_a_restore() {
+        let f = Fixture::new(WAITS).await;
+        let old = settled(&f, ended(&f));
+
+        started(unsettle(&f, old).await);
+
+        assert_eq!(replacements(&f, old).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_restore_that_fails_is_returned_and_the_old_record_kept() {
+        let f = Fixture::new(WAITS).await;
+        let body = ended(&f);
+        archive(&f, body.workspace);
+        let old = settled(&f, body);
+        let before = stored(&f, old);
+
+        let outcome = f
+            .sessions
+            .unsettle(
+                old,
+                |_, _| async { Err::<Result<(), String>, _>(SessionError::Ended) },
+                |_| async { panic!("nothing is started") },
+            )
+            .await;
+
+        assert!(matches!(outcome, Err(SessionError::Ended)), "{outcome:?}");
+        assert_eq!(stored(&f, old), before);
+        assert!(lock(&f.sessions.inner.unsettle).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_start_that_fails_after_a_restore_keeps_the_old_record_and_a_retry_only_starts() {
+        let f = Fixture::new(WAITS).await;
+        let body = ended(&f);
+        let workspace = body.workspace;
+        archive(&f, workspace);
+        let old = settled(&f, body);
+        let before = stored(&f, old);
+        let restores = Mutex::new(0);
+        let restores = &restores;
+        let fixture = &f;
+
+        let failed = f
+            .sessions
+            .unsettle(
+                old,
+                |id, _| async move {
+                    *lock(restores) += 1;
+                    revive(fixture, id);
+                    Ok::<_, SessionError>(Ok(()))
+                },
+                |_| async { Err::<TerminalId, _>(SessionError::Ended) },
+            )
+            .await;
+
+        assert!(matches!(failed, Err(SessionError::Ended)), "{failed:?}");
+        assert_eq!(stored(&f, old), before);
+        assert!(!workspace_deleted(&f, workspace));
+        assert!(replacements(&f, old).is_empty());
+
+        started(unsettle(&f, old).await);
+
+        assert_eq!(*lock(restores), 1);
+        assert_eq!(replacements(&f, old).len(), 1);
+        assert_cleared_and_deleted(&f, old);
+    }
+
+    #[tokio::test]
+    async fn two_settled_sessions_in_one_archived_workspace_restore_it_once() {
+        let f = Fixture::new(WAITS).await;
+        let first_body = ended(&f);
+        let workspace = first_body.workspace;
+        archive(&f, workspace);
+        let first = settled(&f, first_body);
+        let second = settled(
+            &f,
+            Session {
+                workspace,
+                conversation: Some("conv-b".into()),
+                ..ended(&f)
+            },
+        );
+        let restores = Mutex::new(0);
+        let restores = &restores;
+        let fixture = &f;
+        let mut terminals = Vec::new();
+
+        for old in [first, second] {
+            let worktree = f.worktree.path().to_path_buf();
+            let outcome = f
+                .sessions
+                .unsettle(
+                    old,
+                    |id, _| async move {
+                        *lock(restores) += 1;
+                        revive(fixture, id);
+                        Ok::<_, SessionError>(Ok(()))
+                    },
+                    |resume| async move { f.sessions.start_resumed(&worktree, &resume).await },
+                )
+                .await;
+            terminals.push(started(outcome));
+        }
+
+        assert_eq!(*lock(restores), 1);
+        assert_ne!(terminals[0], terminals[1]);
+        let one = replacements(&f, first);
+        let two = replacements(&f, second);
+        assert_eq!(one.len(), 1);
+        assert_eq!(two.len(), 1);
+        assert_eq!(one[0].body.conversation.as_deref(), Some("conv-a"));
+        assert_eq!(two[0].body.conversation.as_deref(), Some("conv-b"));
     }
 
     fn claude_with_conversation(f: &Fixture, transcript: &str, then: &str) {
@@ -4521,7 +4704,9 @@ mod unsettle {
 
         let outcome = f
             .sessions
-            .unsettle(old, |_| async { Err::<TerminalId, _>(SessionError::Ended) })
+            .unsettle(old, no_restore, |_| async {
+                Err::<TerminalId, _>(SessionError::Ended)
+            })
             .await;
 
         assert!(matches!(outcome, Err(SessionError::Ended)));
@@ -4608,7 +4793,7 @@ mod unsettle {
             let worktree = f.worktree.path().to_path_buf();
             let outcome = f
                 .sessions
-                .unsettle(old, |resume| async move {
+                .unsettle(old, no_restore, |resume| async move {
                     f.sessions.start_resumed(&worktree, &resume).await?;
                     Err::<TerminalId, _>(SessionError::Ended)
                 })
@@ -5322,7 +5507,7 @@ mod unsettle {
 
             let outcome = f
                 .sessions
-                .unsettle(third.id, |resume| async move {
+                .unsettle(third.id, no_restore, |resume| async move {
                     let terminal = fixture.sessions.start_resumed(&worktree, &resume).await?;
                     fixture.store.lock().unwrap().fail(Op::Apply("terminal"), 1);
                     Ok::<_, SessionError>(terminal)
