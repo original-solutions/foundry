@@ -4188,6 +4188,138 @@ exit 0
                 }
             }
 
+            fn failing(head: &str) -> [(u8, Canned); 3] {
+                let verdict = |status: &str| {
+                    json!({
+                        "status": status,
+                        "round": 2,
+                        "score": 3,
+                        "head": head,
+                        "counts": {"blocker": 0, "action": 0},
+                        "findings": [],
+                    })
+                    .to_string()
+                };
+                [
+                    (INCOMPLETE, vec![("verdict.json", verdict("incomplete"))]),
+                    (REVIEW_FAILED, vec![("verdict.json", verdict("odd"))]),
+                    (REVIEW_FAILED, vec![("review.code", "2".to_string())]),
+                ]
+            }
+
+            fn passed(head: &str) -> Canned {
+                vec![("pr-state.out", saved_round(head, "done", 5, json!([])))]
+            }
+
+            fn without(head: &str, field: &str) -> Canned {
+                let mut saved: Value =
+                    serde_json::from_str(&saved_round(head, "done", 5, json!([]))).unwrap();
+                saved.as_object_mut().unwrap().remove(field);
+                vec![("pr-state.out", saved.to_string())]
+            }
+
+            #[test]
+            fn a_review_that_fails_after_step_one_read_a_pass_on_the_head_is_still_that_pass() {
+                for run in RUNS {
+                    for n in 0..3 {
+                        let read = |head: &str| {
+                            let mut canned = passed(head);
+                            canned.extend(failing(head)[n].1.clone());
+                            canned
+                        };
+                        let (f, code, printed) = round(run, read, none);
+                        assert_eq!(code, 0, "{run:?} {n} {printed}");
+                        assert_eq!(f.subs(), ["pr-state", "review", "pr-state"], "{run:?} {n}");
+                        assert_eq!(
+                            printed,
+                            format!(
+                                "commit: {head}\nexit: 0\nreview-gate-state: round 1 head {head} settled 0\nlast: review-gate: done round 1 score 5/5 head {head} open 0/0 settled 0 comment {URL}\n",
+                                head = f.head
+                            ),
+                            "{run:?} {n}"
+                        );
+                    }
+                }
+            }
+
+            #[test]
+            fn a_review_that_fails_while_another_round_is_saved_on_the_head_is_that_round() {
+                for run in RUNS {
+                    for n in 0..3 {
+                        let read = |head: &str| failing(head)[n].1.clone();
+                        let (f, code, printed) = round(run, read, passed);
+                        assert_eq!(code, 0, "{run:?} {n} {printed}");
+                        assert_eq!(f.subs(), ["pr-state", "review", "pr-state"], "{run:?} {n}");
+                        assert_eq!(
+                            printed,
+                            format!(
+                                "commit: {head}\nexit: 0\nreview-gate-state: none\nlast: review-gate: done round 1 score 5/5 head {head} open 0/0 settled 0 comment {URL}\n",
+                                head = f.head
+                            ),
+                            "{run:?} {n}"
+                        );
+                    }
+                }
+            }
+
+            #[test]
+            fn a_review_that_fails_keeps_its_code_when_no_saved_round_on_the_head_can_be_its_result()
+             {
+                let unreadable = |_: &str| vec![("pr-state.code", "1".to_string())];
+                let elsewhere = |_: &str| passed(&"0".repeat(40));
+                let unprintable = |head: &str| without(head, "comment");
+                let rereads: [&dyn Fn(&str) -> Canned; 4] =
+                    [&none, &unreadable, &elsewhere, &unprintable];
+                for run in RUNS {
+                    for n in 0..3 {
+                        for reread in rereads {
+                            let read = |head: &str| failing(head)[n].1.clone();
+                            let (f, code, printed) = round(run, read, reread);
+                            let expected = failing(&f.head)[n].0;
+                            assert_eq!(code, expected, "{run:?} {n} {printed}");
+                            assert_eq!(
+                                f.subs(),
+                                ["pr-state", "review", "pr-state"],
+                                "{run:?} {n}"
+                            );
+                            assert_eq!(
+                                printed,
+                                format!(
+                                    "commit: {}\nexit: {expected}\nreview-gate-state: none\n",
+                                    f.head
+                                ),
+                                "{run:?} {n}"
+                            );
+                        }
+                    }
+                }
+            }
+
+            #[test]
+            fn a_round_step_one_read_on_the_head_that_is_not_open_and_cannot_be_written_posts_nothing_and_is_seven()
+             {
+                for run in RUNS {
+                    for field in ["comment", "score"] {
+                        let read = |head: &str| without(head, field);
+                        let (f, code, printed) = round(run, read, none);
+                        assert_eq!(code, POST_FAILED, "{run:?} {field} {printed}");
+                        assert_eq!(
+                            f.subs(),
+                            ["pr-state", "review", "pr-state"],
+                            "{run:?} {field}"
+                        );
+                        assert_eq!(
+                            printed,
+                            format!(
+                                "commit: {head}\nexit: 7\nreview-gate-state: round 1 head {head} settled 0\n",
+                                head = f.head
+                            ),
+                            "{run:?} {field}"
+                        );
+                    }
+                }
+            }
+
             #[test]
             fn its_own_verdict_done_below_five_is_six_and_posts_nothing() {
                 for run in RUNS {
