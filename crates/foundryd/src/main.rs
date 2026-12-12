@@ -53,7 +53,7 @@ enum Command {
     },
     #[command(hide = true)]
     ReviewRound {
-        #[arg(required = true, num_args = 1..=2, value_name = "MODE_AND_REQUEST")]
+        #[arg(required = true, num_args = 1..=3, value_name = "MODE_AND_REQUEST")]
         args: Vec<String>,
     },
 }
