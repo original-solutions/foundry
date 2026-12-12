@@ -15805,6 +15805,58 @@ mod pass_routing_recovery {
         book_refreshed_by(&mut Rig::new(), |rig| rig.guard = Box::new(Lost));
     }
 
+    fn gate_slot_free_after(rig: &mut Rig, gate_ends: bool, lose: impl FnOnce(&mut Rig)) -> bool {
+        let run = rig.run_in(3, 1, State::Building);
+        step(
+            rig,
+            &run,
+            &format!("gate-requested 1 1 {SHA} {SHA} {}", builder_machine()),
+        );
+        rig.book.seed(
+            project_id(),
+            Held {
+                runs: 1,
+                gates: 1,
+                ..Held::default()
+            },
+        );
+        if gate_ends {
+            finish(rig, &run);
+        }
+        lose(rig);
+        rig.pass();
+        let other = rig.book.ticket(other_project());
+        rig.book.take_gate(other, 1, None)
+    }
+
+    #[test]
+    fn a_pass_without_the_lease_token_frees_the_gate_slot_of_a_run_that_finished() {
+        assert!(gate_slot_free_after(&mut Rig::new(), true, |rig| {
+            rig.lease = LeaseState::NoToken;
+        }));
+    }
+
+    #[test]
+    fn a_pass_whose_guard_fails_frees_the_gate_slot_of_a_run_that_finished() {
+        assert!(gate_slot_free_after(&mut Rig::new(), true, |rig| {
+            rig.guard = Box::new(Lost);
+        }));
+    }
+
+    #[test]
+    fn a_pass_without_the_lease_token_keeps_the_gate_slot_of_a_gate_in_flight() {
+        assert!(!gate_slot_free_after(&mut Rig::new(), false, |rig| {
+            rig.lease = LeaseState::NoToken;
+        }));
+    }
+
+    #[test]
+    fn a_pass_whose_guard_fails_keeps_the_gate_slot_of_a_gate_in_flight() {
+        assert!(!gate_slot_free_after(&mut Rig::new(), false, |rig| {
+            rig.guard = Box::new(Lost);
+        }));
+    }
+
     #[test]
     fn a_pass_without_the_lease_token_frees_the_slot_of_a_run_its_host_refused() {
         let mut rig = Rig::new();
