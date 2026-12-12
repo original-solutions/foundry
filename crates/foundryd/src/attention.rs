@@ -322,15 +322,25 @@ impl Quiet {
             .collect();
         seen.retain(|project, _| tracked.contains(project));
         for project in &tracked {
+            let factory_on = settings
+                .project_factory
+                .get(project)
+                .is_some_and(|factory| factory.on);
+            let host_on = settings
+                .project_host
+                .get(project)
+                .is_some_and(|host| host.on);
             let stamp = (
                 settings
                     .stamps
                     .get(&StampKey::Setting(SettingKey::ProjectFactory(*project)))
-                    .copied(),
+                    .copied()
+                    .filter(|_| factory_on),
                 settings
                     .stamps
                     .get(&StampKey::Setting(SettingKey::ProjectHost(*project)))
-                    .copied(),
+                    .copied()
+                    .filter(|_| host_on),
             );
             let held = seen.entry(*project).or_insert((stamp, first_seen));
             if held.0 != stamp {
