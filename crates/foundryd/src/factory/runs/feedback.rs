@@ -2336,17 +2336,155 @@ mod tests {
     mod feedback_the_window {
         use super::*;
 
-        /// The runner's `a failed regate does not move the start of the feedback window` has no
-        /// counterpart (there is no re-gate); what it protects is that the window starts at the
-        /// pass the run reached `pr-open` on, which this case pins.
         #[test]
-        fn the_window_starts_at_the_pass_that_took_the_run_to_pr_open() {
+        fn the_window_starts_at_the_pull_request_report_that_came_before_the_gate_pass() {
             let world = World::new();
             let pass_at = world.seen().pass.expect("a pass").at_ms;
-            assert_eq!(world.seen().pr_open_since, Some(pass_at));
+            let report_at = world
+                .events()
+                .into_iter()
+                .find(|event| event.event == "pr_opened")
+                .expect("a report")
+                .ms;
+            let start = report_at.min(pass_at);
+            assert_eq!(world.seen().pr_open_since, Some(start));
             assert_eq!(world.go(), FeedbackStep::None);
-            let since = second_before(pass_at);
+            let since = second_before(start);
             assert_eq!(world.reads(), reads(&since, &since));
+        }
+    }
+
+    mod feedback_the_report_window {
+        use super::*;
+
+        fn world_between_report_and_pass(between: Vec<Event>) -> World {
+            let mut rig = Rig::on_fake();
+            rig.view = fleet().build();
+            let run = run_id(1);
+            started(&rig, &run, "main");
+            rig.write(
+                &run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: URL12.into(),
+                },
+            );
+            for event in between {
+                rig.write(&run, event);
+            }
+            passed_gate(&rig, &run);
+            rig.moved(&run, State::Building, State::PrOpen);
+            rig.fake.set_labels(REPO, run.issue(), &["factory:pr-open"]);
+            rig.fake.set_assignees(REPO, run.issue(), &[LOGIN]);
+            rig.fake.set_pull(REPO, pull("OPEN", false, BRANCH, "main"));
+            World::of(rig, run)
+        }
+
+        fn step_event(text: &str) -> Event {
+            Event::StepChanged { step: text.into() }
+        }
+
+        fn ms_of(world: &World, name: &str) -> u64 {
+            world
+                .events()
+                .into_iter()
+                .find(|event| event.event == name || event.data["step"].as_str() == Some(name))
+                .expect("such an event")
+                .ms
+        }
+
+        fn nothing_starts(world: &World) {
+            assert_eq!(world.go(), FeedbackStep::None);
+            assert!(world.decisions().is_empty());
+            assert!(world.rig.worker.calls().is_empty());
+        }
+
+        #[test]
+        fn a_comment_forwarded_between_the_report_and_the_pass_is_not_read_again() {
+            let world = world_between_report_and_pass(vec![Event::CommentForwarded {
+                comment_id: "42".into(),
+            }]);
+            let forwarded = ms_of(&world, "comment_forwarded");
+            assert!(world.seen().pr_open_since.unwrap() <= forwarded);
+            world.set_activity(activity(vec![issue_comment(
+                "42",
+                "2026-10-04T11:00:00Z",
+                "forwarded",
+            )]));
+            nothing_starts(&world);
+        }
+
+        #[test]
+        fn a_comment_reported_as_dropped_between_the_report_and_the_pass_is_not_read_again() {
+            let world = world_between_report_and_pass(vec![step_event("comment-dropped 43")]);
+            let dropped = ms_of(&world, "comment-dropped 43");
+            assert!(world.seen().pr_open_since.unwrap() <= dropped);
+            world.set_activity(activity(vec![issue_comment(
+                "43",
+                "2026-10-04T11:01:00Z",
+                "dropped",
+            )]));
+            nothing_starts(&world);
+        }
+
+        #[test]
+        fn an_issue_comment_sent_as_feedback_between_the_report_and_the_pass_is_not_read_again() {
+            let world = world_between_report_and_pass(vec![Event::FeedbackForwarding {
+                n: 1,
+                run_ordinal: Some(1),
+                items: vec!["issue-comment:44".into()],
+                message: "the block".into(),
+            }]);
+            let sent = ms_of(&world, "feedback_forwarding");
+            assert!(world.seen().pr_open_since.unwrap() <= sent);
+            world.set_activity(activity(vec![issue_comment(
+                "44",
+                "2026-10-04T11:02:00Z",
+                "sent",
+            )]));
+            nothing_starts(&world);
+        }
+
+        #[test]
+        fn a_review_sent_as_feedback_between_the_report_and_the_pass_is_not_read_again() {
+            let world = world_between_report_and_pass(vec![Event::FeedbackForwarding {
+                n: 1,
+                run_ordinal: Some(1),
+                items: vec!["review:11".into()],
+                message: "the block".into(),
+            }]);
+            let sent = ms_of(&world, "feedback_forwarding");
+            assert!(world.seen().pr_open_since.unwrap() <= sent);
+            world.set_feedback(vec![review(11, "2026-10-04T11:00:00Z")]);
+            nothing_starts(&world);
+        }
+
+        #[test]
+        fn a_body_edit_forwarded_between_the_report_and_the_pass_starts_no_round() {
+            let world = world_between_report_and_pass(vec![step_event(&format!(
+                "body-edit-forwarded {EDITED}"
+            ))]);
+            assert!(world.seen().body_edits.contains(EDITED));
+            world.set_activity(Activity {
+                comments: vec![],
+                body_edit: Some(edit(EDITED, "tom", "new")),
+                dropped: vec![],
+            });
+            nothing_starts(&world);
+        }
+
+        #[test]
+        fn a_body_edit_reported_as_dropped_between_the_report_and_the_pass_starts_no_round() {
+            let world = world_between_report_and_pass(vec![step_event(&format!(
+                "body-edit-dropped {EDITED}"
+            ))]);
+            assert!(world.seen().body_edits.contains(EDITED));
+            world.set_activity(Activity {
+                comments: vec![],
+                body_edit: Some(edit(EDITED, "tom", "new")),
+                dropped: vec![],
+            });
+            nothing_starts(&world);
         }
     }
 

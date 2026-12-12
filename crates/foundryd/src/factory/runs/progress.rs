@@ -4684,6 +4684,95 @@ mod tests {
             );
         }
 
+        mod the_report_window {
+            use super::*;
+
+            const REPORT_URL: &str = "https://github.com/rawphp/softfac/pull/12";
+
+            fn reported(ms: u64) -> Line {
+                line(ms, "pr_opened", json!({"pr": 12, "url": REPORT_URL}))
+            }
+
+            fn sent_back(ms: u64) -> Line {
+                line(
+                    ms,
+                    "gate_sent_back",
+                    json!({"attempt": 1, "run_ordinal": 1}),
+                )
+            }
+
+            fn without_a_report() -> Vec<Line> {
+                vec![
+                    launched(1),
+                    checkout(3, BASE),
+                    command(4),
+                    passed(5),
+                    step(6, "gate-results-posted"),
+                    moved(7, "building", "pr-open"),
+                ]
+            }
+
+            #[test]
+            fn records_the_time_of_the_newest_report_and_clears_it_with_the_report() {
+                assert_eq!(seen_of(&[]).pr_reported_ms, None);
+                assert_eq!(seen_of(&[launched(1), reported(2)]).pr_reported_ms, Some(2));
+                assert_eq!(
+                    seen_of(&[launched(1), reported(2), reported(9)]).pr_reported_ms,
+                    Some(9)
+                );
+                let sent = seen_of(&[launched(1), reported(2), sent_back(4)]);
+                assert!(!sent.pr_reported);
+                assert_eq!(sent.pr_reported_ms, None);
+                let building = seen_of(&plus(&pass(), vec![moved(8, "pr-open", "building")]));
+                assert!(!building.pr_reported);
+                assert_eq!(building.pr_reported_ms, None);
+            }
+
+            #[test]
+            fn starts_at_the_report_when_it_came_before_the_gate_pass() {
+                let seen = seen_of(&pass());
+                assert_eq!(seen.pass.as_ref().map(|p| p.at_ms), Some(5));
+                assert_eq!(seen.pr_open_since, Some(2));
+            }
+
+            #[test]
+            fn starts_at_the_gate_pass_when_no_report_is_on_record() {
+                assert_eq!(seen_of(&without_a_report()).pr_open_since, Some(5));
+            }
+
+            #[test]
+            fn starts_at_the_gate_pass_when_it_is_earlier_than_the_report() {
+                let seen = seen_of(&[
+                    launched(1),
+                    checkout(3, BASE),
+                    command(4),
+                    passed(5),
+                    reported(6),
+                    moved(7, "building", "pr-open"),
+                ]);
+                assert_eq!(seen.pr_open_since, Some(5));
+            }
+
+            #[test]
+            fn starts_at_the_second_report_after_a_send_back() {
+                let seen = seen_of(&[
+                    launched(1),
+                    reported(2),
+                    checkout(3, BASE),
+                    command(4),
+                    sent_back(5),
+                    reported(10),
+                    checkout(11, BASE),
+                    command(12),
+                    passed(13),
+                    step(14, "gate-results-posted"),
+                    moved(15, "building", "pr-open"),
+                ]);
+                assert_eq!(seen.pr_reported_ms, Some(10));
+                assert_eq!(seen.pr_open_since, Some(10));
+            }
+        }
+
         mod instructor_feedback {
             use super::*;
 
@@ -4819,7 +4908,7 @@ mod tests {
             fn reads_feedback_from_the_pass_the_run_reached_pr_open_on() {
                 let seen = seen_of(&pass());
                 assert_eq!(seen.pass.as_ref().map(|p| p.at_ms), Some(5));
-                assert_eq!(seen.pr_open_since, Some(5));
+                assert_eq!(seen.pr_open_since, Some(2));
                 assert_eq!(seen_of(&[]).pr_open_since, None);
                 // A pr-open with no pass on record is the line's own time.
                 assert_eq!(
@@ -4844,7 +4933,7 @@ mod tests {
                         step(11, "gate-results-posted"),
                     ],
                 );
-                assert_eq!(seen_of(&regated).pr_open_since, Some(5));
+                assert_eq!(seen_of(&regated).pr_open_since, Some(2));
                 let tripped = plus(
                     &regated,
                     vec![
@@ -4852,7 +4941,7 @@ mod tests {
                         moved(13, "building", "pr-open"),
                     ],
                 );
-                assert_eq!(seen_of(&tripped).pr_open_since, Some(5));
+                assert_eq!(seen_of(&tripped).pr_open_since, Some(2));
             }
 
             #[test]
