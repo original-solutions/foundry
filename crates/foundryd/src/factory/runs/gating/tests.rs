@@ -14049,16 +14049,16 @@ mod review_session {
     const COMMENT: &str = "https://github.com/rawphp/softfac/pull/12#issuecomment-77";
     const FINDING: &str = "F1 | blocker | src/a.rs:1 | it breaks | fix: mend it";
 
-    struct Flow {
-        rig: Rig,
-        run: RunId,
-        hub: Arc<Hub>,
+    pub(super) struct Flow {
+        pub(super) rig: Rig,
+        pub(super) run: RunId,
+        pub(super) hub: Arc<Hub>,
         gate: u32,
         local: bool,
     }
 
     impl Flow {
-        fn ci() -> Flow {
+        pub(super) fn ci() -> Flow {
             let (mut rig, run, hub) = super::gate_session_in_ci::on();
             posting(&mut rig, &hub);
             Flow {
@@ -14070,7 +14070,7 @@ mod review_session {
             }
         }
 
-        fn local() -> Flow {
+        pub(super) fn local() -> Flow {
             let (mut rig, run, hub) = local::on();
             posting(&mut rig, &hub);
             Flow {
@@ -14082,7 +14082,7 @@ mod review_session {
             }
         }
 
-        fn show(&mut self, state: SessionState) {
+        pub(super) fn show(&mut self, state: SessionState) {
             if self.local {
                 local::show_local(&mut self.rig, &self.run, &[], Some((self.gate, state)));
             } else {
@@ -14096,7 +14096,7 @@ mod review_session {
             }
         }
 
-        fn go(&self) -> GateStep {
+        pub(super) fn go(&self) -> GateStep {
             go(&self.rig, &self.run)
         }
 
@@ -14118,7 +14118,7 @@ mod review_session {
             ));
         }
 
-        fn started(&mut self) {
+        pub(super) fn started(&mut self) {
             self.accepted();
             self.show(SessionState::Finished);
             for _ in 0..4 {
@@ -14130,7 +14130,7 @@ mod review_session {
             panic!("no review started in {:?}", calls(&self.rig));
         }
 
-        fn finishes(&mut self, state: ReviewState, text: Option<String>) -> GateStep {
+        pub(super) fn finishes(&mut self, state: ReviewState, text: Option<String>) -> GateStep {
             self.show(SessionState::Finished);
             self.rig.worker.on_review_state(Ok(state));
             if let Some(text) = text {
@@ -14169,7 +14169,7 @@ mod review_session {
         }
     }
 
-    fn result(code: i32, status: &str, round: u64, open: (u64, u64)) -> String {
+    pub(super) fn result(code: i32, status: &str, round: u64, open: (u64, u64)) -> String {
         let score = if status == "done" { 5 } else { 3 };
         let mut text = format!("commit: {HEAD}\nexit: {code}\n");
         if status == "open" {
@@ -15050,6 +15050,224 @@ mod review_session {
             req.created.as_deref(),
             Some(gate_ws(1).0.to_string().as_str())
         );
+    }
+}
+
+mod gate_session_review {
+    use super::gate_session_in_ci::{
+        FAILING, PASSING, green, idle, on, placed, reads, receipt, red, starts, view_at,
+    };
+    use super::gate_session_retries_writes_and_waits::stuck_code;
+    use super::review_session::{Flow, result};
+    use super::*;
+    use crate::factory::github::read::ACTIONS_APP_ID;
+    use crate::factory::worker::ReviewState;
+
+    fn check_reads(hub: &Hub) -> usize {
+        hub.reads()
+            .iter()
+            .filter(|read| read.contains("check-runs"))
+            .count()
+    }
+
+    fn pending(hub: &Hub) {
+        hub.set_runs(
+            HEAD,
+            &[
+                ("lint", "completed", Some("success"), ACTIONS_APP_ID),
+                ("test", "in_progress", None, ACTIONS_APP_ID),
+            ],
+        );
+    }
+
+    fn passed(flow: &mut Flow) -> GateStep {
+        flow.finishes(ReviewState::Done, Some(result(0, "done", 1, (0, 0))))
+    }
+
+    fn ready(flow: &Flow) -> bool {
+        !flow.hub.lock().pulls[&12].draft
+    }
+
+    fn done_again(rig: &mut Rig, run: &RunId, turn: u64) {
+        rig.write(
+            run,
+            Event::PrOpened {
+                pr: 12,
+                url: URL12.into(),
+            },
+        );
+        rig.step(run, &format!("turn-read {turn}"));
+        view_at(rig, run, SessionState::Idle, None, None, turn);
+    }
+
+    #[test]
+    fn a_ci_attempt_reads_the_checks_again_after_the_review_posts_5_of_5() {
+        let mut flow = Flow::ci();
+        flow.started();
+        let before = check_reads(&flow.hub);
+        assert_eq!(passed(&mut flow), GateStep::Passed { pr: 12 });
+        assert!(check_reads(&flow.hub) > before, "{:?}", flow.hub.reads());
+        assert!(ready(&flow));
+    }
+
+    #[test]
+    fn a_red_check_read_after_5_of_5_sends_the_checks_back_and_spends_a_retry() {
+        let mut flow = Flow::ci();
+        flow.started();
+        red(&flow.hub);
+        assert_eq!(passed(&mut flow), GateStep::SentBack { attempt: 1 });
+        assert!(has_step(&flow.rig, &flow.run, "gate-failing 1 checks"));
+        assert!(!has_step(&flow.rig, &flow.run, "gate-ready-marked"));
+        assert!(!ready(&flow));
+        let events = flow.rig.events(&flow.run);
+        let spent = Log::read(&events).tally(2);
+        assert_eq!(spent.gate_retries, 1);
+        assert_eq!(spent.review_rounds, 0);
+    }
+
+    #[test]
+    fn a_pending_check_read_after_5_of_5_waits_then_a_green_one_marks_ready() {
+        let mut flow = Flow::ci();
+        flow.started();
+        pending(&flow.hub);
+        assert_eq!(passed(&mut flow), GateStep::ChecksPending);
+        assert!(!ready(&flow));
+        assert_eq!(flow.go(), GateStep::ChecksPending);
+        assert!(!ready(&flow));
+        green(&flow.hub);
+        assert_eq!(flow.go(), GateStep::Passed { pr: 12 });
+        assert!(ready(&flow));
+    }
+
+    #[test]
+    fn a_pending_check_read_after_5_of_5_waits_only_the_rest_of_checks_minutes() {
+        let mut flow = Flow::ci();
+        flow.started();
+        pending(&flow.hub);
+        assert_eq!(passed(&mut flow), GateStep::ChecksPending);
+        flow.rig.clock.advance(Duration::from_secs(31 * 60));
+        assert!(matches!(flow.go(), GateStep::Stuck { .. }));
+        assert_eq!(stuck_code(&flow.rig, &flow.run), "checks-timed-out");
+        assert!(!ready(&flow));
+    }
+
+    #[test]
+    fn a_check_read_error_after_5_of_5_is_asked_again_next_pass() {
+        let mut flow = Flow::ci();
+        flow.started();
+        flow.hub.fail("check-runs", 1);
+        flow.show(SessionState::Finished);
+        flow.rig.worker.on_review_state(Ok(ReviewState::Done));
+        flow.rig
+            .worker
+            .on_factory_file(Ok(crate::factory::worker::FileRead {
+                text: Some(result(0, "done", 1, (0, 0))),
+                head: HEAD.into(),
+                ..Default::default()
+            }));
+        assert!(try_go(&flow.rig, &flow.run).is_err());
+        assert!(!ready(&flow));
+        assert_eq!(flow.go(), GateStep::Passed { pr: 12 });
+    }
+
+    #[test]
+    fn a_head_moved_while_the_check_read_after_5_of_5_is_pending_spends_a_retry() {
+        let mut flow = Flow::ci();
+        flow.started();
+        pending(&flow.hub);
+        assert_eq!(passed(&mut flow), GateStep::ChecksPending);
+        flow.hub.set_head(MOVED);
+        let step = flow.go();
+        assert_ne!(step, GateStep::Passed { pr: 12 });
+        assert!(!matches!(step, GateStep::Stuck { .. }), "{step:?}");
+        assert!(!ready(&flow));
+        assert!(!has_step(&flow.rig, &flow.run, "gate-ready-marked"));
+        let events = flow.rig.events(&flow.run);
+        assert_eq!(Log::read(&events).tally(2).gate_retries, 1);
+    }
+
+    #[test]
+    fn a_local_attempt_reads_no_checks_after_5_of_5() {
+        let mut flow = Flow::local();
+        flow.started();
+        let before = check_reads(&flow.hub);
+        assert_eq!(passed(&mut flow), GateStep::Passed { pr: 12 });
+        assert_eq!(check_reads(&flow.hub), before);
+    }
+
+    #[test]
+    fn done_again_on_the_same_commit_after_a_failed_receipt_sticks_gate_no_change() {
+        let (mut rig, run, hub) = on();
+        green(&hub);
+        placed(&mut rig, &run, 1);
+        idle(&mut rig, &run, 1);
+        rig.worker.on_factory_file(Ok(receipt(FAILING)));
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        let (receipts, sessions) = (reads(&rig), starts(&rig).len());
+        done_again(&mut rig, &run, 2);
+        rig.worker.on_create(Ok(gate_ws(2)));
+        rig.worker.on_start_session(Ok(gsession_of(2)));
+        assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+        assert_eq!(stuck_code(&rig, &run), "gate-no-change");
+        assert_eq!(reads(&rig), receipts);
+        assert_eq!(starts(&rig).len(), sessions);
+    }
+
+    #[test]
+    fn done_again_on_the_same_commit_after_a_red_suite_sticks_gate_no_change() {
+        let (mut rig, run, hub) = on();
+        placed(&mut rig, &run, 1);
+        idle(&mut rig, &run, 1);
+        rig.worker.on_factory_file(Ok(receipt(PASSING)));
+        red(&hub);
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        let (receipts, sessions) = (reads(&rig), starts(&rig).len());
+        done_again(&mut rig, &run, 2);
+        rig.worker.on_create(Ok(gate_ws(2)));
+        rig.worker.on_start_session(Ok(gsession_of(2)));
+        assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+        assert_eq!(stuck_code(&rig, &run), "gate-no-change");
+        assert_eq!(reads(&rig), receipts);
+        assert_eq!(starts(&rig).len(), sessions);
+    }
+
+    #[test]
+    fn done_again_on_the_same_commit_after_open_findings_sticks_gate_no_change() {
+        let mut flow = Flow::ci();
+        flow.started();
+        let step = flow.finishes(ReviewState::Done, Some(result(10, "open", 1, (1, 0))));
+        assert_eq!(step, GateStep::SentBack { attempt: 1 });
+        let reviews = flow.rig.worker.review_starts().len();
+        let (receipts, sessions) = (reads(&flow.rig), starts(&flow.rig).len());
+        done_again(&mut flow.rig, &flow.run, 2);
+        flow.rig.worker.on_create(Ok(gate_ws(2)));
+        flow.rig.worker.on_start_session(Ok(gsession_of(2)));
+        assert!(matches!(flow.go(), GateStep::Stuck { .. }));
+        assert_eq!(stuck_code(&flow.rig, &flow.run), "gate-no-change");
+        assert_eq!(reads(&flow.rig), receipts);
+        assert_eq!(starts(&flow.rig).len(), sessions);
+        assert_eq!(flow.rig.worker.review_starts().len(), reviews);
+    }
+
+    #[test]
+    fn done_again_on_a_new_commit_after_a_failed_receipt_is_gated_again() {
+        let (mut rig, run, hub) = on();
+        green(&hub);
+        placed(&mut rig, &run, 1);
+        idle(&mut rig, &run, 1);
+        rig.worker.on_factory_file(Ok(receipt(FAILING)));
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        done_again(&mut rig, &run, 2);
+        hub.set_head(MOVED);
+        rig.worker.on_create(Ok(gate_ws(2)));
+        rig.worker.on_start_session(Ok(gsession_of(2)));
+        let step = go(&rig, &run);
+        assert!(!matches!(step, GateStep::Stuck { .. }), "{step:?}");
+        assert!(!has_step(&rig, &run, "gate-no-change"));
+    }
+
+    fn gsession_of(k: u32) -> SessionId {
+        super::gate_session_in_ci::gsession(k)
     }
 }
 
