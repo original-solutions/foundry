@@ -135,11 +135,12 @@ impl Gate<'_, '_> {
             checks.iter().map(|check| (check.name.clone(), 0)).collect();
         self.ci_lines(attempt, &lines)?;
         if !seen.passed_attempts.contains(&attempt) {
-            let checks_ms = match self.ctx.config.review_gate {
-                false => None,
-                true => Some(self.wait_reading(log.checks_wait)?.map_or(0, |waited| {
+            let checks_ms = if self.ctx.config.review_gate {
+                Some(self.wait_reading(log.checks_wait)?.map_or(0, |waited| {
                     u64::try_from(waited.as_millis()).unwrap_or(u64::MAX)
-                })),
+                }))
+            } else {
+                None
             };
             self.write(
                 &Step::GatePassed {
@@ -445,22 +446,23 @@ impl Gate<'_, '_> {
         let waited = match self.wait_reading(budget.since)? {
             Ok(waited) => waited,
             Err((generation, now)) => {
-                let (restart, reason) = match budget.reread {
-                    true => (
+                let (restart, reason) = if budget.reread {
+                    (
                         Step::ChecksRereading {
                             attempt,
                             generation,
                             ms: now,
                         },
                         "checks-rereading",
-                    ),
-                    false => (
+                    )
+                } else {
+                    (
                         Step::ChecksWaiting {
                             generation,
                             ms: now,
                         },
                         "checks-waiting",
-                    ),
+                    )
                 };
                 self.write(&restart, reason, Some(attempt))?;
                 Duration::ZERO
