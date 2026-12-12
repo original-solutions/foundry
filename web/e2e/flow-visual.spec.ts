@@ -49,6 +49,14 @@ const FONT_FACES = FACES.map(
 
 const SHOT = { animations: "disabled", caret: "hide" } as const;
 
+const QUALIFIERS: [string, string][] = [
+  ["Need you", "oldest 2 h"],
+  ["Up next", "+34 blocked"],
+  ["Building", "avg 52 min"],
+  ["Gate", "gates 2 of 5"],
+  ["Ready for merge", "oldest 1h 12m"],
+];
+
 const lastTerminalLine = fixture.terminal.bytes.split("\r\n").at(-1) ?? "";
 
 function appUrl(): string {
@@ -190,11 +198,15 @@ async function appShot(page: Page, guard: Guard, frame: Frame): Promise<Buffer> 
   await page.addStyleTag({ content: TEST_CSS });
   const card = page.getByRole("article", { name: fixture.peek, exact: true });
   await expect(card).toBeVisible();
+  await expect(page.getByRole("region", { name: "Slots" })).toContainText("16/16");
+  for (const [column, qualifier] of QUALIFIERS) await expect(page.getByRole("region", { name: column, exact: true })).toContainText(qualifier);
+  await expect(page.getByRole("region", { name: "Need you", exact: true }).getByRole("article")).toHaveCount(3);
   if (frame === "peek") {
     await card.click();
     await page.mouse.move(0, 0);
     const peek = page.getByRole("complementary", { name: `Peek at ${fixture.peek}` });
     const rows = peek.locator(".xterm-rows > div");
+    await expect(peek).toContainText("+86 −12 · 4 files");
     await expect(peek.locator(".xterm-rows")).toContainText(lastTerminalLine);
     await expect.poll(() => rows.first().evaluate((row) => row.getBoundingClientRect().height), { message: "an xterm row's height" }).toBe(18);
   }
@@ -344,6 +356,48 @@ test("a request or socket the fixture does not answer fails the test with its UR
   const font = `${REFERENCE}/fonts/not-bundled.woff2`;
   await page.evaluate((font) => fetch(font).catch(() => undefined), font);
   for (const url of [api, elsewhere, socket, font]) expect(() => guard.check()).toThrow(`unanswered request: ${url}`);
+});
+
+test("a test whose page makes a request the fixture does not answer fails when it ends", async ({ page, guard }) => {
+  test.fail();
+  expect(guard.check).not.toThrow();
+  await page.goto(`${appUrl()}/flow`);
+  await expect(page.getByRole("article", { name: fixture.peek, exact: true })).toBeVisible();
+  await page.evaluate((api) => fetch(api).catch(() => undefined), `${appUrl()}/api/not-in-the-fixture`);
+});
+
+async function square(page: Page, color?: string): Promise<Buffer> {
+  const block = color ? `<div style="position:absolute;left:20px;top:20px;width:20px;height:20px;background:${color}"></div>` : "";
+  await page.setContent(`<body style="margin:0;background:#FFFFFF">${block}</body>`);
+  return page.screenshot({ ...SHOT, clip: { x: 0, y: 0, width: 64, height: 64 } });
+}
+
+async function pixel(page: Page, png: Buffer, x: number, y: number): Promise<number[]> {
+  return page.evaluate(
+    async ({ base64, x, y }) => {
+      const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+      const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+      const canvas = document.createElement("canvas");
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("no 2d canvas");
+      context.drawImage(bitmap, 0, 0);
+      return [...context.getImageData(x, y, 1, 1).data.slice(0, 3)];
+    },
+    { base64: png.toString("base64"), x, y },
+  );
+}
+
+test("the comparator counts a known block of changed pixels, red in its diff, and nothing under the threshold", async ({ page }) => {
+  const plain = await square(page);
+  expect((await diff(page, plain, plain)).count, "pixels that differ between a render and itself").toBe(0);
+  const marked = await diff(page, await square(page, "#FF0000"), plain);
+  expect(marked.count, "pixels in a 20 × 20 red block").toBe(400);
+  expect(await pixel(page, marked.png, 30, 30), "a changed pixel in the diff").toEqual([255, 0, 0]);
+  const [r, g, b] = await pixel(page, marked.png, 5, 5);
+  expect(r === g && g === b && r > 200, `an unchanged pixel in the diff is light gray, got ${[r, g, b].join(", ")}`).toBe(true);
+  expect((await diff(page, await square(page, "#FAFAFA"), plain)).count, "pixels whose change is under the threshold").toBe(0);
 });
 
 test("the two reference frames draw the same board left of the drawer", async ({ page, guard }) => {
