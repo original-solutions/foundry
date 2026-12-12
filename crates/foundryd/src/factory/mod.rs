@@ -944,31 +944,36 @@ struct EventGenerations {
     read_once: bool,
     writers: BTreeSet<MachineId>,
     marks: BTreeMap<MachineId, u64>,
+    unread: BTreeSet<(foundry_proto::factory::RunId, MachineId)>,
 }
 
 impl EventGenerations {
     fn read(&mut self, store: &Mutex<Store>, repo: &str) -> Result<u64, StoreError> {
-        let mut failed = None;
+        let began = self.reached(store);
+        self.read_after(store, repo, began)
+    }
+
+    fn reached(&self, store: &Mutex<Store>) -> Result<BTreeMap<MachineId, u64>, StoreError> {
         let mut reached = BTreeMap::new();
-        if self.writers.is_empty() {
-            match lock(store).factory_versions() {
-                Ok(versions) => reached = versions,
-                Err(error) => {
-                    failed.get_or_insert(error);
-                }
-            }
-        }
         for &writer in &self.writers {
-            match lock(store).highest_factory_version(writer) {
-                Ok(Some(version)) => {
-                    reached.insert(writer, version);
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    failed.get_or_insert(error);
-                }
+            if let Some(version) = lock(store).highest_factory_version(writer)? {
+                reached.insert(writer, version);
             }
         }
+        Ok(reached)
+    }
+
+    fn read_after(
+        &mut self,
+        store: &Mutex<Store>,
+        repo: &str,
+        began: Result<BTreeMap<MachineId, u64>, StoreError>,
+    ) -> Result<u64, StoreError> {
+        let mut failed = None;
+        let reached = began.unwrap_or_else(|error| {
+            failed = Some(error);
+            BTreeMap::new()
+        });
         let runs = lock(store).runs_of(repo)?;
         let mut every_writer_listed = true;
         let mut unread = BTreeSet::new();
@@ -984,7 +989,12 @@ impl EventGenerations {
             };
             for writer in writers {
                 self.writers.insert(writer);
-                let above = self.marks.get(&writer).copied();
+                let key = (run.clone(), writer);
+                let above = if self.unread.contains(&key) {
+                    None
+                } else {
+                    self.marks.get(&writer).copied()
+                };
                 let events = lock(store).run_events_by(&run, writer, above);
                 match events {
                     Ok(events) => {
@@ -994,18 +1004,19 @@ impl EventGenerations {
                     }
                     Err(error) => {
                         failed.get_or_insert(error);
-                        unread.insert(writer);
+                        unread.insert(key);
                     }
                 }
             }
         }
         if every_writer_listed {
             for (writer, version) in reached {
-                if !unread.contains(&writer) {
-                    let mark = self.marks.entry(writer).or_default();
-                    *mark = (*mark).max(version);
-                }
+                let mark = self.marks.entry(writer).or_default();
+                *mark = (*mark).max(version);
             }
+            self.unread = unread;
+        } else {
+            self.unread.extend(unread);
         }
         match failed {
             Some(error) => Err(error),
