@@ -2,7 +2,8 @@ import { type MouseEvent, type ReactNode, useRef, useState } from "react";
 import type { LiveRun, Project, SessionState, TerminalState } from "../api";
 import type { IssueRef, RunActivity } from "../generated/wire";
 import { letters } from "../face";
-import { branchIssue, gateWorkspace, issueUrl, NO_RUN_SLOT, prNumber } from "../factory";
+import { branchIssue, gateWorkspace, issueUrl, prNumber } from "../factory";
+import { NO_RUN_SLOT } from "../generated/limits";
 import type { MachineView } from "../fleet";
 import { githubRepo } from "../integrations";
 import { CardMenu, StopDialog, useCardActs } from "./CardMenu";
@@ -131,10 +132,9 @@ function Meta({ card, machines }: { card: Placed; machines: MachineView[] }) {
     left = blockers.length > 0 ? `after ${blockers.map(blockerText).join(", ")} ${blockers.length === 1 ? "lands" : "land"}` : card.ready.high_priority ? "high priority" : "normal";
   } else if (live) {
     const where = live.host?.kind === "vims" ? `${live.host.workspace}${live.host.waits_on ? ` waits on ${live.host.waits_on}` : ""}` : (machines.find((m) => m.id === live.machine)?.name ?? "");
-    if (card.waitsForGateSlot) {
-      left = [where, "waiting for a gate slot"].filter(Boolean).join(" · ");
-    } else if (card.feedbackWaiting) {
-      left = "waiting for a feedback slot";
+    const wait = card.waitsForGateSlot ? "waiting for a gate slot" : card.feedbackWaiting ? "waiting for a feedback slot" : undefined;
+    if (wait) {
+      left = [where, wait].filter(Boolean).join(" · ");
     } else {
       const step = card.column === "gate" ? `attempt ${live.gate_retries_used + 1}` : card.column === "merge" ? "gate passed" : "";
       left = [where, step].filter(Boolean).join(" · ");
@@ -199,6 +199,7 @@ export function Head({ card, projects }: { card: Placed; projects: Project[] }) 
   const chip = project && <span className={`rounded px-1 font-flow-mono text-[10px] font-medium ${CHIPS[at % CHIPS.length]}`}>{letters(project.name)}</span>;
   const alert = card.kind === "alert" ? card.items[0] : undefined;
   if (alert) return <AlertHead item={alert} projectChip={chip} />;
+  const gate = card.kind === "run" ? card.workspaces.find((w) => gateWorkspace(w.workspace.name) !== undefined)?.workspace.name : undefined;
   return (
     <div className="flex items-center gap-2">
       {chip}
@@ -214,6 +215,11 @@ export function Head({ card, projects }: { card: Placed; projects: Project[] }) 
         <a href={card.prUrl} target="_blank" rel="noreferrer" className={`${link} text-(--flow-ok)`}>
           PR #{pr}
         </a>
+      )}
+      {gate !== undefined && (
+        <span data-gate-workspace title={`Gate workspace ${gate}`} className="ml-auto min-w-0 truncate rounded bg-(--flow-raised) px-1 font-flow-mono text-[10px] text-(--flow-muted)">
+          gate · {gate}
+        </span>
       )}
     </div>
   );

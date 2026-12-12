@@ -1,5 +1,6 @@
 import type { FactoryStatus, MachineHeld, SharedSettings } from "../api";
-import { NO_RUN_SLOT, readyBlocked, upNext } from "../factory";
+import { readyBlocked, upNext } from "../factory";
+import { NO_RUN_SLOT } from "../generated/limits";
 import type { MachineView } from "../fleet";
 import type { PoolMode } from "../generated/wire";
 import { hostOn, poolState, poolSuffix, poolWords } from "../SettingsFactoryStatus";

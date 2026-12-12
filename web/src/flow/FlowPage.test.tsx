@@ -348,6 +348,19 @@ describe("slots strip", () => {
     expect(await within(strip()).findByText("model pool spent · capacity time unknown · not held back (Settings → Factory)")).toBeDefined();
   });
 
+  it("reads the factory's pool mode before the shared settings' copy", async () => {
+    const spent = { p1: { ...status("p1", { runs: [holding(1)], ready: [] }), pool: { state: "spent" as const } } };
+    const ignored = settings({ factory: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 4, max_gates: 3, model: "opus", effort: "high", pool: "ignore" } });
+    await showFlow(fleet({ factory: spent, settings: ignored }), () => json(200, overview({ pool: "defer_bulk" })));
+    expect(await within(strip()).findByText("model pool spent · capacity time unknown · issues without priority:high wait")).toBeDefined();
+  });
+
+  it("says only the pool state when neither the factory nor the shared settings give a pool mode", async () => {
+    const spent = { p1: { ...status("p1", { runs: [holding(1)], ready: [] }), pool: { state: "spent" as const } } };
+    await showFlow(fleet({ factory: spent }), () => json(500, { error: "down" }));
+    expect(await within(strip()).findByText("model pool spent · capacity time unknown")).toBeDefined();
+  });
+
   it("shows no qualifier when nothing is ready and claims run", async () => {
     await showFlow(fleet({ factory: busy }));
     await within(strip()).findByText("1/4");

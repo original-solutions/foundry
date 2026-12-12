@@ -127,8 +127,6 @@ export interface Tally {
 
 export const PR_OPEN = "pr-open";
 
-export const NO_RUN_SLOT = "no run slot is free";
-
 export const inReview = (run: { step?: string }): boolean => run.step === PR_OPEN;
 
 export const atBuildingStep = (run: { step?: string }): boolean => run.step === "building";

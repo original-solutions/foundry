@@ -767,9 +767,10 @@ describe("a factory run's stage", () => {
     expect(runStage({ run })).toBeUndefined();
   });
 
-  it("says Gate for a run's gate workspace whatever step the run is at", () => {
+  it("says Gate for a run's gate workspace whatever step the run is at, with no attempt for a gate left behind by a send-back", () => {
     expect(runStage({ run, step: "building", gate: true })?.label).toBe("Gate");
-    expect(runStage({ run, step: "building", gate: true, gateTries: 1 })?.label).toBe("Gate · attempt 2");
+    expect(runStage({ run, step: "building", gate: true, gateTries: 1 })?.label).toBe("Gate");
+    expect(runStage({ run, step: "building", gate: true, gating: true, gateTries: 1 })?.label).toBe("Gate · attempt 2");
     expect(runStage({ run, step: "pr-open", gate: true, gateTries: 1 })?.label).toBe("Gate");
   });
 

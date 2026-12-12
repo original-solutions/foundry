@@ -166,6 +166,19 @@ describe("flow card session rows", () => {
       expect(within(row).getByText("gate")).toBeDefined();
       expect(within(row).getByText("Idle")).toBeDefined();
     });
+
+    it("names the gate workspace in the head while it is on the fleet, even with no sessions left", () => {
+      const item = liveRun({ step: "building", pr_url: "https://github.com/o/r/pull/5" });
+      const card = show(runCard(item, "building", { workspaces: [build, gate], terminals: [] }));
+      const badge = card.querySelector("[data-gate-workspace]");
+      expect(badge?.textContent).toBe("gate · fac/42-1-g1");
+      expect(badge?.getAttribute("title")).toBe("Gate workspace fac/42-1-g1");
+    });
+
+    it("shows no gate badge on a run with only its build workspace", () => {
+      const card = show(runCard(liveRun({ step: "building" }), "building", { workspaces: [build], terminals: [] }));
+      expect(card.querySelector("[data-gate-workspace]")).toBeNull();
+    });
   });
 
   it("shows the session's own label while its run waits for a gate slot", () => {
@@ -342,15 +355,21 @@ describe("flow card meta", () => {
     expect(within(m).getByText("9m")).toBeDefined();
   });
 
-  it("shows the attempt and the time, not a gate slot wait, for a gating run waiting on its checks", () => {
+  it("shows the attempt and the time in the footer of a gating card that does not wait for a gate slot", () => {
     const m = meta(show(runCard(liveRun({ step: "building", gating: true, holds_gate: false, minutes_used: 9, activity: "checks" }), "gate")));
     expect(within(m).getByText("foundry-studio · attempt 1")).toBeDefined();
     expect(within(m).getByText("9m")).toBeDefined();
     expect(m.textContent).not.toContain("waiting for a gate slot");
   });
 
-  it("says it waits for a feedback slot", () => {
-    expect(within(meta(show(runCard(liveRun({ step: "pr-open" }), "merge", { feedbackWaiting: true })))).getByText("waiting for a feedback slot")).toBeDefined();
+  it("says it waits for a feedback slot after its machine", () => {
+    expect(within(meta(show(runCard(liveRun({ step: "pr-open" }), "merge", { feedbackWaiting: true })))).getByText("foundry-studio · waiting for a feedback slot")).toBeDefined();
+  });
+
+  it("keeps what a Vims run waits on while it waits for a feedback slot", () => {
+    const host = { kind: "vims" as const, workspace: "vw-3", unreachable: false, waits_on: "a template" };
+    const m = meta(show(runCard(liveRun({ step: "pr-open", host }), "merge", { feedbackWaiting: true })));
+    expect(within(m).getByText("vw-3 waits on a template · waiting for a feedback slot")).toBeDefined();
   });
 
   it("marks a dead run in err before the time", () => {

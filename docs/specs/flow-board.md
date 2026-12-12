@@ -103,7 +103,7 @@ The board builds one card per:
 | alert: an attention item that joins no other card | attention item id | See Need you. |
 | ready entry: a `Waiting` in `ready` | project + issue | Dropped when the same issue has a live or held-up run, which removes `GATE_RUNNING` duplicates. |
 
-A `feedback_waiting` entry is not a card. It marks its run's card wherever that card sits, Ready for merge or Building, and the card's meta reads `waiting for a feedback slot` on the left.
+A `feedback_waiting` entry is not a card. It marks its run's card wherever that card sits, Ready for merge or Building, and the card's meta reads `waiting for a feedback slot` on the left, after the run's machine or Vims workspace and what it waits on.
 
 ### Placement
 
@@ -112,7 +112,7 @@ Rules run in order and the first match wins. `run` is the card's run, if it has 
 | # | Column | Predicate |
 |---|--------|-----------|
 | 1 | Need you | the card's run is a `HeldUp`, **or** an attention item joins the card (see Need you), **or** it is a manual card or a held run and any of its sessions is `waiting_for_you`, `stuck` or `failed` (as `needsYouIn` does today: a run the factory still tends stays in its step column, and a dead one shows `dead` there), **or** it is a manual card whose sessions are all `idle`, `finished` or `unreachable` (at least one session, none working; shells ignored) and which has no open pull request (until `/api/workspaces/{id}/pr` has answered, or when it fails, the card counts as having none), **or** it is an alert card. |
-| 2 | Gate | `run.gating` (building with its pull request reported), **or** today's `gateUnsaid` case (`fleet.ts`: building, not gating, no `pr_url`, and the run's gate workspace is reachable). A run's gate workspace (`fac/{issue}-{k}-g{m}`) joins the run's card, which these rules place by the run's step like any other; its sessions are named `gate` (Terminal rows). A run whose `activity` is `gate_slot` waits for a gate slot, in whichever column it is. |
+| 2 | Gate | `run.gating` (building with its pull request reported), **or** today's `gateUnsaid` case (`fleet.ts`: building, not gating, no `pr_url`, and the run's gate workspace is reachable). A run's gate workspace (`fac/{issue}-{k}-g{m}`) joins the run's card, which these rules place by the run's step like any other; its sessions are named `gate` (Terminal rows) and the card's head names it (Head). A run whose `activity` is `gate_slot` waits for a gate slot, in whichever column it is. |
 | 3 | Building | `run.step` is `claimed` or `triage`, **or** `run.step == "building"` and not gating (this includes a feedback round and a gate send-back, which move the run back to building with `pr_url` still set), **or** it is a manual card with any session `starting` or `working`. |
 | 4 | Ready for merge | `run.step == "pr-open"`, **or** it is a manual card whose workspace has an open pull request (`GET /api/workspaces/{id}/pr`, which stays). |
 | 5 | Up next | it is a ready-entry card. |
@@ -148,6 +148,7 @@ An Up next entry is blocked when its `blocked_by` is not empty. Ages are measure
 A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` stroke. From the top:
 
 1. **Head**. The project chip, then `#{issue}` in `flow-muted` linked to the issue, then `PR #{n}` in `flow-ok` linked to the pull request. Links keep these colours and underline on hover only.
+   - A run card whose run's gate workspace is on the fleet ends its head with `gate · {workspace name}` in JetBrains Mono 10 `flow-muted` on a `flow-raised` chip, right-aligned and titled `Gate workspace {workspace name}`. It shows whether or not that workspace still has sessions.
    - A manual card shows its chip and no number, unless its branch names an issue the way factory branches do (`t3/{issue}`, `fac/{issue}-…`), when it shows that `#{issue}` as a link.
    - An alert card shows the project chip when the item names a project. Otherwise it shows the machine's short name in a `flow-raised` chip with `flow-muted` text. In both cases the chip is followed by `project`, `machine` or `fleet` in `flow-muted`.
 2. **Title**. A factory run shows the issue title, a manual card its task, and an alert its title (below). Inter 13, wraps, with the line height the export gives it (18 px).
@@ -183,7 +184,7 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
 
 6. **Meta** (left out on Need you cards).
    - Left: the machine's full name. A Vims run uses its host workspace name and, while it waits, `waits on {…}`. While gating this adds ` · attempt {n}`, and in Ready for merge ` · gate passed`. All in `flow-dim`.
-   - While the run waits for a gate slot, the left reads the machine, or the Vims text, then ` · waiting for a gate slot`.
+   - While the run waits for a gate slot, the left reads the machine, or the Vims text, then ` · waiting for a gate slot`. While a feedback round waits for a slot it reads the same, then ` · waiting for a feedback slot`.
    - Right: `minutes_used` as an age. A dead run, one whose sessions have all failed or finished while it holds a slot, adds `dead` in `flow-err` before the time.
    - Ready-entry cards show `high priority` or `normal` on the left. Blocked ones show `after #{n} lands`, or `after #{a}, #{b} land` for several blockers. A blocker in another repo is written `owner/repo#n`.
 7. **Progress** (Building and Gate runs). A 3 px bar on `flow-raised`, filled to `minutes_used / typical_minutes` and capped at full. It is `flow-accent` while at or under the project's typical time and `flow-warn` past it. Gate cards always use `flow-warn`. There is no bar when the project has no typical time.

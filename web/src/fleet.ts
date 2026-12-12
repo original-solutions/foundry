@@ -595,7 +595,7 @@ export function runStage(run: FactoryRun): { label: string; full: string } | und
   if (!run.step) return undefined;
   const step = inReview(run) ? "Waiting for merge" : `${run.step.charAt(0).toUpperCase()}${run.step.slice(1).replaceAll("-", " ")}`;
   if (run.gating || run.gate) {
-    const label = run.gateTries && atBuildingStep(run) ? `Gate · attempt ${run.gateTries + 1}` : "Gate";
+    const label = run.gating && run.gateTries && atBuildingStep(run) ? `Gate · attempt ${run.gateTries + 1}` : "Gate";
     return { label, full: label };
   }
   const label = run.gateTries && atBuildingStep(run) ? `${step} · gate attempt ${run.gateTries + 1}` : step;
