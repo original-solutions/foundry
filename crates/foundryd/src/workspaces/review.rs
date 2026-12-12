@@ -24,6 +24,7 @@ use serde_json::Value;
 
 const LIMIT: Duration = REVIEW_LIMIT;
 const POST_TIME: Duration = Duration::from_secs(2 * 60);
+const REREAD_TIME: Duration = Duration::from_secs(60);
 const PREPARE_TIME: Duration = Duration::from_secs(10 * 60);
 const ARGUMENT_LIMIT: usize = 128 * 1024 - 1;
 const POLL: Duration = Duration::from_millis(10);
@@ -113,14 +114,28 @@ struct State {
     head: String,
     #[serde(default)]
     findings: Vec<StateFinding>,
+    #[serde(default)]
+    score: Option<Value>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    comment: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct StateFinding {
     #[serde(default)]
+    id: Value,
+    #[serde(default)]
     severity: String,
     #[serde(default)]
     status: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    fix: Option<String>,
+    #[serde(default)]
+    sites: Vec<Value>,
 }
 
 #[derive(Deserialize)]
@@ -204,6 +219,13 @@ struct Posted {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Step {
+    Before,
+    Reread,
+    Post,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
     Whole,
     Prepare,
@@ -214,7 +236,7 @@ enum Mode {
 impl Mode {
     fn reserve(self) -> Duration {
         match self {
-            Mode::Whole | Mode::Review => POST_TIME,
+            Mode::Whole | Mode::Review => POST_TIME + REREAD_TIME,
             Mode::Prepare | Mode::Post => Duration::ZERO,
         }
     }
@@ -227,7 +249,7 @@ impl Mode {
         let limit = match self {
             Mode::Whole | Mode::Review => LIMIT,
             Mode::Prepare => PREPARE_TIME,
-            Mode::Post => POST_TIME,
+            Mode::Post => POST_TIME + REREAD_TIME,
         };
         Tools { limit, ..tools }
     }
@@ -606,7 +628,7 @@ impl Round<'_> {
             Err(code) => return Ok(Ended::before_state(code)),
         };
         let line = state_line(state.as_ref());
-        let (code, findings, last) = match self.after_review(reviewed) {
+        let (code, findings, last) = match self.after_review(reviewed, state.as_ref()) {
             Ok(posted) => (posted.code, posted.findings, Some(posted.last)),
             Err(code) => (code, Vec::new(), None),
         };
@@ -618,7 +640,7 @@ impl Round<'_> {
         })
     }
 
-    fn after_review(&self, reviewed: u8) -> Result<Posted, u8> {
+    fn after_review(&self, reviewed: u8, before: Option<&State>) -> Result<Posted, u8> {
         if !matches!(reviewed, DONE | OPEN | INCOMPLETE) {
             return Err(reviewed);
         }
@@ -626,9 +648,34 @@ impl Round<'_> {
             return Err(INCOMPLETE);
         }
         let verdict = self.read_verdict()?;
-        let code = verdict_code(&verdict)?;
+        self.post_unless_saved(&verdict, before)
+    }
+
+    fn post_unless_saved(&self, verdict: &Verdict, before: Option<&State>) -> Result<Posted, u8> {
+        let code = verdict_code(verdict)?;
+        if let Some(saved) = self.saved_on_head(before)? {
+            return Ok(saved);
+        }
         let (url, moved) = self.post()?;
-        Ok(summary(&verdict, if moved { STALE } else { code }, &url))
+        Ok(summary(verdict, if moved { STALE } else { code }, &url))
+    }
+
+    fn saved_on_head(&self, before: Option<&State>) -> Result<Option<Posted>, u8> {
+        let state = parse_state(&self.read_pr_state(Step::Reread)?)?;
+        let Some(state) = state.filter(|state| {
+            state.head.eq_ignore_ascii_case(&self.request.head) && !reviewed_again(before, state)
+        }) else {
+            return Ok(None);
+        };
+        match saved_summary(&state) {
+            Some(saved) => Ok(Some(saved)),
+            None => {
+                eprintln!(
+                    "foundryd review-round: pr-state names a round on the head that cannot be written as a result, so the round does not post"
+                );
+                Err(POST_FAILED)
+            }
+        }
     }
 
     fn saved_state(&self) -> Result<Option<State>, u8> {
@@ -650,9 +697,7 @@ impl Round<'_> {
         let branch = self.branch();
         self.make_branch(&branch)?;
         let verdict = self.review(&branch)?;
-        let code = verdict_code(&verdict)?;
-        let (url, moved) = self.post()?;
-        Ok(summary(&verdict, if moved { STALE } else { code }, &url))
+        self.post_unless_saved(&verdict, state)
     }
 
     fn base_ref(&self) -> String {
@@ -679,7 +724,7 @@ impl Round<'_> {
             "refs/replace/",
         ]);
         let Exited { code, stdout, .. } =
-            self.execute(git, "git for-each-ref", DIFF_FAILED, false)?;
+            self.execute(git, "git for-each-ref", DIFF_FAILED, Step::Before)?;
         if code != Some(0) {
             eprintln!("foundryd review-round: git for-each-ref exited {code:?}");
             return Err(DIFF_FAILED);
@@ -690,7 +735,8 @@ impl Round<'_> {
         }
         let mut git = self.git();
         git.args(["rev-parse", "--git-path", "info/grafts"]);
-        let Exited { code, stdout, .. } = self.execute(git, "git rev-parse", DIFF_FAILED, false)?;
+        let Exited { code, stdout, .. } =
+            self.execute(git, "git rev-parse", DIFF_FAILED, Step::Before)?;
         if code != Some(0) {
             eprintln!("foundryd review-round: git rev-parse --git-path exited {code:?}");
             return Err(DIFF_FAILED);
@@ -718,7 +764,8 @@ impl Round<'_> {
         let range = format!("{}...{}", self.base_ref(), self.request.head);
         let mut git = self.git();
         git.args(["diff", "--name-only", "--no-renames", &range, "--"]);
-        let Exited { code, stdout, .. } = self.execute(git, "git diff", DIFF_FAILED, false)?;
+        let Exited { code, stdout, .. } =
+            self.execute(git, "git diff", DIFF_FAILED, Step::Before)?;
         if code != Some(0) {
             eprintln!("foundryd review-round: git diff exited {code:?}");
             return Err(DIFF_FAILED);
@@ -729,6 +776,15 @@ impl Round<'_> {
     }
 
     fn pr_state(&self) -> Result<Option<State>, u8> {
+        let stdout = self.read_pr_state(Step::Before)?;
+        if let Err(error) = write_new(&self.dir.join(STATE), &stdout) {
+            eprintln!("foundryd review-round: the state file cannot be written: {error}");
+            return Err(STATE_FAILED);
+        }
+        parse_state(&stdout)
+    }
+
+    fn read_pr_state(&self, step: Step) -> Result<Vec<u8>, u8> {
         let pr = self.request.pr.to_string();
         let command = self.python([
             "pr-state",
@@ -739,7 +795,7 @@ impl Round<'_> {
             "--poster",
             &self.request.login,
         ]);
-        let Exited { code, stdout, .. } = self.execute(command, "pr-state", STATE_FAILED, false)?;
+        let Exited { code, stdout, .. } = self.execute(command, "pr-state", STATE_FAILED, step)?;
         match code {
             Some(0) => {}
             Some(3) => return Err(HANDED_OFF),
@@ -748,23 +804,13 @@ impl Round<'_> {
                 return Err(STATE_FAILED);
             }
         }
-        if let Err(error) = write_new(&self.dir.join(STATE), &stdout) {
-            eprintln!("foundryd review-round: the state file cannot be written: {error}");
-            return Err(STATE_FAILED);
-        }
-        if stdout.iter().all(u8::is_ascii_whitespace) {
-            return Ok(None);
-        }
-        serde_json::from_slice::<Option<State>>(&stdout).map_err(|error| {
-            eprintln!("foundryd review-round: pr-state printed no state: {error}");
-            STATE_FAILED
-        })
+        Ok(stdout)
     }
 
     fn make_branch(&self, branch: &str) -> Result<(), u8> {
         let mut git = self.git();
         git.args(["branch", "--force", branch, &self.request.head]);
-        let Exited { code, .. } = self.execute(git, "git branch", BRANCH_FAILED, false)?;
+        let Exited { code, .. } = self.execute(git, "git branch", BRANCH_FAILED, Step::Before)?;
         if code != Some(0) {
             eprintln!("foundryd review-round: git branch exited {code:?}");
             return Err(BRANCH_FAILED);
@@ -784,7 +830,8 @@ impl Round<'_> {
             "--quiet",
             &format!("{name}^{{commit}}"),
         ]);
-        let Exited { code, stdout, .. } = self.execute(git, "git rev-parse", failed, false)?;
+        let Exited { code, stdout, .. } =
+            self.execute(git, "git rev-parse", failed, Step::Before)?;
         if code != Some(0) {
             eprintln!("foundryd review-round: {name} names no commit");
             return Err(failed);
@@ -826,7 +873,7 @@ impl Round<'_> {
             OsStr::new(&title),
             OsStr::new(&body),
         ]);
-        let Exited { code, .. } = self.execute(command, "review", REVIEW_FAILED, false)?;
+        let Exited { code, .. } = self.execute(command, "review", REVIEW_FAILED, Step::Before)?;
         if !matches!(code, Some(0 | 1)) {
             eprintln!("foundryd review-round: review exited {code:?}");
             return Err(REVIEW_FAILED);
@@ -857,7 +904,7 @@ impl Round<'_> {
             OsStr::new("--out"),
             self.request.out.as_os_str(),
         ]);
-        let Exited { code, stdout, .. } = self.execute(command, "post", POST_FAILED, true)?;
+        let Exited { code, stdout, .. } = self.execute(command, "post", POST_FAILED, Step::Post)?;
         let stdout = String::from_utf8_lossy(&stdout);
         let first = stdout.split_whitespace().next();
         if says_moved(&stdout) {
@@ -900,12 +947,12 @@ impl Round<'_> {
         mut command: Command,
         name: &str,
         failed: u8,
-        last: bool,
+        step: Step,
     ) -> Result<Exited, u8> {
-        let budget = if last {
-            self.tools.limit
-        } else {
-            self.tools.limit.saturating_sub(self.mode.reserve())
+        let budget = match step {
+            Step::Before => self.tools.limit.saturating_sub(self.mode.reserve()),
+            Step::Reread => self.tools.limit.saturating_sub(POST_TIME),
+            Step::Post => self.tools.limit,
         };
         let spent = self.tools.clock.now().saturating_sub(self.started);
         let left = budget.saturating_sub(spent);
@@ -950,6 +997,30 @@ impl Round<'_> {
     }
 }
 
+fn same_round(before: Option<&State>, state: &State) -> bool {
+    before.is_some_and(|before| {
+        before.round == state.round && before.head.eq_ignore_ascii_case(&state.head)
+    })
+}
+
+fn reviewed_again(before: Option<&State>, state: &State) -> bool {
+    same_round(before, state)
+        && state
+            .status
+            .as_deref()
+            .is_none_or(|status| status == "open")
+}
+
+fn parse_state(stdout: &[u8]) -> Result<Option<State>, u8> {
+    if stdout.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    serde_json::from_slice::<Option<State>>(stdout).map_err(|error| {
+        eprintln!("foundryd review-round: pr-state printed no state: {error}");
+        STATE_FAILED
+    })
+}
+
 fn read_verdict_file(path: &Path) -> Result<Verdict, u8> {
     let bytes = fs::read(path).map_err(|error| {
         eprintln!("foundryd review-round: review wrote no verdict: {error}");
@@ -962,14 +1033,25 @@ fn read_verdict_file(path: &Path) -> Result<Verdict, u8> {
 }
 
 fn verdict_code(verdict: &Verdict) -> Result<u8, u8> {
+    if let Some(code) = round_code(&verdict.status, &scalar(&verdict.score)) {
+        return Ok(code);
+    }
     match verdict.status.as_str() {
-        "done" => Ok(DONE),
-        "open" => Ok(OPEN),
         "incomplete" => Err(INCOMPLETE),
         _ => {
-            eprintln!("foundryd review-round: review wrote an unknown status");
+            eprintln!(
+                "foundryd review-round: review wrote a status that is neither done at 5/5, open nor incomplete"
+            );
             Err(REVIEW_FAILED)
         }
+    }
+}
+
+fn round_code(status: &str, score: &str) -> Option<u8> {
+    match status {
+        "done" if score == "5" => Some(DONE),
+        "open" => Some(OPEN),
+        _ => None,
     }
 }
 
@@ -1070,56 +1152,158 @@ fn open_blocker_or_action(severity: &str, status: &str) -> bool {
     status == "open" && matches!(severity, "blocker" | "action")
 }
 
-fn summary(verdict: &Verdict, code: u8, url: &str) -> Posted {
-    let open: Vec<&Finding> = verdict
-        .findings
-        .iter()
-        .filter(|f| open_blocker_or_action(&f.severity, &f.status))
-        .collect();
-    let findings = open
-        .iter()
-        .map(|f| {
-            format!(
-                "{} | {} | {} | {} | fix: {}",
-                scalar(&f.id),
-                one_line(&f.severity),
-                site(f.sites.first()),
-                one_line(f.title.as_deref().unwrap_or("")),
-                one_line(f.fix.as_deref().unwrap_or(""))
-            )
-        })
-        .collect();
-    let (blockers, actions) = match &verdict.counts {
-        Some(counts) => (counts.blocker, counts.action),
-        None => (
-            open.iter().filter(|f| f.severity == "blocker").count() as u64,
-            open.iter().filter(|f| f.severity == "action").count() as u64,
-        ),
-    };
-    let settled = verdict
-        .counts
-        .as_ref()
-        .and_then(|counts| counts.settled)
-        .unwrap_or_else(|| {
-            verdict
-                .findings
-                .iter()
-                .filter(|f| f.status == "settled")
-                .count() as u64
-        });
-    let last = format!(
-        "review-gate: {} round {} score {}/5 head {} open {blockers}/{actions} settled {settled} comment {}",
-        one_line(&verdict.status),
-        verdict.round,
-        scalar(&verdict.score),
-        one_line(&verdict.head),
-        one_line(url)
-    );
-    Posted {
-        code,
-        findings,
-        last,
+struct View<'a> {
+    id: &'a Value,
+    severity: &'a str,
+    status: &'a str,
+    sites: &'a [Value],
+    title: Option<&'a str>,
+    fix: Option<&'a str>,
+}
+
+impl Finding {
+    fn view(&self) -> View<'_> {
+        View {
+            id: &self.id,
+            severity: &self.severity,
+            status: &self.status,
+            sites: &self.sites,
+            title: self.title.as_deref(),
+            fix: self.fix.as_deref(),
+        }
     }
+}
+
+impl StateFinding {
+    fn view(&self) -> View<'_> {
+        View {
+            id: &self.id,
+            severity: &self.severity,
+            status: &self.status,
+            sites: &self.sites,
+            title: self.title.as_deref(),
+            fix: self.fix.as_deref(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Tally {
+    findings: Vec<String>,
+    blockers: u64,
+    actions: u64,
+    settled: u64,
+}
+
+impl Tally {
+    fn of<'a>(views: impl Iterator<Item = View<'a>>) -> Tally {
+        let mut tally = Tally::default();
+        for view in views {
+            if view.status == "settled" {
+                tally.settled += 1;
+            }
+            if !open_blocker_or_action(view.severity, view.status) {
+                continue;
+            }
+            if view.severity == "blocker" {
+                tally.blockers += 1;
+            } else {
+                tally.actions += 1;
+            }
+            tally.findings.push(finding_line(&view));
+        }
+        tally
+    }
+
+    fn posted(self, code: u8, round: Line<'_>) -> Posted {
+        let last = format!(
+            "review-gate: {} round {} score {}/5 head {} open {}/{} settled {} comment {}",
+            one_line(round.status),
+            round.round,
+            round.score,
+            one_line(round.head),
+            self.blockers,
+            self.actions,
+            self.settled,
+            one_line(round.url)
+        );
+        Posted {
+            code,
+            findings: self.findings,
+            last,
+        }
+    }
+}
+
+struct Line<'a> {
+    status: &'a str,
+    round: u64,
+    score: &'a str,
+    head: &'a str,
+    url: &'a str,
+}
+
+fn summary(verdict: &Verdict, code: u8, url: &str) -> Posted {
+    let mut tally = Tally::of(verdict.findings.iter().map(Finding::view));
+    if let Some(counts) = &verdict.counts {
+        tally.blockers = counts.blocker;
+        tally.actions = counts.action;
+        if let Some(settled) = counts.settled {
+            tally.settled = settled;
+        }
+    }
+    let score = scalar(&verdict.score);
+    tally.posted(
+        code,
+        Line {
+            status: &verdict.status,
+            round: verdict.round,
+            score: &score,
+            head: &verdict.head,
+            url,
+        },
+    )
+}
+
+fn finding_line(view: &View<'_>) -> String {
+    format!(
+        "{} | {} | {} | {} | fix: {}",
+        scalar(view.id),
+        one_line(view.severity),
+        site(view.sites.first()),
+        one_line(view.title.unwrap_or("")),
+        one_line(view.fix.unwrap_or(""))
+    )
+}
+
+fn saved_summary(state: &State) -> Option<Posted> {
+    let url = state.comment.as_deref().filter(|url| is_url(url))?;
+    let status = state.status.as_deref().filter(|status| is_word(status))?;
+    let score = state
+        .score
+        .as_ref()
+        .map(scalar)
+        .filter(|score| is_word(score))?;
+    let tally = Tally::of(state.findings.iter().map(StateFinding::view));
+    let code = match round_code(status, &score) {
+        Some(OPEN) if tally.blockers + tally.actions == 0 => return None,
+        Some(code) => code,
+        None => POST_FAILED,
+    };
+    Some(tally.posted(
+        code,
+        Line {
+            status,
+            round: state.round,
+            score: &score,
+            head: &state.head,
+            url,
+        },
+    ))
+}
+
+fn is_word(text: &str) -> bool {
+    !text.is_empty() && !text.contains(char::is_whitespace)
 }
 
 fn site(site: Option<&Value>) -> String {
@@ -1218,6 +1402,7 @@ done
 [ -f "$d/$4.err" ] && cat "$d/$4.err" >&2
 [ "$4" = review ] && [ -f "$d/verdict.json" ] && cp "$d/verdict.json" "$out/verdict.json"
 [ "$4" = review ] && [ -f "$d/review.write" ] && echo written > "$out/$(cat "$d/review.write")"
+[ "$4" = review ] && for next in "$d"/next.*; do [ -f "$next" ] && mv "$next" "$d/${next##*/next.}"; done
 [ -f "$d/$4.touch" ] && touch "$(cat "$d/$4.touch")"
 if [ -f "$d/$4.code" ]; then exit "$(cat "$d/$4.code")"; fi
 [ "$4" = review ] && exit 1
@@ -1388,6 +1573,17 @@ exit 0
             command.spawn().unwrap()
         }
 
+        fn jumping(&self, limit: Duration, jumps: &[(usize, Duration)]) -> Tools {
+            Tools {
+                limit,
+                clock: Arc::new(Jumps {
+                    calls: self.stub.join("calls"),
+                    jumps: jumps.to_vec(),
+                }),
+                ..self.tools()
+            }
+        }
+
         fn subs(&self) -> Vec<String> {
             self.calls().iter().map(|c| sub(c).to_string()).collect()
         }
@@ -1436,8 +1632,39 @@ exit 0
         }
     }
 
+    struct Jumps {
+        calls: PathBuf,
+        jumps: Vec<(usize, Duration)>,
+    }
+
+    impl Clock for Jumps {
+        fn now(&self) -> Duration {
+            let jumped: Duration = self
+                .jumps
+                .iter()
+                .filter(|(n, _)| self.calls.join(format!("{n}.argv")).exists())
+                .map(|(_, jump)| *jump)
+                .sum();
+            clock::SystemClock.now() + jumped
+        }
+    }
+
     fn sub(call: &[String]) -> &str {
         call.get(3).map(String::as_str).unwrap_or("")
+    }
+
+    fn saved_round(head: &str, status: &str, score: u64, findings: Value) -> String {
+        json!({
+            "round": 1,
+            "head": head,
+            "tool_version": "1",
+            "findings": findings,
+            "reopened": [],
+            "score": score,
+            "status": status,
+            "comment": URL,
+        })
+        .to_string()
     }
 
     fn gone(pid: &str) -> bool {
@@ -1522,6 +1749,21 @@ exit 0
                     "-P",
                     "-m",
                     "review_gate",
+                    "pr-state",
+                    "--repo",
+                    "o/r",
+                    "--pr",
+                    "7",
+                    "--poster",
+                    "factory-bot",
+                ]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+                vec![
+                    "-P",
+                    "-m",
+                    "review_gate",
                     "post",
                     "--repo",
                     "o/r",
@@ -1564,7 +1806,7 @@ exit 0
             f.done();
             f.canned("review.sleep", "30");
             let mut tools = f.tools();
-            tools.limit = POST_TIME + Duration::from_secs(2);
+            tools.limit = POST_TIME + REREAD_TIME + Duration::from_secs(2);
             let started = std::time::Instant::now();
             let (code, printed) = f.run_with(f.request(), &tools);
             assert!(started.elapsed() < Duration::from_secs(20));
@@ -1847,7 +2089,7 @@ exit 0
             let (code, printed) = f.run();
             assert_eq!(code, 0);
             let subs: Vec<String> = f.calls().iter().map(|c| sub(c).to_string()).collect();
-            assert_eq!(subs, ["pr-state", "review", "post"]);
+            assert_eq!(subs, ["pr-state", "review", "pr-state", "post"]);
             assert!(
                 printed.contains(&format!(
                     "\nreview-gate-state: round 2 head {} settled 2\n",
@@ -2200,8 +2442,8 @@ exit 0
             f.done();
             let status = f.child(Some("token-from-the-caller"), None).wait().unwrap();
             assert_eq!(status.code(), Some(0));
-            assert_eq!(f.subs(), ["pr-state", "review", "post"]);
-            for n in 0..3 {
+            assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
+            for n in 0..4 {
                 assert_eq!(
                     f.call_file(n, "token").as_deref(),
                     Some("token-from-the-caller")
@@ -2211,7 +2453,7 @@ exit 0
             g.done();
             let status = g.child(None, None).wait().unwrap();
             assert_eq!(status.code(), Some(0));
-            for n in 0..3 {
+            for n in 0..4 {
                 assert_eq!(g.call_file(n, "token").as_deref(), Some("unset"));
             }
         }
@@ -2273,7 +2515,7 @@ exit 0
             f.done();
             f.canned("review.sleep", "60");
             f.canned("review.orphan", "");
-            let mut child = f.child(None, Some(POST_TIME + Duration::from_secs(2)));
+            let mut child = f.child(None, Some(POST_TIME + REREAD_TIME + Duration::from_secs(2)));
             let pid = review_pid(&f);
             let orphan_file = f.stub.join("calls").join("1.orphan");
             wait_for("the orphan to start", || {
@@ -2300,7 +2542,7 @@ exit 0
                     "{kind}: {printed}"
                 );
                 assert!(started.elapsed() < Duration::from_secs(30), "{kind}");
-                let left = f.call_file(2, kind).unwrap();
+                let left = f.call_file(3, kind).unwrap();
                 wait_for("what post left running to be stopped", || gone(left.trim()));
             }
         }
@@ -2312,7 +2554,7 @@ exit 0
             f.canned("pr-state.sleep", "4");
             f.canned("review.sleep", "5");
             let mut tools = f.tools();
-            tools.limit = POST_TIME + Duration::from_secs(8);
+            tools.limit = POST_TIME + REREAD_TIME + Duration::from_secs(8);
             let (code, printed) = f.run_with(f.request(), &tools);
             assert_eq!(code, TIMED_OUT);
             assert_eq!(
@@ -2341,7 +2583,7 @@ exit 0
             );
             let (code, printed) = f.run();
             assert_eq!(code, 0);
-            assert_eq!(f.subs(), ["pr-state", "review", "post"]);
+            assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
             assert!(printed.contains(&format!(
                 "\nreview-gate-state: round 4 head {other} settled 0\n"
             )));
@@ -2688,10 +2930,10 @@ exit 0
             f.canned("review.sleep", "6");
             f.canned("post.sleep", "5");
             let mut tools = f.tools();
-            tools.limit = POST_TIME + Duration::from_secs(10);
+            tools.limit = POST_TIME + REREAD_TIME + Duration::from_secs(10);
             let (code, printed) = f.run_with(f.request(), &tools);
             assert_eq!(code, 0);
-            assert_eq!(f.subs(), ["pr-state", "review", "post"]);
+            assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
             assert!(printed.contains("\nlast: review-gate: done "));
         }
 
@@ -2722,6 +2964,124 @@ exit 0
                 .find(|c| c.get_name() == "review-round")
                 .unwrap();
             assert!(sub.is_hide_set());
+        }
+
+        mod whole_round_reads_state_again {
+            use super::*;
+
+            #[test]
+            fn a_round_another_review_saved_on_the_head_while_this_one_reviewed_posts_nothing() {
+                let f = fixture();
+                f.done();
+                f.canned(
+                    "next.pr-state.out",
+                    &saved_round(&f.head, "done", 5, json!([])),
+                );
+                let (code, printed) = f.run();
+                assert_eq!(code, 0);
+                let expected = format!(
+                    "commit: {head}\nexit: 0\nreview-gate-state: none\nlast: review-gate: done round 1 score 5/5 head {head} open 0/0 settled 0 comment {URL}\n",
+                    head = f.head
+                );
+                assert_eq!(printed, expected);
+                assert_eq!(f.result_file(), expected);
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
+                let calls = f.calls();
+                assert_eq!(calls[2], calls[0]);
+                assert_eq!(fs::read(f.state_file()).unwrap(), b"");
+            }
+
+            #[test]
+            fn a_round_numbered_as_the_one_it_read_on_another_head_but_saved_on_this_head_posts_nothing()
+             {
+                let f = fixture();
+                f.done();
+                let other = "0".repeat(40);
+                f.canned("pr-state.out", &saved_round(&other, "done", 5, json!([])));
+                f.canned(
+                    "next.pr-state.out",
+                    &saved_round(&f.head, "done", 5, json!([])),
+                );
+                let (code, printed) = f.run();
+                assert_eq!(code, 0, "{printed}");
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
+                assert!(
+                    printed.ends_with(&format!(
+                        "last: review-gate: done round 1 score 5/5 head {} open 0/0 settled 0 comment {URL}\n",
+                        f.head
+                    )),
+                    "{printed}"
+                );
+            }
+
+            #[test]
+            fn a_round_saved_on_the_head_in_capitals_posts_nothing() {
+                let f = fixture();
+                f.done();
+                f.canned(
+                    "next.pr-state.out",
+                    &saved_round(&f.head.to_uppercase(), "done", 5, json!([])),
+                );
+                let (code, printed) = f.run();
+                assert_eq!(code, 0);
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
+                assert!(printed.ends_with(&format!("comment {URL}\n")), "{printed}");
+            }
+
+            #[test]
+            fn review_leaves_the_read_and_post_their_time() {
+                let f = fixture();
+                f.done();
+                f.canned("review.sleep", "0.3");
+                let tools = f.jumping(LIMIT, &[(1, LIMIT - POST_TIME - Duration::from_secs(30))]);
+                let (code, printed) = f.run_with(f.request(), &tools);
+                assert_eq!(code, TIMED_OUT);
+                assert_eq!(
+                    printed,
+                    format!(
+                        "commit: {}\nexit: {TIMED_OUT}\nreview-gate-state: none\n",
+                        f.head
+                    )
+                );
+                assert_eq!(f.subs(), ["pr-state", "review"]);
+            }
+
+            #[test]
+            fn the_read_and_post_each_use_most_of_their_time_and_the_round_posts() {
+                let f = fixture();
+                f.done();
+                f.canned("pr-state.sleep", "0.3");
+                f.canned("post.sleep", "0.3");
+                let tools = f.jumping(
+                    LIMIT,
+                    &[
+                        (1, LIMIT - POST_TIME - REREAD_TIME - Duration::from_secs(5)),
+                        (2, REREAD_TIME - Duration::from_secs(5)),
+                        (3, POST_TIME - Duration::from_secs(5)),
+                    ],
+                );
+                let (code, printed) = f.run_with(f.request(), &tools);
+                assert_eq!(code, 0, "{printed}");
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
+                assert!(printed.ends_with(&format!("comment {URL}\n")), "{printed}");
+            }
+
+            #[test]
+            fn a_read_past_its_time_posts_nothing() {
+                let f = fixture();
+                f.done();
+                f.canned("pr-state.sleep", "0.3");
+                let tools = f.jumping(
+                    LIMIT,
+                    &[
+                        (1, LIMIT - POST_TIME - REREAD_TIME - Duration::from_secs(5)),
+                        (2, REREAD_TIME + Duration::from_secs(10)),
+                    ],
+                );
+                let (code, _) = f.run_with(f.request(), &tools);
+                assert_eq!(code, TIMED_OUT);
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
+            }
         }
     }
 
@@ -3003,7 +3363,8 @@ exit 0
 
         #[test]
         fn review_maps_the_verdict_to_a_code() {
-            for (status, expected) in [("open", 10u8), ("incomplete", 11), ("odd", 6)] {
+            for (status, expected) in [("open", 10u8), ("incomplete", 11), ("odd", 6), ("done", 6)]
+            {
                 let f = fixture();
                 f.verdict(json!({
                     "status": status,
@@ -3038,7 +3399,7 @@ exit 0
             let (code, _) = go(&f, Mode::Prepare);
             assert_eq!(code, 0);
             let tools = Tools {
-                limit: POST_TIME + Duration::from_secs(2),
+                limit: POST_TIME + REREAD_TIME + Duration::from_secs(2),
                 ..f.tools()
             };
             let started = std::time::Instant::now();
@@ -3073,7 +3434,8 @@ exit 0
         fn mode_tools_never_hold_a_token_for_review() {
             assert!(Tools::tokenless().token.is_none());
             assert_eq!(Mode::Review.tools().limit, LIMIT);
-            assert_eq!(Mode::Post.tools().limit, POST_TIME);
+            assert_eq!(Mode::Post.tools().limit, POST_TIME + REREAD_TIME);
+            assert_eq!(REREAD_TIME, Duration::from_secs(60));
         }
 
         #[test]
@@ -3129,11 +3491,12 @@ exit 0
             assert_eq!(child_mode(&f, "prepare", "tok-from-env"), Some(0));
             assert_eq!(child_mode(&f, "review", "tok-from-env"), Some(0));
             assert_eq!(child_mode(&f, "post", "tok-from-env"), Some(0));
-            assert_eq!(f.subs(), ["pr-state", "review", "post"]);
+            assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
             assert_eq!(f.call_file(0, "token").as_deref(), Some("tok-from-env"));
             assert_eq!(f.call_file(1, "token").as_deref(), Some("unset"));
             assert_eq!(f.call_file(1, "ghtoken").as_deref(), Some("unset"));
             assert_eq!(f.call_file(2, "token").as_deref(), Some("tok-from-env"));
+            assert_eq!(f.call_file(3, "token").as_deref(), Some("tok-from-env"));
         }
 
         #[test]
@@ -3149,7 +3512,7 @@ exit 0
             );
             assert_eq!(printed, expected);
             assert_eq!(f.result_file(), expected);
-            assert_eq!(f.subs(), ["pr-state", "review", "post"]);
+            assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
             let out = ".factory/review-out".to_string();
             let expected_call: Vec<String> = [
                 "-P",
@@ -3168,7 +3531,7 @@ exit 0
             .into_iter()
             .map(str::to_string)
             .collect();
-            assert_eq!(f.calls()[2], expected_call);
+            assert_eq!(f.calls()[3], expected_call);
         }
 
         #[test]
@@ -3327,6 +3690,526 @@ exit 0
                     printed.contains("last: review-gate: open round 3"),
                     "{printed}"
                 );
+            }
+        }
+
+        mod post_reads_state_again {
+            use super::*;
+
+            fn second_workspace(f: &Fixture) -> Fixture {
+                let root = tempfile::tempdir().unwrap();
+                let ws = root.path().join("ws");
+                git(
+                    &f.ws,
+                    &[
+                        "worktree",
+                        "add",
+                        "-q",
+                        "--detach",
+                        ws.to_str().unwrap(),
+                        &f.head,
+                    ],
+                );
+                Fixture {
+                    _root: root,
+                    ws,
+                    stub: f.stub.clone(),
+                    python: f.python.clone(),
+                    checkout: f.checkout.clone(),
+                    head: f.head.clone(),
+                }
+            }
+
+            #[test]
+            fn two_rounds_of_one_head_post_once_and_the_second_names_the_first() {
+                let first = fixture();
+                first.done();
+                let second = second_workspace(&first);
+                assert_eq!(go(&first, Mode::Prepare).0, 0);
+                assert_eq!(go(&second, Mode::Prepare).0, 0);
+                assert_eq!(go(&first, Mode::Review).0, 0);
+                let (code, posted) = go(&first, Mode::Post);
+                assert_eq!(code, 0);
+                first.canned(
+                    "pr-state.out",
+                    &saved_round(&first.head, "done", 5, json!([])),
+                );
+                assert_eq!(go(&second, Mode::Review).0, 0);
+                let (code, printed) = go(&second, Mode::Post);
+                assert_eq!(code, 0);
+                assert_eq!(
+                    first.subs(),
+                    [
+                        "pr-state", "pr-state", "review", "pr-state", "post", "review", "pr-state"
+                    ]
+                );
+                assert_eq!(printed, posted);
+                assert_eq!(
+                    printed,
+                    format!(
+                        "commit: {head}\nexit: 0\nreview-gate-state: none\nlast: review-gate: done round 1 score 5/5 head {head} open 0/0 settled 0 comment {URL}\n",
+                        head = first.head
+                    )
+                );
+                assert_eq!(second.result_file(), printed);
+                let calls = first.calls();
+                assert_eq!(calls[6], calls[0]);
+                assert_eq!(
+                    calls[6][3..],
+                    [
+                        "pr-state",
+                        "--repo",
+                        "o/r",
+                        "--pr",
+                        "7",
+                        "--poster",
+                        "factory-bot"
+                    ]
+                );
+                assert_eq!(fs::read(second.state_file()).unwrap(), b"");
+            }
+
+            #[test]
+            fn an_open_round_already_saved_on_the_head_is_ten_with_its_findings() {
+                let f = fixture();
+                f.done();
+                reviewed(&f);
+                f.canned(
+                    "pr-state.out",
+                    &saved_round(
+                        &f.head,
+                        "open",
+                        3,
+                        json!([
+                            {"id": "f1", "title": "bad", "class": "c", "domain": "d", "severity": "blocker", "status": "open", "sites": [{"file": "src/a.rs", "line": 4}], "scenario": "s", "settled_reason": null, "fix": "fix it"},
+                            {"id": "f2", "title": "meh", "class": "c", "domain": "d", "severity": "nit", "status": "open", "sites": [], "scenario": "s", "settled_reason": null, "fix": "later"},
+                            {"id": "f3", "title": "old", "class": "c", "domain": "d", "severity": "action", "status": "settled", "sites": [], "scenario": "s", "settled_reason": "done"},
+                        ]),
+                    ),
+                );
+                let (code, printed) = go(&f, Mode::Post);
+                assert_eq!(code, OPEN);
+                assert_eq!(
+                    printed,
+                    format!(
+                        "commit: {head}\nexit: 10\nreview-gate-state: none\nfinding: f1 | blocker | src/a.rs:4 | bad | fix: fix it\nlast: review-gate: open round 1 score 3/5 head {head} open 1/0 settled 1 comment {URL}\n",
+                        head = f.head
+                    )
+                );
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
+            }
+
+            fn lost(f: &Fixture) {
+                let (code, printed) = go(f, Mode::Post);
+                assert_eq!(code, POST_FAILED, "{printed}");
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
+                assert_eq!(
+                    printed,
+                    format!(
+                        "commit: {}\nexit: {POST_FAILED}\nreview-gate-state: none\n",
+                        f.head
+                    )
+                );
+                assert_eq!(f.result_file(), printed);
+                assert_eq!(fs::read(f.state_file()).unwrap(), b"");
+            }
+
+            fn saved_with(f: &Fixture, key: &str, value: Option<Value>) -> String {
+                let mut state: Value =
+                    serde_json::from_str(&saved_round(&f.head, "done", 5, json!([]))).unwrap();
+                match value {
+                    Some(value) => state[key] = value,
+                    None => {
+                        state.as_object_mut().unwrap().remove(key);
+                    }
+                }
+                state.to_string()
+            }
+
+            #[test]
+            fn a_saved_round_on_the_head_with_no_comment_posts_nothing_and_is_seven() {
+                for comment in [None, Some(json!("")), Some(json!("not a url"))] {
+                    let f = fixture();
+                    f.done();
+                    reviewed(&f);
+                    f.canned("pr-state.out", &saved_with(&f, "comment", comment));
+                    lost(&f);
+                }
+            }
+
+            #[test]
+            fn a_saved_round_on_the_head_with_no_status_or_score_word_posts_nothing_and_is_seven() {
+                for (key, value) in [
+                    ("status", None),
+                    ("status", Some(json!(""))),
+                    ("status", Some(json!("done now"))),
+                    ("status", Some(json!(null))),
+                    ("score", None),
+                    ("score", Some(json!(""))),
+                    ("score", Some(json!("5 x"))),
+                    ("score", Some(json!(null))),
+                ] {
+                    let f = fixture();
+                    f.done();
+                    reviewed(&f);
+                    f.canned("pr-state.out", &saved_with(&f, key, value));
+                    lost(&f);
+                }
+            }
+
+            #[test]
+            fn an_open_round_saved_on_the_head_with_nothing_left_open_posts_nothing_and_is_seven() {
+                let f = fixture();
+                f.done();
+                reviewed(&f);
+                f.canned(
+                    "pr-state.out",
+                    &saved_round(
+                        &f.head,
+                        "open",
+                        4,
+                        json!([
+                            {"id": "f1", "severity": "blocker", "status": "settled"},
+                            {"id": "f2", "severity": "nit", "status": "open", "title": "meh"},
+                        ]),
+                    ),
+                );
+                lost(&f);
+            }
+
+            #[test]
+            fn post_keeps_its_time_after_the_read() {
+                let f = fixture();
+                f.done();
+                reviewed(&f);
+                f.canned("post.sleep", "0.3");
+                let tools = f.jumping(
+                    Mode::Post.tools().limit,
+                    &[
+                        (2, Duration::from_secs(30)),
+                        (3, POST_TIME - Duration::from_secs(10)),
+                    ],
+                );
+                let (code, printed) = go_with(&f, Mode::Post, &tools);
+                assert_eq!(code, 0, "{printed}");
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
+            }
+
+            #[test]
+            fn a_read_past_its_time_posts_nothing_and_is_eight() {
+                let f = fixture();
+                f.done();
+                reviewed(&f);
+                f.canned("pr-state.sleep", "0.3");
+                let tools = f.jumping(
+                    Mode::Post.tools().limit,
+                    &[(2, REREAD_TIME + Duration::from_secs(5))],
+                );
+                let (code, printed) = go_with(&f, Mode::Post, &tools);
+                assert_eq!(code, TIMED_OUT);
+                assert_eq!(
+                    printed,
+                    format!(
+                        "commit: {}\nexit: {TIMED_OUT}\nreview-gate-state: none\n",
+                        f.head
+                    )
+                );
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
+            }
+
+            #[test]
+            fn a_saved_round_that_is_neither_a_pass_nor_open_is_seven_with_its_last_line() {
+                let f = fixture();
+                f.done();
+                reviewed(&f);
+                f.canned("pr-state.out", &saved_round(&f.head, "done", 4, json!([])));
+                let (code, printed) = go(&f, Mode::Post);
+                assert_eq!(code, POST_FAILED);
+                assert_eq!(
+                    printed,
+                    format!(
+                        "commit: {head}\nexit: 7\nreview-gate-state: none\nlast: review-gate: done round 1 score 4/5 head {head} open 0/0 settled 0 comment {URL}\n",
+                        head = f.head
+                    )
+                );
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
+            }
+
+            #[test]
+            fn the_read_carries_the_token_and_the_result_hides_it() {
+                let token = "ghs_PLANTEDREREADTOKEN0001";
+                let f = fixture();
+                f.done();
+                let path = f.ws.join(".factory/review-request.json");
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, f.request().to_string()).unwrap();
+                assert_eq!(child_mode(&f, "prepare", token), Some(0));
+                assert_eq!(child_mode(&f, "review", token), Some(0));
+                f.canned(
+                    "pr-state.out",
+                    &saved_round(&f.head, "done", 5, json!([]))
+                        .replace(URL, &format!("{URL}{token}")),
+                );
+                assert_eq!(child_mode(&f, "post", token), Some(0));
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
+                assert_eq!(f.call_file(2, "token").as_deref(), Some(token));
+                let result = f.result_file();
+                assert!(!result.contains(token), "{result}");
+                assert!(
+                    result.contains(&format!("comment {URL}[hidden]")),
+                    "{result}"
+                );
+            }
+        }
+
+        mod both_paths_read_state_again {
+            use super::*;
+
+            #[derive(Clone, Copy, Debug)]
+            enum Run {
+                Whole,
+                Post,
+            }
+
+            const RUNS: [Run; 2] = [Run::Whole, Run::Post];
+
+            type Canned = Vec<(&'static str, String)>;
+
+            fn round(
+                run: Run,
+                read: impl Fn(&str) -> Canned,
+                reread: impl Fn(&str) -> Canned,
+            ) -> (Fixture, u8, String) {
+                let f = fixture();
+                f.done();
+                let read = read(&f.head);
+                for (name, text) in &read {
+                    f.canned(name, text);
+                }
+                let (code, printed) = drive(&f, run, reread(&f.head));
+                let step_one = read
+                    .iter()
+                    .find(|(name, _)| *name == "pr-state.out")
+                    .map_or("", |(_, text)| text.as_str());
+                assert_eq!(
+                    fs::read_to_string(f.state_file()).unwrap(),
+                    step_one,
+                    "{run:?}"
+                );
+                (f, code, printed)
+            }
+
+            fn drive(f: &Fixture, run: Run, reread: Canned) -> (u8, String) {
+                let (code, printed) = match run {
+                    Run::Whole => {
+                        for (name, text) in reread {
+                            f.canned(&format!("next.{name}"), &text);
+                        }
+                        f.run()
+                    }
+                    Run::Post => {
+                        assert_eq!(go(f, Mode::Prepare).0, 0, "{run:?}");
+                        go(f, Mode::Review);
+                        for (name, text) in reread {
+                            f.canned(name, &text);
+                        }
+                        go(f, Mode::Post)
+                    }
+                };
+                assert_eq!(f.result_file(), printed, "{run:?}");
+                (code, printed)
+            }
+
+            fn none(_: &str) -> Canned {
+                Vec::new()
+            }
+
+            fn settled(head: &str) -> Canned {
+                vec![(
+                    "pr-state.out",
+                    saved_round(
+                        head,
+                        "open",
+                        3,
+                        json!([{"id": "f1", "severity": "blocker", "status": "settled"}]),
+                    ),
+                )]
+            }
+
+            #[test]
+            fn a_round_saved_on_another_head_still_posts() {
+                for run in RUNS {
+                    let reread = |_: &str| {
+                        vec![(
+                            "pr-state.out",
+                            saved_round(&"0".repeat(40), "done", 5, json!([])),
+                        )]
+                    };
+                    let (f, code, printed) = round(run, none, reread);
+                    assert_eq!(code, 0, "{run:?} {printed}");
+                    assert_eq!(
+                        f.subs(),
+                        ["pr-state", "review", "pr-state", "post"],
+                        "{run:?}"
+                    );
+                    assert!(printed.ends_with(&format!("comment {URL}\n")), "{printed}");
+                    assert!(printed.contains("\nreview-gate-state: none\n"), "{printed}");
+                }
+            }
+
+            #[test]
+            fn a_failed_read_before_post_posts_nothing_and_is_a_lost_round() {
+                for run in RUNS {
+                    for (name, text, expected) in [
+                        ("pr-state.code", "1", STATE_FAILED),
+                        ("pr-state.code", "3", HANDED_OFF),
+                        ("pr-state.out", "not json", STATE_FAILED),
+                    ] {
+                        let (f, code, printed) =
+                            round(run, none, |_: &str| vec![(name, text.to_string())]);
+                        assert_eq!(code, expected, "{run:?} {name}");
+                        assert_eq!(
+                            printed,
+                            format!(
+                                "commit: {}\nexit: {expected}\nreview-gate-state: none\n",
+                                f.head
+                            ),
+                            "{run:?}"
+                        );
+                        assert_eq!(f.subs(), ["pr-state", "review", "pr-state"], "{run:?}");
+                    }
+                }
+            }
+
+            #[test]
+            fn a_round_step_one_read_on_the_head_with_every_finding_settled_still_posts() {
+                for run in RUNS {
+                    let (f, code, printed) = round(run, settled, none);
+                    assert_eq!(code, 0, "{run:?} {printed}");
+                    assert_eq!(
+                        f.subs(),
+                        ["pr-state", "review", "pr-state", "post"],
+                        "{run:?}"
+                    );
+                    assert!(
+                        printed.contains(&format!(
+                            "\nreview-gate-state: round 1 head {} settled 1\n",
+                            f.head
+                        )),
+                        "{printed}"
+                    );
+                    assert!(printed.ends_with(&format!("comment {URL}\n")), "{printed}");
+                }
+            }
+
+            #[test]
+            fn a_newer_round_saved_on_the_head_after_a_settled_one_posts_nothing() {
+                for run in RUNS {
+                    let reread = |head: &str| {
+                        vec![(
+                            "pr-state.out",
+                            saved_round(head, "done", 5, json!([]))
+                                .replace("\"round\":1", "\"round\":2"),
+                        )]
+                    };
+                    let (f, code, printed) = round(run, settled, reread);
+                    assert_eq!(code, 0, "{run:?} {printed}");
+                    assert_eq!(f.subs(), ["pr-state", "review", "pr-state"], "{run:?}");
+                    assert!(
+                        printed.ends_with(&format!(
+                            "last: review-gate: done round 2 score 5/5 head {} open 0/0 settled 0 comment {URL}\n",
+                            f.head
+                        )),
+                        "{printed}"
+                    );
+                }
+            }
+
+            #[test]
+            fn a_round_step_one_read_on_the_head_that_passed_posts_nothing_and_is_its_result() {
+                for run in RUNS {
+                    let read = |head: &str| {
+                        vec![("pr-state.out", saved_round(head, "done", 5, json!([])))]
+                    };
+                    let (f, code, printed) = round(run, read, none);
+                    assert_eq!(code, 0, "{run:?} {printed}");
+                    assert_eq!(f.subs(), ["pr-state", "review", "pr-state"], "{run:?}");
+                    assert_eq!(
+                        printed,
+                        format!(
+                            "commit: {head}\nexit: 0\nreview-gate-state: round 1 head {head} settled 0\nlast: review-gate: done round 1 score 5/5 head {head} open 0/0 settled 0 comment {URL}\n",
+                            head = f.head
+                        ),
+                        "{run:?}"
+                    );
+                }
+            }
+
+            #[test]
+            fn a_round_step_one_read_on_the_head_that_is_neither_a_pass_nor_open_is_seven_with_its_last_line()
+             {
+                for run in RUNS {
+                    for (status, score) in [("done", 4), ("incomplete", 3)] {
+                        let read = |head: &str| {
+                            vec![("pr-state.out", saved_round(head, status, score, json!([])))]
+                        };
+                        let (f, code, printed) = round(run, read, none);
+                        assert_eq!(code, POST_FAILED, "{run:?} {status} {printed}");
+                        assert_eq!(f.subs(), ["pr-state", "review", "pr-state"], "{run:?}");
+                        assert_eq!(
+                            printed,
+                            format!(
+                                "commit: {head}\nexit: 7\nreview-gate-state: round 1 head {head} settled 0\nlast: review-gate: {status} round 1 score {score}/5 head {head} open 0/0 settled 0 comment {URL}\n",
+                                head = f.head
+                            ),
+                            "{run:?}"
+                        );
+                    }
+                }
+            }
+
+            #[test]
+            fn a_round_step_one_read_on_the_head_with_no_status_still_posts() {
+                for run in RUNS {
+                    let read = |head: &str| {
+                        let mut saved: Value =
+                            serde_json::from_str(&saved_round(head, "done", 5, json!([]))).unwrap();
+                        saved.as_object_mut().unwrap().remove("status");
+                        vec![("pr-state.out", saved.to_string())]
+                    };
+                    let (f, code, printed) = round(run, read, none);
+                    assert_eq!(code, 0, "{run:?} {printed}");
+                    assert_eq!(
+                        f.subs(),
+                        ["pr-state", "review", "pr-state", "post"],
+                        "{run:?}"
+                    );
+                    assert!(printed.ends_with(&format!("comment {URL}\n")), "{printed}");
+                }
+            }
+
+            #[test]
+            fn its_own_verdict_done_below_five_is_six_and_posts_nothing() {
+                for run in RUNS {
+                    let f = fixture();
+                    f.done();
+                    f.verdict(json!({
+                        "status": "done",
+                        "round": 1,
+                        "score": 4,
+                        "head": f.head,
+                        "counts": {"blocker": 0, "action": 0, "nit": 0},
+                        "findings": [],
+                    }));
+                    let (code, printed) = drive(&f, run, Vec::new());
+                    assert_eq!(code, REVIEW_FAILED, "{run:?} {printed}");
+                    assert_eq!(f.subs(), ["pr-state", "review"], "{run:?}");
+                    assert!(
+                        printed.starts_with(&format!("commit: {}\nexit: 6\n", f.head)),
+                        "{printed}"
+                    );
+                    assert!(!printed.contains("\nlast: "), "{printed}");
+                }
             }
         }
     }
