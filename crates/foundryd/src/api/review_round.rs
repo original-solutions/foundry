@@ -635,6 +635,7 @@ mod tests {
         prompts: AtomicU64,
         tries: AtomicUsize,
         sent: Mutex<Vec<(SessionId, String)>>,
+        sent_at: Mutex<Vec<std::time::Instant>>,
     }
 
     impl RoundHost for Host {
@@ -701,6 +702,7 @@ mod tests {
             } else {
                 let prompts = self.prompts.fetch_add(1, Ordering::SeqCst);
                 self.sent.lock().unwrap().push((session, message.line));
+                self.sent_at.lock().unwrap().push(std::time::Instant::now());
                 if refused(&self.typed_then_fails) {
                     Err(SendRefused::Failed {
                         reason: "the terminal did not answer".to_owned(),
@@ -770,6 +772,7 @@ mod tests {
                 prompts: AtomicU64::new(0),
                 tries: AtomicUsize::new(0),
                 sent: Mutex::default(),
+                sent_at: Mutex::default(),
             });
             let mut rounds = Rounds::new(host.clone());
             rounds.limit = Duration::from_secs(60);
@@ -1249,6 +1252,23 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_message_sent_while_the_status_cannot_be_read_keeps_the_last_phase() {
+            let mut rig = Rig::new(0);
+            rig.rounds.nudge_every = Duration::ZERO;
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            phase(&rig, "gate");
+            until_sent(&rig, 1).await;
+            rig.write(&format!("{REVIEW_OUT}/status.json"), "{\"pha");
+            report(&rig, "gate half written");
+            until_sent(&rig, 2).await;
+            phase(&rig, "gate");
+            settle().await;
+            assert_eq!(sent(&rig).len(), 2, "{:?}", sent(&rig));
+            rig.release();
+        }
+
+        #[tokio::test]
         async fn a_busy_session_is_asked_again_at_the_next_look() {
             let rig = Rig::new(0);
             rig.host.refusals.store(2, Ordering::SeqCst);
@@ -1264,13 +1284,14 @@ mod tests {
 
         #[tokio::test]
         async fn nothing_is_sent_after_the_review_exits() {
-            let rig = Rig::new(0);
+            let mut rig = Rig::new(0);
+            rig.rounds.nudge_every = Duration::ZERO;
             rig.begin(HEAD, 1);
             rig.until_reviewing().await;
             rig.release();
             rig.until(HEAD, ReviewState::Done).await;
-            phase(&rig, "done");
-            report(&rig, "5/5");
+            phase(&rig, "personas");
+            report(&rig, "two personas done");
             settle().await;
             assert_eq!(rig.host.tries.load(Ordering::SeqCst), 0);
         }
@@ -1284,14 +1305,14 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(700)).await;
             phase(&rig, "personas");
             until_sent(&rig, 1).await;
-            let first = std::time::Instant::now();
             for n in 0..15 {
                 report(&rig, &format!("{n} lines of findings"));
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             assert_eq!(sent(&rig).len(), 1, "{:?}", sent(&rig));
             until_sent(&rig, 2).await;
-            assert!(first.elapsed() >= Duration::from_millis(600));
+            let at = rig.host.sent_at.lock().unwrap().clone();
+            assert!(at[1] - at[0] >= Duration::from_millis(600), "{at:?}");
             tokio::time::sleep(Duration::from_millis(400)).await;
             assert_eq!(sent(&rig).len(), 2, "{:?}", sent(&rig));
             rig.release();
