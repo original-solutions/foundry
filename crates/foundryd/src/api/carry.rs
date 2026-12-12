@@ -891,6 +891,21 @@ mod tests {
         }
     }
 
+    mod unsettle {
+        use super::*;
+
+        #[test]
+        fn an_unsettle_is_taken_from_a_peer_and_carried_to_the_sessions_owner() {
+            let id = uuid::Uuid::new_v4();
+            let path = format!("/api/sessions/{id}/unsettle");
+            assert!(carries(&path));
+            assert!(matches!(target(&path), Some(Target::Session(s)) if s.0 == id));
+            assert!(worker(&path).is_none());
+            assert!(!carries("/api/sessions/not-an-id/unsettle"));
+            assert!(!carries(&format!("/api/sessions/{id}/unsettle/more")));
+        }
+    }
+
     mod relay {
         use std::collections::BTreeMap;
         use std::net::SocketAddr;

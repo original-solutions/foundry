@@ -3958,3 +3958,469 @@ mod settled_sessions {
         );
     }
 }
+
+mod unsettle {
+    use std::sync::atomic::Ordering;
+
+    use foundry_proto::ids::{ProjectId, TerminalId};
+    use foundry_proto::record::Workspace;
+
+    use super::*;
+
+    const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+    fn now_ms() -> u64 {
+        u64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap()
+    }
+
+    fn transcript(f: &Fixture) -> String {
+        let path = f.data.path().join("conv-a.jsonl");
+        std::fs::write(&path, "{}\n").unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    fn ended(f: &Fixture) -> Session {
+        Session {
+            id: SessionId::random(),
+            workspace: WorkspaceId::random(),
+            terminal: TerminalId::random(),
+            model: "old-model".into(),
+            state: SessionState::Finished,
+            name: Some("kept".into()),
+            since: Some(now_ms()),
+            folder: Some(f.worktree.path().to_string_lossy().into_owned()),
+            conversation: Some("conv-a".into()),
+            transcript: Some(transcript(f)),
+            resumed_from: None,
+        }
+    }
+
+    fn put(f: &Fixture, owner: MachineId, deleted: bool, body: Session) -> SessionId {
+        let id = body.id;
+        let mut store = f.store.lock().unwrap();
+        let version = if owner == f.me {
+            store.own_next_version().unwrap()
+        } else {
+            1
+        };
+        let record = Record {
+            owner,
+            version,
+            deleted,
+            body,
+        };
+        store.apply(&AnyRecord::Session(record), owner).unwrap();
+        id
+    }
+
+    fn settled(f: &Fixture, body: Session) -> SessionId {
+        put(f, f.me, false, body)
+    }
+
+    fn archive(f: &Fixture, id: WorkspaceId) {
+        let mut store = f.store.lock().unwrap();
+        let record = Record {
+            owner: f.me,
+            version: store.own_next_version().unwrap(),
+            deleted: true,
+            body: Workspace {
+                id,
+                project: ProjectId::random(),
+                name: "w".into(),
+                branch: "feature".into(),
+                base: "main".into(),
+                setup: None,
+            },
+        };
+        store.apply(&AnyRecord::Workspace(record), f.me).unwrap();
+    }
+
+    fn stored(f: &Fixture, id: SessionId) -> Record<Session> {
+        f.store.lock().unwrap().session(id).unwrap().unwrap()
+    }
+
+    fn terminal_deleted(f: &Fixture, id: TerminalId) -> Option<bool> {
+        f.store
+            .lock()
+            .unwrap()
+            .terminal(id)
+            .unwrap()
+            .map(|r| r.deleted)
+    }
+
+    async fn unsettle(f: &Fixture, id: SessionId) -> Result<Unsettled, SessionError> {
+        let worktree = f.worktree.path().to_path_buf();
+        f.sessions
+            .unsettle(id, |resume| async move {
+                f.sessions.start_resumed(&worktree, &resume).await
+            })
+            .await
+    }
+
+    async fn never_started(f: &Fixture, id: SessionId) -> Result<Unsettled, SessionError> {
+        f.sessions
+            .unsettle(id, |_| async {
+                panic!("nothing is started");
+            })
+            .await
+    }
+
+    fn replacements(f: &Fixture, old: SessionId) -> Vec<Record<Session>> {
+        f.store
+            .lock()
+            .unwrap()
+            .sessions_of(f.me)
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.body.resumed_from == Some(old))
+            .collect()
+    }
+
+    fn started(outcome: Result<Unsettled, SessionError>) -> TerminalId {
+        match outcome {
+            Ok(Unsettled::Started(terminal)) => terminal,
+            other => panic!("not started: {other:?}"),
+        }
+    }
+
+    fn assert_cleared_and_deleted(f: &Fixture, id: SessionId) {
+        let old = stored(f, id);
+        assert!(old.deleted);
+        assert_eq!(old.body.folder, None);
+        assert_eq!(old.body.conversation, None);
+        assert_eq!(old.body.transcript, None);
+        assert_eq!(old.body.resumed_from, None);
+    }
+
+    const WAITS: &str = "- print_args\n- print: ARGS-DONE\n- wait_input\n";
+
+    #[tokio::test]
+    async fn a_settled_session_is_resumed_in_a_new_session_that_carries_its_conversation() {
+        let f = Fixture::new(WAITS).await;
+        let body = ended(&f);
+        let (workspace, folder, transcript) =
+            (body.workspace, body.folder.clone(), body.transcript.clone());
+        let old = settled(&f, body);
+
+        let terminal = started(unsettle(&f, old).await);
+
+        let new = replacements(&f, old);
+        assert_eq!(new.len(), 1);
+        let new = &new[0];
+        assert_ne!(new.body.id, old);
+        assert!(!new.deleted);
+        assert_eq!(new.body.terminal, terminal);
+        assert_eq!(new.body.workspace, workspace);
+        assert_eq!(new.body.model, "old-model");
+        assert_eq!(new.body.folder, folder);
+        assert_eq!(new.body.conversation.as_deref(), Some("conv-a"));
+        assert_eq!(new.body.transcript, transcript);
+        assert_cleared_and_deleted(&f, old);
+        assert!(lock(&f.sessions.inner.unsettle).is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_new_session_runs_claude_with_resume_and_its_conversation_and_no_prompt() {
+        let f = Fixture::new(WAITS).await;
+        let old = settled(&f, ended(&f));
+
+        started(unsettle(&f, old).await);
+
+        let new = replacements(&f, old)[0].body.id;
+        let shown = Shown::until(&f, new, |s| s.text.contains("ARGS-DONE")).await;
+        let args = shown.args();
+        let at = args.iter().position(|a| a == "--resume").unwrap();
+        assert_eq!(args[at + 1], "conv-a");
+        assert!(args.iter().any(|a| a == "--model"));
+        assert_eq!(args.iter().filter(|a| *a == "--resume").count(), 1);
+        let live = f.sessions.inner.live(new).unwrap();
+        assert!(!live.first_pending.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn an_exited_session_whose_terminal_is_still_there_has_it_closed() {
+        let f = Fixture::new("").await;
+        let path = transcript(&f);
+        std::fs::write(
+            f.data.path().join("script.yaml"),
+            format!(
+                "
+- hook: {{event: SessionStart}}
+- hook: {{event: UserPromptSubmit, session_id: conv-a, transcript_path: '{path}'}}
+- wait_input
+- exit: 0
+"
+            ),
+        )
+        .unwrap();
+        let old = f.start().await;
+        until("conversation", || {
+            f.record(old).and_then(|r| r.body.conversation).is_some()
+        })
+        .await;
+        f.enter(old).await;
+        f.until_state(old, SessionState::Finished).await;
+        let old_terminal = f.record(old).unwrap().body.terminal;
+        assert_eq!(terminal_deleted(&f, old_terminal), Some(false));
+        std::fs::write(f.data.path().join("script.yaml"), WAITS).unwrap();
+
+        let terminal = started(unsettle(&f, old).await);
+
+        assert_ne!(terminal, old_terminal);
+        assert_eq!(terminal_deleted(&f, old_terminal), Some(true));
+        assert_cleared_and_deleted(&f, old);
+        let new = &replacements(&f, old)[0];
+        assert_eq!(new.body.transcript.as_deref(), Some(path.as_str()));
+        assert_eq!(new.body.model, MODEL);
+    }
+
+    #[tokio::test]
+    async fn a_second_call_for_the_same_session_is_unknown() {
+        let f = Fixture::new(WAITS).await;
+        let old = settled(&f, ended(&f));
+        started(unsettle(&f, old).await);
+
+        assert!(matches!(
+            never_started(&f, old).await,
+            Ok(Unsettled::Unknown)
+        ));
+        assert_eq!(replacements(&f, old).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn two_calls_at_once_start_one_session() {
+        let f = Fixture::new(WAITS).await;
+        let old = settled(&f, ended(&f));
+
+        let (a, b) = tokio::join!(unsettle(&f, old), unsettle(&f, old));
+
+        let outcomes = [a.unwrap(), b.unwrap()];
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|o| matches!(o, Unsettled::Started(_)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|o| matches!(o, Unsettled::Unknown))
+                .count(),
+            1
+        );
+        assert_eq!(replacements(&f, old).len(), 1);
+        assert!(lock(&f.sessions.inner.unsettle).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_resumed_claude_that_exits_at_once_leaves_one_resumable_session() {
+        let f = Fixture::new("- exit: 1\n").await;
+        let old = settled(&f, ended(&f));
+
+        started(unsettle(&f, old).await);
+
+        let new = replacements(&f, old)[0].body.id;
+        until("the new session to end", || {
+            f.state(new).is_some_and(SessionState::is_ended)
+        })
+        .await;
+        let resumable: Vec<_> = f
+            .store
+            .lock()
+            .unwrap()
+            .sessions_of(f.me)
+            .unwrap()
+            .into_iter()
+            .filter(|r| !r.deleted && r.body.state.is_ended() && r.body.conversation.is_some())
+            .collect();
+        assert_eq!(resumable.len(), 1);
+        assert_eq!(resumable[0].body.id, new);
+        assert_eq!(resumable[0].body.conversation.as_deref(), Some("conv-a"));
+        assert_eq!(resumable[0].body.resumed_from, Some(old));
+    }
+
+    #[tokio::test]
+    async fn a_start_that_fails_changes_nothing() {
+        let f = Fixture::new(WAITS).await;
+        let old = settled(&f, ended(&f));
+        let before = stored(&f, old);
+
+        let outcome = f
+            .sessions
+            .unsettle(old, |_| async { Err::<SessionId, _>(SessionError::Ended) })
+            .await;
+
+        assert!(matches!(outcome, Err(SessionError::Ended)));
+        assert_eq!(stored(&f, old), before);
+        assert!(lock(&f.sessions.inner.unsettle).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_session_that_is_not_resumable_or_not_this_machines_is_unknown() {
+        let f = Fixture::new(WAITS).await;
+        let other = put(&f, MachineId::random(), false, ended(&f));
+        let deleted = put(&f, f.me, true, ended(&f));
+        let running = settled(
+            &f,
+            Session {
+                state: SessionState::Working,
+                ..ended(&f)
+            },
+        );
+        let silent = settled(
+            &f,
+            Session {
+                conversation: None,
+                ..ended(&f)
+            },
+        );
+        let undated = settled(
+            &f,
+            Session {
+                since: None,
+                ..ended(&f)
+            },
+        );
+        let old = settled(
+            &f,
+            Session {
+                since: Some(now_ms() - 7 * DAY_MS - 1000),
+                ..ended(&f)
+            },
+        );
+
+        for id in [
+            SessionId::random(),
+            other,
+            deleted,
+            running,
+            silent,
+            undated,
+            old,
+        ] {
+            assert!(
+                matches!(never_started(&f, id).await, Ok(Unsettled::Unknown)),
+                "{id}"
+            );
+        }
+        assert_eq!(stored(&f, old).body.conversation.as_deref(), Some("conv-a"));
+        assert!(!stored(&f, old).deleted);
+    }
+
+    #[tokio::test]
+    async fn a_failed_session_just_inside_its_seven_days_is_resumed() {
+        let f = Fixture::new(WAITS).await;
+        let old = settled(
+            &f,
+            Session {
+                state: SessionState::Failed,
+                since: Some(now_ms() - 7 * DAY_MS + 60_000),
+                ..ended(&f)
+            },
+        );
+
+        started(unsettle(&f, old).await);
+
+        assert_cleared_and_deleted(&f, old);
+    }
+
+    #[tokio::test]
+    async fn a_settled_session_whose_transcript_is_missing_is_gone_and_deleted() {
+        let f = Fixture::new(WAITS).await;
+        let old = settled(
+            &f,
+            Session {
+                transcript: Some(
+                    f.data
+                        .path()
+                        .join("missing.jsonl")
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
+                ..ended(&f)
+            },
+        );
+
+        assert!(matches!(never_started(&f, old).await, Ok(Unsettled::Gone)));
+
+        assert_cleared_and_deleted(&f, old);
+        assert!(replacements(&f, old).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_ended_session_whose_transcript_is_missing_keeps_its_terminal_and_record() {
+        let f = Fixture::new(
+            "
+- hook: {event: SessionStart}
+- hook: {event: UserPromptSubmit, session_id: conv-a, transcript_path: /nowhere/a.jsonl}
+- wait_input
+- exit: 0
+",
+        )
+        .await;
+        let old = f.start().await;
+        until("conversation", || {
+            f.record(old).and_then(|r| r.body.conversation).is_some()
+        })
+        .await;
+        f.enter(old).await;
+        f.until_state(old, SessionState::Finished).await;
+        let terminal = f.record(old).unwrap().body.terminal;
+
+        assert!(matches!(never_started(&f, old).await, Ok(Unsettled::Gone)));
+
+        let kept = stored(&f, old);
+        assert!(!kept.deleted);
+        assert_eq!(kept.body.state, SessionState::Finished);
+        assert_eq!(kept.body.terminal, terminal);
+        assert_eq!(kept.body.folder, None);
+        assert_eq!(kept.body.conversation, None);
+        assert_eq!(kept.body.transcript, None);
+        assert_eq!(terminal_deleted(&f, terminal), Some(false));
+    }
+
+    #[tokio::test]
+    async fn a_transcript_that_cannot_be_read_is_an_error_and_changes_nothing() {
+        let f = Fixture::new(WAITS).await;
+        let file = transcript(&f);
+        let old = settled(
+            &f,
+            Session {
+                transcript: Some(format!("{file}/below.jsonl")),
+                ..ended(&f)
+            },
+        );
+        let before = stored(&f, old);
+
+        assert!(matches!(
+            never_started(&f, old).await,
+            Err(SessionError::Io { .. })
+        ));
+
+        assert_eq!(stored(&f, old), before);
+    }
+
+    #[tokio::test]
+    async fn a_session_whose_workspace_was_archived_is_refused_and_kept() {
+        let f = Fixture::new(WAITS).await;
+        let body = ended(&f);
+        archive(&f, body.workspace);
+        let old = settled(&f, body);
+        let before = stored(&f, old);
+
+        assert!(matches!(
+            never_started(&f, old).await,
+            Ok(Unsettled::Archived)
+        ));
+
+        assert_eq!(stored(&f, old), before);
+        assert!(lock(&f.sessions.inner.unsettle).is_empty());
+    }
+}

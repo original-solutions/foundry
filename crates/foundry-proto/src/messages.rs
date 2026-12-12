@@ -545,7 +545,18 @@ mod tests {
         fn a_review_session_in_the_gate_workspace_needs_the_protocol_after_the_factory_config_and_this_build_speaks_it()
          {
             assert_eq!(REVIEW_SESSION_SINCE, FACTORY_CONFIG_SINCE + 1);
-            assert_eq!(PROTOCOL, REVIEW_SESSION_SINCE);
+            const { assert!(PROTOCOL >= REVIEW_SESSION_SINCE) };
+        }
+    }
+
+    mod settle {
+        use super::super::*;
+
+        #[test]
+        fn a_carried_unsettle_call_needs_the_protocol_after_the_review_session_and_this_build_speaks_it()
+         {
+            assert_eq!(SETTLE_SINCE, REVIEW_SESSION_SINCE + 1);
+            assert_eq!(PROTOCOL, SETTLE_SINCE);
         }
     }
 

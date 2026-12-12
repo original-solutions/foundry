@@ -2245,4 +2245,13 @@ mod claude_logged_out {
             Value::Bool(true)
         );
     }
+
+    mod unsettle {
+        use super::super::*;
+
+        #[test]
+        fn resume_args_name_the_conversation_right_after_the_resume_flag() {
+            assert_eq!(resume_args("conv-a"), ["--resume", "conv-a"]);
+        }
+    }
 }
