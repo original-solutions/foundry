@@ -190,8 +190,8 @@ use super::progress::{
 use super::{
     Closing, Progress, RunContext, RunError, Stop, StuckEnd, StuckStop, abandon, closed_issue,
     closed_issue_live, end_own_merge, end_run, finish_decision, finish_reason, go_stuck,
-    issue_detail, moved_on_by_closing, progress_from, recorded_decision, without_session,
-    workspace_id,
+    issue_detail, machine_gone, moved_on_by_closing, progress_from, recorded_decision,
+    without_session, workspace_id,
 };
 use crate::factory::github::{IssueDetail, TrackerError};
 use crate::factory::ledger::Ledger;
@@ -839,21 +839,24 @@ pub(super) fn wind_up(
     if !recorded.session_ended {
         let at = progress_from(run, step, seen, State::Triage);
         let session = at.thread_id.is_some() || at.launch_sent;
-        let in_it = at
+        let worktree = at
             .worktree
             .as_deref()
-            .and_then(|worktree| workspace_id(worktree).ok())
-            .and_then(|id| live.iter().find(|live| live.id == id));
-        if let (true, Some(live)) = (session, in_it)
-            && !live.gone(ctx)
-        {
-            match ctx.end_sessions(live.id) {
-                Ok(()) => {}
-                Err(RunError::Worker(WorkerError::Failed(said))) if not_live(&said) => {}
-                Err(RunError::Worker(WorkerError::Unreachable(_))) => {
-                    return Ok(Wound::Waiting(vec![live.id]));
+            .and_then(|worktree| workspace_id(worktree).ok());
+        if let (true, Some(id)) = (session, worktree) {
+            let gone = match live.iter().find(|live| live.id == id) {
+                Some(live) => live.gone(ctx),
+                None => machine_gone(ctx, id, at.machine.as_deref()),
+            };
+            if !gone {
+                match ctx.end_sessions(id) {
+                    Ok(()) => {}
+                    Err(RunError::Worker(WorkerError::Failed(said))) if not_live(&said) => {}
+                    Err(RunError::Worker(WorkerError::Unreachable(_))) => {
+                        return Ok(Wound::Waiting(vec![id]));
+                    }
+                    Err(error) => return Err(error),
                 }
-                Err(error) => return Err(error),
             }
         }
         ctx.write_step(
