@@ -1613,12 +1613,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 if gated {
                     said = format!("{said}; {}", self.gate(&ctx, run, true)?);
                 }
-                let under_way = if gated {
-                    gating::gate_running(&self.ledger.read(run)?)
-                } else {
-                    gating::gate_running(&k.events)
-                };
-                if !under_way {
+                if !gated && !gating::gate_running(&k.events) {
                     let forwarded = feedback::forward(&ctx, run)?;
                     if forwarded.comments > 0 || forwarded.body_edit {
                         said = format!("{said}; forwarded {forwarded:?}");
