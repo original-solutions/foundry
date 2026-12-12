@@ -1128,6 +1128,7 @@ struct FakeState {
     grants: Vec<RunId>,
     /// Every run `revoke` was called for, in order.
     revokes: Vec<RunId>,
+    hosts: bool,
     /// Every run `ended` was called for, in order.
     ended: Vec<RunId>,
     /// What `host_place` answers for a run from the call of `grant` for it on.
@@ -1267,6 +1268,11 @@ impl FakeWorker {
     }
 
     /// Queues an answer for [`HostWorker::room`]; once none is left it answers `Ok`.
+    pub fn takes_hosts(&self) -> &Self {
+        self.lock().hosts = true;
+        self
+    }
+
     pub fn on_room(&self, answer: Result<(), String>) -> &Self {
         self.lock().room.push_back(answer);
         self
@@ -1352,7 +1358,9 @@ impl Worker for FakeWorker {
         if let Some(after) = state.after_create.take() {
             state.host_state = Some(after);
         }
-        fleet_machine(target)?;
+        if !state.hosts {
+            fleet_machine(target)?;
+        }
         if let Some(answer) = state.create.pop_front() {
             return answer;
         }

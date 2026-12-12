@@ -1362,8 +1362,8 @@ fn record_read(
     )
 }
 
-/// The instructors' feedback new since `since` (when the run reached `pr-open`), less what the
-/// ledger already names as relaunched, forwarded or dropped. Oldest first.
+/// The instructors' feedback new since `since` (when the run reached `pr-open`), issue comments
+/// from `issue_since`, less what the ledger names relaunched, forwarded or dropped. Oldest first.
 fn new_feedback(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -2392,7 +2392,12 @@ mod tests {
     }
 
     fn issue_since(world: &World) -> String {
-        second_before(world.seen().building_since.expect("a build"))
+        let seen = world.seen();
+        second_before(
+            seen.building_since
+                .expect("a build")
+                .min(seen.pr_open_since.expect("a pr-open run")),
+        )
     }
 
     /// The reads of a first pass: from the moment the run reached `pr-open`.
@@ -7498,7 +7503,7 @@ mod tests {
             script(&world, vec![bare_comment("102", "tom", "two")], None);
             allow(&world, 1);
             assert_eq!(forward_in(&world), outcome(1, false));
-            assert_eq!(forwarded_ids(&world), ["102"]);
+            assert_eq!(forwarded_ids(&world), ["101", "102"]);
             assert!(
                 world
                     .steps()
@@ -7537,6 +7542,24 @@ mod tests {
                 assert!(settled_refused(&world), "{held}: {:?}", world.steps());
                 assert_eq!(sends(&world), 1, "{held}");
             }
+        }
+
+        #[test]
+        fn a_pending_send_the_session_counted_is_forwarded_when_the_run_stops_taking_comments() {
+            let mut world = forwarding();
+            a_failed_send_of_comment_101(&world);
+            world.rig.view = building_view(SessionState::Idle, Some((1, 2)));
+            world.rig.write(
+                &world.run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: URL12.into(),
+                },
+            );
+            assert!(forward_in(&world).skipped.is_some());
+            assert_eq!(forwarded_ids(&world), ["101"]);
+            assert!(world.seen().forwarded.contains("101"));
+            assert_eq!(pending_send(&world.seen(), ""), None);
         }
 
         #[test]
@@ -7699,6 +7722,7 @@ mod tests {
         #[test]
         fn a_project_on_a_host_places_its_round_on_the_host() {
             let world = vims_world();
+            world.rig.worker.takes_hosts().on_create(Ok(fresh()));
             let host = Host::up();
             assert!(matches!(
                 on_vims(&world, &host).unwrap(),
@@ -7709,7 +7733,12 @@ mod tests {
                     .steps()
                     .contains(&"feedback-machine 1 vims".to_owned())
             );
-            assert!(on_vims(&world, &host).is_err());
+            on_vims(&world, &host).unwrap();
+            assert!(
+                world
+                    .steps()
+                    .contains(&format!("feedback-workspace 1 {}", fresh()))
+            );
             assert!(world.rig.worker.calls().iter().any(|call| matches!(
                 call,
                 Call::Create {
@@ -7717,6 +7746,46 @@ mod tests {
                     ..
                 }
             )));
+        }
+
+        #[test]
+        fn a_round_whose_host_workspace_is_archived_is_placed_on_the_host_again() {
+            let mut world = vims_world();
+            world.rig.worker.takes_hosts().on_create(Ok(fresh()));
+            let host = Host::up();
+            assert!(matches!(
+                on_vims(&world, &host).unwrap(),
+                FeedbackStep::Decided { .. }
+            ));
+            on_vims(&world, &host).unwrap();
+            world.rig.view = StoreView::builder()
+                .workspace(workspace_record(m1(), fresh(), "fac/8-1-f1").gone())
+                .build();
+            assert_eq!(
+                on_vims(&world, &host).unwrap(),
+                FeedbackStep::Preparing(Wait::Workspace)
+            );
+            assert_eq!(
+                world.steps_of("feedback-machine"),
+                [
+                    "feedback-machine 1 vims",
+                    "feedback-machine-given-up 1 vims",
+                    "feedback-machine 1 vims"
+                ]
+            );
+        }
+
+        #[test]
+        fn a_round_on_a_host_the_project_has_left_is_an_error_and_creates_nothing() {
+            let mut world = vims_world();
+            world.rig.worker.takes_hosts();
+            assert!(matches!(
+                on_vims(&world, &Host::up()).unwrap(),
+                FeedbackStep::Decided { .. }
+            ));
+            world.rig.project.host = None;
+            assert!(on_vims(&world, &Host::up()).is_err());
+            assert!(world.creates().is_empty());
         }
 
         #[test]
