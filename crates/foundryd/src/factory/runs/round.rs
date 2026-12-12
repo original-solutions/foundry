@@ -96,6 +96,8 @@ pub(super) fn archive_old(
     if let Some(old) = old {
         match ctx.archive(old) {
             Ok(()) | Err(RunError::Worker(WorkerError::Unreachable(_))) => {}
+            Err(RunError::Worker(WorkerError::Failed(said)))
+                if said.contains("is not a live workspace of this machine") => {}
             Err(error) => return Err(error),
         }
     }
@@ -160,6 +162,50 @@ pub(super) struct RoundLaunch<'a> {
     pub(super) with_launch: Option<(Event, Cause)>,
 }
 
+const ARCHIVED_TRIES: usize = 3;
+
+fn give_up_archived(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+    kind: RoundKind,
+    k: u32,
+    target: Target,
+    id: WorkspaceId,
+) -> Result<RoundStep, RunError> {
+    let tries = events
+        .iter()
+        .filter_map(step_text)
+        .filter(|step| {
+            matches!(Step::parse(step), Step::RoundWorkspace { kind: of, k: round, .. } if of == kind && round == k)
+        })
+        .count();
+    if tries >= ARCHIVED_TRIES {
+        return Ok(RoundStep::Stuck {
+            code: launch_failed(kind),
+            stop: Stop {
+                reason: LAUNCH_FAILED.into(),
+                detail: Some(format!(
+                    "workspace {id} was archived before the round started"
+                )),
+                ..Stop::default()
+            },
+        });
+    }
+    note_step(
+        ctx,
+        run,
+        kind,
+        &Step::RoundMachineGivenUp {
+            kind,
+            k,
+            machine: Some(target.to_string()),
+        },
+        kind.machine_given_up().trim_end(),
+    )?;
+    Ok(RoundStep::GivenUp)
+}
+
 #[derive(Debug)]
 pub(super) enum RoundStep {
     GivenUp,
@@ -193,7 +239,11 @@ pub(super) fn carry_on(
         no_approval,
         with_launch,
     } = round;
-    if unreachable_long(ctx, fleet_machine(target)?) {
+    let machine = match target {
+        Target::Host(host) if ctx.project.host == Some(host) => None,
+        _ => Some(fleet_machine(target)?),
+    };
+    if machine.is_some_and(|machine| unreachable_long(ctx, machine)) {
         note_step(
             ctx,
             run,
@@ -211,6 +261,9 @@ pub(super) fn carry_on(
     let record = match workspace {
         Some(id) => match named.iter().find(|record| record.body.id == id) {
             Some(record) => (*record).clone(),
+            None if ctx.view.archived(id) => {
+                return give_up_archived(ctx, run, events, kind, k, target, id);
+            }
             None => return Ok(RoundStep::AwaitingWorkspace),
         },
         None => {
@@ -228,7 +281,8 @@ pub(super) fn carry_on(
                 )?;
             }
             let id = match named.iter().find(|record| {
-                Target::Machine(record.owner) == target && record.body.setup.is_some()
+                (matches!(target, Target::Host(_)) || Target::Machine(record.owner) == target)
+                    && record.body.setup.is_some()
             }) {
                 Some(record) => record.body.id,
                 None => {
@@ -332,13 +386,20 @@ pub(super) fn carry_on(
     };
     ctx.held()?;
     if sending {
-        note_step(
-            ctx,
-            run,
-            kind,
-            &Step::RoundEndingSessions { kind, k },
-            kind.ending_sessions().trim_end(),
-        )?;
+        let noted = events
+            .iter()
+            .rev()
+            .find_map(step_text)
+            .is_some_and(|step| Step::parse(&step) == Step::RoundEndingSessions { kind, k });
+        if !noted {
+            note_step(
+                ctx,
+                run,
+                kind,
+                &Step::RoundEndingSessions { kind, k },
+                kind.ending_sessions().trim_end(),
+            )?;
+        }
         ctx.end_sessions(workspace)?;
     } else {
         note_step(

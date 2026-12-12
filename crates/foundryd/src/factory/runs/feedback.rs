@@ -303,8 +303,8 @@ use super::start::FIRST_PROMPT_COUNT;
 use super::{
     ActionPayload, Closing, ForwardPayload, Progress, RunContext, RunError, Stop, abandon,
     apply_actions, closed_issue, end_own_merge, end_run, finish_decision, go_stuck,
-    moved_on_by_closing, pending_send, progress_from, recorded_decision, recorded_reason,
-    session_id, workspace_id,
+    moved_on_by_closing, pending_send, progress_from, record_send_typed, recorded_decision,
+    recorded_reason, session_id, workspace_id,
 };
 use crate::factory::github::read::{
     Activity, BodyEdit, Comment, DropReason, Feedback as Item, FeedbackKind as ItemKind,
@@ -468,6 +468,9 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
         }
         Closing::OwnMerge(_) => return skip(Skip::PrMerged),
     }
+    if seen.pr_reported || super::gating::gate_running(&events) {
+        return skip(Skip::NotBuilding);
+    }
     let issue = run.issue();
     // The issue's `updatedAt` in the snapshot: while it stays where the last read that found
     // nothing new saw it, nothing new has come.
@@ -531,11 +534,17 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     // not known typed goes first, since no other goes before it is known.
     let mut queue: Vec<Outgoing<'_>> = comments.iter().map(Outgoing::Comment).collect();
     queue.extend(body_edit.as_ref().map(Outgoing::Edit));
-    if let Some(pending) = pending_send(&seen, "")
-        && let Some(at) = queue.iter().position(|item| item.key() == pending)
-    {
-        let item = queue.remove(at);
-        queue.insert(0, item);
+    let pending = pending_send(&seen, "")
+        .filter(|key| key.starts_with("forward-"))
+        .map(str::to_owned);
+    if let Some(pending) = &pending {
+        match queue.iter().position(|item| item.key() == *pending) {
+            Some(at) => {
+                let item = queue.remove(at);
+                queue.insert(0, item);
+            }
+            None => settle_forward(ctx, run, &mut at.seen, session, pending)?,
+        }
     }
     // One message goes in per pass: the count of prompts the next send is guarded by is read
     // from the fleet, which shows it a pass later.
@@ -593,23 +602,28 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
                 }
                 break;
             }
-            Sent::Refused => refused.push(match item {
-                Outgoing::Comment(comment) => drop_notice(
-                    ctx,
-                    issue,
-                    &Dropped {
-                        id: comment.id.clone(),
-                        reason: None,
+            Sent::Refused => {
+                if pending.as_deref() == Some(item.key().as_str()) {
+                    settle_forward(ctx, run, &mut at.seen, session, &item.key())?;
+                }
+                refused.push(match item {
+                    Outgoing::Comment(comment) => drop_notice(
+                        ctx,
+                        issue,
+                        &Dropped {
+                            id: comment.id.clone(),
+                            reason: None,
+                        },
+                    ),
+                    Outgoing::Edit(edit) => Notice {
+                        body: messages::REFUSED_BODY_EDIT.into(),
+                        step: Step::BodyEditDropped {
+                            edited_at: edit.edited_at.clone(),
+                        },
+                        reason: "body-edit-dropped",
                     },
-                ),
-                Outgoing::Edit(edit) => Notice {
-                    body: messages::REFUSED_BODY_EDIT.into(),
-                    step: Step::BodyEditDropped {
-                        edited_at: edit.edited_at.clone(),
-                    },
-                    reason: "body-edit-dropped",
-                },
-            }),
+                });
+            }
             Sent::Later => {
                 held_back = true;
                 break;
@@ -619,6 +633,38 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     // Last: telling the issue must not hold back what the session needs.
     tell_issue(ctx, run, &notices(refused))?;
     Ok(done(sent, edit_sent, held_back))
+}
+
+fn settle_forward(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    seen: &mut Seen,
+    session: SessionId,
+    key: &str,
+) -> Result<(), RunError> {
+    let Some(sent) = seen.sends.get_mut(key) else {
+        return Ok(());
+    };
+    if ctx
+        .view
+        .session_turn(session)
+        .is_some_and(|turn| turn.prompts > sent.count)
+    {
+        record_send_typed(ctx, run, CauseStep::Forward, key)?;
+        sent.typed = true;
+        return Ok(());
+    }
+    for _ in sent.refused..sent.tries {
+        ctx.write_step(
+            run,
+            &Step::SendRefused {
+                key: key.to_owned(),
+            },
+            &Cause::new(CauseStep::Forward, "send-refused"),
+        )?;
+    }
+    sent.refused = sent.tries;
+    Ok(())
 }
 
 /// A message that is to go into the session.
@@ -1041,6 +1087,20 @@ fn live_workspace(
         .find(|live| live.id == id && !live.gate)
 }
 
+fn forgiving(ctx: &RunContext<'_>, run: &RunId, events: &[RunEvent], seen: &Seen) -> Seen {
+    let gone = seen
+        .current
+        .as_ref()
+        .and_then(|current| workspace_id(&current.workspace).ok())
+        .and_then(|id| live_workspace(ctx, run, events, id))
+        .is_some_and(|live| live.gone(ctx));
+    if gone {
+        seen.nothing_live()
+    } else {
+        seen.clone()
+    }
+}
+
 /// One pass of the feedback step over `run`. See the module's words.
 pub fn advance(
     ctx: &RunContext<'_>,
@@ -1180,7 +1240,7 @@ fn read_and_decide(
         };
         return stuck(ctx, run, &mut at, STUCK_BRANCH, stop);
     }
-    let Ok(target) = placing::place_run(ctx.view, shared, &ctx.project.login, reserved) else {
+    let Ok(target) = place_round(ctx, shared, reserved) else {
         return Ok(FeedbackStep::Waiting {
             reason: NO_MACHINE.into(),
         });
@@ -1243,14 +1303,26 @@ fn cannot_start(
     if slots.runs_free == 0 {
         return Some(NO_SLOT.into());
     }
-    placing::place_run(
-        ctx.view,
-        shared,
-        &ctx.project.login,
-        &mut reserved.counting(),
-    )
-    .err()
-    .map(|reasons| waiting_reason(&reasons))
+    place_round(ctx, shared, &mut reserved.counting())
+        .err()
+        .map(|reasons| waiting_reason(&reasons))
+}
+
+fn place_round(
+    ctx: &RunContext<'_>,
+    shared: &SharedSettings,
+    reserved: &mut Reserved<'_>,
+) -> Result<Target, Vec<String>> {
+    let Some(kind) = ctx.project.host else {
+        return placing::place_run(ctx.view, shared, &ctx.project.login, reserved);
+    };
+    if !ctx.view.online(Target::Host(kind)) {
+        return Err(vec![format!("host {kind} does not answer")]);
+    }
+    let host = ctx.host().map_err(|error| vec![error.to_string()])?;
+    host.map_or(Ok(()), |host| host.room(false))
+        .map_err(|why| vec![why])?;
+    Ok(Target::Host(kind))
 }
 
 fn waiting_reason(reasons: &[String]) -> String {
@@ -1407,14 +1479,12 @@ fn finish_stuck(
     let detail = decision_detail(events, &decision.code);
     // A path begun from `pr-open` ends no session, as when it was begun: the build's ended at
     // the gate, and an earlier round's workspace is not this path's.
-    let nothing_live;
     let from = if read {
-        nothing_live = seen.nothing_live();
-        &nothing_live
+        seen.nothing_live()
     } else {
-        seen
+        forgiving(ctx, run, events, seen)
     };
-    let mut at = progress_from(run, CauseStep::Forward, from, State::Building);
+    let mut at = progress_from(run, CauseStep::Forward, &from, State::Building);
     // A path cut after its move to `stuck` is finished with the one line it lacks: `go_stuck`
     // writes only `finished` for a run already there.
     match seen.state {
@@ -1554,14 +1624,15 @@ fn launch_round(
     let mut title = None;
     if seen.state == Some(State::Building) {
         let detail = ctx.tracker()?.issue(ctx.repo(), issue)?;
+        let ending = forgiving(ctx, run, events, seen);
         match moved_on_by_closing(ctx, seen, detail.closed)? {
             Closing::Open => {}
             Closing::PersonsMove => {
-                abandon(ctx, run, seen, CauseStep::Forward)?;
+                abandon(ctx, run, &ending, CauseStep::Forward)?;
                 return Ok(FeedbackStep::Abandoned);
             }
             Closing::OwnMerge(pull) => {
-                end_own_merge(ctx, run, seen, CauseStep::Forward, &pull)?;
+                end_own_merge(ctx, run, &ending, CauseStep::Forward, &pull)?;
                 return Ok(FeedbackStep::Ended);
             }
         }
@@ -1570,6 +1641,7 @@ fn launch_round(
         // leaves a run whose round is under way to this step.
         let pull = ctx.tracker()?.pull_request(ctx.repo(), last.pr)?;
         if pull.as_ref().is_none_or(|pull| !pull.open) {
+            let at = progress_from(run, CauseStep::Forward, &ending, State::Building);
             end_run(ctx, &at, &last.url, pull.as_ref(), CauseStep::Forward)?;
             return Ok(FeedbackStep::Ended);
         }
@@ -1579,7 +1651,7 @@ fn launch_round(
     let target = match round.target {
         Some(target) => target,
         None => {
-            let target = match placing::place_run(ctx.view, shared, &ctx.project.login, reserved) {
+            let target = match place_round(ctx, shared, reserved) {
                 Ok(target) => target,
                 Err(reasons) => {
                     return Ok(FeedbackStep::Waiting {
@@ -1658,7 +1730,7 @@ fn launch_round(
     )?;
     match step {
         RoundStep::GivenUp => {
-            let next = placing::place_run(ctx.view, shared, &ctx.project.login, reserved);
+            let next = place_round(ctx, shared, reserved);
             match next {
                 Ok(target) => {
                     note_step(
