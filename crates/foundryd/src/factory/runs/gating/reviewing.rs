@@ -82,8 +82,25 @@ impl Gate<'_, '_> {
         }
         if let Some(gate_req) = log.session_req(pass.attempt) {
             if live(session_shown(self.ctx, gate_req)?) {
-                end_surfacing_refusal_in(self.ctx, gate_req)?;
-                return Ok(GateStep::NotReady);
+                return match end_surfacing_refusal_in(self.ctx, gate_req) {
+                    Ok(()) => Ok(GateStep::NotReady),
+                    Err(error @ RunError::Worker(_)) => {
+                        self.write(
+                            &Step::GateArchiveFailed { k: gate_req.k },
+                            "gate-archive-failed",
+                            None,
+                        )?;
+                        if gate_req.archive_failed + 1 >= ARCHIVE_TRIES {
+                            return self.archive_stuck(
+                                "gate-archive-failed",
+                                "a gate workspace could not be archived",
+                                &error.to_string(),
+                            );
+                        }
+                        Err(error)
+                    }
+                    Err(error) => Err(error),
+                };
             }
             if !self.reviews_apart(gate_req, &log, pass.attempt) {
                 return self.review_in_session(pass, turn, gate_req, &log);

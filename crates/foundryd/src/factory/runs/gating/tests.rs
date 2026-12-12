@@ -17563,7 +17563,12 @@ mod gating_recovery_gaps {
     fn a_review_whose_gate_session_end_is_refused_every_pass_is_stuck_after_its_tries() {
         let (mut rig, run, hub) = on();
         accepted_in_ci(&mut rig, &run, &hub);
-        for _ in 0..16 {
+        for _ in 0..ARCHIVE_TRIES {
+            rig.worker
+                .on_end_sessions(Err(WorkerError::Failed("refused".into())));
+        }
+        rig.worker.on_end_sessions(Ok(()));
+        for _ in 0..8 {
             rig.worker
                 .on_end_sessions(Err(WorkerError::Failed("refused".into())));
         }

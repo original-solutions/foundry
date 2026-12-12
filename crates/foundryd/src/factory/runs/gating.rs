@@ -541,6 +541,7 @@ fn end_sessions_where(
         .reqs
         .iter()
         .filter(|req| req.session && !req.archived && req.left.is_none())
+        .filter(|req| !(exit && req.archive_failed >= ARCHIVE_TRIES))
         .filter(|req| ending(req))
     {
         let Some(created) = req.created.as_deref() else {
