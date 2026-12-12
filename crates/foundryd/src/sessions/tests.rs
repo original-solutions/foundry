@@ -4572,6 +4572,10 @@ mod unsettle {
         use super::*;
 
         async fn restart(f: &mut Fixture) {
+            restart_with(f, |_| {}).await;
+        }
+
+        async fn restart_with(f: &mut Fixture, before_adopt: impl FnOnce(&Sessions)) {
             f.server.abort();
             let _ = (&mut f.server).await;
             let new = Sessions::new(
@@ -4583,6 +4587,7 @@ mod unsettle {
             )
             .with_secrets(f.secrets.clone())
             .with_folders(crate::workspaces::folder_in);
+            before_adopt(&new);
             drop(std::mem::replace(&mut f.sessions, new));
             f.sessions.adopt().await;
             let listener = tokio::net::TcpListener::bind(("127.0.0.1", f.port))
@@ -5393,6 +5398,40 @@ mod unsettle {
 
             assert!(marker.exists());
             assert!(partial.exists());
+        }
+
+        #[tokio::test]
+        async fn a_retry_goes_past_an_unreadable_marker_of_a_session_already_recorded() {
+            let f = Fixture::new(WAITS).await;
+            let old = settled(&f, ended(&f));
+            let other = settled(&f, ended(&f));
+            std::fs::create_dir_all(sessions_dir(&f)).unwrap();
+            let marker = sessions_dir(&f).join(format!("{other}.resumed"));
+            std::fs::create_dir(&marker).unwrap();
+
+            let terminal = started(unsettle(&f, old).await);
+
+            assert_cleared_and_deleted(&f, old);
+            assert_eq!(live_replacements(&f, old)[0].body.terminal, terminal);
+            assert!(marker.exists());
+        }
+
+        #[tokio::test]
+        async fn a_restart_that_cannot_list_the_resume_markers_keeps_the_kept_markers_files() {
+            let mut f = Fixture::new(WAITS).await;
+            let old = settled(&f, ended(&f));
+            let body = stopped_before_record(&f, old).await;
+            let marker = sessions_dir(&f).join(format!("{}.resumed", body.id));
+            std::fs::remove_file(&marker).unwrap();
+            std::fs::create_dir(&marker).unwrap();
+            assert!(f.given_file(body.id).exists());
+
+            restart_with(&mut f, |sessions| {
+                sessions.inner.fail_listing.store(true, Ordering::SeqCst);
+            })
+            .await;
+
+            assert!(f.given_file(body.id).exists());
         }
     }
 }

@@ -299,6 +299,8 @@ struct Inner {
     stop_before_record: AtomicBool,
     #[cfg(test)]
     fail_marker: AtomicBool,
+    #[cfg(test)]
+    fail_listing: AtomicBool,
 }
 
 /// A session this daemon started, or took up from the daemon before it.
@@ -375,6 +377,8 @@ impl Sessions {
                 stop_before_record: AtomicBool::new(false),
                 #[cfg(test)]
                 fail_marker: AtomicBool::new(false),
+                #[cfg(test)]
+                fail_listing: AtomicBool::new(false),
             }),
         }
     }
@@ -1074,6 +1078,8 @@ impl Inner {
         // A start under way has its given file before its record.
         let starting: Vec<SessionId> = lock(&self.live).keys().copied().collect();
         let (swept, held) = (dir.clone(), data.clone());
+        #[cfg(test)]
+        let refuse_listing = self.fail_listing.load(Ordering::SeqCst);
         let (open, known) = self.on_store(move |store| {
             let cursor = store.versions()?.get(&me).copied().unwrap_or(0);
             let mut open = Vec::new();
@@ -1083,8 +1089,17 @@ impl Inner {
                 .map(|record| record.body.id)
                 .chain(starting.iter().copied())
                 .chain(
-                    resume_marker_files(&dir)
-                        .unwrap_or_default()
+                    {
+                        let listed = resume_marker_files(&dir);
+                        #[cfg(test)]
+                        let listed = if refuse_listing {
+                            Err(io::Error::other("the listing was refused"))
+                        } else {
+                            listed
+                        };
+                        listed
+                    }
+                    .unwrap_or_default()
                         .into_iter()
                         .filter(|(_, _, partial)| !partial)
                         .map(|(_, id, _)| id),
