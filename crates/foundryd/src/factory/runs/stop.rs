@@ -2905,6 +2905,23 @@ mod tests {
             }
 
             #[test]
+            fn a_session_whose_machine_is_gone_is_counted_ended_with_no_call() {
+                let (mut rig, run) = pr_open_run();
+                rig.view = cut_off(&rig, crate::factory::runs::progress::UNREACHABLE_FOR);
+                rig.fake.set_pull(REPO, pull(PullState::Merged));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
+                assert!(calls(&rig).is_empty());
+                assert_eq!(
+                    steps_starting(&rig, &run, "reconcile-session-ended").len(),
+                    1
+                );
+                assert_eq!(
+                    steps_starting(&rig, &run, "reconcile-left"),
+                    vec![format!("reconcile-left {WS} its machine is gone")]
+                );
+            }
+
+            #[test]
             fn a_wind_up_that_waits_reads_the_pull_request_again_at_the_next_pass_with_a_snapshot()
             {
                 let (mut rig, run) = pr_open_run();
