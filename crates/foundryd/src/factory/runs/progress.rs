@@ -2995,6 +2995,45 @@ mod tests {
             assert_eq!(held.worked_ms, 12 * MINUTE);
             assert_eq!(held.working_since, None);
         }
+
+        fn reminded(ms: u64, n: u64) -> Vec<Line> {
+            vec![
+                step(ms, &format!("result-line-reminding {n}")),
+                step(ms, &format!("send-typed result-line-reminder {n}")),
+                step(ms, &format!("turn-read {n}")),
+                step(ms, "result-line-reminded"),
+            ]
+        }
+
+        #[test]
+        fn the_turn_read_of_a_reminded_turn_leaves_a_woken_clock_running_for_the_answer() {
+            for hold in [ci_waiting(), checkout(), gate_passed()] {
+                for (k, wake) in wakes(30 * MINUTE).into_iter().enumerate() {
+                    let reminded_only = held_then(
+                        hold.clone(),
+                        plus(&[wake.clone()], reminded(33 * MINUTE, 5)),
+                    );
+                    assert_eq!(reminded_only.worked_ms, 12 * MINUTE, "wake {k}");
+                    assert_eq!(reminded_only.working_since, Some(30 * MINUTE), "wake {k}");
+                    let answered = held_then(
+                        hold.clone(),
+                        plus(
+                            &plus(&[wake], reminded(33 * MINUTE, 5)),
+                            vec![step(40 * MINUTE, "turn-read 6")],
+                        ),
+                    );
+                    assert_eq!(answered.worked_ms, 22 * MINUTE, "wake {k}");
+                    assert_eq!(answered.working_since, None, "wake {k}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_reminder_that_wakes_a_held_clock_keeps_it_running_for_the_answer() {
+            let seen = held_then(ci_waiting(), reminded(30 * MINUTE, 5));
+            assert_eq!(seen.worked_ms, 12 * MINUTE);
+            assert_eq!(seen.working_since, Some(30 * MINUTE));
+        }
     }
 
     mod the_time_worked {
