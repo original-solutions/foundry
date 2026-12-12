@@ -1049,12 +1049,12 @@ fn time_limit_at(
     {
         return skipped("was ended by its own merged pull request");
     }
-    if matches!(seen.state, None | Some(State::Triage)) {
-        let detail = ctx.tracker()?.issue(ctx.repo(), run.issue())?;
-        if let Some(code) = orphaned(ctx, &detail) {
-            wind_up_orphaned(ctx, run, &seen, CauseStep::Pass, code, &detail)?;
-            return Ok(LimitStep::Abandoned);
-        }
+    if matches!(seen.state, None | Some(State::Triage))
+        && let Ok(detail) = ctx.tracker()?.issue(ctx.repo(), run.issue())
+        && let Some(code) = orphaned(ctx, &detail)
+    {
+        wind_up_orphaned(ctx, run, &seen, CauseStep::Pass, code, &detail)?;
+        return Ok(LimitStep::Abandoned);
     }
     gating::end_gate_sessions(ctx, &events)?;
     let stop = Stop {
@@ -4577,6 +4577,33 @@ mod tests {
             let (rig, run, cell) = triage_past_the_limit(&["factory:triage"], &[LOGIN]);
             assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
             assert_eq!(rig.sim.labels(), ["factory:stuck"]);
+        }
+
+        #[test]
+        fn a_triage_run_past_the_limit_whose_issue_cannot_be_read_still_goes_stuck() {
+            let (rig, run, cell) = triage_past_the_limit(&[], &[LOGIN]);
+            rig.sim
+                .fail("number,title,body,labels,assignees", usize::MAX);
+            assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
+            assert!(rig.finished(&run));
+            assert!(rig.names(&run).contains(&"stuck".to_string()));
+        }
+
+        #[test]
+        fn a_lost_lease_stops_a_triage_run_past_the_limit_whose_issue_cannot_be_read() {
+            let (mut rig, run, cell) = triage_past_the_limit(&[], &[LOGIN]);
+            rig.sim
+                .fail("number,title,body,labels,assignees", usize::MAX);
+            let before = rig.names(&run);
+            rig.guard = Box::new(Lost);
+            assert!(matches!(
+                try_limit(&rig, &run, &cell),
+                Err(RunError::LeaseLost(_))
+            ));
+            no_writes(&rig);
+            assert_eq!(calls(&rig), vec![]);
+            assert_eq!(rig.names(&run), before);
+            assert!(!rig.finished(&run));
         }
 
         #[test]
