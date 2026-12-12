@@ -1573,11 +1573,6 @@ impl<'a, 'w> Pass<'a, 'w> {
                                 "the resume waits for host {kind}: it does not answer"
                             ));
                         }
-                        if let Err(why) =
-                            world.worker.host().map_or(Ok(()), |host| host.room(false))
-                        {
-                            return Ok(format!("the resume waits for host {kind}: {why}"));
-                        }
                         let target = Target::Host(kind);
                         return Ok(format!("resume: {:?}", resume::placed(&ctx, run, target)?));
                     }
