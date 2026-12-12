@@ -1381,4 +1381,13 @@ mod one_owner_round {
             );
         }
     }
+
+    #[test]
+    fn only_the_vims_answer_reads_a_workspace_id_by_its_shape() {
+        assert_eq!(
+            files_with_string("wsp_"),
+            set(&["factory/vims/answer.rs"]),
+            "ask Operation::is_workspace whether a Vims entry is a workspace"
+        );
+    }
 }
