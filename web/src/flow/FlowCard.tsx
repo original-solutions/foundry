@@ -6,6 +6,7 @@ import { branchIssue, issueUrl, prNumber } from "../factory";
 import type { MachineView } from "../fleet";
 import { githubRepo } from "../integrations";
 import { CardMenu, StopDialog, useCardActs } from "./CardMenu";
+import { AlertHead, NeedActions, needOf, needTitle, TONE } from "./NeedYou";
 import { ageText, type FlowCard as Placed, type FlowTerminal } from "./place";
 
 const CHIPS = [
@@ -124,6 +125,7 @@ function titleOf(card: Placed): string {
     const title = card.workspaces.flatMap((w) => w.workspace.sessions).find((s) => s.id === lead)?.title;
     return title || card.workspaces[0]?.workspace.name || card.title;
   }
+  if (card.kind === "alert") return needTitle(card);
   return card.title;
 }
 
@@ -133,9 +135,12 @@ function Head({ card, projects }: { card: Placed; projects: Project[] }) {
   const issue = issueOf(card, projects);
   const pr = card.kind === "run" ? prNumber(card.prUrl) : undefined;
   const link = "font-flow-mono text-[11px] hover:underline";
+  const chip = project && <span className={`rounded px-1 font-flow-mono text-[10px] font-medium ${CHIPS[at % CHIPS.length]}`}>{letters(project.name)}</span>;
+  const alert = card.kind === "alert" ? card.items[0] : undefined;
+  if (alert) return <AlertHead item={alert} projectChip={chip} />;
   return (
     <div className="flex items-center gap-2">
-      {project && <span className={`rounded px-1 font-flow-mono text-[10px] font-medium ${CHIPS[at % CHIPS.length]}`}>{letters(project.name)}</span>}
+      {chip}
       {issue &&
         (issue.url ? (
           <a href={issue.url} target="_blank" rel="noreferrer" className={`${link} text-(--flow-muted)`}>
@@ -160,6 +165,7 @@ export function FlowCard({ card, now, projects, machines, typical }: { card: Pla
   const acts = useCardActs(card, () => setStopping(true));
   const menu = card.kind !== "ready" && card.kind !== "alert" && acts.length > 0;
   const title = titleOf(card);
+  const need = card.column === "need" ? needOf(card) : undefined;
   const onContextMenu = (event: MouseEvent) => {
     if (!menu) return;
     event.preventDefault();
@@ -167,10 +173,15 @@ export function FlowCard({ card, now, projects, machines, typical }: { card: Pla
   };
   return (
     <div className="@container">
-      <article ref={box} tabIndex={-1} aria-label={title} onContextMenu={onContextMenu} className="flex flex-col gap-2 rounded-lg border border-(--flow-border) bg-(--flow-card) p-3 outline-none">
+      <article ref={box} tabIndex={-1} aria-label={title} onContextMenu={onContextMenu} className={`flex flex-col gap-2 rounded-lg border ${need?.tone === "err" ? "border-(--flow-err-line)" : "border-(--flow-border)"} bg-(--flow-card) p-3 outline-none`}>
         <Head card={card} projects={projects} />
         <h3 className="text-[13px] leading-[18px] font-medium text-(--flow-text)">{title}</h3>
-        {card.terminals.length > 0 && (
+        {need && (
+          <p data-reason className={`text-xs leading-[17px] ${TONE[need.tone]}`}>
+            {need.reason}
+          </p>
+        )}
+        {card.kind !== "alert" && card.terminals.length > 0 && (
           <ul className="flex flex-col gap-1">
             {card.terminals.map((t) => (
               <TerminalRow key={t.terminal} terminal={t} card={card} now={now} />
@@ -179,6 +190,7 @@ export function FlowCard({ card, now, projects, machines, typical }: { card: Pla
         )}
         <Meta card={card} machines={machines} />
         <Progress card={card} typical={typical} />
+        {card.column === "need" && <NeedActions card={card} />}
         {menu && <CardMenu acts={acts} at={menuAt} onClose={() => setMenuAt(undefined)} onEscape={() => box.current?.focus()} />}
         <StopDialog card={card} open={stopping} onOpenChange={setStopping} />
       </article>

@@ -663,7 +663,13 @@ fn open_slots() -> Slots {
 }
 
 fn try_go(rig: &Rig, run: &RunId) -> Result<GateStep, RunError> {
-    advance(&rig.ctx(), run, &shared(), &mut open_slots())
+    advance(
+        &rig.ctx(),
+        run,
+        &shared(),
+        &mut open_slots(),
+        &crate::factory::placing::Alone,
+    )
 }
 
 fn go(rig: &Rig, run: &RunId) -> GateStep {
@@ -2336,7 +2342,14 @@ mod gate_github_says_the_pull_request_conflicts_with_its_base {
             runs_free: 1,
             gates_free: 0,
         };
-        advance(&rig.ctx(), run, &shared(), &mut none).unwrap()
+        advance(
+            &rig.ctx(),
+            run,
+            &shared(),
+            &mut none,
+            &crate::factory::placing::Alone,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -2381,7 +2394,7 @@ mod gate_github_says_the_pull_request_conflicts_with_its_base {
         assert_eq!(
             rig.steps(&run)
                 .iter()
-                .filter(|s| s.starts_with("gate-"))
+                .filter(|s| s.starts_with("gate-") && !s.starts_with("gate-queued "))
                 .count(),
             0
         );
@@ -3764,11 +3777,18 @@ mod foundrys_own {
             runs_free: 1,
             gates_free: 0,
         };
-        let step = advance(&rig.ctx(), &run, &shared(), &mut none);
+        let step = advance(
+            &rig.ctx(),
+            &run,
+            &shared(),
+            &mut none,
+            &crate::factory::placing::Alone,
+        );
         assert_eq!(step.unwrap(), GateStep::Queued);
         assert_eq!(calls(&rig), vec![]);
         no_writes(&rig);
-        assert_eq!(step_count(&rig, &run, "gate-"), 0);
+        assert_eq!(step_count(&rig, &run, "gate-"), 1);
+        assert_eq!(step_count(&rig, &run, "gate-queued 1 gate "), 1);
         assert_eq!(none.gates_free, 0);
     }
 
@@ -3849,16 +3869,30 @@ mod foundrys_own {
             gates_free: 1,
         };
         rig.worker.on_create(Ok(gate_ws(1)));
-        let first = advance(&rig.ctx(), &run, &shared(), &mut slots).unwrap();
-        let again = advance(&rig.ctx(), &second, &shared(), &mut slots).unwrap();
+        let first = advance(
+            &rig.ctx(),
+            &run,
+            &shared(),
+            &mut slots,
+            &crate::factory::placing::Alone,
+        )
+        .unwrap();
+        let again = advance(
+            &rig.ctx(),
+            &second,
+            &shared(),
+            &mut slots,
+            &crate::factory::placing::Alone,
+        )
+        .unwrap();
         assert_eq!(first, GateStep::Running);
         assert_eq!(again, GateStep::Queued);
         assert_eq!(slots.gates_free, 0);
         assert_eq!(creates(&rig), 1);
         assert!(rig.events(&second).iter().all(|event| {
-            event.data["step"]
-                .as_str()
-                .is_none_or(|step| !step.starts_with("gate-"))
+            event.data["step"].as_str().is_none_or(|step| {
+                !step.starts_with("gate-") || step.starts_with("gate-queued 1 gate ")
+            })
         }));
     }
 
@@ -6218,7 +6252,14 @@ mod a_gate_that_waits_on_its_host {
             gates_free: 0,
         };
         assert_eq!(
-            advance(&rig.ctx(), &run, &shared(), &mut none_free).unwrap(),
+            advance(
+                &rig.ctx(),
+                &run,
+                &shared(),
+                &mut none_free,
+                &crate::factory::placing::Alone
+            )
+            .unwrap(),
             GateStep::Waiting {
                 reason: NO_GATE_SLOT.into()
             }
@@ -6226,9 +6267,33 @@ mod a_gate_that_waits_on_its_host {
         assert_eq!(creates(&rig), 0);
         assert!(spent_no_retry(&rig, &run));
         let mut one_free = open_slots();
-        let _ = advance(&rig.ctx(), &run, &shared(), &mut one_free);
+        let _ = advance(
+            &rig.ctx(),
+            &run,
+            &shared(),
+            &mut one_free,
+            &crate::factory::placing::Alone,
+        );
         assert_eq!(creates(&rig), 1);
         assert_eq!(one_free.gates_free, 0, "the gate took the slot");
+    }
+
+    #[test]
+    fn a_gate_at_a_host_waiting_for_a_slot_joins_the_gate_queue_as_a_slot_waiter() {
+        let (rig, run) = requested();
+        let mut none_free = Slots {
+            runs_free: 0,
+            gates_free: 0,
+        };
+        let _ = advance(
+            &rig.ctx(),
+            &run,
+            &shared(),
+            &mut none_free,
+            &crate::factory::placing::Alone,
+        )
+        .unwrap();
+        assert!(has_step(&rig, &run, "gate-queued 1 gate "));
     }
 
     #[test]
@@ -6242,6 +6307,7 @@ mod a_gate_that_waits_on_its_host {
             ctx: &ctx,
             run: &run,
             shared: &shared(),
+            room: &crate::factory::placing::Alone,
             issue: run.issue(),
             pr: seen.last_pr.clone().unwrap().pr,
             url: seen.last_pr.unwrap().url,
@@ -6273,6 +6339,7 @@ mod a_gate_that_waits_on_its_host {
             ctx: &ctx,
             run: &run,
             shared: &shared(),
+            room: &crate::factory::placing::Alone,
             issue: run.issue(),
             pr: seen.last_pr.clone().unwrap().pr,
             url: seen.last_pr.unwrap().url,
@@ -6857,7 +6924,14 @@ mod ci_gate {
             runs_free: 1,
             gates_free: 0,
         };
-        advance(&rig.ctx(), run, &shared(), &mut none).unwrap()
+        advance(
+            &rig.ctx(),
+            run,
+            &shared(),
+            &mut none,
+            &crate::factory::placing::Alone,
+        )
+        .unwrap()
     }
 
     fn go_after(rig: &Rig, run: &RunId, minutes: u64) -> Result<GateStep, RunError> {
@@ -6928,7 +7002,14 @@ mod ci_gate {
         green(&hub, HEAD);
         let mut slots = open_slots();
         assert_eq!(
-            advance(&rig.ctx(), &run, &shared(), &mut slots).unwrap(),
+            advance(
+                &rig.ctx(),
+                &run,
+                &shared(),
+                &mut slots,
+                &crate::factory::placing::Alone
+            )
+            .unwrap(),
             GateStep::Passed { pr: 12 }
         );
         assert_eq!(slots.gates_free, 1, "no gate slot was taken");
@@ -7558,7 +7639,8 @@ mod ci_gate {
         hub.set_changed(&[(".github/workflows/check.yml", None)]);
         let before = rig.events(&run).len();
         assert_eq!(go_without_a_slot(&rig, &run), GateStep::Queued);
-        assert_eq!(rig.events(&run).len(), before);
+        assert_eq!(rig.events(&run).len(), before + 1);
+        assert_eq!(step_count(&rig, &run, "gate-queued 1 gate "), 1);
         hub.set_head(MOVED);
         hub.set_changed(&[("src/lib.rs", None)]);
         green(&hub, MOVED);
@@ -10750,14 +10832,28 @@ mod review_stage {
             gates_free: 0,
         };
         assert_eq!(
-            advance(&rig.ctx(), &run, &shared(), &mut none).unwrap(),
+            advance(
+                &rig.ctx(),
+                &run,
+                &shared(),
+                &mut none,
+                &crate::factory::placing::Alone
+            )
+            .unwrap(),
             GateStep::Queued
         );
         assert!(review_creates(&rig).is_empty());
         rig.worker.on_create(Ok(gate_ws(2)));
         let mut one = open_slots();
         assert_eq!(
-            advance(&rig.ctx(), &run, &shared(), &mut one).unwrap(),
+            advance(
+                &rig.ctx(),
+                &run,
+                &shared(),
+                &mut one,
+                &crate::factory::placing::Alone
+            )
+            .unwrap(),
             GateStep::Running
         );
         assert_eq!(one.gates_free, 0);
@@ -11663,7 +11759,14 @@ mod gate_session_in_ci {
             runs_free: 1,
             gates_free: 0,
         };
-        let step = advance(&rig.ctx(), &run, &shared(), &mut none).unwrap();
+        let step = advance(
+            &rig.ctx(),
+            &run,
+            &shared(),
+            &mut none,
+            &crate::factory::placing::Alone,
+        )
+        .unwrap();
         assert_eq!(step, GateStep::Queued);
         assert_eq!(creates(&rig), 0);
         assert!(starts(&rig).is_empty());
@@ -12132,7 +12235,14 @@ mod gate_session_in_ci {
             gates_free: 0,
         };
         assert_eq!(
-            advance(&rig.ctx(), &run, &shared(), &mut none).unwrap(),
+            advance(
+                &rig.ctx(),
+                &run,
+                &shared(),
+                &mut none,
+                &crate::factory::placing::Alone
+            )
+            .unwrap(),
             GateStep::Queued
         );
         assert!(has_step(&rig, &run, "ci-waiting 1 "));
@@ -12193,7 +12303,14 @@ mod gate_session_in_ci {
                 gates_free: 0,
             };
             assert_eq!(
-                advance(&rig.ctx(), &run, &shared(), &mut none).unwrap(),
+                advance(
+                    &rig.ctx(),
+                    &run,
+                    &shared(),
+                    &mut none,
+                    &crate::factory::placing::Alone
+                )
+                .unwrap(),
                 GateStep::Queued
             );
             rig.step(
@@ -12920,7 +13037,14 @@ mod gate_session_retries_writes_and_waits {
             gates_free: 0,
         };
         assert_eq!(
-            advance(&rig.ctx(), &run, &shared(), &mut slots).unwrap(),
+            advance(
+                &rig.ctx(),
+                &run,
+                &shared(),
+                &mut slots,
+                &crate::factory::placing::Alone
+            )
+            .unwrap(),
             GateStep::Queued
         );
         assert!(has_step(&rig, &run, "ci-waiting 1 "));
@@ -12935,12 +13059,25 @@ mod gate_session_retries_writes_and_waits {
             Arc::new(|text: &str| text.to_string()),
         );
         assert!(matches!(
-            advance(&rig.ctx(), &run, &shared(), &mut slots),
+            advance(
+                &rig.ctx(),
+                &run,
+                &shared(),
+                &mut slots,
+                &crate::factory::placing::Alone
+            ),
             Err(RunError::Tracker(TrackerError::RateLimited { .. }))
         ));
         assert!(!has_step(&rig, &run, "gate-moved-while-pending"));
         assert!(!hub.lock().pulls[&12].draft);
-        advance(&rig.ctx(), &run, &shared(), &mut slots).unwrap();
+        advance(
+            &rig.ctx(),
+            &run,
+            &shared(),
+            &mut slots,
+            &crate::factory::placing::Alone,
+        )
+        .unwrap();
         assert!(hub.lock().pulls[&12].draft);
         assert!(has_step(&rig, &run, "gate-moved-while-pending 1 "));
     }
@@ -14766,7 +14903,8 @@ mod a_busy_fleet_makes_the_gate_wait {
     fn waits(step: GateStep, text: &str) -> String {
         match step {
             GateStep::Waiting { reason } => {
-                assert!(reason.starts_with(text), "{reason}");
+                let placed = format!("waiting for room, 1 of 1 in the gate queue; {text}");
+                assert!(reason.starts_with(&placed), "{reason}");
                 reason
             }
             other => panic!("expected Waiting, got {other:?}"),
@@ -14802,11 +14940,19 @@ mod a_busy_fleet_makes_the_gate_wait {
         let (mut rig, run, _hub) = on();
         busy(&mut rig);
         let mut slots = open_slots();
-        let step = advance(&rig.ctx(), &run, &shared(), &mut slots).unwrap();
+        let step = advance(
+            &rig.ctx(),
+            &run,
+            &shared(),
+            &mut slots,
+            &crate::factory::placing::Alone,
+        )
+        .unwrap();
         let reason = waits(step, "no machine can take the gate: ");
         assert!(reason.contains("sessions 4 at limit 4"), "{reason}");
         assert_eq!(slots.gates_free, 1);
         nothing_was_counted_or_placed(&rig, &run);
+        assert_eq!(step_count(&rig, &run, "gate-queued 1 review "), 1);
     }
 
     #[test]
@@ -14848,7 +14994,14 @@ mod a_busy_fleet_makes_the_gate_wait {
         settings
             .limits
             .insert(away, settings.limits[&machine()].clone());
-        let step = advance(&rig.ctx(), &run, &settings, &mut open_slots()).unwrap();
+        let step = advance(
+            &rig.ctx(),
+            &run,
+            &settings,
+            &mut open_slots(),
+            &crate::factory::placing::Alone,
+        )
+        .unwrap();
         let reason = waits(step, "no machine can take the gate: ");
         assert!(reason.contains("sessions 4 at limit 4"), "{reason}");
         nothing_was_counted_or_placed(&rig, &run);
@@ -14868,7 +15021,14 @@ mod a_busy_fleet_makes_the_gate_wait {
         rig.view = fleet(gate_machine(), 0, 0.1, ROOM, true).build();
         let mut settings = shared();
         settings.limits.get_mut(&machine()).unwrap().max_sessions = 0;
-        let step = advance(&rig.ctx(), &run, &settings, &mut open_slots()).unwrap();
+        let step = advance(
+            &rig.ctx(),
+            &run,
+            &settings,
+            &mut open_slots(),
+            &crate::factory::placing::Alone,
+        )
+        .unwrap();
         assert!(matches!(step, GateStep::BackingOff { .. }), "{step:?}");
         assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 1);
     }
@@ -14974,14 +15134,29 @@ mod a_busy_fleet_makes_the_gate_wait {
         let (mut rig, run, _hub) = built();
         rig.view = local_fleet(2.0, true);
         let mut slots = open_slots();
-        let step = advance(&rig.ctx(), &run, &shared(), &mut slots).unwrap();
+        let step = advance(
+            &rig.ctx(),
+            &run,
+            &shared(),
+            &mut slots,
+            &crate::factory::placing::Alone,
+        )
+        .unwrap();
         let reason = waits(step, "no machine can take the gate: ");
         assert!(reason.contains("load 2.0 over limit 1.0"), "{reason}");
         assert_eq!(slots.gates_free, 1);
         nothing_was_counted_or_placed(&rig, &run);
+        assert_eq!(step_count(&rig, &run, "gate-queued 1 gate "), 1);
         rig.view = local_fleet(0.1, true);
         rig.worker.on_create(Ok(gate_ws(1)));
-        advance(&rig.ctx(), &run, &shared(), &mut open_slots()).unwrap();
+        advance(
+            &rig.ctx(),
+            &run,
+            &shared(),
+            &mut open_slots(),
+            &crate::factory::placing::Alone,
+        )
+        .unwrap();
         assert!(has_step(&rig, &run, "gate-requested 1 1 "));
         assert!(!has_step(&rig, &run, "gate-could-not-run "));
     }
@@ -14990,7 +15165,16 @@ mod a_busy_fleet_makes_the_gate_wait {
     fn a_local_gate_busy_wait_keeps_its_could_not_run_failures() {
         let (mut rig, run, _hub) = built();
         rig.view = local_fleet(0.1, false);
-        let local = |rig: &Rig| advance(&rig.ctx(), &run, &shared(), &mut open_slots()).unwrap();
+        let local = |rig: &Rig| {
+            advance(
+                &rig.ctx(),
+                &run,
+                &shared(),
+                &mut open_slots(),
+                &crate::factory::placing::Alone,
+            )
+            .unwrap()
+        };
         assert!(matches!(local(&rig), GateStep::BackingOff { .. }));
         assert_eq!(could_not_run_failures(&rig, &run), vec!["1"]);
         rig.view = local_fleet(2.0, true);
@@ -15070,11 +15254,43 @@ mod a_busy_fleet_makes_the_gate_wait {
         let (mut rig, run) = ready_for_its_review();
         rig.view = review_fleet(2.0);
         let mut slots = open_slots();
-        let step = advance(&rig.ctx(), &run, &shared(), &mut slots).unwrap();
+        let step = advance(
+            &rig.ctx(),
+            &run,
+            &shared(),
+            &mut slots,
+            &crate::factory::placing::Alone,
+        )
+        .unwrap();
         let reason = waits(step, "no machine can review now: ");
         assert!(reason.contains("load 2.0 over limit 1.0"), "{reason}");
         assert_eq!(slots.gates_free, 1);
         assert!(!has_step(&rig, &run, "review-could-not-run "));
         assert!(!has_step(&rig, &run, "review-requested"));
+        assert_eq!(step_count(&rig, &run, "gate-queued 1 review "), 1);
+    }
+
+    #[test]
+    fn a_review_that_could_not_run_and_waits_again_writes_a_second_queued_step() {
+        let (mut rig, run) = ready_for_its_review();
+        rig.view = review_fleet(2.0);
+        waits(go(&rig, &run), "no machine can review now: ");
+        waits(go(&rig, &run), "no machine can review now: ");
+        assert_eq!(step_count(&rig, &run, "gate-queued 1 review "), 1);
+        rig.view = review_fleet(0.1);
+        rig.worker
+            .on_create(Err(WorkerError::Failed("the create was refused".into())));
+        assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
+        assert!(has_step(&rig, &run, "review-could-not-run 1 "));
+        rig.view = review_fleet(2.0);
+        let mut step = go(&rig, &run);
+        for _ in 0..4 {
+            if !matches!(step, GateStep::BackingOff { .. }) {
+                break;
+            }
+            step = go(&rig, &run);
+        }
+        waits(step, "no machine can review now: ");
+        assert_eq!(step_count(&rig, &run, "gate-queued 1 review "), 2);
     }
 }

@@ -2,7 +2,9 @@ import { Link, useRouterState } from "@tanstack/react-router";
 import { useFleetView } from "../FleetView";
 import { useShell } from "../pages";
 import { markWords, releaseWaiting } from "../TopBar";
+import { useFlowAttention } from "./attention";
 import { LucideFactory, LucidePlus, LucideSearch } from "./icons";
+import { useFlowBoard } from "./useFlowBoard";
 
 const link = (on: boolean) =>
   `relative flex items-center gap-1.5 rounded px-1 py-1 text-[13px] ${on ? "font-semibold text-(--flow-text)" : "font-normal text-(--flow-muted) hover:text-(--flow-text)"}`;
@@ -13,6 +15,9 @@ export function FlowTopBar() {
   const path = useRouterState({ select: (s) => s.location.pathname });
   const offline = machines.filter((m) => m.status === "offline").length;
   const release = releaseWaiting(machines);
+  const needs = useFlowBoard().columns.need.length;
+  const unread = useFlowAttention().error !== null;
+  const flowName = unread ? "Flow, could not read what needs you" : needs > 0 ? `Flow, ${markWords("needs", needs)}` : "Flow";
   return (
     <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-(--flow-border) bg-(--flow-bg) px-6 font-flow text-(--flow-text)">
       <nav aria-label="Foundry" className="flex min-w-0 items-center gap-6">
@@ -20,7 +25,7 @@ export function FlowTopBar() {
           <LucideFactory className="size-5 text-(--flow-accent)" />
           <span aria-hidden>Foundry</span>
         </Link>
-        <Link to="/flow" className={link(path === "/flow")}>
+        <Link to="/flow" aria-label={flowName} className={link(path === "/flow")}>
           Flow
         </Link>
         <Link to="/machines" className={link(path.startsWith("/machines"))}>

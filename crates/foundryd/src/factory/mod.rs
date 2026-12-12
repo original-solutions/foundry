@@ -760,7 +760,13 @@ impl<H: Host> Factory<H> {
         let prepared = tokio::task::spawn_blocking(move || {
             let ledger = ledger::Ledger::new(store, me, 0, host.hide());
             for watched in &starting {
-                if let Err(error) = pass::seed(&book, &ledger, watched.project, &watched.repo) {
+                if let Err(error) = pass::seed(
+                    &book,
+                    &ledger,
+                    watched.project,
+                    &watched.repo,
+                    &watched.login,
+                ) {
                     tracing::warn!(project = %watched.project, "factory: the project's runs could not be counted: {error}");
                 }
             }
