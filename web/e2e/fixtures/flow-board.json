@@ -1,0 +1,3158 @@
+{
+  "now": 1794457080000,
+  "peek": "Header flag popover closes so the tabs stay usable",
+  "snapshot": {
+    "type": "state",
+    "protocol": 22,
+    "records": [
+      {
+        "kind": "workspace",
+        "owner": "213481ec-eb17-5864-99b9-0f32c523f47e",
+        "version": 101,
+        "deleted": false,
+        "body": {
+          "id": "02069721-a093-51bc-b7ba-7796add3b3fd",
+          "project": "7858be79-dc4e-5951-9c92-29462599960d",
+          "name": "fac/2405-1",
+          "branch": "fac/2405-1",
+          "base": "main",
+          "setup": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "213481ec-eb17-5864-99b9-0f32c523f47e",
+        "version": 102,
+        "deleted": false,
+        "body": {
+          "id": "1c9c3c89-cdd5-5719-adf2-18d908161d8a",
+          "workspace": "02069721-a093-51bc-b7ba-7796add3b3fd",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "213481ec-eb17-5864-99b9-0f32c523f47e",
+        "version": 103,
+        "deleted": false,
+        "body": {
+          "id": "e1284e56-a8f0-52da-8f6a-9529bb0a3215",
+          "workspace": "02069721-a093-51bc-b7ba-7796add3b3fd",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "session",
+        "owner": "213481ec-eb17-5864-99b9-0f32c523f47e",
+        "version": 104,
+        "deleted": false,
+        "body": {
+          "id": "aeff3de5-3743-5794-8f8d-9d924272c909",
+          "workspace": "02069721-a093-51bc-b7ba-7796add3b3fd",
+          "terminal": "1c9c3c89-cdd5-5719-adf2-18d908161d8a",
+          "model": "opus",
+          "state": "failed",
+          "name": null,
+          "since": 1794449640000
+        }
+      },
+      {
+        "kind": "workspace",
+        "owner": "213481ec-eb17-5864-99b9-0f32c523f47e",
+        "version": 105,
+        "deleted": false,
+        "body": {
+          "id": "c774650d-8522-519e-8d95-1abb30947aaf",
+          "project": "7858be79-dc4e-5951-9c92-29462599960d",
+          "name": "fac/2384-1",
+          "branch": "fac/2384-1",
+          "base": "main",
+          "setup": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "213481ec-eb17-5864-99b9-0f32c523f47e",
+        "version": 106,
+        "deleted": false,
+        "body": {
+          "id": "591cb254-a6c4-5a16-9283-919fa6be00aa",
+          "workspace": "c774650d-8522-519e-8d95-1abb30947aaf",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "213481ec-eb17-5864-99b9-0f32c523f47e",
+        "version": 107,
+        "deleted": false,
+        "body": {
+          "id": "489462c3-04a6-5343-8067-3989c2cbf4db",
+          "workspace": "c774650d-8522-519e-8d95-1abb30947aaf",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "session",
+        "owner": "213481ec-eb17-5864-99b9-0f32c523f47e",
+        "version": 108,
+        "deleted": false,
+        "body": {
+          "id": "b6fe5698-3c12-54b3-913f-1c42f735bc15",
+          "workspace": "c774650d-8522-519e-8d95-1abb30947aaf",
+          "terminal": "591cb254-a6c4-5a16-9283-919fa6be00aa",
+          "model": "opus",
+          "state": "waiting_for_you",
+          "name": null,
+          "since": 1794456240000
+        }
+      },
+      {
+        "kind": "workspace",
+        "owner": "f8a6c4d5-927c-534b-bed7-3f153e429e76",
+        "version": 109,
+        "deleted": false,
+        "body": {
+          "id": "2b26b75b-7537-5389-86e6-8490abf63435",
+          "project": "7858be79-dc4e-5951-9c92-29462599960d",
+          "name": "fac/2403-1",
+          "branch": "fac/2403-1",
+          "base": "main",
+          "setup": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "f8a6c4d5-927c-534b-bed7-3f153e429e76",
+        "version": 110,
+        "deleted": false,
+        "body": {
+          "id": "9b58c2da-0829-54c0-887a-9fb908eeb899",
+          "workspace": "2b26b75b-7537-5389-86e6-8490abf63435",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "f8a6c4d5-927c-534b-bed7-3f153e429e76",
+        "version": 111,
+        "deleted": false,
+        "body": {
+          "id": "ec5b519e-2a6d-5176-8467-8e5ec5105ab7",
+          "workspace": "2b26b75b-7537-5389-86e6-8490abf63435",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "session",
+        "owner": "f8a6c4d5-927c-534b-bed7-3f153e429e76",
+        "version": 112,
+        "deleted": false,
+        "body": {
+          "id": "d908df57-4f89-5c60-8aac-301700a7408a",
+          "workspace": "2b26b75b-7537-5389-86e6-8490abf63435",
+          "terminal": "9b58c2da-0829-54c0-887a-9fb908eeb899",
+          "model": "opus",
+          "state": "working",
+          "name": null,
+          "since": 1794450660000
+        }
+      },
+      {
+        "kind": "workspace",
+        "owner": "213481ec-eb17-5864-99b9-0f32c523f47e",
+        "version": 113,
+        "deleted": false,
+        "body": {
+          "id": "7245ee6d-77d8-550d-99db-c9dffbc4718a",
+          "project": "cb8a4e9b-86d4-54a2-9863-fa03b17f8c4e",
+          "name": "fac/1602-1",
+          "branch": "fac/1602-1",
+          "base": "main",
+          "setup": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "213481ec-eb17-5864-99b9-0f32c523f47e",
+        "version": 114,
+        "deleted": false,
+        "body": {
+          "id": "d7a7d5c8-cd22-54e9-951e-dda387e8d0c2",
+          "workspace": "7245ee6d-77d8-550d-99db-c9dffbc4718a",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "213481ec-eb17-5864-99b9-0f32c523f47e",
+        "version": 115,
+        "deleted": false,
+        "body": {
+          "id": "8956fdaf-7be6-512d-a59d-6ac3158519cb",
+          "workspace": "7245ee6d-77d8-550d-99db-c9dffbc4718a",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "session",
+        "owner": "213481ec-eb17-5864-99b9-0f32c523f47e",
+        "version": 116,
+        "deleted": false,
+        "body": {
+          "id": "02a78e37-65be-5d39-9c3b-145e69eb673f",
+          "workspace": "7245ee6d-77d8-550d-99db-c9dffbc4718a",
+          "terminal": "d7a7d5c8-cd22-54e9-951e-dda387e8d0c2",
+          "model": "opus",
+          "state": "working",
+          "name": null,
+          "since": 1794450000000
+        }
+      },
+      {
+        "kind": "workspace",
+        "owner": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+        "version": 117,
+        "deleted": false,
+        "body": {
+          "id": "8c7c001d-79e5-5ce9-8d43-b7fdc3eb1733",
+          "project": "cb8a4e9b-86d4-54a2-9863-fa03b17f8c4e",
+          "name": "fac/1600-1",
+          "branch": "fac/1600-1",
+          "base": "main",
+          "setup": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+        "version": 118,
+        "deleted": false,
+        "body": {
+          "id": "f13c9b93-2719-599d-94de-41a818390557",
+          "workspace": "8c7c001d-79e5-5ce9-8d43-b7fdc3eb1733",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+        "version": 119,
+        "deleted": false,
+        "body": {
+          "id": "a660866d-46b5-58da-bb14-40c17dd6f3b4",
+          "workspace": "8c7c001d-79e5-5ce9-8d43-b7fdc3eb1733",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "session",
+        "owner": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+        "version": 120,
+        "deleted": false,
+        "body": {
+          "id": "856d67d2-9f3b-547e-9316-b4e2f969796e",
+          "workspace": "8c7c001d-79e5-5ce9-8d43-b7fdc3eb1733",
+          "terminal": "f13c9b93-2719-599d-94de-41a818390557",
+          "model": "opus",
+          "state": "working",
+          "name": null,
+          "since": 1794452760000
+        }
+      },
+      {
+        "kind": "workspace",
+        "owner": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+        "version": 121,
+        "deleted": false,
+        "body": {
+          "id": "70efabf5-d648-5517-a17e-986d1f9ba54f",
+          "project": "7858be79-dc4e-5951-9c92-29462599960d",
+          "name": "fac/2378-1",
+          "branch": "fac/2378-1",
+          "base": "main",
+          "setup": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+        "version": 122,
+        "deleted": false,
+        "body": {
+          "id": "8731e385-ff3b-519a-844f-9a13a1836ab5",
+          "workspace": "70efabf5-d648-5517-a17e-986d1f9ba54f",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+        "version": 123,
+        "deleted": false,
+        "body": {
+          "id": "904e9d38-b3a4-5489-9dfc-2d229cd4fbd5",
+          "workspace": "70efabf5-d648-5517-a17e-986d1f9ba54f",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "session",
+        "owner": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+        "version": 124,
+        "deleted": false,
+        "body": {
+          "id": "cf719840-b178-503d-a4e8-30317472cc3d",
+          "workspace": "70efabf5-d648-5517-a17e-986d1f9ba54f",
+          "terminal": "8731e385-ff3b-519a-844f-9a13a1836ab5",
+          "model": "opus",
+          "state": "working",
+          "name": null,
+          "since": 1794452700000
+        }
+      },
+      {
+        "kind": "workspace",
+        "owner": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+        "version": 125,
+        "deleted": false,
+        "body": {
+          "id": "546a75a7-e06d-56f5-b517-ed84654d3312",
+          "project": "fd41ee9b-ab54-5ebb-8e14-8cbf7b0988de",
+          "name": "fac/178-1",
+          "branch": "fac/178-1",
+          "base": "main",
+          "setup": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+        "version": 126,
+        "deleted": false,
+        "body": {
+          "id": "ee2e24e5-e2b5-52dd-bdb6-bda789767a5e",
+          "workspace": "546a75a7-e06d-56f5-b517-ed84654d3312",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+        "version": 127,
+        "deleted": false,
+        "body": {
+          "id": "4c03c473-c764-5569-856b-d9c08ebf0160",
+          "workspace": "546a75a7-e06d-56f5-b517-ed84654d3312",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "session",
+        "owner": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+        "version": 128,
+        "deleted": false,
+        "body": {
+          "id": "f93dea42-b651-506c-948b-ed37045b3a66",
+          "workspace": "546a75a7-e06d-56f5-b517-ed84654d3312",
+          "terminal": "ee2e24e5-e2b5-52dd-bdb6-bda789767a5e",
+          "model": "opus",
+          "state": "working",
+          "name": null,
+          "since": 1794453120000
+        }
+      },
+      {
+        "kind": "workspace",
+        "owner": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+        "version": 129,
+        "deleted": false,
+        "body": {
+          "id": "bfa08fd8-1bd5-5c4c-b4bd-6a29480ea81d",
+          "project": "0c2b2c89-4699-50fb-9286-7e7de2097a63",
+          "name": "fac/5-1",
+          "branch": "fac/5-1",
+          "base": "main",
+          "setup": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+        "version": 130,
+        "deleted": false,
+        "body": {
+          "id": "031d5dfd-494b-579c-b8ec-84d22b0058c5",
+          "workspace": "bfa08fd8-1bd5-5c4c-b4bd-6a29480ea81d",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+        "version": 131,
+        "deleted": false,
+        "body": {
+          "id": "96bb25af-7537-5ee4-8322-594a3261fa94",
+          "workspace": "bfa08fd8-1bd5-5c4c-b4bd-6a29480ea81d",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "session",
+        "owner": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+        "version": 132,
+        "deleted": false,
+        "body": {
+          "id": "5fb24f90-95dc-574f-9a36-5d85cee7eeda",
+          "workspace": "bfa08fd8-1bd5-5c4c-b4bd-6a29480ea81d",
+          "terminal": "031d5dfd-494b-579c-b8ec-84d22b0058c5",
+          "model": "opus",
+          "state": "working",
+          "name": null,
+          "since": 1794454500000
+        }
+      },
+      {
+        "kind": "workspace",
+        "owner": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+        "version": 133,
+        "deleted": false,
+        "body": {
+          "id": "0aa535af-b664-50f5-9150-5758eb483e0c",
+          "project": "7858be79-dc4e-5951-9c92-29462599960d",
+          "name": "fac/2406-1",
+          "branch": "t3/2406",
+          "base": "main",
+          "setup": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+        "version": 134,
+        "deleted": false,
+        "body": {
+          "id": "5a7a3803-973b-5827-ab7a-de86fea42036",
+          "workspace": "0aa535af-b664-50f5-9150-5758eb483e0c",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+        "version": 135,
+        "deleted": false,
+        "body": {
+          "id": "bd54cf82-5f2b-555e-a102-fa8aa0035b9f",
+          "workspace": "0aa535af-b664-50f5-9150-5758eb483e0c",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "session",
+        "owner": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+        "version": 136,
+        "deleted": false,
+        "body": {
+          "id": "5015d61e-f2c1-589e-b280-f024744750e6",
+          "workspace": "0aa535af-b664-50f5-9150-5758eb483e0c",
+          "terminal": "5a7a3803-973b-5827-ab7a-de86fea42036",
+          "model": "opus",
+          "state": "working",
+          "name": null,
+          "since": 1794456360000
+        }
+      },
+      {
+        "kind": "workspace",
+        "owner": "7ca77c52-7985-5c36-8616-5e8a19d4292b",
+        "version": 137,
+        "deleted": false,
+        "body": {
+          "id": "a266d21e-fa19-5661-96b1-8971445ab560",
+          "project": "7858be79-dc4e-5951-9c92-29462599960d",
+          "name": "fac/2408-1",
+          "branch": "fac/2408-1",
+          "base": "main",
+          "setup": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "7ca77c52-7985-5c36-8616-5e8a19d4292b",
+        "version": 138,
+        "deleted": false,
+        "body": {
+          "id": "b68c79c9-4f28-5c03-b88e-d5612d17c26c",
+          "workspace": "a266d21e-fa19-5661-96b1-8971445ab560",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "7ca77c52-7985-5c36-8616-5e8a19d4292b",
+        "version": 139,
+        "deleted": false,
+        "body": {
+          "id": "272d802a-5f39-574f-9651-08affe90cd47",
+          "workspace": "a266d21e-fa19-5661-96b1-8971445ab560",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "session",
+        "owner": "7ca77c52-7985-5c36-8616-5e8a19d4292b",
+        "version": 140,
+        "deleted": false,
+        "body": {
+          "id": "f9e931a1-ccc1-5265-b44a-59d983cf24d8",
+          "workspace": "a266d21e-fa19-5661-96b1-8971445ab560",
+          "terminal": "b68c79c9-4f28-5c03-b88e-d5612d17c26c",
+          "model": "opus",
+          "state": "working",
+          "name": null,
+          "since": 1794456720000
+        }
+      },
+      {
+        "kind": "workspace",
+        "owner": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+        "version": 141,
+        "deleted": false,
+        "body": {
+          "id": "cf86c302-8bb9-5f69-9563-a807014681cb",
+          "project": "7858be79-dc4e-5951-9c92-29462599960d",
+          "name": "fac/2404-1",
+          "branch": "fac/2404-1",
+          "base": "main",
+          "setup": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+        "version": 142,
+        "deleted": false,
+        "body": {
+          "id": "c2e530c7-31d1-58c5-be82-0d0c7e792718",
+          "workspace": "cf86c302-8bb9-5f69-9563-a807014681cb",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+        "version": 143,
+        "deleted": false,
+        "body": {
+          "id": "b107b3ad-d580-55ad-886f-f6c612829918",
+          "workspace": "cf86c302-8bb9-5f69-9563-a807014681cb",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "session",
+        "owner": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+        "version": 144,
+        "deleted": false,
+        "body": {
+          "id": "3579554c-763a-5e7d-881f-dcab233dadaa",
+          "workspace": "cf86c302-8bb9-5f69-9563-a807014681cb",
+          "terminal": "c2e530c7-31d1-58c5-be82-0d0c7e792718",
+          "model": "opus",
+          "state": "idle",
+          "name": null,
+          "since": 1794456840000
+        }
+      },
+      {
+        "kind": "workspace",
+        "owner": "213481ec-eb17-5864-99b9-0f32c523f47e",
+        "version": 145,
+        "deleted": false,
+        "body": {
+          "id": "705eab2e-d253-5db5-9fad-a9f66790aeb8",
+          "project": "7858be79-dc4e-5951-9c92-29462599960d",
+          "name": "fac/2395-1",
+          "branch": "fac/2395-1",
+          "base": "main",
+          "setup": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "213481ec-eb17-5864-99b9-0f32c523f47e",
+        "version": 146,
+        "deleted": false,
+        "body": {
+          "id": "fcd0d499-ab1c-57e1-b759-d87608908f6e",
+          "workspace": "705eab2e-d253-5db5-9fad-a9f66790aeb8",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "213481ec-eb17-5864-99b9-0f32c523f47e",
+        "version": 147,
+        "deleted": false,
+        "body": {
+          "id": "c2f7ab4b-84d2-5560-9ea3-fa356389abbf",
+          "workspace": "705eab2e-d253-5db5-9fad-a9f66790aeb8",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "session",
+        "owner": "213481ec-eb17-5864-99b9-0f32c523f47e",
+        "version": 148,
+        "deleted": false,
+        "body": {
+          "id": "7729fc90-9996-5526-8e24-b3cc30f45320",
+          "workspace": "705eab2e-d253-5db5-9fad-a9f66790aeb8",
+          "terminal": "fcd0d499-ab1c-57e1-b759-d87608908f6e",
+          "model": "opus",
+          "state": "idle",
+          "name": null,
+          "since": 1794454620000
+        }
+      },
+      {
+        "kind": "workspace",
+        "owner": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+        "version": 149,
+        "deleted": false,
+        "body": {
+          "id": "b306d35a-cde3-5805-8df5-f6075e1ff719",
+          "project": "cb8a4e9b-86d4-54a2-9863-fa03b17f8c4e",
+          "name": "fac/1601-1",
+          "branch": "fac/1601-1",
+          "base": "main",
+          "setup": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+        "version": 150,
+        "deleted": false,
+        "body": {
+          "id": "8fed94ae-f68a-58a7-904b-67ba33eeda1e",
+          "workspace": "b306d35a-cde3-5805-8df5-f6075e1ff719",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+        "version": 151,
+        "deleted": false,
+        "body": {
+          "id": "0911e6ab-dd95-5200-8709-b3d3c705fe5f",
+          "workspace": "b306d35a-cde3-5805-8df5-f6075e1ff719",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "session",
+        "owner": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+        "version": 152,
+        "deleted": false,
+        "body": {
+          "id": "4b065789-1576-56cc-943e-af1d896dcac1",
+          "workspace": "b306d35a-cde3-5805-8df5-f6075e1ff719",
+          "terminal": "8fed94ae-f68a-58a7-904b-67ba33eeda1e",
+          "model": "opus",
+          "state": "idle",
+          "name": null,
+          "since": 1794452760000
+        }
+      },
+      {
+        "kind": "workspace",
+        "owner": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+        "version": 153,
+        "deleted": false,
+        "body": {
+          "id": "de982aef-ae00-5599-9c0a-24bbedc1bc06",
+          "project": "fba55e2f-ddb7-5d52-b305-48e94ec1bca5",
+          "name": "fac/1219-1",
+          "branch": "fac/1219-1",
+          "base": "main",
+          "setup": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+        "version": 154,
+        "deleted": false,
+        "body": {
+          "id": "b40a8182-b257-54d3-bb6f-d7bc097c5c2e",
+          "workspace": "de982aef-ae00-5599-9c0a-24bbedc1bc06",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "terminal",
+        "owner": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+        "version": 155,
+        "deleted": false,
+        "body": {
+          "id": "ff5cc8a9-6d03-563e-8b6e-7728d442a17f",
+          "workspace": "de982aef-ae00-5599-9c0a-24bbedc1bc06",
+          "state": "running",
+          "exit_code": null
+        }
+      },
+      {
+        "kind": "session",
+        "owner": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+        "version": 156,
+        "deleted": false,
+        "body": {
+          "id": "ace7367e-7621-5ac0-95fa-e08aa9009097",
+          "workspace": "de982aef-ae00-5599-9c0a-24bbedc1bc06",
+          "terminal": "b40a8182-b257-54d3-bb6f-d7bc097c5c2e",
+          "model": "opus",
+          "state": "idle",
+          "name": null,
+          "since": 1794456000000
+        }
+      }
+    ],
+    "settings": {
+      "seq": 42,
+      "machines": [
+        {
+          "id": "f8a6c4d5-927c-534b-bed7-3f153e429e76",
+          "name": "trilogy-mac",
+          "address": "100.64.0.10",
+          "key": "a784020dc94eae707c3c9231a00b4b40dfb09aff488e0fe3692527719cd9bcd6"
+        },
+        {
+          "id": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+          "name": "foundry-w1",
+          "address": "100.64.0.11",
+          "key": "1293c9dc481c200db60a990c55a5579f7e27b6427952fd3838c5686d230ed978"
+        },
+        {
+          "id": "213481ec-eb17-5864-99b9-0f32c523f47e",
+          "name": "foundry-w2",
+          "address": "100.64.0.12",
+          "key": "c642852f8b42d6d177b4b550cb25439a43951c6145b58bfb0d45aa428544d2b9"
+        },
+        {
+          "id": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+          "name": "foundry-w3",
+          "address": "100.64.0.13",
+          "key": "195ec7b70f7a4ef1f019be013851341f6d4305301e5656c585207ebf9b7d51ce"
+        },
+        {
+          "id": "b1089bd1-ab19-5a18-b707-3f0464ebd646",
+          "name": "foundry-w4",
+          "address": "100.64.0.14",
+          "key": "634f4a835f3364904b98285e78cbe0a79c82830dce6e9931d3553eceb3ffe5ff"
+        },
+        {
+          "id": "7ca77c52-7985-5c36-8616-5e8a19d4292b",
+          "name": "foundry-w5",
+          "address": "100.64.0.15",
+          "key": "4e13ba729767f3a840936f7df799c76e4bccfd8fca264f0234de0ab3a4704d98"
+        },
+        {
+          "id": "a1f44e85-21ce-53ea-b49a-3b904a255fbf",
+          "name": "personal",
+          "address": "100.64.0.16",
+          "key": "4a0a339b0c6d0553897752a84115adc81c75812e1743eb2519258e5000f70deb"
+        }
+      ],
+      "priority": [
+        "f8a6c4d5-927c-534b-bed7-3f153e429e76",
+        "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+        "213481ec-eb17-5864-99b9-0f32c523f47e",
+        "70a4c5fb-e6a7-5de3-962c-573a09868149",
+        "b1089bd1-ab19-5a18-b707-3f0464ebd646",
+        "7ca77c52-7985-5c36-8616-5e8a19d4292b",
+        "a1f44e85-21ce-53ea-b49a-3b904a255fbf"
+      ],
+      "projects": [
+        {
+          "id": "7858be79-dc4e-5951-9c92-29462599960d",
+          "name": "tally-sheets",
+          "repo": "https://github.com/example/tally-sheets"
+        },
+        {
+          "id": "cb8a4e9b-86d4-54a2-9863-fa03b17f8c4e",
+          "name": "ops-portal",
+          "repo": "https://github.com/example/ops-portal"
+        },
+        {
+          "id": "0c2b2c89-4699-50fb-9286-7e7de2097a63",
+          "name": "myriad",
+          "repo": "https://github.com/example/myriad"
+        },
+        {
+          "id": "fd41ee9b-ab54-5ebb-8e14-8cbf7b0988de",
+          "name": "ledger-core",
+          "repo": "https://github.com/example/ledger-core"
+        },
+        {
+          "id": "fba55e2f-ddb7-5d52-b305-48e94ec1bca5",
+          "name": "foundry",
+          "repo": "https://github.com/example/foundry"
+        }
+      ],
+      "limits": {
+        "f8a6c4d5-927c-534b-bed7-3f153e429e76": {
+          "max_sessions": 6,
+          "max_load_per_core": 2,
+          "min_free_disk": 10000000000
+        },
+        "d6ae6a80-38f4-5267-96c7-0511c193cb10": {
+          "max_sessions": 6,
+          "max_load_per_core": 2,
+          "min_free_disk": 10000000000
+        },
+        "213481ec-eb17-5864-99b9-0f32c523f47e": {
+          "max_sessions": 6,
+          "max_load_per_core": 2,
+          "min_free_disk": 10000000000
+        },
+        "70a4c5fb-e6a7-5de3-962c-573a09868149": {
+          "max_sessions": 6,
+          "max_load_per_core": 2,
+          "min_free_disk": 10000000000
+        },
+        "b1089bd1-ab19-5a18-b707-3f0464ebd646": {
+          "max_sessions": 6,
+          "max_load_per_core": 2,
+          "min_free_disk": 10000000000
+        },
+        "7ca77c52-7985-5c36-8616-5e8a19d4292b": {
+          "max_sessions": 6,
+          "max_load_per_core": 2,
+          "min_free_disk": 10000000000
+        },
+        "a1f44e85-21ce-53ea-b49a-3b904a255fbf": {
+          "max_sessions": 6,
+          "max_load_per_core": 2,
+          "min_free_disk": 10000000000
+        }
+      },
+      "stamps": {},
+      "seen": {},
+      "overwritten": {},
+      "numbered": {},
+      "factory": {
+        "paused": false,
+        "poll_seconds": 60,
+        "feedback_seconds": 300,
+        "max_runs": 16,
+        "max_gates": 5,
+        "model": "opus",
+        "effort": "high"
+      },
+      "project_factory": {
+        "7858be79-dc4e-5951-9c92-29462599960d": {
+          "on": true,
+          "logins": [
+            "builder"
+          ],
+          "paused": false,
+          "priority": "high"
+        },
+        "cb8a4e9b-86d4-54a2-9863-fa03b17f8c4e": {
+          "on": true,
+          "logins": [
+            "builder"
+          ],
+          "paused": false,
+          "priority": "low"
+        },
+        "0c2b2c89-4699-50fb-9286-7e7de2097a63": {
+          "on": true,
+          "logins": [
+            "builder"
+          ],
+          "paused": false,
+          "priority": "low"
+        },
+        "fd41ee9b-ab54-5ebb-8e14-8cbf7b0988de": {
+          "on": true,
+          "logins": [
+            "builder"
+          ],
+          "paused": false,
+          "priority": "normal"
+        },
+        "fba55e2f-ddb7-5d52-b305-48e94ec1bca5": {
+          "on": true,
+          "logins": [
+            "builder"
+          ],
+          "paused": false,
+          "priority": "normal"
+        }
+      }
+    },
+    "online": [
+      "f8a6c4d5-927c-534b-bed7-3f153e429e76",
+      "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+      "213481ec-eb17-5864-99b9-0f32c523f47e",
+      "70a4c5fb-e6a7-5de3-962c-573a09868149",
+      "b1089bd1-ab19-5a18-b707-3f0464ebd646",
+      "7ca77c52-7985-5c36-8616-5e8a19d4292b",
+      "a1f44e85-21ce-53ea-b49a-3b904a255fbf"
+    ],
+    "held": {
+      "f8a6c4d5-927c-534b-bed7-3f153e429e76": {
+        "logins": [
+          "builder"
+        ],
+        "skill": true,
+        "default": "builder",
+        "gateway": null,
+        "vims": null
+      },
+      "d6ae6a80-38f4-5267-96c7-0511c193cb10": {
+        "logins": [
+          "builder"
+        ],
+        "skill": true,
+        "default": "builder",
+        "gateway": null,
+        "vims": null
+      },
+      "213481ec-eb17-5864-99b9-0f32c523f47e": {
+        "logins": [
+          "builder"
+        ],
+        "skill": true,
+        "default": "builder",
+        "gateway": null,
+        "vims": null
+      },
+      "70a4c5fb-e6a7-5de3-962c-573a09868149": {
+        "logins": [
+          "builder"
+        ],
+        "skill": true,
+        "default": "builder",
+        "gateway": null,
+        "vims": null
+      },
+      "b1089bd1-ab19-5a18-b707-3f0464ebd646": {
+        "logins": [
+          "builder"
+        ],
+        "skill": true,
+        "default": "builder",
+        "gateway": null,
+        "vims": null
+      },
+      "7ca77c52-7985-5c36-8616-5e8a19d4292b": {
+        "logins": [
+          "builder"
+        ],
+        "skill": true,
+        "default": "builder",
+        "gateway": null,
+        "vims": null
+      },
+      "a1f44e85-21ce-53ea-b49a-3b904a255fbf": {
+        "logins": [],
+        "skill": true,
+        "default": null,
+        "gateway": null,
+        "vims": null
+      }
+    },
+    "status": {
+      "f8a6c4d5-927c-534b-bed7-3f153e429e76": "online",
+      "d6ae6a80-38f4-5267-96c7-0511c193cb10": "online",
+      "213481ec-eb17-5864-99b9-0f32c523f47e": "online",
+      "70a4c5fb-e6a7-5de3-962c-573a09868149": "online",
+      "b1089bd1-ab19-5a18-b707-3f0464ebd646": "online",
+      "7ca77c52-7985-5c36-8616-5e8a19d4292b": "online",
+      "a1f44e85-21ce-53ea-b49a-3b904a255fbf": "online"
+    }
+  },
+  "factory": [
+    {
+      "project": "7858be79-dc4e-5951-9c92-29462599960d",
+      "pass": 7,
+      "holds": true,
+      "generation": 3,
+      "not_holding": null,
+      "idle": null,
+      "owner_ignored": false,
+      "ready": [
+        {
+          "issue": 2411,
+          "title": "API reference table has its own accessible name",
+          "reason": "ready",
+          "run": null,
+          "high_priority": true
+        },
+        {
+          "issue": 2412,
+          "title": "A refused supplier is told only the roles that open the page",
+          "reason": "ready",
+          "run": null
+        },
+        {
+          "issue": 2413,
+          "title": "After Clear all, picking a field adds that filter",
+          "reason": "ready",
+          "run": null
+        },
+        {
+          "issue": 2450,
+          "title": "Follow-up 1 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2451,
+          "title": "Follow-up 2 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2452,
+          "title": "Follow-up 3 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2453,
+          "title": "Follow-up 4 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2454,
+          "title": "Follow-up 5 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2455,
+          "title": "Follow-up 6 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2456,
+          "title": "Follow-up 7 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2457,
+          "title": "Follow-up 8 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2458,
+          "title": "Follow-up 9 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2459,
+          "title": "Follow-up 10 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2460,
+          "title": "Follow-up 11 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2461,
+          "title": "Follow-up 12 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2462,
+          "title": "Follow-up 13 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2463,
+          "title": "Follow-up 14 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2464,
+          "title": "Follow-up 15 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2465,
+          "title": "Follow-up 16 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2466,
+          "title": "Follow-up 17 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2467,
+          "title": "Follow-up 18 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2468,
+          "title": "Follow-up 19 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2469,
+          "title": "Follow-up 20 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2470,
+          "title": "Follow-up 21 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2471,
+          "title": "Follow-up 22 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2472,
+          "title": "Follow-up 23 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2473,
+          "title": "Follow-up 24 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2474,
+          "title": "Follow-up 25 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2475,
+          "title": "Follow-up 26 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2476,
+          "title": "Follow-up 27 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2477,
+          "title": "Follow-up 28 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2478,
+          "title": "Follow-up 29 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2479,
+          "title": "Follow-up 30 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2480,
+          "title": "Follow-up 31 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2481,
+          "title": "Follow-up 32 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2482,
+          "title": "Follow-up 33 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        },
+        {
+          "issue": 2483,
+          "title": "Follow-up 34 to the claims filters",
+          "reason": "ready",
+          "run": null,
+          "blocked_by": [
+            {
+              "number": 2413
+            }
+          ],
+          "blockers_read": true
+        }
+      ],
+      "feedback_waiting": [],
+      "runs": [
+        {
+          "run": "example__tally-sheets__2403__1",
+          "title": "Searching Claims narrows the list by bill number",
+          "step": "building",
+          "machine": "f8a6c4d5-927c-534b-bed7-3f153e429e76",
+          "gate_retries_used": 0,
+          "minutes_used": 107,
+          "workspaces": [
+            "2b26b75b-7537-5389-86e6-8490abf63435"
+          ],
+          "sessions": [
+            "d908df57-4f89-5c60-8aac-301700a7408a"
+          ],
+          "holds_slot": true,
+          "holds_gate": false,
+          "relaunching": false,
+          "claimed_at": 1794450660000
+        },
+        {
+          "run": "example__tally-sheets__2378__1",
+          "title": "A clearance's number and state live on its document",
+          "step": "building",
+          "machine": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+          "gate_retries_used": 0,
+          "minutes_used": 73,
+          "workspaces": [
+            "70efabf5-d648-5517-a17e-986d1f9ba54f"
+          ],
+          "sessions": [
+            "cf719840-b178-503d-a4e8-30317472cc3d"
+          ],
+          "holds_slot": true,
+          "holds_gate": false,
+          "relaunching": false,
+          "claimed_at": 1794452700000
+        },
+        {
+          "run": "example__tally-sheets__2406__1",
+          "title": "Header flag popover closes so the tabs stay usable",
+          "step": "building",
+          "machine": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+          "gate_retries_used": 0,
+          "minutes_used": 20,
+          "workspaces": [
+            "0aa535af-b664-50f5-9150-5758eb483e0c"
+          ],
+          "sessions": [
+            "5015d61e-f2c1-589e-b280-f024744750e6"
+          ],
+          "holds_slot": false,
+          "holds_gate": true,
+          "relaunching": false,
+          "gating": true,
+          "pr_url": "https://github.com/example/tally-sheets/pull/2443",
+          "claimed_at": 1794455880000,
+          "built_at": 1794456360000,
+          "gate_at": 1794456360000
+        },
+        {
+          "run": "example__tally-sheets__2408__1",
+          "title": "Agreement requirement opens with the current choice",
+          "step": "building",
+          "machine": "7ca77c52-7985-5c36-8616-5e8a19d4292b",
+          "gate_retries_used": 0,
+          "minutes_used": 31,
+          "workspaces": [
+            "a266d21e-fa19-5661-96b1-8971445ab560"
+          ],
+          "sessions": [
+            "f9e931a1-ccc1-5265-b44a-59d983cf24d8"
+          ],
+          "holds_slot": false,
+          "holds_gate": true,
+          "relaunching": false,
+          "gating": true,
+          "pr_url": "https://github.com/example/tally-sheets/pull/2444",
+          "claimed_at": 1794455220000,
+          "built_at": 1794456720000,
+          "gate_at": 1794456720000
+        },
+        {
+          "run": "example__tally-sheets__2404__1",
+          "title": "Demo reseed shows BIL-2026-00374 on the Late tab",
+          "step": "building",
+          "machine": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+          "gate_retries_used": 0,
+          "minutes_used": 38,
+          "workspaces": [
+            "cf86c302-8bb9-5f69-9563-a807014681cb"
+          ],
+          "sessions": [
+            "3579554c-763a-5e7d-881f-dcab233dadaa"
+          ],
+          "holds_slot": false,
+          "holds_gate": false,
+          "relaunching": false,
+          "gating": true,
+          "pr_url": "https://github.com/example/tally-sheets/pull/2442",
+          "claimed_at": 1794454800000,
+          "built_at": 1794456840000
+        },
+        {
+          "run": "example__tally-sheets__2395__1",
+          "title": "Accounts with postings show as locked",
+          "step": "pr-open",
+          "machine": "213481ec-eb17-5864-99b9-0f32c523f47e",
+          "gate_retries_used": 0,
+          "minutes_used": 64,
+          "workspaces": [
+            "705eab2e-d253-5db5-9fad-a9f66790aeb8"
+          ],
+          "sessions": [
+            "7729fc90-9996-5526-8e24-b3cc30f45320"
+          ],
+          "holds_slot": false,
+          "holds_gate": false,
+          "relaunching": false,
+          "pr_url": "https://github.com/example/tally-sheets/pull/2431",
+          "claimed_at": 1794450780000,
+          "built_at": 1794454620000
+        }
+      ],
+      "held_up": [
+        {
+          "run": "example__tally-sheets__2405__1",
+          "kind": "stuck",
+          "reason": "Gate failed twice: 2 blockers in the review",
+          "workspaces": [
+            "02069721-a093-51bc-b7ba-7796add3b3fd"
+          ],
+          "pr_url": "https://github.com/example/tally-sheets/pull/2438",
+          "sessions": [
+            "aeff3de5-3743-5794-8f8d-9d924272c909"
+          ],
+          "retryable": true,
+          "approved_at": null,
+          "machine": "213481ec-eb17-5864-99b9-0f32c523f47e",
+          "held_since": 1794449640000,
+          "title": "People without reference_prices.manage see prices read-only"
+        },
+        {
+          "run": "example__tally-sheets__2384__1",
+          "kind": "needs_info",
+          "reason": "Builder asks: seeded bills exceed advised funding. Change the bill amounts?",
+          "workspaces": [
+            "c774650d-8522-519e-8d95-1abb30947aaf"
+          ],
+          "pr_url": null,
+          "sessions": [
+            "b6fe5698-3c12-54b3-913f-1c42f735bc15"
+          ],
+          "retryable": false,
+          "approved_at": null,
+          "machine": "213481ec-eb17-5864-99b9-0f32c523f47e",
+          "held_since": 1794456240000,
+          "title": "Demo seed loads each client's quarterly funding"
+        }
+      ],
+      "gate_infra": [],
+      "finished": [],
+      "foreign": [],
+      "credential": null,
+      "typical_minutes": 140
+    },
+    {
+      "project": "cb8a4e9b-86d4-54a2-9863-fa03b17f8c4e",
+      "pass": 7,
+      "holds": true,
+      "generation": 3,
+      "not_holding": null,
+      "idle": null,
+      "owner_ignored": false,
+      "ready": [
+        {
+          "issue": 1598,
+          "title": "Employment Hero sync shows waiting or running",
+          "reason": "ready",
+          "run": null
+        },
+        {
+          "issue": 1603,
+          "title": "Rosters export as CSV",
+          "reason": "ready",
+          "run": null
+        },
+        {
+          "issue": 1604,
+          "title": "A leave request shows its approver",
+          "reason": "ready",
+          "run": null
+        },
+        {
+          "issue": 1605,
+          "title": "Timesheets lock after payroll runs",
+          "reason": "ready",
+          "run": null
+        },
+        {
+          "issue": 1606,
+          "title": "Sync errors link to the employee",
+          "reason": "ready",
+          "run": null
+        }
+      ],
+      "feedback_waiting": [],
+      "runs": [
+        {
+          "run": "example__ops-portal__1602__1",
+          "title": "EH review shows sync failures as one red alert",
+          "step": "building",
+          "machine": "213481ec-eb17-5864-99b9-0f32c523f47e",
+          "gate_retries_used": 0,
+          "minutes_used": 118,
+          "workspaces": [
+            "7245ee6d-77d8-550d-99db-c9dffbc4718a"
+          ],
+          "sessions": [
+            "02a78e37-65be-5d39-9c3b-145e69eb673f"
+          ],
+          "holds_slot": true,
+          "holds_gate": false,
+          "relaunching": false,
+          "claimed_at": 1794450000000
+        },
+        {
+          "run": "example__ops-portal__1600__1",
+          "title": "EH sync adds an employee with no work email",
+          "step": "building",
+          "machine": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+          "gate_retries_used": 0,
+          "minutes_used": 72,
+          "workspaces": [
+            "8c7c001d-79e5-5ce9-8d43-b7fdc3eb1733"
+          ],
+          "sessions": [
+            "856d67d2-9f3b-547e-9316-b4e2f969796e"
+          ],
+          "holds_slot": true,
+          "holds_gate": false,
+          "relaunching": false,
+          "claimed_at": 1794452760000
+        },
+        {
+          "run": "example__ops-portal__1601__1",
+          "title": "Resetting the preview clears old sign-ins",
+          "step": "pr-open",
+          "machine": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+          "gate_retries_used": 0,
+          "minutes_used": 88,
+          "workspaces": [
+            "b306d35a-cde3-5805-8df5-f6075e1ff719"
+          ],
+          "sessions": [
+            "4b065789-1576-56cc-943e-af1d896dcac1"
+          ],
+          "holds_slot": false,
+          "holds_gate": false,
+          "relaunching": false,
+          "pr_url": "https://github.com/example/ops-portal/pull/1622",
+          "claimed_at": 1794447480000,
+          "built_at": 1794452760000
+        }
+      ],
+      "held_up": [],
+      "gate_infra": [],
+      "finished": [],
+      "foreign": [],
+      "credential": null,
+      "typical_minutes": 171
+    },
+    {
+      "project": "0c2b2c89-4699-50fb-9286-7e7de2097a63",
+      "pass": 7,
+      "holds": true,
+      "generation": 3,
+      "not_holding": null,
+      "idle": null,
+      "owner_ignored": false,
+      "ready": [
+        {
+          "issue": 6,
+          "title": "Sign-in tokens by link or 6-digit code",
+          "reason": "ready",
+          "run": null
+        },
+        {
+          "issue": 7,
+          "title": "A user can sign out of every device",
+          "reason": "ready",
+          "run": null
+        },
+        {
+          "issue": 8,
+          "title": "Admins see who signed in last",
+          "reason": "ready",
+          "run": null
+        },
+        {
+          "issue": 9,
+          "title": "Password reset links expire after an hour",
+          "reason": "ready",
+          "run": null
+        }
+      ],
+      "feedback_waiting": [],
+      "runs": [
+        {
+          "run": "example__myriad__5__1",
+          "title": "Database schema, models and user creation",
+          "step": "building",
+          "machine": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+          "gate_retries_used": 0,
+          "minutes_used": 43,
+          "workspaces": [
+            "bfa08fd8-1bd5-5c4c-b4bd-6a29480ea81d"
+          ],
+          "sessions": [
+            "5fb24f90-95dc-574f-9a36-5d85cee7eeda"
+          ],
+          "holds_slot": true,
+          "holds_gate": false,
+          "relaunching": false,
+          "claimed_at": 1794454500000
+        }
+      ],
+      "held_up": [],
+      "gate_infra": [],
+      "finished": [],
+      "foreign": [],
+      "credential": null,
+      "typical_minutes": 125
+    },
+    {
+      "project": "fd41ee9b-ab54-5ebb-8e14-8cbf7b0988de",
+      "pass": 7,
+      "holds": true,
+      "generation": 3,
+      "not_holding": null,
+      "idle": null,
+      "owner_ignored": false,
+      "ready": [],
+      "feedback_waiting": [],
+      "runs": [
+        {
+          "run": "example__ledger-core__178__1",
+          "title": "Capabilities crate stores tokens in SQL on MySQL 8",
+          "step": "building",
+          "machine": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+          "gate_retries_used": 0,
+          "minutes_used": 66,
+          "workspaces": [
+            "546a75a7-e06d-56f5-b517-ed84654d3312"
+          ],
+          "sessions": [
+            "f93dea42-b651-506c-948b-ed37045b3a66"
+          ],
+          "holds_slot": true,
+          "holds_gate": false,
+          "relaunching": false,
+          "claimed_at": 1794453120000
+        }
+      ],
+      "held_up": [],
+      "gate_infra": [],
+      "finished": [],
+      "foreign": [],
+      "credential": null,
+      "typical_minutes": 132
+    },
+    {
+      "project": "fba55e2f-ddb7-5d52-b305-48e94ec1bca5",
+      "pass": 7,
+      "holds": true,
+      "generation": 3,
+      "not_holding": null,
+      "idle": null,
+      "owner_ignored": false,
+      "ready": [],
+      "feedback_waiting": [],
+      "runs": [
+        {
+          "run": "example__foundry__1201__1",
+          "title": "Dark mode follows the system setting",
+          "step": "building",
+          "machine": "f8a6c4d5-927c-534b-bed7-3f153e429e76",
+          "gate_retries_used": 0,
+          "minutes_used": 36,
+          "workspaces": [],
+          "sessions": [],
+          "holds_slot": true,
+          "holds_gate": false,
+          "relaunching": false,
+          "claimed_at": 1794454920000
+        },
+        {
+          "run": "example__foundry__1203__1",
+          "title": "Settings shows each machine's disk",
+          "step": "building",
+          "machine": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+          "gate_retries_used": 0,
+          "minutes_used": 36,
+          "workspaces": [],
+          "sessions": [],
+          "holds_slot": true,
+          "holds_gate": false,
+          "relaunching": false,
+          "claimed_at": 1794454920000
+        },
+        {
+          "run": "example__foundry__1205__1",
+          "title": "A paused project says who paused it",
+          "step": "building",
+          "machine": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+          "gate_retries_used": 0,
+          "minutes_used": 36,
+          "workspaces": [],
+          "sessions": [],
+          "holds_slot": true,
+          "holds_gate": false,
+          "relaunching": false,
+          "claimed_at": 1794454920000
+        },
+        {
+          "run": "example__foundry__1207__1",
+          "title": "The jump menu finds a session by its branch",
+          "step": "building",
+          "machine": "213481ec-eb17-5864-99b9-0f32c523f47e",
+          "gate_retries_used": 0,
+          "minutes_used": 35,
+          "workspaces": [],
+          "sessions": [],
+          "holds_slot": true,
+          "holds_gate": false,
+          "relaunching": false,
+          "claimed_at": 1794454980000
+        },
+        {
+          "run": "example__foundry__1209__1",
+          "title": "Archived workspaces drop off the sidebar",
+          "step": "building",
+          "machine": "213481ec-eb17-5864-99b9-0f32c523f47e",
+          "gate_retries_used": 0,
+          "minutes_used": 35,
+          "workspaces": [],
+          "sessions": [],
+          "holds_slot": true,
+          "holds_gate": false,
+          "relaunching": false,
+          "claimed_at": 1794454980000
+        },
+        {
+          "run": "example__foundry__1211__1",
+          "title": "A schedule can run on weekdays only",
+          "step": "building",
+          "machine": "b1089bd1-ab19-5a18-b707-3f0464ebd646",
+          "gate_retries_used": 0,
+          "minutes_used": 35,
+          "workspaces": [],
+          "sessions": [],
+          "holds_slot": true,
+          "holds_gate": false,
+          "relaunching": false,
+          "claimed_at": 1794454980000
+        },
+        {
+          "run": "example__foundry__1213__1",
+          "title": "The gateway logs each refused key once",
+          "step": "building",
+          "machine": "b1089bd1-ab19-5a18-b707-3f0464ebd646",
+          "gate_retries_used": 0,
+          "minutes_used": 35,
+          "workspaces": [],
+          "sessions": [],
+          "holds_slot": true,
+          "holds_gate": false,
+          "relaunching": false,
+          "claimed_at": 1794454980000
+        },
+        {
+          "run": "example__foundry__1215__1",
+          "title": "A machine sample keeps its last load",
+          "step": "building",
+          "machine": "b1089bd1-ab19-5a18-b707-3f0464ebd646",
+          "gate_retries_used": 0,
+          "minutes_used": 35,
+          "workspaces": [],
+          "sessions": [],
+          "holds_slot": true,
+          "holds_gate": false,
+          "relaunching": false,
+          "claimed_at": 1794454980000
+        },
+        {
+          "run": "example__foundry__1217__1",
+          "title": "Lessons list shows which skill wrote each",
+          "step": "building",
+          "machine": "7ca77c52-7985-5c36-8616-5e8a19d4292b",
+          "gate_retries_used": 0,
+          "minutes_used": 35,
+          "workspaces": [],
+          "sessions": [],
+          "holds_slot": true,
+          "holds_gate": false,
+          "relaunching": false,
+          "claimed_at": 1794454980000
+        },
+        {
+          "run": "example__foundry__1221__1",
+          "title": "Update checklist names the running version",
+          "step": "building",
+          "machine": "7ca77c52-7985-5c36-8616-5e8a19d4292b",
+          "gate_retries_used": 0,
+          "minutes_used": 35,
+          "workspaces": [],
+          "sessions": [],
+          "holds_slot": true,
+          "holds_gate": false,
+          "relaunching": false,
+          "claimed_at": 1794454980000
+        },
+        {
+          "run": "example__foundry__1219__1",
+          "title": "A terminal redraws for each viewer that attaches",
+          "step": "pr-open",
+          "machine": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+          "gate_retries_used": 0,
+          "minutes_used": 41,
+          "workspaces": [
+            "de982aef-ae00-5599-9c0a-24bbedc1bc06"
+          ],
+          "sessions": [
+            "ace7367e-7621-5ac0-95fa-e08aa9009097"
+          ],
+          "holds_slot": false,
+          "holds_gate": false,
+          "relaunching": false,
+          "pr_url": "https://github.com/example/foundry/pull/1236",
+          "claimed_at": 1794453540000,
+          "built_at": 1794456000000
+        }
+      ],
+      "held_up": [],
+      "gate_infra": [],
+      "finished": [],
+      "foreign": [],
+      "credential": null,
+      "typical_minutes": 60
+    }
+  ],
+  "api": {
+    "GET /api/machine": {
+      "id": "d6ae6a80-38f4-5267-96c7-0511c193cb10"
+    },
+    "GET /api/attention": {
+      "items": [
+        {
+          "id": "run_stuck:example__tally-sheets__2405__1",
+          "kind": "run_stuck",
+          "project": "7858be79-dc4e-5951-9c92-29462599960d",
+          "machine": "213481ec-eb17-5864-99b9-0f32c523f47e",
+          "machine_name": "foundry-w2",
+          "what": "tally-sheets #2405 is stuck: Gate failed twice: 2 blockers in the review",
+          "todo": "Retry the run or take it over",
+          "terminal": null,
+          "issue_url": "https://github.com/example/tally-sheets/issues/2405",
+          "pr_url": "https://github.com/example/tally-sheets/pull/2438",
+          "retryable": true
+        },
+        {
+          "id": "run_needs_info:example__tally-sheets__2384__1",
+          "kind": "run_needs_info",
+          "project": "7858be79-dc4e-5951-9c92-29462599960d",
+          "machine": "213481ec-eb17-5864-99b9-0f32c523f47e",
+          "machine_name": "foundry-w2",
+          "what": "tally-sheets #2384 needs an answer: seeded bills exceed advised funding",
+          "todo": "Answer on the issue",
+          "terminal": null,
+          "issue_url": "https://github.com/example/tally-sheets/issues/2384",
+          "pr_url": null
+        },
+        {
+          "id": "factory_idle:fba55e2f-ddb7-5d52-b305-48e94ec1bca5",
+          "kind": "factory_idle",
+          "project": "fba55e2f-ddb7-5d52-b305-48e94ec1bca5",
+          "machine": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+          "machine_name": "foundry-w1",
+          "what": "foundry factory is idle: tc-review-gate issue #42 returns 404 on every pass",
+          "todo": "Open Settings",
+          "terminal": null,
+          "issue_url": null,
+          "pr_url": null
+        }
+      ]
+    },
+    "GET /api/factory": {
+      "settings": {
+        "paused": false,
+        "poll_seconds": 60,
+        "feedback_seconds": 300,
+        "max_runs": 16,
+        "max_gates": 5,
+        "model": "opus",
+        "effort": "high"
+      },
+      "projects": [
+        {
+          "id": "7858be79-dc4e-5951-9c92-29462599960d",
+          "name": "tally-sheets",
+          "factory": {
+            "on": true,
+            "logins": [
+              "builder"
+            ],
+            "paused": false,
+            "priority": "high"
+          },
+          "writer": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+          "status": {
+            "project": "7858be79-dc4e-5951-9c92-29462599960d",
+            "pass": 7,
+            "holds": true,
+            "generation": 3,
+            "not_holding": null,
+            "idle": null,
+            "owner_ignored": false,
+            "ready": [
+              {
+                "issue": 2411,
+                "title": "API reference table has its own accessible name",
+                "reason": "ready",
+                "run": null,
+                "high_priority": true
+              },
+              {
+                "issue": 2412,
+                "title": "A refused supplier is told only the roles that open the page",
+                "reason": "ready",
+                "run": null
+              },
+              {
+                "issue": 2413,
+                "title": "After Clear all, picking a field adds that filter",
+                "reason": "ready",
+                "run": null
+              },
+              {
+                "issue": 2450,
+                "title": "Follow-up 1 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2451,
+                "title": "Follow-up 2 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2452,
+                "title": "Follow-up 3 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2453,
+                "title": "Follow-up 4 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2454,
+                "title": "Follow-up 5 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2455,
+                "title": "Follow-up 6 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2456,
+                "title": "Follow-up 7 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2457,
+                "title": "Follow-up 8 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2458,
+                "title": "Follow-up 9 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2459,
+                "title": "Follow-up 10 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2460,
+                "title": "Follow-up 11 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2461,
+                "title": "Follow-up 12 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2462,
+                "title": "Follow-up 13 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2463,
+                "title": "Follow-up 14 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2464,
+                "title": "Follow-up 15 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2465,
+                "title": "Follow-up 16 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2466,
+                "title": "Follow-up 17 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2467,
+                "title": "Follow-up 18 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2468,
+                "title": "Follow-up 19 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2469,
+                "title": "Follow-up 20 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2470,
+                "title": "Follow-up 21 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2471,
+                "title": "Follow-up 22 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2472,
+                "title": "Follow-up 23 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2473,
+                "title": "Follow-up 24 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2474,
+                "title": "Follow-up 25 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2475,
+                "title": "Follow-up 26 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2476,
+                "title": "Follow-up 27 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2477,
+                "title": "Follow-up 28 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2478,
+                "title": "Follow-up 29 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2479,
+                "title": "Follow-up 30 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2480,
+                "title": "Follow-up 31 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2481,
+                "title": "Follow-up 32 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2482,
+                "title": "Follow-up 33 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              },
+              {
+                "issue": 2483,
+                "title": "Follow-up 34 to the claims filters",
+                "reason": "ready",
+                "run": null,
+                "blocked_by": [
+                  {
+                    "number": 2413
+                  }
+                ],
+                "blockers_read": true
+              }
+            ],
+            "feedback_waiting": [],
+            "runs": [
+              {
+                "run": "example__tally-sheets__2403__1",
+                "title": "Searching Claims narrows the list by bill number",
+                "step": "building",
+                "machine": "f8a6c4d5-927c-534b-bed7-3f153e429e76",
+                "gate_retries_used": 0,
+                "minutes_used": 107,
+                "workspaces": [
+                  "2b26b75b-7537-5389-86e6-8490abf63435"
+                ],
+                "sessions": [
+                  "d908df57-4f89-5c60-8aac-301700a7408a"
+                ],
+                "holds_slot": true,
+                "holds_gate": false,
+                "relaunching": false,
+                "claimed_at": 1794450660000
+              },
+              {
+                "run": "example__tally-sheets__2378__1",
+                "title": "A clearance's number and state live on its document",
+                "step": "building",
+                "machine": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+                "gate_retries_used": 0,
+                "minutes_used": 73,
+                "workspaces": [
+                  "70efabf5-d648-5517-a17e-986d1f9ba54f"
+                ],
+                "sessions": [
+                  "cf719840-b178-503d-a4e8-30317472cc3d"
+                ],
+                "holds_slot": true,
+                "holds_gate": false,
+                "relaunching": false,
+                "claimed_at": 1794452700000
+              },
+              {
+                "run": "example__tally-sheets__2406__1",
+                "title": "Header flag popover closes so the tabs stay usable",
+                "step": "building",
+                "machine": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+                "gate_retries_used": 0,
+                "minutes_used": 20,
+                "workspaces": [
+                  "0aa535af-b664-50f5-9150-5758eb483e0c"
+                ],
+                "sessions": [
+                  "5015d61e-f2c1-589e-b280-f024744750e6"
+                ],
+                "holds_slot": false,
+                "holds_gate": true,
+                "relaunching": false,
+                "gating": true,
+                "pr_url": "https://github.com/example/tally-sheets/pull/2443",
+                "claimed_at": 1794455880000,
+                "built_at": 1794456360000,
+                "gate_at": 1794456360000
+              },
+              {
+                "run": "example__tally-sheets__2408__1",
+                "title": "Agreement requirement opens with the current choice",
+                "step": "building",
+                "machine": "7ca77c52-7985-5c36-8616-5e8a19d4292b",
+                "gate_retries_used": 0,
+                "minutes_used": 31,
+                "workspaces": [
+                  "a266d21e-fa19-5661-96b1-8971445ab560"
+                ],
+                "sessions": [
+                  "f9e931a1-ccc1-5265-b44a-59d983cf24d8"
+                ],
+                "holds_slot": false,
+                "holds_gate": true,
+                "relaunching": false,
+                "gating": true,
+                "pr_url": "https://github.com/example/tally-sheets/pull/2444",
+                "claimed_at": 1794455220000,
+                "built_at": 1794456720000,
+                "gate_at": 1794456720000
+              },
+              {
+                "run": "example__tally-sheets__2404__1",
+                "title": "Demo reseed shows BIL-2026-00374 on the Late tab",
+                "step": "building",
+                "machine": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+                "gate_retries_used": 0,
+                "minutes_used": 38,
+                "workspaces": [
+                  "cf86c302-8bb9-5f69-9563-a807014681cb"
+                ],
+                "sessions": [
+                  "3579554c-763a-5e7d-881f-dcab233dadaa"
+                ],
+                "holds_slot": false,
+                "holds_gate": false,
+                "relaunching": false,
+                "gating": true,
+                "pr_url": "https://github.com/example/tally-sheets/pull/2442",
+                "claimed_at": 1794454800000,
+                "built_at": 1794456840000
+              },
+              {
+                "run": "example__tally-sheets__2395__1",
+                "title": "Accounts with postings show as locked",
+                "step": "pr-open",
+                "machine": "213481ec-eb17-5864-99b9-0f32c523f47e",
+                "gate_retries_used": 0,
+                "minutes_used": 64,
+                "workspaces": [
+                  "705eab2e-d253-5db5-9fad-a9f66790aeb8"
+                ],
+                "sessions": [
+                  "7729fc90-9996-5526-8e24-b3cc30f45320"
+                ],
+                "holds_slot": false,
+                "holds_gate": false,
+                "relaunching": false,
+                "pr_url": "https://github.com/example/tally-sheets/pull/2431",
+                "claimed_at": 1794450780000,
+                "built_at": 1794454620000
+              }
+            ],
+            "held_up": [
+              {
+                "run": "example__tally-sheets__2405__1",
+                "kind": "stuck",
+                "reason": "Gate failed twice: 2 blockers in the review",
+                "workspaces": [
+                  "02069721-a093-51bc-b7ba-7796add3b3fd"
+                ],
+                "pr_url": "https://github.com/example/tally-sheets/pull/2438",
+                "sessions": [
+                  "aeff3de5-3743-5794-8f8d-9d924272c909"
+                ],
+                "retryable": true,
+                "approved_at": null,
+                "machine": "213481ec-eb17-5864-99b9-0f32c523f47e",
+                "held_since": 1794449640000,
+                "title": "People without reference_prices.manage see prices read-only"
+              },
+              {
+                "run": "example__tally-sheets__2384__1",
+                "kind": "needs_info",
+                "reason": "Builder asks: seeded bills exceed advised funding. Change the bill amounts?",
+                "workspaces": [
+                  "c774650d-8522-519e-8d95-1abb30947aaf"
+                ],
+                "pr_url": null,
+                "sessions": [
+                  "b6fe5698-3c12-54b3-913f-1c42f735bc15"
+                ],
+                "retryable": false,
+                "approved_at": null,
+                "machine": "213481ec-eb17-5864-99b9-0f32c523f47e",
+                "held_since": 1794456240000,
+                "title": "Demo seed loads each client's quarterly funding"
+              }
+            ],
+            "gate_infra": [],
+            "finished": [],
+            "foreign": [],
+            "credential": null,
+            "typical_minutes": 140
+          }
+        },
+        {
+          "id": "cb8a4e9b-86d4-54a2-9863-fa03b17f8c4e",
+          "name": "ops-portal",
+          "factory": {
+            "on": true,
+            "logins": [
+              "builder"
+            ],
+            "paused": false,
+            "priority": "low"
+          },
+          "writer": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+          "status": {
+            "project": "cb8a4e9b-86d4-54a2-9863-fa03b17f8c4e",
+            "pass": 7,
+            "holds": true,
+            "generation": 3,
+            "not_holding": null,
+            "idle": null,
+            "owner_ignored": false,
+            "ready": [
+              {
+                "issue": 1598,
+                "title": "Employment Hero sync shows waiting or running",
+                "reason": "ready",
+                "run": null
+              },
+              {
+                "issue": 1603,
+                "title": "Rosters export as CSV",
+                "reason": "ready",
+                "run": null
+              },
+              {
+                "issue": 1604,
+                "title": "A leave request shows its approver",
+                "reason": "ready",
+                "run": null
+              },
+              {
+                "issue": 1605,
+                "title": "Timesheets lock after payroll runs",
+                "reason": "ready",
+                "run": null
+              },
+              {
+                "issue": 1606,
+                "title": "Sync errors link to the employee",
+                "reason": "ready",
+                "run": null
+              }
+            ],
+            "feedback_waiting": [],
+            "runs": [
+              {
+                "run": "example__ops-portal__1602__1",
+                "title": "EH review shows sync failures as one red alert",
+                "step": "building",
+                "machine": "213481ec-eb17-5864-99b9-0f32c523f47e",
+                "gate_retries_used": 0,
+                "minutes_used": 118,
+                "workspaces": [
+                  "7245ee6d-77d8-550d-99db-c9dffbc4718a"
+                ],
+                "sessions": [
+                  "02a78e37-65be-5d39-9c3b-145e69eb673f"
+                ],
+                "holds_slot": true,
+                "holds_gate": false,
+                "relaunching": false,
+                "claimed_at": 1794450000000
+              },
+              {
+                "run": "example__ops-portal__1600__1",
+                "title": "EH sync adds an employee with no work email",
+                "step": "building",
+                "machine": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+                "gate_retries_used": 0,
+                "minutes_used": 72,
+                "workspaces": [
+                  "8c7c001d-79e5-5ce9-8d43-b7fdc3eb1733"
+                ],
+                "sessions": [
+                  "856d67d2-9f3b-547e-9316-b4e2f969796e"
+                ],
+                "holds_slot": true,
+                "holds_gate": false,
+                "relaunching": false,
+                "claimed_at": 1794452760000
+              },
+              {
+                "run": "example__ops-portal__1601__1",
+                "title": "Resetting the preview clears old sign-ins",
+                "step": "pr-open",
+                "machine": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+                "gate_retries_used": 0,
+                "minutes_used": 88,
+                "workspaces": [
+                  "b306d35a-cde3-5805-8df5-f6075e1ff719"
+                ],
+                "sessions": [
+                  "4b065789-1576-56cc-943e-af1d896dcac1"
+                ],
+                "holds_slot": false,
+                "holds_gate": false,
+                "relaunching": false,
+                "pr_url": "https://github.com/example/ops-portal/pull/1622",
+                "claimed_at": 1794447480000,
+                "built_at": 1794452760000
+              }
+            ],
+            "held_up": [],
+            "gate_infra": [],
+            "finished": [],
+            "foreign": [],
+            "credential": null,
+            "typical_minutes": 171
+          }
+        },
+        {
+          "id": "0c2b2c89-4699-50fb-9286-7e7de2097a63",
+          "name": "myriad",
+          "factory": {
+            "on": true,
+            "logins": [
+              "builder"
+            ],
+            "paused": false,
+            "priority": "low"
+          },
+          "writer": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+          "status": {
+            "project": "0c2b2c89-4699-50fb-9286-7e7de2097a63",
+            "pass": 7,
+            "holds": true,
+            "generation": 3,
+            "not_holding": null,
+            "idle": null,
+            "owner_ignored": false,
+            "ready": [
+              {
+                "issue": 6,
+                "title": "Sign-in tokens by link or 6-digit code",
+                "reason": "ready",
+                "run": null
+              },
+              {
+                "issue": 7,
+                "title": "A user can sign out of every device",
+                "reason": "ready",
+                "run": null
+              },
+              {
+                "issue": 8,
+                "title": "Admins see who signed in last",
+                "reason": "ready",
+                "run": null
+              },
+              {
+                "issue": 9,
+                "title": "Password reset links expire after an hour",
+                "reason": "ready",
+                "run": null
+              }
+            ],
+            "feedback_waiting": [],
+            "runs": [
+              {
+                "run": "example__myriad__5__1",
+                "title": "Database schema, models and user creation",
+                "step": "building",
+                "machine": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+                "gate_retries_used": 0,
+                "minutes_used": 43,
+                "workspaces": [
+                  "bfa08fd8-1bd5-5c4c-b4bd-6a29480ea81d"
+                ],
+                "sessions": [
+                  "5fb24f90-95dc-574f-9a36-5d85cee7eeda"
+                ],
+                "holds_slot": true,
+                "holds_gate": false,
+                "relaunching": false,
+                "claimed_at": 1794454500000
+              }
+            ],
+            "held_up": [],
+            "gate_infra": [],
+            "finished": [],
+            "foreign": [],
+            "credential": null,
+            "typical_minutes": 125
+          }
+        },
+        {
+          "id": "fd41ee9b-ab54-5ebb-8e14-8cbf7b0988de",
+          "name": "ledger-core",
+          "factory": {
+            "on": true,
+            "logins": [
+              "builder"
+            ],
+            "paused": false,
+            "priority": "normal"
+          },
+          "writer": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+          "status": {
+            "project": "fd41ee9b-ab54-5ebb-8e14-8cbf7b0988de",
+            "pass": 7,
+            "holds": true,
+            "generation": 3,
+            "not_holding": null,
+            "idle": null,
+            "owner_ignored": false,
+            "ready": [],
+            "feedback_waiting": [],
+            "runs": [
+              {
+                "run": "example__ledger-core__178__1",
+                "title": "Capabilities crate stores tokens in SQL on MySQL 8",
+                "step": "building",
+                "machine": "70a4c5fb-e6a7-5de3-962c-573a09868149",
+                "gate_retries_used": 0,
+                "minutes_used": 66,
+                "workspaces": [
+                  "546a75a7-e06d-56f5-b517-ed84654d3312"
+                ],
+                "sessions": [
+                  "f93dea42-b651-506c-948b-ed37045b3a66"
+                ],
+                "holds_slot": true,
+                "holds_gate": false,
+                "relaunching": false,
+                "claimed_at": 1794453120000
+              }
+            ],
+            "held_up": [],
+            "gate_infra": [],
+            "finished": [],
+            "foreign": [],
+            "credential": null,
+            "typical_minutes": 132
+          }
+        },
+        {
+          "id": "fba55e2f-ddb7-5d52-b305-48e94ec1bca5",
+          "name": "foundry",
+          "factory": {
+            "on": true,
+            "logins": [
+              "builder"
+            ],
+            "paused": false,
+            "priority": "normal"
+          },
+          "writer": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+          "status": {
+            "project": "fba55e2f-ddb7-5d52-b305-48e94ec1bca5",
+            "pass": 7,
+            "holds": true,
+            "generation": 3,
+            "not_holding": null,
+            "idle": null,
+            "owner_ignored": false,
+            "ready": [],
+            "feedback_waiting": [],
+            "runs": [
+              {
+                "run": "example__foundry__1201__1",
+                "title": "Dark mode follows the system setting",
+                "step": "building",
+                "machine": "f8a6c4d5-927c-534b-bed7-3f153e429e76",
+                "gate_retries_used": 0,
+                "minutes_used": 36,
+                "workspaces": [],
+                "sessions": [],
+                "holds_slot": true,
+                "holds_gate": false,
+                "relaunching": false,
+                "claimed_at": 1794454920000
+              },
+              {
+                "run": "example__foundry__1203__1",
+                "title": "Settings shows each machine's disk",
+                "step": "building",
+                "machine": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+                "gate_retries_used": 0,
+                "minutes_used": 36,
+                "workspaces": [],
+                "sessions": [],
+                "holds_slot": true,
+                "holds_gate": false,
+                "relaunching": false,
+                "claimed_at": 1794454920000
+              },
+              {
+                "run": "example__foundry__1205__1",
+                "title": "A paused project says who paused it",
+                "step": "building",
+                "machine": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+                "gate_retries_used": 0,
+                "minutes_used": 36,
+                "workspaces": [],
+                "sessions": [],
+                "holds_slot": true,
+                "holds_gate": false,
+                "relaunching": false,
+                "claimed_at": 1794454920000
+              },
+              {
+                "run": "example__foundry__1207__1",
+                "title": "The jump menu finds a session by its branch",
+                "step": "building",
+                "machine": "213481ec-eb17-5864-99b9-0f32c523f47e",
+                "gate_retries_used": 0,
+                "minutes_used": 35,
+                "workspaces": [],
+                "sessions": [],
+                "holds_slot": true,
+                "holds_gate": false,
+                "relaunching": false,
+                "claimed_at": 1794454980000
+              },
+              {
+                "run": "example__foundry__1209__1",
+                "title": "Archived workspaces drop off the sidebar",
+                "step": "building",
+                "machine": "213481ec-eb17-5864-99b9-0f32c523f47e",
+                "gate_retries_used": 0,
+                "minutes_used": 35,
+                "workspaces": [],
+                "sessions": [],
+                "holds_slot": true,
+                "holds_gate": false,
+                "relaunching": false,
+                "claimed_at": 1794454980000
+              },
+              {
+                "run": "example__foundry__1211__1",
+                "title": "A schedule can run on weekdays only",
+                "step": "building",
+                "machine": "b1089bd1-ab19-5a18-b707-3f0464ebd646",
+                "gate_retries_used": 0,
+                "minutes_used": 35,
+                "workspaces": [],
+                "sessions": [],
+                "holds_slot": true,
+                "holds_gate": false,
+                "relaunching": false,
+                "claimed_at": 1794454980000
+              },
+              {
+                "run": "example__foundry__1213__1",
+                "title": "The gateway logs each refused key once",
+                "step": "building",
+                "machine": "b1089bd1-ab19-5a18-b707-3f0464ebd646",
+                "gate_retries_used": 0,
+                "minutes_used": 35,
+                "workspaces": [],
+                "sessions": [],
+                "holds_slot": true,
+                "holds_gate": false,
+                "relaunching": false,
+                "claimed_at": 1794454980000
+              },
+              {
+                "run": "example__foundry__1215__1",
+                "title": "A machine sample keeps its last load",
+                "step": "building",
+                "machine": "b1089bd1-ab19-5a18-b707-3f0464ebd646",
+                "gate_retries_used": 0,
+                "minutes_used": 35,
+                "workspaces": [],
+                "sessions": [],
+                "holds_slot": true,
+                "holds_gate": false,
+                "relaunching": false,
+                "claimed_at": 1794454980000
+              },
+              {
+                "run": "example__foundry__1217__1",
+                "title": "Lessons list shows which skill wrote each",
+                "step": "building",
+                "machine": "7ca77c52-7985-5c36-8616-5e8a19d4292b",
+                "gate_retries_used": 0,
+                "minutes_used": 35,
+                "workspaces": [],
+                "sessions": [],
+                "holds_slot": true,
+                "holds_gate": false,
+                "relaunching": false,
+                "claimed_at": 1794454980000
+              },
+              {
+                "run": "example__foundry__1221__1",
+                "title": "Update checklist names the running version",
+                "step": "building",
+                "machine": "7ca77c52-7985-5c36-8616-5e8a19d4292b",
+                "gate_retries_used": 0,
+                "minutes_used": 35,
+                "workspaces": [],
+                "sessions": [],
+                "holds_slot": true,
+                "holds_gate": false,
+                "relaunching": false,
+                "claimed_at": 1794454980000
+              },
+              {
+                "run": "example__foundry__1219__1",
+                "title": "A terminal redraws for each viewer that attaches",
+                "step": "pr-open",
+                "machine": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+                "gate_retries_used": 0,
+                "minutes_used": 41,
+                "workspaces": [
+                  "de982aef-ae00-5599-9c0a-24bbedc1bc06"
+                ],
+                "sessions": [
+                  "ace7367e-7621-5ac0-95fa-e08aa9009097"
+                ],
+                "holds_slot": false,
+                "holds_gate": false,
+                "relaunching": false,
+                "pr_url": "https://github.com/example/foundry/pull/1236",
+                "claimed_at": 1794453540000,
+                "built_at": 1794456000000
+              }
+            ],
+            "held_up": [],
+            "gate_infra": [],
+            "finished": [],
+            "foreign": [],
+            "credential": null,
+            "typical_minutes": 60
+          }
+        }
+      ]
+    },
+    "GET /api/briefs": {},
+    "GET /api/placements": {
+      "requests": []
+    },
+    "POST /api/workspaces/0aa535af-b664-50f5-9150-5758eb483e0c/changes": {
+      "base": "main",
+      "commits": [],
+      "files": [
+        {
+          "path": "app/Http/Livewire/HeaderFlag.php",
+          "from": null,
+          "status": "modified",
+          "added": 38,
+          "removed": 7,
+          "uncommitted": false,
+          "patch": null
+        },
+        {
+          "path": "resources/views/livewire/header-flag.blade.php",
+          "from": null,
+          "status": "modified",
+          "added": 21,
+          "removed": 5,
+          "uncommitted": false,
+          "patch": null
+        },
+        {
+          "path": "resources/js/header-flag.js",
+          "from": null,
+          "status": "added",
+          "added": 9,
+          "removed": 0,
+          "uncommitted": false,
+          "patch": null
+        },
+        {
+          "path": "tests/Feature/HeaderFlagTest.php",
+          "from": null,
+          "status": "added",
+          "added": 18,
+          "removed": 0,
+          "uncommitted": false,
+          "patch": null
+        }
+      ]
+    }
+  },
+  "terminal": {
+    "id": "5a7a3803-973b-5827-ab7a-de86fea42036",
+    "bytes": "\u001b[?25l$ review-gate run --base main\r\n\u001b[38;2;107;113;123mround 1 · 4 reviewers on 4 files\u001b[0m\r\n\u001b[38;2;111;211;155m✓ correctness pass · 0 findings\u001b[0m\r\n… tests reviewer reading HeaderFlagTest.php"
+  }
+}
