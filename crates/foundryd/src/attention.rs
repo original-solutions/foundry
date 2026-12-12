@@ -5989,7 +5989,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn retrying_a_stuck_vims_run_acts_as_the_host_login_and_answers_204() {
+        async fn retrying_a_stuck_vims_run_acts_as_the_host_login_beside_a_switched_off_fleet_entry() {
             use crate::factory::github::Answer;
             let tracker = approving(crate::factory::github::FakeTracker::answering([
                 labels(&["factory:stuck"]),
@@ -6001,7 +6001,9 @@ mod tests {
                 held_up(12, HeldUpKind::Stuck, "no"),
                 |_, settings| {
                     let project = settings.projects[0].id;
-                    settings.project_factory.remove(&project);
+                    let fleet = settings.project_factory.get_mut(&project).unwrap();
+                    fleet.on = false;
+                    fleet.logins = vec!["octocat".into()];
                     settings.project_host.insert(
                         project,
                         ProjectHost {
@@ -6115,6 +6117,24 @@ mod tests {
                 foreign[0].issue_url.as_deref(),
                 Some("https://github.com/o/foundry/issues/21")
             );
+        }
+
+        #[test]
+        fn foreign_claim_of_a_project_off_github_has_its_project_and_no_issue_url() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            world
+                .settings
+                .projects
+                .iter_mut()
+                .find(|p| p.id == project)
+                .unwrap()
+                .repo = "https://example.com/o/foundry.git".into();
+            world.status(world.peer, busy_status(project, 3));
+            let foreign = world.of(Kind::ForeignClaim);
+            assert_eq!(foreign.len(), 1, "{foreign:?}");
+            assert_eq!(foreign[0].project, Some(project));
+            assert_eq!(foreign[0].issue_url, None);
         }
 
         #[test]
