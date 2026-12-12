@@ -4781,10 +4781,11 @@ mod unsettle {
             assert!(!new.deleted);
             assert_eq!(terminal_deleted(&f, new.body.terminal), Some(false));
             assert!(f.sessions.inner.live(new.body.id).is_some());
-            assert_eq!(markers(&f), 0);
+            assert!(marker_of(&f, old).exists());
 
             let terminal = started(never_started(&f, old).await);
 
+            assert_eq!(markers(&f), 0);
             assert_eq!(terminal, new.body.terminal);
             assert_cleared_and_deleted(&f, old);
             assert_eq!(live_replacements(&f, old).len(), 1);
@@ -4867,8 +4868,12 @@ mod unsettle {
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
         }
 
+        fn marker_of(f: &Fixture, old: SessionId) -> PathBuf {
+            sessions_dir(f).join(format!("{old}.resumed"))
+        }
+
         fn write_marker(f: &Fixture, body: &Session) {
-            let path = sessions_dir(f).join(format!("{}.resumed", body.id));
+            let path = marker_of(f, body.resumed_from.unwrap());
             std::fs::write(path, serde_json::to_vec(body).unwrap()).unwrap();
         }
 
@@ -5014,7 +5019,7 @@ mod unsettle {
             let new = replacements(&f, old);
             assert_eq!(new.len(), 1);
             assert_eq!(new[0].body.id, body.id);
-            assert_eq!(markers(&f), 0);
+            assert!(marker_of(&f, old).exists());
             assert!(f.sessions.inner.live(body.id).is_some());
 
             let terminal = started(never_started(&f, old).await);
@@ -5023,6 +5028,7 @@ mod unsettle {
             assert_cleared_and_deleted(&f, old);
             assert_eq!(live_replacements(&f, old).len(), 1);
             assert_eq!(open_terminals(&f), 1);
+            assert_eq!(markers(&f), 0);
         }
 
         #[tokio::test]
@@ -5095,12 +5101,6 @@ mod unsettle {
                 .is_some_and(|t| has_ended(&t))
         }
 
-        fn remove_markers(f: &Fixture) {
-            for name in resume_files(f) {
-                std::fs::remove_file(sessions_dir(f).join(name)).unwrap();
-            }
-        }
-
         #[tokio::test]
         async fn a_retry_on_the_first_of_two_chained_resumes_starts_nothing() {
             let f = Fixture::new(WAITS).await;
@@ -5138,7 +5138,6 @@ mod unsettle {
             let old = settled(&f, ended(&f));
             let body = stopped_before_record(&f, old).await;
             put(&f, f.me, false, body.clone());
-            remove_markers(&f);
             assert!(f.sessions.inner.live(body.id).is_none());
 
             let terminal = started(never_started(&f, old).await);
@@ -5290,8 +5289,8 @@ mod unsettle {
             let f = Fixture::new(WAITS).await;
             let old = settled(&f, ended(&f));
             let before = stored(&f, old);
-            let body = stopped_before_record(&f, old).await;
-            let marker = sessions_dir(&f).join(format!("{}.resumed", body.id));
+            stopped_before_record(&f, old).await;
+            let marker = marker_of(&f, old);
             std::fs::remove_file(&marker).unwrap();
             std::fs::create_dir(&marker).unwrap();
 
@@ -5340,7 +5339,7 @@ mod unsettle {
             let mut f = Fixture::new(WAITS).await;
             let old = settled(&f, ended(&f));
             let body = stopped_before_record(&f, old).await;
-            let marker = sessions_dir(&f).join(format!("{}.resumed", body.id));
+            let marker = marker_of(&f, old);
             std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o000)).unwrap();
             if std::fs::read(&marker).is_ok() {
                 std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -5382,22 +5381,20 @@ mod unsettle {
         }
 
         #[tokio::test]
-        async fn a_restart_leaves_the_markers_of_a_session_already_running_alone() {
+        async fn a_restart_leaves_the_markers_of_a_resume_under_way_alone() {
             let f = Fixture::new(WAITS).await;
             let old = settled(&f, ended(&f));
-            stopped_half_way(&f, old).await;
-            let running = replacements(&f, old)[0].body.clone();
-            assert!(f.sessions.inner.live(running.id).is_some());
-            let json = serde_json::to_vec(&running).unwrap();
-            let marker = sessions_dir(&f).join(format!("{}.resumed", running.id));
-            let partial = sessions_dir(&f).join(format!("{}.resumed.tmp", running.id));
-            std::fs::write(&marker, &json).unwrap();
-            std::fs::write(&partial, &json).unwrap();
+            stopped_before_record(&f, old).await;
+            let marker = marker_of(&f, old);
+            let partial = sessions_dir(&f).join(format!("{old}.resumed.tmp"));
+            std::fs::copy(&marker, &partial).unwrap();
+            lock(&f.sessions.inner.unsettle).insert(old, Arc::default());
 
             f.sessions.adopt().await;
 
             assert!(marker.exists());
             assert!(partial.exists());
+            assert!(replacements(&f, old).is_empty());
         }
 
         #[tokio::test]
@@ -5417,13 +5414,11 @@ mod unsettle {
         }
 
         #[tokio::test]
-        async fn a_restart_that_cannot_list_the_resume_markers_keeps_the_kept_markers_files() {
+        async fn a_restart_that_cannot_list_the_resume_markers_removes_no_sessions_files() {
             let mut f = Fixture::new(WAITS).await;
             let old = settled(&f, ended(&f));
             let body = stopped_before_record(&f, old).await;
-            let marker = sessions_dir(&f).join(format!("{}.resumed", body.id));
-            std::fs::remove_file(&marker).unwrap();
-            std::fs::create_dir(&marker).unwrap();
+            std::fs::remove_file(marker_of(&f, old)).unwrap();
             assert!(f.given_file(body.id).exists());
 
             restart_with(&mut f, |sessions| {
@@ -5432,6 +5427,77 @@ mod unsettle {
             .await;
 
             assert!(f.given_file(body.id).exists());
+        }
+        #[tokio::test]
+        async fn a_retry_goes_past_an_unreadable_marker_of_a_session_with_no_record() {
+            let f = Fixture::new(WAITS).await;
+            let old = settled(&f, ended(&f));
+            std::fs::create_dir_all(sessions_dir(&f)).unwrap();
+            let marker = marker_of(&f, SessionId::random());
+            std::fs::create_dir(&marker).unwrap();
+
+            let terminal = started(unsettle(&f, old).await);
+
+            assert_cleared_and_deleted(&f, old);
+            assert_eq!(live_replacements(&f, old)[0].body.terminal, terminal);
+            assert!(marker.exists());
+        }
+
+        #[tokio::test]
+        async fn a_resume_and_a_retry_after_a_stop_half_way_read_no_list_of_the_machines_sessions()
+        {
+            let f = Fixture::new(WAITS).await;
+            let first = settled(&f, ended(&f));
+            let second = settled(&f, ended(&f));
+            stopped_half_way(&f, second).await;
+            let new = replacements(&f, second)[0].body.clone();
+            f.store.lock().unwrap().fail(Op::SessionsOf, 1_000);
+
+            let resumed = unsettle(&f, first).await;
+            let retried = never_started(&f, second).await;
+            f.store.lock().unwrap().clear_faults();
+
+            started(resumed);
+            assert_eq!(started(retried), new.terminal);
+            assert_cleared_and_deleted(&f, first);
+            assert_cleared_and_deleted(&f, second);
+        }
+
+        #[tokio::test]
+        async fn a_half_done_resume_keeps_its_marker_named_for_the_old_session_until_the_hand_over()
+        {
+            let mut f = Fixture::new(WAITS).await;
+            let old = settled(&f, ended(&f));
+            stopped_half_way(&f, old).await;
+            let new = replacements(&f, old)[0].body.clone();
+            assert_eq!(marker_body(&f), new);
+            assert!(marker_of(&f, old).exists());
+
+            restart(&mut f).await;
+
+            assert!(marker_of(&f, old).exists());
+            started(never_started(&f, old).await);
+            assert_eq!(markers(&f), 0);
+            assert!(resume_files(&f).is_empty(), "{:?}", resume_files(&f));
+        }
+
+        #[tokio::test]
+        async fn a_retry_that_cannot_read_the_marker_of_a_recorded_replacement_fails_and_starts_nothing()
+         {
+            let f = Fixture::new(WAITS).await;
+            let old = settled(&f, ended(&f));
+            stopped_half_way(&f, old).await;
+            let before = stored(&f, old);
+            let marker = marker_of(&f, old);
+            std::fs::remove_file(&marker).unwrap();
+            std::fs::create_dir(&marker).unwrap();
+
+            let outcome = never_started(&f, old).await;
+
+            assert!(outcome.is_err(), "{outcome:?}");
+            assert_eq!(stored(&f, old), before);
+            assert_eq!(live_replacements(&f, old).len(), 1);
+            assert_eq!(open_terminals(&f), 1);
         }
     }
 }
