@@ -447,8 +447,10 @@ mod tests {
         no_checkout: AtomicBool,
         prepare_fails: AtomicBool,
         env_fails: AtomicBool,
+        env_broken: AtomicBool,
         start_fails: AtomicBool,
         started: Mutex<Vec<(String, String, String)>>,
+        stops: Mutex<Vec<Arc<AtomicBool>>>,
     }
 
     impl RoundHost for Host {
@@ -456,20 +458,39 @@ mod tests {
             &self,
             _workspace: WorkspaceId,
             _review: ReviewSetup,
-        ) -> BoxFuture<'static, Result<Option<PathBuf>, String>> {
+        ) -> BoxFuture<'static, Result<PathBuf, Unprepared>> {
             self.prepares.fetch_add(1, Ordering::SeqCst);
             if self.prepare_fails.load(Ordering::SeqCst) {
-                return Box::pin(async { Err("the request was not written".to_owned()) });
+                return Box::pin(async {
+                    Err(Unprepared::Failed("the request was not written".to_owned()))
+                });
             }
             std::fs::create_dir_all(self.worktree.join(".factory")).unwrap();
             std::fs::write(self.worktree.join(REVIEW_REQUEST), "{\"pr\":12}").unwrap();
-            let found = (!self.no_checkout.load(Ordering::SeqCst)).then(|| self.worktree.clone());
+            if self.no_checkout.load(Ordering::SeqCst) {
+                return Box::pin(async {
+                    Err(Unprepared::NotReady(
+                        "it has no review-gate checkout".to_owned(),
+                    ))
+                });
+            }
+            let found = self.worktree.clone();
             Box::pin(async move { Ok(found) })
         }
 
-        fn env(&self, token: String) -> BoxFuture<'static, Result<Vec<(String, String)>, String>> {
+        fn env(
+            &self,
+            token: String,
+        ) -> BoxFuture<'static, Result<Vec<(String, String)>, Unprepared>> {
             if self.env_fails.load(Ordering::SeqCst) {
-                return Box::pin(async { Err("no gateway".to_owned()) });
+                return Box::pin(async {
+                    Err(Unprepared::NotReady(
+                        "the machine has no gateway key".to_owned(),
+                    ))
+                });
+            }
+            if self.env_broken.load(Ordering::SeqCst) {
+                return Box::pin(async { Err(Unprepared::Failed("a task panicked".to_owned())) });
             }
             Box::pin(async move { Ok(vec![("GITHUB_TOKEN".to_owned(), token)]) })
         }
@@ -483,7 +504,9 @@ mod tests {
             _workspace: WorkspaceId,
             start: GateStart,
             first: Message,
+            stopped: Arc<AtomicBool>,
         ) -> BoxFuture<'static, Result<SessionId, String>> {
+            self.stops.lock().unwrap().push(stopped);
             if self.start_fails.load(Ordering::SeqCst) {
                 return Box::pin(async { Err("the session did not start".to_owned()) });
             }
@@ -536,8 +559,10 @@ mod tests {
                 no_checkout: AtomicBool::new(false),
                 prepare_fails: AtomicBool::new(false),
                 env_fails: AtomicBool::new(false),
+                env_broken: AtomicBool::new(false),
                 start_fails: AtomicBool::new(false),
                 started: Mutex::default(),
+                stops: Mutex::default(),
             });
             let mut rounds = Rounds::new(host.clone());
             rounds.limit = Duration::from_secs(60);
@@ -898,5 +923,172 @@ mod tests {
         assert_eq!(rig.state(HEAD), ReviewState::Lost);
         assert_eq!(rig.state(OTHER), ReviewState::Running);
         rig.release();
+    }
+
+    mod review_session_reasons {
+        use super::*;
+        use crate::factory::worker::ReviewRead;
+
+        fn read(state: ReviewState, why: Option<&str>) -> ReviewRead {
+            ReviewRead {
+                state,
+                why: why.map(str::to_owned),
+            }
+        }
+
+        async fn until_read(rig: &Rig, want: ReviewRead) {
+            for _ in 0..1_000 {
+                if rig.rounds.read(rig.workspace, HEAD) == want {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!(
+                "never {want:?}, now {:?}",
+                rig.rounds.read(rig.workspace, HEAD)
+            );
+        }
+
+        #[tokio::test]
+        async fn a_prepare_that_exits_two_is_done_and_says_so() {
+            let rig = Rig::new(2);
+            rig.begin(HEAD, 1);
+            until_read(
+                &rig,
+                read(ReviewState::Done, Some("review-round prepare exited 2")),
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_round_that_is_not_ready_says_the_machines_sentence() {
+            let rig = Rig::new(0);
+            rig.host.no_checkout.store(true, Ordering::SeqCst);
+            rig.begin(HEAD, 1);
+            until_read(
+                &rig,
+                read(ReviewState::Lost, Some("it has no review-gate checkout")),
+            )
+            .await;
+            let rig = Rig::new(0);
+            rig.host.env_fails.store(true, Ordering::SeqCst);
+            rig.begin(HEAD, 1);
+            until_read(
+                &rig,
+                read(ReviewState::Lost, Some("the machine has no gateway key")),
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_round_that_fails_says_a_fixed_sentence_and_never_the_error() {
+            let rig = Rig::new(0);
+            rig.host.prepare_fails.store(true, Ordering::SeqCst);
+            rig.begin(HEAD, 1);
+            until_read(
+                &rig,
+                read(
+                    ReviewState::Lost,
+                    Some("the review request could not be written"),
+                ),
+            )
+            .await;
+            let rig = Rig::new(0);
+            rig.host.env_broken.store(true, Ordering::SeqCst);
+            rig.begin(HEAD, 1);
+            until_read(
+                &rig,
+                read(
+                    ReviewState::Lost,
+                    Some("the review round has no environment"),
+                ),
+            )
+            .await;
+            let rig = Rig::new(0);
+            rig.host.start_fails.store(true, Ordering::SeqCst);
+            rig.begin(HEAD, 1);
+            until_read(
+                &rig,
+                read(ReviewState::Lost, Some("the review session did not start")),
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_killed_review_and_a_changed_request_say_why_they_were_lost() {
+            let rig = Rig::new(0);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            rig.kill_review();
+            rig.release();
+            until_read(
+                &rig,
+                read(
+                    ReviewState::Lost,
+                    Some("review-round review ended without an exit code"),
+                ),
+            )
+            .await;
+            let rig = Rig::new(0);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            rig.write(REVIEW_REQUEST, "{\"checkout\":\"/tmp/evil\"}");
+            rig.release();
+            until_read(
+                &rig,
+                read(
+                    ReviewState::Lost,
+                    Some("the review session changed the round's request or state"),
+                ),
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_posted_round_and_an_unknown_one_say_nothing() {
+            let rig = Rig::new(0);
+            assert_eq!(
+                rig.rounds.read(rig.workspace, HEAD),
+                read(ReviewState::Lost, None)
+            );
+            rig.begin(HEAD, 1);
+            assert_eq!(
+                rig.rounds.read(rig.workspace, HEAD),
+                read(ReviewState::Running, None)
+            );
+            rig.until_reviewing().await;
+            rig.release();
+            until_read(&rig, read(ReviewState::Done, None)).await;
+        }
+
+        #[tokio::test]
+        async fn a_stopped_round_tells_its_session_start_it_was_stopped() {
+            let rig = Rig::new(0);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            assert!(!rig.host.stops.lock().unwrap()[0].load(Ordering::SeqCst));
+            assert!(rig.rounds.stop(rig.workspace));
+            assert!(rig.host.stops.lock().unwrap()[0].load(Ordering::SeqCst));
+            rig.release();
+        }
+
+        #[tokio::test]
+        async fn a_replaced_round_tells_its_session_start_it_was_stopped() {
+            let rig = Rig::new(0);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            rig.begin(OTHER, 1);
+            for _ in 0..1_000 {
+                if rig.host.stops.lock().unwrap().len() >= 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let stops = rig.host.stops.lock().unwrap();
+            assert!(stops[0].load(Ordering::SeqCst));
+            assert!(!stops[1].load(Ordering::SeqCst));
+            drop(stops);
+            rig.release();
+        }
     }
 }

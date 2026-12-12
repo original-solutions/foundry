@@ -964,7 +964,7 @@ mod tests {
 
     mod review_session {
         use super::*;
-        use crate::factory::worker::{ReviewStart, ReviewState};
+        use crate::factory::worker::{ReviewRead, ReviewStart, ReviewState};
         use crate::workspaces::ReviewSetup;
 
         const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -1027,20 +1027,46 @@ mod tests {
                 ("timed_out", ReviewState::TimedOut),
             ] {
                 let body = format!(r#"{{"state":"{text}"}}"#);
-                assert_eq!(review_state_read(&answer(200, &body)), Ok(state), "{text}");
+                assert_eq!(
+                    review_state_read(&answer(200, &body)),
+                    Ok(ReviewRead::from(state)),
+                    "{text}"
+                );
             }
             assert_eq!(
                 review_state_read(&answer(404, r#"{"error":"no workspace"}"#)),
                 Err(WorkerError::Failed("no workspace".into()))
             );
             assert!(matches!(
-                review_state_read(&answer(200, r#"{"state":"odd"}"#)),
+                review_state_read(&answer(200, r#"{"why":"x"}"#)),
                 Err(WorkerError::Failed(_))
             ));
             assert!(matches!(
                 review_state_read(&answer(200, "not json")),
                 Err(WorkerError::Failed(_))
             ));
+        }
+
+        #[test]
+        fn a_state_a_later_worker_adds_reads_as_unknown() {
+            assert_eq!(
+                review_state_read(&answer(200, r#"{"state":"paused"}"#)),
+                Ok(ReviewRead::from(ReviewState::Unknown))
+            );
+        }
+
+        #[test]
+        fn a_read_carries_the_workers_sentence_when_it_says_one() {
+            assert_eq!(
+                review_state_read(&answer(
+                    200,
+                    r#"{"state":"lost","why":"the machine has no gateway key"}"#
+                )),
+                Ok(ReviewRead {
+                    state: ReviewState::Lost,
+                    why: Some("the machine has no gateway key".into()),
+                })
+            );
         }
     }
 

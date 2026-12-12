@@ -3975,8 +3975,8 @@ mod tests {
 
             assert_eq!(first, Err(WorkerError::Failed("no".into())));
             assert_eq!(second, Ok(()));
-            assert_eq!(state, Ok(ReviewState::Done));
-            assert_eq!(after, Ok(ReviewState::Running));
+            assert_eq!(state, Ok(ReviewRead::from(ReviewState::Done)));
+            assert_eq!(after, Ok(ReviewRead::from(ReviewState::Running)));
             assert_eq!(
                 fake.calls(),
                 vec![
@@ -4014,8 +4014,54 @@ mod tests {
             let state = routed.review_state(WorkspaceId(id(5)), HEAD);
 
             assert_eq!(started, Ok(()));
-            assert_eq!(state, Ok(ReviewState::Lost));
+            assert_eq!(state, Ok(ReviewRead::from(ReviewState::Lost)));
             assert_eq!(fleet.calls().len(), 2);
+        }
+
+        mod review_session_reads {
+            use super::*;
+
+            #[test]
+            fn a_state_this_build_does_not_know_parses_as_unknown() {
+                assert_eq!(
+                    serde_json::from_value::<ReviewState>(serde_json::json!("paused")).unwrap(),
+                    ReviewState::Unknown
+                );
+            }
+
+            #[test]
+            fn a_read_with_no_sentence_is_the_state_alone_and_one_without_why_parses() {
+                let read = ReviewRead::from(ReviewState::Done);
+                assert_eq!(read.why, None);
+                assert_eq!(
+                    serde_json::to_value(&read).unwrap(),
+                    serde_json::json!({"state": "done"})
+                );
+                assert_eq!(
+                    serde_json::from_value::<ReviewRead>(serde_json::json!({"state": "lost"}))
+                        .unwrap(),
+                    ReviewRead::from(ReviewState::Lost)
+                );
+                let said = ReviewRead {
+                    state: ReviewState::Lost,
+                    why: Some("it has no review-gate checkout".into()),
+                };
+                assert_eq!(
+                    serde_json::to_value(&said).unwrap(),
+                    serde_json::json!({"state": "lost", "why": "it has no review-gate checkout"})
+                );
+            }
+
+            #[test]
+            fn the_fake_answers_a_read_with_its_sentence() {
+                let fake = FakeWorker::new();
+                let said = ReviewRead {
+                    state: ReviewState::Lost,
+                    why: Some("review-round prepare exited 2".into()),
+                };
+                fake.on_review_read(Ok(said.clone()));
+                assert_eq!(fake.review_state(WorkspaceId(id(5)), HEAD), Ok(said));
+            }
         }
     }
 
