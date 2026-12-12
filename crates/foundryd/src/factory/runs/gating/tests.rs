@@ -14379,6 +14379,45 @@ mod review_session {
     }
 
     #[test]
+    fn a_review_with_findings_archives_the_gate_workspace_before_sending_them_back() {
+        let mut flow = Flow::ci();
+        flow.started();
+        let step = flow.finishes(ReviewState::Done, Some(result(10, "open", 1, (1, 0))));
+        assert_eq!(step, GateStep::SentBack { attempt: 1 });
+        let steps = flow.rig.steps(&flow.run);
+        let at = |wanted: &str| {
+            steps
+                .iter()
+                .position(|step| step == wanted || step.starts_with(&format!("{wanted} ")))
+                .unwrap_or_else(|| panic!("no {wanted:?} step in {steps:?}"))
+        };
+        assert!(at("gate-archived 1") < at("gate-sending 1"), "{steps:?}");
+        assert!(archived(&flow.rig).contains(&gate_ws(1)));
+    }
+
+    #[test]
+    fn a_review_with_findings_whose_gate_archive_is_unreachable_sends_back_once_on_a_later_pass()
+    {
+        let mut flow = Flow::ci();
+        flow.started();
+        flow.rig
+            .worker
+            .on_archive(Err(WorkerError::Unreachable("no route".into())));
+        let step = flow.finishes(ReviewState::Done, Some(result(10, "open", 1, (1, 0))));
+        assert_eq!(step, GateStep::NotReady);
+        assert!(sends(&flow.rig).is_empty());
+        assert!(!has_step(&flow.rig, &flow.run, "gate-archived 1"));
+        assert!(!has_step(&flow.rig, &flow.run, "gate-sending"));
+        flow.show(SessionState::Finished);
+        assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 });
+        assert!(has_step(&flow.rig, &flow.run, "gate-archived 1"));
+        assert_eq!(sends(&flow.rig), vec![sent(1, found(1, (1, 0)))]);
+        assert_eq!(step_count(&flow.rig, &flow.run, "review-saved 2 "), 1);
+        assert_eq!(flow.rounds(), 1);
+        assert_eq!(archived(&flow.rig), vec![gate_ws(1), gate_ws(1)]);
+    }
+
+    #[test]
     fn a_lost_review_could_not_run_spends_no_round_and_is_asked_again_in_the_same_workspace() {
         let mut flow = Flow::ci();
         flow.started();
