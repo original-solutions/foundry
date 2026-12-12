@@ -12,7 +12,7 @@ use crate::factory::ledger::steps::{RoundKind, Step};
 use crate::factory::lifecycle::State;
 use crate::factory::messages::{self, LAUNCH_FAILED, Message, prepare_output_tail};
 use crate::factory::text;
-use crate::factory::worker::{CreateWorkspace, Target, WorkerError};
+use crate::factory::worker::{CreateWorkspace, Target, WorkerError, fleet_machine};
 use crate::sessions::factory::{FactoryStart, SendRefused};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
@@ -193,6 +193,9 @@ pub(super) fn carry_on(
         no_approval,
         with_launch,
     } = round;
+    if kind == RoundKind::Feedback {
+        fleet_machine(target)?;
+    }
     if let Target::Machine(machine) = target
         && unreachable_long(ctx, machine)
     {
