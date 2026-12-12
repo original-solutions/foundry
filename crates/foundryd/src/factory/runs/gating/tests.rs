@@ -15691,6 +15691,61 @@ mod review_session {
         }
 
         #[test]
+        fn a_round_left_on_a_gone_gate_machine_whose_end_keeps_failing_is_tried_archive_tries_times()
+         {
+            let mut flow = Flow::ci();
+            let k = left_gone(&mut flow);
+            let before = ends(&flow.rig, 1);
+            let tries = ARCHIVE_TRIES as usize;
+            for pass in 0..tries + 2 {
+                back(&mut flow, k, None);
+                if pass < tries {
+                    flow.rig.worker.on_end_sessions(Err(WorkerError::Failed(
+                        "the end was turned down".into(),
+                    )));
+                }
+                flow.go();
+            }
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(ends(&flow.rig, 1), before + tries, "{:?}", calls(&flow.rig));
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "gate-archive-failed 2"),
+                tries,
+                "{events:?}"
+            );
+            assert!(
+                !has_step(&flow.rig, &flow.run, "gate-archived 2"),
+                "{events:?}"
+            );
+        }
+
+        #[test]
+        fn a_round_left_on_a_gone_gate_machine_whose_end_fails_once_is_ended_on_the_next_pass() {
+            let mut flow = Flow::ci();
+            let k = left_gone(&mut flow);
+            let before = ends(&flow.rig, 1);
+            back(&mut flow, k, None);
+            flow.rig
+                .worker
+                .on_end_sessions(Err(WorkerError::Failed("the end was turned down".into())));
+            flow.go();
+            back(&mut flow, k, None);
+            flow.go();
+            let events = flow.rig.events(&flow.run);
+            assert_eq!(ends(&flow.rig, 1), before + 2, "{:?}", calls(&flow.rig));
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "gate-archive-failed 2"),
+                1,
+                "{events:?}"
+            );
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "gate-archived 2"),
+                1,
+                "{events:?}"
+            );
+        }
+
+        #[test]
         fn a_gate_machine_gone_mid_review_places_the_next_review_on_another_machine() {
             let mut flow = Flow::ci();
             flow.started();

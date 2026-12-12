@@ -1,6 +1,6 @@
 use super::{
-    Archive, Gate, GateStep, Kind, LEFT_GONE, LEFT_UNREACHABLE, Log, Mode, Req, ReqKind,
-    end_live_in, end_session_in, live, session_shown,
+    ARCHIVE_TRIES, Archive, Gate, GateStep, Kind, LEFT_GONE, LEFT_UNREACHABLE, Log, Mode, Req,
+    ReqKind, end_live_in, end_session_in, live, session_shown,
 };
 use foundry_proto::ids::WorkspaceId;
 use foundry_proto::messages::REVIEW_SESSION_SINCE;
@@ -142,11 +142,12 @@ impl Gate<'_, '_> {
     }
 
     pub(super) fn end_left_rounds(&self, log: &Log) -> Result<bool, RunError> {
-        let mut ended = false;
+        let mut wrote = false;
         for req in log.reviews.reqs.iter().filter(|req| {
             req.session
                 && !req.archived
                 && req.ended.is_none()
+                && req.archive_failed < ARCHIVE_TRIES
                 && matches!(req.left.as_deref(), Some(LEFT_GONE | LEFT_UNREACHABLE))
         }) {
             let (Some(created), Some(machine)) =
@@ -161,12 +162,21 @@ impl Gate<'_, '_> {
                 Ok(()) => {}
                 Err(RunError::Worker(WorkerError::Failed(said))) if super::not_live(&said) => {}
                 Err(error @ RunError::LeaseLost(_)) => return Err(error),
-                Err(_) => continue,
+                Err(error) => {
+                    tracing::warn!(run = %self.run, k = req.k, %error, "a review round left on a gone machine did not end");
+                    self.write(
+                        &Step::GateArchiveFailed { k: req.k },
+                        "gate-archive-failed",
+                        None,
+                    )?;
+                    wrote = true;
+                    continue;
+                }
             }
             self.write(&Step::GateArchived { k: req.k }, "gate-archived", None)?;
-            ended = true;
+            wrote = true;
         }
-        Ok(ended)
+        Ok(wrote)
     }
 
     fn speaks_below_review_session(&self, machine: &str) -> Option<u16> {

@@ -2152,7 +2152,7 @@ impl Gate<'_, '_> {
 
     // ----- the pass -----
 
-    /// The pass over `events`, the ledger `advance` read: nothing is written between the two.
+    /// The pass over `events`, the ledger `advance` read, read again once a left round ends.
     fn pass(&self, events: &[RunEvent], slots: &mut Slots) -> Result<GateStep, RunError> {
         let log = Log::read(events);
         let (seen, log) = if self.end_left_rounds(&log)? {
