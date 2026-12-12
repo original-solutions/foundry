@@ -6011,13 +6011,17 @@ mod tests {
         }
 
         fn orphaned_in_triage() -> (Rig, RunId) {
+            claimed_at(&machine().to_string())
+        }
+
+        fn claimed_at(claim: &str) -> (Rig, RunId) {
             let mut rig = Rig::new();
             let run = run_id(1);
             rig.step(&run, &format!("approved {LABELED_AT}"));
             rig.write(
                 &run,
                 Event::Claimed {
-                    machine: machine().to_string(),
+                    machine: claim.into(),
                     github_user: LOGIN.into(),
                 },
             );
@@ -6122,7 +6126,57 @@ mod tests {
         }
 
         fn unlisted(rig: &mut Rig) {
+            rig.view = StoreView::builder()
+                .online(machine())
+                .session(session_record(
+                    machine(),
+                    session_id(SESSION).unwrap(),
+                    ws(),
+                    SessionState::Idle,
+                ))
+                .build();
+        }
+
+        fn left_with_no_call(rig: &Rig, run: &RunId) {
+            assert_eq!(rig.worker.calls(), vec![]);
+            assert!(
+                rig.steps(run)
+                    .contains(&"reconcile-session-ended".to_string())
+            );
+            assert!(rig.finished(run));
+        }
+
+        #[test]
+        fn an_unlisted_workspace_with_no_session_the_fleet_holds_is_left_with_no_call() {
+            let (mut rig, run) = orphaned_in_triage();
             rig.view = StoreView::builder().online(machine()).build();
+            rig.worker
+                .on_end_sessions(Err(WorkerError::Unreachable("refused".into())));
+            wind_up(&rig, &run).unwrap();
+            left_with_no_call(&rig, &run);
+        }
+
+        #[test]
+        fn an_unlisted_workspace_of_a_run_claimed_at_a_host_that_let_it_go_is_left_with_no_call() {
+            let (mut rig, run) = claimed_at("vims");
+            rig.view = StoreView::builder().online(machine()).build();
+            rig.worker
+                .on_end_sessions(Err(WorkerError::Unreachable("refused".into())));
+            wind_up(&rig, &run).unwrap();
+            left_with_no_call(&rig, &run);
+        }
+
+        #[test]
+        fn a_workspace_the_fleet_shows_archived_is_not_asked_to_end_its_sessions() {
+            let (mut rig, run) = orphaned_in_triage();
+            let mut gone = workspace_record(machine(), ws(), "fac/8-1");
+            gone.deleted = true;
+            rig.view = StoreView::builder()
+                .online(machine())
+                .workspace(gone)
+                .build();
+            wind_up(&rig, &run).unwrap();
+            left_with_no_call(&rig, &run);
         }
 
         #[test]
