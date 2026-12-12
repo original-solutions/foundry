@@ -15266,10 +15266,10 @@ mod hold_lifecycle {
             placing(2, Some((resume_workspace(), session(2))), 1, None),
         );
         assert!(
-            book.lock()
+            !book
+                .lock()
                 .counted(&fleet())
-                .get(&builder_machine())
-                .is_none()
+                .contains_key(&builder_machine())
         );
     }
 
