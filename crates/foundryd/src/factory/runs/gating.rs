@@ -2168,8 +2168,8 @@ impl Gate<'_, '_> {
         }
         match seen.state {
             Some(State::PrOpen) => {
-                // A pass that finished everything decides from the ledger it holds and reads
-                // nothing more: a `pr-open` run is passed over on every pass.
+                // A pass that finished everything, its left rounds ended, decides from the ledger
+                // it holds and reads nothing more: a `pr-open` run is passed over on every pass.
                 let finished = log.session_done()
                     && (log.build_archived || log.build_left)
                     && log
