@@ -2219,4 +2219,168 @@ mod tests {
             assert!(place_gate(&view, &settings, LOGIN, true).unwrap_err().busy);
         }
     }
+
+    mod gate_session_session_limit_deadlock {
+        use super::*;
+        use foundry_proto::messages::{CREATE_LOGIN_SINCE, REVIEW_SESSION_SINCE};
+
+        fn reviewing() -> MachineHeld {
+            MachineHeld {
+                review: true,
+                ..holds(&[LOGIN], true)
+            }
+        }
+
+        fn speaking() -> u16 {
+            REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE)
+        }
+
+        fn one_session_at_most(machine: MachineId) -> SharedSettings {
+            let mut settings = settings(&[(machine, "vps")]);
+            settings.limits.get_mut(&machine).unwrap().max_sessions = 1;
+            settings
+        }
+
+        fn view(
+            sample: Record<MachineSample>,
+            held: MachineHeld,
+            speaks: u16,
+            online: bool,
+        ) -> StoreView {
+            let owner = sample.owner;
+            let view = StoreView::builder()
+                .sample(sample)
+                .held(owner, held)
+                .speaks(owner, speaks);
+            if online { view.online(owner) } else { view }.build()
+        }
+
+        fn gate_session(view: &StoreView, settings: &SharedSettings) -> Result<MachineId, Refused> {
+            place_check(
+                view,
+                settings,
+                LOGIN,
+                Need::GateSession,
+                &|_| 0,
+                &ForGates::default(),
+            )
+        }
+
+        #[test]
+        fn a_gate_session_takes_a_machine_whose_one_session_is_an_idle_build_while_a_run_does_not()
+        {
+            let vps = MachineId::random();
+            let settings = one_session_at_most(vps);
+            let full = view(sample(vps, 1, 0.1), reviewing(), speaking(), true);
+            assert_eq!(gate_session(&full, &settings), Ok(vps));
+            assert_eq!(
+                place_check(
+                    &full,
+                    &settings,
+                    LOGIN,
+                    Need::GateSession,
+                    &|_| 1,
+                    &ForGates::default(),
+                ),
+                Ok(vps)
+            );
+            assert_eq!(
+                place_gate(&full, &settings, LOGIN, true),
+                Ok(Target::Machine(vps))
+            );
+            let sessions = vec!["vps: sessions 1 at limit 1".to_owned()];
+            assert_eq!(
+                place_run(&full, &settings, LOGIN, &mut Reserved::default()),
+                Err(sessions.clone())
+            );
+            let refused =
+                place_claim(&full, &settings, LOGIN, &mut Reserved::default(), &[]).unwrap_err();
+            assert_eq!(refused.reasons, sessions);
+            assert!(refused.busy);
+        }
+
+        #[test]
+        fn a_run_still_counts_the_sessions_held_for_runs_placed_before_it() {
+            let vps = MachineId::random();
+            let settings = one_session_at_most(vps);
+            let empty = view(sample(vps, 0, 0.1), reviewing(), speaking(), true);
+            let mut reserved = Reserved::default();
+            assert_eq!(
+                place_run(&empty, &settings, LOGIN, &mut reserved),
+                Ok(Target::Machine(vps))
+            );
+            assert_eq!(
+                place_claim(&empty, &settings, LOGIN, &mut reserved, &[])
+                    .map_err(|refused| refused.reasons),
+                Err(vec!["vps: sessions 1 at limit 1".to_owned()])
+            );
+            assert_eq!(gate_session(&empty, &settings), Ok(vps));
+        }
+
+        #[test]
+        fn a_gate_session_still_keeps_to_every_other_check() {
+            let vps = MachineId::random();
+            let settings = one_session_at_most(vps);
+            let mut short_of_disk = sample(vps, 1, 0.1);
+            short_of_disk.body.free_data_volume = Bytes(1_000);
+            let refusals = [
+                (
+                    view(sample(vps, 1, 1.5), reviewing(), speaking(), true),
+                    "vps: sessions 1 at limit 1, load 1.5 over limit 1.0",
+                ),
+                (
+                    view(short_of_disk, reviewing(), speaking(), true),
+                    "vps: sessions 1 at limit 1, free disk",
+                ),
+                (
+                    view(sample(vps, 1, 0.1), holds(&[LOGIN], true), speaking(), true),
+                    "vps: no review-gate",
+                ),
+                (
+                    view(
+                        sample(vps, 1, 0.1),
+                        reviewing(),
+                        REVIEW_SESSION_SINCE - 1,
+                        true,
+                    ),
+                    "vps: speaks protocol",
+                ),
+                (
+                    view(
+                        sample(vps, 1, 0.1),
+                        MachineHeld {
+                            review: true,
+                            ..holds(&["someone-else"], true)
+                        },
+                        speaking(),
+                        true,
+                    ),
+                    "vps: no token for rawphp",
+                ),
+                (
+                    view(sample(vps, 1, 0.1), reviewing(), speaking(), false),
+                    "vps: offline",
+                ),
+            ];
+            for (view, reason) in refusals {
+                let refused = gate_session(&view, &settings).unwrap_err();
+                assert_eq!(refused.reasons.len(), 1, "{reason}");
+                assert!(
+                    refused.reasons[0].starts_with(reason),
+                    "{:?} does not start with {reason}",
+                    refused.reasons
+                );
+            }
+        }
+
+        #[test]
+        fn a_gate_session_still_goes_to_no_paused_machine() {
+            let vps = MachineId::random();
+            let settings = paused(settings(&[(vps, "vps")]), vps);
+            let idle = view(sample(vps, 0, 0.1), reviewing(), speaking(), true);
+            let refused = gate_session(&idle, &settings).unwrap_err();
+            assert!(!refused.busy);
+            assert_eq!(refused.reasons, vec!["vps: sessions 0 at limit 0"]);
+        }
+    }
 }
