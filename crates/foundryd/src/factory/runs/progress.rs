@@ -405,10 +405,10 @@ pub struct Seen {
     pub feedback_relaunches: u32,
     /// How many items the newest `feedback_relaunching` line names.
     pub feedback_last_items: usize,
-    /// When the run first reached `pr-open` since its last feedback relaunch (since it began, if
-    /// none), in epoch milliseconds: the earlier of the newest PR report and the gate pass that
-    /// took it there (the line's time stands in when there is no pass). Comments on the issue are
-    /// read from here, the pull request's from `pr_open_reached_ms`. A relaunch resets both.
+    /// Epoch ms of the first `pr-open` since the last feedback relaunch: the earlier of the newest
+    /// PR report and the gate pass (the line's time, with no pass). Issue comments are read from
+    /// here, PR comments and reviews from `pr_open_reached_ms`, the pass, as review-gate posts its
+    /// round between them. A relaunch resets both; a trip to `building` or a re-gate does not.
     pub pr_open_since: Option<u64>,
     pub pr_open_reached_ms: Option<u64>,
     /// The run on that `resumed_from`: this run's own id for a session that pushes to a pull
