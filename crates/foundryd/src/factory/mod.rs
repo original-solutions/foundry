@@ -1332,10 +1332,7 @@ fn log_run_notes(
             continue;
         }
         let shown = hide(&notes.join("; "));
-        if notes
-            .iter()
-            .any(|note| note.starts_with("error:") || note.contains("; error:"))
-        {
+        if notes.iter().any(|note| is_run_error(note)) {
             tracing::warn!(%project, %run, "factory: a run's step failed: {shown}");
         } else {
             tracing::info!(%project, %run, "factory: {shown}");
@@ -1345,6 +1342,14 @@ fn log_run_notes(
         said.retain(|run, _| notes.contains_key(run));
     }
     said.extend(notes);
+}
+
+const RUN_ERROR_STARTS: [&str; 2] = ["error:", "an orphan was not archived:"];
+
+fn is_run_error(note: &str) -> bool {
+    RUN_ERROR_STARTS
+        .iter()
+        .any(|start| note.starts_with(start) || note.contains(&format!("; {start}")))
 }
 
 fn vims_room(
