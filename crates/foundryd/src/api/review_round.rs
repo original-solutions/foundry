@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,10 +11,10 @@ use futures::future::BoxFuture;
 use tokio::process::Command;
 use tokio::task::JoinHandle;
 
-use crate::factory::messages::{Message, review_session_first};
+use crate::factory::messages::{Message, review_session_again, review_session_first};
 use crate::factory::worker::{ReviewRead, ReviewStart, ReviewState};
 use crate::secrets::redact;
-use crate::sessions::factory::GateStart;
+use crate::sessions::factory::{GateStart, SendRefused};
 use crate::sessions::{SessionError, Sessions};
 use crate::sync::lock;
 use crate::workspaces::{
@@ -54,6 +55,12 @@ pub(crate) trait RoundHost: Send + Sync + 'static {
         first: Message,
         stopped: Arc<AtomicBool>,
     ) -> BoxFuture<'static, Result<SessionId, String>>;
+
+    fn send(
+        &self,
+        session: SessionId,
+        message: Message,
+    ) -> BoxFuture<'static, Result<u64, SendRefused>>;
 
     fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()>;
 }
@@ -161,6 +168,15 @@ impl RoundHost for LiveHost {
         })
     }
 
+    fn send(
+        &self,
+        session: SessionId,
+        message: Message,
+    ) -> BoxFuture<'static, Result<u64, SendRefused>> {
+        let sessions = self.sessions.clone();
+        Box::pin(async move { sessions.send_factory(session, message, None).await })
+    }
+
     fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
         let sessions = self.sessions.clone();
         Box::pin(async move {
@@ -170,6 +186,11 @@ impl RoundHost for LiveHost {
         })
     }
 }
+
+const NUDGE_EVERY: Duration = Duration::from_secs(3 * 60);
+const LOOK_EVERY: Duration = Duration::from_secs(10);
+const SEEN_CAP: u64 = 1 << 20;
+const ENDED_PHASES: [&str; 3] = ["done", "aborted", "incomplete"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -225,6 +246,8 @@ pub(crate) struct Rounds {
     host: Arc<dyn RoundHost>,
     rounds: Arc<Mutex<HashMap<WorkspaceId, Round>>>,
     limit: Duration,
+    nudge_every: Duration,
+    look_every: Duration,
 }
 
 impl Rounds {
@@ -233,6 +256,8 @@ impl Rounds {
             host,
             rounds: Arc::default(),
             limit: REVIEW_LIMIT,
+            nudge_every: NUDGE_EVERY,
+            look_every: LOOK_EVERY,
         }
     }
 
@@ -303,6 +328,8 @@ impl Rounds {
             progress: progress.clone(),
             stopped: stopped.clone(),
             limit: self.limit,
+            nudge_every: self.nudge_every,
+            look_every: self.look_every,
         }));
         rounds.insert(
             workspace,
@@ -327,6 +354,8 @@ struct Job {
     progress: Arc<Mutex<Progress>>,
     stopped: Arc<AtomicBool>,
     limit: Duration,
+    nudge_every: Duration,
+    look_every: Duration,
 }
 
 impl Job {
@@ -391,26 +420,43 @@ async fn run(job: Job) {
     }
     let pinned = Pinned::read(&worktree).await;
     job.set(Phase::Reviewing);
-    let first = review_session_first(&format!("{REVIEW_OUT}/report.md"));
+    let report = format!("{REVIEW_OUT}/report.md");
+    let first = review_session_first(&report);
     let gate = GateStart {
         project,
         model: job.model.clone(),
         effort: job.effort.clone(),
     };
-    if let Err(why) = host
+    let session = match host
         .start(workspace, gate, first, job.stopped.clone())
         .await
     {
-        tracing::warn!(%workspace, %why, "a review session did not start");
-        return job.ends(Phase::Lost, "the review session did not start");
-    }
+        Ok(session) => session,
+        Err(why) => {
+            tracing::warn!(%workspace, %why, "a review session did not start");
+            return job.ends(Phase::Lost, "the review session did not start");
+        }
+    };
     let tokenless: Vec<(String, String)> = env
         .iter()
         .filter(|(key, _)| key != REVIEW_TOKEN_VAR)
         .cloned()
         .collect();
-    let reviewed =
-        tokio::time::timeout(job.limit, child(&program, "review", &worktree, &tokenless)).await;
+    let watcher = Watcher {
+        host: host.as_ref(),
+        session,
+        worktree: &worktree,
+        report: &report,
+        nudge_every: job.nudge_every,
+        look_every: job.look_every,
+    };
+    let reviewed = tokio::time::timeout(job.limit, async {
+        tokio::select! {
+            code = child(&program, "review", &worktree, &tokenless) => code,
+            never = watcher.watch() => match never {},
+        }
+    })
+    .await;
     host.end(workspace).await;
     match reviewed {
         Err(_) => return job.set(Phase::TimedOut),
@@ -425,6 +471,138 @@ async fn run(job: Job) {
     job.set(Phase::Posting);
     child(&program, "post", &worktree, &env).await;
     job.set(Phase::Done);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Plain {
+    len: u64,
+    head: Vec<u8>,
+}
+
+fn plain_file(worktree: &Path, relative: &str) -> Option<Plain> {
+    use nix::fcntl::{OFlag, open, openat};
+    use nix::sys::stat::{Mode, SFlag, fstat};
+    use std::io::Read as _;
+    let mut parts: Vec<&str> = relative.split('/').collect();
+    let name = parts.pop()?;
+    let mut folder = open(
+        worktree,
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    for part in parts {
+        folder = openat(
+            &folder,
+            part,
+            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        )
+        .ok()?;
+    }
+    let handle = openat(
+        &folder,
+        name,
+        OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let stat = fstat(&handle).ok()?;
+    if stat.st_mode & SFlag::S_IFMT.bits() != SFlag::S_IFREG.bits() {
+        return None;
+    }
+    let mut head = Vec::new();
+    std::fs::File::from(handle)
+        .take(SEEN_CAP)
+        .read_to_end(&mut head)
+        .ok()?;
+    Some(Plain {
+        len: u64::try_from(stat.st_size).ok()?,
+        head,
+    })
+}
+
+#[derive(Default)]
+struct Seen {
+    phase: Option<String>,
+    report: Option<Plain>,
+}
+
+impl Seen {
+    async fn read(worktree: &Path, report: &str) -> Self {
+        let worktree = worktree.to_path_buf();
+        let status = format!("{REVIEW_OUT}/status.json");
+        let report = report.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let phase = plain_file(&worktree, &status)
+                .and_then(|plain| serde_json::from_slice::<serde_json::Value>(&plain.head).ok())
+                .and_then(|status| status.get("phase")?.as_str().map(str::to_owned));
+            Seen {
+                phase,
+                report: plain_file(&worktree, &report),
+            }
+        })
+        .await
+        .unwrap_or_default()
+    }
+
+    fn ended(&self) -> bool {
+        self.phase
+            .as_deref()
+            .is_some_and(|phase| ENDED_PHASES.contains(&phase))
+    }
+}
+
+struct Watcher<'a> {
+    host: &'a dyn RoundHost,
+    session: SessionId,
+    worktree: &'a Path,
+    report: &'a str,
+    nudge_every: Duration,
+    look_every: Duration,
+}
+
+impl Watcher<'_> {
+    async fn watch(&self) -> Infallible {
+        let mut told = Seen::read(self.worktree, self.report).await;
+        let mut since = tokio::time::Instant::now();
+        loop {
+            tokio::time::sleep(self.look_every).await;
+            let seen = Seen::read(self.worktree, self.report).await;
+            if seen.ended() {
+                continue;
+            }
+            let moved = seen.phase.is_some() && seen.phase != told.phase;
+            let changed = seen.report != told.report && since.elapsed() >= self.nudge_every;
+            if !(moved || changed) {
+                continue;
+            }
+            match self
+                .host
+                .send(self.session, review_session_again(self.report))
+                .await
+            {
+                Err(SendRefused::NotIdle) => continue,
+                Err(
+                    refused @ (SendRefused::NoSuchSession
+                    | SendRefused::BodyWithoutPath
+                    | SendRefused::SecretsUnreadable),
+                ) => {
+                    tracing::debug!(session = %self.session, why = %refused, "a review session is no longer asked to read its report again");
+                    return std::future::pending().await;
+                }
+                Err(refused) => {
+                    tracing::debug!(session = %self.session, why = %redact(&refused.to_string()), "a review session's read-again message failed and is not tried again");
+                }
+                Ok(_) => {}
+            }
+            told = Seen {
+                phase: seen.phase.or(told.phase),
+                report: seen.report,
+            };
+            since = tokio::time::Instant::now();
+        }
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -515,7 +693,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::PathBuf;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::time::Duration;
 
     use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
@@ -524,7 +702,7 @@ mod tests {
     use super::*;
     use crate::factory::messages::Message;
     use crate::factory::worker::{ReviewStart, ReviewState};
-    use crate::sessions::factory::GateStart;
+    use crate::sessions::factory::{GateStart, SendRefused};
     use crate::workspaces::ReviewSetup;
     use crate::workspaces::{REVIEW_RESULT, REVIEW_REVIEWED};
 
@@ -543,6 +721,15 @@ mod tests {
         env_broken: AtomicBool,
         start_fails: AtomicBool,
         started: Mutex<Vec<(String, String, String)>>,
+        session: Mutex<Option<SessionId>>,
+        refusals: AtomicUsize,
+        typed_then_fails: AtomicUsize,
+        unfinished: AtomicUsize,
+        gone: AtomicBool,
+        prompts: AtomicU64,
+        tries: AtomicUsize,
+        sent: Mutex<Vec<(SessionId, String)>>,
+        sent_at: Mutex<Vec<std::time::Instant>>,
         stops: Mutex<Vec<Arc<AtomicBool>>>,
     }
 
@@ -607,7 +794,46 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((start.model, start.effort, first.line));
-            Box::pin(async move { Ok(SessionId::random()) })
+            let session = SessionId::random();
+            *self.session.lock().unwrap() = Some(session);
+            Box::pin(async move { Ok(session) })
+        }
+
+        fn send(
+            &self,
+            session: SessionId,
+            message: Message,
+        ) -> BoxFuture<'static, Result<u64, SendRefused>> {
+            self.tries.fetch_add(1, Ordering::SeqCst);
+            let refused = |left: &AtomicUsize| {
+                left.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok()
+            };
+            let answer = if self.gone.load(Ordering::SeqCst) {
+                Err(SendRefused::NoSuchSession)
+            } else if refused(&self.refusals) {
+                Err(SendRefused::NotIdle)
+            } else {
+                let prompts = self.prompts.fetch_add(1, Ordering::SeqCst);
+                self.sent.lock().unwrap().push((session, message.line));
+                self.sent_at.lock().unwrap().push(std::time::Instant::now());
+                if refused(&self.typed_then_fails) {
+                    Err(SendRefused::Failed {
+                        reason: "the terminal did not answer".to_owned(),
+                        prompts: Some(prompts),
+                    })
+                } else if refused(&self.unfinished) {
+                    Err(SendRefused::Failed {
+                        reason: "the send did not finish".to_owned(),
+                        prompts: None,
+                    })
+                } else {
+                    Ok(prompts)
+                }
+            };
+            Box::pin(async move { answer })
         }
 
         fn end(&self, _workspace: WorkspaceId) -> BoxFuture<'static, ()> {
@@ -655,10 +881,21 @@ mod tests {
                 env_broken: AtomicBool::new(false),
                 start_fails: AtomicBool::new(false),
                 started: Mutex::default(),
+                session: Mutex::default(),
+                refusals: AtomicUsize::new(0),
+                typed_then_fails: AtomicUsize::new(0),
+                unfinished: AtomicUsize::new(0),
+                gone: AtomicBool::new(false),
+                prompts: AtomicU64::new(0),
+                tries: AtomicUsize::new(0),
+                sent: Mutex::default(),
+                sent_at: Mutex::default(),
                 stops: Mutex::default(),
             });
             let mut rounds = Rounds::new(host.clone());
             rounds.limit = Duration::from_secs(60);
+            rounds.look_every = Duration::from_millis(20);
+            rounds.nudge_every = Duration::from_secs(3600);
             Rig {
                 rounds,
                 host,
@@ -727,7 +964,9 @@ mod tests {
         fn write(&self, path: &str, text: &str) {
             let path = self.host.worktree.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
+            let fresh = path.with_extension("fresh");
+            std::fs::write(&fresh, text).unwrap();
+            std::fs::rename(fresh, path).unwrap();
         }
 
         async fn until_reviewing(&self) {
@@ -1016,6 +1255,324 @@ mod tests {
         assert_eq!(rig.state(HEAD), ReviewState::Lost);
         assert_eq!(rig.state(OTHER), ReviewState::Running);
         rig.release();
+    }
+
+    mod report_nudges {
+        use super::*;
+
+        const REPORT: &str = ".factory/review-out/report.md";
+
+        fn phase(rig: &Rig, phase: &str) {
+            rig.write(
+                &format!("{REVIEW_OUT}/status.json"),
+                &format!("{{\"phase\": \"{phase}\", \"status\": \"running\"}}"),
+            );
+        }
+
+        fn report(rig: &Rig, text: &str) {
+            rig.write(REPORT, text);
+        }
+
+        fn sent(rig: &Rig) -> Vec<(SessionId, String)> {
+            rig.host.sent.lock().unwrap().clone()
+        }
+
+        async fn until_sent(rig: &Rig, count: usize) {
+            for _ in 0..1_000 {
+                if sent(rig).len() >= count {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("never {count} sent, now {:?}", sent(rig));
+        }
+
+        async fn settle() {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+
+        #[test]
+        fn the_constants_are_three_minutes_between_messages_and_ten_seconds_between_looks() {
+            let rig = Rig::new(0);
+            let rounds = Rounds::new(rig.host.clone());
+            assert_eq!(rounds.nudge_every, NUDGE_EVERY);
+            assert_eq!(NUDGE_EVERY, Duration::from_secs(3 * 60));
+            assert_eq!(rounds.look_every, Duration::from_secs(10));
+        }
+
+        #[tokio::test]
+        async fn a_phase_change_asks_the_session_to_read_the_report_again() {
+            let rig = Rig::new(0);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            settle().await;
+            assert!(sent(&rig).is_empty(), "{:?}", sent(&rig));
+            phase(&rig, "gate");
+            report(&rig, "gate running");
+            until_sent(&rig, 1).await;
+            let session = rig.host.session.lock().unwrap().unwrap();
+            let (to, line) = sent(&rig)[0].clone();
+            assert_eq!(to, session);
+            assert_eq!(line, review_session_again(REPORT).line);
+            assert!(!line.contains(TOKEN), "{line}");
+            phase(&rig, "personas");
+            report(&rig, "personas running");
+            until_sent(&rig, 2).await;
+            settle().await;
+            assert_eq!(sent(&rig).len(), 2, "{:?}", sent(&rig));
+            rig.release();
+        }
+
+        #[tokio::test]
+        async fn a_changed_report_in_the_same_phase_waits_for_the_interval() {
+            let rig = Rig::new(0);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            phase(&rig, "personas");
+            report(&rig, "one persona done");
+            until_sent(&rig, 1).await;
+            report(&rig, "two personas done");
+            settle().await;
+            assert_eq!(sent(&rig).len(), 1, "{:?}", sent(&rig));
+            rig.release();
+        }
+
+        #[tokio::test]
+        async fn a_changed_report_past_the_interval_asks_again_and_an_unchanged_one_does_not() {
+            let mut rig = Rig::new(0);
+            rig.rounds.nudge_every = Duration::ZERO;
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            phase(&rig, "personas");
+            until_sent(&rig, 1).await;
+            settle().await;
+            assert_eq!(sent(&rig).len(), 1, "{:?}", sent(&rig));
+            report(&rig, "two personas done");
+            until_sent(&rig, 2).await;
+            settle().await;
+            assert_eq!(sent(&rig).len(), 2, "{:?}", sent(&rig));
+            rig.release();
+        }
+
+        #[tokio::test]
+        async fn a_status_that_cannot_be_read_is_not_a_phase_change() {
+            let rig = Rig::new(0);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            phase(&rig, "gate");
+            until_sent(&rig, 1).await;
+            rig.write(&format!("{REVIEW_OUT}/status.json"), "{\"pha");
+            settle().await;
+            phase(&rig, "gate");
+            settle().await;
+            assert_eq!(sent(&rig).len(), 1, "{:?}", sent(&rig));
+            rig.release();
+        }
+
+        #[tokio::test]
+        async fn a_message_sent_while_the_status_cannot_be_read_keeps_the_last_phase() {
+            let mut rig = Rig::new(0);
+            rig.rounds.nudge_every = Duration::ZERO;
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            phase(&rig, "gate");
+            until_sent(&rig, 1).await;
+            rig.write(&format!("{REVIEW_OUT}/status.json"), "{\"pha");
+            report(&rig, "gate half written");
+            until_sent(&rig, 2).await;
+            phase(&rig, "gate");
+            settle().await;
+            assert_eq!(sent(&rig).len(), 2, "{:?}", sent(&rig));
+            rig.release();
+        }
+
+        #[tokio::test]
+        async fn a_busy_session_is_asked_again_at_the_next_look() {
+            let rig = Rig::new(0);
+            rig.host.refusals.store(2, Ordering::SeqCst);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            phase(&rig, "gate");
+            until_sent(&rig, 1).await;
+            settle().await;
+            assert_eq!(rig.host.tries.load(Ordering::SeqCst), 3);
+            assert_eq!(sent(&rig).len(), 1, "{:?}", sent(&rig));
+            rig.release();
+        }
+
+        #[tokio::test]
+        async fn nothing_is_sent_after_the_review_exits() {
+            let mut rig = Rig::new(0);
+            rig.rounds.nudge_every = Duration::ZERO;
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            rig.release();
+            rig.until(HEAD, ReviewState::Done).await;
+            phase(&rig, "personas");
+            report(&rig, "two personas done");
+            settle().await;
+            assert_eq!(rig.host.tries.load(Ordering::SeqCst), 0);
+        }
+
+        #[tokio::test]
+        async fn a_changed_report_waits_for_the_interval_since_the_last_message() {
+            let mut rig = Rig::new(0);
+            rig.rounds.nudge_every = Duration::from_millis(600);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            phase(&rig, "personas");
+            until_sent(&rig, 1).await;
+            for n in 0..15 {
+                report(&rig, &format!("{n} lines of findings"));
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            until_sent(&rig, 2).await;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let at = rig.host.sent_at.lock().unwrap().clone();
+            assert!(at.len() >= 2, "{at:?}");
+            for pair in at.windows(2) {
+                assert!(pair[1] - pair[0] >= Duration::from_millis(600), "{at:?}");
+            }
+            rig.release();
+        }
+
+        async fn a_failed_send_is_not_tried_again_until_the_next_change(
+            fails: &AtomicUsize,
+            rig: &Rig,
+        ) {
+            fails.store(1, Ordering::SeqCst);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            phase(rig, "gate");
+            until_sent(rig, 1).await;
+            settle().await;
+            assert_eq!(rig.host.tries.load(Ordering::SeqCst), 1);
+            assert_eq!(sent(rig).len(), 1, "{:?}", sent(rig));
+            phase(rig, "personas");
+            until_sent(rig, 2).await;
+            settle().await;
+            assert_eq!(rig.host.tries.load(Ordering::SeqCst), 2);
+            assert_eq!(sent(rig).len(), 2, "{:?}", sent(rig));
+            rig.release();
+        }
+
+        #[tokio::test]
+        async fn a_send_that_typed_its_line_then_failed_is_not_tried_again() {
+            let rig = Rig::new(0);
+            a_failed_send_is_not_tried_again_until_the_next_change(
+                &rig.host.typed_then_fails,
+                &rig,
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_send_that_did_not_finish_is_not_tried_again() {
+            let rig = Rig::new(0);
+            a_failed_send_is_not_tried_again_until_the_next_change(&rig.host.unfinished, &rig)
+                .await;
+        }
+
+        #[tokio::test]
+        async fn a_session_that_is_gone_is_asked_once_and_never_again() {
+            let rig = Rig::new(0);
+            rig.host.gone.store(true, Ordering::SeqCst);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            phase(&rig, "gate");
+            settle().await;
+            phase(&rig, "personas");
+            settle().await;
+            assert_eq!(rig.host.tries.load(Ordering::SeqCst), 1);
+            rig.release();
+            rig.until(HEAD, ReviewState::Done).await;
+        }
+
+        #[tokio::test]
+        async fn a_round_that_has_ended_in_its_status_sends_nothing() {
+            let rig = Rig::new(0);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            phase(&rig, "personas");
+            until_sent(&rig, 1).await;
+            for end in ["done", "aborted", "incomplete"] {
+                phase(&rig, end);
+                report(&rig, end);
+                settle().await;
+            }
+            assert_eq!(rig.host.tries.load(Ordering::SeqCst), 1);
+            rig.release();
+        }
+
+        fn linked(rig: &Rig, path: &str, target: &std::path::Path) {
+            let path = rig.host.worktree.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(target, path).unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_report_or_status_behind_a_symlink_is_never_read() {
+            let rig = Rig::new(0);
+            let outside = rig.dir.path().join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(outside.join("status.json"), "{\"phase\": \"gate\"}").unwrap();
+            std::fs::write(outside.join("report.md"), "first").unwrap();
+            linked(
+                &rig,
+                &format!("{REVIEW_OUT}/status.json"),
+                &outside.join("status.json"),
+            );
+            linked(&rig, REPORT, &outside.join("report.md"));
+            let mut rig = rig;
+            rig.rounds.nudge_every = Duration::ZERO;
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            std::fs::write(outside.join("status.json"), "{\"phase\": \"personas\"}").unwrap();
+            std::fs::write(outside.join("report.md"), "second").unwrap();
+            settle().await;
+            assert_eq!(rig.host.tries.load(Ordering::SeqCst), 0);
+            rig.release();
+        }
+
+        #[tokio::test]
+        async fn a_review_out_folder_behind_a_symlink_is_never_read() {
+            let rig = Rig::new(0);
+            let outside = rig.dir.path().join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::create_dir_all(rig.host.worktree.join(".factory")).unwrap();
+            std::os::unix::fs::symlink(&outside, rig.host.worktree.join(REVIEW_OUT)).unwrap();
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            std::fs::write(outside.join("status.json"), "{\"phase\": \"personas\"}").unwrap();
+            settle().await;
+            assert_eq!(rig.host.tries.load(Ordering::SeqCst), 0);
+            rig.release();
+        }
+
+        #[test]
+        fn a_report_longer_than_the_cap_is_read_only_to_the_cap() {
+            let dir = tempfile::tempdir().unwrap();
+            let out = dir.path().join(REVIEW_OUT);
+            std::fs::create_dir_all(&out).unwrap();
+            let long = vec![b'x'; usize::try_from(SEEN_CAP).unwrap() + 10];
+            std::fs::write(out.join("report.md"), &long).unwrap();
+            let seen = plain_file(dir.path(), REPORT).unwrap();
+            assert_eq!(seen.len, SEEN_CAP + 10);
+            assert_eq!(seen.head.len(), usize::try_from(SEEN_CAP).unwrap());
+        }
+
+        #[test]
+        fn a_report_or_status_that_is_not_a_regular_file_is_never_read() {
+            let dir = tempfile::tempdir().unwrap();
+            let out = dir.path().join(REVIEW_OUT);
+            std::fs::create_dir_all(&out).unwrap();
+            for name in ["report.md", "status.json"] {
+                nix::unistd::mkfifo(&out.join(name), nix::sys::stat::Mode::S_IRWXU).unwrap();
+            }
+            assert!(plain_file(dir.path(), REPORT).is_none());
+            assert!(plain_file(dir.path(), &format!("{REVIEW_OUT}/status.json")).is_none());
+        }
     }
 
     mod review_session_reasons {
