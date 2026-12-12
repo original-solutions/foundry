@@ -566,11 +566,21 @@ pub fn fail(world: &World<'_>, memo: &mut Memo, error: String) -> PassReport {
     failed(world, memo, PassReport::default(), pass, error.into())
 }
 
+fn clear_book(world: &World<'_>, ticket: Ticket, pass: u64) {
+    if let Ok(known) = known_of(world.ledger, &world.project.repo) {
+        world
+            .book
+            .finish(ticket, Pass::holding(&known, Some(world.view), None));
+    }
+    world.book.prune(ticket, pass);
+}
+
 fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> PassReport {
     let mut report = PassReport::default();
     let project = world.project.id;
     if matches!(world.lease, LeaseState::NoToken) {
         world.book.stop_waiting(ticket);
+        clear_book(world, ticket, pass);
         let why = NotHolding::NoToken {
             login: world.project.login.clone(),
         };
@@ -600,6 +610,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         memo.failures = 0;
         memo.failed = None;
         world.book.stop_waiting(ticket);
+        clear_book(world, ticket, pass);
         not_holding(world, &mut report, pass);
         return report;
     };
@@ -1237,7 +1248,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                 );
                 continue;
             }
-            if !k.info.confirmed {
+            let stuck = k.info.state == Some(State::Stuck)
+                || k.seen.stuck.is_some()
+                || k.seen.stuck_stop.is_some();
+            if !k.info.confirmed && !stuck {
                 continue;
             }
             let pending = feedback::round_pending(&k.events);
@@ -1536,7 +1550,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             // An unmade gate's wait and an open gate session's turn run on the run's clock:
             // `limits.minutes` ends them as it does a build, and the time limit ends the gate
             // session before the run goes stuck.
-            if (unmade || gating::gate_session_running(&k.events))
+            if (unmade || gating::gate_session_running(&k.events) || k.seen.working_since.is_some())
                 && let Some(said) = self.time_limit(&ctx, k)?
             {
                 return Ok(said);
@@ -1603,12 +1617,15 @@ impl<'a, 'w> Pass<'a, 'w> {
             Some(State::Building) => {
                 let step = building::advance(&ctx, run)?;
                 let mut said = format!("build: {step:?}");
-                if let BuildStep::ReadyForGate { .. } = step {
+                let gated = matches!(step, BuildStep::ReadyForGate { .. });
+                if gated {
                     said = format!("{said}; {}", self.gate(&ctx, run, true)?);
                 }
-                let forwarded = feedback::forward(&ctx, run)?;
-                if forwarded.comments > 0 || forwarded.body_edit {
-                    said = format!("{said}; forwarded {forwarded:?}");
+                if !gated && !gating::gate_running(&k.events) {
+                    let forwarded = feedback::forward(&ctx, run)?;
+                    if forwarded.comments > 0 || forwarded.body_edit {
+                        said = format!("{said}; forwarded {forwarded:?}");
+                    }
                 }
                 Ok(said)
             }
@@ -1680,6 +1697,22 @@ impl<'a, 'w> Pass<'a, 'w> {
             runs_free: 0,
             gates_free: 0,
         };
+        if feedback::round_pending(&k.events) {
+            if k.seen.stop_requested && matches!(k.info.state, Some(State::Building | State::Stuck))
+            {
+                match stop::advance(&ctx, run)? {
+                    StopStep::Skipped { .. } => {}
+                    StopStep::GateHolds => return self.gate(&ctx, run, true),
+                    StopStep::Stuck { .. } => return Ok("stuck: stopped by hand".into()),
+                    other => return Ok(format!("stop: {other:?}")),
+                }
+            }
+            if k.info.state == Some(State::Building)
+                && let Some(said) = self.time_limit(&ctx, k)?
+            {
+                return Ok(said);
+            }
+        }
         let mut step = feedback::advance(&ctx, run, self.world.shared, &mut none, reserved)?;
         if k.info.state == Some(State::PrOpen)
             && matches!(&step, FeedbackStep::Waiting { reason } if reason == feedback::NO_SLOT)
@@ -1871,7 +1904,11 @@ impl<'a, 'w> Pass<'a, 'w> {
             let freed = of_issue
                 .iter()
                 .filter(|k| {
-                    holds_slot(&k.info)
+                    let place = world
+                        .project
+                        .host
+                        .and_then(|_| world.worker.host()?.host_place(&k.info.id));
+                    holds_run_slot(&k.info, place.as_ref())
                         && matches!(k.info.state, None | Some(State::Triage))
                         && !k.info.session
                 })
@@ -2596,7 +2633,9 @@ impl PassResults {
 /// The machine of a run's newest workspace: the machine its newest round named, when that
 /// round's workspace is the newest listed; otherwise the claim's. `None` when neither parses.
 fn live_machine_of(seen: &super::runs::progress::Seen) -> Option<MachineId> {
-    newest_round_machine(seen).or_else(|| seen.machine.as_deref().and_then(machine_id))
+    newest_round_machine(seen)
+        .or_else(|| seen.claim_moved.as_deref().and_then(machine_id))
+        .or_else(|| seen.machine.as_deref().and_then(machine_id))
 }
 
 /// A machine id as the ledger writes one.

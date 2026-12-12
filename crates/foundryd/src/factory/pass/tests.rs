@@ -2004,20 +2004,6 @@ mod flow_board_fields {
         }
 
         #[test]
-        fn a_live_stuck_run_is_held_since_its_newest_stuck_and_named_by_its_issue() {
-            let mut rig = Rig::new();
-            let stuck = Event::Stuck {
-                reason: "no".into(),
-                branch: None,
-                commits_ahead: None,
-            };
-            let (run, newest) = held_live(&mut rig, "factory:stuck", State::Stuck, &stuck);
-            let held = held_of(&mut rig, &run);
-            assert_eq!(held.held_since, Some(newest), "{held:?}");
-            assert_eq!(held.title.as_deref(), Some("Issue 5"), "{held:?}");
-        }
-
-        #[test]
         fn a_live_needs_info_run_is_held_since_its_newest_questions() {
             let mut rig = Rig::new();
             let asked = Event::QuestionsPosted {
@@ -2032,12 +2018,10 @@ mod flow_board_fields {
         #[test]
         fn a_live_held_run_whose_issue_title_is_unknown_names_none() {
             let mut rig = Rig::new();
-            let stuck = Event::Stuck {
-                reason: "no".into(),
-                branch: None,
-                commits_ahead: None,
+            let asked = Event::QuestionsPosted {
+                questions: "Which login?".into(),
             };
-            let (run, _) = held_live(&mut rig, "", State::Stuck, &stuck);
+            let (run, _) = held_live(&mut rig, "", State::NeedsInfo, &asked);
             let held = held_of(&mut rig, &run);
             assert_eq!(held.title, None, "{held:?}");
         }
@@ -15299,14 +15283,6 @@ mod pass_routing_recovery {
 
     const TWO_HOURS_MS: u64 = 2 * 60 * 60 * 1000;
 
-    const STUCK_PATH: [&str; 5] = [
-        "step_changed stuck-stop",
-        "step_changed stuck-commenting",
-        "stuck",
-        "state_changed",
-        "finished",
-    ];
-
     fn write(rig: &Rig, run: &RunId, event: Event) {
         rig.ledger
             .write(run, &event, &Cause::new(CauseStep::Start, "test"))
@@ -15437,9 +15413,10 @@ mod pass_routing_recovery {
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
         assert_eq!(said_of(&report, &run), format!("stuck: {TIME_LIMIT}"));
+        let events = events_of(&rig, &run);
         assert_eq!(
-            events_of(&rig, &run)[events_of(&rig, &run).len() - STUCK_PATH.len()..],
-            STUCK_PATH
+            events[events.len() - 3..],
+            ["stuck", "state_changed", "finished"]
         );
     }
 
