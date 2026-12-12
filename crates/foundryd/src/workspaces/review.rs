@@ -3939,7 +3939,39 @@ exit 0
         }
 
         #[test]
-        fn a_clone_shallow_at_the_base_exits_three() {
+        fn a_clean_repo_left_shallow_by_its_fetch_exits_three_naming_the_shallow_repo() {
+            let f = fixture();
+            f.done();
+            let base = base(&f);
+            let real_git = String::from_utf8(
+                Command::new("sh")
+                    .args(["-c", "command -v git"])
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .unwrap()
+            .trim()
+            .to_string();
+            let wrapper = f.stub.join("bin").join("git");
+            fs::write(
+                &wrapper,
+                format!(
+                    "#!/bin/sh\n'{real_git}' \"$@\"\ncode=$?\ncase \" $* \" in *\" fetch \"*) [ $code -eq 0 ] && printf '%s\\n' '{base}' > \"$('{real_git}' rev-parse --git-dir)/shallow\" ;; esac\nexit $code\n"
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+            let output = child(&f, "prepare", &with_base(&f, &base), &tree(&f));
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(i32::from(DIFF_FAILED)), "{said}");
+            assert!(said.contains("the clean repo is shallow"), "{said}");
+            assert!(!said.contains("git merge-base exited"), "{said}");
+            assert!(f.calls().is_empty(), "{:?}", f.calls());
+        }
+
+        #[test]
+        fn a_clone_shallow_at_the_base_stops_at_the_merge_base() {
             let f = fixture_with(&[], |ws| {
                 fs::write(ws.join("c.txt"), "c\n").unwrap();
                 git(ws, &["add", "-A"]);
@@ -3952,11 +3984,7 @@ exit 0
             let output = child(&f, "prepare", &with_base(&f, &base), &tree(&f));
             assert_eq!(output.status.code(), Some(i32::from(DIFF_FAILED)));
             let said = String::from_utf8_lossy(&output.stderr);
-            assert!(
-                said.contains("the clean repo is shallow")
-                    || said.contains("git merge-base exited"),
-                "{said}"
-            );
+            assert!(said.contains("git merge-base exited"), "{said}");
             assert!(!said.contains("from the shared clone failed"), "{said}");
             assert!(f.calls().is_empty(), "{:?}", f.calls());
         }
@@ -4045,9 +4073,25 @@ exit 0
         #[test]
         fn a_stored_head_the_clean_repo_lacks_is_fetched_from_the_clone_by_a_second_fetch() {
             let missing = "0123456789abcdef0123456789abcdef01234567";
-            for case in ["rebased away", "the base", "the head", "missing"] {
+            let token = "ghs_storedHeadTokenValue0123456789abcdefXYZ";
+            for case in [
+                "rebased away",
+                "the base",
+                "the head",
+                "missing",
+                "an option",
+                "a token",
+            ] {
                 let f = fixture();
                 let base = base(&f);
+                let marker = f.stub.join("upload-pack-ran");
+                let upload = f.stub.join("upload-pack");
+                fs::write(
+                    &upload,
+                    format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+                )
+                .unwrap();
+                fs::set_permissions(&upload, fs::Permissions::from_mode(0o755)).unwrap();
                 let stored = match case {
                     "rebased away" => git(
                         &f.ws,
@@ -4062,6 +4106,8 @@ exit 0
                     ),
                     "the base" => base.clone(),
                     "the head" => f.head.clone(),
+                    "an option" => format!("--upload-pack={}", upload.display()),
+                    "a token" => token.to_string(),
                     _ => missing.to_string(),
                 };
                 let stored = stored.as_str();
@@ -4079,6 +4125,8 @@ exit 0
                 let lines = logged(&log);
                 let fetches = fetches(&lines);
                 let repo = format!("{}/repo", real(&folder));
+                assert!(!marker.exists(), "{stored}");
+                assert!(!said.contains(token), "{said}");
                 if !fetched {
                     assert_eq!(fetches.len(), 1, "{stored}: {lines:?}");
                     continue;

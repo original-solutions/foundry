@@ -1925,9 +1925,7 @@ mod tests {
             rig.release();
         }
 
-        #[test]
-        fn a_daemon_start_sweeps_every_folder_a_crash_left_in_reviews() {
-            let rig = Rig::new(0);
+        fn stale_in_another_workspace(rig: &Rig) -> PathBuf {
             let stale = rig
                 .host
                 .reviews
@@ -1935,8 +1933,99 @@ mod tests {
                 .join("round");
             std::fs::create_dir_all(stale.join("tree")).unwrap();
             std::fs::write(stale.join("tree").join("kept"), "x").unwrap();
-            let _rounds = Rounds::new(rig.host.clone());
-            assert!(!rig.host.reviews.exists());
+            stale
+        }
+
+        #[tokio::test]
+        async fn the_first_round_after_a_start_sweeps_every_folder_a_crash_left_in_reviews() {
+            let rig = Rig::new(0);
+            let stale = stale_in_another_workspace(&rig);
+            let rounds = Rounds::new(rig.host.clone());
+            assert!(stale.exists());
+            rounds.begin(rig.workspace, start_with_base(HEAD, 1));
+            until_prepared(&rig).await;
+            assert!(!stale.exists());
+            rig.release();
+        }
+
+        #[tokio::test]
+        async fn a_later_round_leaves_the_folders_of_other_rounds_in_place() {
+            let rig = Rig::new(0);
+            begin(&rig);
+            rig.until_reviewing().await;
+            let running = folders(&rig)[0].clone();
+            let other = WorkspaceId::random();
+            rig.rounds.begin(other, start_with_base(HEAD, 1));
+            let other = other.to_string();
+            for _ in 0..1_000 {
+                if rig.log().iter().any(|line| line.contains(&other)) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(rig.log().iter().any(|line| line.contains(&other)));
+            assert!(running.join("tree").is_dir());
+            rig.release();
+        }
+
+        fn live_host_over(data: &Path, scratch: &Path) -> LiveHost {
+            let me = foundry_proto::ids::MachineId::random();
+            let store = Arc::new(Mutex::new(
+                crate::store::Store::open(scratch.join("foundry.db")).unwrap(),
+            ));
+            let terminals = Arc::new(crate::terminals::Terminals::new(
+                me,
+                store.clone(),
+                scratch,
+                scratch.join("no-holder"),
+            ));
+            let workspaces = Arc::new(crate::workspaces::Workspaces::new(
+                me,
+                store.clone(),
+                data,
+                terminals.clone(),
+            ));
+            let sessions = Arc::new(crate::sessions::Sessions::new(
+                me,
+                store,
+                terminals,
+                scratch,
+                crate::sessions::Config {
+                    claude: vec!["claude".into()],
+                    claude_json: scratch.join(".claude.json"),
+                    hook_port: 9,
+                    gateway_url: None,
+                },
+            ));
+            LiveHost::new(workspaces, sessions)
+        }
+
+        #[test]
+        fn the_live_host_keeps_round_folders_in_reviews_under_the_data_folder() {
+            let dir = tempfile::tempdir().unwrap();
+            let data = std::fs::canonicalize(dir.path()).unwrap();
+            std::fs::write(data.join("foundry.db-sibling"), "kept").unwrap();
+            let host = Arc::new(live_host_over(&data, &data));
+            assert_eq!(host.reviews(), data.join("reviews"));
+            let _rounds = Rounds::new(host);
+            assert!(data.join("foundry.db-sibling").exists());
+        }
+
+        #[test]
+        fn a_relative_data_folder_still_gives_an_absolute_reviews_path() {
+            let dir = tempfile::tempdir().unwrap();
+            let relative = Path::new("a-relative-foundry-home-that-is-never-made");
+            let host = live_host_over(relative, dir.path());
+            let reviews = host.reviews();
+            assert!(reviews.is_absolute(), "{}", reviews.display());
+            assert_eq!(
+                reviews,
+                std::env::current_dir()
+                    .unwrap()
+                    .join(relative)
+                    .join("reviews")
+            );
+            assert!(!relative.exists());
         }
 
         #[tokio::test]
