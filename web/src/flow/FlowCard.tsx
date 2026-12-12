@@ -58,8 +58,9 @@ function TerminalRow({ terminal, card, now }: { terminal: FlowTerminal; card: Pl
   return <Row dot={look.dot} name="claude" label={look.label} labelLook={look.text} model={terminal.model} age={age} />;
 }
 
-const ACTIVITY: Partial<Record<RunActivity, string>> = {
+const ACTIVITY: Record<RunActivity, string | null> = {
   setting_up: "Setting up the build",
+  building: null,
   gate_running: "Running the gate",
   gate_slot: "Waiting for a gate machine",
   gate_session: "Gate session checking the receipt",
@@ -67,13 +68,14 @@ const ACTIVITY: Partial<Record<RunActivity, string>> = {
   reviewing: "Reviewing the pull request",
   sending_back: "Sending findings back to the build",
   finishing: "Marking the pull request ready",
+  unknown: null,
 };
 
 function Activity({ card, now }: { card: Placed; now: number }) {
   const live = liveOf(card);
   if (!live || (card.column !== "building" && card.column !== "gate")) return null;
-  const text = live.activity === undefined ? undefined : ACTIVITY[live.activity];
-  if (text === undefined) return null;
+  const text = live.activity && ACTIVITY[live.activity];
+  if (!text) return null;
   const age = live.activity_since === undefined ? undefined : ageText(now - live.activity_since);
   const checks = live.activity === "checks";
   const parts = (
