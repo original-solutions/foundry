@@ -39,8 +39,8 @@ use super::progress::{
 use super::round::stuck_step;
 use super::{
     Closing, Progress, RunContext, RunError, Stop, abandon, as_posted, end_own_merge,
-    finish_building, finish_decision, finish_reason, go_stuck, moved_on_by_closing, newest_own,
-    progress_from, session_id, stop_session, workspace_id,
+    finish_building, finish_decision, finish_reason, go_stuck, machine_gone, moved_on_by_closing,
+    newest_own, progress_from, session_id, stop_session, wind_up_orphaned, workspace_id,
 };
 use crate::factory::github::read::{
     is_branch_path, is_plain_ref_name, is_safe_branch_name, is_utc_second,
@@ -639,14 +639,33 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
     if let Some(step) = finish_begun_path(ctx, run, &seen)? {
         return Ok(step);
     }
-    if !matches!(detail.state, Some(State::Triage | State::Building)) {
+    let claimed_label = matches!(detail.state, Some(State::Triage | State::Building));
+    let ours =
+        detail.assignees.len() == 1 && ctx.project.identity().is_own_login(&detail.assignees[0]);
+    if seen.state == Some(State::Triage) {
+        let orphaned = if !claimed_label {
+            Some((
+                "label-removed",
+                "no longer holds factory:triage or factory:building",
+            ))
+        } else if !detail.assignees.is_empty() && !ours {
+            Some(("assignee-changed", "is assigned to someone else"))
+        } else {
+            None
+        };
+        if let Some((code, why)) = orphaned {
+            wind_up_orphaned(ctx, run, &seen, CauseStep::Start, code)?;
+            return Ok(StartStep::Released {
+                reason: format!("issue #{issue} {why}, so run {run} is wound up"),
+            });
+        }
+    }
+    if !claimed_label {
         if seen.state.is_none() && !holds_claim_label(&detail.labels) {
             return release_cut_short_claim(ctx, run, detail.state);
         }
         return skipped(format!("issue #{issue} is not in triage or building"));
     }
-    let ours =
-        detail.assignees.len() == 1 && ctx.project.identity().is_own_login(&detail.assignees[0]);
     // A claim cut short after its label and before its assignee: the login is assigned now, the
     // step recorded first.
     let unassigned_claim = seen.claimed
@@ -1633,7 +1652,9 @@ fn withdraw(
     stop_session(ctx, at)?;
     ctx.unassign(issue)?;
     ctx.set_state(issue, State::Proposed)?;
-    ctx.archive(workspace)?;
+    if !machine_gone(ctx, workspace, at.machine.as_deref()) {
+        ctx.archive(workspace)?;
+    }
     ctx.ledger
         .finish(run, Outcome::Stuck, None, None, &cause, None)?;
     Ok(StartStep::Unapproved {
@@ -1667,11 +1688,20 @@ fn start_session(
     // recorded before they are, and only then is it started again.
     let earlier_sent = at.seen.launch_sent;
     if earlier_sent {
-        ctx.write_step(
-            run,
-            &Step::LaunchEndingSessions,
-            &Cause::new(CauseStep::Start, "launch-ending-sessions"),
-        )?;
+        let ending_newest = ctx
+            .ledger
+            .read(run)?
+            .iter()
+            .rev()
+            .find_map(step_text)
+            .is_some_and(|step| matches!(Step::parse(&step), Step::LaunchEndingSessions));
+        if !ending_newest {
+            ctx.write_step(
+                run,
+                &Step::LaunchEndingSessions,
+                &Cause::new(CauseStep::Start, "launch-ending-sessions"),
+            )?;
+        }
         ctx.end_sessions(workspace)?;
     }
     if !at.seen.launch_sent {

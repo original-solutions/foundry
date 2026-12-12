@@ -929,10 +929,16 @@ fn send_once(
     if before.is_some_and(|sent| sent.typed) {
         return Ok(());
     }
-    if let Some(pending) = pending_send(&at.seen, key) {
-        return Err(RunError::SendPending {
-            key: pending.to_owned(),
-        });
+    let prompts = ctx.view.session_turn(session).map(|turn| turn.prompts);
+    for (other, sent) in &at.seen.sends {
+        if other.as_str() == key || !sent.pending() {
+            continue;
+        }
+        if prompts.is_some_and(|prompts| prompts > sent.count) {
+            record_send_typed(ctx, &at.run, at.step, other)?;
+            continue;
+        }
+        return Err(RunError::SendPending { key: other.clone() });
     }
     let may_have_typed = before.is_some_and(SendTries::may_have_typed);
     let count = match before {
@@ -1105,7 +1111,25 @@ pub fn stop_session(ctx: &RunContext<'_>, at: &Progress) -> Result<(), RunError>
     let Some(workspace) = &at.worktree else {
         return Ok(());
     };
-    ctx.end_sessions(workspace_id(workspace)?)
+    let workspace = workspace_id(workspace)?;
+    if machine_gone(ctx, workspace, at.machine.as_deref()) {
+        return Ok(());
+    }
+    ctx.end_sessions(workspace)
+}
+
+pub(super) fn machine_gone(
+    ctx: &RunContext<'_>,
+    workspace: WorkspaceId,
+    machine: Option<&str>,
+) -> bool {
+    ctx.view
+        .session_of(workspace)
+        .map(|session| session.owner)
+        .or_else(|| machine.and_then(progress::parse_machine))
+        .is_some_and(|machine| {
+            ctx.view.unreachable_for(Target::Machine(machine)) >= progress::UNREACHABLE_FOR
+        })
 }
 
 /// Why a run goes stuck. `reason` is the public one: a fixed factory line, the only text that
@@ -1557,6 +1581,32 @@ pub fn abandon(
         None,
     )?;
     Ok(at.launch_sent && at.thread_id.is_none())
+}
+
+pub(super) fn wind_up_orphaned(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    seen: &Seen,
+    step: CauseStep,
+    code: &str,
+) -> Result<(), RunError> {
+    ctx.held()?;
+    stop_session(ctx, &progress_from(run, step, seen, State::Triage))?;
+    let events = ctx.ledger.read(run)?;
+    for live in progress::live_workspaces(ctx, run, &events) {
+        if !live.gone(ctx) {
+            ctx.archive(live.id)?;
+        }
+    }
+    ctx.ledger.finish(
+        run,
+        Outcome::Stuck,
+        None,
+        None,
+        &Cause::new(step, code),
+        None,
+    )?;
+    Ok(())
 }
 
 /// Ends a run whose own merged pull request closed its issue, when no gate is left to finish

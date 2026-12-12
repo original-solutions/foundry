@@ -1118,7 +1118,7 @@ pub fn takes_from_the_gate(ctx: &RunContext<'_>, events: &[RunEvent]) -> bool {
 /// `result-line-reminding <n>` written first) reports nothing. From any other turn read the run
 /// is the gate's again, as any run whose session reported its pull request: one that put the
 /// run in `needs-info` or `stuck` is `building`'s own.
-fn resumed_unread(events: &[RunEvent]) -> bool {
+pub(super) fn resumed_unread(events: &[RunEvent]) -> bool {
     let newest = |found: &dyn Fn(&RunEvent) -> bool| events.iter().rposition(found);
     let Some(interrupted) = newest(&resume_interrupted) else {
         return false;

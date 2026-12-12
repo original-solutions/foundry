@@ -115,8 +115,9 @@ use super::start::{self, StartStep};
 use super::{
     ActionPayload, Closing, Issue, Progress, RunContext, RunError, Stop, StuckEnd, abandon,
     apply_actions, closed_issue, closed_issue_live, end_own_merge, end_run, finish_building,
-    finish_decision, finish_reason, go_stuck, pending_send, progress_from, record_send_typed,
-    recorded_decision, recorded_reason, send_once, session_id, stop_session, workspace_id,
+    finish_decision, finish_reason, go_stuck, machine_gone, pending_send, progress_from,
+    record_send_typed, recorded_decision, recorded_reason, send_once, session_id, stop_session,
+    wind_up_orphaned, workspace_id,
 };
 use super::{feedback, gating};
 use crate::factory::github::{OtherKind, TrackerError};
@@ -250,7 +251,13 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
     };
     // The gate has the pull request: it finishes a recorded pass, and nothing here looks at
     // the session or the pull request again.
+    let waits_on_owed = seen.owed_send().is_some()
+        && session_id(&thread)
+            .ok()
+            .and_then(|session| ctx.view.session_state(session))
+            == Some(SessionState::WaitingForYou);
     if seen.pass.is_some()
+        && !waits_on_owed
         && let Some(last) = &seen.last_pr
     {
         return Ok(BuildStep::ReadyForGate {
@@ -303,6 +310,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
         run,
         seen: &seen,
         session,
+        resumed_unread: super::resume::resumed_unread(&events),
     };
     match state {
         // P1 marks a session stuck after 10 minutes of silence, and a long build is silent for
@@ -448,7 +456,10 @@ fn release_old_claim(
 fn end_needs_info(ctx: &RunContext<'_>, at: &Progress) -> Result<(), RunError> {
     stop_session(ctx, at)?;
     if let Some(workspace) = &at.worktree {
-        ctx.archive(workspace_id(workspace)?)?;
+        let workspace = workspace_id(workspace)?;
+        if !machine_gone(ctx, workspace, at.machine.as_deref()) {
+            ctx.archive(workspace)?;
+        }
     }
     ctx.ledger.finish(
         &at.run,
@@ -588,6 +599,7 @@ struct Step<'a, 'b> {
     run: &'a RunId,
     seen: &'a Seen,
     session: SessionId,
+    resumed_unread: bool,
 }
 
 impl Step<'_, '_> {
@@ -612,10 +624,12 @@ impl Step<'_, '_> {
 
     fn read_already_or(&self, otherwise: BuildStep) -> BuildStep {
         match &self.seen.last_pr {
-            Some(last) if self.seen.pr_reported => BuildStep::ReadyForGate {
-                pr: last.pr,
-                url: last.url.clone(),
-            },
+            Some(last) if self.seen.pr_reported && !self.resumed_unread => {
+                BuildStep::ReadyForGate {
+                    pr: last.pr,
+                    url: last.url.clone(),
+                }
+            }
             _ => otherwise,
         }
     }
@@ -965,7 +979,7 @@ fn advance_can_finish_questions(ctx: &RunContext<'_>, seen: &Seen) -> bool {
 /// finished run, a relaunch decided, a run that is not working, one stuck or asked to stop, one
 /// whose stuck path the advance step began, one whose questions comment it began while it can
 /// still finish it (an idle session with its newest turn unread since the launch; it finishes
-/// them with the words it decided on), and a launch sent with no session recorded. A pull
+/// them with the words it decided on). A pull
 /// request that was reported does not skip the run (spec, `limits.minutes`): the time a gate ran
 /// and the checks were waited for are already left out of [`Seen::worked_ms`].
 fn time_limit_at(
@@ -1012,10 +1026,6 @@ fn time_limit_at(
     if gating::review_running(&events) {
         return skipped("has a review round running, which the gate step finishes");
     }
-    // The launch was sent and no session recorded: `resume` names its session.
-    if seen.thread_id.is_none() && seen.launch_sent {
-        return skipped("has a launch that was sent and no session recorded");
-    }
     let worked = progress::worked_ms_at(&seen, now_ms, excused);
     if worked <= ctx.config.limits.minutes.saturating_mul(60_000) {
         return Ok(LimitStep::Within);
@@ -1026,6 +1036,12 @@ fn time_limit_at(
         && let Closing::OwnMerge(_) = closed_issue_live(ctx, run, &seen)?
     {
         return skipped("was ended by its own merged pull request");
+    }
+    if matches!(seen.state, None | Some(State::Triage))
+        && let Some(code) = orphaned(ctx, run)?
+    {
+        wind_up_orphaned(ctx, run, &seen, CauseStep::Pass, code)?;
+        return Ok(LimitStep::Abandoned);
     }
     gating::end_gate_sessions(ctx, &events)?;
     let stop = Stop {
@@ -1041,6 +1057,24 @@ fn time_limit_at(
         go_stuck(ctx, run.issue(), &mut at, TIME_LIMIT_CODE, stop, None)?,
         LimitStep::Stopped { reason },
     ))
+}
+
+fn orphaned(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<&'static str>, RunError> {
+    let detail = ctx.tracker()?.issue(ctx.repo(), run.issue())?;
+    let ours =
+        detail.assignees.len() == 1 && ctx.project.identity().is_own_login(&detail.assignees[0]);
+    Ok(
+        if !matches!(
+            detail.state,
+            Some(State::Ready | State::Triage | State::Building)
+        ) {
+            Some("label-removed")
+        } else if !detail.assignees.is_empty() && !ours {
+            Some("assignee-changed")
+        } else {
+            None
+        },
+    )
 }
 
 #[cfg(test)]
@@ -4882,31 +4916,6 @@ mod tests {
                 assert_eq!(calls(&rig), vec![], "{name}");
                 assert_eq!(rig.events(&run).len(), events, "{name}");
             }
-        }
-
-        #[test]
-        fn leaves_a_triage_run_whose_launch_was_sent_and_not_recorded_to_resume_which_names_its_session()
-         {
-            let (rig, cell) = timed();
-            let run = run_id(1);
-            rig.write(
-                &run,
-                Event::Claimed {
-                    machine: machine().to_string(),
-                    github_user: LOGIN.into(),
-                },
-            );
-            rig.moved(&run, State::Ready, State::Triage);
-            rig.step(&run, "launch-sending");
-            clock_to(&cell, 10 * LIMIT_MS);
-            let events = rig.events(&run).len();
-            assert!(matches!(
-                limit(&rig, &run, &cell),
-                LimitStep::Skipped { .. }
-            ));
-            no_writes(&rig);
-            assert_eq!(calls(&rig), vec![]);
-            assert_eq!(rig.events(&run).len(), events);
         }
 
         /// The runner's case, kept under its name, with its expectation inverted on purpose: the

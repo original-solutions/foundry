@@ -4315,12 +4315,15 @@ mod the_launch {
         }
 
         #[test]
-        fn leaves_alone_a_stuck_issue_whose_run_never_went_stuck_a_person_stopped_it() {
+        fn winds_up_with_nothing_written_a_stuck_issue_whose_run_never_went_stuck_a_person_stopped_it()
+         {
             let (rig, run) = claimed_rig();
             rig.sim.set_labels(&["factory:stuck"]);
-            let before = (rig.events(&run), rig.sim.writes());
-            assert!(matches!(pass(&rig, &run), StartStep::Skipped { .. }));
-            assert_eq!((rig.events(&run), rig.sim.writes()), before);
+            let writes = rig.sim.writes();
+            assert!(matches!(pass(&rig, &run), StartStep::Released { .. }));
+            assert!(rig.finished(&run));
+            assert_eq!(rig.sim.writes(), writes);
+            assert_eq!(rig.sim.labels(), ["factory:stuck"]);
             assert!(calls(&rig).is_empty());
         }
 
