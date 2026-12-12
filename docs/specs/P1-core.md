@@ -144,7 +144,7 @@ This is a rule for every piece, not only P1: nothing runs without the UI showing
 - Every session and terminal shows its state in the sidebar and on its tab.
 - Every workspace in the sidebar, folded or unfolded and on any machine, shows under its name its project and where its work stands, read from the machine that owns it: `PR #n merged`, `PR #n closed`, `PR #n · Checks failing`, `PR #n · Changes requested`, `PR #n · Checks running`, `Draft PR #n`, `PR #n · Review required`, `PR #n · Ready to merge`, `Building`, `Pushed`, `Pushed · No PR yet` or `Not pushed` (an open draft reads `Draft PR #n` in place of `PR #n`), its pull request linked to GitHub. A workspace of an offline machine, or one whose owner does not answer, shows its project alone.
 - Every machine shows online or offline, load per core, free memory, free disk and its session count.
-- A machine that has not been heard from for 15 seconds is offline, and its workspaces and sessions show as unreachable. They are never hidden.
+- A machine that has not been heard from for 15 seconds is offline, and its workspaces and sessions show as unreachable, apart from an ended session with a conversation, which keeps its state and age (`docs/specs/settled-sessions.md`). They are never hidden.
 - The gateway's health is on screen, including whether any account is cooling down, read from its management API.
 - Anything that needs a person is an item in the attention list, with what happened and what to do.
 
@@ -343,7 +343,7 @@ One thing the check found that the design did not expect: in a folder Claude Cod
 6. Each state in the session table is reached and shown in a scripted run with the fake agent.
 7. A session that needs input raises a "waiting for you" item within 5 seconds.
 8. Stopping the coordinator's daemon moves the role to the next machine within 15 seconds, and sessions on the other machines keep running throughout.
-9. A machine taken off the network shows as offline on the others within 15 seconds, with its sessions shown as unreachable.
+9. A machine taken off the network shows as offline on the others within 15 seconds, with its sessions shown as unreachable, apart from an ended session with a conversation, which keeps its state and age (`docs/specs/settled-sessions.md`).
 10. A machine back from two hours offline shows the full current state within 30 seconds of rejoining.
 11. Archiving a workspace with uncommitted work is refused with the list of what is uncommitted.
 12. A release tag installed from one machine's UI onto all three machines ends no terminal on any of them.

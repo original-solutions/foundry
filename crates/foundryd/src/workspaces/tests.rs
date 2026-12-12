@@ -7765,6 +7765,7 @@ mod settled_expiry {
 
     const SETTLED_FOR_MS: u64 = 7 * 24 * 60 * 60 * 1000;
     const T: u64 = 1_764_547_200_000;
+    const PAST_THE_WINDOW: u64 = T + SETTLED_FOR_MS + 24 * 60 * 60 * 1000;
 
     struct FakeWall(AtomicU64);
 
@@ -7830,6 +7831,27 @@ mod settled_expiry {
         async fn closed_terminal(&self, id: WorkspaceId, cwd: &Path) -> TerminalId {
             let terminal = self.setup.sleeper(id, cwd).await;
             self.setup.terminals.close(terminal).await.unwrap();
+            terminal
+        }
+
+        async fn exited(&self, id: WorkspaceId, cwd: &Path) -> TerminalId {
+            let argv = ["/bin/sh", "-c", "exit 0"].map(String::from);
+            let terminal = self
+                .setup
+                .terminals
+                .start(id, cwd, &argv, &[])
+                .await
+                .unwrap();
+            let deadline = Instant::now() + WAIT;
+            while !self
+                .setup
+                .terminals_of(id)
+                .iter()
+                .any(|r| r.body.id == terminal && r.body.state == TerminalState::Exited)
+            {
+                assert!(Instant::now() < deadline, "the terminal never exited");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
             terminal
         }
 
@@ -7927,7 +7949,7 @@ mod settled_expiry {
         let session = t.write(t.setup.me, t.settled(id, terminal));
         let mut tidy = t.tidy();
 
-        t.wall.set(T + 8 * 24 * 60 * 60 * 1000);
+        t.wall.set(PAST_THE_WINDOW);
         tidy.pass().await;
 
         assert!(!t.record(session, t.setup.me).deleted);
@@ -7935,6 +7957,27 @@ mod settled_expiry {
         let record = records.iter().rfind(|r| r.body.id == terminal).unwrap();
         assert!(!record.deleted);
         assert_eq!(record.body.state, TerminalState::Running);
+    }
+
+    #[tokio::test]
+    async fn a_session_on_an_exited_terminal_that_is_not_closed_is_not_deleted_and_its_terminal_stays()
+     {
+        let t = Expiring::new();
+        let (id, worktree) = t.workspace().await;
+        let terminal = t.exited(id, &worktree).await;
+        let session = t.write(t.setup.me, t.settled(id, terminal));
+        let mut tidy = t.tidy();
+
+        t.wall.set(PAST_THE_WINDOW);
+        tidy.pass().await;
+
+        let after = t.record(session, t.setup.me);
+        assert!(!after.deleted);
+        assert_eq!(after.body.conversation.as_deref(), Some("conversation-1"));
+        let records = t.setup.terminals_of(id);
+        let record = records.iter().rfind(|r| r.body.id == terminal).unwrap();
+        assert!(!record.deleted);
+        assert_eq!(record.body.state, TerminalState::Exited);
     }
 
     #[tokio::test]
@@ -7947,7 +7990,7 @@ mod settled_expiry {
         let before = t.record(session, peer);
         let mut tidy = t.tidy();
 
-        t.wall.set(T + 8 * 24 * 60 * 60 * 1000);
+        t.wall.set(PAST_THE_WINDOW);
         tidy.pass().await;
 
         assert_eq!(t.record(session, peer), before);
@@ -7967,7 +8010,7 @@ mod settled_expiry {
         let idle = t.write(t.setup.me, idle);
         let mut tidy = t.tidy();
 
-        t.wall.set(T + 8 * 24 * 60 * 60 * 1000);
+        t.wall.set(PAST_THE_WINDOW);
         tidy.pass().await;
 
         assert!(!t.record(bare, t.setup.me).deleted, "no conversation");
