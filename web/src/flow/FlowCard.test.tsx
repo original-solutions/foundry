@@ -479,6 +479,10 @@ describe("flow card activity row", () => {
     ["reviewing", "Reviewing the pull request"],
     ["sending_back", "Sending findings back to the build"],
     ["finishing", "Marking the pull request ready"],
+    ["backing_off", "Backing off after a gate error"],
+    ["archiving", "Archiving workspace"],
+    ["waiting_on_machine", "Waiting for machine"],
+    ["waiting_for_turn", "Waiting for session turn"],
   ];
 
   const activityCard = (activity: RunActivity | undefined, column: Column = "gate", extra: Partial<LiveRun> = {}) =>
