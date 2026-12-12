@@ -3667,24 +3667,6 @@ mod tests {
     }
 
     #[test]
-    fn a_lease_unknown_status_with_an_idle_reason_raises_nothing_before_the_idle_wait() {
-        let mut world = World::new();
-        let project = world.factory_project(true);
-        // The shape the factory writes when it cannot read a lease: not holding, no cause, and
-        // a reason.
-        let mut status = not_holding(
-            project,
-            NotHolding::NoToken {
-                login: String::new(),
-            },
-        );
-        status.not_holding = None;
-        status.idle = Some("the lease could not be read".into());
-        world.status(world.me, status);
-        assert!(world.of(Kind::FactoryIdle).is_empty());
-    }
-
-    #[test]
     fn the_reason_going_clears_factory_idle() {
         let mut world = World::new();
         let project = world.factory_project(true);
@@ -5857,6 +5839,266 @@ mod tests {
         assert_eq!(status, 204, "{body}");
     }
 
+    mod factory_attention_visibility {
+        use foundry_proto::factory::{
+            HostOptions, HostSession, Keyboard, Power, ProjectHost, SessionSteps, SessionTask,
+            VimsOptions,
+        };
+
+        use super::*;
+
+        fn vims_project(world: &mut World, login: &str) -> ProjectId {
+            let project = world.factory_project(false);
+            world.settings.project_factory.remove(&project);
+            host(world, project, true, login);
+            project
+        }
+
+        fn host(world: &mut World, project: ProjectId, on: bool, login: &str) {
+            world.settings.project_host.insert(
+                project,
+                ProjectHost {
+                    on,
+                    paused: false,
+                    login: login.into(),
+                    options: HostOptions::Vims(VimsOptions::default()),
+                },
+            );
+            world.settings.seq += 1;
+            world.settings.stamps.insert(
+                StampKey::Setting(SettingKey::ProjectHost(project)),
+                Stamp {
+                    seq: world.settings.seq,
+                    by: world.me,
+                },
+            );
+        }
+
+        fn kinds_of(world: &World) -> Vec<Kind> {
+            let mut kinds: Vec<Kind> = factory_items_of(world)
+                .into_iter()
+                .map(|i| i.kind)
+                .collect();
+            kinds.sort_by_key(|k| k.to_string());
+            kinds
+        }
+
+        #[test]
+        fn a_vims_project_raises_every_factory_item_of_its_believed_status() {
+            let mut world = World::new();
+            let project = vims_project(&mut world, "octocat");
+            world.status(world.peer, busy_status(project, 3));
+            let mut expected = FACTORY_KINDS.to_vec();
+            expected.sort_by_key(|k| k.to_string());
+            assert_eq!(kinds_of(&world), expected, "{:?}", world.items());
+        }
+
+        #[test]
+        fn a_vims_project_switched_off_raises_no_factory_item() {
+            let mut world = World::new();
+            let project = vims_project(&mut world, "octocat");
+            host(&mut world, project, false, "octocat");
+            world.status(world.peer, busy_status(project, 3));
+            assert!(factory_items_of(&world).is_empty(), "{:?}", world.items());
+        }
+
+        #[test]
+        fn a_factory_relay_session_of_a_vims_project_raises_no_session_item() {
+            let mut world = World::new();
+            let project = world.factory_project(false);
+            host(&mut world, project, true, "octocat");
+            for state in [
+                SessionState::Stuck,
+                SessionState::Failed,
+                SessionState::WaitingForYou,
+            ] {
+                let session = HostSession {
+                    session: SessionId::random(),
+                    generation: 1,
+                    owner: world.peer,
+                    workspace: WorkspaceId::random(),
+                    project,
+                    task: SessionTask::Factory { run: run(32) },
+                    state,
+                    offset: 0,
+                    prompts: 1,
+                    steps: SessionSteps::default(),
+                    sent: None,
+                    acted: None,
+                    keyboard: Keyboard::Factory,
+                    open: None,
+                    power: Power::Running,
+                    pane: None,
+                    stop_pending: false,
+                    prompt_unconfirmed: false,
+                    fresh_resume: false,
+                    failure: None,
+                    attempts: Default::default(),
+                };
+                let fleet = Fleet {
+                    me: world.me,
+                    records: world.records.clone(),
+                    settings: world.settings.clone(),
+                    online: world.online.clone(),
+                };
+                assert!(relay_items(&fleet, &[session], &[]).is_empty(), "{state:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn retrying_a_stuck_vims_run_acts_as_the_host_login_and_answers_204() {
+            use crate::factory::github::Answer;
+            let tracker = approving(crate::factory::github::FakeTracker::answering([
+                labels(&["factory:stuck"]),
+                Answer::ok(""),
+            ]));
+            let retrier = FakeRetrier::new(Some(tracker));
+            let (served, id) = served_holding(
+                Some(retrier.clone()),
+                held_up(12, HeldUpKind::Stuck, "no"),
+                |_, settings| {
+                    let project = settings.projects[0].id;
+                    settings.project_factory.remove(&project);
+                    settings.project_host.insert(
+                        project,
+                        ProjectHost {
+                            on: true,
+                            paused: false,
+                            login: "hubot".into(),
+                            options: HostOptions::Vims(VimsOptions::default()),
+                        },
+                    );
+                },
+            )
+            .await;
+            let (status, body) = served.call("POST", &retry_path(&id)).await;
+            assert_eq!(status, 204, "{body}");
+            assert_eq!(*retrier.asked.lock().unwrap(), ["hubot"]);
+        }
+
+        fn lease_unknown(project: ProjectId, reason: &str) -> FactoryStatus {
+            let mut status = not_holding(
+                project,
+                NotHolding::NoToken {
+                    login: String::new(),
+                },
+            );
+            status.not_holding = None;
+            status.idle = Some(reason.into());
+            status
+        }
+
+        #[test]
+        fn a_not_holding_status_with_an_idle_reason_and_no_cause_raises_factory_idle_at_once() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            world.status(
+                world.me,
+                lease_unknown(project, "the lease could not be read"),
+            );
+            let items = world.of(Kind::FactoryIdle);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert!(
+                items[0]
+                    .what
+                    .ends_with("is idle: the lease could not be read"),
+                "{}",
+                items[0].what
+            );
+            assert_eq!(items[0].machine, world.me);
+            assert_eq!(items[0].project, Some(project));
+        }
+
+        #[test]
+        fn a_vims_project_not_holding_with_an_idle_reason_raises_factory_idle_at_once() {
+            let mut world = World::new();
+            let project = vims_project(&mut world, "octocat");
+            world.status(world.me, lease_unknown(project, "no Vims credit left"));
+            let items = world.of(Kind::FactoryIdle);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert!(
+                items[0].what.contains("no Vims credit left"),
+                "{}",
+                items[0].what
+            );
+        }
+
+        #[test]
+        fn the_quiet_alert_includes_the_status_idle_reason() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let clock = world.keep_freshness();
+            let mut status = not_holding(
+                project,
+                NotHolding::HeldBy {
+                    machine: world.peer,
+                    generation: 4,
+                },
+            );
+            status.idle = Some("gh failed three passes running".into());
+            world.status(world.me, status);
+            world.freshness().received(&world.statuses[&project][0].1);
+            clock.advance(9 * MINUTE);
+            assert!(world.of(Kind::FactoryIdle).is_empty());
+            clock.advance(MINUTE);
+            let items = world.of(Kind::FactoryIdle);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert!(
+                items[0].what.contains("no word for 10 minutes"),
+                "{}",
+                items[0].what
+            );
+            assert!(
+                items[0]
+                    .what
+                    .ends_with("; its status says: gh failed three passes running"),
+                "{}",
+                items[0].what
+            );
+        }
+
+        #[test]
+        fn gate_infra_and_foreign_claim_carry_their_project_and_foreign_claim_its_issue() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            world.status(world.peer, busy_status(project, 3));
+            let infra = world.of(Kind::GateInfra);
+            assert_eq!(infra.len(), 1, "{infra:?}");
+            assert_eq!(infra[0].project, Some(project));
+            let foreign = world.of(Kind::ForeignClaim);
+            assert_eq!(foreign.len(), 1, "{foreign:?}");
+            assert_eq!(foreign[0].project, Some(project));
+            assert_eq!(
+                foreign[0].issue_url.as_deref(),
+                Some("https://github.com/o/foundry/issues/21")
+            );
+        }
+
+        #[test]
+        fn a_host_switch_turned_on_after_the_start_counts_ten_minutes_from_the_switch() {
+            let mut world = World::new();
+            let project = vims_project(&mut world, "octocat");
+            host(&mut world, project, false, "octocat");
+            let clock = world.keep_freshness();
+            assert!(world.of(Kind::FactoryIdle).is_empty());
+            clock.advance(60 * MINUTE);
+            host(&mut world, project, true, "octocat");
+            assert!(
+                world.of(Kind::FactoryIdle).is_empty(),
+                "{:?}",
+                world.items()
+            );
+            clock.advance(9 * MINUTE);
+            assert!(
+                world.of(Kind::FactoryIdle).is_empty(),
+                "{:?}",
+                world.items()
+            );
+            clock.advance(MINUTE);
+            assert_eq!(world.of(Kind::FactoryIdle).len(), 1);
+        }
+    }
+
     mod relay {
         use foundry_proto::factory::{
             HostSession, Keyboard, ManualWorkspace, Power, SessionSteps, SessionTask,
@@ -6187,8 +6429,8 @@ mod tests {
         }
 
         #[test]
-        fn a_factory_relay_session_of_a_project_built_on_vims_raises_its_items_as_no_run_item_covers_it()
-         {
+        fn a_factory_relay_session_of_a_project_built_on_vims_raises_no_item_as_its_run_covers_it()
+        {
             let mut world = World::new();
             let project = world.factory_project(false);
             world.settings.project_host.insert(project, vims_host(true));
@@ -6203,7 +6445,7 @@ mod tests {
                     .into_iter()
                     .map(|i| i.kind)
                     .collect::<Vec<_>>(),
-                [Kind::SessionWaiting]
+                []
             );
         }
 
