@@ -12,6 +12,11 @@ use std::time::Duration;
 
 use foundryd::clock::{self, Clock};
 use foundryd::process::{drain, kill_group};
+use foundryd::workspaces::review_result::{
+    BRANCH_FAILED, COMMIT_LINE, DIFF_FAILED, DONE, EXIT_LINE, FILE_CHANGED, FINDING_LINE,
+    HANDED_OFF, INCOMPLETE, LAST_LINE, NO_CHANGE, NOT_STARTED, OPEN, POST_FAILED, REVIEW_FAILED,
+    STALE, STATE_FAILED, STATE_LINE, TIMED_OUT, WRITE_FAILED,
+};
 use foundryd::workspaces::{
     REVIEW_LIMIT, REVIEW_RESULT, REVIEW_REVIEWED, REVIEW_SCRATCH, REVIEW_STATE, REVIEW_TOKEN_VAR,
 };
@@ -37,22 +42,6 @@ const STATE: &str = REVIEW_STATE;
 const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
 const REVIEW_FILE: &str = ".review.md";
 const HIDDEN: &str = "[hidden]";
-
-const DONE: u8 = 0;
-const NOT_STARTED: u8 = 2;
-const DIFF_FAILED: u8 = 3;
-const STATE_FAILED: u8 = 4;
-const BRANCH_FAILED: u8 = 5;
-const REVIEW_FAILED: u8 = 6;
-const POST_FAILED: u8 = 7;
-const TIMED_OUT: u8 = 8;
-const WRITE_FAILED: u8 = 9;
-const OPEN: u8 = 10;
-const INCOMPLETE: u8 = 11;
-const HANDED_OFF: u8 = 12;
-const FILE_CHANGED: u8 = 13;
-const NO_CHANGE: u8 = 14;
-const STALE: u8 = 15;
 
 const GRAFT_FILE_VAR: &str = "GIT_GRAFT_FILE";
 const NO_GRAFTS: &str = "/dev/null/grafts";
@@ -198,15 +187,15 @@ impl Ended {
     }
 
     fn render(&self, head: &str) -> String {
-        let mut text = format!("commit: {head}\nexit: {}\n", self.code);
+        let mut text = format!("{COMMIT_LINE}{head}\n{EXIT_LINE}{}\n", self.code);
         if let Some(state) = &self.state {
-            text.push_str(&format!("review-gate-state: {state}\n"));
+            text.push_str(&format!("{STATE_LINE}{state}\n"));
         }
         for finding in &self.findings {
-            text.push_str(&format!("finding: {finding}\n"));
+            text.push_str(&format!("{FINDING_LINE}{finding}\n"));
         }
         if let Some(last) = &self.last {
-            text.push_str(&format!("last: {last}\n"));
+            text.push_str(&format!("{LAST_LINE}{last}\n"));
         }
         text
     }
@@ -445,7 +434,7 @@ fn run_mode(
         },
         Mode::Review => {
             let code = round.reviewing();
-            let text = format!("commit: {}\nexit: {code}\n", request.head);
+            let text = format!("{COMMIT_LINE}{}\n{EXIT_LINE}{code}\n", request.head);
             (code, text, Some(&reviewed))
         }
         Mode::Post => match round.posting() {
@@ -1195,7 +1184,7 @@ fn state_line(state: Option<&State>) -> String {
 }
 
 fn parse_reviewed(text: &str, head: &str) -> Option<u8> {
-    let rest = text.strip_prefix(&format!("commit: {head}\nexit: "))?;
+    let rest = text.strip_prefix(&format!("{COMMIT_LINE}{head}\n{EXIT_LINE}"))?;
     let code = rest.strip_suffix('\n')?;
     if code.is_empty() || !code.bytes().all(|b| b.is_ascii_digit()) {
         return None;

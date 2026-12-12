@@ -1,4 +1,8 @@
 use crate::factory::gate_spend::{self, Open};
+use crate::workspaces::review_result::{
+    COMMIT_LINE, DONE, EXIT_LINE, FILE_CHANGED, FINDING_LINE, HANDED_OFF, LAST_LINE, NO_CHANGE,
+    OPEN, STATE_LINE,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Saved {
@@ -89,13 +93,6 @@ impl Outcome {
     }
 }
 
-const DONE: i64 = 0;
-const OPEN: i64 = 10;
-const HANDED_OFF: i64 = 12;
-const FILE_CHANGED: i64 = 13;
-const NO_CHANGE: i64 = 14;
-pub const STALE: i64 = 15;
-
 const VERDICT_LINE: &str = "review-gate:";
 
 pub fn parse(bytes: &[u8]) -> Option<ResultFile> {
@@ -104,12 +101,9 @@ pub fn parse(bytes: &[u8]) -> Option<ResultFile> {
         .lines()
         .filter(|line| !line.starts_with(VERDICT_LINE))
         .peekable();
-    let commit = nonempty(lines.next()?.strip_prefix("commit: ")?)?.to_string();
-    let exit = lines.next()?.strip_prefix("exit: ")?.parse().ok()?;
-    let state = match lines
-        .peek()
-        .and_then(|line| line.strip_prefix("review-gate-state: "))
-    {
+    let commit = nonempty(lines.next()?.strip_prefix(COMMIT_LINE)?)?.to_string();
+    let exit = lines.next()?.strip_prefix(EXIT_LINE)?.parse().ok()?;
+    let state = match lines.peek().and_then(|line| line.strip_prefix(STATE_LINE)) {
         Some(value) => {
             lines.next();
             Some(state(value)?)
@@ -117,12 +111,15 @@ pub fn parse(bytes: &[u8]) -> Option<ResultFile> {
         None => None,
     };
     let mut findings = Vec::new();
-    while let Some(value) = lines.peek().and_then(|line| line.strip_prefix("finding: ")) {
+    while let Some(value) = lines
+        .peek()
+        .and_then(|line| line.strip_prefix(FINDING_LINE))
+    {
         findings.push(value.to_string());
         lines.next();
     }
     let last = match lines.next() {
-        Some(line) => Some(saved(line.strip_prefix("last: ")?)?),
+        Some(line) => Some(saved(line.strip_prefix(LAST_LINE)?)?),
         None => None,
     };
     if lines.next().is_some() {
@@ -227,29 +224,30 @@ pub fn verdict(bytes: &[u8], round: &Round) -> Option<Outcome> {
     if !same_head(round.head, round.gated) {
         return Some(Outcome::HeadMoved { saved: file.last });
     }
-    let decided_by_code = matches!(file.exit, HANDED_OFF | FILE_CHANGED);
+    let code = u8::try_from(file.exit).ok();
+    let decided_by_code = matches!(code, Some(HANDED_OFF | FILE_CHANGED));
     if !decided_by_code
         && let (Some(state), Some(saved)) = (&file.state, round.state_must_name)
         && !names(state, saved)
     {
         return Some(Outcome::StateChanged);
     }
-    Some(match file.exit {
-        DONE => Outcome::Pass(
+    Some(match code {
+        Some(DONE) => Outcome::Pass(
             file.last
                 .filter(|last| last.status == "done" && last.score == "5")
                 .filter(|last| same_head(&last.head, &file.commit))?,
         ),
-        OPEN => Outcome::Findings {
+        Some(OPEN) => Outcome::Findings {
             saved: file
                 .last
                 .filter(|last| last.status == "open")
                 .filter(|last| same_head(&last.head, &file.commit))?,
             findings: file.findings,
         },
-        HANDED_OFF => Outcome::HandedOff,
-        FILE_CHANGED => Outcome::FileChanged,
-        NO_CHANGE => Outcome::NoChange,
+        Some(HANDED_OFF) => Outcome::HandedOff,
+        Some(FILE_CHANGED) => Outcome::FileChanged,
+        Some(NO_CHANGE) => Outcome::NoChange,
         _ => Outcome::CouldNotRun { saved: file.last },
     })
 }

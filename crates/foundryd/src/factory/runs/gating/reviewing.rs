@@ -21,7 +21,7 @@ use crate::factory::worker::{
     CreateWorkspace, FactoryFile, ReviewRead, ReviewStart, ReviewState, Target, WorkerError,
 };
 use crate::sessions::factory::BODY_PATH;
-use crate::workspaces::{Checkout, FactoryTag, ReviewSetup, Setup};
+use crate::workspaces::{Checkout, FactoryTag, ReviewSetup, Setup, review_result};
 
 fn words(stuck: Stuck) -> &'static str {
     match stuck {
@@ -663,7 +663,9 @@ impl Gate<'_, '_> {
                 .is_some_and(|file| file.exit == i64::from(code))
         });
         let findings = file.as_ref().map_or(&[][..], |file| &file.findings[..]);
-        let stale = file.as_ref().is_some_and(|file| file.exit == review::STALE);
+        let stale = file
+            .as_ref()
+            .is_some_and(|file| file.exit == i64::from(review_result::STALE));
         let outcome = outcome.map(|outcome| match outcome {
             Outcome::CouldNotRun { saved: Some(saved) }
                 if !stale && saved.head.eq_ignore_ascii_case(&req.sha) =>
