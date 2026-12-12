@@ -14396,8 +14396,7 @@ mod review_session {
     }
 
     #[test]
-    fn a_review_with_findings_whose_gate_archive_is_unreachable_sends_back_once_on_a_later_pass()
-    {
+    fn a_review_with_findings_whose_gate_archive_is_unreachable_sends_back_once_on_a_later_pass() {
         let mut flow = Flow::ci();
         flow.started();
         flow.rig
