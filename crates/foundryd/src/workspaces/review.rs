@@ -4034,7 +4034,8 @@ exit 0
                     saved.to_string()
                 };
                 let none = |_: &str| String::new();
-                let reads: [(&str, &dyn Fn(&str) -> String); 4] = [
+                type Read<'a> = &'a dyn Fn(&str) -> String;
+                let reads: [(&str, Read); 4] = [
                     ("none", &none),
                     ("open", &open),
                     ("elsewhere", &elsewhere),
