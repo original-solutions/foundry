@@ -2792,6 +2792,124 @@ mod tests {
         }
     }
 
+    mod clock_resume_and_daemon_visibility {
+        use super::*;
+
+        const HEAD: &str = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567";
+
+        fn building_to_pr() -> Vec<Line> {
+            vec![
+                line(0, "claimed", json!({})),
+                moved(0, "ready", "triage"),
+                moved(0, "triage", "building"),
+                line(
+                    10 * MINUTE,
+                    "pr_opened",
+                    json!({"pr": 12, "url": "https://github.com/rawphp/softfac/pull/12"}),
+                ),
+            ]
+        }
+
+        fn ci_waiting() -> Line {
+            step(12 * MINUTE, &format!("ci-waiting 1 {HEAD} 1 0 main"))
+        }
+
+        fn checkout() -> Line {
+            line(
+                12 * MINUTE,
+                "gate_checkout",
+                json!({"attempt": 1, "dir": "/d", "sha": HEAD, "base_sha": ""}),
+            )
+        }
+
+        fn gate_passed() -> Line {
+            step(12 * MINUTE, &format!("gate-passed {HEAD} 1"))
+        }
+
+        fn interrupted(ms: u64, relaunch: bool) -> Line {
+            line(
+                ms,
+                "session_interrupted",
+                json!({"resumes": 1, "run_ordinal": 1, "branch": "fac/8-1", "relaunch": relaunch, "ended_in_pass": 0}),
+            )
+        }
+
+        fn held_then(hold: Line, then: Vec<Line>) -> Seen {
+            seen_of(&plus(&plus(&building_to_pr(), vec![hold]), then))
+        }
+
+        #[test]
+        fn a_resume_after_the_clock_was_held_starts_it_again() {
+            for hold in [ci_waiting(), checkout(), gate_passed()] {
+                let seen = held_then(hold, vec![interrupted(30 * MINUTE, false)]);
+                assert_eq!(seen.worked_ms, 12 * MINUTE);
+                assert_eq!(seen.working_since, Some(30 * MINUTE));
+            }
+        }
+
+        #[test]
+        fn a_relaunch_interruption_leaves_the_clock_to_the_launch_that_follows() {
+            let interrupted_only = held_then(ci_waiting(), vec![interrupted(30 * MINUTE, true)]);
+            assert_eq!(interrupted_only.working_since, None);
+            let relaunched = held_then(
+                ci_waiting(),
+                vec![interrupted(30 * MINUTE, true), launched(31 * MINUTE)],
+            );
+            assert_eq!(relaunched.worked_ms, 12 * MINUTE);
+            assert_eq!(relaunched.working_since, Some(31 * MINUTE));
+        }
+
+        #[test]
+        fn a_session_launched_after_the_clock_was_held_starts_it_again() {
+            for hold in [ci_waiting(), checkout(), gate_passed()] {
+                let seen = held_then(hold, vec![launched(40 * MINUTE)]);
+                assert_eq!(seen.worked_ms, 12 * MINUTE);
+                assert_eq!(seen.working_since, Some(40 * MINUTE));
+            }
+        }
+
+        #[test]
+        fn a_send_that_wakes_the_session_after_the_clock_was_held_starts_it_again() {
+            for send in ["gate-sending 1 1", "send-typed forward-comment c1"] {
+                for hold in [ci_waiting(), checkout(), gate_passed()] {
+                    let seen = held_then(hold, vec![step(50 * MINUTE, send)]);
+                    assert_eq!(seen.worked_ms, 12 * MINUTE, "{send}");
+                    assert_eq!(seen.working_since, Some(50 * MINUTE), "{send}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_clock_already_running_keeps_its_start() {
+            for then in [
+                interrupted(5 * MINUTE, false),
+                launched(5 * MINUTE),
+                step(5 * MINUTE, "gate-sending 1 1"),
+                step(5 * MINUTE, "send-typed forward-comment c1"),
+            ] {
+                let seen = seen_of(&plus(&building_to_pr(), vec![then]));
+                assert_eq!(seen.worked_ms, 0);
+                assert_eq!(seen.working_since, Some(0));
+            }
+        }
+
+        #[test]
+        fn a_run_that_is_not_working_is_not_started() {
+            for then in [
+                interrupted(40 * MINUTE, false),
+                launched(40 * MINUTE),
+                step(40 * MINUTE, "gate-sending 1 1"),
+                step(40 * MINUTE, "send-typed forward-comment c1"),
+            ] {
+                let seen = held_then(
+                    ci_waiting(),
+                    vec![moved(20 * MINUTE, "building", "pr-open"), then],
+                );
+                assert_eq!(seen.working_since, None);
+            }
+        }
+    }
+
     mod the_time_worked {
         use super::*;
 
