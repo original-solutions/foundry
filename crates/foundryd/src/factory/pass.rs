@@ -221,8 +221,7 @@ use super::runs::building::{self, BuildStep, LimitStep};
 use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
 use super::runs::progress::{
-    Seen, build_name, newest_round_machine, read_placement, read_progress, session_of,
-    stuck_machine, workspaces_of,
+    Seen, build_name, read_placement, read_progress, session_of, stuck_machine, workspaces_of,
 };
 use super::runs::resume::{self, ResumeStep};
 use super::runs::start::{self, ClaimOutcome, StartStep};
@@ -566,11 +565,12 @@ pub fn fail(world: &World<'_>, memo: &mut Memo, error: String) -> PassReport {
     failed(world, memo, PassReport::default(), pass, error.into())
 }
 
-fn clear_book(world: &World<'_>, ticket: Ticket, pass: u64) {
+fn refresh_book(world: &World<'_>, ticket: Ticket, pass: u64) {
     if let Ok(known) = known_of(world.ledger, &world.project.repo) {
-        world
-            .book
-            .finish(ticket, Pass::holding(&known, Some(world.view), None));
+        world.book.finish(
+            ticket,
+            Pass::holding(&known, Some(world.view), Some(world.worker)),
+        );
     }
     world.book.prune(ticket, pass);
 }
@@ -580,7 +580,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
     let project = world.project.id;
     if matches!(world.lease, LeaseState::NoToken) {
         world.book.stop_waiting(ticket);
-        clear_book(world, ticket, pass);
+        refresh_book(world, ticket, pass);
         let why = NotHolding::NoToken {
             login: world.project.login.clone(),
         };
@@ -610,7 +610,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         memo.failures = 0;
         memo.failed = None;
         world.book.stop_waiting(ticket);
-        clear_book(world, ticket, pass);
+        refresh_book(world, ticket, pass);
         not_holding(world, &mut report, pass);
         return report;
     };
@@ -1547,9 +1547,6 @@ impl<'a, 'w> Pass<'a, 'w> {
         let resume_has_it = gate_holds && resume::takes_from_the_gate(&ctx, &k.events);
         if gating::gate_running(&k.events) && !resume_has_it {
             let unmade = !gating::gate_holds_slot(&k.events);
-            // An unmade gate's wait, an open gate session's turn and any wait the run's clock
-            // still counts: `limits.minutes` ends them as it does a build, and the time limit
-            // ends the gate session before the run goes stuck.
             if (unmade || gating::gate_session_running(&k.events) || k.seen.working_since.is_some())
                 && let Some(said) = self.time_limit(&ctx, k)?
             {
@@ -1559,13 +1556,11 @@ impl<'a, 'w> Pass<'a, 'w> {
             // host not yet made holds none, so the pass takes one for it to be made with.
             return self.gate(&ctx, run, unmade);
         }
-        if k.seen.stop_requested && matches!(state, Some(State::Building | State::Stuck)) {
-            match stop::advance(&ctx, run)? {
-                StopStep::Skipped { .. } => {}
-                StopStep::GateHolds => return self.gate(&ctx, run, true),
-                StopStep::Stuck { .. } => return Ok("stuck: stopped by hand".into()),
-                other => return Ok(format!("stop: {other:?}")),
-            }
+        if k.seen.stop_requested
+            && matches!(state, Some(State::Building | State::Stuck))
+            && let Some(said) = self.stop_by_hand(&ctx, run)?
+        {
+            return Ok(said);
         }
         if let Some(said) = self.time_limit(&ctx, k)? {
             return Ok(said);
@@ -1621,7 +1616,12 @@ impl<'a, 'w> Pass<'a, 'w> {
                 if gated {
                     said = format!("{said}; {}", self.gate(&ctx, run, true)?);
                 }
-                if !gated && !gating::gate_running(&k.events) {
+                let under_way = if gated {
+                    gating::gate_running(&self.ledger.read(run)?)
+                } else {
+                    gating::gate_running(&k.events)
+                };
+                if !under_way {
                     let forwarded = feedback::forward(&ctx, run)?;
                     if forwarded.comments > 0 || forwarded.body_edit {
                         said = format!("{said}; forwarded {forwarded:?}");
@@ -1634,6 +1634,19 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
             Some(other) => Ok(format!("left in {}", other.label())),
         }
+    }
+
+    fn stop_by_hand(
+        &mut self,
+        ctx: &RunContext<'_>,
+        run: &RunId,
+    ) -> Result<Option<String>, RunError> {
+        Ok(match stop::advance(ctx, run)? {
+            StopStep::Skipped { .. } => None,
+            StopStep::GateHolds => Some(self.gate(ctx, run, true)?),
+            StopStep::Stuck { .. } => Some("stuck: stopped by hand".into()),
+            other => Some(format!("stop: {other:?}")),
+        })
     }
 
     /// The gate step of `run`, with what it says.
@@ -1698,14 +1711,11 @@ impl<'a, 'w> Pass<'a, 'w> {
             gates_free: 0,
         };
         if feedback::round_pending(&k.events) {
-            if k.seen.stop_requested && matches!(k.info.state, Some(State::Building | State::Stuck))
+            if k.seen.stop_requested
+                && matches!(k.info.state, Some(State::Building | State::Stuck))
+                && let Some(said) = self.stop_by_hand(&ctx, run)?
             {
-                match stop::advance(&ctx, run)? {
-                    StopStep::Skipped { .. } => {}
-                    StopStep::GateHolds => return self.gate(&ctx, run, true),
-                    StopStep::Stuck { .. } => return Ok("stuck: stopped by hand".into()),
-                    other => return Ok(format!("stop: {other:?}")),
-                }
+                return Ok(said);
             }
             if k.info.state == Some(State::Building)
                 && let Some(said) = self.time_limit(&ctx, k)?
@@ -1904,11 +1914,8 @@ impl<'a, 'w> Pass<'a, 'w> {
             let freed = of_issue
                 .iter()
                 .filter(|k| {
-                    let place = world
-                        .project
-                        .host
-                        .and_then(|_| world.worker.host()?.host_place(&k.info.id));
-                    holds_run_slot(&k.info, place.as_ref())
+                    holds_slot(&k.info)
+                        && !self.slotless(&k.info.id)
                         && matches!(k.info.state, None | Some(State::Triage))
                         && !k.info.session
                 })
@@ -2630,12 +2637,10 @@ impl PassResults {
     }
 }
 
-/// The machine of a run's newest workspace: the machine its newest round named, when that
-/// round's workspace is the newest listed; else its moved claim's; else the claim's.
-fn live_machine_of(seen: &super::runs::progress::Seen) -> Option<MachineId> {
-    newest_round_machine(seen)
-        .or_else(|| seen.claim_moved.as_deref().and_then(machine_id))
-        .or_else(|| seen.machine.as_deref().and_then(machine_id))
+fn live_machine_of(seen: &Seen) -> Option<MachineId> {
+    super::runs::progress::run_machine(seen)
+        .as_deref()
+        .and_then(machine_id)
 }
 
 /// A machine id as the ledger writes one.
