@@ -840,22 +840,10 @@ fn wind_up(
     if !recorded.session_ended {
         let at = progress_from(run, step, seen, State::Triage);
         let session = at.thread_id.is_some() || at.launch_sent;
-        let in_it = at
-            .worktree
-            .as_deref()
-            .and_then(|worktree| workspace_id(worktree).ok())
-            .and_then(|id| live.iter().find(|live| live.id == id));
-        if let (true, Some(live)) = (session, in_it)
-            && !live.gone(ctx)
+        if let (true, Some(own)) = (session, own_workspace(&at, &live))
+            && end_sessions_in(ctx, own)? == EndAsked::Waiting
         {
-            match ctx.end_sessions(live.id) {
-                Ok(()) => {}
-                Err(RunError::Worker(WorkerError::Failed(said))) if not_live(&said) => {}
-                Err(RunError::Worker(WorkerError::Unreachable(_))) => {
-                    return Ok(Wound::Waiting(vec![live.id]));
-                }
-                Err(error) => return Err(error),
-            }
+            return Ok(Wound::Waiting(vec![own.id]));
         }
         ctx.write_step(
             run,
@@ -882,6 +870,31 @@ enum Archived {
     Done,
     Left,
     Waiting,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EndAsked {
+    Done,
+    Waiting,
+}
+
+fn own_workspace<'a>(at: &Progress, live: &'a [Live]) -> Option<&'a Live> {
+    at.worktree
+        .as_deref()
+        .and_then(|worktree| workspace_id(worktree).ok())
+        .and_then(|id| live.iter().find(|live| live.id == id))
+}
+
+fn end_sessions_in(ctx: &RunContext<'_>, live: &Live) -> Result<EndAsked, RunError> {
+    if live.gone(ctx) {
+        return Ok(EndAsked::Done);
+    }
+    match ctx.end_sessions(live.id) {
+        Ok(()) => Ok(EndAsked::Done),
+        Err(RunError::Worker(WorkerError::Failed(said))) if not_live(&said) => Ok(EndAsked::Done),
+        Err(RunError::Worker(WorkerError::Unreachable(_))) => Ok(EndAsked::Waiting),
+        Err(error) => Err(error),
+    }
 }
 
 /// Whether the worker's answer to an archive is P1's "is not a live workspace of this machine".
@@ -1018,12 +1031,7 @@ fn end_kept_session(
     if at.thread_id.is_none() && !at.launch_sent {
         return Ok(ReconcileStep::Unchanged);
     }
-    let Some(workspace) = at
-        .worktree
-        .as_deref()
-        .and_then(|worktree| workspace_id(worktree).ok())
-        .and_then(|id| live.iter().find(|live| live.id == id))
-    else {
+    let Some(workspace) = own_workspace(&at, live) else {
         return Ok(ReconcileStep::Unchanged);
     };
     let session = match at.thread_id.as_deref() {
@@ -1037,19 +1045,15 @@ fn end_kept_session(
     let running = session
         .and_then(|id| ctx.view.session_state(id))
         .is_some_and(|state| !state.is_ended() && state != SessionState::Unreachable);
-    if !running || workspace.gone(ctx) {
+    if !running {
         return Ok(ReconcileStep::Unchanged);
     }
-    match ctx.end_sessions(workspace.id) {
-        Ok(()) => Ok(ReconcileStep::Unchanged),
-        Err(RunError::Worker(WorkerError::Failed(said))) if not_live(&said) => {
-            Ok(ReconcileStep::Unchanged)
-        }
-        Err(RunError::Worker(WorkerError::Unreachable(_))) => Ok(ReconcileStep::Waiting {
+    Ok(match end_sessions_in(ctx, workspace)? {
+        EndAsked::Done => ReconcileStep::Unchanged,
+        EndAsked::Waiting => ReconcileStep::Waiting {
             workspaces: vec![workspace.id],
-        }),
-        Err(error) => Err(error),
-    }
+        },
+    })
 }
 
 #[cfg(test)]
