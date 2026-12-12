@@ -641,23 +641,28 @@ impl Round<'_> {
     }
 
     fn after_review(&self, reviewed: u8, before: Option<&State>) -> Result<Posted, u8> {
-        if !matches!(reviewed, DONE | OPEN | INCOMPLETE) {
-            return Err(reviewed);
-        }
-        if reviewed == INCOMPLETE {
-            return Err(INCOMPLETE);
-        }
-        let verdict = self.read_verdict()?;
-        self.post_unless_saved(&verdict, before)
+        let verdict = if matches!(reviewed, DONE | OPEN) {
+            self.read_verdict()
+        } else {
+            Err(reviewed)
+        };
+        self.post_unless_saved(verdict, before)
     }
 
-    fn post_unless_saved(&self, verdict: &Verdict, before: Option<&State>) -> Result<Posted, u8> {
-        let code = verdict_code(verdict)?;
-        if let Some(saved) = self.saved_on_head(before)? {
-            return Ok(saved);
-        }
+    fn post_unless_saved(
+        &self,
+        verdict: Result<Verdict, u8>,
+        before: Option<&State>,
+    ) -> Result<Posted, u8> {
+        let reviewed = verdict.and_then(|verdict| Ok((verdict_code(&verdict)?, verdict)));
+        let (code, verdict) = match (reviewed, self.saved_on_head(before)) {
+            (_, Ok(Some(saved))) => return Ok(saved),
+            (Err(failed), _) => return Err(failed),
+            (Ok(_), Err(unread)) => return Err(unread),
+            (Ok(reviewed), Ok(None)) => reviewed,
+        };
         let (url, moved) = self.post()?;
-        Ok(summary(verdict, if moved { STALE } else { code }, &url))
+        Ok(summary(&verdict, if moved { STALE } else { code }, &url))
     }
 
     fn saved_on_head(&self, before: Option<&State>) -> Result<Option<Posted>, u8> {
@@ -696,8 +701,7 @@ impl Round<'_> {
         self.unchanged(state)?;
         let branch = self.branch();
         self.make_branch(&branch)?;
-        let verdict = self.review(&branch)?;
-        self.post_unless_saved(&verdict, state)
+        self.post_unless_saved(self.review(&branch), state)
     }
 
     fn base_ref(&self) -> String {
@@ -2118,7 +2122,7 @@ exit 0
                 format!("commit: {}\nexit: 11\nreview-gate-state: none\n", f.head)
             );
             let subs: Vec<String> = f.calls().iter().map(|c| sub(c).to_string()).collect();
-            assert_eq!(subs, ["pr-state", "review"]);
+            assert_eq!(subs, ["pr-state", "review", "pr-state"]);
         }
 
         #[test]
@@ -2564,7 +2568,7 @@ exit 0
                     f.head
                 )
             );
-            assert_eq!(f.subs(), ["pr-state", "review"]);
+            assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
         }
 
         #[test]
@@ -3043,7 +3047,7 @@ exit 0
                         f.head
                     )
                 );
-                assert_eq!(f.subs(), ["pr-state", "review"]);
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
             }
 
             #[test]
@@ -3595,7 +3599,7 @@ exit 0
                     )
                 );
                 assert_eq!(f.result_file(), printed);
-                assert_eq!(f.subs(), ["pr-state", "review"]);
+                assert_eq!(f.subs(), ["pr-state", "review", "pr-state"]);
             }
         }
 
@@ -4277,11 +4281,7 @@ exit 0
                             let (f, code, printed) = round(run, read, reread);
                             let expected = failing(&f.head)[n].0;
                             assert_eq!(code, expected, "{run:?} {n} {printed}");
-                            assert_eq!(
-                                f.subs(),
-                                ["pr-state", "review", "pr-state"],
-                                "{run:?} {n}"
-                            );
+                            assert_eq!(f.subs(), ["pr-state", "review", "pr-state"], "{run:?} {n}");
                             assert_eq!(
                                 printed,
                                 format!(
@@ -4335,7 +4335,7 @@ exit 0
                     }));
                     let (code, printed) = drive(&f, run, Vec::new());
                     assert_eq!(code, REVIEW_FAILED, "{run:?} {printed}");
-                    assert_eq!(f.subs(), ["pr-state", "review"], "{run:?}");
+                    assert_eq!(f.subs(), ["pr-state", "review", "pr-state"], "{run:?}");
                     assert!(
                         printed.starts_with(&format!("commit: {}\nexit: 6\n", f.head)),
                         "{printed}"
