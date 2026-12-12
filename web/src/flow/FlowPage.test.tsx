@@ -509,7 +509,7 @@ describe("flow in the layout", () => {
     expect(bar.getByRole("navigation", { name: "Foundry" })).toBeDefined();
     expect(bar.queryByRole("button", { name: /Sessions/ })).toBeNull();
     expect(bar.queryByRole("link", { name: "Board" })).toBeNull();
-    expect(bar.getByRole("link", { name: "Flow" }).getAttribute("href")).toBe("/flow");
+    expect(bar.getByRole("link", { name: "Flow, 1 needs you" }).getAttribute("href")).toBe("/flow");
     expect(bar.getByRole("link", { name: "Machines" }).getAttribute("href")).toBe("/machines");
     expect(bar.getByRole("link", { name: "Settings" }).getAttribute("href")).toBe("/settings");
     expect(bar.getByRole("button", { name: "Jump to" }).textContent).toContain("Jump to anything");
@@ -585,9 +585,9 @@ describe("flow in the layout", () => {
     await router.navigate({ to: "/flow" });
     fireEvent.click(topBar().getByRole("link", { name: "Foundry" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/flow"));
-    fireEvent.click(topBar().getByRole("link", { name: "Flow" }));
+    fireEvent.click(topBar().getByRole("link", { name: "Flow, 1 needs you" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/flow"));
-    expect(topBar().getByRole("link", { name: "Flow" })).toBeDefined();
+    expect(topBar().getByRole("link", { name: "Flow, 1 needs you" })).toBeDefined();
   });
 
   it("opens Jump to and New task from the top bar", async () => {
