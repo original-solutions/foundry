@@ -502,9 +502,7 @@ pub fn pr_open_unfinished(events: &[RunEvent]) -> bool {
 fn cleaned_up(log: &Log) -> bool {
     log.session_done()
         && (log.build_archived || log.build_left)
-        && log
-            .all_reqs()
-            .all(|(_, req)| req.archived || req.left.is_some())
+        && log.all_reqs().all(|(_, req)| !req.held())
 }
 
 pub fn queued(events: &[RunEvent]) -> Option<(u32, bool, u64)> {
@@ -540,8 +538,8 @@ fn end_sessions_where(
         .gates
         .reqs
         .iter()
-        .filter(|req| req.session && !req.archived && req.left.is_none())
-        .filter(|req| !(exit && req.archive_failed >= ARCHIVE_TRIES))
+        .filter(|req| req.session && req.held())
+        .filter(|req| !(exit && req.end_refused >= ARCHIVE_TRIES))
         .filter(|req| ending(req))
     {
         let Some(created) = req.created.as_deref() else {
@@ -615,12 +613,9 @@ fn session_wrote(read: &FileRead, req: &Req) -> bool {
 }
 
 fn end_session_in(ctx: &RunContext<'_>, req: &Req) -> Result<(), RunError> {
-    let Some(created) = req.created.as_deref() else {
-        return Ok(());
-    };
-    match ctx.end_sessions(workspace_id(created)?) {
-        Ok(()) | Err(RunError::Worker(_)) => Ok(()),
-        Err(error) => Err(error),
+    match end_surfacing_refusal_in(ctx, req) {
+        Err(RunError::Worker(_)) => Ok(()),
+        done => done,
     }
 }
 
@@ -850,6 +845,8 @@ struct Req {
     left: Option<String>,
     /// Forced archives that failed, other than as unreachable.
     archive_failed: u32,
+    end_refused: u32,
+    dropped: bool,
     /// The lease generation and sleep-counting clock reading (ms) the archive was first
     /// answered "unreachable" at (`gate-archive-waiting`).
     archive_waiting: Option<(u64, u64)>,
@@ -879,6 +876,7 @@ impl Req {
             && !self.cnr
             && self.ended.is_none()
             && !self.held()
+            && !self.dropped
             && !log.moved.contains(&self.attempt)
     }
 }
@@ -1276,7 +1274,7 @@ impl Log {
         let review = self.reviews.reqs.last().map(|req| (ReqKind::Review, req));
         gate.into_iter()
             .chain(review)
-            .filter(|(_, req)| !req.archived && req.left.is_none() && !req.cnr)
+            .filter(|(_, req)| req.held() && !req.cnr)
     }
 
     fn could_not_run_count(&self, kind: ReqKind, attempt: u32) -> u32 {
@@ -1473,6 +1471,16 @@ impl Log {
             Step::GateArchiveFailed { k } => {
                 if let Some(req) = self.req(Some(k)) {
                     req.archive_failed += 1;
+                }
+            }
+            Step::GateEndRefused { k } => {
+                if let Some(req) = self.req(Some(k)) {
+                    req.end_refused += 1;
+                }
+            }
+            Step::ReviewDropped { k } => {
+                if let Some(req) = self.req(Some(k)) {
+                    req.dropped = true;
                 }
             }
             Step::GateUnseen { k } => {
@@ -2684,7 +2692,7 @@ impl Gate<'_, '_> {
         log: &Log,
         attempt: u32,
     ) -> Result<Option<GateStep>, RunError> {
-        let held = |req: &&Req| req.cnr && !req.archived && req.left.is_none();
+        let held = |req: &&Req| req.cnr && req.held();
         let lane = log.lane(kind);
         let cnr = match kind {
             ReqKind::Gate => lane.active_cnr(),

@@ -9125,6 +9125,8 @@ mod typed_end_step {
                 .iter()
                 .any(|req| req.archive_waiting.is_some()),
             "GateArchiveFailed" => log.gates.reqs.iter().any(|req| req.archive_failed == 1),
+            "GateEndRefused" => log.gates.reqs.iter().any(|req| req.end_refused == 1),
+            "ReviewDropped" => log.gates.reqs.iter().any(|req| req.dropped),
             "GateLeft" => log.gates.reqs.iter().any(|req| req.left.is_some()),
             "BuildSessionEnded" => log.session_ended,
             "BuildSessionWaiting" => log.session_waiting.is_some(),
@@ -9139,7 +9141,7 @@ mod typed_end_step {
     }
 
     fn by_log(variant: &str) -> bool {
-        variant.starts_with("Gate") || variant.starts_with("Build")
+        variant.starts_with("Gate") || variant.starts_with("Build") || variant == "ReviewDropped"
     }
 
     #[test]
@@ -17512,6 +17514,22 @@ mod gating_recovery_gaps {
     }
 
     #[test]
+    fn an_interrupted_review_dropped_for_a_moved_head_records_no_could_not_run() {
+        let (rig, run, _hub) = built();
+        rig.step(&run, &format!("review-requested 1 1 {HEAD} {}", machine()));
+        rig.step(&run, &format!("gate-created 1 {}", gate_ws(1).0));
+        rig.step(&run, "review-dropped 1");
+        rig.step(&run, "gate-archived 1");
+        let answer = interrupted(&rig.ctx(), &run, &rig.events(&run)).unwrap();
+        assert_eq!(answer, Interrupted::Clear);
+        assert!(
+            !has_step(&rig, &run, "review-could-not-run "),
+            "{:?}",
+            rig.steps(&run)
+        );
+    }
+
+    #[test]
     fn an_interrupted_gate_session_already_archived_is_clear_and_spends_no_retry() {
         let (rig, run, _hub) = built();
         gate_session_held(&rig, &run);
@@ -17581,7 +17599,7 @@ mod gating_recovery_gaps {
             let failed = rig
                 .steps(&run)
                 .iter()
-                .filter(|step| step.starts_with("gate-archive-failed "))
+                .filter(|step| step.starts_with("gate-end-refused "))
                 .count();
             assert_eq!(failed, tried as usize, "{:?}", rig.steps(&run));
         }
@@ -17590,6 +17608,25 @@ mod gating_recovery_gaps {
         assert!(rig.finished(&run));
         assert!(!has_step(&rig, &run, "review-session-requested"));
         assert!(!has_step(&rig, &run, "review-requested"));
+    }
+
+    #[test]
+    fn a_review_lane_end_refused_then_taken_leaves_the_archive_budget_whole() {
+        let (mut rig, run, hub) = on();
+        accepted_in_ci(&mut rig, &run, &hub);
+        for _ in 0..2 {
+            rig.worker
+                .on_end_sessions(Err(WorkerError::Failed("busy".into())));
+        }
+        for _ in 0..2 {
+            assert!(try_go(&rig, &run).is_err());
+        }
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        let log = Log::read(&rig.events(&run));
+        let req = log.session_req(1).unwrap();
+        assert_eq!(req.end_refused, 2);
+        assert_eq!(req.archive_failed, 0);
+        assert!(!has_step(&rig, &run, "gate-archive-failed "));
     }
 
     #[test]
@@ -17844,6 +17881,7 @@ mod gating_recovery_gaps {
             "{:?}",
             rig.steps(&run)
         );
+        assert_eq!(step_count(&rig, &run, "review-dropped 2"), 1);
         assert!(
             !has_step(&rig, &run, "gate-head-moved "),
             "{:?}",

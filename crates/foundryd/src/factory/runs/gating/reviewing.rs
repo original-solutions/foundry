@@ -86,11 +86,11 @@ impl Gate<'_, '_> {
                     Ok(()) => Ok(GateStep::NotReady),
                     Err(error @ RunError::Worker(_)) => {
                         self.write(
-                            &Step::GateArchiveFailed { k: gate_req.k },
-                            "gate-archive-failed",
+                            &Step::GateEndRefused { k: gate_req.k },
+                            "gate-end-refused",
                             None,
                         )?;
-                        if gate_req.archive_failed + 1 >= ARCHIVE_TRIES {
+                        if gate_req.end_refused + 1 >= ARCHIVE_TRIES {
                             return self.archive_stuck(
                                 "gate-archive-failed",
                                 "a gate workspace could not be archived",
@@ -505,8 +505,15 @@ impl Gate<'_, '_> {
             .reviews
             .reqs
             .iter()
-            .filter(|req| req.attempt == pass.attempt && !req.archived && req.left.is_none())
+            .filter(|req| req.attempt == pass.attempt && req.held())
         {
+            if !req.dropped {
+                self.write(
+                    &Step::ReviewDropped { k: req.k },
+                    "review-dropped",
+                    Some(req.attempt),
+                )?;
+            }
             if req.session {
                 end_session_in(self.ctx, req)?;
             } else if !log.saved.iter().any(|round| round.k == req.k)

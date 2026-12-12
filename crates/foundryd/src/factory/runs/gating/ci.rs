@@ -610,7 +610,7 @@ impl Gate<'_, '_> {
             }
             None => {}
         }
-        if req.archived || req.left.is_some() {
+        if !req.held() {
             return self
                 .session_lost(&req, "the gate session's workspace is gone")
                 .map(Some);
@@ -1027,7 +1027,7 @@ impl Gate<'_, '_> {
             .reqs
             .iter()
             .filter(move |req| req.session && req.attempt == attempt)
-            .filter(|req| !req.archived && req.left.is_none())
+            .filter(|req| req.held())
     }
 
     pub(super) fn session_open(log: &Log, attempt: u32) -> bool {
