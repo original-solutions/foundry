@@ -623,6 +623,16 @@ fn end_session_in(ctx: &RunContext<'_>, req: &Req) -> Result<(), RunError> {
     }
 }
 
+fn end_reachable_in(ctx: &RunContext<'_>, req: &Req) -> Result<(), RunError> {
+    let Some(created) = req.created.as_deref() else {
+        return Ok(());
+    };
+    match end_call(ctx, workspace_id(created)?) {
+        Ok(()) | Err(RunError::Worker(WorkerError::Unreachable(_))) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 pub fn review_running(events: &[RunEvent]) -> bool {
     Log::read(events)
         .in_flight()

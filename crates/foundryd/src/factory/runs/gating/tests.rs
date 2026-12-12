@@ -17528,16 +17528,15 @@ mod gating_recovery_gaps {
     }
 
     #[test]
-    fn a_finished_pr_open_run_reads_by_its_cleanup_alone() {
+    fn a_finished_pr_open_run_reads_finished_whatever_its_cleanup() {
         let (mut rig, run, _hub) = built();
         place(&mut rig, &run, 1, 1);
         at_pr_open(&rig, &run);
-        rig.step(&run, "build-archiving");
-        rig.step(&run, "build-archived");
+        assert!(pr_open_unfinished(&rig.events(&run)));
         rig.write(
             &run,
             Event::Finished {
-                outcome: crate::factory::ledger::events::Outcome::Stuck,
+                outcome: crate::factory::ledger::events::Outcome::PrOpen,
                 total_ms: 0,
                 gate_attempts: 0,
                 review_cycles: None,
@@ -17545,9 +17544,8 @@ mod gating_recovery_gaps {
                 pr_end: None,
             },
         );
-        assert!(pr_open_unfinished(&rig.events(&run)));
-        rig.step(&run, "gate-archived 1");
         assert!(!pr_open_unfinished(&rig.events(&run)));
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
     }
 
     #[test]

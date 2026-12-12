@@ -1,6 +1,6 @@
 use super::{
     ARCHIVE_TRIES, Archive, Gate, GateStep, Kind, LEFT_GONE, LEFT_UNREACHABLE, Log, Mode, Req,
-    ReqKind, end_call, end_session_in, live, session_shown,
+    ReqKind, end_call, end_reachable_in, end_session_in, live, session_shown,
 };
 use foundry_proto::ids::WorkspaceId;
 use foundry_proto::messages::REVIEW_SESSION_SINCE;
@@ -82,12 +82,7 @@ impl Gate<'_, '_> {
         }
         if let Some(gate_req) = log.session_req(pass.attempt) {
             if live(session_shown(self.ctx, gate_req)?) {
-                if let Some(created) = gate_req.created.as_deref() {
-                    match end_call(self.ctx, workspace_id(created)?) {
-                        Ok(()) | Err(RunError::Worker(WorkerError::Unreachable(_))) => {}
-                        Err(error) => return Err(error),
-                    }
-                }
+                end_reachable_in(self.ctx, gate_req)?;
                 return Ok(GateStep::NotReady);
             }
             if !self.reviews_apart(gate_req, &log, pass.attempt) {
@@ -95,12 +90,11 @@ impl Gate<'_, '_> {
             }
         }
         let attempt = pass.attempt;
-        if let Some(req) = log
-            .reviews
-            .reqs
-            .last()
-            .filter(|req| req.attempt == attempt && !req.cnr)
-        {
+        if let Some(req) = log.reviews.reqs.last().filter(|req| {
+            req.attempt == attempt
+                && !req.cnr
+                && (req.ended.is_some() || !req.archived && req.left.is_none())
+        }) {
             if req.ended.is_none() {
                 return self.read_placed(ReqKind::Review, req.clone(), slots, false);
             }
