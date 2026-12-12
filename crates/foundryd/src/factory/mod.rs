@@ -943,21 +943,51 @@ async fn wait(clock: &dyn Clock, from: Duration, span: Duration) {
     }
 }
 
-/// The highest lease generation the run events of `repo` were written under, or the store's
-/// error: a run whose events cannot be read may hold a higher one. The store's lock is the
-/// whole daemon's, so it is taken for one run at a time, never across the history.
-fn highest_event_generation(
-    store: &Mutex<Store>,
-    repo: &str,
-) -> Result<u64, crate::store::StoreError> {
-    let runs = lock(store).runs_of(repo)?;
-    let mut highest = 0;
-    for run in runs {
-        for event in lock(store).run_events(&run)? {
-            highest = highest.max(event.generation);
+#[derive(Default)]
+struct EventGenerations {
+    highest: u64,
+    read_once: bool,
+    seen: BTreeMap<(foundry_proto::factory::RunId, MachineId), u64>,
+}
+
+impl EventGenerations {
+    fn read(&mut self, store: &Mutex<Store>, repo: &str) -> Result<u64, StoreError> {
+        let mut failed = None;
+        let runs = lock(store).runs_of(repo)?;
+        for run in runs {
+            let writers = lock(store).run_writers(&run);
+            let writers = match writers {
+                Ok(writers) => writers,
+                Err(error) => {
+                    failed.get_or_insert(error);
+                    continue;
+                }
+            };
+            for writer in writers {
+                let key = (run.clone(), writer);
+                let above = self.seen.get(&key).copied();
+                let events = lock(store).run_events_by(&run, writer, above);
+                match events {
+                    Ok(events) => {
+                        for (version, event) in events {
+                            self.highest = self.highest.max(event.generation);
+                            self.seen.insert(key.clone(), version);
+                        }
+                    }
+                    Err(error) => {
+                        failed.get_or_insert(error);
+                    }
+                }
+            }
+        }
+        match failed {
+            Some(error) => Err(error),
+            None => {
+                self.read_once = true;
+                Ok(self.highest)
+            }
         }
     }
-    Ok(highest)
 }
 
 /// What a project's lease says before its first tick, when the generations it must be given
@@ -975,13 +1005,25 @@ async fn lease_task(
     clock: Arc<dyn Clock>,
 ) {
     let project = watched.project;
+    let generations = Arc::new(Mutex::new(EventGenerations::default()));
+    let mut unread = false;
     loop {
         let looked = clock.now();
-        let (store2, lease2, repo) = (store.clone(), lease.clone(), watched.repo.clone());
+        let (store2, lease2, repo, generations2) = (
+            store.clone(),
+            lease.clone(),
+            watched.repo.clone(),
+            generations.clone(),
+        );
         let ticked = tokio::task::spawn_blocking(move || {
             let statuses = lock(&store2).highest_generation(project)?;
-            let events = highest_event_generation(&store2, &repo)?;
-            Ok::<_, crate::store::StoreError>(lease2.tick(statuses.max(events)))
+            let mut generations = lock(&generations2);
+            let (events, error) = match generations.read(&store2, &repo) {
+                Ok(highest) => (highest, None),
+                Err(error) if generations.read_once => (generations.highest, Some(error)),
+                Err(error) => return Err(error),
+            };
+            Ok::<_, StoreError>((lease2.tick(statuses.max(events)), error))
         })
         .await;
         match ticked {
@@ -992,7 +1034,11 @@ async fn lease_task(
                     reason: GENERATIONS_UNREAD,
                 });
             }
-            Ok(Ok(tick)) => {
+            Ok(Ok((tick, error))) => {
+                if let Some(error) = error.as_ref().filter(|_| !unread) {
+                    tracing::warn!(%project, "factory: the lease ticks with the generations it last read: a run event could not be read: {error}");
+                }
+                unread = error.is_some();
                 if matches!(tick, LeaseState::Held { .. }) && lease.guard().check().is_ok() {
                     freshness.held(project);
                 }
