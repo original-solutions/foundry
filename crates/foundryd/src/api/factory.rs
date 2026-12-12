@@ -165,7 +165,7 @@ use crate::factory::vims::admission::{ROOM_PATH, RoomAsk};
 use crate::factory::vims::relay::Relay;
 use crate::factory::vims::relay::keyboard::{self, TakeOver};
 use crate::factory::vims::rules;
-use crate::factory::worker::{FactoryFile, Guard, ReviewStart};
+use crate::factory::worker::{FactoryFile, Guard, ReviewRead, ReviewStart};
 use crate::factory::{ActingCoordinator, Leased, Leases, github_repo, status};
 use crate::git_auth::NoToken;
 use crate::secrets::{self, Secrets, redact};
@@ -666,11 +666,11 @@ async fn review_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Respon
     if !is_commit_id(&ask.commit) {
         return Err(unprocessable("commit is not a commit sha".to_owned()));
     }
-    let mut state = api.rounds.state(id, &ask.commit);
+    let mut read = api.rounds.read(id, &ask.commit);
     if !api.rounds.holds(id, &ask.commit) && posted(api, id, ask.commit).await? {
-        state = crate::factory::worker::ReviewState::Done;
+        read = ReviewRead::from(crate::factory::worker::ReviewState::Done);
     }
-    Ok(Json(serde_json::json!({ "state": state })).into_response())
+    Ok(Json(read).into_response())
 }
 
 async fn posted(api: &Api, id: WorkspaceId, commit: String) -> Result<bool, ApiError> {
@@ -2475,6 +2475,7 @@ mod review_session {
         prepares: std::sync::atomic::AtomicUsize,
         sessions: Arc<crate::sessions::Sessions>,
         ends_at_prepare: std::sync::Mutex<Vec<u64>>,
+        not_ready: std::sync::atomic::AtomicBool,
     }
 
     impl crate::api::review_round::RoundHost for Held {
@@ -2482,14 +2483,26 @@ mod review_session {
             &self,
             workspace: WorkspaceId,
             _: crate::workspaces::ReviewSetup,
-        ) -> BoxFuture<'static, Result<Option<std::path::PathBuf>, String>> {
+        ) -> BoxFuture<'static, Result<std::path::PathBuf, crate::api::review_round::Unprepared>>
+        {
             crate::sync::lock(&self.ends_at_prepare).push(self.sessions.factory_ends(workspace));
             self.prepares
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.not_ready.load(std::sync::atomic::Ordering::SeqCst) {
+                return Box::pin(async {
+                    Err(crate::api::review_round::Unprepared::NotReady(
+                        "the machine has no gateway key".to_owned(),
+                    ))
+                });
+            }
             Box::pin(futures::future::pending())
         }
 
-        fn env(&self, _: String) -> BoxFuture<'static, Result<Vec<(String, String)>, String>> {
+        fn env(
+            &self,
+            _: String,
+        ) -> BoxFuture<'static, Result<Vec<(String, String)>, crate::api::review_round::Unprepared>>
+        {
             Box::pin(futures::future::pending())
         }
 
@@ -2502,6 +2515,7 @@ mod review_session {
             _: WorkspaceId,
             _: crate::sessions::factory::GateStart,
             _: crate::factory::messages::Message,
+            _: Arc<std::sync::atomic::AtomicBool>,
         ) -> BoxFuture<'static, Result<SessionId, String>> {
             Box::pin(futures::future::pending())
         }
@@ -2525,6 +2539,7 @@ mod review_session {
             prepares: std::sync::atomic::AtomicUsize::new(0),
             sessions: api.sessions.clone(),
             ends_at_prepare: std::sync::Mutex::default(),
+            not_ready: std::sync::atomic::AtomicBool::new(false),
         });
         api.rounds = crate::api::review_round::Rounds::new(held.clone());
         let id = WorkspaceId::random();
@@ -2550,6 +2565,15 @@ mod review_session {
         held.prepares.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    async fn prepared(held: &Held, count: usize) {
+        for _ in 0..200 {
+            if prepares(held) >= count {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
     #[tokio::test]
     async fn a_start_on_an_owned_workspace_is_202_and_begins_one_round_per_head_and_k() {
         let dir = tempfile::tempdir().unwrap();
@@ -2569,13 +2593,14 @@ mod review_session {
         let dir = tempfile::tempdir().unwrap();
         let (api, held, id) = owned(dir.path());
         answer(&api, Worker::Review(id), start_body(HEAD, TOKEN, "opus")).await;
+        prepared(&held, 1).await;
         let other = "89abcdef0123456789abcdef0123456789abcdef";
         let (status, said) =
             answer(&api, Worker::Review(id), start_body(other, TOKEN, "opus")).await;
         assert_eq!(status, StatusCode::ACCEPTED, "{said}");
         assert!(api.rounds.has(id, other, 1));
         assert!(!api.rounds.has(id, HEAD, 1));
-        tokio::task::yield_now().await;
+        prepared(&held, 2).await;
         assert_eq!(prepares(&held), 2);
     }
 
@@ -2665,6 +2690,48 @@ mod review_session {
         answer(&api, Worker::Review(id), start_body(HEAD, TOKEN, "opus")).await;
         assert!(api.rounds.has(id, HEAD, 1));
         assert_ne!(state(HEAD).await, "done");
+    }
+
+    mod review_session_reasons {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_lost_round_answers_its_state_with_the_workers_sentence() {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, held, id) = owned(dir.path());
+            held.not_ready
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            answer(&api, Worker::Review(id), start_body(HEAD, TOKEN, "opus")).await;
+            let body = Bytes::from(serde_json::json!({"commit": HEAD}).to_string());
+            let mut said = Value::Null;
+            for _ in 0..1_000 {
+                let (status, text) = answer(&api, Worker::ReviewState(id), body.clone()).await;
+                assert_eq!(status, StatusCode::OK, "{text}");
+                said = serde_json::from_str(&text).unwrap();
+                if said["state"] == "lost" {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            assert_eq!(
+                said,
+                serde_json::json!({"state": "lost", "why": "the machine has no gateway key"})
+            );
+        }
+
+        #[tokio::test]
+        async fn a_running_round_answers_its_state_with_no_why() {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, _held, id) = owned(dir.path());
+            answer(&api, Worker::Review(id), start_body(HEAD, TOKEN, "opus")).await;
+            let body = Bytes::from(serde_json::json!({"commit": HEAD}).to_string());
+            let (status, text) = answer(&api, Worker::ReviewState(id), body).await;
+            assert_eq!(status, StatusCode::OK, "{text}");
+            assert_eq!(
+                serde_json::from_str::<Value>(&text).unwrap(),
+                serde_json::json!({"state": "running"})
+            );
+        }
     }
 
     #[tokio::test]
