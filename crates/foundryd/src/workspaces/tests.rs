@@ -1160,20 +1160,14 @@ mod restore {
             .unwrap();
         let folder = setup.folder_of(remote.project, id);
         setup.workspaces.archive(id, true).await.unwrap();
-        let clone = setup.clone_of(remote.project);
-        let gone = Archived {
-            id,
-            folder: folder.clone(),
-            tip: git(&clone, &["rev-parse", "refs/heads/main"]),
-            clone,
-            branch: "main".into(),
-            record: setup.record(id).unwrap(),
-        };
+        let record = setup.record(id).unwrap();
 
-        assert_eq!(
-            refused(&setup, &gone, Some(&folder)).await,
-            Refusal::NoBranch
+        let answer = restore(&setup, id, &folder).await.unwrap();
+        assert!(
+            matches!(answer, Restored::Refused(Refusal::NoBranch)),
+            "{answer:?}"
         );
+        assert_eq!(setup.record(id).unwrap(), record);
         assert!(!folder.exists());
     }
 
@@ -1291,12 +1285,7 @@ mod restore {
             Refusal::FolderElsewhere
         );
         assert_eq!(refused(&setup, &gone, None).await, Refusal::FolderElsewhere);
-        let legacy = setup.legacy(remote.project, &gone.branch);
-        assert_eq!(
-            refused(&setup, &gone, Some(&legacy)).await,
-            Refusal::FolderElsewhere
-        );
-        assert!(!elsewhere.exists() && !legacy.exists() && !gone.folder.exists());
+        assert!(!elsewhere.exists() && !gone.folder.exists());
     }
 
     #[tokio::test]

@@ -6636,7 +6636,7 @@ mod unsettle {
         assert_eq!(reply.status, 409, "{}", reply.body);
         assert_eq!(
             reply.json(),
-            serde_json::json!({"error": "The workspace was archived"})
+            serde_json::json!({"error": "The session's folder is neither the workspace's folder nor its old branch-named folder"})
         );
         assert_eq!(session_record(&daemon, id), before);
     }

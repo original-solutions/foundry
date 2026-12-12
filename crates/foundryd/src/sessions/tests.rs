@@ -4483,7 +4483,7 @@ mod unsettle {
                     revive(fixture, id);
                     Ok::<_, SessionError>(Ok(()))
                 },
-                |resume| async move { f.sessions.start_resumed(&worktree, &resume).await },
+                |resume| async move { fixture.sessions.start_resumed(&worktree, &resume).await },
             )
             .await;
 
@@ -4594,7 +4594,7 @@ mod unsettle {
                         revive(fixture, id);
                         Ok::<_, SessionError>(Ok(()))
                     },
-                    |resume| async move { f.sessions.start_resumed(&worktree, &resume).await },
+                    |resume| async move { fixture.sessions.start_resumed(&worktree, &resume).await },
                 )
                 .await;
             terminals.push(started(outcome));
