@@ -19,20 +19,19 @@
 //!    with a re-gate under way (`gate_regate`, or a `regate_relaunching` decision of the runner's) is left alone:
 //!    [`FeedbackStep::None`], with no call to GitHub and nothing written.
 //! 2. **A round under way** is carried on before anything is read: see 5 and 6.
-//! 3. **The read.** Only a run in `pr-open` that has a window (`Seen::pr_open_since`, the
-//!    earlier of the newest pull request report and the pass that took it there, and `Seen::pr_open_reached_ms`, that pass) is read, and only when a read is due. The window is kept in the
-//!    ledger, measured on `ctx.clock` as gating's `checks-waiting` is: every read writes one
-//!    step, `feedback-read <generation> <ms>`, with ` clean` after it when the read found
-//!    nothing new and ` found` after it when it found feedback that no round could start on
-//!    (step 4). A read is due when no such step is on record, when the newest is of another
-//!    lease generation or above the clock now (a takeover, or a clock that was reset: never
-//!    later), or when `feedback_seconds` have passed since it. A pass that finds nothing due
-//!    writes and reads nothing. A read that fails writes its step too, so it waits for the
-//!    next window. GitHub is asked from one second before the window starts: for the issue's comments the earlier of the run's newest pull request report and the gate's pass, for the pull request's comments and reviews the gate's pass (the factory's own review-gate round is posted between the two). The reviews are paged back only to the newest clean read less a minute (the
-//!    wall time that step carries as an event), and never before that moment. An item the
-//!    ledger names (`feedback_sent`: relaunched or forwarded as feedback; `comment_forwarded`
-//!    and `comment-dropped` for an issue comment) is never read as new, and an edit keeps its
-//!    id. Items are in time order.
+//! 3. **The read.** Only a run in `pr-open` that has a window (`Seen::pr_open_since`, the earlier
+//!    of the newest pull request report and the pass, and `Seen::pr_open_reached_ms`, the pass) is
+//!    read, and only when a read is due. The window is kept in the ledger: every read writes one
+//!    step, `feedback-read <generation> <ms>`, with ` clean` after it when the read found nothing
+//!    new and ` found` after it when it found feedback that no round could start on (step 4). A
+//!    read is due when no such step is on record, when the newest is of another lease generation or
+//!    above the clock now, or when `feedback_seconds` have passed since it. A pass that finds
+//!    nothing due writes and reads nothing. A read that fails writes its step too. GitHub is asked
+//!    from one second before the window starts: the issue's comments from the earlier of the report
+//!    and the pass, the pull request's from the pass. The reviews are paged back only to the newest
+//!    clean read less a minute, and never before that moment. An item the ledger names
+//!    (`feedback_sent`; `comment_forwarded` and `comment-dropped` for an issue comment), or an
+//!    issue comment whose forward may have typed, is never read as new, and an edit keeps its id.
 //! 4. **A round starts only when it can.** With feedback found, a run slot must be free
 //!    (`slots.runs_free > 0`, which the round takes: two runs in one pass do not both take the
 //!    last) and `placing::place_run` must have a machine (which the round reserves in
@@ -199,7 +198,7 @@
 //!
 //! `feedback: the window`:
 //! - `a failed regate does not move the start of the feedback window`: no re-gate; the case
-//!   that pins the start of the window is `the_window_starts_at_the_pull_request_report_that_came_before_the_gate_pass`, with `the_issue_is_read_from_the_report_and_the_pull_request_from_the_pass` for the pull request's read.
+//!   `the_window_starts_at_the_pull_request_report_that_came_before_the_gate_pass` pins it.
 //!
 //! `feedback: the step`:
 //! - `a run that reached pr-open before a pass removed worktrees has its old session stopped
@@ -1095,11 +1094,11 @@ pub fn advance(
     if seen.regating || regate {
         return Ok(FeedbackStep::None);
     }
-    let Some(since_ms) = seen.pr_open_since else {
+    let (Some(since_ms), Some(reached_ms)) = (seen.pr_open_since, seen.pr_open_reached_ms) else {
         return Ok(FeedbackStep::None);
     };
     read_and_decide(
-        ctx, run, shared, slots, reserved, &events, &seen, &last, since_ms,
+        ctx, run, shared, slots, reserved, &events, &seen, &last, since_ms, reached_ms,
     )
 }
 
@@ -1115,6 +1114,7 @@ fn read_and_decide(
     seen: &Seen,
     last: &super::progress::PullRequest,
     since_ms: u64,
+    reached_ms: u64,
 ) -> Result<FeedbackStep, RunError> {
     let generation = ctx.held()?;
     let now = clock_ms(ctx);
@@ -1130,7 +1130,6 @@ fn read_and_decide(
             return Ok(FeedbackStep::Waiting { reason });
         }
     }
-    let reached_ms = seen.pr_open_reached_ms.unwrap_or(since_ms);
     let since = second_before(since_ms);
     let pr_since = second_before(reached_ms);
     let clean_floor = log.clean.unwrap_or(0).saturating_sub(CLEAN_READ_MARGIN_MS);
@@ -1283,7 +1282,7 @@ fn record_read(
     )
 }
 
-/// The instructors' feedback, less what the ledger already names as relaunched, forwarded or dropped: the issue's comments new since `since` (the report or the gate pass), the pull request's comments and reviews since `pr_since` (the pass). Oldest first.
+/// Feedback the ledger does not name: issue comments since `since`, PR items since `pr_since`.
 fn new_feedback(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -1304,7 +1303,9 @@ fn new_feedback(
         .comments
         .into_iter()
         .filter(|comment| {
-            !seen.forwarded.contains(&comment.id) && !seen.dropped.contains(&comment.id)
+            !seen.forwarded.contains(&comment.id)
+                && !seen.dropped.contains(&comment.id)
+                && !forward_may_have_typed(seen, &comment.id)
         })
         .map(|comment| Item {
             id: issue_comment_feedback_id(&comment.id),
@@ -1324,6 +1325,12 @@ fn new_feedback(
     // Stable, so items of the same second keep the order they were read in.
     items.sort_by(|a, b| a.created_at.cmp(&b.created_at));
     Ok(items)
+}
+
+fn forward_may_have_typed(seen: &Seen, comment_id: &str) -> bool {
+    seen.sends
+        .get(&format!("forward-comment {comment_id}"))
+        .is_some_and(|sent| sent.typed || sent.may_have_typed())
 }
 
 fn to_message(item: &Item) -> messages::Feedback {
@@ -2311,7 +2318,7 @@ mod tests {
         ]
     }
 
-    /// The reads of a first pass: the issue from the report or the pass, the pull request from the pass.
+    /// The reads of a first pass: the issue from the report, the pull request from the pass.
     fn first_reads(world: &World) -> Vec<String> {
         let seen = world.seen();
         let since = second_before(seen.pr_open_since.expect("a pr-open run"));
@@ -2539,6 +2546,34 @@ mod tests {
                 "review-gate round",
             )]);
             nothing_starts(&world);
+        }
+
+        #[test]
+        fn a_forward_that_may_have_typed_between_the_report_and_the_pass_is_not_read_again() {
+            let world =
+                world_between_report_and_pass(vec![step_event("send-intent forward-comment 77 1")]);
+            world.set_activity(activity(vec![issue_comment(
+                "77",
+                "2026-10-04T11:00:00Z",
+                "forwarded",
+            )]));
+            nothing_starts(&world);
+        }
+
+        #[test]
+        fn a_forward_refused_on_every_try_between_the_report_and_the_pass_is_read_and_starts_a_round()
+         {
+            let world = world_between_report_and_pass(vec![
+                step_event("send-intent forward-comment 78 1"),
+                step_event("send-refused forward-comment 78"),
+            ]);
+            world.set_activity(activity(vec![issue_comment(
+                "78",
+                "2026-10-04T11:00:00Z",
+                "not delivered",
+            )]));
+            assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+            assert_eq!(world.decisions()[0]["items"], json!(["issue-comment:78"]));
         }
 
         #[test]

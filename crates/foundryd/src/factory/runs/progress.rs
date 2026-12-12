@@ -408,7 +408,7 @@ pub struct Seen {
     /// When the run first reached `pr-open` since its last feedback relaunch (since it began, if
     /// none), in epoch milliseconds: the earlier of the newest PR report and the gate pass that
     /// took it there (the line's time stands in when there is no pass). Comments on the issue are
-    /// read from here, and the pull request's comments and reviews from `pr_open_reached_ms` (the pass), because the factory's own review-gate round is posted on the pull request between the report and the pass. A feedback relaunch resets both to `None` and the next `pr-open` sets them; a trip through `building` and back, or a re-gate pass on a moved base, does not move them.
+    /// read from here, the pull request's from `pr_open_reached_ms`. A relaunch resets both.
     pub pr_open_since: Option<u64>,
     pub pr_open_reached_ms: Option<u64>,
     /// The run on that `resumed_from`: this run's own id for a session that pushes to a pull
@@ -1073,7 +1073,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 if matches!(to, Some(State::Triage | State::Building)) {
                     worked.since = Some(ms);
                 }
-                // The first time here since the last feedback relaunch: the issue is read from the report or the pass, the pull request from the pass.
+                // First here since a relaunch: the issue reads from the report, the PR from the pass
                 if to == Some(State::PrOpen) && seen.pr_open_since.is_none() {
                     let reached = seen.pass.as_ref().map_or(ms, |pass| pass.at_ms);
                     seen.pr_open_reached_ms = Some(reached);
