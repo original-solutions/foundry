@@ -16008,7 +16008,7 @@ mod a_busy_fleet_makes_the_gate_wait {
     const ROOM: u64 = 100_000_000_000;
 
     fn busy(rig: &mut Rig) {
-        rig.view = fleet(gate_machine(), 4, 0.1, ROOM, true).build();
+        rig.view = fleet(gate_machine(), 4, 1.5, ROOM, true).build();
     }
 
     fn roomy(rig: &mut Rig) {
@@ -16058,7 +16058,7 @@ mod a_busy_fleet_makes_the_gate_wait {
     }
 
     #[test]
-    fn every_machine_at_its_session_limit_makes_the_gate_wait_and_gives_the_slot_back() {
+    fn every_machine_at_its_load_limit_makes_the_gate_wait_and_gives_the_slot_back() {
         let (mut rig, run, _hub) = on();
         busy(&mut rig);
         let mut slots = open_slots();
@@ -16071,10 +16071,22 @@ mod a_busy_fleet_makes_the_gate_wait {
         )
         .unwrap();
         let reason = waits(step, "no machine can take the gate: ");
-        assert!(reason.contains("sessions 4 at limit 4"), "{reason}");
+        assert!(reason.contains("load 1.5 over limit 1.0"), "{reason}");
         assert_eq!(slots.gates_free, 1);
         nothing_was_counted_or_placed(&rig, &run);
         assert_eq!(step_count(&rig, &run, "gate-queued 1 review "), 1);
+    }
+
+    #[test]
+    fn a_machine_whose_every_session_is_an_idle_build_still_takes_the_gate_session() {
+        let (mut rig, run, _hub) = on();
+        rig.view = fleet(gate_machine(), 4, 0.1, ROOM, true).build();
+        rig.worker.on_create(Ok(gate_ws(1)));
+        rig.worker.on_start_session(Ok(gsession(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert!(has_step(&rig, &run, "gate-session-requested 1 1 "));
+        assert!(!has_step(&rig, &run, "gate-queued "));
+        assert!(!has_step(&rig, &run, "gate-could-not-run "));
     }
 
     #[test]
@@ -16090,24 +16102,24 @@ mod a_busy_fleet_makes_the_gate_wait {
     }
 
     #[test]
-    fn a_machine_without_review_gate_beside_one_at_its_session_limit_makes_it_wait() {
+    fn a_machine_without_review_gate_beside_one_at_its_load_limit_makes_it_wait() {
         let (mut rig, run, _hub) = on();
-        rig.view = fleet(gate_machine(), 4, 0.1, ROOM, true)
+        rig.view = fleet(gate_machine(), 4, 1.5, ROOM, true)
             .sample(sample(builder(), 0))
             .held(builder(), without_review_gate())
             .speaks(builder(), CREATE_LOGIN_SINCE)
             .build();
         let reason = waits(go(&rig, &run), "no machine can take the gate: ");
         assert!(reason.contains("no review-gate"), "{reason}");
-        assert!(reason.contains("sessions 4 at limit 4"), "{reason}");
+        assert!(reason.contains("load 1.5 over limit 1.0"), "{reason}");
         nothing_was_counted_or_placed(&rig, &run);
     }
 
     #[test]
-    fn a_machine_at_its_session_limit_beside_an_offline_one_makes_the_gate_wait() {
+    fn a_machine_at_its_load_limit_beside_an_offline_one_makes_the_gate_wait() {
         let (mut rig, run, _hub) = on();
         let away = MachineId::random();
-        rig.view = fleet(gate_machine(), 4, 0.1, ROOM, true)
+        rig.view = fleet(gate_machine(), 4, 1.5, ROOM, true)
             .sample(sample(away, 0))
             .held(away, gate_machine())
             .speaks(away, CREATE_LOGIN_SINCE)
@@ -16125,7 +16137,7 @@ mod a_busy_fleet_makes_the_gate_wait {
         )
         .unwrap();
         let reason = waits(step, "no machine can take the gate: ");
-        assert!(reason.contains("sessions 4 at limit 4"), "{reason}");
+        assert!(reason.contains("load 1.5 over limit 1.0"), "{reason}");
         nothing_was_counted_or_placed(&rig, &run);
     }
 
