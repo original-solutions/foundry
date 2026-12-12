@@ -1267,12 +1267,12 @@ impl FakeWorker {
         self
     }
 
-    /// Queues an answer for [`HostWorker::room`]; once none is left it answers `Ok`.
     pub fn takes_hosts(&self) -> &Self {
         self.lock().hosts = true;
         self
     }
 
+    /// Queues an answer for [`HostWorker::room`]; once none is left it answers `Ok`.
     pub fn on_room(&self, answer: Result<(), String>) -> &Self {
         self.lock().room.push_back(answer);
         self

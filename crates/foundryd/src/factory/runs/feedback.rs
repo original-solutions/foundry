@@ -301,9 +301,9 @@ use super::round::{
 };
 use super::start::FIRST_PROMPT_COUNT;
 use super::{
-    ActionPayload, Closing, ForwardPayload, Progress, RunContext, RunError, Stop, abandon,
+    ActionPayload, Closing, Forward, ForwardPayload, Progress, RunContext, RunError, Stop, abandon,
     apply_actions, closed_issue, end_own_merge, end_run, finish_decision, go_stuck,
-    moved_on_by_closing, pending_send, progress_from, recorded_decision, recorded_reason,
+    moved_on_by_closing, pending_forward, progress_from, recorded_decision, recorded_reason,
     session_id, settle_send, workspace_id,
 };
 use crate::factory::github::read::{
@@ -454,9 +454,7 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
         return skip(Skip::NotBuilding);
     }
     let mut seen = seen;
-    let mut pending = pending_send(&seen, "")
-        .filter(|key| key.starts_with("forward-"))
-        .map(str::to_owned);
+    let mut pending = pending_forward(&seen);
     if let Some(key) = &pending
         && (seen.owed_send().is_some() || seen.pr_reported || super::gating::gate_running(&events))
     {
@@ -680,15 +678,8 @@ impl Outgoing<'_> {
     /// The key `send_once` knows the message by.
     fn key(&self) -> String {
         match self {
-            Outgoing::Comment(comment) => format!("forward-comment {}", comment.id),
-            Outgoing::Edit(edit) => {
-                format!(
-                    "forward-body-edit {}",
-                    Step::BodyEditForwarded {
-                        edited_at: edit.edited_at.clone(),
-                    }
-                )
-            }
+            Outgoing::Comment(comment) => Forward::Comment(comment.id.clone()).key(),
+            Outgoing::Edit(edit) => Forward::BodyEdit(edit.edited_at.clone()).key(),
         }
     }
 }
@@ -1807,6 +1798,7 @@ mod tests {
     use foundry_proto::state::{SessionState, TerminalState};
     use serde_json::{Value, json};
 
+    use super::super::pending_send;
     use super::super::progress::{UNREACHABLE_FOR, read_progress};
     use super::super::testing::*;
     use super::*;

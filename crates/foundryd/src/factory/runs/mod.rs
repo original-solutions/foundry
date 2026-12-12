@@ -790,10 +790,14 @@ pub fn apply_actions(
                 let (Some(thread), Some(send)) = (&at.thread_id, &payload.send) else {
                     return Err(invalid(at, action));
                 };
+                let session = session_id(thread)?;
+                if let Some(forward) = pending_forward(&at.seen) {
+                    settle_send(ctx, &at.run, at.step, &mut at.seen, session, &forward)?;
+                }
                 send_once(
                     ctx,
                     at,
-                    session_id(thread)?,
+                    session,
                     send.message.clone(),
                     &format!("gate-failure {} {}", send.attempt, send.run_ordinal),
                 )?;
@@ -810,36 +814,32 @@ pub fn apply_actions(
                 let (Some(thread), Some(send)) = (&at.thread_id, &payload.forward) else {
                     return Err(invalid(at, action));
                 };
+                let forward = Forward::Comment(comment_id.clone());
                 send_once(
                     ctx,
                     at,
                     session_id(thread)?,
                     send.message.clone(),
-                    &format!("forward-comment {comment_id}"),
+                    &forward.key(),
                 )?;
-                ctx.record(
-                    &at.run,
-                    Event::CommentForwarded {
-                        comment_id: comment_id.clone(),
-                    },
-                    cause,
-                )?;
+                forward.record(ctx, &at.run, &mut at.seen, cause)?;
             }
             Action::ForwardBodyEdit => {
                 let (Some(thread), Some(send)) = (&at.thread_id, &payload.forward) else {
                     return Err(invalid(at, action));
                 };
-                let Some(step) = &send.step else {
+                let Some(Step::BodyEditForwarded { edited_at }) = &send.step else {
                     return Err(invalid(at, action));
                 };
+                let forward = Forward::BodyEdit(edited_at.clone());
                 send_once(
                     ctx,
                     at,
                     session_id(thread)?,
                     send.message.clone(),
-                    &format!("forward-body-edit {step}"),
+                    &forward.key(),
                 )?;
-                ctx.write_step(&at.run, step, cause)?;
+                forward.record(ctx, &at.run, &mut at.seen, cause)?;
             }
             Action::UpdateStatusComment => {
                 let machine = match at.machine.as_deref() {
@@ -876,6 +876,74 @@ pub(super) fn pending_send<'a>(seen: &'a Seen, key: &str) -> Option<&'a str> {
         .iter()
         .find(|(other, sent)| other.as_str() != key && sent.pending())
         .map(|(other, _)| other.as_str())
+}
+
+pub(super) fn pending_forward(seen: &Seen) -> Option<String> {
+    pending_send(seen, "")
+        .filter(|key| key.starts_with("forward-"))
+        .map(str::to_owned)
+}
+
+pub(super) enum Forward {
+    Comment(String),
+    BodyEdit(String),
+}
+
+impl Forward {
+    pub(super) fn key(&self) -> String {
+        match self {
+            Forward::Comment(comment_id) => format!("forward-comment {comment_id}"),
+            Forward::BodyEdit(edited_at) => format!(
+                "forward-body-edit {}",
+                Step::BodyEditForwarded {
+                    edited_at: edited_at.clone(),
+                }
+            ),
+        }
+    }
+
+    fn of_key(key: &str) -> Option<Self> {
+        if let Some(comment_id) = key.strip_prefix("forward-comment ") {
+            return Some(Forward::Comment(comment_id.to_owned()));
+        }
+        match Step::parse(key.strip_prefix("forward-body-edit ")?) {
+            Step::BodyEditForwarded { edited_at } => Some(Forward::BodyEdit(edited_at)),
+            _ => None,
+        }
+    }
+
+    fn record(
+        &self,
+        ctx: &RunContext<'_>,
+        run: &RunId,
+        seen: &mut Seen,
+        cause: &Cause,
+    ) -> Result<(), RunError> {
+        match self {
+            Forward::Comment(comment_id) => {
+                ctx.record(
+                    run,
+                    Event::CommentForwarded {
+                        comment_id: comment_id.clone(),
+                    },
+                    cause,
+                )?;
+                seen.forwarded.insert(comment_id.clone());
+            }
+            Forward::BodyEdit(edited_at) => {
+                ctx.write_step(
+                    run,
+                    &Step::BodyEditForwarded {
+                        edited_at: edited_at.clone(),
+                    },
+                    cause,
+                )?;
+                seen.body_edits.insert(edited_at.clone());
+            }
+        }
+        seen.idle_forward_wait = None;
+        Ok(())
+    }
 }
 
 /// Records that the message under `key` is known typed: the step `send-typed <key>`, written
@@ -924,21 +992,8 @@ pub(super) fn settle_send(
     if turn.prompts > sent.count {
         record_send_typed(ctx, run, step, key)?;
         sent.typed = true;
-        if let Some(comment_id) = key.strip_prefix("forward-comment ") {
-            ctx.record(
-                run,
-                Event::CommentForwarded {
-                    comment_id: comment_id.to_owned(),
-                },
-                &Cause::new(step, "comment-forwarded"),
-            )?;
-            seen.forwarded.insert(comment_id.to_owned());
-        }
-        if let Some(edit) = key.strip_prefix("forward-body-edit ").map(Step::parse) {
-            ctx.write_step(run, &edit, &Cause::new(step, "body-edit-forwarded"))?;
-            if let Step::BodyEditForwarded { edited_at } = edit {
-                seen.body_edits.insert(edited_at);
-            }
+        if let Some(forward) = Forward::of_key(key) {
+            forward.record(ctx, run, seen, &Cause::new(step, "send-typed"))?;
         }
         return Ok(true);
     }
@@ -974,19 +1029,11 @@ pub(super) fn settle_send(
 /// `apply_actions` makes at most one send per session per call.
 fn send_once(
     ctx: &RunContext<'_>,
-    at: &mut Progress,
+    at: &Progress,
     session: SessionId,
     message: Message,
     key: &str,
 ) -> Result<(), RunError> {
-    if key.starts_with("gate-failure ")
-        && let Some(forward) = pending_send(&at.seen, key)
-            .filter(|pending| pending.starts_with("forward-"))
-            .map(str::to_owned)
-    {
-        settle_send(ctx, &at.run, at.step, &mut at.seen, session, &forward)?;
-    }
-    let at = &*at;
     let before = at.seen.sends.get(key);
     if before.is_some_and(|sent| sent.typed) {
         return Ok(());
@@ -3375,11 +3422,11 @@ mod tests {
         #[test]
         fn a_send_answered_ok_with_no_delivery_line_is_not_typed_again() {
             let (mut rig, run, payload, actions) = forward_rig(3);
-            let mut at = progress(&rig, &run, State::Building);
+            let at = progress(&rig, &run, State::Building);
             rig.worker.on_send(Ok(4));
             send_once(
                 &rig.ctx(),
-                &mut at,
+                &at,
                 session_id(SESSION).unwrap(),
                 payload.forward.clone().unwrap().message,
                 "forward-comment c1",
@@ -3722,10 +3769,10 @@ mod tests {
                 prompts: Some(3),
             }));
             assert!(forward(&rig, &run, &payload, &actions).is_err());
-            let mut at = progress(&rig, &run, State::Building);
+            let at = progress(&rig, &run, State::Building);
             match send_once(
                 &rig.ctx(),
-                &mut at,
+                &at,
                 session_id(SESSION).unwrap(),
                 payload.forward.clone().unwrap().message,
                 "result-line-reminder 1",
@@ -3739,10 +3786,10 @@ mod tests {
             assert!(rig.names(&run).contains(&"comment_forwarded".to_string()));
             set_prompts(&mut rig, 4);
             rig.worker.on_send(Ok(4));
-            let mut at = progress(&rig, &run, State::Building);
+            let at = progress(&rig, &run, State::Building);
             send_once(
                 &rig.ctx(),
-                &mut at,
+                &at,
                 session_id(SESSION).unwrap(),
                 payload.forward.clone().unwrap().message,
                 "result-line-reminder 1",
@@ -3800,11 +3847,11 @@ mod tests {
                 reason: "timed out".into(),
                 prompts: Some(3),
             }));
-            let mut at = progress(&rig, &run, State::Building);
+            let at = progress(&rig, &run, State::Building);
             assert!(
                 send_once(
                     &rig.ctx(),
-                    &mut at,
+                    &at,
                     session_id(SESSION).unwrap(),
                     payload.forward.clone().unwrap().message,
                     "forward-body-edit body-edit-forwarded 2026-10-04T10:15:00Z",
@@ -3859,11 +3906,11 @@ mod tests {
                 reason: "timed out".into(),
                 prompts: Some(3),
             }));
-            let mut at = progress(&rig, &run, State::Building);
+            let at = progress(&rig, &run, State::Building);
             assert!(
                 send_once(
                     &rig.ctx(),
-                    &mut at,
+                    &at,
                     session_id(SESSION).unwrap(),
                     payload.forward.clone().unwrap().message,
                     "result-line-reminder 1",
@@ -3903,20 +3950,20 @@ mod tests {
         fn a_send_known_typed_is_not_sent_again() {
             let (rig, run, payload, _) = forward_rig(3);
             let message = payload.forward.clone().unwrap().message;
-            let mut at = progress(&rig, &run, State::Building);
+            let at = progress(&rig, &run, State::Building);
             rig.worker.on_send(Ok(3));
             send_once(
                 &rig.ctx(),
-                &mut at,
+                &at,
                 session_id(SESSION).unwrap(),
                 message.clone(),
                 "forward-comment c1",
             )
             .unwrap();
-            let mut at = progress(&rig, &run, State::Building);
+            let at = progress(&rig, &run, State::Building);
             send_once(
                 &rig.ctx(),
-                &mut at,
+                &at,
                 session_id(SESSION).unwrap(),
                 message,
                 "forward-comment c1",
