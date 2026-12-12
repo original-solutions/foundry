@@ -603,6 +603,15 @@ pub fn review_session_first(report: &str) -> Message {
     }
 }
 
+pub fn review_session_again(report: &str) -> Message {
+    Message {
+        line: format!(
+            "The review round has moved on. Read its live report, {report}, again and reply with the report's last line. Edit no file and make no commit."
+        ),
+        body: None,
+    }
+}
+
 /// The one message the factory sends into a session whose run ended with no result line. Its
 /// own fixed words, with no session or issue text in it.
 pub const RESULT_LINE_REMINDER: &str = "Your last reply had no result line. If your work is still in progress, finish it. End your reply with one of these lines as the last line: FACTORY-DONE: <PR URL>, FACTORY-STOP: needs-info (after your numbered questions) or FACTORY-STOP: stuck.";
@@ -3779,6 +3788,38 @@ mod review_session_first {
             message.line
         );
         let lower = message.line.to_lowercase();
+        for word in ["token", "github", "title", "review-round", "post"] {
+            assert!(!lower.contains(word), "{word} in {}", message.line);
+        }
+        assert!(lower.contains("edit no file"), "{}", message.line);
+        assert!(lower.contains("make no commit"), "{}", message.line);
+    }
+}
+
+#[cfg(test)]
+mod review_session_again {
+    use super::*;
+
+    #[test]
+    fn it_asks_for_the_live_report_again_and_names_nothing_secret() {
+        let message = review_session_again(".factory/review-out/report.md");
+        assert!(message.body.is_none());
+        assert!(
+            message.line.chars().count() <= LINE_LIMIT,
+            "{}",
+            message.line
+        );
+        assert!(
+            message.line.contains(".factory/review-out/report.md"),
+            "{}",
+            message.line
+        );
+        assert_ne!(
+            message.line,
+            review_session_first(".factory/review-out/report.md").line
+        );
+        let lower = message.line.to_lowercase();
+        assert!(lower.contains("again"), "{}", message.line);
         for word in ["token", "github", "title", "review-round", "post"] {
             assert!(!lower.contains(word), "{word} in {}", message.line);
         }
