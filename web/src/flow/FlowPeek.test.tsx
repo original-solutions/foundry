@@ -83,7 +83,7 @@ async function peek(card: Placed, opts: { connected?: boolean; here?: string; on
   const shown = await renderApp(
     withFleet(
       <Shell.Provider value={noShell}>
-        <FlowPeek card={card} projects={projects} machines={[studio, elsewhere]} here={opts.here ?? ME} onClose={onClose} />
+        <FlowPeek card={card} projects={projects} here={opts.here ?? ME} onClose={onClose} />
       </Shell.Provider>,
       { connected: opts.connected ?? true },
     ),
@@ -143,6 +143,25 @@ describe("flow peek header", () => {
     expect(reached).not.toHaveBeenCalled();
   });
 
+  it("leaves Esc to a text box outside it", async () => {
+    const onClose = vi.fn();
+    await peek(placed(), { onClose });
+    const box = document.createElement("input");
+    document.body.append(box);
+    fireEvent.keyDown(box, { key: "Escape" });
+    box.remove();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("leaves Esc to the Stop confirm it opened", async () => {
+    const onClose = vi.fn();
+    const { drawer } = await peek(runCard({ step: "building" }, "building"), { onClose });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Stop" }));
+    const confirm = await screen.findByRole("dialog");
+    fireEvent.keyDown(confirm, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("closes on Esc pressed on the board", async () => {
     const onClose = vi.fn();
     await peek(placed(), { onClose });
@@ -152,17 +171,21 @@ describe("flow peek header", () => {
 });
 
 describe("flow peek stage track", () => {
-  const cases: [string, string, Column, string][] = [
-    ["claimed", "Claimed", "building", "Claimed"],
-    ["triage", "Claimed", "building", "Claimed"],
-    ["building", "Built", "building", "Built"],
-    ["building", "Gate", "gate", "Gate"],
-    ["pr-open", "Gate", "gate", "Gate"],
-    ["pr-open", "Merge", "merge", "Merge"],
+  const cases: [string, boolean, Column, string][] = [
+    ["claimed", false, "building", "Claimed"],
+    ["triage", false, "building", "Claimed"],
+    ["building", false, "building", "Built"],
+    ["building", false, "gate", "Gate"],
+    ["pr-open", true, "gate", "Gate"],
+    ["pr-open", false, "merge", "Merge"],
+    ["pr-open", false, "need", "Merge"],
+    ["pr-open", true, "need", "Gate"],
+    ["building", false, "need", "Built"],
+    ["claimed", false, "need", "Claimed"],
   ];
 
-  it.each(cases)("for step %s current is %s in the %s column", async (step, current, column) => {
-    await peek(runCard({ step }, column));
+  it.each(cases)("for step %s gating %s in the %s column current is %s", async (step, gating, column, current) => {
+    await peek(runCard({ step, gating }, column));
     const order = ["Claimed", "Built", "Gate", "Merge"];
     const at = order.indexOf(current);
     order.forEach((name, i) => {
@@ -278,11 +301,13 @@ describe("flow peek workspace", () => {
   it("says read-only while the gate runs", async () => {
     await peek(runCard({ step: "pr-open", gating: true, holds_gate: true }, "gate"));
     expect(screen.getByText("read-only while the gate runs")).toBeDefined();
+    expect(panes.seen.at(-1)).toMatchObject({ readOnly: true });
   });
 
   it("does not say read-only before the run gates", async () => {
     await peek(runCard({ step: "building" }, "building"));
     expect(screen.queryByText("read-only while the gate runs")).toBeNull();
+    expect(panes.seen.at(-1)).toMatchObject({ readOnly: false });
   });
 
   it("says No workspace on this fleet with no rows for a run with no workspace here", async () => {

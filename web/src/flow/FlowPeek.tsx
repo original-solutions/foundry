@@ -4,13 +4,14 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { LiveRun, Project } from "../api";
 import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
-import { branchOf, type MachineView } from "../fleet";
+import { branchOf } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
+import { typing } from "../shortcut";
 import { useNow } from "../StepsPanel";
 import { TerminalPane } from "../TerminalPane";
 import { StopDialog } from "./CardMenu";
-import { Head, liveOf, rowLook, titleOf } from "./FlowCard";
+import { Head, leadOf, liveOf, rowLook, titleOf } from "./FlowCard";
 import {
   LucideLoader,
   LucideMaximize2,
@@ -35,8 +36,8 @@ const clock = (ms: number) => {
 };
 
 function currentStage(card: Placed, live: LiveRun): number {
-  if (card.column === "merge") return 3;
-  if (card.column === "gate") return 2;
+  if (live.gating === true || card.column === "gate") return 2;
+  if (live.step === "pr-open" || card.column === "merge") return 3;
   return live.step === "claimed" || live.step === "triage" ? 0 : 1;
 }
 
@@ -124,9 +125,7 @@ function TerminalRows({
   gating: boolean;
 }) {
   const now = useNow(30_000);
-  const [open, setOpen] = useState(
-    card.lead?.terminal ?? card.terminals[0]?.terminal,
-  );
+  const [open, setOpen] = useState(leadOf(card));
   return (
     <ul aria-label="Terminals" className="flex flex-col gap-1.5">
       {card.terminals.map((terminal) => {
@@ -183,6 +182,7 @@ function TerminalRows({
                   }
                   changesOf={terminal.workspace}
                   look="flow"
+                  readOnly={gating}
                 />
                 <div className="flex items-center gap-3 border-t border-(--flow-border) px-3 py-2 text-xs">
                   {gating && (
@@ -246,7 +246,6 @@ export function FlowPeek({
 }: {
   card: Placed;
   projects: Project[];
-  machines: MachineView[];
   here: string | undefined;
   onClose: () => void;
 }) {
@@ -255,7 +254,7 @@ export function FlowPeek({
   const [stopping, setStopping] = useState(false);
   const live = liveOf(card);
   const first = card.workspaces[0];
-  const lead = card.lead?.terminal ?? card.terminals[0]?.terminal;
+  const lead = leadOf(card);
   const stoppable =
     card.kind === "run" && live !== undefined && card.issue !== undefined;
 
@@ -266,6 +265,7 @@ export function FlowPeek({
       if (
         event.key !== "Escape" ||
         event.defaultPrevented ||
+        typing(event.target) ||
         inDialog(event.target) ||
         document.querySelector("[role=dialog]")
       )

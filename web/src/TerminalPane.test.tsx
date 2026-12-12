@@ -950,18 +950,24 @@ describe("TerminalPane in the Flow peek's look", () => {
     expect(screenOps.focused).toBe(false);
   });
 
-  it("takes one row for an empty screen", () => {
-    peek();
-    expect(screenOps.term?.rows).toBe(1);
+  const box = () => screen.getByTestId("terminal-pane").querySelector(".px-3.py-2\\.5 > div") as HTMLElement;
+  const shownRows = () => box().style.height;
+
+  it("shows one 18 px row for an empty screen, and attaches the terminal at 12 rows", () => {
+    const { socket } = peek();
+    expect(shownRows()).toBe("18px");
+    expect(box().className).toContain("overflow-hidden");
+    expect(screenOps.term?.rows).toBe(12);
     expect(screenOps.term?.cols).toBe(72);
+    expect(socket.url).toContain("cols=72&rows=12");
   });
 
-  it("takes as many rows as the written lines", () => {
+  it("shows as many rows as the written lines", () => {
     const { socket } = peek();
     act(() => socket.open());
     screenOps.rows = lines(4);
     act(() => socket.deliver(bytes("four lines")));
-    expect(screenOps.term?.rows).toBe(4);
+    expect(shownRows()).toBe("72px");
   });
 
   it("does not count a blank line after the last written one", () => {
@@ -969,7 +975,7 @@ describe("TerminalPane in the Flow peek's look", () => {
     act(() => socket.open());
     screenOps.rows = [...lines(4), "   "];
     act(() => socket.deliver(bytes("four lines and a blank")));
-    expect(screenOps.term?.rows).toBe(4);
+    expect(shownRows()).toBe("72px");
   });
 
   it("stops at 12 rows", () => {
@@ -977,19 +983,41 @@ describe("TerminalPane in the Flow peek's look", () => {
     act(() => socket.open());
     screenOps.rows = lines(20);
     act(() => socket.deliver(bytes("twenty lines")));
-    expect(screenOps.term?.rows).toBe(12);
+    expect(shownRows()).toBe("216px");
   });
 
-  it("shrinks when a rewrite clears lines, and tells the terminal its new size", () => {
+  it("shrinks when a rewrite clears lines, and never tells the terminal a size but 12 rows", () => {
     const { socket } = peek();
     act(() => socket.open());
     screenOps.rows = lines(6);
     act(() => socket.deliver(bytes("six lines")));
-    expect(screenOps.term?.rows).toBe(6);
+    expect(shownRows()).toBe("108px");
     screenOps.rows = [...lines(2), "", "", "", ""];
     act(() => socket.deliver(bytes("cleared")));
-    expect(screenOps.term?.rows).toBe(2);
+    expect(shownRows()).toBe("36px");
+    expect(screenOps.term?.rows).toBe(12);
     act(() => screenOps.resized?.());
-    expect(socket.sent.at(-1)).toBe(JSON.stringify({ type: "resize", cols: 72, rows: 2 }));
+    const sizes = socket.sent.filter((m): m is string => typeof m === "string").map((m) => JSON.parse(m) as { rows: number });
+    expect(sizes.length).toBeGreaterThan(0);
+    for (const size of sizes) expect(size.rows).toBe(12);
+  });
+
+  it("rounds lineHeight up so a row is at least 18 px", () => {
+    screenOps.charHeight = 9;
+    peek();
+    expect(screenOps.options?.lineHeight).toBe(2.001);
+  });
+
+  it("sends nothing typed while read-only", () => {
+    const client = new QueryClient();
+    render(<TerminalPane id="t1" running={true} name="claude" here look="flow" readOnly />, {
+      wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    });
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    const before = socket.sent.length;
+    act(() => screenOps.typed?.("y"));
+    expect(socket.sent.length).toBe(before);
+    expect(screenOps.options?.disableStdin).toBe(true);
   });
 });

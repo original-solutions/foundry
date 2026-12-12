@@ -39,6 +39,7 @@ export const TerminalPane = memo(function TerminalPane({
   changesOf,
   onFile,
   look,
+  readOnly = false,
 }: {
   id: string;
   running: boolean | undefined;
@@ -53,10 +54,17 @@ export const TerminalPane = memo(function TerminalPane({
   changesOf?: string;
   onFile?: (path: string) => void;
   look?: "flow";
+  readOnly?: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const shown = useRef<{ term: Terminal; size: () => void } | null>(null);
   const flow = look === "flow";
+  const reading = useRef(readOnly);
+  useEffect(() => {
+    reading.current = readOnly;
+    const term = shown.current?.term;
+    if (term) term.options.disableStdin = readOnly;
+  }, [readOnly]);
   const termNow = useCallback(() => shown.current?.term, []);
   const [status, setStatus] = useState<{ text: string; ended?: true } | null>(null);
   const actions = useTerminalActions();
@@ -80,7 +88,7 @@ export const TerminalPane = memo(function TerminalPane({
       leave: () => setPeek(null),
     };
     const face = flow ? { fontSize: 11, fontFamily: "JetBrains Mono", theme: FLOW_THEME } : { fontSize: 13, fontFamily: "ui-monospace, Menlo, monospace" };
-    const term = new Terminal({ cursorBlink: true, ...face, scrollback: SCROLLBACK_LINES, allowProposedApi: true, linkHandler });
+    const term = new Terminal({ cursorBlink: true, ...face, ...(reading.current && { disableStdin: true }), scrollback: SCROLLBACK_LINES, allowProposedApi: true, linkHandler });
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host.current!);
@@ -91,7 +99,7 @@ export const TerminalPane = memo(function TerminalPane({
     } catch {
     }
     if (flow) rowHeight(term);
-    const size = flow ? () => tail(term, fit) : () => fit.fit();
+    const size = flow ? () => tail(term, fit, host.current!) : () => fit.fit();
     size();
     shown.current = { term, size };
 
@@ -187,6 +195,7 @@ export const TerminalPane = memo(function TerminalPane({
     };
 
     const typed = term.onData((data) => {
+      if (reading.current) return;
       if (socket?.readyState === WebSocket.OPEN) socket.send(encoder.encode(data));
     });
     const resized = term.onResize(sendSize);
@@ -297,7 +306,7 @@ export const TerminalPane = memo(function TerminalPane({
       }}
     >
       <div className={flow ? "relative px-3 py-2.5" : "relative min-h-0 flex-1 p-2"}>
-        <div ref={host} className={flow ? undefined : "h-full"} />
+        <div ref={host} className={flow ? "overflow-hidden" : "h-full"} />
         {finding > 0 && <FindBar key={id} term={termNow} name={name ?? "terminal"} ask={finding} onClose={onFindClose} />}
         {dragging !== null && <DropOverlay name={name ?? "terminal"} count={dragging} refusal={refusal} />}
         {sending && <SendingChip names={sending} />}
@@ -354,10 +363,10 @@ function rowHeight(term: Terminal) {
   if (char > 0) term.options.lineHeight = Math.ceil(((FLOW_ROW_PX + 0.001) / char) * 1000) / 1000;
 }
 
-function tail(term: Terminal, fit: FitAddon) {
+function tail(term: Terminal, fit: FitAddon, box: HTMLElement) {
   const cols = fit.proposeDimensions()?.cols ?? term.cols;
-  const rows = written(term);
-  if (cols !== term.cols || rows !== term.rows) term.resize(cols, rows);
+  if (cols !== term.cols || term.rows !== FLOW_MAX_ROWS) term.resize(cols, FLOW_MAX_ROWS);
+  box.style.height = `${written(term) * FLOW_ROW_PX}px`;
 }
 
 function written(term: Terminal): number {

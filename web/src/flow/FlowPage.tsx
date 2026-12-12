@@ -8,7 +8,7 @@ import type { MachineView } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { Launchpad } from "../Launchpad";
 import { useShell } from "../pages";
-import { FlowCard } from "./FlowCard";
+import { FlowCard, leadOf } from "./FlowCard";
 import { FlowColumn } from "./FlowColumn";
 import { FlowPeek } from "./FlowPeek";
 import { type Column, COLUMNS, type FlowCard as Placed, headers } from "./place";
@@ -27,8 +27,6 @@ const LOOK: Record<Column, { name: string; label: string; dot: string; shown?: n
 };
 
 const hasPeek = (card: Placed) => card.kind === "run" || card.kind === "manual";
-
-const leadOf = (card: Placed) => card.lead?.terminal ?? card.terminals[0]?.terminal;
 
 function boardKey(event: KeyboardEvent): boolean {
   if (event.metaKey || event.ctrlKey || event.altKey || typing(event.target)) return false;
@@ -200,7 +198,7 @@ export function FlowPage({
           )}
         </div>
       </div>
-      {peekOpen && selected && hasPeek(selected) && <FlowPeek key={selected.key} card={selected} projects={settings.projects} machines={machines} here={here} onClose={closePeek} />}
+      {peekOpen && selected && hasPeek(selected) && <FlowPeek key={selected.key} card={selected} projects={settings.projects} here={here} onClose={closePeek} />}
     </div>
   );
 }

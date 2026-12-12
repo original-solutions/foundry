@@ -1056,6 +1056,18 @@ describe("selecting a card and the peek", () => {
     expect(selected()).toEqual(["one"]);
   });
 
+  it("counts the cards a column shows once opened when J moves through it", async () => {
+    const many = Array.from({ length: 7 }, (_, i) => ready(10 + i));
+    await showFlow(fleet({ factory: { p1: status("p1", { runs: [holding(1, ME, { title: "one" })], ready: many }) } }));
+    fireEvent.click(screen.getByRole("button", { name: "2 more ready" }));
+    for (let i = 0; i < 6; i++) press("j");
+    expect(selected()).toEqual(["issue 15"]);
+    press("j");
+    expect(selected()).toEqual(["issue 16"]);
+    press("j");
+    expect(selected()).toEqual(["one"]);
+  });
+
   it("ignores the keys in the New task box", async () => {
     await showBoard();
     fireEvent.click(card("one"));

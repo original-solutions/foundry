@@ -30,6 +30,8 @@ const SESSION: Record<SessionState, { label: string; dot: string; text: string }
 
 const SHELL: Record<TerminalState, string> = { running: "Open", exited: "Ended", unreachable: "Unreachable" };
 
+export const leadOf = (card: Placed) => card.lead?.terminal ?? card.terminals[0]?.terminal;
+
 export const liveOf = (card: Placed): LiveRun | undefined => (card.run && card.run.held === undefined ? card.run.item : undefined);
 
 function Row({ dot, name, nameLook = "text-(--flow-text)", label, labelLook, model, age }: { dot: string; name: string; nameLook?: string; label: string; labelLook: string; model?: string; age?: string }) {
