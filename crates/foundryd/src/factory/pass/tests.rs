@@ -15648,7 +15648,7 @@ mod pass_routing_recovery {
     }
 
     #[test]
-    fn a_run_whose_report_queues_its_gate_for_a_slot_still_forwards_a_comment() {
+    fn a_run_whose_report_queues_its_gate_for_a_slot_forwards_no_comment_in_the_same_pass() {
         let mut rig = Rig::new();
         rig.fleet_settings(|f| f.max_gates = 1);
         let fleet = rig.book.ticket(other_project());
@@ -15678,7 +15678,7 @@ mod pass_routing_recovery {
             .iter()
             .filter(|args| args.iter().any(|a| a.contains("issues/5/comments?since=")))
             .count();
-        assert_eq!(activity_reads, 1, "{said}");
+        assert_eq!(activity_reads, 0, "{said}");
     }
 
     fn book_refreshed_by(rig: &mut Rig, lose: impl FnOnce(&mut Rig)) {
