@@ -15545,6 +15545,8 @@ mod review_session {
             }
             let events = flow.rig.events(&flow.run);
             assert_eq!(step, GateStep::SentBack { attempt: 1 }, "{events:?}");
+            flow.hub.set_head(MOVED);
+            flow.hub.set_tip(BRANCH, MOVED);
             let g = k + 1;
             flow.rig.worker.on_create(Ok(gate_ws(g)));
             flow.rig.worker.on_start_session(Ok(gsession(g)));
