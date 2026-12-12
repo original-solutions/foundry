@@ -4747,7 +4747,11 @@ mod unsettle {
                 .stop_before_record
                 .store(true, Ordering::SeqCst);
             assert!(unsettle(&f, old).await.is_err());
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            let body = marker_body(&f);
+            until("the replacement's terminal to exit", || {
+                exited(&f, body.terminal)
+            })
+            .await;
 
             restart(&mut f).await;
 
@@ -5019,6 +5023,157 @@ mod unsettle {
             assert!(replacements(&f, old).is_empty());
             assert_eq!(markers(&f), 1);
             assert_eq!(open_terminals(&f), 1);
+        }
+
+        fn exited(f: &Fixture, terminal: TerminalId) -> bool {
+            f.store
+                .lock()
+                .unwrap()
+                .terminal(terminal)
+                .unwrap()
+                .is_some_and(|t| has_ended(&t))
+        }
+
+        fn remove_markers(f: &Fixture) {
+            for name in resume_files(f) {
+                std::fs::remove_file(sessions_dir(f).join(name)).unwrap();
+            }
+        }
+
+        #[tokio::test]
+        async fn a_retry_on_the_first_of_two_chained_resumes_starts_nothing() {
+            let f = Fixture::new(WAITS).await;
+            let first = settled(&f, ended(&f));
+            stopped_half_way(&f, first).await;
+            let middle = replacements(&f, first)[0].body.clone();
+            assert!(!stored(&f, first).deleted);
+            put(
+                &f,
+                f.me,
+                false,
+                Session {
+                    state: SessionState::Finished,
+                    since: Some(now_ms()),
+                    ..middle.clone()
+                },
+            );
+
+            let last = started(unsettle(&f, middle.id).await);
+
+            assert_cleared_and_deleted(&f, middle.id);
+            assert_eq!(live_replacements(&f, middle.id).len(), 1);
+            assert_eq!(live_replacements(&f, middle.id)[0].body.terminal, last);
+            assert_cleared_and_deleted(&f, first);
+            assert!(matches!(
+                never_started(&f, first).await,
+                Ok(Unsettled::Unknown)
+            ));
+            assert_eq!(open_terminals(&f), 1);
+        }
+
+        #[tokio::test]
+        async fn a_recorded_replacement_that_nothing_follows_is_taken_up_by_a_retry() {
+            let f = Fixture::new(WAITS).await;
+            let old = settled(&f, ended(&f));
+            let body = stopped_before_record(&f, old).await;
+            put(&f, f.me, false, body.clone());
+            remove_markers(&f);
+            assert!(f.sessions.inner.live(body.id).is_none());
+
+            let terminal = started(never_started(&f, old).await);
+
+            assert_eq!(terminal, body.terminal);
+            assert_cleared_and_deleted(&f, old);
+            assert!(f.sessions.inner.live(body.id).is_some());
+            assert_eq!(open_terminals(&f), 1);
+        }
+
+        #[tokio::test]
+        async fn a_retry_ends_a_leftover_marker_whose_claude_has_exited() {
+            let f = Fixture::new("- exit: 1\n").await;
+            let old = settled(&f, ended(&f));
+            let body = stopped_before_record(&f, old).await;
+            until("the replacement's terminal to exit", || {
+                exited(&f, body.terminal)
+            })
+            .await;
+
+            let terminal = started(never_started(&f, old).await);
+
+            assert_eq!(terminal, body.terminal);
+            assert_cleared_and_deleted(&f, old);
+            until("the replacement to end", || {
+                f.state(body.id).is_some_and(SessionState::is_ended)
+            })
+            .await;
+            assert_eq!(markers(&f), 0);
+        }
+
+        #[tokio::test]
+        async fn a_half_done_resume_in_a_workspace_archived_since_is_still_handed_over() {
+            let f = Fixture::new(WAITS).await;
+            let body = ended(&f);
+            let workspace = body.workspace;
+            let old = settled(&f, body);
+            stopped_half_way(&f, old).await;
+            let new = replacements(&f, old)[0].body.clone();
+            archive(&f, workspace);
+
+            let terminal = started(never_started(&f, old).await);
+
+            assert_eq!(terminal, new.terminal);
+            assert_cleared_and_deleted(&f, old);
+            assert_eq!(live_replacements(&f, old).len(), 1);
+        }
+
+        #[tokio::test]
+        async fn a_half_done_resume_past_its_seven_days_is_still_handed_over() {
+            let f = Fixture::new(WAITS).await;
+            let old = settled(&f, ended(&f));
+            stopped_half_way(&f, old).await;
+            let new = replacements(&f, old)[0].body.clone();
+            let window = u64::try_from(crate::sessions::expiry::SETTLED_FOR.as_millis()).unwrap();
+            put(
+                &f,
+                f.me,
+                false,
+                Session {
+                    since: Some(now_ms() - window - 60_000),
+                    ..stored(&f, old).body
+                },
+            );
+
+            let terminal = started(never_started(&f, old).await);
+
+            assert_eq!(terminal, new.terminal);
+            assert_cleared_and_deleted(&f, old);
+            assert_eq!(live_replacements(&f, old).len(), 1);
+        }
+
+        #[tokio::test]
+        async fn a_marker_that_cannot_be_read_at_the_restart_is_kept_for_a_retry() {
+            let mut f = Fixture::new(WAITS).await;
+            let old = settled(&f, ended(&f));
+            let body = stopped_before_record(&f, old).await;
+            let marker = sessions_dir(&f).join(format!("{}.resumed", body.id));
+            std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::read(&marker).is_ok() {
+                std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o600)).unwrap();
+                return;
+            }
+
+            restart(&mut f).await;
+
+            assert_eq!(markers(&f), 1);
+            assert!(f.given_file(body.id).exists());
+            std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+            let terminal = started(never_started(&f, old).await);
+
+            assert_eq!(terminal, body.terminal);
+            assert_cleared_and_deleted(&f, old);
+            assert_eq!(markers(&f), 0);
+            assert!(f.sessions.inner.live(body.id).is_some());
         }
     }
 }
