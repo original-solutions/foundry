@@ -2223,6 +2223,15 @@ impl Gate<'_, '_> {
                 let Some(state) = state else {
                     return self.stuck("session-gone", Stop::new(SESSION_GONE));
                 };
+                let mut log = log;
+                for &attempt in &seen.sent_back_attempts {
+                    if Self::session_open(&log, attempt) {
+                        if let Some(step) = self.drop_session(attempt, &log)? {
+                            return Ok(step);
+                        }
+                        (_, log) = self.fresh()?;
+                    }
+                }
                 if busy(state, &seen, shown) || turn.is_none() || !seen.pr_reported {
                     return Ok(GateStep::NotReady);
                 }
