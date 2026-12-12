@@ -1380,6 +1380,230 @@ mod restore {
         assert!(gone.folder.join("kept.txt").exists());
         assert_eq!(git(&gone.folder, &["rev-parse", "HEAD"]), gone.tip);
     }
+
+    #[tokio::test]
+    async fn a_failed_record_write_leaves_a_half_done_worktree_and_its_files_in_place() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "halfway-unwritten").await;
+        git(
+            &gone.clone,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--",
+                gone.folder.to_str().unwrap(),
+                &gone.branch,
+            ],
+        );
+        std::fs::write(gone.folder.join("kept.txt"), "k").unwrap();
+        setup.store.lock().unwrap().refuse_writes(true);
+
+        let error = restore(&setup, gone.id, &gone.folder).await.unwrap_err();
+
+        setup.store.lock().unwrap().refuse_writes(false);
+        assert!(matches!(error, WorkspaceError::Store(_)), "{error:?}");
+        assert!(gone.folder.join("kept.txt").exists());
+        let worktrees = git(&gone.clone, &["worktree", "list", "--porcelain"]);
+        assert!(worktrees.contains(&gone.id.to_string()), "{worktrees}");
+        assert!(
+            worktrees.contains(&format!("branch refs/heads/{}", gone.branch)),
+            "{worktrees}"
+        );
+        assert_eq!(
+            git(
+                &gone.clone,
+                &["rev-parse", &format!("refs/heads/{}", gone.branch)]
+            ),
+            gone.tip
+        );
+        assert_eq!(setup.record(gone.id).unwrap(), gone.record);
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_is_a_worktree_on_another_branch_or_detached_is_refused() {
+        for detached in [false, true] {
+            let setup = Setup::new();
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            let gone = archived(&setup, &remote, "reused").await;
+            let folder = gone.folder.to_str().unwrap();
+            if detached {
+                git(
+                    &gone.clone,
+                    &[
+                        "worktree",
+                        "add",
+                        "-q",
+                        "--detach",
+                        "--",
+                        folder,
+                        gone.tip.trim(),
+                    ],
+                );
+            } else {
+                git(
+                    &gone.clone,
+                    &[
+                        "worktree",
+                        "add",
+                        "-q",
+                        "-b",
+                        "other",
+                        "--",
+                        folder,
+                        gone.tip.trim(),
+                    ],
+                );
+            }
+            std::fs::write(gone.folder.join("mine.txt"), "m").unwrap();
+            let head = git(&gone.folder, &["rev-parse", "HEAD"]);
+            let on = git(&gone.folder, &["branch", "--show-current"]);
+
+            assert_eq!(
+                refused(&setup, &gone, Some(&gone.folder)).await,
+                Refusal::FolderTaken,
+                "detached: {detached}"
+            );
+            assert_eq!(git(&gone.folder, &["rev-parse", "HEAD"]), head);
+            assert_eq!(git(&gone.folder, &["branch", "--show-current"]), on);
+            assert!(gone.folder.join("mine.txt").exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_worktree_git_lists_on_another_branch_whose_folder_was_removed_is_refused() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "vanished").await;
+        git(
+            &gone.clone,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "other",
+                "--",
+                gone.folder.to_str().unwrap(),
+                gone.tip.trim(),
+            ],
+        );
+        std::fs::remove_dir_all(&gone.folder).unwrap();
+
+        assert_eq!(
+            refused(&setup, &gone, Some(&gone.folder)).await,
+            Refusal::FolderTaken
+        );
+        assert!(!gone.folder.exists());
+    }
+
+    #[tokio::test]
+    async fn a_workspace_another_machine_owns_is_unknown_to_a_restore_and_left_alone() {
+        let setup = Setup::new();
+        let peer = MachineId::random();
+        let id = WorkspaceId::random();
+        let project = ProjectId::random();
+        let record = AnyRecord::Workspace(Record {
+            owner: peer,
+            version: 4,
+            deleted: true,
+            body: Workspace {
+                id,
+                project,
+                name: "theirs".into(),
+                branch: "theirs".into(),
+                base: "main".into(),
+                setup: None,
+            },
+        });
+        setup.store.lock().unwrap().apply(&record, peer).unwrap();
+        let before = setup.store.lock().unwrap().workspace(id).unwrap().unwrap();
+        let folder = setup.folder_of(project, id);
+
+        let error = restore(&setup, id, &folder).await.unwrap_err();
+
+        assert!(
+            matches!(error, WorkspaceError::Unknown(u) if u == id),
+            "{error:?}"
+        );
+        assert!(!folder.exists());
+        let after = setup.store.lock().unwrap().workspace(id).unwrap().unwrap();
+        assert_eq!(after, before);
+        assert_eq!((after.owner, after.version, after.deleted), (peer, 4, true));
+    }
+
+    #[tokio::test]
+    async fn two_restores_at_once_restore_the_workspace_once() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "racing").await;
+
+        let (first, second) = tokio::join!(
+            restore(&setup, gone.id, &gone.folder),
+            restore(&setup, gone.id, &gone.folder)
+        );
+
+        assert_eq!(first.unwrap(), Restored::Ready);
+        assert_eq!(second.unwrap(), Restored::Ready);
+        let once = setup.record(gone.id).unwrap();
+        assert!(!once.deleted && once.version > gone.record.version);
+        let worktrees = git(&gone.clone, &["worktree", "list", "--porcelain"]);
+        assert_eq!(
+            worktrees.matches(&gone.id.to_string()).count(),
+            1,
+            "{worktrees}"
+        );
+        assert_eq!(
+            restore(&setup, gone.id, &gone.folder).await.unwrap(),
+            Restored::Ready
+        );
+        assert_eq!(setup.record(gone.id).unwrap(), once);
+    }
+
+    #[tokio::test]
+    async fn a_live_workspace_on_the_same_branch_name_in_another_project_does_not_refuse() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let other = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "twin").await;
+        let holder = Workspace {
+            id: WorkspaceId::random(),
+            project: other.project,
+            name: "holder".into(),
+            branch: gone.branch.clone(),
+            base: "main".into(),
+            setup: None,
+        };
+        setup.workspaces.inner.write_new(holder).await.unwrap();
+
+        let answer = restore(&setup, gone.id, &gone.folder).await.unwrap();
+
+        assert_eq!(answer, Restored::Ready);
+        assert!(gone.folder.join("README.md").exists());
+    }
+
+    #[tokio::test]
+    async fn a_restores_worktree_add_checks_out_with_one_worker_per_core() {
+        let setup = Setup::with_git_log(None);
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "workers").await;
+
+        restore(&setup, gone.id, &gone.folder).await.unwrap();
+
+        let adds: Vec<String> = setup
+            .git_calls()
+            .into_iter()
+            .map(|(_, _, args, ..)| args)
+            .filter(|args| args.contains("worktree add ") && args.contains(&gone.branch))
+            .collect();
+        let restoring = adds.last().expect("a worktree add by the restore");
+        assert!(
+            restoring.starts_with("-c checkout.workers=0 worktree add "),
+            "{adds:#?}"
+        );
+        assert!(gone.folder.join("README.md").exists());
+    }
 }
 
 /// The folder an archive moves a worktree into before it deletes it.
