@@ -23,7 +23,7 @@ A status is one of:
 | [P6: Skill lessons](P6-skill-lessons.md) | building | [skills-plan.md](skills-plan.md) | `crates/foundryd/src/api/lessons.rs`, `web/src/lessonWrite.ts`, `web/src/lessonsApi.ts` |
 | [P2b: The review stage](P2b-review-stage.md) | building | none | `crates/foundryd/src/factory/runs/gating.rs`, `crates/foundryd/src/workspaces/` |
 | [CI as the gate](ci-gate.md) | built | none | `crates/foundryd/src/factory/gate.rs`, `crates/foundryd/src/factory/config.rs`, `.github/workflows/check.yml` |
-| [The gate session](gate-session.md) | approved | none | `crates/foundryd/src/factory/runs/gating.rs`, `crates/foundryd/src/factory/messages.rs`, `crates/foundryd/src/workspaces/` |
+| [The gate session](gate-session.md) | built | none | `crates/foundryd/src/factory/runs/gating.rs`, `crates/foundryd/src/factory/messages.rs`, `crates/foundryd/src/workspaces/` |
 | [Flow board](flow-board.md) | approved | none | `web/src/App.tsx`, `web/src/Board.tsx`, `web/src/FactoryView.tsx`, `crates/foundry-proto/src/factory.rs`, `crates/foundryd/src/factory/pass.rs` |
 | [Long skill prompts](long-skill-prompts.md) | built | [skills-plan.md](skills-plan.md) | `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/sessions/mod.rs` |
 | [Manual updates](manual-updates.md) | built | none | `crates/foundryd/src/update.rs`, `web/src/UpdateChecklist.tsx` |
@@ -39,5 +39,6 @@ Steps that are not code and are still open:
 - [P1: Core](P1-core.md): the acceptance run, plan task 19, has not been recorded.
 - [CI as the gate](ci-gate.md): turning it on for this repo (#424).
 - [Pool pressure](pool-pressure.md): turning `defer_bulk` on for foundry.
+- [The gate session](gate-session.md): its exit criterion over the first 10 foundry pull requests that reach `factory:pr-open` with `review_gate` on.
 
 The plans for P1, P2 and P3 are historical cut lists: a path one of their closed tasks names may since have moved or gone. The plans for P2e and the skills specs are live queues.
