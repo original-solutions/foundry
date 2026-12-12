@@ -209,7 +209,8 @@ fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<Pr
                     .collect()
             })
             .unwrap_or_default();
-        let fleet_on = factory.is_some_and(|factory| factory.on) && !logins.is_empty();
+        let factory_on = factory.is_some_and(|factory| factory.on);
+        let fleet_on = factory_on && !logins.is_empty();
         // A project whose host is on and whose factory is off is built on its host, as the
         // host's login. Both on was left out above.
         let (logins, host) = if fleet_on {
@@ -221,10 +222,24 @@ fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<Pr
         {
             (vec![host.login.clone()], Some(host.clone()))
         } else {
+            let host = settings
+                .project_host
+                .get(&project.id)
+                .filter(|host| host.on);
+            if factory_on {
+                reasons.insert(
+                    project.id,
+                    no_login_reason("its fleet switch (factory:<project>)"),
+                );
+            } else if let Some(host) = host {
+                let switch = format!("its {} switch (host:<project>)", host.kind());
+                reasons.insert(project.id, no_login_reason(&switch));
+            }
             continue;
         };
         let Some(repo) = github_repo(&project.repo) else {
             tracing::warn!(project = %project.id, "factory: the project's repo is not a GitHub repo, so its factory does not run");
+            reasons.insert(project.id, NOT_GITHUB_REASON.to_owned());
             continue;
         };
         naming.push((project.id, repo.to_ascii_lowercase()));
@@ -277,6 +292,15 @@ fn both_switches_reason(kind: HostKind) -> String {
          on, so the factory builds it on neither; turn one of them off"
     )
 }
+
+fn no_login_reason(switch: &str) -> String {
+    format!(
+        "{switch} is on but it names no valid GitHub login, so the factory does not run; give it one"
+    )
+}
+
+const NOT_GITHUB_REASON: &str =
+    "its repo is not a GitHub repo, so the factory does not run; give it a GitHub clone URL";
 
 /// Why the factory is idle for a project left out because the projects `others` name its repo.
 fn shared_reason(others: &[String]) -> String {
@@ -951,20 +975,13 @@ async fn lease_task(
     clock: Arc<dyn Clock>,
 ) {
     let project = watched.project;
-    let mut events: Option<u64> = None;
     loop {
         let looked = clock.now();
         let (store2, lease2, repo) = (store.clone(), lease.clone(), watched.repo.clone());
-        let known = events;
-        // The lease is ticked only with every generation read: one it did not see could be
-        // above the generation it takes. The run events are read until a read succeeds.
         let ticked = tokio::task::spawn_blocking(move || {
             let statuses = lock(&store2).highest_generation(project)?;
-            let events = match known {
-                Some(events) => events,
-                None => highest_event_generation(&store2, &repo)?,
-            };
-            Ok::<_, crate::store::StoreError>((lease2.tick(statuses.max(events)), events))
+            let events = highest_event_generation(&store2, &repo)?;
+            Ok::<_, crate::store::StoreError>(lease2.tick(statuses.max(events)))
         })
         .await;
         match ticked {
@@ -975,8 +992,7 @@ async fn lease_task(
                     reason: GENERATIONS_UNREAD,
                 });
             }
-            Ok(Ok((tick, seen))) => {
-                events = Some(seen);
+            Ok(Ok(tick)) => {
                 if matches!(tick, LeaseState::Held { .. }) && lease.guard().check().is_ok() {
                     freshness.held(project);
                 }
@@ -1017,9 +1033,10 @@ async fn pass_task<H: Host>(
     // Shared with the blocking thread, so that a pass that dies outside `pass::run` (which
     // counts its own panics) still leaves the memo, and the failures it counts, as it was.
     let memo = Arc::new(Mutex::new(pass::Memo::default()));
+    let said = Arc::new(Mutex::new(BTreeMap::new()));
     loop {
         let looked = shared.clock.now();
-        let (shared2, watched2, lease2, state2, ledger2, memo2, alone2) = (
+        let (shared2, watched2, lease2, state2, ledger2, memo2, alone2, said2) = (
             shared.clone(),
             watched.clone(),
             lease.clone(),
@@ -1027,6 +1044,7 @@ async fn pass_task<H: Host>(
             ledger.clone(),
             memo.clone(),
             alone.clone(),
+            said.clone(),
         );
         let ran = tokio::task::spawn_blocking(move || {
             let _alone = lock(&alone2);
@@ -1034,6 +1052,17 @@ async fn pass_task<H: Host>(
             let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 one_pass(&shared2, &watched2, &*lease2, &state2, &ledger2, &mut memo)
             }));
+            let ran = ran.map(|ran| {
+                ran.map(|(poll, report)| {
+                    log_run_notes(
+                        watched2.project,
+                        &report,
+                        &mut lock(&said2),
+                        &shared2.host.hide(),
+                    );
+                    poll
+                })
+            });
             // A pass that could not begin, or died outside `pass::run` (which counts its own
             // panics), is a failed pass too. The panic's own text is left out.
             let (poll, error) = match ran {
@@ -1071,7 +1100,7 @@ fn one_pass<H: Host>(
     state: &Mutex<Option<LeaseState>>,
     ledger: &ledger::Ledger,
     memo: &mut pass::Memo,
-) -> Result<Duration, (Duration, String)> {
+) -> Result<(Duration, pass::PassReport), (Duration, String)> {
     let default = Duration::from_secs(u64::from(FactorySettings::default().poll_seconds));
     let settings = match lock(&shared.store).settings() {
         Ok(settings) => settings,
@@ -1208,16 +1237,34 @@ fn one_pass<H: Host>(
         pool: &*shared.pool,
         zone: pressure::zone(),
     };
-    pass::run(&world, memo);
-    Ok(poll)
+    Ok((poll, pass::run(&world, memo)))
 }
 
 fn log_run_notes(
-    _project: ProjectId,
-    _report: &pass::PassReport,
-    _said: &mut BTreeMap<foundry_proto::factory::RunId, Vec<String>>,
-    _hide: &Hide,
+    project: ProjectId,
+    report: &pass::PassReport,
+    said: &mut BTreeMap<foundry_proto::factory::RunId, Vec<String>>,
+    hide: &Hide,
 ) {
+    let mut notes: BTreeMap<foundry_proto::factory::RunId, Vec<String>> = BTreeMap::new();
+    for (run, note) in &report.runs {
+        notes.entry(run.clone()).or_default().push(note.clone());
+    }
+    for (run, notes) in &notes {
+        if said.get(run) == Some(notes) {
+            continue;
+        }
+        let shown = hide(&notes.join("; "));
+        if notes.iter().any(|note| note.starts_with("error:")) {
+            tracing::warn!(%project, %run, "factory: a run's step failed: {shown}");
+        } else {
+            tracing::info!(%project, %run, "factory: {shown}");
+        }
+    }
+    if report.failed.is_none() && !report.lease_lost {
+        said.retain(|run, _| notes.contains_key(run));
+    }
+    said.extend(notes);
 }
 
 fn vims_room(
@@ -3818,7 +3865,11 @@ mod tests {
         assert_eq!(both_on_reason(&settings, project(2)), None);
         let (watched, left_out) = watched_and_left_out(&settings);
         assert_eq!(watched.len(), 1);
-        assert!(left_out.is_empty(), "{left_out:?}");
+        assert_eq!(
+            left_out.get(&project(2)),
+            Some(&no_login_reason("its fleet switch (factory:<project>)")),
+            "{left_out:?}"
+        );
         settings.project_host.get_mut(&project(2)).unwrap().on = true;
         settings.project_factory.get_mut(&project(2)).unwrap().on = false;
         assert_eq!(both_on_reason(&settings, project(2)), None);

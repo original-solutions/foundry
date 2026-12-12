@@ -62,7 +62,7 @@ crates/foundryd/src/factory/lifecycle/mod.rs 5
 crates/foundryd/src/factory/lifecycle/result_line.rs 40
 crates/foundryd/src/factory/lifecycle/state.rs 47
 crates/foundryd/src/factory/messages.rs 309
-crates/foundryd/src/factory/mod.rs 397
+crates/foundryd/src/factory/mod.rs 395
 crates/foundryd/src/factory/pass.rs 577
 crates/foundryd/src/factory/placing.rs 131
 crates/foundryd/src/factory/runs/building.rs 614
