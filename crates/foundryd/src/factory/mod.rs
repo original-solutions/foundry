@@ -179,11 +179,10 @@ pub fn watched(settings: &SharedSettings) -> Vec<Watched> {
     watched_and_left_out(settings).0
 }
 
-/// [`watched`], with the projects left out, each with why the factory is idle for it. A project
-/// whose `factory:<project>` and `host:<project>` switches are both on is left out whatever its
-/// logins and repo, and is told [`both_on_reason`]. It still counts toward another project
-/// sharing its repo, so that project is left out as shared, naming it. Of the others, a project
-/// is left out when another project names its repo, with the names of those projects.
+/// [`watched`], with the projects left out, each with why the factory is idle for it: both
+/// switches on ([`both_on_reason`]), a switch on with no valid login ([`no_login_reason`]), a
+/// repo not on GitHub, or a repo another project names, naming those projects. A project with
+/// both switches on still counts toward another sharing its repo, which is left out as shared.
 fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<ProjectId, String>) {
     let mut found = Vec::new();
     // The projects that count toward sharing a repo, each with the repo it names in lower case:
@@ -575,7 +574,7 @@ impl<H: Host> Factory<H> {
     pub async fn serve(self) {
         let mut running: BTreeMap<ProjectId, Running> = BTreeMap::new();
         let offline = Arc::new(Mutex::new(Offline::default()));
-        // What each project left out for sharing a repo was last told, so the log line is
+        // What each project left out of the watch was last told, so the log line is
         // written when that changes, not every scan. The status is checked against the store
         // every scan.
         let mut said_left_out: BTreeMap<ProjectId, String> = BTreeMap::new();
@@ -610,7 +609,7 @@ impl<H: Host> Factory<H> {
                     Ok(Ok(settings)) => {
                         let (watched, reasons) = watched_and_left_out(&settings);
                         if reasons != said_left_out && !reasons.is_empty() {
-                            tracing::warn!(projects = ?reasons.keys().collect::<Vec<_>>(), "factory: projects left out of the watch are watched from none of them, and say why in their status");
+                            tracing::warn!(projects = ?reasons.keys().collect::<Vec<_>>(), "factory: projects are left out of the watch, and say why in their status");
                         }
                         // Every scan checks what the store holds, not what was said last: a
                         // pass still running on its blocking thread when its project became
@@ -1301,7 +1300,10 @@ fn log_run_notes(
             continue;
         }
         let shown = hide(&notes.join("; "));
-        if notes.iter().any(|note| note.starts_with("error:")) {
+        if notes
+            .iter()
+            .any(|note| note.starts_with("error:") || note.contains("; error:"))
+        {
             tracing::warn!(%project, %run, "factory: a run's step failed: {shown}");
         } else {
             tracing::info!(%project, %run, "factory: {shown}");
