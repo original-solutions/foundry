@@ -1711,6 +1711,16 @@ impl<'a, 'w> Pass<'a, 'w> {
                 other => return Ok(format!("reconcile: {other:?}")),
             }
         }
+        if feedback::round_pending(&k.events) {
+            if let Some(said) = self.stop_by_hand(&ctx, k)? {
+                return Ok(said);
+            }
+            if k.info.state == Some(State::Building)
+                && let Some(said) = self.time_limit(&ctx, k)?
+            {
+                return Ok(said);
+            }
+        }
         let book = self.world.book;
         let ticket = self.ticket();
         // First with no slot: the read of GitHub, when one is due, then holds none of the
@@ -1723,16 +1733,6 @@ impl<'a, 'w> Pass<'a, 'w> {
             runs_free: 0,
             gates_free: 0,
         };
-        if feedback::round_pending(&k.events) {
-            if let Some(said) = self.stop_by_hand(&ctx, k)? {
-                return Ok(said);
-            }
-            if k.info.state == Some(State::Building)
-                && let Some(said) = self.time_limit(&ctx, k)?
-            {
-                return Ok(said);
-            }
-        }
         let mut step = feedback::advance(&ctx, run, self.world.shared, &mut none, reserved)?;
         if k.info.state == Some(State::PrOpen)
             && matches!(&step, FeedbackStep::Waiting { reason } if reason == feedback::NO_SLOT)
