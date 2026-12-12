@@ -1564,7 +1564,20 @@ impl<'a, 'w> Pass<'a, 'w> {
         {
             match resume::advance(&ctx, run)? {
                 ResumeStep::Skipped { .. } | ResumeStep::Moved { .. } => {}
-                ResumeStep::NeedsMachine(_) => {
+                ResumeStep::NeedsMachine(placing) => {
+                    if let (Some(kind), resume::Placing::Resume { .. }) =
+                        (world.project.host, placing)
+                        && k.seen.machine.as_deref().and_then(|m| m.parse().ok())
+                            == Some(Target::Host(kind))
+                    {
+                        if !world.view.online(Target::Host(kind)) {
+                            return Ok(format!(
+                                "the resume waits for host {kind}: it does not answer"
+                            ));
+                        }
+                        let target = Target::Host(kind);
+                        return Ok(format!("resume: {:?}", resume::placed(&ctx, run, target)?));
+                    }
                     return match placing::place_run(
                         world.view,
                         world.shared,
