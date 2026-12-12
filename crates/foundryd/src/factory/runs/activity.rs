@@ -77,7 +77,9 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         Step::ReviewRequested { .. }
         | Step::ReviewWaiting { .. }
         | Step::ReviewSaved { .. }
-        | Step::ReviewCouldNotRun { .. } => Some(RunActivity::Reviewing),
+        | Step::ReviewCouldNotRun { .. }
+        | Step::ReviewSessionRequested { .. }
+        | Step::ReviewSessionStarted { .. } => Some(RunActivity::Reviewing),
         Step::GateReceiptFailed { .. }
         | Step::GateFailing { .. }
         | Step::GateSending { .. }
@@ -196,6 +198,11 @@ mod tests {
             ),
             ("checks-waiting 6 3827778", Some(RunActivity::Checks)),
             ("review-waiting 1", Some(RunActivity::Reviewing)),
+            (
+                "review-session-requested 1 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-000000000b02",
+                Some(RunActivity::Reviewing),
+            ),
+            ("review-session-started 4", Some(RunActivity::Reviewing)),
             ("gate-receipt-failed 1", Some(RunActivity::SendingBack)),
             ("gate-sending 1 2", Some(RunActivity::SendingBack)),
             (
