@@ -924,7 +924,7 @@ impl Round<'_> {
             .stderr(Stdio::piped())
             .process_group(0);
         if self.mode == Mode::Review {
-            command.env_remove(REVIEW_TOKEN_VAR);
+            command.env_remove(REVIEW_TOKEN_VAR).env_remove("GH_TOKEN");
         }
         let child = match command.spawn() {
             Ok(child) => child,
@@ -1201,6 +1201,7 @@ n=$(ls "$d/calls" | grep -c argv)
 printf '%s\0' "$@" > "$d/calls/$n.argv"
 printf '%s' "$PYTHONPATH" > "$d/calls/$n.pythonpath"
 printf '%s' "${GITHUB_TOKEN-unset}" > "$d/calls/$n.token"
+printf '%s' "${GH_TOKEN-unset}" > "$d/calls/$n.ghtoken"
 env | grep -E '^GIT_' | sort > "$d/calls/$n.gitenv"
 echo $$ > "$d/calls/$n.pid"
 [ -e .factory/review-result.txt ] && touch "$d/calls/$n.result-present"
@@ -3113,6 +3114,7 @@ exit 0
                 .env(MODE_CHILD, mode)
                 .env("PATH", path)
                 .env("GITHUB_TOKEN", token)
+                .env("GH_TOKEN", token)
                 .process_group(0)
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -3134,6 +3136,7 @@ exit 0
             assert_eq!(f.subs(), ["pr-state", "review", "post"]);
             assert_eq!(f.call_file(0, "token").as_deref(), Some("tok-from-env"));
             assert_eq!(f.call_file(1, "token").as_deref(), Some("unset"));
+            assert_eq!(f.call_file(1, "ghtoken").as_deref(), Some("unset"));
             assert_eq!(f.call_file(2, "token").as_deref(), Some("tok-from-env"));
         }
 

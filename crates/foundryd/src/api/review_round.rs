@@ -364,13 +364,14 @@ async fn child(
     code
 }
 
-async fn run_program(
+fn program_command(
     program: &Path,
     mode: &str,
     worktree: &Path,
     env: &[(String, String)],
-) -> (Option<i32>, String) {
-    let spawned = Command::new(program)
+) -> Command {
+    let mut command = Command::new(program);
+    command
         .arg("review-round")
         .arg(mode)
         .arg(REVIEW_REQUEST)
@@ -381,8 +382,17 @@ async fn run_program(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn();
+        .kill_on_drop(true);
+    command
+}
+
+async fn run_program(
+    program: &Path,
+    mode: &str,
+    worktree: &Path,
+    env: &[(String, String)],
+) -> (Option<i32>, String) {
+    let spawned = program_command(program, mode, worktree, env).spawn();
     match spawned {
         Ok(child) => match child.wait_with_output().await {
             Ok(output) => (output.status.code(), hidden_tail(&output.stderr, env)),
@@ -864,6 +874,19 @@ mod tests {
         );
         assert_eq!(rig.state(HEAD), ReviewState::Lost);
         assert!(!rig.survived());
+    }
+
+    #[test]
+    fn a_review_round_program_never_inherits_either_github_token() {
+        let tokenless = vec![("ANTHROPIC_API_KEY".to_owned(), "k".to_owned())];
+        let command = program_command(Path::new("foundryd"), "review", Path::new("/"), &tokenless);
+        let envs: Vec<_> = command.as_std().get_envs().collect();
+        for name in ["GITHUB_TOKEN", "GH_TOKEN"] {
+            assert!(
+                envs.contains(&(std::ffi::OsStr::new(name), None)),
+                "{name}: {envs:?}"
+            );
+        }
     }
 
     #[tokio::test]

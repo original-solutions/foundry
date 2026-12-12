@@ -667,25 +667,31 @@ async fn review_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Respon
         return Err(unprocessable("commit is not a commit sha".to_owned()));
     }
     let mut state = api.rounds.state(id, &ask.commit);
-    if !api.rounds.holds(id, &ask.commit) && posted(api, id, ask.commit).await {
+    if !api.rounds.holds(id, &ask.commit) && posted(api, id, ask.commit).await? {
         state = crate::factory::worker::ReviewState::Done;
     }
     Ok(Json(serde_json::json!({ "state": state })).into_response())
 }
 
-async fn posted(api: &Api, id: WorkspaceId, commit: String) -> bool {
+async fn posted(api: &Api, id: WorkspaceId, commit: String) -> Result<bool, ApiError> {
     api.workspaces
         .start_in(id, move |worktree| async move {
-            let bytes = tokio::fs::read(worktree.join(crate::workspaces::REVIEW_RESULT)).await;
-            Ok::<_, crate::workspaces::WorkspaceError>(
-                bytes
-                    .ok()
-                    .and_then(|bytes| crate::factory::review::parse(&bytes))
-                    .is_some_and(|file| file.commit.eq_ignore_ascii_case(&commit)),
-            )
+            let path = crate::workspaces::REVIEW_RESULT;
+            match tokio::fs::read(worktree.join(path)).await {
+                Ok(bytes) => Ok(crate::factory::review::parse(&bytes)
+                    .is_some_and(|file| file.commit.eq_ignore_ascii_case(&commit))),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(ApiError::Rejected(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("{path} cannot be read: {error}"),
+                )),
+            }
         })
         .await
-        .unwrap_or(false)
+        .or_else(|error| match error {
+            ApiError::Workspace(WorkspaceError::Unknown(_)) => Ok(false),
+            error => Err(error),
+        })
 }
 
 #[derive(Deserialize)]
@@ -2651,6 +2657,17 @@ mod review_session {
         answer(&api, Worker::Review(id), start_body(HEAD, TOKEN, "opus")).await;
         assert!(api.rounds.has(id, HEAD, 1));
         assert_ne!(state(HEAD).await, "done");
+    }
+
+    #[tokio::test]
+    async fn a_result_file_that_cannot_be_read_is_an_error_not_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, _held, id) = owned(dir.path());
+        let worktree = api.workspaces.worktree(id).await.unwrap();
+        std::fs::create_dir_all(worktree.join(crate::workspaces::REVIEW_RESULT)).unwrap();
+        let body = Bytes::from(serde_json::json!({"commit": HEAD}).to_string());
+        let (status, said) = answer(&api, Worker::ReviewState(id), body).await;
+        assert!(status.is_server_error(), "{status} {said}");
     }
 
     #[tokio::test]
