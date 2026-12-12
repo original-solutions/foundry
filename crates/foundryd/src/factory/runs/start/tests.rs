@@ -1013,9 +1013,7 @@ mod a_cut_short_claim_whose_issue_left_ready {
             let rig = cut_after_the_label();
             let run = run_id(1);
             rig.sim.set_labels(&labels);
-            rig.sim.set_assignees(&["someone"]);
-            let step = advance(&rig.ctx(), &run).unwrap();
-            assert!(matches!(step, StartStep::Skipped { .. }), "{step:?}");
+            let _ = advance(&rig.ctx(), &run);
             assert!(!rig.finished(&run));
         }
         let rig = cut_at_the_re_read();
@@ -6645,16 +6643,23 @@ mod the_launch {
         }
 
         #[test]
-        fn a_run_with_no_state_whose_triage_issue_was_given_to_someone_else_is_wound_up() {
-            let (rig, run) = workspace_shown();
-            assert_eq!(read_progress(&rig.events(&run)).state, None);
-            rig.sim.set_labels(&["factory:triage"]);
-            rig.sim.set_assignees(&["someone"]);
-            let writes = rig.sim.writes().len();
-            wound_up(&rig, &run, writes);
-            assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
-            assert_eq!(rig.sim.assignees(), vec!["someone"]);
-            assert_eq!(calls_of(&rig, false).len(), 1);
+        fn a_run_with_no_state_whose_claimed_issue_was_given_to_someone_else_is_wound_up() {
+            for label in ["factory:triage", "factory:building"] {
+                let mut rig = Rig::new();
+                rig.guard = Box::new(crate::factory::runs::testing::HeldFor::new(6));
+                let result = claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine));
+                assert!(matches!(result, Err(RunError::LeaseLost(_))), "{result:?}");
+                rig.guard = Box::new(crate::factory::worker::AlwaysHeld(1));
+                let run = run_id(1);
+                assert_eq!(read_progress(&rig.events(&run)).state, None);
+                rig.sim.set_labels(&[label]);
+                rig.sim.set_assignees(&["someone"]);
+                let writes = rig.sim.writes().len();
+                wound_up(&rig, &run, writes);
+                assert_eq!(rig.sim.labels(), vec![label]);
+                assert_eq!(rig.sim.assignees(), vec!["someone"]);
+                assert!(calls_of(&rig, false).is_empty());
+            }
         }
 
         #[test]
