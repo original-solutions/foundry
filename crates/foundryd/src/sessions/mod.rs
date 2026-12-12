@@ -1183,14 +1183,8 @@ impl Inner {
         if body.folder.is_none() {
             body.folder = self.workspace_folder(body.workspace).await;
         }
-        if *body != kept
-            && next_state(kept.state, event) == kept.state
-            && let Err(error) = self.write(body.clone()).await
-        {
-            *body = kept;
-            return Err(error);
-        }
-        let answer = self.event_locked(live, &mut body, event).await;
+        let unwritten = *body != kept;
+        let answer = self.apply(live, &mut body, event, unwritten).await;
         if answer.is_err() {
             *body = kept;
         }
@@ -1217,6 +1211,16 @@ impl Inner {
         body: &mut Session,
         event: Event,
     ) -> Result<SessionState, SessionError> {
+        self.apply(live, body, event, false).await
+    }
+
+    async fn apply(
+        &self,
+        live: &Arc<Live>,
+        body: &mut Session,
+        event: Event,
+        unwritten: bool,
+    ) -> Result<SessionState, SessionError> {
         if !self.is_live(live) {
             return Ok(body.state);
         }
@@ -1237,10 +1241,14 @@ impl Inner {
             event => event,
         };
         let next = next_state(body.state, event);
-        if next != body.state {
+        if next != body.state || unwritten {
             let changed = Session {
                 state: next,
-                since: Some(wall_ms()),
+                since: if next == body.state {
+                    body.since
+                } else {
+                    Some(wall_ms())
+                },
                 ..body.clone()
             };
             self.write(changed.clone()).await?;
