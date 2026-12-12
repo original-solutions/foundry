@@ -6588,6 +6588,10 @@ mod prepare_ends_with_a_saved_round {
             self.dir.path().join("foundryd.sh")
         }
 
+        fn reviews(&self) -> PathBuf {
+            self.dir.path().join("reviews")
+        }
+
         fn start(
             &self,
             _workspace: WorkspaceId,
