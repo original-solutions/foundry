@@ -528,8 +528,9 @@ mod truthful_activities {
     #[test]
     fn a_side_effect_step_does_not_join_two_different_phases() {
         let events = [
+            step(10, &checks()),
             step(
-                10,
+                15,
                 &Step::GatePassed {
                     sha: HEAD.into(),
                     n: 1,
