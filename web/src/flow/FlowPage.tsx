@@ -171,7 +171,7 @@ export function FlowPage({
     <div className="absolute inset-0 bg-(--flow-bg) font-flow text-(--flow-text)">
       <div className="absolute inset-0 overflow-y-auto">
         <div className="flex min-h-full flex-col">
-          <SlotsStrip factory={factory} machines={machines} held={held} settings={settings} max={overview.data?.settings.max_runs} paused={overview.data?.settings.paused ?? false} />
+          <SlotsStrip factory={factory} machines={machines} held={held} settings={settings} max={overview.data?.settings.max_runs} paused={overview.data?.settings.paused ?? false} pool={overview.data?.settings.pool ?? "ignore"} />
           <div className="px-6 pt-4.5">
             <Composer
               mode="bar"

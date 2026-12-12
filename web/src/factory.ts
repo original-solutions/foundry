@@ -127,19 +127,22 @@ export interface Tally {
 
 export const PR_OPEN = "pr-open";
 
+export const NO_RUN_SLOT = "no run slot is free";
+
 export const inReview = (run: { step?: string }): boolean => run.step === PR_OPEN;
 
 export const atBuildingStep = (run: { step?: string }): boolean => run.step === "building";
 
 export type StepStage = "triage" | "building" | "gate" | "review";
 
-export function stepStage(run: { step?: string; gating?: boolean }): StepStage | undefined {
+export function stepStage(run: { step?: string; gating?: boolean; gate?: boolean }): StepStage | undefined {
+  if (run.gate) return "gate";
   if (inReview(run)) return "review";
   if (atBuildingStep(run)) return run.gating ? "gate" : "building";
   return run.step === "claimed" || run.step === "triage" ? "triage" : undefined;
 }
 
-export const buildingNow = (run: { step?: string; gating?: boolean } | undefined): boolean => run !== undefined && stepStage(run) === "building";
+export const buildingNow = (run: { step?: string; gating?: boolean; gate?: boolean } | undefined): boolean => run !== undefined && stepStage(run) === "building";
 
 export function upNext(status: FactoryStatus): FactoryWaiting[] {
   const taken = new Set([...status.runs, ...status.held_up].flatMap((run) => runParts(run)?.issue ?? []));

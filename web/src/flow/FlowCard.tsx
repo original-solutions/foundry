@@ -2,7 +2,7 @@ import { type MouseEvent, type ReactNode, useRef, useState } from "react";
 import type { LiveRun, Project, SessionState, TerminalState } from "../api";
 import type { IssueRef, RunActivity } from "../generated/wire";
 import { letters } from "../face";
-import { branchIssue, issueUrl, prNumber } from "../factory";
+import { branchIssue, gateWorkspace, issueUrl, NO_RUN_SLOT, prNumber } from "../factory";
 import type { MachineView } from "../fleet";
 import { githubRepo } from "../integrations";
 import { CardMenu, StopDialog, useCardActs } from "./CardMenu";
@@ -53,12 +53,12 @@ export type RowLook = { dot: string; name: string; nameLook?: string; label: str
 
 export function rowLook(terminal: FlowTerminal, card: Placed, now: number): RowLook {
   if (terminal.kind === "shell") return { dot: "bg-(--flow-dim)", name: "shell", nameLook: "text-(--flow-muted)", label: SHELL[terminal.state], labelLook: "text-(--flow-muted)" };
-  const live = liveOf(card);
   const age = terminal.since === undefined ? undefined : ageText(now - terminal.since);
-  if (card.column === "gate" && live?.holds_gate === true) return { dot: "bg-(--flow-warn)", name: "claude", label: `Gate · attempt ${live.gate_retries_used + 1}`, labelLook: "text-(--flow-muted)", model: terminal.model };
-  if (card.column === "merge" && card.kind === "run" && terminal.state === "idle") return { dot: "bg-(--flow-ok)", name: "claude", label: "Done", labelLook: "text-(--flow-ok)", model: terminal.model, age };
+  const home = card.workspaces.find((w) => w.workspace.id === terminal.workspace)?.workspace.name;
+  const name = home !== undefined && gateWorkspace(home) ? "gate" : "claude";
+  if (card.column === "merge" && card.kind === "run" && terminal.state === "idle") return { dot: "bg-(--flow-ok)", name, label: "Done", labelLook: "text-(--flow-ok)", model: terminal.model, age };
   const look = SESSION[terminal.state];
-  return { dot: look.dot, name: "claude", label: look.label, labelLook: look.text, model: terminal.model, age };
+  return { dot: look.dot, name, label: look.label, labelLook: look.text, model: terminal.model, age };
 }
 
 function TerminalRow({ terminal, card, now }: { terminal: FlowTerminal; card: Placed; now: number }) {
@@ -124,23 +124,22 @@ function Meta({ card, machines }: { card: Placed; machines: MachineView[] }) {
     );
   const dim = "text-(--flow-dim)";
   let left: ReactNode;
-  let right: ReactNode = null;
+  let right: string | null = null;
   const live = liveOf(card);
   if (card.ready) {
     const blockers = card.blocked ? (card.ready.blocked_by ?? []) : [];
     left = blockers.length > 0 ? `after ${blockers.map(blockerText).join(", ")} ${blockers.length === 1 ? "lands" : "land"}` : card.ready.high_priority ? "high priority" : "normal";
   } else if (live) {
+    const where = live.host?.kind === "vims" ? `${live.host.workspace}${live.host.waits_on ? ` waits on ${live.host.waits_on}` : ""}` : (machines.find((m) => m.id === live.machine)?.name ?? "");
     if (card.waitsForGateSlot) {
-      left = "waiting for a gate slot";
-      right = "—";
+      left = [where, "waiting for a gate slot"].filter(Boolean).join(" · ");
     } else if (card.feedbackWaiting) {
       left = "waiting for a feedback slot";
     } else {
-      const where = live.host?.kind === "vims" ? `${live.host.workspace}${live.host.waits_on ? ` waits on ${live.host.waits_on}` : ""}` : (machines.find((m) => m.id === live.machine)?.name ?? "");
       const step = card.column === "gate" ? `attempt ${live.gate_retries_used + 1}` : card.column === "merge" ? "gate passed" : "";
       left = [where, step].filter(Boolean).join(" · ");
     }
-    if (right === null) right = ageText(live.minutes_used * 60_000);
+    right = ageText(live.minutes_used * 60_000);
   } else {
     left = card.workspaces[0]?.machine?.name ?? null;
   }
@@ -271,6 +270,11 @@ export function FlowCard({
       >
         <Head card={card} projects={projects} />
         <h3 className="text-[13px] leading-[18px] font-medium text-(--flow-text)">{title}</h3>
+        {card.ready?.reason && card.ready.reason !== NO_RUN_SLOT && (
+          <p data-ready-reason className="text-xs leading-[17px] text-(--flow-muted)">
+            {card.ready.reason}
+          </p>
+        )}
         {need && (
           <p data-reason className={`text-xs leading-[17px] ${TONE[need.tone]}`}>
             {need.reason}

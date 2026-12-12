@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AnyRecord, FactoryStatus, HostSession, MachineHeld, ManualWorkspace, UiMessage } from "./api";
-import { apply, applyBatch, branchOf, liveMachines, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, machineName, needingRows, relayOwner, relayState, rows, runStage, terminalRunning, withFactory, type MachineView, type WorkspaceView } from "./fleet";
+import { apply, applyBatch, branchOf, builtByFactory, liveMachines, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, machineName, needingRows, relayOwner, relayState, rows, runStage, terminalRunning, withFactory, type MachineView, type WorkspaceView } from "./fleet";
 import type { Glyph } from "./labels";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import shared from "./supersede_cases.json?raw";
@@ -660,6 +660,7 @@ describe("factoryRuns", () => {
     const at = (id: string, name: string) => runOf({ id, name, projectId: "p1" } as WorkspaceView);
     expect(at("w9", "fac/9-3-g1")).toMatchObject({ run: "run-9-3", gate: true });
     expect(at("w1", "fac/9-3")?.gate).toBeUndefined();
+    expect([builtByFactory(at("w9", "fac/9-3-g1")), builtByFactory(at("w1", "fac/9-3"))]).toEqual([true, true]);
   });
 });
 
@@ -768,7 +769,8 @@ describe("a factory run's stage", () => {
 
   it("says Gate for a run's gate workspace whatever step the run is at", () => {
     expect(runStage({ run, step: "building", gate: true })?.label).toBe("Gate");
-    expect(runStage({ run, step: "pr-open", gate: true, gateTries: 1 })?.label).toBe("Gate · attempt 2");
+    expect(runStage({ run, step: "building", gate: true, gateTries: 1 })?.label).toBe("Gate · attempt 2");
+    expect(runStage({ run, step: "pr-open", gate: true, gateTries: 1 })?.label).toBe("Gate");
   });
 
   it("carries a live run's step and gate tries from its status, and names its stage on its terminals that ended", () => {

@@ -1,6 +1,6 @@
 import type { AnyRecord, Capabilities, FactoryStatus, HeldUp, HostSession, MachineStatus, ManualWorkspace, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
 import { STUCK_AFTER_SECONDS } from "./generated/limits";
-import { atBuildingStep, gateWorkspace, inReview, issueUrl, runParts, runWorkspace, stepStage } from "./factory";
+import { atBuildingStep, gateWorkspace, inReview, issueUrl, runParts, runWorkspace } from "./factory";
 import { busy, needsYou, sessionEnded, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, type Glyph } from "./labels";
 
 export interface FleetState {
@@ -400,6 +400,7 @@ export interface FactoryRun {
   gating?: boolean;
   prUrl?: string;
   gate?: true;
+  unlisted?: true;
 }
 
 export const QUIET = quietText(STUCK_AFTER_SECONDS);
@@ -419,12 +420,12 @@ export function factoryRuns(statuses: Record<string, FactoryStatus> | undefined)
     for (const { workspaces, parts, stands } of runs) {
       const mark: FactoryRun = { ...stands, ...(parts && { issue: parts.issue, url: issueUrl(parts) }) };
       for (const workspace of workspaces) named.set(`${status.project}/${workspace}`, mark);
-      if (parts && !stands.held) gates.set(`${status.project}/${runWorkspace(parts)}`, { ...mark, gate: true });
+      if (parts && !stands.held) gates.set(`${status.project}/${runWorkspace(parts)}`, { ...mark, gate: true, unlisted: true });
     }
   }
   return (workspace) => {
     const listed = named.get(`${workspace.projectId}/${workspace.id}`);
-    if (listed) return listed;
+    if (listed) return !listed.held && gateWorkspace(workspace.name) ? { ...listed, gate: true } : listed;
     const run = gateWorkspace(workspace.name)?.run;
     return run === undefined ? undefined : gates.get(`${workspace.projectId}/${run}`);
   };
@@ -432,11 +433,11 @@ export function factoryRuns(statuses: Record<string, FactoryStatus> | undefined)
 
 const shellWord = (workspace: string): string => (gateWorkspace(workspace) ? "gate" : "shell");
 
-export const gateUnsaid = (run: FactoryRun): boolean => stepStage(run) === "building" && run.prUrl === undefined;
+export const gateUnsaid = (run: FactoryRun): boolean => atBuildingStep(run) && !run.gating && run.prUrl === undefined;
 
 export const tendedByFactory = (run: FactoryRun | undefined): boolean => run !== undefined && !run.held;
 
-export const builtByFactory = (run: FactoryRun | undefined): boolean => tendedByFactory(run) && !run?.gate;
+export const builtByFactory = (run: FactoryRun | undefined): boolean => tendedByFactory(run) && !run?.unlisted;
 
 export const factoryLetsGo = (workspace: WorkspaceView): boolean => !builtByFactory(workspace.factory) && !workspace.statusUnknown;
 
@@ -593,8 +594,8 @@ export function runStage(run: FactoryRun): { label: string; full: string } | und
   }
   if (!run.step) return undefined;
   const step = inReview(run) ? "Waiting for merge" : `${run.step.charAt(0).toUpperCase()}${run.step.slice(1).replaceAll("-", " ")}`;
-  if (run.gating) {
-    const label = run.gateTries ? `Gate · attempt ${run.gateTries + 1}` : "Gate";
+  if (run.gating || run.gate) {
+    const label = run.gateTries && atBuildingStep(run) ? `Gate · attempt ${run.gateTries + 1}` : "Gate";
     return { label, full: label };
   }
   const label = run.gateTries && atBuildingStep(run) ? `${step} · gate attempt ${run.gateTries + 1}` : step;

@@ -309,7 +309,7 @@ export function flowBoard(input: FlowInput): FlowBoard {
     }
     const lead = leadOf(rest.terminals, input.versions);
     const live = rest.run?.held === undefined ? rest.run?.item : undefined;
-    columns[column].push({ ...rest, column, ...(lead && { lead }), waitsForGateSlot: column === "gate" && live?.gating === true && live.holds_gate !== true });
+    columns[column].push({ ...rest, column, ...(lead && { lead }), waitsForGateSlot: live?.activity === "gate_slot" });
   }
   for (const column of COLUMNS) columns[column] = ordered(column, columns[column], input);
   return { columns, offBoard };

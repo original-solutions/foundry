@@ -243,15 +243,6 @@ describe("lanes of a factory run's stages", () => {
     expect(result.find((l) => l.lane === "building")?.cards.map((c) => c.workspace.name)).toEqual(["fac/162-1"]);
   });
 
-  it("keeps a gate workspace the run lists in the gate lane while the run is sent back to building", () => {
-    const withGate = fleet([...records, workspace(ME, "w9", "fac/162-1-g1"), terminal(ME, "t9", "w9")], settings({ machines: [] }));
-    const statuses = factoryStatus("p1", { [RUN]: ["w1", "w9"] });
-    statuses.p1.runs[0].gating = false;
-    const result = lanes(withFactory(withGate, statuses));
-    expect(result.find((l) => l.lane === "gate")?.cards.map((c) => c.workspace.name)).toEqual(["fac/162-1-g1"]);
-    expect(result.find((l) => l.lane === "building")?.cards.map((c) => c.workspace.name)).toEqual(["fac/162-1"]);
-  });
-
   it("reads no gate from a gate workspace on a machine that is offline", () => {
     const offline = fleet([...records, sample(OTHER, 1), workspace(OTHER, "w9", "fac/162-1-g1"), terminal(OTHER, "t9", "w9")], settings({ machines: [] }), {}, [ME]);
     const marked = withFactory(offline, at("building")).flatMap((m) => m.workspaces).filter((w) => w.factory);

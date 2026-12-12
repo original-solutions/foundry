@@ -4,7 +4,7 @@ import { type ReactNode, useRef, useState } from "react";
 import type { LiveRun, Project } from "../api";
 import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
-import { stepStage } from "../factory";
+import { atBuildingStep, stepStage } from "../factory";
 import { branchOf } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
@@ -164,7 +164,7 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
   const live = liveOf(card);
   const first = card.workspaces[0];
   const lead = leadOf(card);
-  const stoppable = card.kind === "run" && live !== undefined && card.issue !== undefined;
+  const stoppable = card.kind === "run" && live !== undefined && card.issue !== undefined && atBuildingStep(live);
 
   usePeekEscape(panel, onClose);
 
