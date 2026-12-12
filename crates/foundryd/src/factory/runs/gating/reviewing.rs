@@ -620,7 +620,12 @@ impl Gate<'_, '_> {
                     Some(stuck) => {
                         self.review_stuck(spent_as(stuck), None, Some((&saved, &findings)))
                     }
-                    None => self.send_back(req.attempt, Kind::Review, turn),
+                    None => {
+                        if let Some(step) = self.drop_session(req.attempt, &self.fresh()?.1)? {
+                            return Ok(step);
+                        }
+                        self.send_back(req.attempt, Kind::Review, turn)
+                    }
                 }
             }
             Some(Outcome::CouldNotRun { saved }) => {
