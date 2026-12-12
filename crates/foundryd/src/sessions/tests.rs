@@ -4775,5 +4775,250 @@ mod unsettle {
             assert!(replacements(&f, old).is_empty());
             assert_eq!(markers(&f), 0);
         }
+
+        fn sessions_dir(f: &Fixture) -> PathBuf {
+            f.data.path().join("sessions")
+        }
+
+        fn resume_files(f: &Fixture) -> Vec<String> {
+            std::fs::read_dir(sessions_dir(f))
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+                        .filter(|name| name.contains(".resumed"))
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+
+        fn marker_body(f: &Fixture) -> Session {
+            let path = std::fs::read_dir(sessions_dir(f))
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| p.extension().is_some_and(|x| x == "resumed"))
+                .unwrap();
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+        }
+
+        fn write_marker(f: &Fixture, body: &Session) {
+            let path = sessions_dir(f).join(format!("{}.resumed", body.id));
+            std::fs::write(path, serde_json::to_vec(body).unwrap()).unwrap();
+        }
+
+        fn open_terminals(f: &Fixture) -> usize {
+            f.store
+                .lock()
+                .unwrap()
+                .terminals_by_workspace(f.me)
+                .unwrap()
+                .into_values()
+                .flatten()
+                .filter(|t| !t.deleted)
+                .count()
+        }
+
+        async fn stopped_before_record(f: &Fixture, old: SessionId) -> Session {
+            f.sessions
+                .inner
+                .stop_before_record
+                .store(true, Ordering::SeqCst);
+            assert!(unsettle(f, old).await.is_err());
+            f.sessions
+                .inner
+                .stop_before_record
+                .store(false, Ordering::SeqCst);
+            assert_eq!(markers(f), 1);
+            assert!(replacements(f, old).is_empty());
+            marker_body(f)
+        }
+
+        #[tokio::test]
+        async fn a_deleted_replacement_is_not_handed_over_and_a_new_session_is_started() {
+            let f = Fixture::new(WAITS).await;
+            let old = settled(&f, ended(&f));
+            let gone = Session {
+                id: SessionId::random(),
+                terminal: TerminalId::random(),
+                state: SessionState::Starting,
+                resumed_from: Some(old),
+                ..ended(&f)
+            };
+            let gone_terminal = gone.terminal;
+            put(&f, f.me, true, gone);
+
+            let terminal = started(unsettle(&f, old).await);
+
+            assert_ne!(terminal, gone_terminal);
+            let live = live_replacements(&f, old);
+            assert_eq!(live.len(), 1);
+            assert_eq!(live[0].body.terminal, terminal);
+            assert_cleared_and_deleted(&f, old);
+        }
+
+        #[tokio::test]
+        async fn a_replacement_owned_by_another_machine_is_ignored() {
+            let f = Fixture::new(WAITS).await;
+            let old = settled(&f, ended(&f));
+            let theirs = Session {
+                id: SessionId::random(),
+                terminal: TerminalId::random(),
+                state: SessionState::Starting,
+                resumed_from: Some(old),
+                ..ended(&f)
+            };
+            let (their_id, their_terminal) = (theirs.id, theirs.terminal);
+            let other = MachineId::random();
+            put(&f, other, false, theirs);
+
+            let terminal = started(unsettle(&f, old).await);
+
+            assert_ne!(terminal, their_terminal);
+            let live = live_replacements(&f, old);
+            assert_eq!(live.len(), 1);
+            assert_eq!(live[0].body.terminal, terminal);
+            assert_cleared_and_deleted(&f, old);
+            let kept = stored(&f, their_id);
+            assert_eq!(kept.owner, other);
+            assert!(!kept.deleted);
+        }
+
+        #[tokio::test]
+        async fn a_resume_that_succeeds_leaves_no_marker() {
+            let f = Fixture::new(WAITS).await;
+            let old = settled(&f, ended(&f));
+
+            started(unsettle(&f, old).await);
+
+            assert_eq!(markers(&f), 0);
+            assert!(resume_files(&f).is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_marker_beside_a_record_that_moved_on_is_removed_and_the_record_kept() {
+            let mut f = Fixture::new("- exit: 1\n").await;
+            let old = settled(&f, ended(&f));
+            started(unsettle(&f, old).await);
+            let new = replacements(&f, old)[0].body.clone();
+            until("the replacement to end", || {
+                f.state(new.id).is_some_and(SessionState::is_ended)
+            })
+            .await;
+            until("its files to go", || f.files_gone(new.id)).await;
+            let before = stored(&f, new.id);
+            write_marker(
+                &f,
+                &Session {
+                    state: SessionState::Starting,
+                    ..new.clone()
+                },
+            );
+
+            restart(&mut f).await;
+
+            assert_eq!(stored(&f, new.id), before);
+            assert_eq!(markers(&f), 0);
+        }
+
+        #[tokio::test]
+        async fn a_resumed_start_whose_marker_cannot_be_written_leaves_nothing_behind() {
+            let f = Fixture::new(WAITS).await;
+            let old = settled(&f, ended(&f));
+            let before = stored(&f, old);
+            f.sessions.inner.fail_marker.store(true, Ordering::SeqCst);
+
+            assert!(unsettle(&f, old).await.is_err());
+
+            assert_eq!(stored(&f, old), before);
+            assert!(replacements(&f, old).is_empty());
+            assert!(resume_files(&f).is_empty(), "{:?}", resume_files(&f));
+            assert_eq!(open_terminals(&f), 0);
+        }
+
+        #[tokio::test]
+        async fn a_busy_store_at_the_restart_is_tried_again_until_the_replacement_is_recorded() {
+            let mut f = Fixture::new(WAITS).await;
+            let old = settled(&f, ended(&f));
+            let body = stopped_before_record(&f, old).await;
+            fail_next_writes(&f, 1);
+
+            restart(&mut f).await;
+
+            assert_eq!(f.store.lock().unwrap().failing(Op::Apply("session")), 0);
+            let new = replacements(&f, old);
+            assert_eq!(new.len(), 1);
+            assert_eq!(new[0].body.id, body.id);
+            assert_eq!(markers(&f), 0);
+            assert!(f.sessions.inner.live(body.id).is_some());
+
+            let terminal = started(never_started(&f, old).await);
+
+            assert_eq!(terminal, body.terminal);
+            assert_cleared_and_deleted(&f, old);
+            assert_eq!(live_replacements(&f, old).len(), 1);
+            assert_eq!(open_terminals(&f), 1);
+        }
+
+        #[tokio::test]
+        async fn a_marker_kept_after_a_refused_write_keeps_its_sessions_files() {
+            let mut f = Fixture::new(WAITS).await;
+            let old = settled(&f, ended(&f));
+            let body = stopped_before_record(&f, old).await;
+            assert!(f.given_file(body.id).exists());
+            f.store.lock().unwrap().refuse_writes(true);
+
+            restart(&mut f).await;
+            f.store.lock().unwrap().refuse_writes(false);
+
+            assert_eq!(markers(&f), 1);
+            assert!(f.given_file(body.id).exists());
+            assert!(replacements(&f, old).is_empty());
+
+            let terminal = started(never_started(&f, old).await);
+
+            assert_eq!(terminal, body.terminal);
+            assert_eq!(live_replacements(&f, old).len(), 1);
+            assert_cleared_and_deleted(&f, old);
+            assert_eq!(markers(&f), 0);
+        }
+
+        #[tokio::test]
+        async fn a_leftover_marker_with_no_record_is_handed_over_by_a_retry() {
+            let f = Fixture::new(WAITS).await;
+            let old = settled(&f, ended(&f));
+            let body = stopped_before_record(&f, old).await;
+            assert!(f.sessions.inner.live(body.id).is_none());
+
+            let terminal = started(never_started(&f, old).await);
+
+            assert_eq!(terminal, body.terminal);
+            let new = replacements(&f, old);
+            assert_eq!(new.len(), 1);
+            assert_eq!(new[0].body.id, body.id);
+            assert!(!new[0].deleted);
+            assert_cleared_and_deleted(&f, old);
+            assert_eq!(markers(&f), 0);
+            assert_eq!(open_terminals(&f), 1);
+            assert!(f.sessions.inner.live(body.id).is_some());
+        }
+
+        #[tokio::test]
+        async fn a_leftover_marker_that_cannot_be_recorded_fails_the_retry_and_starts_nothing() {
+            let f = Fixture::new(WAITS).await;
+            let old = settled(&f, ended(&f));
+            let before = stored(&f, old);
+            stopped_before_record(&f, old).await;
+            f.store.lock().unwrap().refuse_writes(true);
+
+            let outcome = never_started(&f, old).await;
+            f.store.lock().unwrap().refuse_writes(false);
+
+            assert!(outcome.is_err(), "{outcome:?}");
+            assert_eq!(stored(&f, old), before);
+            assert!(replacements(&f, old).is_empty());
+            assert_eq!(markers(&f), 1);
+            assert_eq!(open_terminals(&f), 1);
+        }
     }
 }

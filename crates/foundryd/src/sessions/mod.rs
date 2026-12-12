@@ -297,6 +297,8 @@ struct Inner {
     launch_gate: tokio::sync::Mutex<()>,
     #[cfg(test)]
     stop_before_record: AtomicBool,
+    #[cfg(test)]
+    fail_marker: AtomicBool,
 }
 
 /// A session this daemon started, or took up from the daemon before it.
@@ -371,6 +373,8 @@ impl Sessions {
                 launch_gate: tokio::sync::Mutex::new(()),
                 #[cfg(test)]
                 stop_before_record: AtomicBool::new(false),
+                #[cfg(test)]
+                fail_marker: AtomicBool::new(false),
             }),
         }
     }
