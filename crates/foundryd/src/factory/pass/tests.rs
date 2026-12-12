@@ -15308,3 +15308,131 @@ mod hold_lifecycle {
         );
     }
 }
+
+mod a_host_project_s_resume {
+    use super::following_a_building_run::building_with_report;
+    use super::*;
+
+    fn said_of(report: &PassReport, run: &RunId) -> String {
+        report
+            .runs
+            .iter()
+            .find(|(r, _)| r == run)
+            .map(|(_, said)| said.clone())
+            .unwrap_or_else(|| panic!("the pass says nothing of the run: {report:?}"))
+    }
+
+    fn create_targets(rig: &Rig) -> Vec<Target> {
+        rig.worker
+            .inner
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::Create { target, .. } => Some(target),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn interrupted_with_its_resume_owed(rig: &mut Rig) -> RunId {
+        let run = building_with_report(rig);
+        let workspace = WorkspaceId(uuid::Uuid::from_u128(0x55));
+        let session = SessionId(uuid::Uuid::from_u128(0x56));
+        rig.view = StoreView::builder()
+            .online(me())
+            .workspace(workspace_record(builder_machine(), workspace, "fac/5-1"))
+            .session(
+                session_record(
+                    builder_machine(),
+                    session,
+                    workspace,
+                    SessionState::Unreachable,
+                )
+                .at(3),
+            )
+            .turn(SessionTurn {
+                session,
+                workspace,
+                project: project_id(),
+                turn: 1,
+                prompts: 2,
+                question: false,
+            })
+            .unreachable(
+                builder_machine(),
+                crate::factory::runs::progress::UNREACHABLE_FOR,
+            )
+            .build();
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(create_targets(rig).is_empty(), "{report:?}");
+        rig.view = fleet();
+        run
+    }
+
+    #[test]
+    fn it_waits_while_the_host_does_not_answer() {
+        let mut rig = Rig::new();
+        let run = interrupted_with_its_resume_owed(&mut rig);
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(false);
+        let before = rig.ledger.read(&run).unwrap().len();
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert!(said.starts_with("the resume waits for host vims"), "{said}");
+        assert_eq!(rig.ledger.read(&run).unwrap().len(), before, "{said}");
+        assert!(create_targets(&rig).is_empty(), "{said}");
+    }
+
+    #[test]
+    fn it_waits_while_the_host_has_no_room() {
+        let mut rig = Rig::new();
+        let run = interrupted_with_its_resume_owed(&mut rig);
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        rig.worker.inner.on_room(Err("no room on the host".into()));
+        let before = rig.ledger.read(&run).unwrap().len();
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert!(said.starts_with("the resume waits for host vims"), "{said}");
+        assert!(said.contains("no room on the host"), "{said}");
+        assert_eq!(rig.ledger.read(&run).unwrap().len(), before, "{said}");
+        assert!(create_targets(&rig).is_empty(), "{said}");
+    }
+
+    #[test]
+    fn it_is_placed_at_the_host_when_the_host_answers_with_room() {
+        let mut rig = Rig::new();
+        let run = interrupted_with_its_resume_owed(&mut rig);
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert!(said.starts_with("resume: "), "{said}");
+        assert_eq!(
+            create_targets(&rig),
+            vec![Target::Host(HostKind::Vims)],
+            "{said}"
+        );
+        assert_eq!(rig.worker.inner.rooms(), vec![false], "{said}");
+    }
+
+    #[test]
+    fn a_project_with_no_host_places_it_on_a_fleet_machine() {
+        let mut rig = Rig::new();
+        let run = interrupted_with_its_resume_owed(&mut rig);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert!(said.starts_with("resume: "), "{said}");
+        assert_eq!(
+            create_targets(&rig),
+            vec![Target::Machine(builder_machine())],
+            "{said}"
+        );
+        assert!(rig.worker.inner.rooms().is_empty(), "{said}");
+    }
+}
