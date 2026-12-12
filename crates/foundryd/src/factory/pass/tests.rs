@@ -16194,10 +16194,10 @@ mod pass_routing_recovery {
         ] {
             rig.ledger.write(&run, &event, &cause).unwrap();
         }
-        assert_finished_stuck_unwritten(&mut rig, &run);
+        assert_finished_stuck_unwritten(&mut rig, &run, "it could not go on", false);
     }
 
-    fn assert_finished_stuck_unwritten(rig: &mut Rig, run: &RunId) {
+    fn assert_finished_stuck_unwritten(rig: &mut Rig, run: &RunId, reason: &str, retryable: bool) {
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
         let events = rig.ledger.read(run).unwrap();
@@ -16220,14 +16220,27 @@ mod pass_routing_recovery {
         rig.pass();
         let status = rig.status();
         assert!(status.runs.iter().all(|r| &r.run != run), "{status:?}");
-        assert!(
-            status
-                .held_up
-                .iter()
-                .any(|h| &h.run == run && h.kind == HeldUpKind::Stuck),
-            "{:?}",
-            status.held_up
-        );
+        let held = status
+            .held_up
+            .iter()
+            .find(|h| &h.run == run)
+            .unwrap_or_else(|| panic!("{:?}", status.held_up));
+        let stuck_ms = rig
+            .store
+            .lock()
+            .unwrap()
+            .run_events(run)
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|e| e.event == "stuck")
+            .map(|e| e.ms);
+        assert_eq!(held.kind, HeldUpKind::Stuck, "{held:?}");
+        assert_eq!(held.reason, reason, "{held:?}");
+        assert_eq!(held.retryable, retryable, "{held:?}");
+        assert!(held.held_since.is_some(), "{held:?}");
+        assert_eq!(held.held_since, stuck_ms, "{held:?}");
+        assert_eq!(held.title, None, "{held:?}");
     }
 
     fn unconfirmed_in_triage(rig: &Rig) -> RunId {
@@ -16261,7 +16274,7 @@ mod pass_routing_recovery {
                 commits_ahead: None,
             },
         );
-        assert_finished_stuck_unwritten(&mut rig, &run);
+        assert_finished_stuck_unwritten(&mut rig, &run, "it could not go on", false);
     }
 
     #[test]
@@ -16273,7 +16286,7 @@ mod pass_routing_recovery {
             &run,
             r#"stuck-stop {"code":"label-removed","stop":{"reason":"a person moved it"}}"#,
         );
-        assert_finished_stuck_unwritten(&mut rig, &run);
+        assert_finished_stuck_unwritten(&mut rig, &run, "a person moved it", true);
     }
 
     #[test]
