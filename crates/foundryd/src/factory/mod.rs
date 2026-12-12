@@ -212,25 +212,21 @@ fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<Pr
         let fleet_on = factory_on && !logins.is_empty();
         // A project whose host is on and whose factory is off is built on its host, as the
         // host's login. Both on was left out above.
-        let (logins, host) = if fleet_on {
-            (logins, None)
-        } else if let Some(host) = settings
+        let host_on = settings
             .project_host
             .get(&project.id)
-            .filter(|host| host.on && crate::secrets::is_login(&host.login))
-        {
+            .filter(|host| host.on);
+        let (logins, host) = if fleet_on {
+            (logins, None)
+        } else if let Some(host) = host_on.filter(|host| crate::secrets::is_login(&host.login)) {
             (vec![host.login.clone()], Some(host.clone()))
         } else {
-            let host = settings
-                .project_host
-                .get(&project.id)
-                .filter(|host| host.on);
             if factory_on {
                 reasons.insert(
                     project.id,
                     no_login_reason("its fleet switch (factory:<project>)"),
                 );
-            } else if let Some(host) = host {
+            } else if let Some(host) = host_on {
                 let switch = format!("its {} switch (host:<project>)", host.kind());
                 reasons.insert(project.id, no_login_reason(&switch));
             }
