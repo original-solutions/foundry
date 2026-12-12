@@ -775,6 +775,53 @@ mod tests {
         assert_eq!(online.since, Some(1_764_547_200_000));
     }
 
+    mod settled_expiry {
+        use super::*;
+
+        fn offline(state: SessionState, conversation: Option<&str>) -> Record<Session> {
+            let AnyRecord::Session(mut r) = session(MachineId(uuid::Uuid::from_u128(9))) else {
+                unreachable!()
+            };
+            r.body.state = state;
+            r.body.conversation = conversation.map(String::from);
+            r
+        }
+
+        fn seen(record: Record<Session>) -> Record<Session> {
+            match as_seen(AnyRecord::Session(record), &BTreeSet::new()) {
+                AnyRecord::Session(r) => r,
+                other => panic!("not a session: {other:?}"),
+            }
+        }
+
+        #[test]
+        fn an_offline_owners_ended_session_with_a_conversation_keeps_its_state_and_age() {
+            for state in [SessionState::Finished, SessionState::Failed] {
+                let before = offline(state, Some("c-1"));
+                let after = seen(before.clone());
+                assert_eq!(after, before, "{state:?}");
+                assert_eq!(after.body.since, Some(1_764_547_200_000));
+                assert!(!after.is_live(), "{state:?}");
+            }
+        }
+
+        #[test]
+        fn an_offline_owners_ended_session_without_a_conversation_is_unreachable() {
+            for state in [SessionState::Finished, SessionState::Failed] {
+                let after = seen(offline(state, None));
+                assert_eq!(after.body.state, SessionState::Unreachable, "{state:?}");
+                assert_eq!(after.body.since, None);
+            }
+        }
+
+        #[test]
+        fn an_offline_owners_working_session_with_a_conversation_is_unreachable() {
+            let after = seen(offline(SessionState::Working, Some("c-1")));
+            assert_eq!(after.body.state, SessionState::Unreachable);
+            assert_eq!(after.body.since, None);
+        }
+    }
+
     mod relay_service {
         use super::*;
         use crate::factory::vims::relay::Relay;
