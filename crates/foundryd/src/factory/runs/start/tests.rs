@@ -1013,8 +1013,13 @@ mod a_cut_short_claim_whose_issue_left_ready {
             let rig = cut_after_the_label();
             let run = run_id(1);
             rig.sim.set_labels(&labels);
-            let _ = advance(&rig.ctx(), &run);
+            let step = advance(&rig.ctx(), &run);
             assert!(!rig.finished(&run));
+            if labels == ["factory:building"] {
+                assert!(matches!(step, Ok(StartStep::Skipped { .. })), "{step:?}");
+            } else {
+                assert!(rig.steps(&run).contains(&"claim-assigning".to_string()));
+            }
         }
         let rig = cut_at_the_re_read();
         let run = run_id(1);
@@ -4302,13 +4307,15 @@ mod the_launch {
         }
 
         #[test]
-        fn says_nothing_moved_for_a_ready_issue_someone_is_assigned_to() {
+        fn winds_up_with_nothing_written_a_ready_issue_someone_is_assigned_to() {
             let (rig, run) = claimed_rig();
             rig.sim.set_labels(&["factory:ready"]);
             rig.sim.set_assignees(&["someone"]);
             let writes = rig.sim.writes();
-            assert!(matches!(pass(&rig, &run), StartStep::Skipped { .. }));
+            assert!(matches!(pass(&rig, &run), StartStep::Released { .. }));
+            assert!(rig.finished(&run));
             assert_eq!(rig.sim.writes(), writes);
+            assert_eq!(rig.sim.assignees(), ["someone"]);
             assert!(calls(&rig).is_empty());
         }
 
@@ -6660,6 +6667,56 @@ mod the_launch {
                 assert_eq!(rig.sim.assignees(), vec!["someone"]);
                 assert!(calls_of(&rig, false).is_empty());
             }
+        }
+
+        #[test]
+        fn a_triage_run_put_back_to_ready_still_assigned_to_the_factory_is_wound_up_and_unassigned()
+        {
+            let (rig, run) = launch_sent_in_triage();
+            rig.sim.set_labels(&["factory:ready"]);
+            rig.sim.set_assignees(&[LOGIN]);
+            let writes = rig.sim.writes().len();
+            wound_up(&rig, &run, writes + 1);
+            assert_eq!(rig.sim.labels(), vec!["factory:ready"]);
+            assert!(rig.sim.assignees().is_empty());
+            assert_eq!(calls_of(&rig, false).len(), 1);
+        }
+
+        #[test]
+        fn a_triage_run_put_back_to_ready_and_postponed_is_wound_up_with_nothing_written() {
+            let (rig, run) = launch_sent_in_triage();
+            rig.sim.set_labels(&["factory:ready", "postponed"]);
+            rig.sim.set_assignees(&[]);
+            let writes = rig.sim.writes().len();
+            wound_up(&rig, &run, writes);
+            assert_eq!(rig.sim.labels(), vec!["factory:ready", "postponed"]);
+        }
+
+        #[test]
+        fn a_triage_run_put_back_to_ready_for_the_claim_to_take_is_left_to_it() {
+            let (rig, run) = launch_sent_in_triage();
+            rig.sim.set_labels(&["factory:ready"]);
+            rig.sim.set_assignees(&[]);
+            assert!(matches!(pass(&rig, &run), StartStep::Skipped { .. }));
+            assert!(!rig.finished(&run));
+            assert!(calls_of(&rig, false).is_empty());
+        }
+
+        #[test]
+        fn a_run_with_no_state_whose_issue_at_ready_was_given_to_someone_else_is_wound_up() {
+            let mut rig = Rig::new();
+            rig.guard = Box::new(crate::factory::runs::testing::HeldFor::new(6));
+            let result = claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine));
+            assert!(matches!(result, Err(RunError::LeaseLost(_))), "{result:?}");
+            rig.guard = Box::new(crate::factory::worker::AlwaysHeld(1));
+            let run = run_id(1);
+            assert_eq!(read_progress(&rig.events(&run)).state, None);
+            rig.sim.set_labels(&["factory:ready"]);
+            rig.sim.set_assignees(&["someone"]);
+            let writes = rig.sim.writes().len();
+            wound_up(&rig, &run, writes);
+            assert_eq!(rig.sim.labels(), vec!["factory:ready"]);
+            assert_eq!(rig.sim.assignees(), vec!["someone"]);
         }
 
         #[test]
