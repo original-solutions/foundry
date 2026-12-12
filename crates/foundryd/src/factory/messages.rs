@@ -3785,3 +3785,35 @@ mod review_session_first {
         assert!(lower.contains("make no commit"), "{}", message.line);
     }
 }
+
+#[cfg(test)]
+mod review_session_again {
+    use super::*;
+
+    #[test]
+    fn it_asks_for_the_live_report_again_and_names_nothing_secret() {
+        let message = review_session_again(".factory/review-out/report.md");
+        assert!(message.body.is_none());
+        assert!(
+            message.line.chars().count() <= LINE_LIMIT,
+            "{}",
+            message.line
+        );
+        assert!(
+            message.line.contains(".factory/review-out/report.md"),
+            "{}",
+            message.line
+        );
+        assert_ne!(
+            message.line,
+            review_session_first(".factory/review-out/report.md").line
+        );
+        let lower = message.line.to_lowercase();
+        assert!(lower.contains("again"), "{}", message.line);
+        for word in ["token", "github", "title", "review-round", "post"] {
+            assert!(!lower.contains(word), "{word} in {}", message.line);
+        }
+        assert!(lower.contains("edit no file"), "{}", message.line);
+        assert!(lower.contains("make no commit"), "{}", message.line);
+    }
+}

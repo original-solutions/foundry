@@ -449,6 +449,10 @@ mod tests {
         env_fails: AtomicBool,
         start_fails: AtomicBool,
         started: Mutex<Vec<(String, String, String)>>,
+        session: Mutex<Option<SessionId>>,
+        refusals: AtomicUsize,
+        tries: AtomicUsize,
+        sent: Mutex<Vec<(SessionId, String)>>,
     }
 
     impl RoundHost for Host {
@@ -491,7 +495,26 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((start.model, start.effort, first.line));
-            Box::pin(async move { Ok(SessionId::random()) })
+            let session = SessionId::random();
+            *self.session.lock().unwrap() = Some(session);
+            Box::pin(async move { Ok(session) })
+        }
+
+        fn send(
+            &self,
+            session: SessionId,
+            message: Message,
+        ) -> BoxFuture<'static, Result<(), String>> {
+            self.tries.fetch_add(1, Ordering::SeqCst);
+            let refused = self
+                .refusals
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
+                .is_ok();
+            if refused {
+                return Box::pin(async { Err("the session is not idle".to_owned()) });
+            }
+            self.sent.lock().unwrap().push((session, message.line));
+            Box::pin(async { Ok(()) })
         }
 
         fn end(&self, _workspace: WorkspaceId) -> BoxFuture<'static, ()> {
@@ -538,9 +561,15 @@ mod tests {
                 env_fails: AtomicBool::new(false),
                 start_fails: AtomicBool::new(false),
                 started: Mutex::default(),
+                session: Mutex::default(),
+                refusals: AtomicUsize::new(0),
+                tries: AtomicUsize::new(0),
+                sent: Mutex::default(),
             });
             let mut rounds = Rounds::new(host.clone());
             rounds.limit = Duration::from_secs(60);
+            rounds.look_every = Duration::from_millis(20);
+            rounds.nudge_every = Duration::from_secs(3600);
             Rig {
                 rounds,
                 host,
@@ -898,5 +927,147 @@ mod tests {
         assert_eq!(rig.state(HEAD), ReviewState::Lost);
         assert_eq!(rig.state(OTHER), ReviewState::Running);
         rig.release();
+    }
+
+    mod report_nudges {
+        use super::*;
+
+        const REPORT: &str = ".factory/review-out/report.md";
+
+        fn phase(rig: &Rig, phase: &str) {
+            rig.write(
+                &format!("{REVIEW_OUT}/status.json"),
+                &format!("{{\"phase\": \"{phase}\", \"status\": \"running\"}}"),
+            );
+        }
+
+        fn report(rig: &Rig, text: &str) {
+            rig.write(REPORT, text);
+        }
+
+        fn sent(rig: &Rig) -> Vec<(SessionId, String)> {
+            rig.host.sent.lock().unwrap().clone()
+        }
+
+        async fn until_sent(rig: &Rig, count: usize) {
+            for _ in 0..1_000 {
+                if sent(rig).len() >= count {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("never {count} sent, now {:?}", sent(rig));
+        }
+
+        async fn settle() {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+
+        #[test]
+        fn the_session_is_asked_again_at_most_every_three_minutes_and_looked_at_every_ten_seconds()
+        {
+            let rig = Rig::new(0);
+            let rounds = Rounds::new(rig.host.clone());
+            assert_eq!(rounds.nudge_every, NUDGE_EVERY);
+            assert_eq!(NUDGE_EVERY, Duration::from_secs(3 * 60));
+            assert_eq!(rounds.look_every, Duration::from_secs(10));
+        }
+
+        #[tokio::test]
+        async fn a_phase_change_asks_the_session_to_read_the_report_again() {
+            let rig = Rig::new(0);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            settle().await;
+            assert!(sent(&rig).is_empty(), "{:?}", sent(&rig));
+            phase(&rig, "gate");
+            report(&rig, "gate running");
+            until_sent(&rig, 1).await;
+            let session = rig.host.session.lock().unwrap().unwrap();
+            let (to, line) = sent(&rig)[0].clone();
+            assert_eq!(to, session);
+            assert_eq!(line, review_session_again(REPORT).line);
+            assert!(!line.contains(TOKEN), "{line}");
+            phase(&rig, "personas");
+            report(&rig, "personas running");
+            until_sent(&rig, 2).await;
+            settle().await;
+            assert_eq!(sent(&rig).len(), 2, "{:?}", sent(&rig));
+            rig.release();
+        }
+
+        #[tokio::test]
+        async fn a_changed_report_in_the_same_phase_waits_for_the_interval() {
+            let rig = Rig::new(0);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            phase(&rig, "personas");
+            report(&rig, "one persona done");
+            until_sent(&rig, 1).await;
+            report(&rig, "two personas done");
+            settle().await;
+            assert_eq!(sent(&rig).len(), 1, "{:?}", sent(&rig));
+            rig.release();
+        }
+
+        #[tokio::test]
+        async fn a_changed_report_past_the_interval_asks_again_and_an_unchanged_one_does_not() {
+            let mut rig = Rig::new(0);
+            rig.rounds.nudge_every = Duration::ZERO;
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            phase(&rig, "personas");
+            report(&rig, "one persona done");
+            until_sent(&rig, 1).await;
+            settle().await;
+            assert_eq!(sent(&rig).len(), 1, "{:?}", sent(&rig));
+            report(&rig, "two personas done");
+            until_sent(&rig, 2).await;
+            settle().await;
+            assert_eq!(sent(&rig).len(), 2, "{:?}", sent(&rig));
+            rig.release();
+        }
+
+        #[tokio::test]
+        async fn a_status_that_cannot_be_read_is_not_a_phase_change() {
+            let rig = Rig::new(0);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            phase(&rig, "gate");
+            until_sent(&rig, 1).await;
+            rig.write(&format!("{REVIEW_OUT}/status.json"), "{\"pha");
+            settle().await;
+            phase(&rig, "gate");
+            settle().await;
+            assert_eq!(sent(&rig).len(), 1, "{:?}", sent(&rig));
+            rig.release();
+        }
+
+        #[tokio::test]
+        async fn a_busy_session_is_asked_again_at_the_next_look() {
+            let rig = Rig::new(0);
+            rig.host.refusals.store(2, Ordering::SeqCst);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            phase(&rig, "gate");
+            until_sent(&rig, 1).await;
+            settle().await;
+            assert_eq!(rig.host.tries.load(Ordering::SeqCst), 3);
+            assert_eq!(sent(&rig).len(), 1, "{:?}", sent(&rig));
+            rig.release();
+        }
+
+        #[tokio::test]
+        async fn nothing_is_sent_after_the_review_exits() {
+            let rig = Rig::new(0);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            rig.release();
+            rig.until(HEAD, ReviewState::Done).await;
+            phase(&rig, "done");
+            report(&rig, "5/5");
+            settle().await;
+            assert_eq!(rig.host.tries.load(Ordering::SeqCst), 0);
+        }
     }
 }

@@ -2506,6 +2506,14 @@ mod review_session {
             Box::pin(futures::future::pending())
         }
 
+        fn send(
+            &self,
+            _: SessionId,
+            _: crate::factory::messages::Message,
+        ) -> BoxFuture<'static, Result<(), String>> {
+            Box::pin(futures::future::pending())
+        }
+
         fn end(&self, _: WorkspaceId) -> BoxFuture<'static, ()> {
             Box::pin(async {})
         }
