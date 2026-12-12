@@ -8,7 +8,9 @@ use foundry_proto::ids::{SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session};
 
 use super::expiry::{cleared, past_window, settled};
-use super::{Inner, SessionError, Sessions, blocking, leftover_markers, lock, terminal_exit};
+use super::{
+    Inner, SessionError, Sessions, blocking, lock, read_resume_marker, resumed_file, terminal_exit,
+};
 use crate::store::{Store, StoreError};
 use crate::terminals::TerminalError;
 
@@ -78,11 +80,7 @@ impl Sessions {
     {
         let turn = Turn::take(&self.inner.unsettle, id);
         let _held = turn.held.lock().await;
-        let mut half_done = self.half_done(id).await?;
-        if half_done.is_none() && self.inner.recover_resumed_from(id).await? {
-            half_done = self.half_done(id).await?;
-        }
-        if let Some((old, replacement, terminal_there)) = half_done {
+        if let Some((old, replacement, terminal_there)) = self.half_done(id).await? {
             if !replacement.state.is_ended() && self.inner.live(replacement.id).is_none() {
                 self.inner.pick_up(replacement.clone()).await?;
             }
@@ -163,7 +161,10 @@ impl Sessions {
                 Err(error) => return Err(error.into()),
             }
         }
-        self.forget(old, true).await
+        let id = old.id;
+        self.forget(old, true).await?;
+        self.inner.remove_resume_marker(id).await;
+        Ok(())
     }
 
     async fn half_done(
@@ -171,6 +172,29 @@ impl Sessions {
         id: SessionId,
     ) -> Result<Option<(Session, Session, bool)>, SessionError> {
         let me = self.inner.me;
+        let mine = self
+            .inner
+            .on_store(move |store| {
+                Ok(store
+                    .session(id)?
+                    .is_some_and(|old| old.owner == me && !old.deleted))
+            })
+            .await?;
+        if !mine {
+            return Ok(None);
+        }
+        let path = resumed_file(&self.inner.dir, id);
+        let read = blocking(move || read_resume_marker(&path, id).map_err(|e| (path, e))).await?;
+        let marked = match read {
+            Ok(Some(marked)) => marked,
+            Ok(None) => return Ok(None),
+            Err((path, source)) => {
+                return Err(SessionError::Io {
+                    what: format!("{}: read the resume marker", path.display()),
+                    source,
+                });
+            }
+        };
         self.inner
             .on_store(move |store| {
                 let Some(old) = store.session(id)? else {
@@ -179,16 +203,30 @@ impl Sessions {
                 if old.owner != me || old.deleted {
                     return Ok(None);
                 }
-                let replacement = store
-                    .sessions_of(me)?
-                    .into_iter()
-                    .filter(|r| r.body.resumed_from == Some(id))
-                    .max_by_key(|r| r.version);
-                let Some(replacement) = replacement else {
-                    return Ok(None);
+                let replacement = match store.session(marked.id)? {
+                    None => {
+                        let body = marked.clone();
+                        store.write_own(|version| {
+                            AnyRecord::Session(Record {
+                                owner: me,
+                                version,
+                                deleted: false,
+                                body,
+                            })
+                        })?;
+                        marked
+                    }
+                    Some(record)
+                        if record.owner == me
+                            && !record.deleted
+                            && record.body.resumed_from == Some(id) =>
+                    {
+                        record.body
+                    }
+                    Some(_) => return Ok(None),
                 };
                 let there = terminal_there(store, old.body.terminal)?;
-                Ok(Some((old.body, replacement.body, there)))
+                Ok(Some((old.body, replacement, there)))
             })
             .await
     }
@@ -249,59 +287,6 @@ impl Sessions {
 }
 
 impl Inner {
-    async fn recover_resumed_from(self: &Arc<Self>, from: SessionId) -> Result<bool, SessionError> {
-        let dir = self.dir.clone();
-        let starting: HashSet<SessionId> = lock(&self.live).keys().copied().collect();
-        let (found, mut unread) =
-            blocking(move || leftover_markers(&dir, &starting, false)).await?;
-        let mut recovered = false;
-        for (path, body) in found {
-            if body.resumed_from != Some(from) {
-                continue;
-            }
-            let id = body.id;
-            self.record_resumed(body).await?;
-            recovered = true;
-            let removed = blocking(move || std::fs::remove_file(path)).await?;
-            if let Err(error) = removed
-                && error.kind() != io::ErrorKind::NotFound
-            {
-                tracing::warn!(session = %id, %error, "the resume marker was not removed after its record was written");
-            }
-        }
-        if recovered || unread.is_empty() {
-            return Ok(recovered);
-        }
-        let me = self.me;
-        let ids: Vec<Option<SessionId>> = unread.iter().map(|(id, _)| *id).collect();
-        let unrecorded = self
-            .on_store(move |store| {
-                for (at, id) in ids.into_iter().enumerate() {
-                    let recorded = match id {
-                        Some(id) => store.session(id)?.is_some_and(|record| record.owner == me),
-                        None => false,
-                    };
-                    if !recorded {
-                        return Ok(Some(at));
-                    }
-                }
-                Ok(None)
-            })
-            .await?;
-        let Some(at) = unrecorded else {
-            return Ok(false);
-        };
-        let (id, source) = unread.swap_remove(at);
-        let what = match id {
-            Some(id) => format!(
-                "{}: read the resume marker of session {id}",
-                self.dir.display()
-            ),
-            None => format!("{}: read the resume markers", self.dir.display()),
-        };
-        Err(SessionError::Io { what, source })
-    }
-
     async fn pick_up(self: &Arc<Self>, session: Session) -> Result<(), SessionError> {
         let (me, terminal) = (self.me, session.terminal);
         let (cursor, exit) = self
