@@ -1547,9 +1547,9 @@ impl<'a, 'w> Pass<'a, 'w> {
         let resume_has_it = gate_holds && resume::takes_from_the_gate(&ctx, &k.events);
         if gating::gate_running(&k.events) && !resume_has_it {
             let unmade = !gating::gate_holds_slot(&k.events);
-            // An unmade gate's wait and an open gate session's turn run on the run's clock:
-            // `limits.minutes` ends them as it does a build, and the time limit ends the gate
-            // session before the run goes stuck.
+            // An unmade gate's wait, an open gate session's turn and any wait the run's clock
+            // still counts: `limits.minutes` ends them as it does a build, and the time limit
+            // ends the gate session before the run goes stuck.
             if (unmade || gating::gate_session_running(&k.events) || k.seen.working_since.is_some())
                 && let Some(said) = self.time_limit(&ctx, k)?
             {
@@ -2631,7 +2631,7 @@ impl PassResults {
 }
 
 /// The machine of a run's newest workspace: the machine its newest round named, when that
-/// round's workspace is the newest listed; otherwise the claim's. `None` when neither parses.
+/// round's workspace is the newest listed; else its moved claim's; else the claim's.
 fn live_machine_of(seen: &super::runs::progress::Seen) -> Option<MachineId> {
     newest_round_machine(seen)
         .or_else(|| seen.claim_moved.as_deref().and_then(machine_id))
