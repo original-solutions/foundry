@@ -509,11 +509,15 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                     SessionState::Stuck | SessionState::WaitingForYou => {
                         session_item(session.state, &place)
                     }
-                    SessionState::Failed if !closed(session.terminal) => (
-                        Kind::SessionFailed,
-                        format!("{place} failed{}", exit(session.terminal)),
-                        "Read its terminal for why, then close it",
-                    ),
+                    SessionState::Failed
+                        if !closed(session.terminal) && fleet.online.contains(&r.owner) =>
+                    {
+                        (
+                            Kind::SessionFailed,
+                            format!("{place} failed{}", exit(session.terminal)),
+                            "Read its terminal for why, then close it",
+                        )
+                    }
                     _ => continue,
                 };
                 let mut item = fleet.item(kind, session.id, r.owner, what, todo.to_owned());
@@ -1182,7 +1186,7 @@ impl Held {
     }
 
     /// Every record held, with the sessions and terminals of an owner not in `online` shown
-    /// as unreachable.
+    /// as unreachable, but for an ended session with a `conversation`, which keeps its state.
     fn as_seen(&self, online: &BTreeSet<MachineId>) -> Vec<AnyRecord> {
         self.records
             .values()
