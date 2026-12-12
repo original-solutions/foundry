@@ -17376,10 +17376,102 @@ mod gating_recovery_gaps {
         );
     }
 
+    fn gate_session_held(rig: &Rig, run: &RunId) {
+        rig.step(
+            run,
+            &format!(
+                "gate-session-requested 1 1 {HEAD} {HEAD} {} [\"It works.\"]",
+                machine()
+            ),
+        );
+        rig.step(run, &format!("gate-created 1 {}", gate_ws(1).0));
+    }
+
+    fn review_session_held(rig: &Rig, run: &RunId) {
+        rig.step(
+            run,
+            &format!(
+                "review-session-requested 1 1 {HEAD} {} {}",
+                machine(),
+                gate_ws(1).0
+            ),
+        );
+    }
+
     #[test]
-    fn an_interrupted_gate_already_archived_is_clear_and_spends_no_retry() {
+    fn an_interrupted_gate_archived_by_a_cut_off_cut_short_records_its_could_not_run_once() {
         let (mut rig, run, _hub) = built();
         place(&mut rig, &run, 1, 1);
+        rig.step(&run, "gate-archiving 1");
+        rig.step(&run, "gate-archived 1");
+        for _ in 0..2 {
+            let answer = interrupted(&rig.ctx(), &run, &rig.events(&run)).unwrap();
+            assert_eq!(answer, Interrupted::Clear);
+        }
+        assert!(
+            has_step(
+                &rig,
+                &run,
+                &format!("gate-could-not-run 1 1 1 1 {GATE_CUT_OFF}")
+            ),
+            "{:?}",
+            rig.steps(&run)
+        );
+        assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 1);
+    }
+
+    #[test]
+    fn an_interrupted_gate_left_by_a_cut_off_cut_short_records_its_could_not_run_once() {
+        let (mut rig, run, _hub) = built();
+        place(&mut rig, &run, 1, 1);
+        rig.step(
+            &run,
+            &format!("gate-left 1 {} {LEFT_UNSHOWN}", gate_ws(1).0),
+        );
+        for _ in 0..2 {
+            let answer = interrupted(&rig.ctx(), &run, &rig.events(&run)).unwrap();
+            assert_eq!(answer, Interrupted::Clear);
+        }
+        assert!(
+            has_step(
+                &rig,
+                &run,
+                &format!("gate-could-not-run 1 1 1 1 {GATE_CUT_OFF}")
+            ),
+            "{:?}",
+            rig.steps(&run)
+        );
+        assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 1);
+    }
+
+    #[test]
+    fn an_interrupted_review_archived_by_a_cut_off_cut_short_records_its_could_not_run_once() {
+        let (rig, run, _hub) = built();
+        rig.step(&run, &format!("review-requested 1 1 {HEAD} {}", machine()));
+        rig.step(&run, &format!("gate-created 1 {}", gate_ws(1).0));
+        rig.step(&run, "gate-archiving 1");
+        rig.step(&run, "gate-archived 1");
+        for _ in 0..2 {
+            let answer = interrupted(&rig.ctx(), &run, &rig.events(&run)).unwrap();
+            assert_eq!(answer, Interrupted::Clear);
+        }
+        assert!(
+            has_step(
+                &rig,
+                &run,
+                &format!("review-could-not-run 1 1 1 1 {GATE_CUT_OFF}")
+            ),
+            "{:?}",
+            rig.steps(&run)
+        );
+        assert_eq!(step_count(&rig, &run, "review-could-not-run "), 1);
+        assert!(!has_step(&rig, &run, "gate-could-not-run "));
+    }
+
+    #[test]
+    fn an_interrupted_gate_session_already_archived_is_clear_and_spends_no_retry() {
+        let (rig, run, _hub) = built();
+        gate_session_held(&rig, &run);
         rig.step(&run, "gate-archived 1");
         let events = rig.events(&run);
         let answer = interrupted(&rig.ctx(), &run, &events).unwrap();
@@ -17388,9 +17480,9 @@ mod gating_recovery_gaps {
     }
 
     #[test]
-    fn an_interrupted_gate_already_left_is_clear_and_spends_no_retry() {
-        let (mut rig, run, _hub) = built();
-        place(&mut rig, &run, 1, 1);
+    fn an_interrupted_gate_session_already_left_is_clear_and_spends_no_retry() {
+        let (rig, run, _hub) = built();
+        gate_session_held(&rig, &run);
         rig.step(&run, &format!("gate-left 1 {} gone", gate_ws(1).0));
         let events = rig.events(&run);
         let answer = interrupted(&rig.ctx(), &run, &events).unwrap();
@@ -17549,10 +17641,9 @@ mod gating_recovery_gaps {
     }
 
     #[test]
-    fn an_interrupted_review_already_archived_is_clear_and_spends_no_retry() {
+    fn an_interrupted_review_session_already_archived_is_clear_and_spends_no_retry() {
         let (rig, run, _hub) = built();
-        rig.step(&run, &format!("review-requested 1 1 {HEAD} {}", machine()));
-        rig.step(&run, &format!("gate-created 1 {}", gate_ws(1).0));
+        review_session_held(&rig, &run);
         rig.step(&run, "gate-archived 1");
         let events = rig.events(&run);
         let answer = interrupted(&rig.ctx(), &run, &events).unwrap();
@@ -17562,10 +17653,9 @@ mod gating_recovery_gaps {
     }
 
     #[test]
-    fn an_interrupted_review_already_left_is_clear_and_spends_no_retry() {
+    fn an_interrupted_review_session_already_left_is_clear_and_spends_no_retry() {
         let (rig, run, _hub) = built();
-        rig.step(&run, &format!("review-requested 1 1 {HEAD} {}", machine()));
-        rig.step(&run, &format!("gate-created 1 {}", gate_ws(1).0));
+        review_session_held(&rig, &run);
         rig.step(&run, &format!("gate-left 1 {} gone", gate_ws(1).0));
         let events = rig.events(&run);
         let answer = interrupted(&rig.ctx(), &run, &events).unwrap();
@@ -17575,58 +17665,40 @@ mod gating_recovery_gaps {
     }
 
     #[test]
-    fn a_gate_archived_by_a_pass_cut_short_is_not_read_again_and_a_new_gate_is_placed() {
+    fn a_gate_archived_by_a_pass_cut_short_could_not_run_once_and_a_new_gate_is_placed() {
         let (mut rig, run, _hub) = built();
         place(&mut rig, &run, 1, 1);
         rig.step(&run, "gate-archiving 1");
         rig.step(&run, "gate-archived 1");
         show(&mut rig, &run, SessionState::Idle, 1, &[]);
         rig.worker.on_create(Ok(gate_ws(2)));
-        let step = try_go(&rig, &run);
-        assert!(
-            !has_step(&rig, &run, "gate-unseen 1"),
-            "{:?}",
-            rig.steps(&run)
-        );
-        assert!(
-            !has_step(&rig, &run, "gate-could-not-run "),
-            "{:?}",
-            rig.steps(&run)
-        );
-        assert!(
-            has_step(&rig, &run, "gate-requested 1 2 "),
-            "{step:?} {:?}",
-            rig.steps(&run)
+        a_cut_off_cut_short_backs_off_once_then_places_anew(
+            &rig,
+            &run,
+            "gate",
+            1,
+            "gate-requested 1 2 ",
         );
     }
 
     #[test]
-    fn a_gate_left_by_a_pass_cut_short_is_not_read_again_and_a_new_gate_is_placed() {
+    fn a_gate_left_by_a_pass_cut_short_could_not_run_once_and_a_new_gate_is_placed() {
         let (mut rig, run, _hub) = built();
         place(&mut rig, &run, 1, 1);
         rig.step(&run, &format!("gate-left 1 {} gone", gate_ws(1).0));
         show(&mut rig, &run, SessionState::Idle, 1, &[]);
         rig.worker.on_create(Ok(gate_ws(2)));
-        let step = try_go(&rig, &run);
-        assert!(
-            !has_step(&rig, &run, "gate-unseen 1"),
-            "{:?}",
-            rig.steps(&run)
-        );
-        assert!(
-            !has_step(&rig, &run, "gate-could-not-run "),
-            "{:?}",
-            rig.steps(&run)
-        );
-        assert!(
-            has_step(&rig, &run, "gate-requested 1 2 "),
-            "{step:?} {:?}",
-            rig.steps(&run)
+        a_cut_off_cut_short_backs_off_once_then_places_anew(
+            &rig,
+            &run,
+            "gate",
+            1,
+            "gate-requested 1 2 ",
         );
     }
 
     #[test]
-    fn a_review_archived_by_a_pass_cut_short_is_not_read_again_and_a_new_review_is_placed() {
+    fn a_review_archived_by_a_pass_cut_short_could_not_run_once_and_a_new_review_is_placed() {
         let (mut rig, run) = ready_for_a_review();
         rig.step(&run, &format!("review-requested 1 2 {HEAD} {}", machine()));
         rig.step(&run, &format!("gate-created 2 {}", gate_ws(2).0));
@@ -17634,22 +17706,47 @@ mod gating_recovery_gaps {
         rig.step(&run, "gate-archived 2");
         rig.worker.on_create(Ok(gate_ws(3)));
         super::review_stage::view(&mut rig, &run, 1, &[], &[], true);
-        let step = try_go(&rig, &run);
+        a_cut_off_cut_short_backs_off_once_then_places_anew(
+            &rig,
+            &run,
+            "review",
+            2,
+            &format!("review-requested 1 3 {HEAD}"),
+        );
+    }
+
+    fn a_cut_off_cut_short_backs_off_once_then_places_anew(
+        rig: &Rig,
+        run: &RunId,
+        lane: &str,
+        k: u32,
+        placed: &str,
+    ) {
+        assert_eq!(
+            try_go(rig, run).unwrap(),
+            GateStep::BackingOff { passes_left: 1 }
+        );
         assert!(
-            !has_step(&rig, &run, "gate-unseen 2"),
+            has_step(
+                rig,
+                run,
+                &format!("{lane}-could-not-run 1 {k} 1 1 {GATE_CUT_OFF}")
+            ),
             "{:?}",
-            rig.steps(&run)
+            rig.steps(run)
         );
         assert!(
-            !has_step(&rig, &run, "review-could-not-run "),
+            !has_step(rig, run, &format!("gate-unseen {k}")),
             "{:?}",
-            rig.steps(&run)
+            rig.steps(run)
         );
-        assert!(
-            has_step(&rig, &run, &format!("review-requested 1 3 {HEAD}")),
-            "{step:?} {:?}",
-            rig.steps(&run)
+        assert_eq!(
+            try_go(rig, run).unwrap(),
+            GateStep::BackingOff { passes_left: 0 }
         );
+        let step = try_go(rig, run);
+        assert!(has_step(rig, run, placed), "{step:?} {:?}", rig.steps(run));
+        assert_eq!(step_count(rig, run, &format!("{lane}-could-not-run ")), 1);
     }
 
     fn ready_for_a_review() -> (Rig, RunId) {
