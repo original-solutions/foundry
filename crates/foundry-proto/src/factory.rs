@@ -954,6 +954,10 @@ pub enum RunActivity {
     Reviewing,
     SendingBack,
     Finishing,
+    BackingOff,
+    Archiving,
+    WaitingOnMachine,
+    WaitingForTurn,
     #[serde(other)]
     Unknown,
 }

@@ -4,10 +4,10 @@ use super::progress::step_text;
 use crate::factory::ledger::steps::Step;
 
 pub fn activity_now(events: &[RunEvent]) -> (Option<RunActivity>, Option<u64>) {
-    let mut steps = events
-        .iter()
-        .rev()
-        .filter_map(|event| Some((activity_of(&Step::parse(&step_text(event)?)), event.ms)));
+    let mut steps = events.iter().rev().filter_map(|event| {
+        let step = Step::parse(&step_text(event)?);
+        (!aside(&step)).then(|| (activity_of(&step), event.ms))
+    });
     let Some((Some(activity), mut since)) = steps.next() else {
         return (None, None);
     };
@@ -18,6 +18,19 @@ pub fn activity_now(events: &[RunEvent]) -> (Option<RunActivity>, Option<u64>) {
         since = ms;
     }
     (Some(activity), Some(since))
+}
+
+fn aside(step: &Step) -> bool {
+    matches!(
+        step,
+        Step::ForwardWait { .. }
+            | Step::ForwardWaitCancelled { .. }
+            | Step::CommentRefused { .. }
+            | Step::CommentDropped { .. }
+            | Step::BodyEditRefused { .. }
+            | Step::BodyEditDropped { .. }
+            | Step::BodyEditForwarded { .. }
+    )
 }
 
 pub fn activity_of(step: &Step) -> Option<RunActivity> {
@@ -57,17 +70,23 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::InterruptionSent { .. }
         | Step::RateLimitedSent { .. }
         | Step::AgentDiedResumed { .. }
-        | Step::ResumeTurnFailing { .. }
         | Step::ResumeTurnAnswered { .. }
-        | Step::ResumeTurnWaiting { .. }
         | Step::ResumeTurnShown { .. } => Some(RunActivity::Building),
+        Step::ResumeTurnWaiting { .. } | Step::ResumeTurnFailing { .. } => {
+            Some(RunActivity::WaitingForTurn)
+        }
         Step::GateRequested { .. }
         | Step::GateCreated { .. }
-        | Step::GateUnseen { .. }
-        | Step::GateCouldNotRun { .. }
         | Step::GateHeadMoved { .. }
         | Step::GateMovedWhilePending { .. } => Some(RunActivity::GateRunning),
-        Step::GateWaiting { .. } | Step::GateQueued { .. } => Some(RunActivity::GateSlot),
+        Step::GateQueued { .. } => Some(RunActivity::GateSlot),
+        Step::GateCouldNotRun { .. }
+        | Step::GateWaiting { .. }
+        | Step::ReviewCouldNotRun { .. }
+        | Step::ReviewWaiting { .. } => Some(RunActivity::BackingOff),
+        Step::GateUnseen { .. } | Step::BuildSessionWaiting { .. } => {
+            Some(RunActivity::WaitingOnMachine)
+        }
         Step::GateSessionRequested { .. }
         | Step::GateSessionStarted { .. }
         | Step::GateSessionRetried { .. } => Some(RunActivity::GateSession),
@@ -75,34 +94,31 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
             Some(RunActivity::Checks)
         }
         Step::ReviewRequested { .. }
-        | Step::ReviewWaiting { .. }
         | Step::ReviewSaved { .. }
-        | Step::ReviewCouldNotRun { .. }
         | Step::ReviewSessionRequested { .. }
         | Step::ReviewSessionStarted { .. } => Some(RunActivity::Reviewing),
-        Step::GateReceiptFailed { .. }
-        | Step::GateFailing { .. }
-        | Step::GateSending { .. }
-        | Step::GateSessionStuck { .. } => Some(RunActivity::SendingBack),
+        Step::GateReceiptFailed { .. } | Step::GateFailing { .. } | Step::GateSending { .. } => {
+            Some(RunActivity::SendingBack)
+        }
+        Step::GateSessionStuck { .. } => Some(RunActivity::Unknown),
         Step::GatePassed { .. }
         | Step::ReviewPassed { .. }
         | Step::GateReadyMarked { .. }
         | Step::GateResultsCommenting { .. }
         | Step::GateResultsPosted
         | Step::GateEnded { .. }
-        | Step::GateArchiving { .. }
         | Step::GateArchived { .. }
-        | Step::GateArchiveWaiting { .. }
-        | Step::GateArchiveFailed { .. }
         | Step::GateLeft { .. }
         | Step::BuildSessionEnded
-        | Step::BuildSessionWaiting { .. }
         | Step::BuildSessionLeft { .. }
-        | Step::BuildArchiving
         | Step::BuildArchived
-        | Step::BuildArchiveFailed
-        | Step::BuildArchiveWaiting { .. }
         | Step::BuildLeft { .. } => Some(RunActivity::Finishing),
+        Step::GateArchiving { .. }
+        | Step::BuildArchiving
+        | Step::GateArchiveWaiting { .. }
+        | Step::GateArchiveFailed { .. }
+        | Step::BuildArchiveWaiting { .. }
+        | Step::BuildArchiveFailed => Some(RunActivity::Archiving),
         Step::ReconcileSessionEnded
         | Step::ReconcileArchiving { .. }
         | Step::ReconcileArchived { .. }
