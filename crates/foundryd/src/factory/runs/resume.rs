@@ -87,9 +87,9 @@
 //!   an interruption (the 15-minute rule still applies through its machine). A turn record
 //!   syncs apart from its session's too, and its machine can write it after the session ended:
 //!   a session that finished or failed with no unread turn shown is first asked of the worker
-//!   for the turn after the newest read. A turn the worker answers is written and not shown yet,
-//!   so nothing is decided until it shows (`building` reads it then); one the worker says was
-//!   never written (`NotWritten`) is the interruption. An unread turn that is shown is read the
+//!   for the turn after the newest read. A turn the worker answers is written and not shown yet:
+//!   it is waited for up to [`TURN_FAILING_FOR`] (`resume-turn-waiting`), then is an interruption
+//!   with that text, one never written (`NotWritten`) at once. An unread turn shown is read the
 //!   same way, with the same answers: one whose text went with its archived workspace is
 //!   `NotWritten`, an interruption with no text. Any other error of the call decides
 //!   nothing, and the next pass asks again. A call that answers `Failed` without a break for
@@ -1462,8 +1462,8 @@ fn ended(
             // The newest unread turn shown is read; with none shown, the turn after the newest
             // read is asked for, since a turn record syncs apart from its session's and can be
             // written after the session ended. A turn not shown that the worker answers is
-            // written and not shown yet, and is waited for as the first. One it says was
-            // never written means the process ended before a result line, and so does a shown
+            // written: it is waited for up to `TURN_FAILING_FOR`, then is an interruption. Never
+            // written means the process ended before a result line, and so does a shown
             // one whose text went with its workspace (the owner keeps it only while the session's
             // folder is there). Any other error decides nothing: the next pass asks again, unless
             // the call has failed without a break for `TURN_FAILING_FOR` (`probe_failed`), which
