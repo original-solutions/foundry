@@ -16078,7 +16078,7 @@ mod a_busy_fleet_makes_the_gate_wait {
     }
 
     #[test]
-    fn a_machine_whose_every_session_is_an_idle_build_still_takes_the_gate_session() {
+    fn a_machine_at_its_session_limit_still_takes_the_gate_session() {
         let (mut rig, run, _hub) = on();
         rig.view = fleet(gate_machine(), 4, 0.1, ROOM, true).build();
         rig.worker.on_create(Ok(gate_ws(1)));

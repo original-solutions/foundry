@@ -2280,8 +2280,29 @@ mod tests {
         }
 
         #[test]
-        fn a_gate_session_takes_a_machine_whose_one_session_is_an_idle_build_while_a_run_does_not()
-        {
+        fn a_gate_session_goes_any_number_of_sessions_past_the_limit_whatever_they_are_doing() {
+            let vps = MachineId::random();
+            let settings = one_session_at_most(vps);
+            let crowded = view(sample(vps, 7, 0.1), reviewing(), speaking(), true);
+            assert_eq!(
+                place_check(
+                    &crowded,
+                    &settings,
+                    LOGIN,
+                    Need::GateSession,
+                    &|_| 3,
+                    &ForGates::default(),
+                ),
+                Ok(vps)
+            );
+            assert_eq!(
+                place_run(&crowded, &settings, LOGIN, &mut Reserved::default()),
+                Err(vec!["vps: sessions 7 over limit 1".to_owned()])
+            );
+        }
+
+        #[test]
+        fn a_gate_session_ignores_the_session_limit_while_a_run_keeps_to_it() {
             let vps = MachineId::random();
             let settings = one_session_at_most(vps);
             let full = view(sample(vps, 1, 0.1), reviewing(), speaking(), true);
