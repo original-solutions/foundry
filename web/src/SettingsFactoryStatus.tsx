@@ -86,8 +86,13 @@ function refusals(live: LiveMachine[], records: AnyRecord[], name: (id: string) 
 
 export const hostOn = (settings: SharedSettings, id: string) => settings.project_host?.[id]?.on === true;
 
+export function claimsPaused(settings: SharedSettings, id: string, own: { on: boolean; paused: boolean } | undefined): boolean {
+  if (own?.on) return own.paused;
+  return hostOn(settings, id) && settings.project_host?.[id]?.paused === true;
+}
+
 export function effectiveFactory(entry: FactoryOverview["projects"][number], settings: SharedSettings) {
-  return { ...entry.factory, on: entry.factory.on || hostOn(settings, entry.id), paused: entry.factory.on ? entry.factory.paused : settings.project_host?.[entry.id]?.paused === true };
+  return { ...entry.factory, on: entry.factory.on || hostOn(settings, entry.id), paused: claimsPaused(settings, entry.id, entry.factory) };
 }
 
 function Project({ entry, status, settings, mode, name }: { entry: FactoryOverview["projects"][number]; status: FactoryStatus | undefined; settings: SharedSettings; mode: PoolMode; name: (id: string) => string }) {

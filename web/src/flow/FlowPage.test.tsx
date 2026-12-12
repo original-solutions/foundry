@@ -9,7 +9,7 @@ import { routeTree } from "../App";
 import { emptyState, type FleetState, type MachineView, type WorkspaceView } from "../fleet";
 import type { FleetViewValue } from "../FleetView";
 import type { FactoryOverview } from "../generated/rest";
-import type { ManualWorkspace, MachineHeld } from "../generated/wire";
+import type { ManualWorkspace, MachineHeld, PoolMode } from "../generated/wire";
 import type { AttentionItem } from "../attention/attention";
 import { Shell, type ShellValue } from "../pages";
 import { heldUp, liveRun, ME, sample, session, settings, terminal, workspace } from "../test-fixtures";
@@ -104,9 +104,9 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
-function overview(extra: { max_runs?: number; paused?: boolean } = {}): FactoryOverview {
+function overview(extra: { max_runs?: number; paused?: boolean; pool?: PoolMode } = {}): FactoryOverview {
   return {
-    settings: { paused: extra.paused ?? false, poll_seconds: 30, feedback_seconds: 300, max_runs: extra.max_runs ?? 4, max_gates: 3, model: "opus", effort: "high" },
+    settings: { paused: extra.paused ?? false, poll_seconds: 30, feedback_seconds: 300, max_runs: extra.max_runs ?? 4, max_gates: 3, model: "opus", effort: "high", ...(extra.pool && { pool: extra.pool }) },
     projects: [],
   };
 }
@@ -131,7 +131,7 @@ function status(project: string, parts: { runs?: LiveRun[]; held_up?: HeldUp[]; 
   };
 }
 
-const ready = (issue: number, blocked: number[] = []): FactoryWaiting => ({ issue, title: `issue ${issue}`, reason: "ready", run: null, blocked_by: blocked.map((number) => ({ number })) });
+const ready = (issue: number, blocked: number[] = []): FactoryWaiting => ({ issue, title: `issue ${issue}`, reason: "no run slot is free", run: null, blocked_by: blocked.map((number) => ({ number })) });
 
 const holding = (issue: number, machine = ME, extra: Partial<LiveRun> = {}): LiveRun => liveRun({ run: `o__r__${issue}__1`, machine, holds_slot: true, ...extra });
 
@@ -327,6 +327,38 @@ describe("slots strip", () => {
     await showFlow(fleet({ factory: blocked }), () => json(200, overview({ paused: true })));
     expect(await within(strip()).findByText("1 wait on other issues · claims paused")).toBeDefined();
     expect(within(strip()).queryByText(/start as slots free/)).toBeNull();
+  });
+
+  it("reads the pool mode from the factory's settings, so a spent pool says bulk issues wait", async () => {
+    const spent = { p1: { ...status("p1", { runs: [holding(1)], ready: [{ ...ready(10), reason: "held for the pool" }] }), pool: { state: "spent" as const } } };
+    await showFlow(fleet({ factory: spent }), () => json(200, overview({ pool: "defer_bulk" })));
+    expect(await within(strip()).findByText("1 held back · model pool spent · capacity time unknown · issues without priority:high wait")).toBeDefined();
+  });
+
+  it("reads the pool mode from the shared settings when the factory cannot be read", async () => {
+    const spent = { p1: { ...status("p1", { runs: [holding(1)], ready: [] }), pool: { state: "spent" as const } } };
+    const deferred = settings({ factory: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 4, max_gates: 3, model: "opus", effort: "high", pool: "defer_bulk" } });
+    await showFlow(fleet({ factory: spent, settings: deferred }), () => json(500, { error: "down" }));
+    expect(await within(strip()).findByText("model pool spent · capacity time unknown · issues without priority:high wait")).toBeDefined();
+  });
+
+  it("takes the factory's pool mode as ignore when its settings leave it out, so a spent pool is not held back", async () => {
+    const spent = { p1: { ...status("p1", { runs: [holding(1)], ready: [] }), pool: { state: "spent" as const } } };
+    await showFlow(fleet({ factory: spent }), () => json(200, overview()));
+    expect(await within(strip()).findByText("model pool spent · capacity time unknown · not held back (Settings → Factory)")).toBeDefined();
+  });
+
+  it("reads the factory's pool mode before the shared settings' copy", async () => {
+    const spent = { p1: { ...status("p1", { runs: [holding(1)], ready: [] }), pool: { state: "spent" as const } } };
+    const ignored = settings({ factory: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 4, max_gates: 3, model: "opus", effort: "high", pool: "ignore" } });
+    await showFlow(fleet({ factory: spent, settings: ignored }), () => json(200, overview({ pool: "defer_bulk" })));
+    expect(await within(strip()).findByText("model pool spent · capacity time unknown · issues without priority:high wait")).toBeDefined();
+  });
+
+  it("says only the pool state when neither the factory nor the shared settings give a pool mode", async () => {
+    const spent = { p1: { ...status("p1", { runs: [holding(1)], ready: [] }), pool: { state: "spent" as const } } };
+    await showFlow(fleet({ factory: spent }), () => json(500, { error: "down" }));
+    expect(await within(strip()).findByText("model pool spent · capacity time unknown")).toBeDefined();
   });
 
   it("shows no qualifier when nothing is ready and claims run", async () => {
