@@ -113,14 +113,28 @@ struct State {
     head: String,
     #[serde(default)]
     findings: Vec<StateFinding>,
+    #[serde(default)]
+    score: Option<Value>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    comment: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct StateFinding {
     #[serde(default)]
+    id: Value,
+    #[serde(default)]
     severity: String,
     #[serde(default)]
     status: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    fix: Option<String>,
+    #[serde(default)]
+    sites: Vec<Value>,
 }
 
 #[derive(Deserialize)]
@@ -627,8 +641,28 @@ impl Round<'_> {
         }
         let verdict = self.read_verdict()?;
         let code = verdict_code(&verdict)?;
+        if let Some(saved) = self.saved_on_head()? {
+            return Ok(saved);
+        }
         let (url, moved) = self.post()?;
         Ok(summary(&verdict, if moved { STALE } else { code }, &url))
+    }
+
+    fn saved_on_head(&self) -> Result<Option<Posted>, u8> {
+        let state = parse_state(&self.read_pr_state()?)?;
+        let Some(state) = state.filter(|state| state.head.eq_ignore_ascii_case(&self.request.head))
+        else {
+            return Ok(None);
+        };
+        match state.comment.as_deref().filter(|url| is_url(url)) {
+            Some(url) => Ok(Some(saved_summary(&state, url))),
+            None => {
+                eprintln!(
+                    "foundryd review-round: pr-state names a round on the head with no comment"
+                );
+                Err(POST_FAILED)
+            }
+        }
     }
 
     fn saved_state(&self) -> Result<Option<State>, u8> {
@@ -729,6 +763,15 @@ impl Round<'_> {
     }
 
     fn pr_state(&self) -> Result<Option<State>, u8> {
+        let stdout = self.read_pr_state()?;
+        if let Err(error) = write_new(&self.dir.join(STATE), &stdout) {
+            eprintln!("foundryd review-round: the state file cannot be written: {error}");
+            return Err(STATE_FAILED);
+        }
+        parse_state(&stdout)
+    }
+
+    fn read_pr_state(&self) -> Result<Vec<u8>, u8> {
         let pr = self.request.pr.to_string();
         let command = self.python([
             "pr-state",
@@ -748,17 +791,7 @@ impl Round<'_> {
                 return Err(STATE_FAILED);
             }
         }
-        if let Err(error) = write_new(&self.dir.join(STATE), &stdout) {
-            eprintln!("foundryd review-round: the state file cannot be written: {error}");
-            return Err(STATE_FAILED);
-        }
-        if stdout.iter().all(u8::is_ascii_whitespace) {
-            return Ok(None);
-        }
-        serde_json::from_slice::<Option<State>>(&stdout).map_err(|error| {
-            eprintln!("foundryd review-round: pr-state printed no state: {error}");
-            STATE_FAILED
-        })
+        Ok(stdout)
     }
 
     fn make_branch(&self, branch: &str) -> Result<(), u8> {
@@ -950,6 +983,16 @@ impl Round<'_> {
     }
 }
 
+fn parse_state(stdout: &[u8]) -> Result<Option<State>, u8> {
+    if stdout.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    serde_json::from_slice::<Option<State>>(stdout).map_err(|error| {
+        eprintln!("foundryd review-round: pr-state printed no state: {error}");
+        STATE_FAILED
+    })
+}
+
 fn read_verdict_file(path: &Path) -> Result<Verdict, u8> {
     let bytes = fs::read(path).map_err(|error| {
         eprintln!("foundryd review-round: review wrote no verdict: {error}");
@@ -1079,13 +1122,12 @@ fn summary(verdict: &Verdict, code: u8, url: &str) -> Posted {
     let findings = open
         .iter()
         .map(|f| {
-            format!(
-                "{} | {} | {} | {} | fix: {}",
-                scalar(&f.id),
-                one_line(&f.severity),
-                site(f.sites.first()),
-                one_line(f.title.as_deref().unwrap_or("")),
-                one_line(f.fix.as_deref().unwrap_or(""))
+            finding_line(
+                &f.id,
+                &f.severity,
+                &f.sites,
+                f.title.as_deref(),
+                f.fix.as_deref(),
             )
         })
         .collect();
@@ -1113,6 +1155,70 @@ fn summary(verdict: &Verdict, code: u8, url: &str) -> Posted {
         verdict.round,
         scalar(&verdict.score),
         one_line(&verdict.head),
+        one_line(url)
+    );
+    Posted {
+        code,
+        findings,
+        last,
+    }
+}
+
+fn finding_line(
+    id: &Value,
+    severity: &str,
+    sites: &[Value],
+    title: Option<&str>,
+    fix: Option<&str>,
+) -> String {
+    format!(
+        "{} | {} | {} | {} | fix: {}",
+        scalar(id),
+        one_line(severity),
+        site(sites.first()),
+        one_line(title.unwrap_or("")),
+        one_line(fix.unwrap_or(""))
+    )
+}
+
+fn saved_summary(state: &State, url: &str) -> Posted {
+    let open: Vec<&StateFinding> = state
+        .findings
+        .iter()
+        .filter(|f| open_blocker_or_action(&f.severity, &f.status))
+        .collect();
+    let findings = open
+        .iter()
+        .map(|f| {
+            finding_line(
+                &f.id,
+                &f.severity,
+                &f.sites,
+                f.title.as_deref(),
+                f.fix.as_deref(),
+            )
+        })
+        .collect();
+    let blockers = open.iter().filter(|f| f.severity == "blocker").count();
+    let actions = open.iter().filter(|f| f.severity == "action").count();
+    let settled = state
+        .findings
+        .iter()
+        .filter(|f| f.status == "settled")
+        .count();
+    let status = state.status.as_deref().unwrap_or("");
+    let score = state.score.as_ref().map(scalar).unwrap_or_default();
+    let code = match status {
+        "done" if score == "5" => DONE,
+        "open" => OPEN,
+        _ => POST_FAILED,
+    };
+    let last = format!(
+        "review-gate: {} round {} score {}/5 head {} open {blockers}/{actions} settled {settled} comment {}",
+        one_line(status),
+        state.round,
+        score,
+        one_line(&state.head),
         one_line(url)
     );
     Posted {
