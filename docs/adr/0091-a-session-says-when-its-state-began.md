@@ -13,7 +13,7 @@ A board card shows how long each session has held its state, such as `Working 14
 - A record from a peer that does not write `since` reads as not known, and its session shows no time. Peers ignore the field they do not know, so a fleet in the middle of an update still syncs.
 - A Vims session's record is written again on each pass from what Vims says, which gives no time its state began, so it carries none.
 - A session that started before its machine was updated carries none until its state next changes.
-- A session whose owner is offline is shown as unreachable with no time, since when it became unreachable is not known and the time it carries is for the state it had.
+- A session whose owner is offline is shown as unreachable with no time, since when it became unreachable is not known and the time it carries is for the state it had. The exception is an ended session with a `conversation`: it keeps its state and time (`docs/specs/settled-sessions.md`, "The tidy and the offline view").
 - A row that shows its factory run's step in place of its session's state shows no time, since the time is the session's and not the step's.
 - A state that needs you takes its colour once it has held for 30 minutes.
 
