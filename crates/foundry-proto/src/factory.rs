@@ -3306,6 +3306,10 @@ pub(crate) mod tests {
                 (RunActivity::Reviewing, "reviewing"),
                 (RunActivity::SendingBack, "sending_back"),
                 (RunActivity::Finishing, "finishing"),
+                (RunActivity::BackingOff, "backing_off"),
+                (RunActivity::Archiving, "archiving"),
+                (RunActivity::WaitingOnMachine, "waiting_on_machine"),
+                (RunActivity::WaitingForTurn, "waiting_for_turn"),
                 (RunActivity::Unknown, "unknown"),
             ] {
                 assert_eq!(serde_json::to_value(activity).unwrap(), text);
