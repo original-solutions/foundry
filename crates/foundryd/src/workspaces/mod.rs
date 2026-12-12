@@ -951,6 +951,16 @@ impl Workspaces {
         }
     }
 
+    pub async fn restore(
+        &self,
+        id: WorkspaceId,
+        folder: Option<String>,
+    ) -> Result<Restored, WorkspaceError> {
+        let inner = self.inner.clone();
+        self.locked(id, async move { inner.restore(id, folder).await })
+            .await
+    }
+
     /// Closes the workspace's terminals, removes its worktree and its files folder
     /// ([`Workspaces::keep_file`]) and keeps its branch. Unless
     /// `force`, refuses with [`WorkspaceError::Dirty`] while there is uncommitted or unpushed
@@ -964,16 +974,6 @@ impl Workspaces {
     /// It knows no sessions, so its unforced form never refuses for a factory session that runs
     /// in the workspace, and closes it. An archive a person asks for goes through
     /// [`Workspaces::archive_unless_running`], as the archive route does.
-    pub async fn restore(
-        &self,
-        id: WorkspaceId,
-        folder: Option<String>,
-    ) -> Result<Restored, WorkspaceError> {
-        let inner = self.inner.clone();
-        self.locked(id, async move { inner.restore(id, folder).await })
-            .await
-    }
-
     pub async fn archive(&self, id: WorkspaceId, force: bool) -> Result<(), WorkspaceError> {
         self.archive_unless_running(id, force, Vec::new).await
     }
