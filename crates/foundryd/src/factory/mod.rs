@@ -4419,6 +4419,103 @@ mod tests {
             assert_eq!(host.given(project(1)), vec![7, 11]);
         }
 
+        fn unreadable_run_event(db: &std::path::Path, issue: u64) {
+            let other = MachineId(uuid::Uuid::from_u128(0x2));
+            rusqlite::Connection::open(db)
+                .unwrap()
+                .execute(
+                    "INSERT INTO factory_records (kind, id, owner, version, record) \
+                     VALUES ('run_event', ?1, ?2, 1, ?3)",
+                    rusqlite::params![
+                        format!("{}/{other}/1", run(issue)),
+                        other.to_string(),
+                        r#"{"kind":"run_event","later":true}"#
+                    ],
+                )
+                .unwrap();
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn an_unreadable_run_event_after_the_first_tick_leaves_the_lease_ticking_with_what_it_read()
+         {
+            let (dir, store) = open_store();
+            store
+                .lock()
+                .unwrap()
+                .apply_settings(settings_with(&[(1, LOGIN)]))
+                .unwrap();
+            a_run_event_at(&store, 3, 7);
+            let fake = fake_host();
+            fake.trackers
+                .lock()
+                .unwrap()
+                .insert(LOGIN.into(), Arc::new(Hiding::new(Hub::new(), shown())));
+            let host = Counting::new(fake);
+            let clock = Arc::new(FakeClock::new());
+            let freshness = Arc::new(Freshness::new(clock.clone()));
+            let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
+            let running = tokio::spawn(service.serve());
+            let host2 = host.clone();
+            tokio::task::spawn_blocking(move || {
+                wait_for("the first tick", || host2.ticks(project(1)) == 1)
+            })
+            .await
+            .unwrap();
+            unreadable_run_event(&dir.path().join("foundry.db"), 4);
+            clock.advance(LEASE_TICK);
+            let host2 = host.clone();
+            tokio::task::spawn_blocking(move || {
+                wait_for("a tick past the unreadable row", || {
+                    host2.ticks(project(1)) == 2
+                })
+            })
+            .await
+            .unwrap();
+            a_run_event_at(&store, 5, 11);
+            clock.advance(LEASE_TICK);
+            let host2 = host.clone();
+            tokio::task::spawn_blocking(move || {
+                wait_for("a tick that reads the later event", || {
+                    host2.ticks(project(1)) == 3
+                })
+            })
+            .await
+            .unwrap();
+            running.abort();
+            assert_eq!(host.given(project(1)), vec![7, 7, 11]);
+        }
+
+        #[test]
+        fn the_run_events_are_read_again_only_above_what_each_writer_was_read_to() {
+            let (dir, store) = open_store();
+            a_run_event_at(&store, 3, 7);
+            let mut generations = EventGenerations::default();
+            assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 7);
+            rusqlite::Connection::open(dir.path().join("foundry.db"))
+                .unwrap()
+                .execute(
+                    "UPDATE factory_records SET record = '{\"kind\":\"run_event\"}' \
+                     WHERE kind = 'run_event'",
+                    [],
+                )
+                .unwrap();
+            a_run_event_at(&store, 5, 11);
+            assert_eq!(generations.read(&store, "rawphp/softfac").unwrap(), 11);
+            assert!(store.lock().unwrap().run_events(&run(3)).is_err());
+        }
+
+        #[test]
+        fn a_run_event_that_cannot_be_read_fails_the_read_and_the_rest_are_still_read() {
+            let (dir, store) = open_store();
+            a_run_event_at(&store, 3, 7);
+            unreadable_run_event(&dir.path().join("foundry.db"), 4);
+            a_run_event_at(&store, 5, 11);
+            let mut generations = EventGenerations::default();
+            assert!(generations.read(&store, "rawphp/softfac").is_err());
+            assert_eq!(generations.highest, 11);
+            assert!(!generations.read_once);
+        }
+
         fn run(issue: u64) -> RunId {
             RunId::new("rawphp/softfac", issue, 1).unwrap()
         }
