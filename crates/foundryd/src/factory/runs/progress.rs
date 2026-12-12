@@ -3095,6 +3095,68 @@ mod tests {
             }
         }
 
+        mod sent_back_open_gate_session {
+            use super::*;
+
+            #[test]
+            fn archiving_or_leaving_a_sent_back_gate_session_keeps_the_build_clock_running() {
+                for cleanup in ["gate-archiving 1", "gate-left 1 ws its machine is gone"] {
+                    let after_receipt = seen_of(&in_a_gate_session(vec![
+                        step(20 * MINUTE, "gate-receipt-passed 1"),
+                        line(
+                            25 * MINUTE,
+                            "gate_sent_back",
+                            json!({"attempt": 1, "run_ordinal": 1}),
+                        ),
+                        step(26 * MINUTE, cleanup),
+                    ]));
+                    assert_eq!(after_receipt.working_since, Some(25 * MINUTE), "{cleanup}");
+                    assert_eq!(
+                        worked_ms_at(&after_receipt, 40 * MINUTE, &[]),
+                        18 * MINUTE + 15 * MINUTE,
+                        "{cleanup}"
+                    );
+
+                    let without_receipt = seen_of(&in_a_gate_session(vec![
+                        line(
+                            25 * MINUTE,
+                            "gate_sent_back",
+                            json!({"attempt": 1, "run_ordinal": 1}),
+                        ),
+                        step(26 * MINUTE, cleanup),
+                    ]));
+                    assert_eq!(
+                        without_receipt.working_since,
+                        Some(25 * MINUTE),
+                        "{cleanup}"
+                    );
+                    assert_eq!(
+                        worked_ms_at(&without_receipt, 40 * MINUTE, &[]),
+                        23 * MINUTE + 15 * MINUTE,
+                        "{cleanup}"
+                    );
+                }
+            }
+
+            #[test]
+            fn archiving_a_gate_session_after_a_state_change_keeps_the_new_build_clock_running() {
+                let seen = seen_of(&in_a_gate_session(vec![
+                    line(
+                        20 * MINUTE,
+                        "state_changed",
+                        json!({"from": "building", "to": "pr-open"}),
+                    ),
+                    line(
+                        25 * MINUTE,
+                        "state_changed",
+                        json!({"from": "pr-open", "to": "building"}),
+                    ),
+                    step(26 * MINUTE, "gate-archiving 1"),
+                ]));
+                assert_eq!(seen.working_since, Some(25 * MINUTE));
+            }
+        }
+
         #[test]
         fn counts_the_time_a_gate_session_is_open() {
             let seen = seen_of(&in_a_gate_session(vec![]));

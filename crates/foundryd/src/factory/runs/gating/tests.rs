@@ -15695,4 +15695,164 @@ mod sent_back_open_gate_session {
         assert!(archived(&rig).is_empty(), "{:?}", archived(&rig));
         assert_eq!(step_names(&rig, &run), before);
     }
+
+    #[test]
+    fn drops_sent_back_gate_session_while_build_session_is_working_or_has_no_turn() {
+        let (mut rig, run, _hub) = deadlocked_ledger();
+        view_at(
+            &mut rig,
+            &run,
+            SessionState::Working,
+            Some((1, SessionState::Finished)),
+            None,
+            2,
+        );
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert_eq!(archived(&rig), vec![gate_ws(1)]);
+        assert!(!gate_running(&rig.events(&run)));
+
+        let (mut rig, run, _hub) = deadlocked_ledger();
+        rig.view = StoreView::builder()
+            .online(builder())
+            .online(machine())
+            .sample(sample(machine(), 0))
+            .held(machine(), super::gate_session_in_ci::gate_machine())
+            .speaks(machine(), foundry_proto::messages::REVIEW_SESSION_SINCE)
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
+            .workspace(workspace_record(
+                machine(),
+                gate_ws(1),
+                &gate::name(&run, 1),
+            ))
+            .build();
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert_eq!(archived(&rig), vec![gate_ws(1)]);
+        assert!(!gate_running(&rig.events(&run)));
+    }
+
+    #[test]
+    fn does_not_archive_active_open_gate_session_of_an_attempt_not_sent_back() {
+        let (mut rig, run, _hub) = deadlocked_ledger();
+        rig.step(&run, "gate-archived 1");
+        rig.step(
+            &run,
+            &format!("gate-session-requested 2 3 {HEAD} {BASE_TIP} {}", machine()),
+        );
+        rig.step(&run, &format!("gate-created 3 {}", gate_ws(3)));
+        view_at(
+            &mut rig,
+            &run,
+            SessionState::Working,
+            Some((3, SessionState::Working)),
+            None,
+            2,
+        );
+        assert!(gate_running(&rig.events(&run)));
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert!(archived(&rig).is_empty(), "{:?}", archived(&rig));
+        assert!(gate_running(&rig.events(&run)));
+    }
+
+    #[test]
+    fn archives_open_gate_session_of_later_sent_back_attempt() {
+        let (mut rig, run, _hub) = deadlocked_ledger();
+        rig.step(&run, "gate-archived 1");
+        rig.step(
+            &run,
+            &format!("gate-session-requested 2 3 {HEAD} {BASE_TIP} {}", machine()),
+        );
+        rig.step(&run, &format!("gate-created 3 {}", gate_ws(3)));
+        rig.step(&run, "gate-receipt-passed 3");
+        rig.write(
+            &run,
+            Event::GateSentBack {
+                attempt: 2,
+                run_ordinal: 2,
+            },
+        );
+        view_at(
+            &mut rig,
+            &run,
+            SessionState::Idle,
+            Some((3, SessionState::Finished)),
+            None,
+            3,
+        );
+        assert!(gate_running(&rig.events(&run)));
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert_eq!(archived(&rig), vec![gate_ws(3)]);
+        assert!(!gate_running(&rig.events(&run)));
+    }
+
+    #[test]
+    fn stops_at_first_unreachable_sent_back_gate_session_without_falling_through() {
+        let (mut rig, run, _hub) = deadlocked_ledger();
+        rig.step(
+            &run,
+            &format!("gate-session-requested 2 3 {HEAD} {BASE_TIP} {}", machine()),
+        );
+        rig.step(&run, &format!("gate-created 3 {}", gate_ws(3)));
+        rig.step(&run, "gate-receipt-passed 3");
+        rig.write(
+            &run,
+            Event::GateSentBack {
+                attempt: 2,
+                run_ordinal: 2,
+            },
+        );
+        rig.view = StoreView::builder()
+            .online(builder())
+            .online(machine())
+            .sample(sample(machine(), 0))
+            .held(machine(), super::gate_session_in_ci::gate_machine())
+            .speaks(machine(), foundry_proto::messages::REVIEW_SESSION_SINCE)
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
+            .turn(SessionTurn {
+                session: session(),
+                workspace: workspace(),
+                project: project_id(),
+                turn: 3,
+                prompts: 3,
+                question: false,
+            })
+            .workspace(workspace_record(
+                machine(),
+                gate_ws(1),
+                &gate::name(&run, 1),
+            ))
+            .workspace(workspace_record(
+                machine(),
+                gate_ws(3),
+                &gate::name(&run, 3),
+            ))
+            .build();
+        rig.worker
+            .on_archive(Err(WorkerError::Unreachable("away".into())));
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert_eq!(archived(&rig), vec![gate_ws(1)]);
+
+        let (rig, run, _hub) = deadlocked_ledger();
+        rig.write(
+            &run,
+            Event::PrOpened {
+                pr: 12,
+                url: URL12.into(),
+            },
+        );
+        rig.worker
+            .on_archive(Err(WorkerError::Unreachable("away".into())));
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert_eq!(archived(&rig), vec![gate_ws(1)]);
+        assert_eq!(creates(&rig), 0);
+    }
 }

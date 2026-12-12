@@ -15174,7 +15174,7 @@ mod gate_queue_across_projects {
 mod sent_back_open_gate_session {
     use super::following_a_building_run::building_with_report;
     use super::*;
-    use crate::factory::runs::gating;
+    use crate::factory::runs::{gating, progress};
 
     #[test]
     fn archiving_the_open_gate_session_hands_the_next_pass_to_building_for_turn_2() {
@@ -15272,6 +15272,12 @@ mod sent_back_open_gate_session {
         assert!(
             !gating::gate_running(&after_first),
             "pass 1 should archive the open gate session: {first:?}"
+        );
+        assert!(
+            progress::read_progress(&after_first)
+                .working_since
+                .is_some(),
+            "archiving a sent-back gate session must not clear working_since: {after_first:?}"
         );
         assert!(
             rig.worker
