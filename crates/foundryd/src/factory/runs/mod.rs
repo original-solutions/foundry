@@ -6000,4 +6000,125 @@ mod tests {
             assert_eq!(rig.sim.comments()[0], old);
         }
     }
+
+    mod an_orphaned_wind_up {
+        use foundry_proto::state::SessionState;
+
+        use super::*;
+
+        fn ws() -> WorkspaceId {
+            workspace_id(WORKSPACE).unwrap()
+        }
+
+        fn orphaned_in_triage() -> (Rig, RunId) {
+            let mut rig = Rig::new();
+            let run = run_id(1);
+            rig.step(&run, &format!("approved {LABELED_AT}"));
+            rig.write(
+                &run,
+                Event::Claimed {
+                    machine: machine().to_string(),
+                    github_user: LOGIN.into(),
+                },
+            );
+            rig.moved(&run, State::Ready, State::Triage);
+            rig.step(&run, &format!("workspace-created {WORKSPACE}"));
+            rig.step(&run, "launch-sending");
+            rig.sim.set_assignees(&[LOGIN]);
+            rig.view = StoreView::builder()
+                .online(machine())
+                .workspace(workspace_record(machine(), ws(), "fac/8-1"))
+                .session(session_record(
+                    machine(),
+                    session_id(SESSION).unwrap(),
+                    ws(),
+                    SessionState::Idle,
+                ))
+                .build();
+            rig.sim.set_labels(&[]);
+            (rig, run)
+        }
+
+        fn wind_up(rig: &Rig, run: &RunId) -> Result<(), RunError> {
+            let seen = rig.ctx().seen(run).unwrap();
+            let detail = rig
+                .ctx()
+                .tracker()
+                .unwrap()
+                .issue(rig.ctx().repo(), ISSUE)
+                .unwrap();
+            wind_up_orphaned(
+                &rig.ctx(),
+                run,
+                &seen,
+                CauseStep::Pass,
+                LABEL_REMOVED_CODE,
+                &detail,
+            )
+        }
+
+        fn ended() -> Call {
+            Call::EndSessions { workspace: ws() }
+        }
+
+        fn archived() -> Call {
+            Call::Archive { workspace: ws() }
+        }
+
+        #[test]
+        fn records_the_steps_the_stop_records() {
+            let (rig, run) = orphaned_in_triage();
+            wind_up(&rig, &run).unwrap();
+            assert_eq!(rig.worker.calls(), vec![ended(), archived()]);
+            let steps = rig.steps(&run);
+            for step in [
+                "reconcile-session-ended".to_string(),
+                format!("reconcile-archiving {WORKSPACE}"),
+                format!("reconcile-archived {WORKSPACE}"),
+            ] {
+                assert!(steps.contains(&step), "{step}: {steps:?}");
+            }
+            assert!(rig.finished(&run));
+        }
+
+        #[test]
+        fn cut_short_after_ending_the_session_does_not_end_it_again_on_the_next_pass() {
+            let (rig, run) = orphaned_in_triage();
+            rig.worker
+                .on_archive(Err(WorkerError::Failed("the disk is full".into())));
+            assert!(wind_up(&rig, &run).is_err());
+            assert!(!rig.finished(&run));
+            wind_up(&rig, &run).unwrap();
+            assert_eq!(rig.worker.calls(), vec![ended(), archived(), archived()]);
+            assert!(rig.finished(&run));
+        }
+
+        #[test]
+        fn cut_short_after_archiving_asks_nothing_again_on_the_next_pass() {
+            let (rig, run) = orphaned_in_triage();
+            rig.sim.fail("--remove-assignee", 1);
+            assert!(wind_up(&rig, &run).is_err());
+            assert!(!rig.finished(&run));
+            wind_up(&rig, &run).unwrap();
+            assert_eq!(rig.worker.calls(), vec![ended(), archived()]);
+            assert!(rig.sim.assignees().is_empty());
+            assert!(rig.finished(&run));
+        }
+
+        #[test]
+        fn a_machine_that_does_not_answer_is_asked_again_next_pass_with_nothing_finished() {
+            let (rig, run) = orphaned_in_triage();
+            rig.worker
+                .on_end_sessions(Err(WorkerError::Unreachable("did not answer".into())));
+            assert!(matches!(
+                wind_up(&rig, &run),
+                Err(RunError::Worker(WorkerError::Unreachable(_)))
+            ));
+            assert!(!rig.finished(&run));
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            wind_up(&rig, &run).unwrap();
+            assert_eq!(rig.worker.calls(), vec![ended(), ended(), archived()]);
+            assert!(rig.finished(&run));
+        }
+    }
 }
