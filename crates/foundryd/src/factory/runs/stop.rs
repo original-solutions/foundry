@@ -3842,6 +3842,114 @@ mod tests {
                 );
                 assert!(ended(&rig).is_empty());
             }
+
+            #[test]
+            fn counts_a_workspace_the_machine_no_longer_holds_as_done() {
+                let (mut rig, run) = stuck_while_gone();
+                rig.view = back_with(&rig, SessionState::Working);
+                rig.worker
+                    .on_end_sessions(Err(crate::factory::worker::WorkerError::Failed(
+                        "workspace is not a live workspace of this machine".into(),
+                    )));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(ended(&rig), vec![ws()]);
+                assert_eq!(archives(&rig), 0);
+            }
+
+            #[test]
+            fn is_an_error_when_the_machine_refuses_the_end_for_another_reason() {
+                let (mut rig, run) = stuck_while_gone();
+                rig.view = back_with(&rig, SessionState::Working);
+                rig.worker
+                    .on_end_sessions(Err(crate::factory::worker::WorkerError::Failed(
+                        "the holder is gone".into(),
+                    )));
+                assert!(reconcile(&rig.ctx(), &run).is_err());
+                assert_eq!(archives(&rig), 0);
+            }
+
+            #[test]
+            fn asks_nothing_when_the_returned_machine_holds_no_record_of_the_session() {
+                let (mut rig, run) = stuck_while_gone();
+                rig.view = StoreView::builder()
+                    .online(rig.machine)
+                    .workspace(workspace_record(rig.machine, ws(), BRANCH))
+                    .build();
+                for _ in 0..3 {
+                    assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                }
+                assert!(calls(&rig).is_empty());
+            }
+
+            fn sent_while_gone() -> (Rig, RunId) {
+                let mut rig = Rig::on_fake();
+                let run = run_id(1);
+                rig.step(&run, &format!("approved {LABELED_AT}"));
+                rig.write(
+                    &run,
+                    Event::Claimed {
+                        machine: rig.machine.to_string(),
+                        github_user: LOGIN.into(),
+                    },
+                );
+                rig.moved(&run, State::Ready, State::Triage);
+                rig.step(&run, &format!("workspace-created {WS}"));
+                rig.step(&run, "approval-rechecked");
+                rig.step(&run, "launch-sending");
+                rig.moved(&run, State::Triage, State::Building);
+                rig.fake.set_labels(REPO, ISSUE, &["factory:building"]);
+                rig.fake.set_assignees(REPO, ISSUE, &[LOGIN]);
+                rig.view = cut_off(&rig, crate::factory::runs::progress::UNREACHABLE_FOR);
+                rig.write(&run, stop_line());
+                advance(&rig.ctx(), &run).unwrap();
+                assert!(rig.finished(&run));
+                assert!(calls(&rig).is_empty());
+                (rig, run)
+            }
+
+            fn back_with_turn(rig: &Rig, turn: bool) -> StoreView {
+                let builder = StoreView::builder()
+                    .online(rig.machine)
+                    .workspace(workspace_record(rig.machine, ws(), BRANCH))
+                    .session(session_record(
+                        rig.machine,
+                        session(),
+                        ws(),
+                        SessionState::Working,
+                    ));
+                if turn {
+                    builder
+                        .turn(foundry_proto::factory::SessionTurn {
+                            session: session(),
+                            workspace: ws(),
+                            project: project_id(),
+                            turn: 1,
+                            prompts: 1,
+                            question: false,
+                        })
+                        .build()
+                } else {
+                    builder.build()
+                }
+            }
+
+            #[test]
+            fn ends_the_workspaces_factory_session_of_a_launch_sent_with_no_session_recorded() {
+                let (mut rig, run) = sent_while_gone();
+                rig.view = back_with_turn(&rig, true);
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(ended(&rig), vec![ws()]);
+                assert_eq!(archives(&rig), 0);
+            }
+
+            #[test]
+            fn asks_nothing_for_a_persons_session_in_the_workspace_of_a_launch_with_no_session_recorded()
+             {
+                let (mut rig, run) = sent_while_gone();
+                rig.view = back_with_turn(&rig, false);
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert!(calls(&rig).is_empty());
+            }
         }
     }
 
