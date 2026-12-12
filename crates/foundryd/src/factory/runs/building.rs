@@ -4511,6 +4511,26 @@ mod tests {
         fn wound_up_with_nothing_written(rig: &Rig, run: &RunId, cell: &AtomicU64) {
             assert_eq!(limit(rig, run, cell), LimitStep::Abandoned);
             no_writes(rig);
+            wound_up_leaving_the_issue(rig, run);
+        }
+
+        fn wound_up_with_only_its_own_assignment_taken_off(
+            rig: &Rig,
+            run: &RunId,
+            cell: &AtomicU64,
+        ) {
+            assert_eq!(limit(rig, run, cell), LimitStep::Abandoned);
+            let writes = rig.sim.writes();
+            assert_eq!(writes.len(), 1, "{writes:?}");
+            assert!(
+                writes[0].contains(&format!("--remove-assignee {LOGIN}")),
+                "{writes:?}"
+            );
+            assert!(!rig.sim.assignees().iter().any(|login| login == LOGIN));
+            wound_up_leaving_the_issue(rig, run);
+        }
+
+        fn wound_up_leaving_the_issue(rig: &Rig, run: &RunId) {
             assert!(rig.sim.comments().is_empty());
             assert_eq!(calls(rig), vec![ended_workspace(), archived()]);
             assert!(rig.finished(run));
@@ -4521,16 +4541,20 @@ mod tests {
         fn a_triage_run_past_the_limit_whose_issue_lost_its_claim_label_is_wound_up() {
             for labels in [&[][..], &["factory:proposed"][..], &["factory:stuck"][..]] {
                 let (rig, run, cell) = triage_past_the_limit(labels, &[LOGIN]);
-                wound_up_with_nothing_written(&rig, &run, &cell);
+                wound_up_with_only_its_own_assignment_taken_off(&rig, &run, &cell);
+                assert_eq!(rig.sim.labels(), labels);
             }
         }
 
         #[test]
         fn a_triage_run_past_the_limit_whose_issue_was_given_to_someone_else_is_wound_up() {
-            for assignees in [&["someone"][..], &[LOGIN, "someone"][..]] {
-                let (rig, run, cell) = triage_past_the_limit(&["factory:triage"], assignees);
-                wound_up_with_nothing_written(&rig, &run, &cell);
-            }
+            let (rig, run, cell) = triage_past_the_limit(&["factory:triage"], &["someone"]);
+            wound_up_with_nothing_written(&rig, &run, &cell);
+            assert_eq!(rig.sim.labels(), ["factory:triage"]);
+            let (rig, run, cell) = triage_past_the_limit(&["factory:triage"], &[LOGIN, "someone"]);
+            wound_up_with_only_its_own_assignment_taken_off(&rig, &run, &cell);
+            assert_eq!(rig.sim.assignees(), vec!["someone"]);
+            assert_eq!(rig.sim.labels(), ["factory:triage"]);
         }
 
         #[test]
@@ -4538,7 +4562,12 @@ mod tests {
             let (mut rig, run, cell) = triage_past_the_limit(&[], &[LOGIN]);
             rig.view = gone();
             assert_eq!(limit(&rig, &run, &cell), LimitStep::Abandoned);
-            no_writes(&rig);
+            let writes = rig.sim.writes();
+            assert_eq!(writes.len(), 1, "{writes:?}");
+            assert!(
+                writes[0].contains(&format!("--remove-assignee {LOGIN}")),
+                "{writes:?}"
+            );
             assert_eq!(calls(&rig), vec![]);
             assert!(rig.finished(&run));
         }
@@ -4548,6 +4577,18 @@ mod tests {
             let (rig, run, cell) = triage_past_the_limit(&["factory:triage"], &[LOGIN]);
             assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
             assert_eq!(rig.sim.labels(), ["factory:stuck"]);
+        }
+
+        #[test]
+        fn a_triage_run_past_the_limit_whose_claim_label_sits_beside_another_goes_stuck() {
+            for labels in [
+                &["factory:triage", "factory:proposed"][..],
+                &["factory:triage", "factory:building"][..],
+            ] {
+                let (rig, run, cell) = triage_past_the_limit(labels, &[LOGIN]);
+                assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT), "{labels:?}");
+                assert!(rig.names(&run).contains(&"stuck".to_string()), "{labels:?}");
+            }
         }
 
         #[test]
@@ -4718,7 +4759,7 @@ mod tests {
         fn a_run_with_no_state_past_the_limit_whose_issue_lost_its_claim_label_is_wound_up() {
             let (rig, run, cell) = claimed_past_the_limit(&[]);
             assert_eq!(rig.ctx().seen(&run).unwrap().state, None);
-            wound_up_with_nothing_written(&rig, &run, &cell);
+            wound_up_with_only_its_own_assignment_taken_off(&rig, &run, &cell);
         }
 
         #[test]

@@ -4320,14 +4320,20 @@ mod the_launch {
         }
 
         #[test]
-        fn winds_up_with_nothing_written_a_stuck_issue_whose_run_never_went_stuck_a_person_stopped_it()
+        fn winds_up_taking_only_its_own_assignment_off_a_stuck_issue_whose_run_never_went_stuck_a_person_stopped_it()
          {
             let (rig, run) = claimed_rig();
             rig.sim.set_labels(&["factory:stuck"]);
-            let writes = rig.sim.writes();
+            let writes = rig.sim.writes().len();
             assert!(matches!(pass(&rig, &run), StartStep::Released { .. }));
             assert!(rig.finished(&run));
-            assert_eq!(rig.sim.writes(), writes);
+            let after = rig.sim.writes();
+            assert_eq!(after.len(), writes + 1, "{after:?}");
+            assert!(
+                after[writes].contains(&format!("--remove-assignee {LOGIN}")),
+                "{after:?}"
+            );
+            assert!(rig.sim.assignees().is_empty());
             assert_eq!(rig.sim.labels(), ["factory:stuck"]);
             assert!(calls(&rig).is_empty());
         }
@@ -6589,12 +6595,15 @@ mod the_launch {
         }
 
         #[test]
-        fn a_triage_run_whose_issue_lost_its_claim_label_is_wound_up_with_nothing_written() {
+        fn a_triage_run_whose_issue_lost_its_claim_label_is_wound_up_with_only_its_own_assignment_taken_off()
+         {
             for labels in [&[][..], &["factory:proposed"], &["factory:stuck"]] {
                 let (rig, run) = launch_sent_in_triage();
                 rig.sim.set_labels(labels);
+                assert_eq!(rig.sim.assignees(), vec![LOGIN]);
                 let writes = rig.sim.writes().len();
-                wound_up(&rig, &run, writes);
+                wound_up(&rig, &run, writes + 1);
+                assert!(rig.sim.assignees().is_empty());
                 assert_eq!(rig.sim.labels(), labels);
                 assert_eq!(calls_of(&rig, true).len(), 1);
                 assert_eq!(calls_of(&rig, false).len(), 1);
@@ -6618,7 +6627,8 @@ mod the_launch {
             show_gone(&mut rig, UNREACHABLE_FOR);
             rig.sim.set_labels(&[]);
             let writes = rig.sim.writes().len();
-            wound_up(&rig, &run, writes);
+            wound_up(&rig, &run, writes + 1);
+            assert!(rig.sim.assignees().is_empty());
             assert!(calls_of(&rig, true).is_empty());
             assert!(calls_of(&rig, false).is_empty());
         }
@@ -6831,6 +6841,120 @@ mod the_launch {
             assert_eq!((rig.events(&run), rig.sim.writes()), before);
             assert!(!rig.finished(&run));
             assert!(calls_of(&rig, false).is_empty());
+        }
+
+        fn left_alone_at_ready_though_the_claim_cannot_take_it(rig: &Rig, run: &RunId) {
+            rig.sim.set_labels(&["factory:ready", "postponed"]);
+            rig.sim.set_assignees(&[]);
+            let before = (rig.events(run), rig.sim.writes());
+            assert!(matches!(pass(rig, run), StartStep::Skipped { .. }));
+            assert_eq!((rig.events(run), rig.sim.writes()), before);
+            assert!(!rig.finished(run));
+            assert!(calls_of(rig, true).is_empty());
+            assert!(calls_of(rig, false).is_empty());
+        }
+
+        #[test]
+        fn a_run_put_back_to_ready_that_went_stuck_is_left_alone_though_the_claim_cannot_take_it() {
+            let (rig, run) = launch_sent_in_triage();
+            rig.write(
+                &run,
+                Event::Stuck {
+                    reason: "it broke".into(),
+                    branch: None,
+                    commits_ahead: None,
+                },
+            );
+            left_alone_at_ready_though_the_claim_cannot_take_it(&rig, &run);
+        }
+
+        #[test]
+        fn a_run_put_back_to_ready_whose_decision_is_recorded_is_left_alone_though_the_claim_cannot_take_it()
+         {
+            let (rig, run) = launch_sent_in_triage();
+            rig.step(
+                &run,
+                "stuck-stop {\"code\":\"setup-failed\",\"stop\":{\"reason\":\"it broke\"}}",
+            );
+            left_alone_at_ready_though_the_claim_cannot_take_it(&rig, &run);
+        }
+
+        #[test]
+        fn a_run_put_back_to_ready_whose_withdraw_has_begun_is_left_alone_though_the_claim_cannot_take_it()
+         {
+            let (rig, run) = launch_sent_in_triage();
+            rig.step(&run, "approval-withdrawn");
+            left_alone_at_ready_though_the_claim_cannot_take_it(&rig, &run);
+        }
+
+        struct Unanswered {
+            sim: std::sync::Arc<Sim>,
+        }
+
+        impl crate::factory::github::Gh for Unanswered {
+            fn gh(&self, args: &[String]) -> Result<String, crate::factory::github::TrackerError> {
+                if args.len() == 2
+                    && args[0] == "api"
+                    && args[1] == format!("repos/{REPO}/issues/9")
+                {
+                    return Err(crate::factory::github::TrackerError::Other {
+                        kind: crate::factory::github::OtherKind::NoAnswer,
+                        message: "HTTP 502".into(),
+                    });
+                }
+                self.sim.gh(args)
+            }
+        }
+
+        fn ready_again_for_the_claim(rig: &Rig, run: &RunId) {
+            rig.sim.set_labels(&["factory:ready"]);
+            rig.sim.set_assignees(&[]);
+            let before = (rig.events(run), rig.sim.writes());
+            assert!(matches!(pass(rig, run), StartStep::Skipped { .. }));
+            assert_eq!((rig.events(run), rig.sim.writes()), before);
+            assert!(!rig.finished(run));
+            assert!(calls_of(rig, false).is_empty());
+        }
+
+        #[test]
+        fn a_run_put_back_to_ready_whose_blocker_cannot_be_read_is_left_to_the_claim() {
+            let (mut rig, run) = launch_sent_in_triage();
+            rig.sim.set_body("Do it.\n\n## Depends on\n- #9\n");
+            rig.tracker = crate::factory::github::Hiding::new(
+                std::sync::Arc::new(Unanswered {
+                    sim: rig.sim.clone(),
+                }),
+                std::sync::Arc::new(|text: &str| text.to_string()),
+            );
+            ready_again_for_the_claim(&rig, &run);
+        }
+
+        #[test]
+        fn a_run_put_back_to_ready_whose_depends_on_names_too_many_issues_is_left_to_the_claim() {
+            let (rig, run) = launch_sent_in_triage();
+            let named: String = (1..=101).map(|n| format!("- #{}\n", 1000 + n)).collect();
+            rig.sim
+                .set_body(&format!("Do it.\n\n## Depends on\n{named}"));
+            ready_again_for_the_claim(&rig, &run);
+        }
+
+        #[test]
+        fn a_triage_run_whose_claim_label_sits_beside_another_factory_label_is_not_wound_up() {
+            for labels in [
+                &["factory:triage", "factory:proposed"][..],
+                &["factory:triage", "factory:building"][..],
+                &["factory:building", "factory:ready"][..],
+            ] {
+                let (rig, run) = launch_sent_in_triage();
+                rig.sim.set_labels(labels);
+                rig.sim.set_assignees(&[LOGIN]);
+                assert!(
+                    !matches!(pass(&rig, &run), StartStep::Released { .. }),
+                    "{labels:?}"
+                );
+                assert!(!rig.finished(&run), "{labels:?}");
+                assert!(calls_of(&rig, false).is_empty(), "{labels:?}");
+            }
         }
 
         #[test]

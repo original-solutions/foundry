@@ -631,7 +631,9 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
     // An issue put back to `ready` that the claim can take is the claim's, and so is a begun
     // path; one it cannot take (assigned, postponed or blocked) is wound up here.
     if detail.state == Some(State::Ready) {
-        let begun = seen.stuck.is_some() || super::recorded_decision(run, &seen)?.is_some();
+        let begun = seen.stuck.is_some()
+            || seen.withdrawn
+            || super::recorded_decision(run, &seen)?.is_some();
         if !begun
             && !claim_can_take(ctx, &detail)?
             && let Some(code) = orphaned(ctx, &detail)
@@ -729,8 +731,8 @@ fn claim_can_take(ctx: &RunContext<'_>, detail: &IssueDetail) -> Result<bool, Ru
     }
     let blockers = ctx
         .tracker()?
-        .text_blockers(ctx.repo(), detail.number, &detail.body)?;
-    Ok(blockers.is_empty())
+        .text_blockers(ctx.repo(), detail.number, &detail.body);
+    Ok(blockers.map_or(true, |blockers| blockers.is_empty()))
 }
 
 fn holds_claim_label(labels: &[String]) -> bool {

@@ -1599,7 +1599,12 @@ const LABEL_REMOVED_CODE: &str = "label-removed";
 const ASSIGNEE_CHANGED_CODE: &str = "assignee-changed";
 
 pub(super) fn orphaned(ctx: &RunContext<'_>, detail: &IssueDetail) -> Option<&'static str> {
-    let held = matches!(detail.state, Some(State::Triage | State::Building));
+    let held = detail.labels.iter().any(|label| {
+        matches!(
+            State::from_label(label),
+            Some(State::Triage | State::Building)
+        )
+    });
     let identity = ctx.project.identity();
     if !held {
         Some(LABEL_REMOVED_CODE)
@@ -1631,11 +1636,10 @@ pub(super) fn wind_up_orphaned(
         }
     }
     let identity = ctx.project.identity();
-    if detail.state == Some(State::Ready)
-        && detail
-            .assignees
-            .iter()
-            .any(|login| identity.is_own_login(login))
+    if detail
+        .assignees
+        .iter()
+        .any(|login| identity.is_own_login(login))
     {
         ctx.unassign(run.issue())?;
     }
