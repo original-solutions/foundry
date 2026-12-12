@@ -180,6 +180,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::WorkspaceId;
+use foundry_proto::state::SessionState;
 
 use super::feedback;
 use super::gating;
@@ -190,8 +191,8 @@ use super::progress::{
 use super::{
     Closing, Progress, RunContext, RunError, Stop, StuckEnd, StuckStop, abandon, closed_issue,
     closed_issue_live, end_own_merge, end_run, finish_decision, finish_reason, go_stuck,
-    issue_detail, moved_on_by_closing, progress_from, recorded_decision, without_session,
-    workspace_id,
+    issue_detail, moved_on_by_closing, progress_from, recorded_decision, session_id,
+    without_session, workspace_id,
 };
 use crate::factory::github::{IssueDetail, TrackerError};
 use crate::factory::ledger::Ledger;
@@ -977,7 +978,7 @@ fn sweep(
                         .iter()
                         .any(|label| label == State::Stuck.label()) =>
             {
-                return Ok(ReconcileStep::Unchanged);
+                return end_kept_session(ctx, run, &live, seen);
             }
             Ok(_) | Err(TrackerError::NotFound { .. }) => {}
             Err(error) => return Err(error.into()),
@@ -1002,6 +1003,50 @@ fn sweep(
             workspaces: archived,
         }
     })
+}
+
+fn end_kept_session(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    live: &[Live],
+    seen: &Seen,
+) -> Result<ReconcileStep, RunError> {
+    let at = progress_from(run, CauseStep::Watch, seen, State::Stuck);
+    if at.thread_id.is_none() && !at.launch_sent {
+        return Ok(ReconcileStep::Unchanged);
+    }
+    let Some(workspace) = at
+        .worktree
+        .as_deref()
+        .and_then(|worktree| workspace_id(worktree).ok())
+        .and_then(|id| live.iter().find(|live| live.id == id))
+    else {
+        return Ok(ReconcileStep::Unchanged);
+    };
+    let session = match at.thread_id.as_deref() {
+        Some(text) => session_id(text).ok(),
+        None => ctx
+            .view
+            .session_of(workspace.id)
+            .map(|session| session.body.id)
+            .filter(|id| ctx.view.session_turn(*id).is_some()),
+    };
+    let running = session
+        .and_then(|id| ctx.view.session_state(id))
+        .is_some_and(|state| !state.is_ended() && state != SessionState::Unreachable);
+    if !running || workspace.gone(ctx) {
+        return Ok(ReconcileStep::Unchanged);
+    }
+    match ctx.end_sessions(workspace.id) {
+        Ok(()) => Ok(ReconcileStep::Unchanged),
+        Err(RunError::Worker(WorkerError::Failed(said))) if not_live(&said) => {
+            Ok(ReconcileStep::Unchanged)
+        }
+        Err(RunError::Worker(WorkerError::Unreachable(_))) => Ok(ReconcileStep::Waiting {
+            workspaces: vec![workspace.id],
+        }),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]
