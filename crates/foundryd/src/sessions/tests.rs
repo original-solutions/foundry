@@ -5074,6 +5074,23 @@ mod unsettle {
         }
 
         #[tokio::test]
+        async fn a_marker_whose_old_session_was_deleted_is_recorded_and_removed_at_a_restart() {
+            let mut f = Fixture::new(WAITS).await;
+            let old = settled(&f, ended(&f));
+            let body = stopped_before_record(&f, old).await;
+            put(&f, f.me, true, stored(&f, old).body);
+
+            restart(&mut f).await;
+
+            let new = live_replacements(&f, old);
+            assert_eq!(new.len(), 1);
+            assert_eq!(new[0].body.id, body.id);
+            assert_eq!(markers(&f), 0);
+            assert!(f.sessions.inner.live(body.id).is_some());
+            assert_eq!(open_terminals(&f), 1);
+        }
+
+        #[tokio::test]
         async fn a_marker_kept_after_a_refused_write_keeps_its_sessions_files() {
             let mut f = Fixture::new(WAITS).await;
             let old = settled(&f, ended(&f));

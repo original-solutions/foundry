@@ -926,11 +926,11 @@ impl Inner {
     /// session left out would be refused and counted for the daemon's whole run. Any other
     /// failure would fail the same way every time, and the daemon must still start.
     async fn adopt(self: &Arc<Self>) {
-        self.recover_resumed().await;
         // Before the store is read, so a store that fails still leaves the marks known.
         if self.adopt_marks().await {
             self.ensure_sweeper();
         }
+        self.recover_resumed().await;
         let mut backoff = Backoff::new();
         let (open, cursor) = loop {
             match self.open_sessions().await {
