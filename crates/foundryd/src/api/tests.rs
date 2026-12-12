@@ -6357,7 +6357,7 @@ mod review_session_nudges {
             .await
             .terminal;
         let again = crate::factory::messages::review_session_again(report);
-        assert_eq!(host.send(session, again.clone()).await, Ok(()));
+        assert!(host.send(session, again.clone(), None).await.is_ok());
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         loop {
             let screen = daemon.terminals.tail(terminal, 1 << 16).await.unwrap();
@@ -6367,8 +6367,9 @@ mod review_session_nudges {
             assert!(tokio::time::Instant::now() < deadline, "{screen}");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert!(
-            host.send(SessionId::random(), again).await.is_err(),
+        assert_eq!(
+            host.send(SessionId::random(), again, None).await,
+            Err(crate::sessions::factory::SendRefused::NoSuchSession),
             "a session that is not a factory session takes no message"
         );
     }

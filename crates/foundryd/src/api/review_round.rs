@@ -13,7 +13,7 @@ use tokio::task::JoinHandle;
 use crate::factory::messages::{Message, review_session_again, review_session_first};
 use crate::factory::worker::{ReviewStart, ReviewState};
 use crate::secrets::redact;
-use crate::sessions::factory::GateStart;
+use crate::sessions::factory::{GateStart, SendRefused};
 use crate::sessions::{SessionError, Sessions};
 use crate::sync::lock;
 use crate::workspaces::{
@@ -39,7 +39,12 @@ pub(crate) trait RoundHost: Send + Sync + 'static {
         first: Message,
     ) -> BoxFuture<'static, Result<SessionId, String>>;
 
-    fn send(&self, session: SessionId, message: Message) -> BoxFuture<'static, Result<(), String>>;
+    fn send(
+        &self,
+        session: SessionId,
+        message: Message,
+        only_if_prompts: Option<u64>,
+    ) -> BoxFuture<'static, Result<u64, SendRefused>>;
 
     fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()>;
 }
@@ -135,14 +140,17 @@ impl RoundHost for LiveHost {
         })
     }
 
-    fn send(&self, session: SessionId, message: Message) -> BoxFuture<'static, Result<(), String>> {
+    fn send(
+        &self,
+        session: SessionId,
+        message: Message,
+        only_if_prompts: Option<u64>,
+    ) -> BoxFuture<'static, Result<u64, SendRefused>> {
         let sessions = self.sessions.clone();
         Box::pin(async move {
             sessions
-                .send_factory(session, message, None)
+                .send_factory(session, message, only_if_prompts)
                 .await
-                .map(|_| ())
-                .map_err(|refused| redact(&refused.to_string()))
         })
     }
 
@@ -156,8 +164,10 @@ impl RoundHost for LiveHost {
     }
 }
 
-pub(crate) const NUDGE_EVERY: Duration = Duration::from_secs(3 * 60);
+const NUDGE_EVERY: Duration = Duration::from_secs(3 * 60);
 const LOOK_EVERY: Duration = Duration::from_secs(10);
+const SEEN_CAP: u64 = 1 << 20;
+const ENDED_PHASES: [&str; 3] = ["done", "aborted", "incomplete"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -376,23 +386,74 @@ async fn run(job: Job) {
     job.set(Phase::Done);
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct Plain {
+    len: u64,
+    head: Vec<u8>,
+}
+
+fn plain_file(worktree: &Path, relative: &str) -> Option<Plain> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let relative = Path::new(relative);
+    let mut path = worktree.to_path_buf();
+    if let Some(folder) = relative.parent() {
+        for part in folder.components() {
+            path.push(part);
+            if !std::fs::symlink_metadata(&path).ok()?.is_dir() {
+                return None;
+            }
+        }
+    }
+    path.push(relative.file_name()?);
+    if !std::fs::symlink_metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_NONBLOCK).bits())
+        .open(&path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mut head = Vec::new();
+    file.take(SEEN_CAP).read_to_end(&mut head).ok()?;
+    Some(Plain {
+        len: meta.len(),
+        head,
+    })
+}
+
 #[derive(Default)]
 struct Seen {
     phase: Option<String>,
-    report: Option<Vec<u8>>,
+    report: Option<Plain>,
 }
 
 impl Seen {
     async fn read(worktree: &Path, report: &str) -> Self {
-        let phase = tokio::fs::read(worktree.join(REVIEW_OUT).join("status.json"))
-            .await
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .and_then(|status| status.get("phase")?.as_str().map(str::to_owned));
-        Seen {
-            phase,
-            report: tokio::fs::read(worktree.join(report)).await.ok(),
-        }
+        let worktree = worktree.to_path_buf();
+        let status = format!("{REVIEW_OUT}/status.json");
+        let report = report.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let phase = plain_file(&worktree, &status)
+                .and_then(|plain| serde_json::from_slice::<serde_json::Value>(&plain.head).ok())
+                .and_then(|status| status.get("phase")?.as_str().map(str::to_owned));
+            Seen {
+                phase,
+                report: plain_file(&worktree, &report),
+            }
+        })
+        .await
+        .unwrap_or_default()
+    }
+
+    fn ended(&self) -> bool {
+        self.phase
+            .as_deref()
+            .is_some_and(|phase| ENDED_PHASES.contains(&phase))
     }
 }
 
@@ -409,9 +470,13 @@ impl Watcher<'_> {
     async fn watch(&self) -> Infallible {
         let mut told = Seen::read(self.worktree, self.report).await;
         let mut since = tokio::time::Instant::now();
+        let mut guard = None;
         loop {
             tokio::time::sleep(self.look_every).await;
             let seen = Seen::read(self.worktree, self.report).await;
+            if seen.ended() {
+                continue;
+            }
             let moved = seen.phase.is_some() && seen.phase != told.phase;
             let changed = seen.report != told.report && since.elapsed() >= self.nudge_every;
             if !(moved || changed) {
@@ -419,18 +484,34 @@ impl Watcher<'_> {
             }
             match self
                 .host
-                .send(self.session, review_session_again(self.report))
+                .send(self.session, review_session_again(self.report), guard)
                 .await
             {
-                Ok(()) => {
+                Ok(_) | Err(SendRefused::CountRose { .. }) => {
                     told = Seen {
                         phase: seen.phase.or(told.phase),
                         report: seen.report,
                     };
                     since = tokio::time::Instant::now();
+                    guard = None;
                 }
-                Err(why) => {
-                    tracing::debug!(session = %self.session, %why, "a review session was not asked to read its report again");
+                Err(
+                    refused @ (SendRefused::NoSuchSession
+                    | SendRefused::BodyWithoutPath
+                    | SendRefused::SecretsUnreadable),
+                ) => {
+                    tracing::debug!(session = %self.session, why = %refused, "a review session is no longer asked to read its report again");
+                    return std::future::pending().await;
+                }
+                Err(refused) => {
+                    if let SendRefused::Failed {
+                        prompts: Some(prompts),
+                        ..
+                    } = &refused
+                    {
+                        guard = Some(*prompts);
+                    }
+                    tracing::debug!(session = %self.session, why = %redact(&refused.to_string()), "a review session was not asked to read its report again");
                 }
             }
         }
