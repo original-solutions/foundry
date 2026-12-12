@@ -1058,7 +1058,6 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     _ => None,
                 };
                 worked.stop(ms);
-                gate_sessions.clear();
                 // A pull request that was ready and comes back to building starts a new stint:
                 // the build before it was ready came within the limit and is not charged again.
                 if seen.state == Some(State::PrOpen) && to == Some(State::Building) {

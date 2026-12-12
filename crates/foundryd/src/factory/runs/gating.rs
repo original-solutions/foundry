@@ -2220,9 +2220,6 @@ impl Gate<'_, '_> {
         match pass {
             Some(pass) => self.after_pass(&seen, &log, &pass, state, turn, slots),
             None => {
-                let Some(state) = state else {
-                    return self.stuck("session-gone", Stop::new(SESSION_GONE));
-                };
                 let mut log = log;
                 for &attempt in &seen.sent_back_attempts {
                     if Self::session_open(&log, attempt) {
@@ -2232,7 +2229,13 @@ impl Gate<'_, '_> {
                         (_, log) = self.fresh()?;
                     }
                 }
-                if busy(state, &seen, shown) || turn.is_none() || !seen.pr_reported {
+                if !seen.pr_reported {
+                    return Ok(GateStep::NotReady);
+                }
+                let Some(state) = state else {
+                    return self.stuck("session-gone", Stop::new(SESSION_GONE));
+                };
+                if busy(state, &seen, shown) || turn.is_none() {
                     return Ok(GateStep::NotReady);
                 }
                 self.attempt(&seen, &log, slots, turn)
