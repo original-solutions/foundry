@@ -38,6 +38,10 @@ use crate::secrets::{self, Secrets, SecretsError};
 /// The variable the askpass script reads the token from. It is set on one child only.
 pub const TOKEN_VAR: &str = "FOUNDRY_GIT_TOKEN";
 
+const PROTOCOL_VAR: &str = "GIT_ALLOW_PROTOCOL";
+
+const LOCAL_REMOTE_PROTOCOLS: &str = "https:file";
+
 /// The askpass script's name in the data directory.
 pub const ASKPASS: &str = "git-askpass";
 
@@ -93,7 +97,7 @@ const ENV: [(&str, &str); 9] = [
     // a repository cannot turn ssh, `git://`, the local transport or a remote helper back on,
     // and no `core.sshCommand`, `core.gitProxy`, `remote.<name>.uploadpack` or
     // `remote.<name>.vcs` that its config names runs with the token.
-    ("GIT_ALLOW_PROTOCOL", "https"),
+    (PROTOCOL_VAR, "https"),
     // A trace the daemon's environment turns on (`GIT_TRACE_CURL`, `GIT_CURL_VERBOSE`) shows
     // the `Authorization:` header git builds from the token unless this is on.
     ("GIT_TRACE_REDACT", "1"),
@@ -222,7 +226,7 @@ impl GitAuth {
     /// gate shares.
     ///
     /// Only HTTPS is allowed. A caller whose remote is a repository on this machine, as a
-    /// test's is, sets `GIT_ALLOW_PROTOCOL=https:file` on the command after this, as the runner
+    /// test's is, calls [`allow_local_remote`] on the command after this, as the runner
     /// allows a `file://` base; both repositories must then be ones only the daemon writes,
     /// since the calling one can name an `uploadpack` to run with the token.
     pub fn apply(&self, command: &mut Command) {
@@ -245,6 +249,23 @@ pub fn harden(command: &mut Command) {
         command.env_remove(name);
     }
     command.envs(ENV);
+}
+
+pub fn allow_local_remote(command: &mut Command, remote: &str) {
+    if remote.starts_with('/') || remote.starts_with("file://") {
+        command.env(PROTOCOL_VAR, LOCAL_REMOTE_PROTOCOLS);
+    }
+}
+
+pub fn allowed_protocols(command: &Command) -> Option<(String, String)> {
+    let value = command
+        .get_envs()
+        .find(|(key, _)| *key == PROTOCOL_VAR)
+        .and_then(|(_, value)| value)?;
+    Some((
+        PROTOCOL_VAR.to_owned(),
+        value.to_string_lossy().into_owned(),
+    ))
 }
 
 pub fn harden_env(command: &mut Command) {
@@ -1304,6 +1325,43 @@ mod tests {
             let guarded = fill(terminal().envs(helpers_off_env()), "github.com");
             assert!(!guarded.status.success(), "{env:?}");
             assert_eq!(tokens_in(&guarded), (false, false), "{env:?}");
+        }
+    }
+
+    mod local_remote {
+        use super::*;
+
+        fn protocol(remote: &str) -> Option<String> {
+            let mut git = Command::new("git");
+            harden_env(&mut git);
+            allow_local_remote(&mut git, remote);
+            let (name, value) = allowed_protocols(&git)?;
+            assert_eq!(name, "GIT_ALLOW_PROTOCOL");
+            Some(value)
+        }
+
+        #[test]
+        fn a_local_remote_also_allows_the_file_transport() {
+            assert_eq!(
+                protocol("/srv/repos/o/r.git").as_deref(),
+                Some("https:file")
+            );
+            assert_eq!(
+                protocol("file:///srv/repos/o/r.git").as_deref(),
+                Some("https:file")
+            );
+        }
+
+        #[test]
+        fn any_other_remote_keeps_https_alone() {
+            for remote in [
+                "https://github.com/o/r.git",
+                "git@github.com:o/r.git",
+                "srv/r.git",
+                "",
+            ] {
+                assert_eq!(protocol(remote).as_deref(), Some("https"), "{remote}");
+            }
         }
     }
 }

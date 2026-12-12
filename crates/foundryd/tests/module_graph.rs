@@ -1367,3 +1367,18 @@ mod session_credentials {
         );
     }
 }
+
+mod one_owner_round {
+    use super::*;
+
+    #[test]
+    fn only_git_auth_names_the_allowed_git_transports() {
+        for needle in ["ALLOW_PROTOCOL", "https:file"] {
+            assert_eq!(
+                files_with_string(needle),
+                set(&["git_auth.rs"]),
+                "{needle}: widen a git call's transports through git_auth::allow_local_remote, and read them through git_auth::allowed_protocols"
+            );
+        }
+    }
+}
