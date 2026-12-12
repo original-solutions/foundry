@@ -61,6 +61,7 @@ struct Watched {
     late: Mutex<Vec<String>>,
     after_archive: Mutex<Option<ArchiveHook>>,
     place_from: Mutex<Option<PlaceHook>>,
+    host_create: Mutex<std::collections::VecDeque<Result<WorkspaceId, WorkerError>>>,
 }
 
 impl Watched {
@@ -74,7 +75,11 @@ impl Watched {
 impl Worker for Watched {
     fn create(&self, m: Target, r: CreateWorkspace) -> Result<WorkspaceId, WorkerError> {
         self.note("create");
-        self.inner.create(m, r)
+        let made = self.inner.create(m, r);
+        match m {
+            Target::Host(_) => self.host_create.lock().unwrap().pop_front().unwrap_or(made),
+            Target::Machine(_) => made,
+        }
     }
     fn start_session(
         &self,
@@ -359,6 +364,7 @@ impl Rig {
                 late: Mutex::new(vec![]),
                 after_archive: Mutex::new(None),
                 place_from: Mutex::new(None),
+                host_create: Mutex::default(),
             },
             view: fleet(),
             guard: Box::new(AlwaysHeld(1)),
@@ -15612,11 +15618,13 @@ mod a_host_project_s_resume {
         let run = interrupted_at_the_host_with_its_resume_owed(&mut rig);
         for _ in 0..2 {
             rig.worker
-                .inner
-                .on_host_create(Err(WorkerError::Unreachable("waits for room".into())));
+                .host_create
+                .lock()
+                .unwrap()
+                .push_back(Err(WorkerError::Unreachable("waits for room".into())));
         }
         let made = WorkspaceId(uuid::Uuid::from_u128(0x7e1));
-        rig.worker.inner.on_host_create(Ok(made));
+        rig.worker.host_create.lock().unwrap().push_back(Ok(made));
         let at_host = format!("resume-machine 1 {}", Target::Host(HostKind::Vims));
         for passes in 1..=2 {
             let report = rig.pass();
