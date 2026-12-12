@@ -234,13 +234,22 @@ describe("lanes of a factory run's stages", () => {
     expect(gate.cards.find((c) => c.workspace.id === "w9")?.workspace.factory?.issue).toBe(162);
   });
 
-  it("trusts a status that names the run's pull request over a gate workspace left behind", () => {
+  it("trusts a status that names the run's pull request over a gate workspace left behind, which stays in the gate lane alone", () => {
     const withGate = fleet([...records, workspace(ME, "w9", "fac/162-1-g1"), terminal(ME, "t9", "w9")], settings({ machines: [] }));
     const statuses = at("building");
     statuses.p1.runs[0].pr_url = "https://github.com/o/r/pull/12";
     const result = lanes(withFactory(withGate, statuses));
-    expect(result.find((l) => l.lane === "gate")).toBeUndefined();
-    expect(result.find((l) => l.lane === "building")?.cards.map((c) => c.workspace.name).sort()).toEqual(["fac/162-1", "fac/162-1-g1"]);
+    expect(result.find((l) => l.lane === "gate")?.cards.map((c) => c.workspace.name)).toEqual(["fac/162-1-g1"]);
+    expect(result.find((l) => l.lane === "building")?.cards.map((c) => c.workspace.name)).toEqual(["fac/162-1"]);
+  });
+
+  it("keeps a gate workspace the run lists in the gate lane while the run is sent back to building", () => {
+    const withGate = fleet([...records, workspace(ME, "w9", "fac/162-1-g1"), terminal(ME, "t9", "w9")], settings({ machines: [] }));
+    const statuses = factoryStatus("p1", { [RUN]: ["w1", "w9"] });
+    statuses.p1.runs[0].gating = false;
+    const result = lanes(withFactory(withGate, statuses));
+    expect(result.find((l) => l.lane === "gate")?.cards.map((c) => c.workspace.name)).toEqual(["fac/162-1-g1"]);
+    expect(result.find((l) => l.lane === "building")?.cards.map((c) => c.workspace.name)).toEqual(["fac/162-1"]);
   });
 
   it("reads no gate from a gate workspace on a machine that is offline", () => {
@@ -252,14 +261,12 @@ describe("lanes of a factory run's stages", () => {
     ]);
   });
 
-  it("reads a gate workspace of a run past building by the run's step, not as at its gate", () => {
+  it("puts a gate workspace of a run past building in the gate lane, and its build workspace by the run's step, neither gating", () => {
     const withGate = fleet([...records, workspace(ME, "w9", "fac/162-1-g1"), terminal(ME, "t9", "w9")], settings({ machines: [] }));
     const result = lanes(withFactory(withGate, at("pr-open")));
-    const review = result.find((l) => l.lane === "review")!;
-    expect(review.cards.map((c) => [c.workspace.name, c.workspace.factory?.gating ?? false]).sort()).toEqual([
-      ["fac/162-1", false],
-      ["fac/162-1-g1", false],
-    ]);
+    const named = (lane: string) => result.find((l) => l.lane === lane)?.cards.map((c) => [c.workspace.name, c.workspace.factory?.gating ?? false]);
+    expect(named("review")).toEqual([["fac/162-1", false]]);
+    expect(named("gate")).toEqual([["fac/162-1-g1", false]]);
   });
 
   it("leaves a held-up run's gate workspace unmarked, in its own sessions' lane", () => {

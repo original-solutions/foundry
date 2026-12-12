@@ -434,6 +434,16 @@ describe("flow peek footer", () => {
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
   });
 
+  it("has no Stop for a live run past its building step, as the factory slots list has none", async () => {
+    await peek(runCard({ step: "pr-open" }, "merge"));
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+
+  it("has no Stop for a live run before its building step", async () => {
+    await peek(runCard({ step: "claimed" }, "building"));
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+
   it("has no Stop for a held run", async () => {
     const item = heldUp({ run: "o__r__42__1", kind: "stuck" });
     await peek(placed({ key: item.run, kind: "run", column: "need", issue: 42, run: { item, held: item.kind } }));

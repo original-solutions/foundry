@@ -473,9 +473,16 @@ describe("placement", () => {
     expect(card(build({ statuses: runs(liveRun({ run: RUN, step: "pr-open", gating: true })) }), RUN).column).toBe("merge");
   });
 
-  it("marks a gating run without holds_gate as waiting for a gate slot", () => {
-    const board = build({ statuses: runs(liveRun({ run: RUN, gating: true, holds_gate: false }), liveRun({ run: "o__r__13__1", gating: true, holds_gate: true })) });
+  it("marks a gating run as waiting for a gate slot only while its activity is gate_slot", () => {
+    const board = build({ statuses: runs(liveRun({ run: RUN, gating: true, holds_gate: false, activity: "gate_slot" }), liveRun({ run: "o__r__13__1", gating: true, holds_gate: true })) });
     expect(card(board, RUN).waitsForGateSlot).toBe(true);
+    expect(card(board, "o__r__13__1").waitsForGateSlot).toBe(false);
+  });
+
+  it("does not mark a gating run without holds_gate as waiting for a gate slot while it waits on CI", () => {
+    const board = build({ statuses: runs(liveRun({ run: RUN, gating: true, holds_gate: false, activity: "checks" }), liveRun({ run: "o__r__13__1", gating: true, holds_gate: false })) });
+    expect(card(board, RUN).column).toBe("gate");
+    expect(card(board, RUN).waitsForGateSlot).toBe(false);
     expect(card(board, "o__r__13__1").waitsForGateSlot).toBe(false);
   });
 

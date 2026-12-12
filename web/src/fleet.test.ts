@@ -653,6 +653,14 @@ describe("factoryRuns", () => {
     expect(at("w1", "fac/9-3")).toMatchObject({ issue: 9, url: "https://github.com/acme/foundry/issues/9" });
     expect(at("w9", "fac/9-3-g1")).toMatchObject({ issue: 9, gate: true });
   });
+
+  it("marks a gate workspace the run lists as its gate, and its build workspace as not", () => {
+    const statuses = factoryStatus("p1", { "run-9-3": ["w1", "w9"] });
+    const runOf = factoryRuns(statuses);
+    const at = (id: string, name: string) => runOf({ id, name, projectId: "p1" } as WorkspaceView);
+    expect(at("w9", "fac/9-3-g1")).toMatchObject({ run: "run-9-3", gate: true });
+    expect(at("w1", "fac/9-3")?.gate).toBeUndefined();
+  });
 });
 
 describe("a gate workspace's terminal", () => {
@@ -756,6 +764,11 @@ describe("a factory run's stage", () => {
     expect(runStage({ run, step: "triage" })?.label).toBe("Triage");
     expect(runStage({ run, step: "merge-queue" })?.label).toBe("Merge queue");
     expect(runStage({ run })).toBeUndefined();
+  });
+
+  it("says Gate for a run's gate workspace whatever step the run is at", () => {
+    expect(runStage({ run, step: "building", gate: true })?.label).toBe("Gate");
+    expect(runStage({ run, step: "pr-open", gate: true, gateTries: 1 })?.label).toBe("Gate · attempt 2");
   });
 
   it("carries a live run's step and gate tries from its status, and names its stage on its terminals that ended", () => {
