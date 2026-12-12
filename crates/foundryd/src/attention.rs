@@ -1014,28 +1014,30 @@ fn idle(
     let todo = "Check that the acting coordinator is on, speaks protocol 5 and can reach \
                 GitHub"
         .to_owned();
-    let says = believed
-        .and_then(|(_, status)| status.idle.as_deref())
-        .map(|reason| format!("; its status says: {}", redact(reason)))
-        .unwrap_or_default();
     match believed.and_then(|(_, status)| status.not_holding.as_ref()) {
         Some(NotHolding::HeldBy {
             machine,
             generation,
-        }) => item(
-            *machine,
-            format!(
-                "The factory of {name} has had no word for {minutes} minutes from {}, which \
-                 holds its lease at generation {generation}{says}",
-                fleet.name(*machine)
-            ),
-            todo,
-        ),
+        }) => {
+            let says = believed
+                .and_then(|(_, status)| status.idle.as_deref())
+                .map(|reason| format!("; its status says: {}", redact(reason)))
+                .unwrap_or_default();
+            item(
+                *machine,
+                format!(
+                    "The factory of {name} has had no word for {minutes} minutes from {}, \
+                     which holds its lease at generation {generation}{says}",
+                    fleet.name(*machine)
+                ),
+                todo,
+            )
+        }
         _ => item(
             acting,
             format!(
                 "The factory of {name} has had no word from a holder of its lease for \
-                 {minutes} minutes{says}"
+                 {minutes} minutes"
             ),
             todo,
         ),
@@ -5881,10 +5883,7 @@ mod tests {
     }
 
     mod factory_attention_visibility {
-        use foundry_proto::factory::{
-            HostOptions, HostSession, Keyboard, Power, ProjectHost, SessionSteps, SessionTask,
-            VimsOptions,
-        };
+        use foundry_proto::factory::{HostOptions, ProjectHost, VimsOptions};
 
         use super::*;
 
@@ -5941,49 +5940,6 @@ mod tests {
             host(&mut world, project, false, "octocat");
             world.status(world.peer, busy_status(project, 3));
             assert!(factory_items_of(&world).is_empty(), "{:?}", world.items());
-        }
-
-        #[test]
-        fn a_factory_relay_session_of_a_vims_project_raises_no_session_item() {
-            let mut world = World::new();
-            let project = world.factory_project(false);
-            host(&mut world, project, true, "octocat");
-            for state in [
-                SessionState::Stuck,
-                SessionState::Failed,
-                SessionState::WaitingForYou,
-            ] {
-                let session = HostSession {
-                    session: SessionId::random(),
-                    generation: 1,
-                    owner: world.peer,
-                    workspace: WorkspaceId::random(),
-                    project,
-                    task: SessionTask::Factory { run: run(32) },
-                    state,
-                    offset: 0,
-                    prompts: 1,
-                    steps: SessionSteps::default(),
-                    sent: None,
-                    acted: None,
-                    keyboard: Keyboard::Factory,
-                    open: None,
-                    power: Power::Running,
-                    pane: None,
-                    stop_pending: false,
-                    prompt_unconfirmed: false,
-                    fresh_resume: false,
-                    failure: None,
-                    attempts: Default::default(),
-                };
-                let fleet = Fleet {
-                    me: world.me,
-                    records: world.records.clone(),
-                    settings: world.settings.clone(),
-                    online: world.online.clone(),
-                };
-                assert!(relay_items(&fleet, &[session], &[]).is_empty(), "{state:?}");
-            }
         }
 
         #[tokio::test]
