@@ -4710,6 +4710,49 @@ mod tests {
         }
 
         #[test]
+        fn a_passed_run_whose_owed_send_finds_the_session_not_waiting_is_still_the_gates() {
+            for state in [Some(SessionState::Idle), Some(SessionState::Working), None] {
+                let (mut rig, run) = built();
+                rig.write(
+                    &run,
+                    Event::PrOpened {
+                        pr: 12,
+                        url: URL12.into(),
+                    },
+                );
+                rig.step(&run, "turn-read 1");
+                rig.write(
+                    &run,
+                    Event::GateCommand {
+                        attempt: 1,
+                        command: "cargo test".into(),
+                        exit_code: 0,
+                        duration_ms: 5,
+                    },
+                );
+                rig.step(&run, &format!("gate-passed {SHA} 1"));
+                rig.step(&run, "gate-sending 1 1");
+                let seen = rig.ctx().seen(&run).unwrap();
+                assert!(seen.pass.is_some() && seen.owed_send().is_some());
+                match state {
+                    Some(state) => show_with(&mut rig, state, 1, 1, false),
+                    None => rig.view = StoreView::builder().online(rig.machine).build(),
+                }
+                let before = rig.events(&run);
+                assert_eq!(
+                    pass(&rig, &run),
+                    BuildStep::ReadyForGate {
+                        pr: 12,
+                        url: URL12.into()
+                    },
+                    "{state:?}"
+                );
+                assert_eq!(rig.events(&run), before, "{state:?}");
+                no_writes(&rig);
+            }
+        }
+
+        #[test]
         fn a_passed_run_with_no_owed_send_is_still_the_gates_while_the_session_waits() {
             let (mut rig, run) = built();
             rig.write(
