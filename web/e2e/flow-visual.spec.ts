@@ -400,6 +400,18 @@ test("the comparator counts a known block of changed pixels, red in its diff, an
   expect((await diff(page, await square(page, "#FAFAFA"), plain)).count, "pixels whose change is under the threshold").toBe(0);
 });
 
+async function edge(page: Page, smoothed: boolean): Promise<Buffer> {
+  const line = smoothed ? `<div style="position:absolute;left:32px;top:0;width:1px;height:64px;background:#808080"></div>` : "";
+  await page.setContent(`<body style="margin:0;background:#FFFFFF">${line}<div style="position:absolute;left:33px;top:0;width:31px;height:64px;background:#000000"></div></body>`);
+  return page.screenshot({ ...SHOT, clip: { x: 0, y: 0, width: 64, height: 64 } });
+}
+
+test("the comparator marks a one-pixel anti-aliased edge yellow in its diff and leaves it out of the count", async ({ page }) => {
+  const smoothed = await diff(page, await edge(page, true), await edge(page, false));
+  expect(smoothed.count, "pixels counted on an edge whose only change is a gray anti-aliasing column").toBe(0);
+  expect(await pixel(page, smoothed.png, 32, 32), "the anti-aliased pixel in the diff").toEqual([255, 255, 0]);
+});
+
 test("the two reference frames draw the same board left of the drawer", async ({ page, guard }) => {
   const pipeline = await referenceShot(page, guard, "pipeline", true);
   const peek = await referenceShot(page, guard, "peek", true);
