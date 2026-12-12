@@ -2510,7 +2510,6 @@ mod review_session {
             &self,
             _: SessionId,
             _: crate::factory::messages::Message,
-            _: Option<u64>,
         ) -> BoxFuture<'static, Result<u64, crate::sessions::factory::SendRefused>> {
             Box::pin(futures::future::pending())
         }

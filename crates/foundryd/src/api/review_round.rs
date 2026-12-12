@@ -636,10 +636,10 @@ mod tests {
         session: Mutex<Option<SessionId>>,
         refusals: AtomicUsize,
         typed_then_fails: AtomicUsize,
+        unfinished: AtomicUsize,
         gone: AtomicBool,
         prompts: AtomicU64,
         tries: AtomicUsize,
-        guards: Mutex<Vec<Option<u64>>>,
         sent: Mutex<Vec<(SessionId, String)>>,
     }
 
@@ -692,10 +692,8 @@ mod tests {
             &self,
             session: SessionId,
             message: Message,
-            only_if_prompts: Option<u64>,
         ) -> BoxFuture<'static, Result<u64, SendRefused>> {
             self.tries.fetch_add(1, Ordering::SeqCst);
-            self.guards.lock().unwrap().push(only_if_prompts);
             let refused = |left: &AtomicUsize| {
                 left.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
                     left.checked_sub(1)
@@ -707,23 +705,20 @@ mod tests {
             } else if refused(&self.refusals) {
                 Err(SendRefused::NotIdle)
             } else {
-                let prompts = self.prompts.load(Ordering::SeqCst);
-                match only_if_prompts {
-                    Some(wanted) if prompts > wanted => {
-                        Err(SendRefused::CountRose { now: prompts })
-                    }
-                    _ => {
-                        self.sent.lock().unwrap().push((session, message.line));
-                        self.prompts.fetch_add(1, Ordering::SeqCst);
-                        if refused(&self.typed_then_fails) {
-                            Err(SendRefused::Failed {
-                                reason: "the terminal did not answer".to_owned(),
-                                prompts: Some(prompts),
-                            })
-                        } else {
-                            Ok(prompts)
-                        }
-                    }
+                let prompts = self.prompts.fetch_add(1, Ordering::SeqCst);
+                self.sent.lock().unwrap().push((session, message.line));
+                if refused(&self.typed_then_fails) {
+                    Err(SendRefused::Failed {
+                        reason: "the terminal did not answer".to_owned(),
+                        prompts: Some(prompts),
+                    })
+                } else if refused(&self.unfinished) {
+                    Err(SendRefused::Failed {
+                        reason: "the send did not finish".to_owned(),
+                        prompts: None,
+                    })
+                } else {
+                    Ok(prompts)
                 }
             };
             Box::pin(async move { answer })
@@ -776,10 +771,10 @@ mod tests {
                 session: Mutex::default(),
                 refusals: AtomicUsize::new(0),
                 typed_then_fails: AtomicUsize::new(0),
+                unfinished: AtomicUsize::new(0),
                 gone: AtomicBool::new(false),
                 prompts: AtomicU64::new(0),
                 tries: AtomicUsize::new(0),
-                guards: Mutex::default(),
                 sent: Mutex::default(),
             });
             let mut rounds = Rounds::new(host.clone());
@@ -1234,7 +1229,6 @@ mod tests {
             rig.begin(HEAD, 1);
             rig.until_reviewing().await;
             phase(&rig, "personas");
-            report(&rig, "one persona done");
             until_sent(&rig, 1).await;
             settle().await;
             assert_eq!(sent(&rig).len(), 1, "{:?}", sent(&rig));
@@ -1295,7 +1289,6 @@ mod tests {
             rig.until_reviewing().await;
             tokio::time::sleep(Duration::from_millis(700)).await;
             phase(&rig, "personas");
-            report(&rig, "one persona done");
             until_sent(&rig, 1).await;
             let first = std::time::Instant::now();
             for n in 0..15 {
@@ -1310,23 +1303,41 @@ mod tests {
             rig.release();
         }
 
-        #[tokio::test]
-        async fn a_line_typed_by_a_send_that_failed_is_not_typed_again() {
-            let rig = Rig::new(0);
-            rig.host.typed_then_fails.store(1, Ordering::SeqCst);
+        async fn a_failed_send_is_not_tried_again_until_the_next_change(
+            fails: &AtomicUsize,
+            rig: &Rig,
+        ) {
+            fails.store(1, Ordering::SeqCst);
             rig.begin(HEAD, 1);
             rig.until_reviewing().await;
-            phase(&rig, "gate");
-            until_sent(&rig, 1).await;
+            phase(rig, "gate");
+            until_sent(rig, 1).await;
             settle().await;
-            assert_eq!(sent(&rig).len(), 1, "{:?}", sent(&rig));
-            assert_eq!(*rig.host.guards.lock().unwrap(), [None, Some(0)]);
-            phase(&rig, "personas");
-            until_sent(&rig, 2).await;
+            assert_eq!(rig.host.tries.load(Ordering::SeqCst), 1);
+            assert_eq!(sent(rig).len(), 1, "{:?}", sent(rig));
+            phase(rig, "personas");
+            until_sent(rig, 2).await;
             settle().await;
-            assert_eq!(sent(&rig).len(), 2, "{:?}", sent(&rig));
-            assert_eq!(rig.host.guards.lock().unwrap()[2], None);
+            assert_eq!(rig.host.tries.load(Ordering::SeqCst), 2);
+            assert_eq!(sent(rig).len(), 2, "{:?}", sent(rig));
             rig.release();
+        }
+
+        #[tokio::test]
+        async fn a_send_that_typed_its_line_then_failed_is_not_tried_again() {
+            let rig = Rig::new(0);
+            a_failed_send_is_not_tried_again_until_the_next_change(
+                &rig.host.typed_then_fails,
+                &rig,
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_send_that_did_not_finish_is_not_tried_again() {
+            let rig = Rig::new(0);
+            a_failed_send_is_not_tried_again_until_the_next_change(&rig.host.unfinished, &rig)
+                .await;
         }
 
         #[tokio::test]
