@@ -86,21 +86,20 @@ impl Gate<'_, '_> {
         }
         let (_, now) = self.fresh()?;
         if slots.gates_free == 0 {
+            self.queue(&now, attempt, placing::Need::Review, false)?;
             return Ok(GateStep::Queued);
         }
         let k = now.max_k + 1;
-        let target =
-            match placing::place_review(self.ctx.view, self.shared, &self.ctx.project.login) {
-                Ok(target) => target,
-                Err(refused) => {
-                    let reason =
-                        format!("no machine can review now: {}", refused.reasons.join("; "));
-                    if refused.busy {
-                        return Ok(GateStep::Waiting { reason });
-                    }
-                    return self.could_not_run_as(ReqKind::Review, &now, attempt, k, &reason, None);
+        let target = match self.place_on(placing::Need::Review, &gate::review_name(self.run, k)) {
+            Ok(target) => target,
+            Err(refused) => {
+                if refused.busy {
+                    return self.waiting_for_room(&now, attempt, placing::Need::Review, &refused);
                 }
-            };
+                let reason = format!("no machine can review now: {}", refused.reasons.join("; "));
+                return self.could_not_run_as(ReqKind::Review, &now, attempt, k, &reason, None);
+            }
+        };
         slots.gates_free -= 1;
         self.write(
             &Step::ReviewRequested {

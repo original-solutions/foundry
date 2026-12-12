@@ -32,18 +32,18 @@
 //!    (`end_run`). One merged or closed after the pass is recorded has the pass finished as it
 //!    stands, with nothing marked ready or posted, and the run left to feedback and stop.
 //! 4. **Place.** With no gate in flight, the pass places one while a gate slot is free
-//!    (`slots.gates_free`, which this pass takes: two runs in one pass do not both take the
-//!    last). With none free it is [`GateStep::Queued`] and nothing is written or asked. A
-//!    pull request GitHub says conflicts with its base is a failed attempt at once, sent back
-//!    with the conflict message and taking no slot. Otherwise the pass reads the pull
-//!    request's head and the base branch's tip, picks a machine with `placing::place_gate` (a
-//!    run claimed at a host gates at that host, and no machine is asked),
-//!    and writes `gate-requested <attempt> <k> <head> <base-tip> <machine>` (the commit gated,
-//!    recorded before the create) and then asks for the workspace
-//!    `gate::request` builds from the config the context carries (the default branch's, never
-//!    the worktree's). The answer is recorded as `gate-created <k> <workspace>` with a
-//!    `gate_checkout` event (the time a gate runs is not the run's, `Seen::worked_ms`). A
-//!    workspace the view already shows under the gate's name is not asked for again.
+//!    (`slots.gates_free`, which this pass takes: two runs in one pass do not both take the last).
+//!    With none free it is [`GateStep::Queued`] and nothing is asked. Gates waiting for room go
+//!    before every new claim, first in, first out (ADR 0109). A pull request GitHub says conflicts
+//!    with its base is a failed attempt at once, sent back with the conflict message and taking no
+//!    slot. Otherwise the pass reads the pull request's head and the base branch's tip, picks a
+//!    machine through `placing::GateRoom` (a run claimed at a host gates at that host, and no
+//!    machine is asked), and writes `gate-requested <attempt> <k> <head> <base-tip> <machine>` (the
+//!    commit gated, recorded before the create) and then asks for the workspace `gate::request`
+//!    builds from the config the context carries (the default branch's, never the worktree's). The
+//!    answer is recorded as `gate-created <k> <workspace>` with a `gate_checkout` event (the time a
+//!    gate runs is not the run's, `Seen::worked_ms`). A workspace the view already shows under the
+//!    gate's name is not asked for again.
 //! 5. **Read.** On later passes the gate's setup terminal is read from the fleet view
 //!    (`Workspace::setup`, then `FleetView::terminal`). While it runs the pass is
 //!    [`GateStep::Running`]. A gate that `gate::could_not_run` (the create failed, no
@@ -206,7 +206,7 @@
 //! config no longer lists any, and a check it finds failed is also written as a failing line.
 //!
 //! The placement settings (`SharedSettings`) are a parameter: `RunContext` holds none, and
-//! `placing::place_gate` needs them.
+//! `placing::GateRoom` needs them.
 //!
 //! Where it differs from the runner:
 //!
@@ -444,6 +444,7 @@ pub fn advance(
     run: &RunId,
     shared: &SharedSettings,
     slots: &mut Slots,
+    room: &dyn placing::GateRoom,
 ) -> Result<GateStep, RunError> {
     let events = ctx.ledger.read(run)?;
     let seen = read_progress(&events);
@@ -457,6 +458,7 @@ pub fn advance(
         ctx,
         run,
         shared,
+        room,
         issue: run.issue(),
         pr: last.pr,
         url: last.url,
@@ -488,6 +490,17 @@ pub fn advance(
 /// (`gate-could-not-run`) since.
 pub fn gate_running(events: &[RunEvent]) -> bool {
     Log::read(events).in_flight().next().is_some()
+}
+
+pub fn queued(events: &[RunEvent]) -> Option<(u32, bool, u64)> {
+    Log::read(events).queued_now
+}
+
+pub fn gate_session_workspace(run: &RunId, events: &[RunEvent]) -> Option<String> {
+    Log::read(events)
+        .in_flight()
+        .find(|(kind, req)| *kind == ReqKind::Gate && req.session)
+        .map(|(_, req)| gate::name(run, req.k))
 }
 
 pub fn gate_session_running(events: &[RunEvent]) -> bool {
@@ -861,6 +874,8 @@ struct Log {
     reviews: Lane,
     /// Attempts whose head moved.
     moved: BTreeSet<u32>,
+    queued: BTreeMap<(u32, bool), u64>,
+    queued_now: Option<(u32, bool, u64)>,
     free_moves: BTreeSet<u32>,
     session_stuck: BTreeMap<u32, SessionStuck>,
     /// What each failed attempt is, as `gate-failing` says.
@@ -1201,6 +1216,8 @@ impl Log {
             } => {
                 self.note(attempt, k);
                 self.lines.clear();
+                self.queued_now = None;
+                self.queued.remove(&(attempt, false));
                 self.gates.reqs.push(Req {
                     attempt,
                     k,
@@ -1220,6 +1237,8 @@ impl Log {
             } => {
                 self.note(attempt, k);
                 self.lines.clear();
+                self.queued_now = None;
+                self.queued.remove(&(attempt, true));
                 self.gates.reqs.push(Req {
                     attempt,
                     k,
@@ -1246,6 +1265,7 @@ impl Log {
                 self.gates.retried.push(attempt);
             }
             Step::GateMovedWhilePending { attempt, .. } => {
+                self.queued_now = None;
                 self.moved.insert(attempt);
                 self.free_moves.insert(attempt);
                 self.note(attempt, 0);
@@ -1282,6 +1302,14 @@ impl Log {
                 self.gates.could_not_run(attempt, failures, reason);
             }
             Step::GateWaiting { .. } => self.gates.waited += 1,
+            Step::GateQueued {
+                attempt,
+                review,
+                ms,
+            } => {
+                self.queued.insert((attempt, review), ms);
+                self.queued_now = Some((attempt, review, ms));
+            }
             ci @ Step::CiWaiting { .. } => {
                 if let Some(wait) = ci_waiting_of(&ci) {
                     self.note(wait.attempt, 0);
@@ -1298,6 +1326,7 @@ impl Log {
             }
             Step::GatePassed { .. } => self.checks_wait = None,
             Step::GateHeadMoved { attempt, .. } => {
+                self.queued_now = None;
                 self.moved.insert(attempt);
                 self.note(attempt, 0);
             }
@@ -1430,6 +1459,8 @@ impl Log {
                 target,
             } => {
                 self.note(attempt, k);
+                self.queued_now = None;
+                self.queued.remove(&(attempt, true));
                 self.reviews.reqs.push(Req {
                     attempt,
                     k,
@@ -1771,6 +1802,7 @@ struct Gate<'a, 'c> {
     ctx: &'a RunContext<'c>,
     run: &'a RunId,
     shared: &'a SharedSettings,
+    room: &'a dyn placing::GateRoom,
     issue: u64,
     pr: u64,
     url: String,
@@ -1791,6 +1823,7 @@ impl<'a, 'c> Gate<'a, 'c> {
             ctx,
             run,
             shared: &NO_PLACEMENT,
+            room: &placing::Alone,
             issue: run.issue(),
             pr: last.pr,
             url: last.url,
@@ -1820,6 +1853,74 @@ impl Gate<'_, '_> {
     fn record(&self, event: Event, reason: &str, attempt: u32) -> Result<(), RunError> {
         self.ctx
             .record(self.run, event, &self.cause(reason).attempt(attempt))
+    }
+
+    fn queue(
+        &self,
+        log: &Log,
+        attempt: u32,
+        need: placing::Need,
+        room: bool,
+    ) -> Result<placing::InLine, RunError> {
+        let review = need != placing::Need::Gate;
+        let since = log.queued.get(&(attempt, review)).copied();
+        let line = self.room.wait(placing::GateWait {
+            run: self.run,
+            attempt,
+            need,
+            room,
+            login: &self.ctx.project.login,
+            since,
+            now: self.ctx.ledger.now_ms(),
+        });
+        if since.is_none() {
+            self.write(
+                &Step::GateQueued {
+                    attempt,
+                    review,
+                    ms: line.since,
+                },
+                "gate-queued",
+                Some(attempt),
+            )?;
+        }
+        Ok(line)
+    }
+
+    fn waiting_for_room(
+        &self,
+        log: &Log,
+        attempt: u32,
+        need: placing::Need,
+        refused: &placing::Refused,
+    ) -> Result<GateStep, RunError> {
+        let line = self.queue(log, attempt, need, true)?;
+        let what = if matches!(need, placing::Need::Review) {
+            "no machine can review now"
+        } else {
+            "no machine can take the gate"
+        };
+        Ok(GateStep::Waiting {
+            reason: format!(
+                "waiting for room, {} of {} in the gate queue; {what}: {}",
+                line.place,
+                line.of,
+                refused.reasons.join("; ")
+            ),
+        })
+    }
+
+    fn place_on(&self, need: placing::Need, name: &str) -> Result<Target, placing::Refused> {
+        self.room
+            .place(
+                self.ctx.view,
+                self.shared,
+                &self.ctx.project.login,
+                need,
+                self.run,
+                name,
+            )
+            .map(Target::Machine)
     }
 
     /// The ledger as it stands.
@@ -2179,6 +2280,7 @@ impl Gate<'_, '_> {
             Choice::Ci(again) => return self.begin_ci(attempt, again, turn, slots),
         }
         if slots.gates_free == 0 {
+            self.queue(log, attempt, placing::Need::Gate, false)?;
             return Ok(GateStep::Queued);
         }
         let base_sha = self
@@ -2195,18 +2297,18 @@ impl Gate<'_, '_> {
             .and_then(|machine| machine.parse::<Target>().ok())
             .filter(|target| matches!(target, Target::Host(_)));
         let target = match hosted.map_or_else(
-            || placing::place_gate(self.ctx.view, self.shared, &self.ctx.project.login, false),
+            || self.place_on(placing::Need::Gate, &gate::name(self.run, k)),
             Ok,
         ) {
             Ok(target) => target,
             Err(refused) => {
+                if refused.busy {
+                    return self.waiting_for_room(log, attempt, placing::Need::Gate, &refused);
+                }
                 let reason = format!(
                     "no machine can take the gate: {}",
                     refused.reasons.join("; ")
                 );
-                if refused.busy {
-                    return Ok(GateStep::Waiting { reason });
-                }
                 return self.could_not_run(log, attempt, k, &reason);
             }
         };
@@ -2617,6 +2719,13 @@ impl Gate<'_, '_> {
                     }
                     if !placed_now {
                         if slots.gates_free == 0 {
+                            let (_, now) = self.fresh()?;
+                            let need = if kind == ReqKind::Review {
+                                placing::Need::Review
+                            } else {
+                                placing::Need::Gate
+                            };
+                            self.queue(&now, req.attempt, need, false)?;
                             return Ok(GateStep::Waiting {
                                 reason: NO_GATE_SLOT.into(),
                             });

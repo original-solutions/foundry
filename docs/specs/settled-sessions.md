@@ -104,7 +104,7 @@ On each tidy pass, the owner's `sessions` deletes each of its own settled record
 | Claim | How it is checked |
 |---|---|
 | `UserPromptSubmit` carries `session_id` and `transcript_path` | Already listed in `docs/claude-code-contract.md`. `claude_contract.rs` gains assertions for both fields, since the daemon now reads them |
-| `claude --resume <id>`, with the flags Foundry passes, reopens the conversation and its earlier turns in a folder that was deleted and recreated at the same path | A new `#[ignore]` test in `claude_contract.rs`, run by hand before the unsettle issue's pull request, with the result pasted (one model call) |
+| `claude --resume <id>`, with the flags Foundry passes, reopens the conversation and its earlier turns in a folder that was deleted and recreated at the same path | A new `#[ignore]` test in `claude_contract.rs`, run by hand before the unsettle issue's pull request, with the result pasted (two model calls: the turn and the resumed turn) |
 
 ## Testing
 

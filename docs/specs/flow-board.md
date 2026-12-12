@@ -64,7 +64,7 @@ Other frames in the .pen are out of scope: Machines view, issue and task workspa
 From top to bottom, as in `pipeline-v1.png`:
 
 1. **Top bar** (56 px).
-   - Left: the `Foundry` mark, then the links `Flow` (`/`), `Machines` (`/machines`) and `Settings` (`/settings`). `Flow` carries today's attention badge and is named `Flow , N need you` for screen readers when something needs you, where N is the Need you column's card count. The reference shows the state with nothing extra, since its count is drawn on the board.
+   - Left: the `Foundry` mark, then the links `Flow` (`/`), `Machines` (`/machines`) and `Settings` (`/settings`). On the Flow page, `Flow` draws no badge and is named `Flow, N need you` (`Flow, 1 needs you` for one) through `aria-label` when something needs you, where N is the Need you column's card count. Off the Flow page it carries today's attention badge. The reference shows the state with nothing extra, since its count is drawn on the board.
    - Right: `Jump to anything ⌘K`, which opens today's jump palette, and the `New task` button, which opens today's New task dialog.
    - The jump palette loses its `Factory`, `Shipping` and `Timeline` entries and keeps finding sessions and shells. Its row for a session or shell gains `Archive`, which archives that workspace with today's archive rules.
 2. **Slots strip** (48 px).
@@ -86,7 +86,7 @@ From top to bottom, as in `pipeline-v1.png`:
 - A column with no cards shows its header and nothing under it.
 - While the event stream is not connected, today's disconnected notice shows, as on every page.
 - When `/api/factory` cannot be read, Up next shows `Could not read the factory` in `flow-err`.
-- When `/api/attention` cannot be read, Need you shows `Could not read what needs you` in `flow-err` under its header. Cards that come from sessions alone still show. The `Flow` badge shows `!` and is named `Flow , could not read what needs you`, never a lower count.
+- When `/api/attention` cannot be read, Need you shows `Could not read what needs you` in `flow-err` under its header. Cards that come from sessions alone still show. The `Flow` link is named `Flow, could not read what needs you`, never a lower count. The visible `!` badge shows only off the Flow page.
 
 ## Cards
 
@@ -147,7 +147,7 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
 
 1. **Head**. The project chip, then `#{issue}` in `flow-muted` linked to the issue, then `PR #{n}` in `flow-ok` linked to the pull request. Links keep these colours and underline on hover only.
    - A manual card shows its chip and no number, unless its branch names an issue the way factory branches do (`t3/{issue}`, `fac/{issue}-…`), when it shows that `#{issue}` as a link.
-   - An alert card shows the project chip when the item names a project. Otherwise it shows the machine's short name in a `flow-raised` chip with `flow-muted` text, and then `project`, `machine` or `fleet` in `flow-muted`.
+   - An alert card shows the project chip when the item names a project. Otherwise it shows the machine's short name in a `flow-raised` chip with `flow-muted` text. In both cases the chip is followed by `project`, `machine` or `fleet` in `flow-muted`.
 2. **Title**. A factory run shows the issue title, a manual card its task, and an alert its title (below). Inter 13, wraps, with the line height the export gives it (18 px).
 3. **Reason** (Need you only). Text and colour come from the Need you table.
 4. **Terminal rows**. One row per terminal of every workspace the card merges, with sessions first and shells after, each group in record-version order. Ready-entry cards and alert cards have none.
@@ -159,13 +159,13 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
    | `working`, `starting` | `Working`, `Starting` | `flow-accent` |
    | `waiting_for_you` | `Waiting for you` | `flow-warn` |
    | `failed`, `stuck` | `Failed`, `Stuck` | `flow-err` |
-   | its run is in Gate | `Gate · attempt {gate_retries_used + 1}` | dot `flow-warn`, label `flow-muted` |
+   | its run is in Gate and holds a gate slot (`holds_gate`) | `Gate · attempt {gate_retries_used + 1}`, with no age | dot `flow-warn`, label `flow-muted` |
    | its run is in Ready for merge and the session is idle | `Done` | `flow-ok` |
    | `idle`, `finished`, `unreachable` | `Idle`, `Ended`, `Unreachable` | dot `flow-dim`, label `flow-muted` |
 
-5. **Meta**.
-   - Left: the machine's short name. A held run uses `HeldUp.machine`; a Vims run uses its host workspace name and, while it waits, `waits on {…}`. While gating this adds ` · attempt {n}`, and in Ready for merge ` · gate passed`. All in `flow-dim`.
-   - Right: `minutes_used` as an age, or `–` while the run waits for a gate slot, when the left reads `waiting for a gate slot`. A dead run, one whose sessions have all failed or finished while it holds a slot, adds `dead` in `flow-err` before the time.
+5. **Meta** (left out on Need you cards).
+   - Left: the machine's full name. A Vims run uses its host workspace name and, while it waits, `waits on {…}`. While gating this adds ` · attempt {n}`, and in Ready for merge ` · gate passed`. All in `flow-dim`.
+   - Right: `minutes_used` as an age, or `—` while the run waits for a gate slot, when the left reads `waiting for a gate slot`. A dead run, one whose sessions have all failed or finished while it holds a slot, adds `dead` in `flow-err` before the time.
    - Ready-entry cards show `high priority` or `normal` on the left. Blocked ones show `after #{n} lands`, or `after #{a}, #{b} land` for several blockers. A blocker in another repo is written `owner/repo#n`.
 6. **Progress** (Building and Gate runs). A 3 px bar on `flow-raised`, filled to `minutes_used / typical_minutes` and capped at full. It is `flow-accent` while at or under the project's typical time and `flow-warn` past it. Gate cards always use `flow-warn`. There is no bar when the project has no typical time.
 7. **Actions** (Need you only). Per the Need you table, styled as the reference's buttons: primary is `flow-accent` on `flow-on-accent`, secondary is `flow-raised`.
@@ -176,7 +176,7 @@ The right-click card menu stays as today: Changes in, New session in, New shell 
 
 ## Need you
 
-Every attention item shows in Need you, the same set today's Board shows under Needs you. An item joins an existing card when it can:
+Every attention item shows in Need you. An item joins an existing card when it can:
 - through `terminal`, to the card that holds that terminal;
 - through `issue_url`, to the card of the run for that issue.
 

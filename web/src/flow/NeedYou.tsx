@@ -1,0 +1,238 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import type { ReactNode } from "react";
+import type { SessionState } from "../api";
+import { closable, dismissable, retryable, retryItem, settle, type AttentionItem, type AttentionKind } from "../attention/attention";
+import { useShell } from "../pages";
+import { flowAttentionKey } from "./attention";
+import type { FlowCard as Placed, FlowWorkspace } from "./place";
+import { stripLabel } from "./SlotsStrip";
+
+type Tone = "warn" | "err";
+
+interface Need {
+  reason: string;
+  tone: Tone;
+}
+
+type Goes = "factory" | "machine" | "fleet" | "machines";
+
+interface Row {
+  tone: Tone;
+  word?: "project" | "machine" | "fleet";
+  opens?: "lead" | "never";
+  changes?: "primary" | "secondary";
+  goes?: Goes;
+}
+
+const NEED: Record<AttentionKind, Row> = {
+  session_waiting: { tone: "warn", opens: "lead" },
+  session_stuck: { tone: "err", opens: "lead" },
+  session_failed: { tone: "err", opens: "lead" },
+  run_stuck: { tone: "err", opens: "never", changes: "secondary" },
+  run_needs_info: { tone: "warn", opens: "never", changes: "primary" },
+  setup_failed: { tone: "err", opens: "lead" },
+  keyboard_held: { tone: "warn", opens: "lead" },
+  factory_idle: { tone: "err", word: "project", goes: "factory" },
+  gate_infra: { tone: "err", word: "project", goes: "factory" },
+  foreign_claim: { tone: "err", word: "project", goes: "factory" },
+  machine_offline: { tone: "err", word: "machine", goes: "machine" },
+  disk_low: { tone: "warn", word: "machine", goes: "machine" },
+  update_refused: { tone: "warn", word: "machine", goes: "machine" },
+  claude_logged_out: { tone: "err", word: "machine", goes: "machine" },
+  gateway_unhealthy: { tone: "err", word: "machine", goes: "machine" },
+  skill_missing: { tone: "err", word: "machine", goes: "machine" },
+  placement_waiting: { tone: "warn", word: "fleet", goes: "machines" },
+  setting_overwritten: { tone: "warn", word: "fleet", goes: "fleet" },
+};
+
+const rowOf = (kind: string): Row => (NEED as Partial<Record<string, Row>>)[kind] ?? { tone: "err" };
+
+const NEEDING: Partial<Record<SessionState, { label: string; tone: Tone }>> = {
+  waiting_for_you: { label: "Waiting for you", tone: "warn" },
+  stuck: { label: "Stuck", tone: "err" },
+  failed: { label: "Failed", tone: "err" },
+};
+
+export const TONE: Record<Tone, string> = { warn: "text-(--flow-warn)", err: "text-(--flow-err)" };
+
+function splitWhat(what: string): { title: string; detail: string } {
+  const at = what.indexOf(": ");
+  return at < 0 ? { title: what, detail: what } : { title: what.slice(0, at), detail: what.slice(at + 2) };
+}
+
+const kindWord = (item: AttentionItem) => rowOf(item.kind).word ?? (item.project ? "project" : "machine");
+
+const firstParagraph = (text: string) => text.split(/\n\s*\n/)[0].trim();
+
+const sessionsOf = (card: Placed) => card.workspaces.flatMap((w) => w.workspace.sessions);
+
+const leadSession = (card: Placed) => {
+  const lead = card.lead?.kind === "session" ? card.lead : undefined;
+  return lead && { row: lead, view: sessionsOf(card).find((s) => s.id === lead.session) };
+};
+
+function itemReason(card: Placed, item: AttentionItem): string {
+  if (item.kind === "session_waiting") {
+    const said = (sessionsOf(card).find((s) => item.terminal !== null && s.terminal === item.terminal) ?? leadSession(card)?.view)?.said;
+    return said && firstParagraph(said) ? firstParagraph(said) : item.what;
+  }
+  if ((item.kind === "run_stuck" || item.kind === "run_needs_info") && card.run?.held !== undefined) return card.run.item.reason;
+  return splitWhat(item.what).detail;
+}
+
+export function needOf(card: Placed): Need | undefined {
+  const item = card.items[0];
+  if (item) return { reason: itemReason(card, item), tone: rowOf(item.kind).tone };
+  const lead = leadSession(card);
+  const needing = lead && NEEDING[lead.row.state];
+  if (lead && needing) {
+    const said = lead.row.state === "waiting_for_you" && lead.view?.said ? firstParagraph(lead.view.said) : "";
+    return { reason: said || needing.label, tone: needing.tone };
+  }
+  if (card.run?.held !== undefined) return { reason: card.run.item.reason, tone: card.run.held === "stuck" ? "err" : "warn" };
+  return undefined;
+}
+
+export function needTitle(card: Placed): string {
+  const item = card.items[0];
+  return item ? splitWhat(item.what).title : card.title;
+}
+
+const CHIP = "rounded px-1 font-flow-mono text-[10px] font-medium";
+
+export function AlertHead({ item, projectChip }: { item: AttentionItem; projectChip: ReactNode }) {
+  return (
+    <div className="flex items-center gap-2">
+      {item.project ? projectChip : <span className={`${CHIP} bg-(--flow-raised) text-(--flow-muted)`}>{stripLabel(item.machine_name)}</span>}
+      <span className="text-[11px] text-(--flow-muted)">{kindWord(item)}</span>
+    </div>
+  );
+}
+
+const BUTTON = "inline-flex h-[26px] items-center rounded-[5px] px-2.5 text-xs font-semibold";
+const look = (primary: boolean) => `${BUTTON} ${primary ? "bg-(--flow-accent) text-(--flow-on-accent)" : "bg-(--flow-raised) text-(--flow-text)"}`;
+
+const fleetWorkspace = (card: Placed): FlowWorkspace | undefined => card.workspaces.find((w) => w.machine?.workspaces.some((x) => x.id === w.workspace.id) === true);
+
+function useSettle(run: (item: AttentionItem) => Promise<void>) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: run,
+    onSettled: async () => {
+      await Promise.all([client.invalidateQueries({ queryKey: flowAttentionKey }), client.invalidateQueries({ queryKey: ["attention"], exact: true })]);
+    },
+  });
+}
+
+type Act =
+  | { key: string; does: "open"; terminal: string }
+  | { key: string; does: "retry" | "close" | "dismiss"; item: AttentionItem }
+  | { key: string; does: "changes"; workspace: string }
+  | { key: string; does: "goes"; goes: Goes; machine: string };
+
+interface Offered {
+  act: Act;
+  primary: boolean;
+}
+
+function actsOf(card: Placed, item: AttentionItem | undefined): Offered[] {
+  const row = item ? rowOf(item.kind) : undefined;
+  const acts: Offered[] = [];
+  const terminal = !item ? card.lead?.terminal : row?.opens === "never" ? undefined : (item.terminal ?? (row?.opens === "lead" ? card.lead?.terminal : undefined));
+  const workspace = row?.changes ? fleetWorkspace(card) : undefined;
+  const retry = item !== undefined && retryable(item);
+  const otherPrimary = retry || row?.goes !== undefined || (row?.changes === "primary" && workspace !== undefined);
+  if (terminal) acts.push({ act: { key: "open", does: "open", terminal }, primary: !otherPrimary });
+  if (item && retry) acts.push({ act: { key: `retry ${item.id}`, does: "retry", item }, primary: true });
+  if (workspace) acts.push({ act: { key: "changes", does: "changes", workspace: workspace.workspace.id }, primary: row?.changes === "primary" });
+  if (item && row?.goes) acts.push({ act: { key: `goes ${row.goes} ${item.machine}`, does: "goes", goes: row.goes, machine: item.machine }, primary: true });
+  if (item && closable(item)) acts.push({ act: { key: `close ${item.id}`, does: "close", item }, primary: false });
+  if (item && dismissable(item)) acts.push({ act: { key: `dismiss ${item.id}`, does: "dismiss", item }, primary: false });
+  return acts;
+}
+
+function cardActs(card: Placed): Offered[] {
+  const [first, ...rest] = card.items.length > 0 ? card.items : [undefined];
+  const all = [...actsOf(card, first), ...rest.flatMap((item) => actsOf(card, item).map((one) => ({ ...one, primary: false })))];
+  return all.filter((one, at) => all.findIndex((other) => other.act.key === one.act.key) === at);
+}
+
+function GoesLink({ goes, machine, className }: { goes: Goes; machine: string; className: string }) {
+  if (goes === "factory")
+    return (
+      <Link to="/settings/$category" params={{ category: "factory" }} className={className}>
+        Open Settings
+      </Link>
+    );
+  if (goes === "machine")
+    return (
+      <Link to="/settings/machines/$machine" params={{ machine }} className={className}>
+        Open Settings
+      </Link>
+    );
+  if (goes === "fleet")
+    return (
+      <Link to="/settings" className={className}>
+        Open Settings
+      </Link>
+    );
+  return (
+    <Link to="/machines" className={className}>
+      Open Machines
+    </Link>
+  );
+}
+
+export function NeedActions({ card }: { card: Placed }) {
+  const { openChanges } = useShell();
+  const settling = useSettle(settle);
+  const retrying = useSettle((item) => retryItem(item.id));
+  const busy = settling.isPending || retrying.isPending;
+  const acts = cardActs(card);
+  const failed = retrying.error ?? settling.error;
+  if (acts.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-1 pt-1">
+      <div data-actions className="flex flex-wrap gap-1.5">
+        {acts.map(({ act, primary }) => {
+          const className = look(primary);
+          switch (act.does) {
+            case "open":
+              return (
+                <Link key={act.key} to="/terminals/$terminalId" params={{ terminalId: act.terminal }} className={className}>
+                  Open
+                </Link>
+              );
+            case "retry":
+              return (
+                <button key={act.key} type="button" disabled={busy} onClick={() => retrying.mutate(act.item)} className={className}>
+                  Retry
+                </button>
+              );
+            case "changes":
+              return (
+                <button key={act.key} type="button" onClick={() => openChanges(act.workspace)} className={className}>
+                  Changes
+                </button>
+              );
+            case "goes":
+              return <GoesLink key={act.key} goes={act.goes} machine={act.machine} className={className} />;
+            case "close":
+            case "dismiss":
+              return (
+                <button key={act.key} type="button" disabled={busy} onClick={() => settling.mutate(act.item)} className={className}>
+                  {act.does === "close" ? "Close terminal" : "Dismiss"}
+                </button>
+              );
+          }
+        })}
+      </div>
+      {failed && (
+        <p role="alert" className={`text-xs ${TONE.err}`}>
+          {failed.message}
+        </p>
+      )}
+    </div>
+  );
+}
