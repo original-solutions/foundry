@@ -585,14 +585,31 @@ impl Round<'_> {
     fn prepare(&self) -> Result<(), Ended> {
         let state = self.gate()?;
         let line = state_line(state.as_ref());
-        self.unchanged(state.as_ref())
-            .and_then(|()| self.make_branch(&self.branch()))
-            .map_err(|code| Ended {
-                code,
+        let lost = |code| Ended {
+            code,
+            state: Some(line.clone()),
+            findings: Vec::new(),
+            last: None,
+        };
+        self.unchanged(state.as_ref()).map_err(lost)?;
+        if let Some(saved) = state.as_ref().and_then(|state| self.settled_on_head(state)) {
+            return Err(Ended {
+                code: saved.code,
                 state: Some(line),
-                findings: Vec::new(),
-                last: None,
-            })
+                findings: saved.findings,
+                last: Some(saved.last),
+            });
+        }
+        self.make_branch(&self.branch()).map_err(lost)
+    }
+
+    fn settled_on_head(&self, state: &State) -> Option<Posted> {
+        let settled = state.head.eq_ignore_ascii_case(&self.request.head)
+            && state
+                .status
+                .as_deref()
+                .is_some_and(|status| status != "open");
+        settled.then(|| saved_summary(state)).flatten()
     }
 
     fn reviewing(&self) -> u8 {
@@ -4086,14 +4103,16 @@ exit 0
                         }
                         f.run()
                     }
-                    Run::Post => {
-                        assert_eq!(go(f, Mode::Prepare).0, 0, "{run:?}");
-                        go(f, Mode::Review);
-                        for (name, text) in reread {
-                            f.canned(name, &text);
+                    Run::Post => match go(f, Mode::Prepare) {
+                        (0, ready) if ready == "ready\n" => {
+                            go(f, Mode::Review);
+                            for (name, text) in reread {
+                                f.canned(name, &text);
+                            }
+                            go(f, Mode::Post)
                         }
-                        go(f, Mode::Post)
-                    }
+                        ended => ended,
+                    },
                 };
                 assert_eq!(f.result_file(), printed, "{run:?}");
                 (code, printed)
@@ -4101,6 +4120,13 @@ exit 0
 
             fn none(_: &str) -> Canned {
                 Vec::new()
+            }
+
+            fn saved_at_step_one(run: Run) -> &'static [&'static str] {
+                match run {
+                    Run::Whole => &["pr-state", "review", "pr-state"],
+                    Run::Post => &["pr-state"],
+                }
             }
 
             fn settled(head: &str) -> Canned {
@@ -4212,7 +4238,7 @@ exit 0
                     };
                     let (f, code, printed) = round(run, read, none);
                     assert_eq!(code, 0, "{run:?} {printed}");
-                    assert_eq!(f.subs(), ["pr-state", "review", "pr-state"], "{run:?}");
+                    assert_eq!(f.subs(), saved_at_step_one(run), "{run:?}");
                     assert_eq!(
                         printed,
                         format!(
@@ -4234,7 +4260,7 @@ exit 0
                         };
                         let (f, code, printed) = round(run, read, none);
                         assert_eq!(code, POST_FAILED, "{run:?} {status} {printed}");
-                        assert_eq!(f.subs(), ["pr-state", "review", "pr-state"], "{run:?}");
+                        assert_eq!(f.subs(), saved_at_step_one(run), "{run:?}");
                         assert_eq!(
                             printed,
                             format!(
@@ -4308,7 +4334,7 @@ exit 0
                         };
                         let (f, code, printed) = round(run, read, none);
                         assert_eq!(code, 0, "{run:?} {n} {printed}");
-                        assert_eq!(f.subs(), ["pr-state", "review", "pr-state"], "{run:?} {n}");
+                        assert_eq!(f.subs(), saved_at_step_one(run), "{run:?} {n}");
                         assert_eq!(
                             printed,
                             format!(
@@ -4375,14 +4401,16 @@ exit 0
                 let tools = f.jumping(LIMIT, &[(1, LIMIT - POST_TIME - Duration::from_secs(30))]);
                 match run {
                     Run::Whole => f.run_with(f.request(), &tools),
-                    Run::Post => {
-                        assert_eq!(go(f, Mode::Prepare).0, 0, "{run:?}");
-                        assert_eq!(go_with(f, Mode::Review, &tools).0, TIMED_OUT, "{run:?}");
-                        for (name, text) in reread {
-                            f.canned(name, &text);
+                    Run::Post => match go(f, Mode::Prepare) {
+                        (0, ready) if ready == "ready\n" => {
+                            assert_eq!(go_with(f, Mode::Review, &tools).0, TIMED_OUT, "{run:?}");
+                            for (name, text) in reread {
+                                f.canned(name, &text);
+                            }
+                            go(f, Mode::Post)
                         }
-                        go(f, Mode::Post)
-                    }
+                        ended => ended,
+                    },
                 }
             }
 
@@ -4397,7 +4425,7 @@ exit 0
                     }
                     let (code, printed) = timed_out(&f, run, Vec::new());
                     assert_eq!(code, 0, "{run:?} {printed}");
-                    assert_eq!(f.subs(), ["pr-state", "review", "pr-state"], "{run:?}");
+                    assert_eq!(f.subs(), saved_at_step_one(run), "{run:?}");
                     assert_eq!(
                         printed,
                         format!(
