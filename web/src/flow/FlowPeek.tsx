@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { LiveRun, Project } from "../api";
 import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
+import { stepStage } from "../factory";
 import { branchOf } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
@@ -47,8 +48,9 @@ const clock = (ms: number) => {
 
 function currentStage(card: Placed, live: LiveRun): number {
   if (live.gating === true || card.column === "gate") return 2;
-  if (live.step === "pr-open" || card.column === "merge") return 3;
-  return live.step === "claimed" || live.step === "triage" ? 0 : 1;
+  const stage = stepStage(live);
+  if (stage === "review" || card.column === "merge") return 3;
+  return stage === "triage" ? 0 : 1;
 }
 
 function stagesOf(card: Placed, live: LiveRun): Stage[] {
