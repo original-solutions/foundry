@@ -28,8 +28,8 @@
 //! settings and the factory statuses, so each machine shows the whole fleet's. The one
 //! exception within them is "factory idle" for want of word from a holder: [`Quiet`] counts
 //! what this machine has heard, so one machine can show it while another does not. Records are read as the rest of the UI sees them: an offline
-//! machine's sessions and terminals are unreachable, so they raise nothing while its "machine
-//! offline" item stands. Another module adds rows through a [`Source`].
+//! machine's sessions and terminals are unreachable (an ended session with a `conversation` keeps
+//! its state), so they raise nothing while its "machine offline" item stands. Another module adds rows through a [`Source`].
 //!
 //! The factory's rows are read only for a project whose factory is on, from the status
 //! [`believed`] picks among the online writers' (P2, "Attention items in P2"). The factory
@@ -2046,8 +2046,10 @@ mod tests {
             assert_eq!(world.of(Kind::SessionFailed).len(), 1);
 
             world.online.remove(&peer);
-            world.records = std::mem::take(&mut world.records)
-                .into_iter()
+            let held = world.records.clone();
+            world.records = held
+                .iter()
+                .cloned()
                 .map(|record| as_seen(record, &world.online))
                 .collect();
             let kept = world.records.iter().any(|record| {
@@ -2057,6 +2059,12 @@ mod tests {
             assert!(kept, "{:?}", world.records);
             let items = world.of(Kind::SessionFailed);
             assert!(items.is_empty(), "{items:?}");
+
+            world.online.insert(peer);
+            world.records = held;
+            let items = world.of(Kind::SessionFailed);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(items[0].id, format!("session_failed:{}", session.id));
         }
     }
 
