@@ -509,10 +509,11 @@ mod tests {
             std::fs::write(
                 &program,
                 format!(
-                    "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$*\" \"$(pwd)\" \"${{GITHUB_TOKEN-unset}}\" >> {log}\n[ \"$2\" = prepare ] && exit {prepare_exit}\nif [ \"$2\" = review ]; then\n  while [ ! -e {release} ]; do sleep 0.02; done\n  [ -e {kill} ] && kill -9 $$\n  exit 10\nfi\nexit 0\n",
+                    "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$*\" \"$(pwd)\" \"${{GITHUB_TOKEN-unset}}\" >> {log}\n[ \"$2\" = prepare ] && exit {prepare_exit}\nif [ \"$2\" = review ]; then\n  while [ ! -e {release} ]; do sleep 0.02; done\n  : > {survived}\n  [ -e {kill} ] && kill -9 $$\n  exit 10\nfi\nexit 0\n",
                     log = log.display(),
                     release = release.display(),
                     kill = kill.display(),
+                    survived = dir.path().join("survived").display(),
                 ),
             )
             .unwrap();
@@ -577,6 +578,10 @@ mod tests {
                 "review-round {mode} .factory/review-request.json|{}|{token}",
                 self.host.worktree.display()
             )
+        }
+
+        fn survived(&self) -> bool {
+            self.dir.path().join("survived").exists()
         }
 
         fn release(&self) {
@@ -795,6 +800,7 @@ mod tests {
         rig.release();
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(rig.log().len(), 2);
+        assert!(!rig.survived());
     }
 
     #[tokio::test]
@@ -857,6 +863,7 @@ mod tests {
                 .any(|line| line.starts_with("review-round post"))
         );
         assert_eq!(rig.state(HEAD), ReviewState::Lost);
+        assert!(!rig.survived());
     }
 
     #[tokio::test]
