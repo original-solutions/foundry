@@ -1,6 +1,6 @@
 use super::{
-    ARCHIVE_TRIES, Archive, Gate, GateStep, Kind, LEFT_GONE, LEFT_UNREACHABLE, Log, Mode, Req,
-    ReqKind, end_call, end_session_in, end_surfacing_refusal_in, live, session_shown,
+    ARCHIVE_TRIES, Archive, GATE_CUT_OFF, Gate, GateStep, Kind, LEFT_GONE, LEFT_UNREACHABLE, Log,
+    Mode, Req, ReqKind, end_call, end_session_in, end_surfacing_refusal_in, live, session_shown,
 };
 use foundry_proto::ids::WorkspaceId;
 use foundry_proto::messages::REVIEW_SESSION_SINCE;
@@ -90,11 +90,26 @@ impl Gate<'_, '_> {
             }
         }
         let attempt = pass.attempt;
-        if let Some(req) = log.reviews.reqs.last().filter(|req| {
-            req.attempt == attempt
-                && !req.cnr
-                && (req.ended.is_some() || !req.archived && req.left.is_none())
-        }) {
+        if let Some(req) = log
+            .reviews
+            .reqs
+            .last()
+            .filter(|req| req.attempt == attempt && req.cut_short(&log))
+        {
+            return self.could_not_run_as(
+                ReqKind::Review,
+                &log,
+                attempt,
+                req.k,
+                GATE_CUT_OFF,
+                None,
+            );
+        }
+        if let Some(req) =
+            log.reviews.reqs.last().filter(|req| {
+                req.attempt == attempt && !req.cnr && (req.ended.is_some() || req.held())
+            })
+        {
             if req.ended.is_none() {
                 return self.read_placed(ReqKind::Review, req.clone(), slots, false);
             }

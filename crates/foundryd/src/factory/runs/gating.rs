@@ -750,7 +750,8 @@ pub fn interrupted(
         .last()
         .filter(|req| {
             fifth.is_some()
-                || (!req.cnr && req.ended.is_none() && !req.archived && req.left.is_none())
+                || (!req.cnr && req.ended.is_none() && req.held())
+                || req.cut_short(&log)
         })
         .map(|req| (ReqKind::Gate, req))
         .or_else(|| {
@@ -758,7 +759,7 @@ pub fn interrupted(
                 .reqs
                 .last()
                 .filter(|req| {
-                    !req.cnr && req.ended.is_none() && !req.archived && req.left.is_none()
+                    (!req.cnr && req.ended.is_none() && req.held()) || req.cut_short(&log)
                 })
                 .map(|req| (ReqKind::Review, req))
         })
@@ -779,6 +780,12 @@ pub fn interrupted(
     }
     if let Some(cnr) = fifth {
         return stuck_path_end(gate.stuck("gate-could-not-run", could_not_run_stop(&cnr.reason))?);
+    }
+    if req.cut_short(&log) {
+        return match gate.could_not_run(&log, req.attempt, req.k, GATE_CUT_OFF)? {
+            GateStep::BackingOff { .. } => Ok(Interrupted::Clear),
+            stuck_path => stuck_path_end(stuck_path),
+        };
     }
     if kind == ReqKind::Review && !req.session && gate.ended_review(&req, &log)?.is_some() {
         return Ok(Interrupted::Clear);
@@ -812,7 +819,7 @@ pub fn interrupted(
     let held = log
         .all_reqs()
         .find(|(_, r)| r.k == req.k)
-        .is_some_and(|(_, r)| !r.archived && r.left.is_none());
+        .is_some_and(|(_, r)| r.held());
     if gone.is_none() && held {
         return Ok(Interrupted::Waiting);
     }
@@ -859,6 +866,20 @@ struct Req {
 enum ReqKind {
     Gate,
     Review,
+}
+
+impl Req {
+    fn held(&self) -> bool {
+        !self.archived && self.left.is_none()
+    }
+
+    fn cut_short(&self, log: &Log) -> bool {
+        !self.session
+            && !self.cnr
+            && self.ended.is_none()
+            && !self.held()
+            && !log.moved.contains(&self.attempt)
+    }
 }
 
 impl ReqKind {
@@ -2347,14 +2368,11 @@ impl Gate<'_, '_> {
                     && !(log.free_moves.contains(&attempt) && Self::session_open(log, attempt))
         };
         match log.gates.reqs.last() {
-            Some(req)
-                if !req.session
-                    && !req.cnr
-                    && req.ended.is_none()
-                    && !req.archived
-                    && req.left.is_none() =>
-            {
+            Some(req) if !req.session && !req.cnr && req.ended.is_none() && req.held() => {
                 return self.read_gate(req.clone(), slots, false);
+            }
+            Some(req) if req.cut_short(log) => {
+                return self.could_not_run(log, req.attempt, req.k, GATE_CUT_OFF);
             }
             Some(req) if !req.session && req.ended.is_some() && !closed(req.attempt) => {
                 return self.settle(req.clone(), turn, slots);
