@@ -15198,8 +15198,6 @@ mod hold_lifecycle {
         SessionId(uuid::Uuid::from_u128(0x5e00 + n))
     }
 
-    /// The run as the pass reads it: `launches` sessions sent, the newest in `session`, and
-    /// `placed` the machine its newest placement waits on.
     fn placing(
         launches: usize,
         session: Option<(WorkspaceId, SessionId)>,
@@ -15222,8 +15220,6 @@ mod hold_lifecycle {
         }
     }
 
-    /// A book holding the builder for the run's first launch, which was then sent: its session
-    /// is known by id, and the fleet has not shown it.
     fn launched_once() -> (Book, Ticket) {
         let book = Book::default();
         let ticket = book.ticket(project_id());
