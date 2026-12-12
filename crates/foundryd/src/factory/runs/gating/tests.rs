@@ -14620,6 +14620,41 @@ mod review_session {
     }
 
     #[test]
+    fn a_base_tip_github_does_not_answer_starts_no_review_and_waits() {
+        let mut flow = Flow::ci();
+        flow.accepted();
+        let tip = "cccccccccccccccccccccccccccccccccccccccc";
+        flow.hub.set_tip("main", tip);
+        flow.hub.fail("/git/ref/heads/main", 1);
+        flow.show(SessionState::Finished);
+        for _ in 0..4 {
+            flow.go();
+            if has_step(&flow.rig, &flow.run, "gate-unseen 2") {
+                break;
+            }
+        }
+        let events = flow.rig.events(&flow.run);
+        assert!(
+            has_step(&flow.rig, &flow.run, "gate-unseen 2"),
+            "{events:?}"
+        );
+        assert!(flow.rig.worker.review_starts().is_empty(), "{events:?}");
+        assert!(
+            !has_step(&flow.rig, &flow.run, "review-session-started"),
+            "{events:?}"
+        );
+        for _ in 0..4 {
+            flow.go();
+            if !flow.rig.worker.review_starts().is_empty() {
+                break;
+            }
+        }
+        let starts = flow.rig.worker.review_starts();
+        assert_eq!(starts.len(), 1, "{:?}", flow.rig.events(&flow.run));
+        assert_eq!(starts[0].review.base_sha, tip);
+    }
+
+    #[test]
     fn a_review_that_sticks_review_stuck_keeps_the_gate_workspace() {
         let mut flow = Flow::ci();
         flow.started();

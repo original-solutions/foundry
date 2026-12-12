@@ -13,13 +13,12 @@ use crate::factory::ledger::steps::SessionStuck;
 use crate::factory::ledger::steps::Step;
 use crate::factory::messages::{self, Message, prepare_output_tail};
 use crate::factory::placing::{self, Slots};
-use crate::factory::receipt;
 use crate::factory::review::{self, Outcome, Saved, Stuck};
 use crate::factory::runs::progress::PassRecord;
 use crate::factory::runs::{RunError, Stop, workspace_id};
 use crate::factory::text::short_sha;
 use crate::factory::worker::{
-    CreateWorkspace, FactoryFile, FileRead, ReviewStart, ReviewState, Target, WorkerError,
+    CreateWorkspace, FactoryFile, ReviewStart, ReviewState, Target, WorkerError,
 };
 use crate::sessions::factory::BODY_PATH;
 use crate::workspaces::{Checkout, FactoryTag, ReviewSetup, Setup};
@@ -307,7 +306,7 @@ impl Gate<'_, '_> {
             .ctx
             .worker()?
             .factory_file(workspace, FactoryFile::ReviewResult, &req.sha)
-            .is_ok_and(|read| wrote(&read, req)))
+            .is_ok_and(|read| super::session_wrote(&read, req)))
     }
 
     fn read_review_result(
@@ -336,7 +335,7 @@ impl Gate<'_, '_> {
                 );
             }
         };
-        if wrote(&read, req) {
+        if super::session_wrote(&read, req) {
             return self.session_stuck(gate_req, SessionStuck::Wrote);
         }
         let could_not =
@@ -750,17 +749,4 @@ impl Gate<'_, '_> {
             room,
         ))
     }
-}
-
-fn wrote(read: &FileRead, req: &Req) -> bool {
-    let committed = !read.head.eq_ignore_ascii_case(&req.sha);
-    let status: Vec<receipt::StatusPath> = read
-        .status
-        .iter()
-        .map(|path| receipt::StatusPath {
-            path: path.clone(),
-            gitignored: false,
-        })
-        .collect();
-    receipt::gate_session_wrote(committed, &status)
 }

@@ -346,12 +346,27 @@ impl Pinned {
     }
 }
 
+const STDERR_KEPT: usize = 4096;
+
 async fn child(
     program: &Path,
     mode: &str,
     worktree: &Path,
     env: &[(String, String)],
 ) -> Option<i32> {
+    let (code, said) = run_program(program, mode, worktree, env).await;
+    if code != Some(0) {
+        tracing::warn!(mode, ?code, stderr = %said, "a review round's program did not exit 0");
+    }
+    code
+}
+
+async fn run_program(
+    program: &Path,
+    mode: &str,
+    worktree: &Path,
+    env: &[(String, String)],
+) -> (Option<i32>, String) {
     let spawned = Command::new(program)
         .arg("review-round")
         .arg(mode)
@@ -362,16 +377,31 @@ async fn child(
         .envs(env.iter().map(|(key, value)| (key, value)))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn();
     match spawned {
-        Ok(mut child) => child.wait().await.ok().and_then(|status| status.code()),
-        Err(error) => {
-            tracing::warn!(mode, error = %error, "a review round could not run its program");
-            None
+        Ok(child) => match child.wait_with_output().await {
+            Ok(output) => (output.status.code(), hidden_tail(&output.stderr, env)),
+            Err(error) => (None, error.to_string()),
+        },
+        Err(error) => (None, error.to_string()),
+    }
+}
+
+fn hidden_tail(stderr: &[u8], env: &[(String, String)]) -> String {
+    let mut text = String::from_utf8_lossy(stderr).into_owned();
+    for (key, value) in env {
+        if key == REVIEW_TOKEN_VAR && !value.is_empty() {
+            text = text.replace(value.as_str(), "***");
         }
     }
+    let text = redact(text.trim_end());
+    let mut start = text.len().saturating_sub(STDERR_KEPT);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text[start..].to_owned()
 }
 
 #[cfg(test)]
@@ -582,6 +612,27 @@ mod tests {
             }
             panic!("never {want:?}, now {:?}", self.state(commit));
         }
+    }
+
+    #[tokio::test]
+    async fn a_program_that_fails_gives_back_its_stderr_tail_with_the_token_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("foundryd.sh");
+        std::fs::write(
+            &program,
+            "#!/bin/sh\nhead -c 6000 /dev/zero | tr '\\0' x >&2\necho >&2\necho \"foundryd review-round: post said $GITHUB_TOKEN\" >&2\nexit 6\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let env = vec![("GITHUB_TOKEN".to_owned(), TOKEN.to_owned())];
+        let (code, said) = run_program(&program, "post", dir.path(), &env).await;
+        assert_eq!(code, Some(6));
+        assert!(
+            said.ends_with("foundryd review-round: post said ***"),
+            "{said}"
+        );
+        assert!(!said.contains(TOKEN), "{said}");
+        assert!(said.len() <= STDERR_KEPT, "{}", said.len());
     }
 
     #[tokio::test]

@@ -367,7 +367,7 @@ use crate::factory::placing::{self, Slots};
 use crate::factory::receipt;
 use crate::factory::review;
 use crate::factory::text::{self, is_commit_id};
-use crate::factory::worker::{CreateWorkspace, Target, WorkerError, fleet_machine};
+use crate::factory::worker::{CreateWorkspace, FileRead, Target, WorkerError, fleet_machine};
 
 /// How many such failures make a gate workspace one that can never be archived.
 pub const ARCHIVE_TRIES: u32 = 3;
@@ -570,6 +570,19 @@ fn end_live_in(ctx: &RunContext<'_>, req: &Req) -> Result<(), RunError> {
     } else {
         Ok(())
     }
+}
+
+fn session_wrote(read: &FileRead, req: &Req) -> bool {
+    let committed = !read.head.eq_ignore_ascii_case(&req.sha);
+    let status: Vec<receipt::StatusPath> = read
+        .status
+        .iter()
+        .map(|path| receipt::StatusPath {
+            path: path.clone(),
+            gitignored: false,
+        })
+        .collect();
+    receipt::gate_session_wrote(committed, &status)
 }
 
 fn end_session_in(ctx: &RunContext<'_>, req: &Req) -> Result<(), RunError> {

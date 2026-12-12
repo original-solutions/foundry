@@ -2542,6 +2542,30 @@ mod review_session {
     }
 
     #[tokio::test]
+    async fn archiving_a_workspace_stops_its_review_round() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, _held, id) = owned(dir.path());
+        answer(&api, Worker::Review(id), start_body(HEAD, TOKEN, "opus")).await;
+        assert!(api.rounds.has(id, HEAD, 1));
+        let archived = crate::api::actions::archive_workspace(
+            axum::extract::State(api.clone()),
+            axum::extract::Path(id.to_string()),
+            Bytes::from(serde_json::json!({"force": true}).to_string()),
+        )
+        .await;
+        let status = match archived {
+            Ok(reply) => reply.status(),
+            Err(error) => axum::response::IntoResponse::into_response(error).status(),
+        };
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(!api.rounds.has(id, HEAD, 1));
+        assert_eq!(
+            api.rounds.state(id, HEAD),
+            crate::factory::worker::ReviewState::Lost
+        );
+    }
+
+    #[tokio::test]
     async fn the_state_of_a_commit_with_no_round_is_lost_and_a_bad_commit_is_422() {
         let dir = tempfile::tempdir().unwrap();
         let api = api(dir.path());
