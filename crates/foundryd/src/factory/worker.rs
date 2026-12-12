@@ -114,6 +114,21 @@ pub enum ReviewState {
     Done,
     Lost,
     TimedOut,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewRead {
+    pub state: ReviewState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+impl From<ReviewState> for ReviewRead {
+    fn from(state: ReviewState) -> Self {
+        Self { state, why: None }
+    }
 }
 
 pub use foundry_proto::factory::Target;
@@ -209,11 +224,8 @@ pub trait Worker: Send + Sync {
 
     fn start_review(&self, workspace: WorkspaceId, start: ReviewStart) -> Result<(), WorkerError>;
 
-    fn review_state(
-        &self,
-        workspace: WorkspaceId,
-        commit: &str,
-    ) -> Result<ReviewState, WorkerError>;
+    fn review_state(&self, workspace: WorkspaceId, commit: &str)
+    -> Result<ReviewRead, WorkerError>;
 
     /// Sends `message` to `session`, only if it has had no more than `only_if_prompts` prompts
     /// when one is given. Answers the count of prompts before the send. A call that could not
@@ -803,7 +815,7 @@ impl Worker for Routed<'_> {
         &self,
         workspace: WorkspaceId,
         commit: &str,
-    ) -> Result<ReviewState, WorkerError> {
+    ) -> Result<ReviewRead, WorkerError> {
         self.of_workspace(workspace).review_state(workspace, commit)
     }
 
@@ -1084,7 +1096,7 @@ struct FakeState {
     factory_file: VecDeque<Result<FileRead, WorkerError>>,
     start_review: VecDeque<Result<(), WorkerError>>,
     review_starts: Vec<ReviewStart>,
-    review_state: VecDeque<Result<ReviewState, WorkerError>>,
+    review_state: VecDeque<Result<ReviewRead, WorkerError>>,
     send: VecDeque<Result<u64, SendRefused>>,
     turn: VecDeque<Result<TurnText, WorkerError>>,
     tail: VecDeque<Result<String, WorkerError>>,
@@ -1186,6 +1198,10 @@ impl FakeWorker {
     }
 
     pub fn on_review_state(&self, answer: Result<ReviewState, WorkerError>) -> &Self {
+        self.on_review_read(answer.map(ReviewRead::from))
+    }
+
+    pub fn on_review_read(&self, answer: Result<ReviewRead, WorkerError>) -> &Self {
         self.lock().review_state.push_back(answer);
         self
     }
@@ -1434,7 +1450,7 @@ impl Worker for FakeWorker {
         &self,
         workspace: WorkspaceId,
         commit: &str,
-    ) -> Result<ReviewState, WorkerError> {
+    ) -> Result<ReviewRead, WorkerError> {
         let mut state = self.lock();
         state.calls.push(Call::ReviewState {
             workspace,
@@ -1443,7 +1459,7 @@ impl Worker for FakeWorker {
         state
             .review_state
             .pop_front()
-            .unwrap_or(Ok(ReviewState::Running))
+            .unwrap_or(Ok(ReviewRead::from(ReviewState::Running)))
     }
 
     fn send(
@@ -3234,7 +3250,7 @@ mod tests {
         fn start_review(&self, w: WorkspaceId, s: ReviewStart) -> Result<(), WorkerError> {
             self.worker.start_review(w, s)
         }
-        fn review_state(&self, w: WorkspaceId, c: &str) -> Result<ReviewState, WorkerError> {
+        fn review_state(&self, w: WorkspaceId, c: &str) -> Result<ReviewRead, WorkerError> {
             self.worker.review_state(w, c)
         }
         fn send(&self, s: SessionId, m: Message, o: Option<u64>) -> Result<u64, SendRefused> {
@@ -3826,7 +3842,7 @@ mod tests {
             fn start_review(&self, _: WorkspaceId, _: ReviewStart) -> Result<(), WorkerError> {
                 Err(bare())
             }
-            fn review_state(&self, _: WorkspaceId, _: &str) -> Result<ReviewState, WorkerError> {
+            fn review_state(&self, _: WorkspaceId, _: &str) -> Result<ReviewRead, WorkerError> {
                 Err(bare())
             }
             fn send(&self, _: SessionId, _: Message, _: Option<u64>) -> Result<u64, SendRefused> {
@@ -3975,8 +3991,8 @@ mod tests {
 
             assert_eq!(first, Err(WorkerError::Failed("no".into())));
             assert_eq!(second, Ok(()));
-            assert_eq!(state, Ok(ReviewState::Done));
-            assert_eq!(after, Ok(ReviewState::Running));
+            assert_eq!(state, Ok(ReviewRead::from(ReviewState::Done)));
+            assert_eq!(after, Ok(ReviewRead::from(ReviewState::Running)));
             assert_eq!(
                 fake.calls(),
                 vec![
@@ -4014,8 +4030,54 @@ mod tests {
             let state = routed.review_state(WorkspaceId(id(5)), HEAD);
 
             assert_eq!(started, Ok(()));
-            assert_eq!(state, Ok(ReviewState::Lost));
+            assert_eq!(state, Ok(ReviewRead::from(ReviewState::Lost)));
             assert_eq!(fleet.calls().len(), 2);
+        }
+
+        mod review_session_reads {
+            use super::*;
+
+            #[test]
+            fn a_state_this_build_does_not_know_parses_as_unknown() {
+                assert_eq!(
+                    serde_json::from_value::<ReviewState>(serde_json::json!("paused")).unwrap(),
+                    ReviewState::Unknown
+                );
+            }
+
+            #[test]
+            fn a_read_with_no_sentence_is_the_state_alone_and_one_without_why_parses() {
+                let read = ReviewRead::from(ReviewState::Done);
+                assert_eq!(read.why, None);
+                assert_eq!(
+                    serde_json::to_value(&read).unwrap(),
+                    serde_json::json!({"state": "done"})
+                );
+                assert_eq!(
+                    serde_json::from_value::<ReviewRead>(serde_json::json!({"state": "lost"}))
+                        .unwrap(),
+                    ReviewRead::from(ReviewState::Lost)
+                );
+                let said = ReviewRead {
+                    state: ReviewState::Lost,
+                    why: Some("it has no review-gate checkout".into()),
+                };
+                assert_eq!(
+                    serde_json::to_value(&said).unwrap(),
+                    serde_json::json!({"state": "lost", "why": "it has no review-gate checkout"})
+                );
+            }
+
+            #[test]
+            fn the_fake_answers_a_read_with_its_sentence() {
+                let fake = FakeWorker::new();
+                let said = ReviewRead {
+                    state: ReviewState::Lost,
+                    why: Some("review-round prepare exited 2".into()),
+                };
+                fake.on_review_read(Ok(said.clone()));
+                assert_eq!(fake.review_state(WorkspaceId(id(5)), HEAD), Ok(said));
+            }
         }
     }
 
