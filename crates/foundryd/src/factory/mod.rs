@@ -4564,6 +4564,121 @@ mod tests {
             assert!(!generations.read_once);
         }
 
+        struct Masked(Arc<FakeHost>);
+
+        impl Host for Masked {
+            fn acting(&self) -> Answering<'_, Option<bool>> {
+                self.0.acting()
+            }
+            fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
+                self.0.tracker(watched)
+            }
+            fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
+                self.0.acting_login(logins)
+            }
+            fn token_mark(&self, login: &str) -> Result<Option<u64>, String> {
+                self.0.token_mark(login)
+            }
+            fn lease(&self, watched: &Watched) -> Arc<dyn Leasing> {
+                self.0.lease(watched)
+            }
+            fn worker(&self) -> Arc<dyn Worker> {
+                self.0.worker()
+            }
+            fn online(&self) -> BTreeSet<MachineId> {
+                self.0.online()
+            }
+            fn bot(&self, owner: &str) -> Option<String> {
+                self.0.bot(owner)
+            }
+            fn hide(&self) -> Hide {
+                hiding()
+            }
+        }
+
+        fn a_machine_that_takes_runs(store: &Arc<Mutex<Store>>) {
+            let mut settings = settings_with(&[(1, LOGIN)]);
+            settings.machines.push(foundry_proto::settings::Machine {
+                id: me(),
+                name: "builder".into(),
+                address: String::new(),
+                key: Hex::default(),
+            });
+            settings.limits.insert(
+                me(),
+                foundry_proto::settings::Limits {
+                    max_sessions: 8,
+                    max_load_per_core: 1.0,
+                    min_free_disk: foundry_proto::units::Bytes(10_000_000_000),
+                },
+            );
+            let mut store = store.lock().unwrap();
+            store.apply_settings(settings).unwrap();
+            let version = store.own_next_version().unwrap();
+            let sample =
+                foundry_proto::record::AnyRecord::MachineSample(foundry_proto::record::Record {
+                    version,
+                    ..crate::factory::runs::testing::sample(me(), 0)
+                });
+            store.apply(&sample, me()).unwrap();
+            let held = foundry_proto::factory::MachineHeld {
+                logins: vec![LOGIN.into()],
+                skill: true,
+                ..Default::default()
+            };
+            store
+                .write_own_factory(me(), foundry_proto::factory::FactoryBody::Held(held))
+                .unwrap();
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_claim_that_failed_in_a_served_pass_is_warned_through_the_hosts_hider() {
+            let logged = Logged::everywhere();
+            let (_dir, store) = open_store();
+            a_machine_that_takes_runs(&store);
+            let fake = fake_host();
+            let hub = Hub::new();
+            hub.ready(5);
+            fake.worker.on_create(Err(worker::WorkerError::Failed(
+                "refused ghp_secret123".into(),
+            )));
+            fake.trackers
+                .lock()
+                .unwrap()
+                .insert(LOGIN.into(), Arc::new(Hiding::new(hub, shown())));
+            let clock = Arc::new(FakeClock::new());
+            let freshness = Arc::new(Freshness::new(clock.clone()));
+            let service = Factory::new(
+                store.clone(),
+                me(),
+                Arc::new(Masked(fake)),
+                freshness,
+                clock.clone(),
+            );
+            let running = tokio::spawn(service.serve());
+            let failed = format!("{}", run(5));
+            let warned = || {
+                logged.warnings().iter().any(|warning| {
+                    warning.contains(&failed)
+                        && warning.contains("error: the call failed: refused [hidden]")
+                })
+            };
+            for _ in 0..4 {
+                if warned() {
+                    break;
+                }
+                clock.advance(Duration::from_secs(600));
+                a_while().await;
+            }
+            running.abort();
+            assert!(warned(), "{}", logged.text());
+            assert!(
+                !logged.text().contains("ghp_secret123"),
+                "{}",
+                logged.text()
+            );
+        }
+
         fn run(issue: u64) -> RunId {
             RunId::new("rawphp/softfac", issue, 1).unwrap()
         }
